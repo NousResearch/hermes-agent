@@ -61,16 +61,36 @@ def run_one(case: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     for sub in ("fh", "hermes", "tmp"):
         (home / sub).mkdir()
     (home / "hermes" / "config.yaml").write_text(_config_yaml(case, args), encoding="utf-8")
+    image = getattr(args, "worker_image", None)
+    if set(args.toolsets) != {"cronjob"} and not image:
+        raise ValueError("Wider toolsets require an isolated --worker-image")
     settings = {"model": args.model, "base_url": args.base_url, "api_key_env": args.api_key_env,
                 "toolsets": args.toolsets, "removed_into_memory": args.removed_into_memory,
-                "max_iterations": args.max_iterations, "usage_file": str(home / "usage.json")}
+                "max_iterations": args.max_iterations, "usage_file": "/case/usage.json" if image else str(home / "usage.json"), "isolated": bool(image)}
     case_file, out_file = home / "case.json", home / "result.json"
     case_file.write_text(json.dumps({**case, "_runner": settings}, ensure_ascii=False), encoding="utf-8")
+    env = _env(home, case, args)
+    command = [args.python, str(HERE / "run_case.py"), str(case_file), str(out_file)]
+    cidfile = home.with_name(home.name + ".cid")
+    if image:
+        if image.startswith("-"):
+            raise ValueError("expected a Docker image name")
+        command = ["docker", "run", "--cidfile", str(cidfile), "--rm", "--init", "--user", f"{os.getuid()}:{os.getgid()}",
+                   "--cap-drop=ALL", "--security-opt=no-new-privileges", "--workdir=/src",
+                   "-v", f"{args.tree}:/src:ro", "-v", f"{home}:/case", "-v", f"{HERE / 'run_case.py'}:/worker.py:ro",
+                   "-e", "HOME=/case/fh", "-e", "HERMES_HOME=/case/hermes", "-e", "TMPDIR=/case/tmp",
+                   "-e", "PYTHONPATH=/src", "-e", "HERMES_INTERACTIVE=1", "-e", "TZ", "-e", args.api_key_env,
+                   "--entrypoint=python", image, "/worker.py", "/case/case.json", "/case/result.json"]
     try:
-        proc = subprocess.run([args.python, str(HERE / "run_case.py"), str(case_file), str(out_file)],
-                              cwd=args.tree, env=_env(home, case, args), capture_output=True, text=True,
+        proc = subprocess.run(command,
+                              cwd=args.tree, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                               timeout=args.timeout, check=False)
     except subprocess.TimeoutExpired:
+        if image and cidfile.exists():
+            # Killing docker run alone leaves the paid worker running. The cidfile is outside its mount.
+            cid = cidfile.read_text(encoding="ascii").strip()
+            if len(cid) == 64 and all(c in "0123456789abcdef" for c in cid):
+                subprocess.run(["docker", "rm", "-f", cid], stdin=subprocess.DEVNULL, timeout=30, check=False, capture_output=True)
         # The worker rewrites its usage each second; a killed case still bills what it spent.
         usage_file = home / "usage.json"
         usage = json.loads(usage_file.read_text(encoding="utf-8")) if usage_file.exists() else {}
@@ -84,7 +104,7 @@ def run_one(case: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _tree_head(tree: Path) -> str:
-    proc = subprocess.run(["git", "-C", str(tree), "rev-parse", "HEAD"], capture_output=True, text=True,
+    proc = subprocess.run(["git", "-C", str(tree), "rev-parse", "HEAD"], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                           timeout=30, check=False)
     return proc.stdout.strip()
 
@@ -116,6 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--scratch", type=Path, required=True, help="per-case HERMES_HOME parent (kept for readback)")
     p.add_argument("--python", default=sys.executable, help="interpreter with Hermes's dependencies")
     p.add_argument("--toolsets", nargs="+", default=["cronjob"])
+    p.add_argument("--worker-image", help="Docker image with Python and Hermes dependencies; required for wider toolsets")
     p.add_argument("--only", nargs="*", help="run only these case ids")
     p.add_argument("--jobs", type=int, default=4, help="cases in parallel")
     p.add_argument("--max-iterations", type=int, default=10)
@@ -125,6 +146,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--price-in", type=float, default=0.0, help="$ per 1M prompt tokens, for the cost line")
     p.add_argument("--price-out", type=float, default=0.0, help="$ per 1M completion tokens")
     args = p.parse_args(argv)
+    if set(args.toolsets) != {"cronjob"} and not args.worker_image:
+        p.error("Wider toolsets require an isolated --worker-image")
     if not os.environ.get(args.api_key_env):
         p.error(f"set {args.api_key_env}")
     args.tree, args.scratch = args.tree.resolve(), args.scratch.resolve()

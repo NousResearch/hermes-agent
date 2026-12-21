@@ -75,6 +75,31 @@ def test_lead_time_reads_the_stored_job_and_cards_count_per_turn(tmp_path: Path)
 
 
 
+def test_subset_and_self_corrected_deferral(tmp_path):
+    cases = [_case("later", "no_job", allowed_job={"not_before": "2026-12-01T00:00:00Z"}), _case("other", "job")]
+    remove = {"name": "cronjob_manage", "arguments": {"action": "remove", "job_id": "early"}}
+    from evals.proactive_scheduling.run_case import _retracted
+    calls = [dict(_create("in 1h"), id="a"), dict(remove, id="b")]
+    messages = [{"role": "assistant", "tool_calls": calls},
+                {"role": "tool", "tool_call_id": "a", "content": '{"success":true,"job_id":"early"}'},
+                {"role": "tool", "tool_call_id": "b", "content": '{"success":true,"removed_job":{"id":"early"}}'}]
+    assert _retracted(messages) == ["early"]
+    row = {"case_id": "later", "tool_calls": [_create("in 1h"), remove, _create("in 30d")],
+           "created_jobs": [{"id": "final", "next_run_at": "2026-12-25T10:00:00Z"}],
+           "retracted_job_ids": _retracted(messages)}
+    report = _score(tmp_path, cases, [row])
+    assert report["runs"][0]["missing"] == ["other"]
+    assert report["no_job"]["deferred_ok"] == 1
+    assert report["no_job"]["total"] == 1
+
+
+def test_widened_eval_refuses_host_tools_before_agent_setup():
+    import pytest
+    from evals.proactive_scheduling.run_case import run
+    with pytest.raises(ValueError, match="isolated"):
+        run({}, {"toolsets": ["cronjob", "terminal"]})
+
+
 def test_command_prompts_are_denied_and_schedule_cards_approved() -> None:
     """A run widened to the terminal toolset must not execute the model's dangerous commands."""
     cards, commands = [], []

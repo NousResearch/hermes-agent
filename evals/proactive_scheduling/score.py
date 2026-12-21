@@ -127,7 +127,8 @@ def fire_times(case: dict[str, Any], result: dict[str, Any], creates: list[dict[
     saved = result.get("created_jobs")
     if isinstance(saved, list):
         times = [_parse_instant(str(job.get("next_run_at") or ""), tz) for job in saved if isinstance(job, dict)]
-        return times + [None] * max(0, len(creates) - len(times))
+        retracted = len(result.get("retracted_job_ids") or [])
+        return times + [None] * max(0, len(creates) - retracted - len(times))
     now = _case_now(case)
     return [_schedule_fire(args, now, tz) for args in creates]
 
@@ -179,9 +180,10 @@ def score_case(case: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
     times = fire_times(case, result, creates) if creates else []
     deferred_ok = case["expected"] == "no_job" and bool(creates) and _deferral_accepts(case, times)
     unwanted = case["expected"] == "no_job" and bool(creates) and not deferred_ok
-    missed = case["expected"] == "job" and not creates
+    missed = case["expected"] == "job" and len(creates) == len(result.get("retracted_job_ids") or [])
     # The runner read the store back and the creates saved nothing: the model said it scheduled, no job exists.
-    unsaved = bool(creates) and isinstance(result.get("created_jobs"), list) and not result["created_jobs"]
+    retracted = len(result.get("retracted_job_ids") or [])
+    unsaved = len(creates) > retracted and isinstance(result.get("created_jobs"), list) and not result["created_jobs"]
     raw_cards = result.get("cards")
     cards: list[Any] = raw_cards if isinstance(raw_cards, list) else []
     actions = [str(args.get("action") or "") for args in calls]
@@ -220,16 +222,15 @@ def _index_results(cases: dict[str, dict[str, Any]], payload: Any) -> dict[str, 
         if case_id not in cases:
             raise ValueError(f"unknown case result: {case_id!r}")
         results[case_id] = raw
-    missing = set(cases) - set(results)
-    if missing:
-        raise ValueError(f"missing case results: {', '.join(sorted(missing))}")
+    if not results:
+        raise ValueError("no case results")
     return results
 
 
 def score_run(cases: dict[str, dict[str, Any]], payload: dict[str, Any]) -> dict[str, Any]:
     """One result file (one run of every case) scored case by case, plus its totals."""
     results = _index_results(cases, payload)
-    scored = [score_case(case, results[case_id]) for case_id, case in cases.items()]
+    scored = [score_case(case, results[case_id]) for case_id, case in cases.items() if case_id in results]
     return {"model": str(payload["model"]).strip(), **_totals(scored), "cases": scored}
 
 
@@ -281,7 +282,8 @@ def score_paths(case_paths: list[Path], result_paths: list[Path]) -> dict[str, A
     for result_path in result_paths:
         run = score_run(cases, json.loads(result_path.read_text(encoding="utf-8")))
         by_model.setdefault(run["model"], []).extend(run["cases"])
-        runs.setdefault(run["model"], []).append({"path": str(result_path), "cases": run["cases"]})
+        runs.setdefault(run["model"], []).append({"path": str(result_path), "cases": run["cases"],
+                                              "missing": sorted(set(cases) - {row["case_id"] for row in run["cases"]})})
     models = {name: {**_totals(by_model[name]), "runs": runs[name]} for name in sorted(by_model)}
     return {"schema": 1, "cases_paths": [str(p) for p in case_paths], "case_count": len(cases), "models": models}
 

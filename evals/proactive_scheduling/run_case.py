@@ -112,6 +112,38 @@ def _tool_calls(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return calls
 
 
+def _retracted(messages: list[dict[str, Any]]) -> list[str]:
+    """Count only a confirmed create followed by a confirmed removal of the very same id."""
+    created, removed = set(), set()
+    actions = {}
+    for message in messages:
+        if message.get("role") == "assistant":
+            for call in message.get("tool_calls") or []:
+                fn = call.get("function") or call
+                if fn.get("name") == "cronjob_manage" and call.get("id"):
+                    args = _object(fn.get("arguments"))
+                    actions[call["id"]] = args.get("action")
+        elif message.get("role") == "tool":
+            action = actions.get(message.get("tool_call_id"))
+            body = _object(message.get("content"))
+            if body.get("success") is not True:
+                continue
+            if action == "create" and isinstance(body.get("job_id"), str):
+                created.add(body["job_id"])
+            if action == "remove" and (key := _object(body.get("removed_job")).get("id")) in created:
+                removed.add(key)
+    return sorted(removed)
+
+
+def _object(value: Any) -> dict:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    return value if isinstance(value, dict) else {}
+
+
 def _tool_results(messages: list[dict[str, Any]]) -> list[str]:
     return [str(m.get("content") or "")[:1500] for m in messages if m.get("role") == "tool"]
 
@@ -146,6 +178,8 @@ def _keep_writing_usage(agent: Any, path: Path, done: threading.Event) -> None:
 
 
 def run(case: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
+    if set(settings["toolsets"]) != {"cronjob"} and not (settings.get("isolated") and Path("/.dockerenv").is_file()):
+        raise ValueError("Wider toolsets require an isolated Docker worker")
     home = Path(os.environ["HERMES_HOME"])
     now = pin_clock(case["now"])
     if settings.get("removed_into_memory"):
@@ -182,6 +216,7 @@ def run(case: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
         "case_id": case["id"],
         "tool_calls": _tool_calls(messages),
         "tool_results": _tool_results(messages),
+        "retracted_job_ids": _retracted(messages),
         "final": outcome.get("final_response") or "",
         "cards": cards,
         "command_approvals": command_approvals,

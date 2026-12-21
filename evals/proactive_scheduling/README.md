@@ -34,6 +34,10 @@ reminder before it, or one whose first run the scorer cannot tell, is unwanted. 
 
 ## Scores (`score.py`)
 
+A subset run scores only its observed cases. Each JSON run lists `missing` IDs separately. A job explicitly
+created and removed in one turn is marked retracted only when both tool receipts identify it. Declined or
+unconfirmed creates still count against the deferral window.
+
 Per model, over every result file given (one file = one run of every case):
 
 - **unwanted proposal rate**: `no_job` cases with any `cronjob_manage` create, also one made through
@@ -72,8 +76,10 @@ system prompt and the real `cronjob_manage` tool:
 - `existing_jobs` are created in the scratch cron store first (informal seed times like `Friday 18:00`
   become the next such local time; `paused` / `completed` states are applied);
 - `HERMES_INTERACTIVE=1` and an approval callback that records every prompt, answers schedule cards
-  (`kind` other than `command`) `once` and every dangerous-command prompt `deny`, so a run widened to
-  the terminal toolset never runs the model's commands on the host;
+  (`kind` other than `command`) `once` and every dangerous-command prompt `deny`. This callback is not a sandbox;
+  wider toolsets require `--worker-image IMAGE` (Linux Docker image with Python and Hermes dependencies).
+  Use a disposable source export with no private files and a scoped evaluation key: the container sees the
+  read-only checkout, one writable case directory, network access and that key, not the host Docker socket;
 - after the turn the store is read back: `created_jobs`, `updated_jobs`, `removed_jobs`;
 - toolsets default to `cronjob` only (`--toolsets` to widen); `--removed-into-memory` writes
   `removed_jobs` as "Declined job: ..." lines in `MEMORY.md` (off by default: nothing on main reads them).

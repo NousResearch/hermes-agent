@@ -38,8 +38,7 @@ from tools.mcp.schema import (
     _truncate_mcp_text_result)
 from tools.mcp.errors import (
     _TOOL_CALL_REJECTIONS, _TOOL_CALL_STATUSES, _TOOL_CALL_WIRE, _auth_error_detail, _http_rejection_detail, _is_auth_error,
-    _is_session_expired_error, _is_ts_session_gate_error, _mcp_call_failed_message,
-    _optional_types)
+    _is_session_expired_error, _is_ts_session_gate_error, _mcp_call_failed_message)
 from tools.mcp.errors import liveness_for
 from tools.mcp.policy import (
     RetrySafety,
@@ -168,23 +167,17 @@ class _FinalAttempt:
     exc: BaseException
 
 
-# mcp_types.CONNECTION_CLOSED: the code the SDK gives a request whose stream ended without an answer
-# (a literal, like errors._TS_SESSION_GATE_CODE, so this module does not import the optional SDK).
-_CONNECTION_CLOSED = -32000
-_CAUSE_CHAIN_MAX = 64
-
-
 @dataclass(frozen=True)
 class _AttemptWire:
-    """What the wire showed for ONE attempt's tools/call, from Hermes's own HTTP hooks (``http``); a stdio
-    call has no hooks, so ``sent`` is only "the call was dispatched" and the HTTP facts stay empty.
-    ``status``: the last HTTP status at response headers, before any body read (a 403 whose body stalls
-    still has one). ``cut_off``: the response body ended in an error."""
+    """What the wire showed for ONE attempt's tools/call, from Hermes's own HTTP client (``http``): ``sent``
+    once the connection took the whole request body, ``status`` the last HTTP status at response headers
+    (before any body read), ``answered`` once the response carried the JSON-RPC result or error
+    (``errors._AnswerWatch``). stdio has no such view: ``sent`` is only "the call was dispatched"."""
 
     http: bool
     sent: bool
     status: Optional[int] = None
-    cut_off: bool = False
+    answered: bool = False
 
 
 def _attempt_wire(server: Any, statuses: dict, marks: dict, dispatched: dict) -> _AttemptWire:
@@ -196,47 +189,22 @@ def _attempt_wire(server: Any, statuses: dict, marks: dict, dispatched: dict) ->
     mark = next(reversed(marks.values()), None) if marks else None
     return _AttemptWire(http=True, sent=bool(mark and mark.get("sent")),
                         status=next(reversed(statuses.values()), None) if statuses else None,
-                        cut_off=bool(mark and mark.get("cut_off")))
-
-
-def _cause_chain(exc: BaseException) -> list[BaseException]:
-    """``exc``, exception-group members and ``__cause__`` links, never ``__context__``: a retry raised
-    while the first attempt's failure was being handled carries that stale failure as its context."""
-    out: list[BaseException] = []
-    stack: list[BaseException] = [exc]
-    while stack and len(out) < _CAUSE_CHAIN_MAX:
-        node = stack.pop()
-        if any(node is seen for seen in out):
-            continue
-        out.append(node)
-        stack.extend(getattr(node, "exceptions", None) or ())
-        if isinstance(node.__cause__, BaseException):
-            stack.append(node.__cause__)
-    return out
+                        answered=bool(mark and mark.get("answered")))
 
 
 def _answer_lost(exc: BaseException, wire: Optional[_AttemptWire]) -> bool:
-    """The final attempt's request went out and its answer did not come back, so a write may have run.
+    """The final attempt's request reached the server and no answer came back, so a write may have run.
 
-    Never when it was not sent, when the server answered with a status (300 or more), or when it never
-    reached the server (auth, admission). Then lost when the chain holds: the MCP loop's own timeout
-    (``runtime._run_on_mcp_loop``); a transport error while reading or writing the request; or, over HTTP,
-    the SDK's ``CONNECTION_CLOSED`` with no response headers, or with a 2xx whose body was cut off. A
-    server's own -32000 in a complete 200 body is its answer, as is any -32000 over stdio."""
+    Over HTTP one positive rule: the server's answer is an HTTP status of 300 or more, or a JSON-RPC
+    result/error received for this attempt; a request fully sent without either is lost, however it
+    ended (a clean end of stream after heartbeats, a cut-off body, the loop's timeout, the SDK's
+    synthesized closure). Not sent, or never reached the server (auth, admission): not lost. stdio has
+    no wire view; there only the MCP loop's own timeout after dispatch counts."""
     if wire is None or not wire.sent or _never_reached_server(exc):
         return False
-    if wire.status is not None and wire.status >= 300:
-        return False
-    in_flight = tuple(
-        t for mod in ("httpx2", "httpx")
-        for t in _optional_types(mod, "ReadError", "WriteError", "RemoteProtocolError", "ReadTimeout", "WriteTimeout"))
-    for node in _cause_chain(exc):
-        if isinstance(node, TimeoutError) or (in_flight and isinstance(node, in_flight)):
-            return True
-        if (wire.http and getattr(getattr(node, "error", None), "code", None) == _CONNECTION_CLOSED
-                and (wire.status is None or wire.cut_off)):
-            return True
-    return False
+    if wire.http:
+        return not wire.answered and not (wire.status is not None and wire.status >= 300)
+    return isinstance(exc, TimeoutError)
 
 
 def _retry_once(server_name: str, retry_call, op_description: str, what: str):

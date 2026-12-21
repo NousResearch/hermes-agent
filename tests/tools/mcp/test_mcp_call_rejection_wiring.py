@@ -198,9 +198,9 @@ class _ConnectionClosed(Exception):
 
 
 async def _lost() -> None:
-    """The POST left and its 200 SSE body broke: what the request hook and body stream record, then the
+    """The POST was fully sent and its 200 SSE body carried no answer: what the transport records, then the
     SDK's synthesized closure (test_mcp_lost_write_response.py drives those hooks for real)."""
-    _TOOL_CALL_WIRE.get()[3] = {"sent": True, "cut_off": True}
+    _TOOL_CALL_WIRE.get()[3] = {"sent": True, "answered": False}
     _TOOL_CALL_STATUSES.get()[3] = 200
     raise _ConnectionClosed("SSE stream ended without a response")
 

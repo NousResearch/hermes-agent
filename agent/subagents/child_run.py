@@ -755,12 +755,14 @@ def _check_receipts(child: Any, result: dict[str, Any]) -> dict[str, Any]:
     A transcript this cannot read costs the receipt, never the child's result."""
     from agent.subagents.receipts import build_receipts
 
-    messages, prior = result.get("messages") or [], getattr(child, "_delegate_continue_history", None)
-    since = 0
-    if prior:  # a continue replays the earlier run first; compaction may have rewritten it, then nothing is current
-        start = result.get("current_turn_user_idx")
-        since = start if type(start) is int else len(prior) if messages[:len(prior)] == prior else len(messages)
     try:
+        messages, prior = result.get("messages") or [], getattr(child, "_delegate_continue_history", None)
+        since = 0
+        if prior:  # a continue replays the earlier run first; compaction may have rewritten it, then nothing is current
+            start = result.get("current_turn_user_idx")
+            if type(start) is not int or not 0 <= start < len(messages) or messages[start].get("role") != "user":
+                start = len(prior) if messages[:len(prior)] == prior else len(messages)
+            since = start
         checks = build_receipts(messages, since)
     except Exception:
         logger.debug("check receipts skipped for a malformed child transcript", exc_info=True)

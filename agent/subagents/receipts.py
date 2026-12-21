@@ -5,22 +5,21 @@ A parent that only gets prose ("all tests pass") has to choose between trusting 
 terminal call's command, exit code and output), so the result carries them and the parent can skip a check that
 passed on the code as the child left it.
 
-One rule decides ``passed``: the shell must prove the check's OWN exit status. ``pytest | tail``, ``pytest || true``
-and ``pytest a; pytest b`` exit 0 whatever the suite did, so those runs are reported as unverified, never as passed.
-The shell reading is the one the verification ledger already uses (``agent.verification_evidence``), applied to the
-command exactly as the child sent it. Whatever cannot be read or proven is reported as unverified or stale.
+One rule decides ``passed``: exit 0 counts only for a command made of checks (optionally after ``cd`` steps) joined
+by ``&&``. ``pytest | tail``, ``pytest || true``, ``pytest a; pytest b`` and anything else with more shell in it exit
+0 whatever the suite did, so those runs are reported as unverified, never as passed. Whatever cannot be read or
+proven is reported as unverified or stale.
 """
 from __future__ import annotations
 
 import json
 import os
 import re
-from collections import deque
 from itertools import pairwise
 from typing import Any
 
 from agent.subagents.redaction import redact_child_text
-from agent.verification_evidence import _segment_status, _split_shell_segments, _strip_command_prefix
+from agent.verification_evidence import _split_shell_segments, _strip_command_prefix
 
 _EDIT_TOOLS = {"patch", "write_file"}
 _MAX_RUNS, _MAX_FILES, _MAX_PATH = 6, 12, 200
@@ -33,7 +32,8 @@ _SUBCOMMANDS = {  # runner -> the subcommands whose exit code is a verdict on th
 }
 _LAUNCHERS = {"npx", "uvx", "bunx"}  # `npx vitest` runs vitest
 _PACKAGE_MANAGERS = ("npm", "pnpm", "yarn", "bun")
-_UV_RUN_FLAGS = {"--frozen", "--locked", "--no-sync", "--no-project", "--isolated", "--offline", "--active", "-q", "--quiet"}
+_UV_RUN_FLAGS = {"--frozen", "--locked", "--no-sync", "--no-project", "--isolated", "--offline", "--active", "-q", "--quiet",
+                 "--all-extras", "--dev", "--no-dev", "--"}
 _INFO_ONLY = {"--version", "--help", "--collect-only", "--co", "--list", "--fixtures"}
 _PYTHON = re.compile(r"^python[\d.]*$")
 _VERDICT = re.compile(r"\d+ (passed|failed|errors?|skipped|deselected)\b|^OK\b|^Ran \d+ tests?|FAILED|All checks passed"
@@ -86,18 +86,30 @@ def _is_check(tokens: list[str]) -> bool:
     return bool(words) and words[0].split(":")[0] in _SUBCOMMANDS.get(head, ())  # `npm run test:unit`
 
 
-def _own_status(command: str, exit_code: int) -> tuple[bool, bool | None, str]:
-    """``(is_check, passed, cd_target)`` for the command AS SENT (a newline separates commands like ``;``).
-    ``passed`` is None when the shell hid the check's own status."""
-    segments = _split_shell_segments(command)
+_FD_DUP = re.compile(r"\b2>&1\b|(?<=\s)2>&1(?=\s|$)")
+_SHELL_SYNTAX = re.compile(r"[\n\r#;|<>`&]|\$\(")  # after `&&` and `2>&1` are taken out
+
+
+def _own_status(raw: str, exit_code: int) -> tuple[bool, bool | None, str]:
+    """``(is_check, passed, cd_target)`` for the command AS SENT. ``passed`` is None when the exit code is not
+    provably the check's own.
+
+    Exit 0 proves a pass for one shape only: checks, optionally after ``cd`` steps, joined by nothing but ``&&``.
+    Any other shell syntax (a pipe, ``;``, a newline, ``||``, a comment, a redirect, a trap, a trailing command) can
+    put some other command's status in the exit code, so it is never read more cleverly than that. A non-zero exit
+    is a failure in every shape.
+    """
+    raw = raw.strip()
+    segments = _split_shell_segments(raw)
     checks = [i for i, s in enumerate(segments) if _is_check(s.tokens)]
     if not checks:
         return False, None, ""
     where = next((s.tokens[1] for s in reversed(segments[:checks[0]]) if s.tokens[0] == "cd" and len(s.tokens) == 2), "")
-    statuses = [_segment_status(segments, i, exit_code) for i in checks]
-    if any(statuses) or exit_code != 0:
+    if exit_code != 0:
         return True, False, where
-    return True, (True if all(s == 0 for s in statuses) else None), where
+    plain = (not _SHELL_SYNTAX.search(_FD_DUP.sub("", raw).replace("&&", ""))
+             and all(i in checks or s.tokens[0] == "cd" for i, s in enumerate(segments)))
+    return True, (True if plain else None), where
 
 
 def _verdict_line(output: str) -> str:
@@ -134,26 +146,21 @@ def _run(raw: str, args: dict[str, Any], result: dict[str, Any] | None) -> dict[
             **({"cwd": _short(where, _MAX_PATH)} if where else {})}
 
 
-def build_receipts(messages: Any, since: int = 0) -> dict[str, Any] | None:
-    """``{"runs": [...], "files_changed": [...], "note": ...}`` or None when the child ran no check and changed no file.
+_UNANSWERED: Any = object()
 
-    A run is ``current`` when no patch/write_file came after it: the tree it judged is the tree the child returned.
-    Background and still-running commands have no exit code and are left out rather than guessed. A result that can
-    no longer be read counts against trust: an unreadable edit makes earlier runs stale, an unreadable check replaces
-    that command's earlier verdict with "unverified", an edit call with no result at all makes every run stale.
-    ``since`` is where this run's own messages start (``action='continue'`` replays the earlier run's history first):
-    a check from before it judged files that the parent or a sibling may have changed in between.
+
+def _paired(messages: list[Any]) -> list[dict[str, Any]]:
+    """Each tool call with its result, in the order the results arrived: ``{"at", "name", "args", "result"}``.
+
+    A result row that carries a durable uid answers that uid's call and no other; one without answers the newest
+    open call with its provider id. A call left without a result keeps ``_UNANSWERED`` at the index it was made.
     """
-    if not isinstance(messages, list):
-        return None
     from agent.message_metadata import TOOL_CALL_UID
     from session_rules.turns import TOOL_CALL_UIDS, ordered_tool_call_uids
 
-    pending: dict[str, deque[dict[str, Any]]] = {}  # a call waits under its durable uid AND its provider id
-    edits: list[dict[str, Any]] = []
-    runs: dict[str, tuple[int, dict[str, Any]]] = {}
-    files: list[str] = []
-    last_edit = -1
+    by_uid: dict[str, dict[str, Any]] = {}
+    by_id: dict[str, dict[str, Any]] = {}
+    records: list[dict[str, Any]] = []
     for index, msg in enumerate(messages):
         if not isinstance(msg, dict):
             continue
@@ -161,38 +168,60 @@ def build_receipts(messages: Any, since: int = 0) -> dict[str, Any] | None:
             calls = [c for c in msg.get("tool_calls") or [] if isinstance(c, dict)]
             for call, uid in zip(calls, ordered_tool_call_uids(calls, msg.get(TOOL_CALL_UIDS))):
                 fn = call.get("function") or {}
-                waiting = {"name": fn.get("name") or "", "args": _json(fn.get("arguments")) or {}, "open": True}
-                if waiting["name"] in _EDIT_TOOLS:
-                    edits.append(waiting)
-                for key in {uid, call.get("id")} - {None, ""}:  # an id repeated in one response is answered in order
-                    pending.setdefault(key, deque()).append(waiting)
-            continue
-        if msg.get("role") != "tool":
-            continue
-        waiting = next((w for key in (msg.get(TOOL_CALL_UID), msg.get("tool_call_id")) if isinstance(key, str)
-                        for w in pending.get(key, ()) if w["open"]), None)
-        if waiting is None:
-            continue
-        waiting["open"] = False
-        name, args = waiting["name"], waiting["args"]
-        result = _json(msg.get("content"))
+                record = {"at": index, "name": fn.get("name") or "", "args": _json(fn.get("arguments")) or {}, "result": _UNANSWERED}
+                records.append(record)
+                if isinstance(uid, str) and uid:
+                    by_uid[uid] = record
+                if isinstance(call.get("id"), str):
+                    by_id[call["id"]] = record
+        elif msg.get("role") == "tool":
+            uid, call_id = msg.get(TOOL_CALL_UID), msg.get("tool_call_id")
+            record = by_uid.get(uid) if isinstance(uid, str) and uid else by_id.get(call_id) if isinstance(call_id, str) else None
+            if record is not None and record["result"] is _UNANSWERED:
+                record.update(at=index, result=_json(msg.get("content")))
+    return sorted(records, key=lambda r: r["at"])
+
+
+def _edited(record: dict[str, Any]) -> tuple[bool, list[str]]:
+    """``(may_have_changed_files, paths)``. An edit with no result, or one that can no longer be read, may have landed."""
+    result = record["result"]
+    if result is _UNANSWERED or result is None:
+        return True, []
+    if result.get("error") or not result.get("success", True) or result.get("no_change"):
+        return False, []
+    paths = result.get("files_modified") or [record["args"].get("path")]
+    return True, [p for p in paths if isinstance(p, str) and p] if isinstance(paths, list) else []
+
+
+def build_receipts(messages: Any, since: int = 0) -> dict[str, Any] | None:
+    """``{"runs": [...], "files_changed": [...], "note": ...}`` or None when the child ran no check and changed no file.
+
+    A run is ``current`` when no patch/write_file came after it: the tree it judged is the tree the child returned.
+    Background and still-running commands have no exit code and are left out rather than guessed. A result that can
+    no longer be read counts against trust: an unreadable or unanswered edit makes earlier runs stale, an unreadable
+    check replaces that command's earlier verdict with "unverified".
+    ``since`` is where this run's own messages start (``action='continue'`` replays the earlier run's history first):
+    a check from before it judged files that the parent or a sibling may have changed in between.
+    """
+    if not isinstance(messages, list):
+        return None
+    runs: dict[str, tuple[int, dict[str, Any]]] = {}
+    files: list[str] = []
+    last_edit = -1
+    for record in _paired(messages):
+        name, args, result = record["name"], record["args"], record["result"]
         if name in _EDIT_TOOLS:
-            if result is None:
-                last_edit = index
-            elif not result.get("error") and result.get("success", True) and not result.get("no_change"):
-                last_edit = index
-                for path in result.get("files_modified") or [args.get("path")]:
-                    if isinstance(path, str) and path and path not in files:
-                        files.append(path)
-        elif name == "terminal" and not args.get("background"):
-            if row := _run(str(args.get("command") or ""), args, result):
-                key = f"{row.get('cwd', '')}\0{row['command']}"
+            changed, paths = _edited(record)
+            last_edit = record["at"] if changed else last_edit
+            files += [path for path in paths if path not in files]
+        elif name == "terminal" and result is not _UNANSWERED and not args.get("background"):
+            raw = str(args.get("command") or "")
+            if row := _run(raw, args, result):
+                key = f"{args.get('workdir') or ''}\0{' '.join(raw.split())}"
                 runs.pop(key, None)  # keep the latest run of a repeated command, in order
-                runs[key] = (index, row)
+                runs[key] = (record["at"], row)
     if not runs and not files:
         return None
-    if any(w["open"] for w in edits):  # an edit whose result never arrived may have landed
-        last_edit = len(messages)
     every = [{**row, "current": at > last_edit and at >= since} for at, row in runs.values()]
     # Runs from before the last edit judged a tree that no longer exists: only the newest one is kept, and only when
     # nothing ran afterwards, so the parent sees that the final tree is unchecked.

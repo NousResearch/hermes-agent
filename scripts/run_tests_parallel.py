@@ -37,7 +37,7 @@ Environment:
     HERMES_TEST_WORKERS  Override worker count (default: every CPU under CI,
                          at most 8 elsewhere). Locally every worker also
                          takes a slot from the machine-wide pool that all
-                         runs, vitest too, share (see _WORKER_SLOTS), so an
+                         runs, vitest too, share (scripts/run_tests/slots.py), so an
                          explicit count is still bounded by the pool.
     HERMES_TEST_PATHS    Override discovery roots (colon-sep; on Windows
                          ';' also works and drive letters are handled;
@@ -49,7 +49,6 @@ Exit code: 0 if every file's pytest exited 0; 1 otherwise.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import fnmatch
 import json
 import math
@@ -70,6 +69,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 # "skipped on this host" note and the lanes can never disagree.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.ci.list_os_marked_tests import gated_specs, spec_hosts
+from scripts.run_tests import slots
 from scripts.run_tests.split import plan_chunks
 from scripts.run_tests_launch import start_pytest
 
@@ -121,55 +121,9 @@ def _runner_scratch_root() -> str:
 
 def _default_workers() -> int:
     """Every CPU on a CI runner; at most 8 locally, where several checkouts share one machine
-    (and each worker also waits for a slot in the shared pool: _WORKER_SLOTS)."""
+    (and each worker also waits for a slot in the shared pool: scripts/run_tests/slots.py)."""
     cpus = os.cpu_count() or 4
     return cpus if os.environ.get("CI") else min(cpus, 8)
-
-
-# The machine-wide worker-slot pool (scripts/worker_slots.py) that vitest runs draw from too:
-# (pool dir, size) when this run takes a slot for every pytest process it starts, else None.
-# Each local run still starts at most its own share of workers (min(cpus, 8), or -j /
-# HERMES_TEST_WORKERS), and every one of them waits for a slot, so concurrent runs (every
-# checkout, vitest included) together never run more test processes than the pool has slots. No pool on CI (one run owns the
-# runner), on Windows (no flock), or for a runner started inside a test (its file holds a slot).
-_WORKER_SLOTS: Optional[tuple[Path, int]] = None
-_slot_wait_noted = threading.Event()
-
-
-def _open_worker_slots() -> Optional[tuple[Path, int]]:
-    if os.environ.get("CI") or os.environ.get("HERMES_TEST_ISOLATION"):
-        return None
-    try:
-        from scripts import worker_slots
-        return worker_slots.open_pool(worker_slots.default_pool_dir()), worker_slots.pool_size()
-    except ImportError:  # Windows: no fcntl
-        return None
-    except OSError as exc:
-        print(f"note: worker-slot pool unavailable ({exc}); running without it", file=sys.stderr)
-        return None
-
-
-@contextlib.contextmanager
-def _worker_slot(label: str):
-    """Hold one pool slot for the life of one pytest process. A killed runner's slots go back
-    with it: they are flock(2)s, released by the kernel when the process exits."""
-    if _WORKER_SLOTS is None:
-        yield
-        return
-    from scripts import worker_slots
-    pool_dir, size = _WORKER_SLOTS
-    started = time.monotonic()
-    fds = worker_slots.acquire(pool_dir, size, 1, f"pid {os.getpid()} ({label})", "", None, report=False)
-    waited = time.monotonic() - started
-    if waited >= worker_slots.REPORT_SECONDS and not _slot_wait_noted.is_set():
-        _slot_wait_noted.set()
-        print(f"note: waited {waited:.0f}s for a worker slot; other test runs hold the pool "
-              f"({pool_dir}):\n{worker_slots.describe_holders(pool_dir, size)}", flush=True)
-    try:
-        yield
-    finally:
-        for fd in fds:
-            os.close(fd)
 
 
 # Default test discovery roots.
@@ -668,7 +622,7 @@ def _run_one_file(
     orphan onto PID 1. This outer timeout exists only to
     bound a pathologically slow or hung file as a whole.
     """
-    with _worker_slot(os.getcwd()):
+    with slots.worker_slot(os.getcwd()):
         file, rc, output, summary, subproc_wall = _run_one_file_once(
             file, pytest_args, repo_root, file_timeout
         )
@@ -680,7 +634,7 @@ def _run_one_file(
     while rc != 0 and attempt < retries:
         attempt += 1
         first_output = output
-        with _worker_slot(os.getcwd()):
+        with slots.worker_slot(os.getcwd()):
             file, rc, output, summary, subproc_wall2 = _run_one_file_once(
                 file, pytest_args, repo_root, file_timeout
             )
@@ -739,6 +693,7 @@ def _run_one_file_once(
     # Every tempfile.* call inside the test process lands in the same per-run root, so the
     # parent's cleanup of ``temproot`` removes them too instead of leaving them in /tmp.
     env["TMPDIR"] = temproot
+    env[slots.WORKER_SLOT_ENV] = "1"
 
     subproc_start = time.monotonic()
     proc, pgid = start_pytest(file, pytest_args, repo_root, env, _runner_scratch_root())
@@ -1473,7 +1428,7 @@ def _dispatch_suite_work(
             sys.modules[__name__], files, args, pytest_passthrough, repo_root, record_result,
         )
         return
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+    with slots.executor(args.jobs) as pool:
         timeout_durations = _load_durations(repo_root)
         futures: list[Future] = []
         for file in _longest_first(files, timeout_durations, repo_root):
@@ -1481,7 +1436,7 @@ def _dispatch_suite_work(
             for unit_args in _file_units(file, args.split_over, pytest_passthrough, repo_root):
                 t0 = time.monotonic()
                 fut = pool.submit(_run_one_file, file, unit_args, repo_root, timeout, args.file_retries)
-                fut.add_done_callback(lambda f, file=file, t0=t0: on_done(file, t0, f))
+                fut.add_done_callback(slots.unless_stopped(lambda f, file=file, t0=t0: on_done(file, t0, f)))
                 futures.append(fut)
         for fut in futures:
             fut.result() if fut.exception() is None else None
@@ -1521,9 +1476,9 @@ def _prepare_process() -> None:
     run holds a lease on its own for its whole lifetime. A runner copied outside a
     checkout (its own tests) has no pm to lease with.
     """
-    global _TEST_ENV_LEASE, _WORKER_SLOTS
+    global _TEST_ENV_LEASE
     _make_stdio_glyph_safe()
-    _WORKER_SLOTS = _open_worker_slots()
+    slots.open_for_run()
     try:
         from pm.operations import hold_generation
         _TEST_ENV_LEASE = hold_generation(Path(sys.prefix))

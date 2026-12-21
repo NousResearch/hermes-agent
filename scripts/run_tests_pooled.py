@@ -26,10 +26,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
+
+from scripts.run_tests import slots
 
 # Strictly ratcheted quarantine: tests that send process-group signals, spawn
 # interactive TTY loops, or intentionally wedge the interpreter in a pooled run.
@@ -254,6 +256,7 @@ def _run_one_batch(
     env = os.environ.copy()
     env["PYTEST_DEBUG_TEMPROOT"] = temproot
     env["TMPDIR"] = temproot
+    env[slots.WORKER_SLOT_ENV] = "1"
     env["HERMES_TEST_POOLED_REPORT"] = str(report_file)
     # The runner's own knob: tests never see it (start_pytest drops it per file too),
     # or a test driving run_tests_launch in-process starts a real fork server.
@@ -268,7 +271,7 @@ def _run_one_batch(
     proc: subprocess.Popen[str] | None = None
     pgid: int | None = None
     # One pool slot per pooled pytest process, as the per-file path takes (run_tests_parallel).
-    with runner_mod._worker_slot(os.getcwd()):
+    with slots.worker_slot(os.getcwd()):
         t0 = time.monotonic()
         try:
             proc, pgid = _start_pooled_subprocess(cmd, repo_root, env)
@@ -500,11 +503,11 @@ def execute_pooled_work(
         work.append((est, "batch", b, b))
     work.sort(key=lambda item: -item[0])
 
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+    with slots.executor(args.jobs) as pool:
         futs: list[tuple[list[Path], Future[list[FileOutcome]]]] = []
         for _, kind, payload, targets in work:
             fut = pool.submit(_exec_isolated if kind == "iso" else _exec_batch, payload)
-            fut.add_done_callback(lambda f, t=targets: _on_done(t, f))
+            fut.add_done_callback(slots.unless_stopped(lambda f, t=targets: _on_done(t, f)))
             futs.append((targets, fut))
         for _, fut in futs:
             fut.result()

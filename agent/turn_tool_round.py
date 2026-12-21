@@ -46,14 +46,6 @@ class ToolRoundVerdict:
     result: Optional[dict[str, Any]] = None
 
 
-def _fill_missing_call_ids(agent: Any, tool_calls: Any) -> None:
-    """Give an id-less call its fallback id on the executable call itself, before the uniqueness pass:
-    staging and dispatch must share one pairing key, or the dispatch recorder skips the call."""
-    for index, tc in enumerate(tool_calls):
-        if not coalesce_tool_call_id(tc):
-            tc.id = agent._deterministic_call_id(tc.function.name, tc.function.arguments, index)
-
-
 def run_tool_round(
     agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any,
     conversation_history: Any, api_call_count: Any, effective_task_id: Any, user_message: Any,
@@ -109,7 +101,6 @@ def run_tool_round(
         prune_native_tool_blocks(provider_data, emitted, assistant_message.tool_calls)
     # Filtering can turn a mixed batch into an all-provider one; re-check the final batch
     # before it is staged (idempotent for already-normalized ids).
-    _fill_missing_call_ids(agent, assistant_message.tool_calls)
     repair_turn_tool_ids(agent, assistant_message, messages)
 
     # Mixed batch: the assistant message keeps EVERY emitted call (each tool_call needs a

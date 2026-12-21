@@ -563,3 +563,35 @@ async def test_private_account_usage_withholds_on_a_non_boolean_value(monkeypatc
     runner, event, fetched, _ = _private_usage_runner(
         monkeypatch, tmp_path, "group", config_text='privacy:\n  private_account_usage: "false"\n')
     assert "direct message" in await runner._handle_usage_command(event()) and fetched == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config_text", [
+    "privacy:\n  private_account_usage: null\n",
+    "privacy:\n  private_account_usage:\n",
+    "privacy: null\n",
+    "privacy:\n",
+    "privacy: private\n",
+    "privacy: [private_account_usage]\n",
+], ids=["null-value", "empty-value", "null-section", "empty-section", "string-section", "list-section"])
+async def test_private_account_usage_withholds_on_a_null_or_malformed_privacy_setting(monkeypatch, tmp_path,
+                                                                                     config_text):
+    """A present but null or malformed setting fails closed in a group; the owner's DM keeps the detail."""
+    runner, event, fetched, _ = _private_usage_runner(monkeypatch, tmp_path, "group", config_text=config_text)
+    result = await runner._handle_usage_command(event())
+    assert "direct message" in result and fetched == [] and "RPM: 50/60" not in result
+
+    runner, event, fetched, _ = _private_usage_runner(monkeypatch, tmp_path, "dm", config_text=config_text)
+    result = await runner._handle_usage_command(event())
+    assert "Plan: Plus" in result and "direct message" not in result and fetched
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config_text", ["privacy: {}\n", "privacy:\n  redact_pii: true\n",
+                                         "privacy:\n  private_account_usage: false\n"],
+                         ids=["empty-mapping", "key-absent", "explicit-false"])
+async def test_private_account_usage_off_or_absent_in_a_privacy_mapping_keeps_group_usage_open(
+        monkeypatch, tmp_path, config_text):
+    runner, event, fetched, _ = _private_usage_runner(monkeypatch, tmp_path, "group", config_text=config_text)
+    result = await runner._handle_usage_command(event())
+    assert "Plan: Plus" in result and "RPM: 50/60" in result and "direct message" not in result and fetched

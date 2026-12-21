@@ -913,10 +913,11 @@ class GatewayStatusCommandsMixin:
         return _AccountView.OWNER if self._is_private_owner_chat(source) else _AccountView.WITHHELD
 
     def _private_account_usage_on(self, source) -> bool:
-        """``privacy.private_account_usage`` of the profile that owns *source*. An absent file or key is
-        off; a config that cannot be read (user file, managed overlay or config backend) or a
-        non-boolean value fails closed (on), so a broken config never exposes account detail in a
-        shared chat."""
+        """``privacy.private_account_usage`` of the profile that owns *source*. An absent file, section
+        or key is off; a config that cannot be read (user file, managed overlay or config backend), a
+        ``privacy`` section that is present but not a mapping (``null`` included) or a present
+        non-boolean value (``null`` included) fails closed (on), so a broken config never exposes
+        account detail in a shared chat."""
         from gateway.run import _gateway_config_home
         from hermes_cli import managed_scope
         from hermes_cli.config_backend import ConfigBackendUnavailable
@@ -929,14 +930,22 @@ class GatewayStatusCommandsMixin:
                 managed_scope.load_managed_config(strict=True)
                 config = load_user_config_effective(_gateway_config_home() / "config.yaml",
                                                     fail_closed=True, backup=False)
-            privacy = config.get("privacy")
-            value = privacy.get("private_account_usage") if isinstance(privacy, dict) else None
+            if "privacy" not in config:
+                return False
+            privacy = config["privacy"]
+            if not isinstance(privacy, dict):
+                logger.warning("privacy section is not a mapping (%s); withholding account usage",
+                               type(privacy).__name__)
+                return True
+            if "private_account_usage" not in privacy:
+                return False
+            value = privacy["private_account_usage"]
         # ConfigBackendUnavailable is a SystemExit, which ``except Exception`` would let escape.
         except (ConfigBackendUnavailable, Exception):  # health: allow BLE001 -- any unreadable config withholds
             logger.warning("privacy.private_account_usage unreadable; withholding account usage", exc_info=True)
             return True
-        if value is None or isinstance(value, bool):
-            return value is True
+        if isinstance(value, bool):
+            return value
         logger.warning("privacy.private_account_usage is not a boolean (%r); withholding account usage", value)
         return True
 

@@ -136,6 +136,18 @@ def test_private_account_usage_fails_closed_on_an_unreadable_config(monkeypatch,
     assert "direct message" in reply("_handle_topup_command") and fetched == []
 
 
+@pytest.mark.parametrize("config_text,withheld", [
+    ("privacy:\n  private_account_usage:\n", True), ("privacy: null\n", True), ("privacy: private\n", True),
+    ("privacy: {}\n", False), ("model: x\n", False),
+], ids=["empty-value", "null-section", "string-section", "empty-mapping", "absent"])
+def test_private_account_usage_billing_withholds_on_a_null_or_malformed_setting(monkeypatch, tmp_path,
+                                                                                config_text, withheld):
+    reply, fetched = _private_billing_stub(monkeypatch, tmp_path, "group", config_text=config_text)
+    text = reply("_handle_billing_command")
+    assert ("direct message" in text) == withheld and ("$12.34" in text) == (not withheld)
+    assert bool(fetched) == (not withheld)
+
+
 _OWNER, _MEMBER = "111", "999"
 
 

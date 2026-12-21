@@ -38,6 +38,7 @@ from ..conversation._store.retirement import _local_conversations, retire_prunab
 from ..conversation._store.sessions import _cwd_prefix_clause, _set_lineage_column_in_transaction
 from ..conversation._store.sql_common import _CONTINUATION_EDGE_SQL, _not_pinned_sql
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
+from ..gateway._hosted_rooms_common import table_columns
 from ..gateway._routes import _sql_session_last_active
 from ._portability import SessionPortability
 from ._retirement import prune_retired_tombstones
@@ -744,7 +745,7 @@ class SQLiteSessionMaintenance(SessionPortability):
 
     def session_projection_digest(self, *, busy_timeout_s: float = 0.05) -> Optional[tuple[tuple[str, ...], bytes]]:
         with translated(), self._store.holder()._read_ctx_with_timeout(busy_timeout_s) as conn:
-            available = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+            available = table_columns(conn, "sessions")
             fields = tuple(field for field in SESSION_PROJECTION_FIELDS if field in available)
             if not fields:
                 return None
@@ -764,7 +765,7 @@ class SQLiteSessionMaintenance(SessionPortability):
             if own_snapshot:
                 conn.execute("BEGIN")
             try:
-                available = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+                available = table_columns(conn, "sessions")
                 if "id" not in available:
                     return None
                 fields = tuple(col for col in SESSION_PROJECTION_FIELDS if col in available)
@@ -838,7 +839,7 @@ def _fingerprints_by_id(tuples: sqlite3.Cursor, columns: str, fields: tuple[str,
 
 
 def _change_window(
-    conn: sqlite3.Connection, fields: tuple[str, ...], available: set[str], named_ids: Collection[str],
+    conn: sqlite3.Connection, fields: tuple[str, ...], available: frozenset[str], named_ids: Collection[str],
     since_revision: Optional[int], max_rows: int, max_outside: int, touched_only: bool = False,
 ) -> Optional[SessionChangeWindow]:
     has_branch_col = "model_config" in available

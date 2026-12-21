@@ -122,19 +122,42 @@ def _read_rows(holder: StoreHolder, sql: str, params=()) -> list:
         return fetch_rows(conn, sql, params)
 
 
+def _copy_session_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    copied: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        for key, value in item.items():
+            if isinstance(value, list):
+                item[key] = list(value)
+            elif isinstance(value, dict):
+                item[key] = dict(value)
+        copied.append(item)
+    return copied
+
+
 def distinct_session_cwds(holder: StoreHolder, include_archived: bool = False) -> list[dict[str, Any]]:
     """Distinct non-empty session cwds with usage stats, for repo discovery. Aggregates
     across ALL history; children/branches count (a worktree session is a real
     workspace signal)."""
-    where = "cwd IS NOT NULL AND TRIM(cwd) != ''"
-    if not include_archived:
-        where += " AND archived = 0"
-    rows = _read_rows(holder,
-        "SELECT cwd AS cwd, COUNT(*) AS sessions, MAX(COALESCE(ended_at, started_at, 0)) AS last_active "
-        f"FROM sessions WHERE {where} GROUP BY cwd"
+    def _compute() -> list[dict[str, Any]]:
+        where = "cwd IS NOT NULL AND TRIM(cwd) != ''"
+        if not include_archived:
+            where += " AND archived = 0"
+        rows = _read_rows(holder,
+            "SELECT cwd AS cwd, COUNT(*) AS sessions, MAX(COALESCE(ended_at, started_at, 0)) AS last_active "
+            f"FROM sessions WHERE {where} GROUP BY cwd"
+        )
+        return [{"cwd": r["cwd"], "sessions": int(r["sessions"] or 0), "last_active": float(r["last_active"] or 0)}
+                for r in rows]
+
+    cached_read = getattr(holder, "_cached_read", None)
+    if cached_read is None:
+        return _compute()
+    return cached_read(
+        ("distinct_session_cwds", bool(include_archived)),
+        _compute,
+        copy_result=lambda rows: [dict(r) for r in rows],
     )
-    return [{"cwd": r["cwd"], "sessions": int(r["sessions"] or 0), "last_active": float(r["last_active"] or 0)}
-            for r in rows]
 
 
 def list_cron_job_runs(holder: StoreHolder, job_id: str, limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:

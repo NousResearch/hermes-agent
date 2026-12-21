@@ -4010,9 +4010,9 @@ def compress_context(
     effect_messages_before = _snapshot_compression_effect_input(messages_before_compression, verbatim_tail)
     _commit_fence_entered = False
     try:
-        # Capture the verdict before rotation callbacks reset compressor fields on rebind.
+        # Read before rotation callbacks reset these. No progress latch = plugin engine (#103355): the check below vets it.
         _compression_made_progress, _compression_used_fallback, _compression_feasibility_skip = (
-            bool(getattr(agent.context_compressor, name, False))
+            bool(getattr(agent.context_compressor, name, name == "_last_compression_made_progress"))
             for name in ("_last_compression_made_progress", "_last_summary_fallback_used", "_last_feasibility_skip")
         )
         if _candidate_rejected(

@@ -169,6 +169,7 @@ def record_response_usage(
             # pending verdict so later readings aren't charged to it and
             # preflight deferral isn't latched indefinitely.
             compressor.update_from_response({})
+            compressor._verify_compaction_cleared_threshold = False
         _note_usage_less = getattr(compressor, "note_usage_less_response", None)
         if callable(_note_usage_less):
             _note_usage_less()
@@ -212,6 +213,9 @@ def record_response_usage(
         getattr(compressor, "_verify_compaction_cleared_threshold", False)
     )
     compressor.update_from_response(usage_dict)
+    # One-shot for plugin engines too: their update_from_response() knows nothing of this private
+    # latch, and a sticky one would refund an ineffective attempt later (#11529).
+    compressor._verify_compaction_cleared_threshold = False
     # Usage-anchored accounting: snapshot exact provider usage against the durable
     # transcript (main-loop ONLY; MoA uses pre-fold aggregator usage). The display meter
     # anchors on the turn's FIRST response: later same-turn responses inflate

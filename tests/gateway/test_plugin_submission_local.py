@@ -1,5 +1,6 @@
 """Local plugin receipts follow the creation owner while pinning the current transcript."""
 import asyncio
+import json
 import threading
 from contextlib import asynccontextmanager
 
@@ -52,6 +53,20 @@ def reset_params(authority, ref):
                 expected_generation=row['runtime_generation'], operation='reset', payload={})
 
 
+async def admit_base_receipt(runner, authority, identity, text):
+    from gateway.platforms.event import MessageEvent
+
+    legacy_identity = json.dumps(['plugin', 'receipt-probe', identity['session_key'], identity['request_id']],
+                                 separators=(',', ':'))
+    entry = runner.session_store.lookup_by_session_key(identity['session_key'])
+    source = next(live.source for live in authority.sessions.values() if live.route == identity['session_key'])
+    event = MessageEvent(text=text, source=source, message_id=legacy_identity, internal=True,
+                         allow_gateway_control=False,
+                         metadata={'gateway_session_key': identity['session_key'],
+                                   'gateway_session_id': entry.session_id})
+    return await authority.admit_automation(runner._adapter_for_source(source), event, legacy_identity)
+
+
 @pytest.mark.asyncio
 async def test_fresh_local_binding_after_reset_can_recover_and_observe_its_receipt(local_submission):
     from gateway.session_mutations import mutate_session
@@ -79,6 +94,66 @@ async def test_fresh_local_binding_after_reset_can_recover_and_observe_its_recei
                   outcome='completed', result={'result': {'final_response': 'done'}})
     final = await asyncio.to_thread(ctx.submission_status, **fresh)
     assert final['status'] == 'terminal' and final['result']['final_response'] == 'done'
+
+
+@pytest.mark.asyncio
+async def test_upgrade_recovers_legacy_created_after_local_reset(local_submission):
+    from gateway.session_mutations import mutate_session
+
+    ctx, runner, authority, actor, ref, identity = local_submission
+    reset = await mutate_session(authority, actor, ref, reset_params(authority, ref))
+    fresh = {**identity, 'expected_session_id': reset['target_session_id']}
+    old = await admit_base_receipt(runner, authority, fresh, 'legacy local work')
+
+    repeated = await asyncio.to_thread(ctx.submit_message, 'legacy local work', **fresh)
+    observed = await asyncio.to_thread(ctx.submission_status, **fresh)
+    assert repeated['admission_id'] == observed['admission_id'] == old.admission_id
+    rows = authority.persistence.admissions.list(session_id=ref.session_id, pending_only=False)
+    assert len([row for row in rows if row.payload.get('text') == 'legacy local work']) == 1
+    cancelled = await asyncio.to_thread(ctx.control_submission, 'cancel', **fresh,
+                                        authority_epoch=observed['authority_epoch'])
+    assert cancelled['control'] == {'action': 'cancel', 'status': 'accepted', 'delivery': 'none'}
+    assert (await asyncio.to_thread(ctx.submission_status, **fresh))['outcome'] == 'cancelled'
+
+
+@pytest.mark.asyncio
+async def test_upgrade_does_not_replay_local_legacy_receipt_from_before_reset(local_submission):
+    from gateway.session_mutations import mutate_session
+
+    ctx, runner, authority, actor, ref, identity = local_submission
+    old = await admit_base_receipt(runner, authority, identity, 'legacy across reset')
+    reset = await mutate_session(authority, actor, ref, reset_params(authority, ref))
+    fresh = {**identity, 'expected_session_id': reset['target_session_id']}
+
+    observed = await asyncio.to_thread(ctx.submission_status, **fresh)
+    assert observed['status'] == 'refused' and observed['error'] == 'not_found'
+    repeated = await asyncio.to_thread(ctx.submit_message, 'legacy across reset', **fresh)
+    assert repeated['ok'] and repeated['admission_id'] != old.admission_id
+    rows = authority.persistence.admissions.list(session_id=ref.session_id, pending_only=False)
+    assert len([row for row in rows if row.payload.get('text') == 'legacy across reset']) == 2
+
+
+@pytest.mark.asyncio
+async def test_upgrade_recovers_local_legacy_receipt_after_compression(local_submission):
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+
+    ctx, runner, authority, _, ref, identity = local_submission
+    old = await admit_base_receipt(runner, authority, identity, 'legacy compressed work')
+    child = ref.session_id + '-compressed'
+    authority.persistence.lineage.publish_compression_child(
+        ref.session_id, CompressionChild(session_id=child, source='local'),
+        [NewMessage.from_live({'role': 'user', 'content': 'summary'})], require_compression_lease=False)
+    runner.session_store.advance_compression_session(identity['session_key'], ref.session_id, child)
+    current = runner.session_store.lookup_by_session_key(identity['session_key'])
+    fresh = {**identity, 'expected_session_id': current.session_id}
+
+    repeated = await asyncio.to_thread(ctx.submit_message, 'legacy compressed work', **fresh)
+    observed = await asyncio.to_thread(ctx.submission_status, **fresh)
+    assert repeated['admission_id'] == observed['admission_id'] == old.admission_id
+    cancelled = await asyncio.to_thread(ctx.control_submission, 'cancel', **fresh,
+                                        authority_epoch=observed['authority_epoch'])
+    assert cancelled['control'] == {'action': 'cancel', 'status': 'accepted', 'delivery': 'none'}
 
 
 @pytest.mark.asyncio

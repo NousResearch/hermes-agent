@@ -197,7 +197,12 @@ async def _find_request(store, authority, request, owner, conversation_scope, id
     # creates a new root, while compression keeps the same logical owner.
     row = await asyncio.to_thread(store.admissions.find, principal_id=principal_id,
                                   session_id=owner, request_id=request.legacy_identity)
-    if row is not None and authority.logical_owner(row.target_session_id) == conversation_scope:
+    descriptor = row.payload.get('local_automation_v1') if row is not None else None
+    # Local admissions live in a stable FIFO owner across reset; their payload keeps the
+    # transcript target that identifies which reset/compression lineage actually received them.
+    transcript_id = descriptor.get('target') if isinstance(descriptor, dict) else None
+    transcript_id = transcript_id or (row.target_session_id if row is not None else None)
+    if row is not None and authority.logical_owner(transcript_id) == conversation_scope:
         return row
     return None
 

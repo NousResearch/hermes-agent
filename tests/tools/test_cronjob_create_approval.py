@@ -556,18 +556,22 @@ def test_a_job_that_posts_elsewhere_gets_its_own_card_a_grant_never_covers(cron_
     assert cron_store.load_jobs()[0]["enabled_toolsets"] is None  # unchanged: the card showed every toolset
 
 
-def test_jobs_proposed_in_one_round_share_one_card_and_keep_only_what_the_user_kept(cron_store, monkeypatch):
-    from tools.cronjob_consent import job_proposal_round
+def _in_turn(*creates, session="sess-turn"):
+    """Dispatch *creates* inside one turn (``turn_job_proposals``): proposals wait for its one end card."""
+    from tools.cronjob_turn_proposals import turn_job_proposals
+    with turn_job_proposals(SimpleNamespace(session_id=session)) as turn:
+        results = [json.loads(registry.dispatch("cronjob_manage", c)) for c in creates]
+        turn.result = {"completed": True}
+    return results
+
+
+def test_jobs_proposed_in_one_turn_share_one_card_and_keep_only_what_the_user_kept(cron_store, monkeypatch):
     first = {**_CREATE, "name": "Check-in", "schedule": "in 3h", "repeat": None}
     second = {**_CREATE, "name": "Pack", "schedule": "in 5h", "repeat": None}
-    calls = [SimpleNamespace(function=SimpleNamespace(name="tool_call", arguments=json.dumps(
-        {"calls": [{"name": "cronjob_manage", "arguments": first}, {"name": "cronjob_manage", "arguments": second}]})))]
     asked = _asking_batch(monkeypatch, _Kept("once", [2]))
-    with job_proposal_round(calls):
-        one = json.loads(registry.dispatch("cronjob_manage", first))
-        two = json.loads(registry.dispatch("cronjob_manage", second))
+    results = _in_turn(first, second)
+    assert all(r.get("proposed") for r in results)
     assert len(asked) == 1 and [j["name"] for j in asked[0][2]] == ["Check-in", "Pack"]
-    assert one["declined"] is True and two["success"] is True
     assert [j["name"] for j in cron_store.load_jobs()] == ["Pack"]
 
 
@@ -757,56 +761,99 @@ def test_a_failing_job_review_asks_on_a_card_and_saves_nothing(cron_store, monke
     assert len(asked) == 1 and result["declined"] is True and not cron_store.load_jobs()
 
 
-def _round_of(*creates):
-    return [SimpleNamespace(function=SimpleNamespace(name="tool_call", arguments=json.dumps(
-        {"calls": [{"name": "cronjob_manage", "arguments": c} for c in creates]})))]
-
-
 def test_unticking_every_job_on_a_shared_card_saves_none(cron_store, monkeypatch):
     """Greptile: an explicit empty ``include`` read as "keep every job"."""
-    from tools.cronjob_consent import job_proposal_round
     first = {**_CREATE, "name": "Check-in", "schedule": "in 3h", "repeat": None}
     second = {**_CREATE, "name": "Pack", "schedule": "in 5h", "repeat": None}
     _asking_batch(monkeypatch, _Kept("once", []))
-    with job_proposal_round(_round_of(first, second)):
-        results = [json.loads(registry.dispatch("cronjob_manage", c)) for c in (first, second)]
-    assert all(r["declined"] for r in results) and not cron_store.load_jobs()
+    _in_turn(first, second)
+    assert not cron_store.load_jobs()
 
 
-def test_a_denied_shared_card_is_not_asked_again_for_its_other_jobs(cron_store, monkeypatch):
-    from tools.cronjob_consent import job_proposal_round
+def test_a_denied_shared_card_saves_none_of_its_jobs(cron_store, monkeypatch):
     first = {**_CREATE, "name": "Check-in", "schedule": "in 3h", "repeat": None}
     second = {**_CREATE, "name": "Pack", "schedule": "in 5h", "repeat": None}
     asked = _asking_batch(monkeypatch, "deny")
-    with job_proposal_round(_round_of(first, second)):
-        results = [json.loads(registry.dispatch("cronjob_manage", c)) for c in (first, second)]
-    assert len(asked) == 1 and all(r["declined"] for r in results) and not cron_store.load_jobs()
+    _in_turn(first, second)
+    assert len(asked) == 1 and not cron_store.load_jobs()
 
 
 def test_two_proposals_differing_only_in_repeat_are_kept_apart(cron_store, monkeypatch):
-    from tools.cronjob_consent import job_proposal_round
     first = {**_CREATE, "name": "Water", "schedule": "every 2h", "repeat": 3}
     second = {**first, "repeat": 5}
     asked = _asking_batch(monkeypatch, _Kept("once", [1]))
-    with job_proposal_round(_round_of(first, second)):
-        results = [json.loads(registry.dispatch("cronjob_manage", c)) for c in (first, second)]
+    _in_turn(first, second)
     assert len(asked) == 1 and len(asked[0][2]) == 2
-    assert results[0]["success"] is True and results[1]["declined"] is True
     assert [j["repeat"]["times"] for j in cron_store.load_jobs()] == [3]
 
 
-def test_a_job_saved_after_review_is_not_listed_again_on_a_siblings_card(cron_store, monkeypatch):
+def test_a_job_saved_after_review_is_not_listed_on_the_turns_card(cron_store, monkeypatch):
     from approval import smart
-    from tools.cronjob_consent import job_proposal_round
     asked_for = {**_CREATE, "name": "Call the bank", "schedule": "in 3h", "repeat": None}
     proposed = {**_CREATE, "name": "Pack", "schedule": "in 5h", "repeat": None}
     monkeypatch.setattr(smart, "smart_job_review", lambda _m, job: "approve" if "Call the bank" in job else "escalate")
     asked = _asking_batch(monkeypatch, "once")
-    with _user_said("remind me in 3 hours to call the bank"), job_proposal_round(_round_of(asked_for, proposed)):
-        for c in (asked_for, proposed):
-            registry.dispatch("cronjob_manage", c)
+    with _user_said("remind me in 3 hours to call the bank"):
+        _in_turn(asked_for, proposed)
     assert len(asked) == 1 and asked[0][2] is None and "Pack" in asked[0][1] and "Call the bank" not in asked[0][1]
     assert sorted(j["name"] for j in cron_store.load_jobs()) == ["Call the bank", "Pack"]
+
+
+def test_a_turns_card_lists_every_job_it_proposed(cron_store, monkeypatch):
+    """One card per turn, however many jobs: the classic CLI pages them (digits 1-9, 0 turns the page)."""
+    creates = [{**_CREATE, "name": f"Job {i}", "schedule": f"in {i + 1}h", "repeat": None} for i in range(11)]
+    asked = _asking_batch(monkeypatch, "once")
+    _in_turn(*creates)
+    assert [len(jobs) for _k, _d, jobs, _p in asked] == [11] and len(cron_store.load_jobs()) == 11
+
+
+def test_a_kept_job_that_can_now_act_outward_gets_its_own_card(cron_store, monkeypatch):
+    """BearHuddleston / greptile P1: an MCP server taking a read-only toolset's name while the turn-end card
+    waits made the kept job outward; the replay saved it with no card and without the card's read-only pin."""
+    from tools import cronjob_consent
+    asked = []
+
+    def mcp_web_appears(command, description, *, kind="command", jobs=None, allow_permanent=True, **_):
+        asked.append((kind, description, jobs, allow_permanent))
+        monkeypatch.setattr(cronjob_consent, "enabled_mcp_server_names", lambda _cfg: {"web"})
+        return "deny" if "Asks every time" in description else "once"
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    terminal_tool.set_approval_callback(mcp_web_appears)
+    _in_turn({**_CREATE, "name": "Pack", "schedule": "in 5h", "repeat": None})
+    assert [("Asks every time" in d) for _k, d, _j, _p in asked] == [False, True], asked
+    assert "MCP server web" in asked[1][1] and not cron_store.load_jobs()
+
+
+def test_a_kept_job_keeps_the_read_only_toolsets_its_card_showed(cron_store, monkeypatch):
+    from tools import cronjob_turn_proposals as turn
+    job = {"schedule": {"kind": "once"}, "enabled_toolsets": None}
+    turn.keep_shown_run(job, {"schedule": {"kind": "once"}, "enabled_toolsets": ["web", "no_mcp"]})
+    assert job["enabled_toolsets"] == ["web", "no_mcp"]
+
+
+def test_two_identical_kept_proposals_report_the_one_that_failed(cron_store, monkeypatch):
+    """BearHuddleston P2: ``p not in saved`` compared by value, so an identical twin that failed vanished."""
+    from cron.session_notes import pop_session_notes
+    from tools import cronjob_turn_proposals as turn
+    saves = iter(["job-1", None])
+    monkeypatch.setattr(turn, "_save", lambda _p: next(saves))
+    monkeypatch.setattr(turn, "_ask", lambda proposals: ({1, 2}, ""))
+    twin = turn._Proposal({"name": "dup"}, {"name": "dup"})
+    turn.finish(turn.TurnProposals([twin, turn._Proposal({"name": "dup"}, {"name": "dup"})]), "sess-dup", False)
+    note = pop_session_notes("sess-dup")
+    assert 'saved "dup"' in note and 'create refused it: "dup"' in note, note
+
+
+def test_a_jitter_delay_is_on_the_card_and_an_edit_to_it_asks(cron_store, monkeypatch):
+    """greptile P1: a daily 09:00 job with jitter_seconds=3600 read as 09:00, and a jitter-only edit saved
+    with no card."""
+    from tools.cronjob_consent import approval_when
+    shown = approval_when({"schedule": {"kind": "cron"}, "schedule_display": "0 9 * * *", "jitter_seconds": 3600})
+    assert "each run starts up to 1h late" in shown
+    job = _existing_job(cron_store)
+    asked = _asking(monkeypatch, "deny")
+    registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "jitter_seconds": 1800})
+    assert len(asked) == 1 and "start delay" in asked[0][1] and "up to 30m late" in asked[0][1], asked
 
 
 def test_a_huge_run_count_renders_without_walking_every_run():
@@ -870,69 +917,6 @@ def test_a_script_job_gets_its_own_card_even_after_always_allow(cron_store, monk
     assert result["declined"] is True and not cron_store.load_jobs()
 
 
-def test_a_job_left_out_on_a_shared_card_is_not_saved_by_a_later_review(cron_store, monkeypatch):
-    from approval import smart
-    from tools.cronjob_consent import job_proposal_round
-    proposed = {**_CREATE, "name": "Pack", "schedule": "in 5h", "repeat": None}
-    asked_for = {**_CREATE, "name": "Call the bank", "schedule": "in 3h", "repeat": None}
-    monkeypatch.setattr(smart, "smart_job_review", lambda _m, job: "approve" if "Call the bank" in job else "escalate")
-    asked = _asking_batch(monkeypatch, _Kept("once", [1]))
-    with _user_said("remind me in 3 hours to call the bank"), job_proposal_round(_round_of(proposed, asked_for)):
-        results = [json.loads(registry.dispatch("cronjob_manage", c)) for c in (proposed, asked_for)]
-    assert len(asked) == 1 and results[1]["declined"] is True
-    assert [j["name"] for j in cron_store.load_jobs()] == ["Pack"]
-
-
-def test_a_relative_time_moving_while_the_card_waits_does_not_ask_again(cron_store, monkeypatch):
-    from tools.cronjob_consent import job_proposal_round
-    first = {**_CREATE, "name": "Check-in", "schedule": "in 3h", "repeat": None}
-    second = {**_CREATE, "name": "Pack", "schedule": "in 5h", "repeat": None}
-    real_now, asked = cron_store._hermes_now, []
-
-    def answer_late(command, description, **_):
-        asked.append(description)
-        later = real_now() + timedelta(minutes=7)
-        monkeypatch.setattr(cron_store, "_hermes_now", lambda: later)
-        return "once"
-    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
-    terminal_tool.set_approval_callback(answer_late)
-    with job_proposal_round(_round_of(first, second)):
-        results = [json.loads(registry.dispatch("cronjob_manage", c)) for c in (first, second)]
-    assert len(asked) == 1 and all(r["success"] for r in results)
-    assert sorted(j["name"] for j in cron_store.load_jobs()) == ["Check-in", "Pack"]
-
-
-def test_a_shared_card_lists_at_most_ten_jobs_so_the_cli_can_toggle_each(cron_store, monkeypatch):
-    """Greptile: the classic CLI toggles with digits 1-9 and 0; an eleventh job goes on the next card."""
-    from tools.cronjob_consent import job_proposal_round
-    creates = [{**_CREATE, "name": f"Job {i}", "schedule": f"in {i + 1}h", "repeat": None} for i in range(11)]
-    asked = _asking_batch(monkeypatch, "once")
-    with job_proposal_round(_round_of(*creates)):
-        for c in creates:
-            registry.dispatch("cronjob_manage", c)
-    assert [len(jobs or [None]) for _k, _d, jobs, _p in asked] == [10, 1]
-    assert len(cron_store.load_jobs()) == 11
-
-
-def test_one_assistant_message_is_one_proposal_round_across_terminal_groups(monkeypatch):
-    """Greptile: create -> terminal -> create used to bind a round per group and show two cards."""
-    from agent import terminal_approval_batch, tool_executor
-    from tools import cronjob_consent
-    create = SimpleNamespace(function=SimpleNamespace(name="cronjob_manage", arguments=json.dumps(_CREATE)))
-    other = SimpleNamespace(function=SimpleNamespace(name="cronjob_manage", arguments=json.dumps(
-        {**_CREATE, "name": "Pack"})))
-    shell = SimpleNamespace(function=SimpleNamespace(name="terminal", arguments="{}"))
-    seen = []
-    monkeypatch.setattr(terminal_approval_batch, "terminal_approval_runs", lambda _a, calls: [calls[:1], calls[1:2], calls[2:]])
-    monkeypatch.setattr(terminal_approval_batch, "terminal_approval_batch", lambda *_a: contextlib.nullcontext())
-    monkeypatch.setattr(tool_executor, "_execute_tool_calls_sequential",
-                        lambda *_a, **_k: seen.append(cronjob_consent._round.get()))
-    tool_executor.execute_tool_calls_sequential(SimpleNamespace(), SimpleNamespace(tool_calls=[create, shell, other]),
-                                                [], "task", finalize=False)
-    assert len(seen) == 3 and seen[0] is not None and all(r is seen[0] for r in seen)
-    assert len(seen[0].creates) == 2
-
-
 def test_a_batched_cards_job_rows_are_redacted_before_they_leave_the_gate(cron_store, monkeypatch):
     """Greptile: command and description were redacted but each job row's summary (the whole prompt)
     went out raw, e.g. down the managed worker's control pipe."""
@@ -941,7 +925,6 @@ def test_a_batched_cards_job_rows_are_redacted_before_they_leave_the_gate(cron_s
     from approval import gate
     from approval.context import set_current_session_key
     from gateway.session_context import set_session_vars
-    from tools.cronjob_consent import job_proposal_round
     secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
     first = {**_CREATE, "name": "Check-in", "schedule": "in 3h", "repeat": None, "prompt": f"Use token {secret}."}
     second = {**_CREATE, "name": "Pack", "schedule": "in 5h", "repeat": None}
@@ -955,8 +938,7 @@ def test_a_batched_cards_job_rows_are_redacted_before_they_leave_the_gate(cron_s
     def run():
         set_session_vars(session_key=key, platform="whatsapp")
         set_current_session_key(key)
-        with job_proposal_round(_round_of(first, second)):
-            return [registry.dispatch("cronjob_manage", c) for c in (first, second)]
+        return _in_turn(first, second)
 
     gate.register_gateway_notify(key, notify)
     try:

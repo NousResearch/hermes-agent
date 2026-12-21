@@ -1495,12 +1495,13 @@ def _(rid, params: dict) -> dict:
         session = _approval_respond_session_fallback(params)
         if session is None:
             return err
-    return _approval_reply(
-        rid, "resolved",
-        lambda a: a.resolve_gateway_approval(
+    def settle(_gate) -> int:  # a malformed or out-of-range job selection settles nothing (5004)
+        from approval.schedule_card import resolve_checked  # health: allow PLC0415 -- approval loads at first answer
+        return resolve_checked(
             session["session_key"], params.get("choice", "deny"),
             resolve_all=params.get("all", False), request_id=params.get("request_id"),
-            **_approval_contract.approval_answer(params)))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            **_approval_contract.approval_answer(params))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    return _approval_reply(rid, "resolved", settle)
 
 
 @method("approval.save_rule")

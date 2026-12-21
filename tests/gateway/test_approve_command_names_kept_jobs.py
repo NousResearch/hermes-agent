@@ -9,7 +9,7 @@ import pytest
 from tests.gateway.test_approval_answer_slash_gate import ADMIN, _clean_state, _event, _runner  # _clean_state: autouse fixture
 
 
-def _job_card(monkeypatch):
+def _job_card(monkeypatch, request_id="r1", jobs=None):
     from gateway.session_context import clear_session_vars, set_session_vars
     from approval import gate
     from approval.gateway_wait import _ApprovalEntry
@@ -19,8 +19,9 @@ def _job_card(monkeypatch):
     tokens = set_session_vars(platform="telegram", chat_type="dm", user_id=ADMIN, user_name="Req", session_key=key)
     try:
         entry = _ApprovalEntry({"command": "<cronjob_manage>", "description": "Schedule these 2 jobs", "kind": "schedule",
-                                "request_id": "r1", "jobs": [{"index": 1, "name": "Online check-in", "summary": "a"},
-                                                             {"index": 2, "name": "Pack", "summary": "b"}]})
+                                "request_id": request_id,
+                                "jobs": jobs or [{"index": 1, "name": "Online check-in", "summary": "a"},
+                                                 {"index": 2, "name": "Pack", "summary": "b"}]})
     finally:
         clear_session_vars(tokens)
     entry.card_deny_only = False
@@ -73,3 +74,30 @@ def test_typed_approve_naming_a_job_the_card_lacks_answers_nothing(monkeypatch):
     runner, entry = _job_card(monkeypatch)
     reply = asyncio.run(runner._handle_approve_command(_event(ADMIN, "/approve 3")))
     assert entry.result is None and "3" in reply, reply
+
+
+def test_typed_approve_with_numbers_refuses_while_two_job_cards_wait(monkeypatch):
+    """BearHuddleston P2: ``/approve all 3`` applied job 3 to every card, settling a 2-job card with none."""
+    runner, first = _job_card(monkeypatch)
+    _r, second = _job_card(monkeypatch, "r2", [{"index": i, "name": f"B{i}", "summary": "x"} for i in range(1, 5)])
+    reply = asyncio.run(runner._handle_approve_command(_event(ADMIN, "/approve all 3")))
+    assert first.result is None and second.result is None and "2 cards are waiting" in reply, reply
+
+
+@pytest.mark.parametrize("answer", [{"include": ["1", "3"]}, {"include": "1,3"}, {"include": [True]}])
+def test_a_malformed_job_selection_from_an_app_is_refused_not_guessed(answer):
+    """BearHuddleston P2: ``["1", "3"]`` read as "keep none" and ``"1,3"`` as "keep every job"."""
+    from tui_gateway.contracts.approval_answer import approval_answer
+    with pytest.raises(ValueError):
+        approval_answer(answer)
+    assert approval_answer({}) == {} and approval_answer({"include": []}) == {"include": []}
+
+
+def test_an_app_answer_naming_a_job_the_card_lacks_settles_nothing(monkeypatch):
+    from approval.schedule_card import resolve_checked
+    runner, entry = _job_card(monkeypatch)
+    key = runner._session_key_for_source(_event(ADMIN, "").source)
+    with pytest.raises(ValueError):
+        resolve_checked(key, "once", request_id="r1", include=[1, 3])
+    assert entry.result is None
+    assert resolve_checked(key, "once", request_id="r1", include=[2]) == 1 and entry.include == [2]

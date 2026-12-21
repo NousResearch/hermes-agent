@@ -113,6 +113,7 @@ gateway:
     kept_jobs: "已保留全部 {count} 项任务：{names}。"
     kept_some_jobs: "已保留 {total} 项中的 {kept} 项任务：{names}。"
     no_such_jobs: "这张卡片没有第 {numbers} 项任务；未作任何回复。"
+    jobs_need_one_card: "数字只能选择一张卡片上的任务，目前有 {count} 张卡片在等待。请逐张回复，或使用不带数字的 /approve。"
     once_singular: "✅ 命令已批准。代理正在恢复…"
     once_plural: "✅ 命令已批准（{count} 条命令）。代理正在恢复…"
     session_singular: "✅ 命令已批准（本次会话内允许该模式）。代理正在恢复…"

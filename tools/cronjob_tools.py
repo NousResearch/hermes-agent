@@ -795,8 +795,6 @@ def _action_create(a: dict[str, Any]) -> str:
         _partial = exc.to_dict()
         return tool_error(_partial.pop("error"), success=False, **_partial)
     except consent.ScheduleDeclined as declined:
-        if isinstance(declined, consent._Collected):
-            raise
         return declined.args[0]
     _create_message = " ".join(filter(None, (f"Cron job '{job['name']}' created.",
         "Created PAUSED — resume to schedule, or explicitly run now." if not job.get("enabled", True) else None,
@@ -1230,8 +1228,6 @@ def cronjob(
         if handler is None:
             return tool_error(f"Unknown cron action '{action}'", success=False)
         return handler(job, a)
-    except consent._Collected:  # a sibling dry run (``consent._dry_run``) wants the record, not a result
-        raise
     except Exception as e:
         return tool_error(str(e), success=False)
 

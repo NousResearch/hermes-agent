@@ -113,6 +113,7 @@ gateway:
     kept_jobs: "Mind a(z) {count} feladat megmaradt: {names}."
     kept_some_jobs: "{total} feladatból {kept} megmaradt: {names}."
     no_such_jobs: "A kártyán nincs {numbers}. feladat; semmi sem lett megválaszolva."
+    jobs_need_one_card: "A számok egy kártya feladatait választják ki, és {count} kártya vár. Válaszolj külön minden kártyára, vagy használd a /approve parancsot számok nélkül."
     once_singular: "✅ Parancs jóváhagyva. Az ügynök folytatja..."
     once_plural: "✅ Parancsok jóváhagyva ({count} parancs). Az ügynök folytatja..."
     session_singular: "✅ Parancs jóváhagyva (minta jóváhagyva ehhez a munkamenethez). Az ügynök folytatja..."

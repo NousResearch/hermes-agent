@@ -13,11 +13,15 @@ def deny_reason(answer: dict) -> dict:
 
 def approval_answer(answer: dict) -> dict:
     """The deny ``reason`` and, on a batched schedule card, ``include``: the 1-based jobs to keep. An
-    absent ``include`` keeps every job on this wire; an empty list keeps none."""
-    include = answer.get("include")
-    kept = ({"include": [i for i in include if isinstance(i, int) and not isinstance(i, bool)]}
-            if isinstance(include, list) else {})
-    return {**deny_reason(answer), **kept}
+    absent ``include`` keeps every job on this wire; an empty list keeps none. Anything else raises
+    ``ValueError`` before any approval is settled."""
+    if "include" not in answer or answer["include"] is None:
+        return deny_reason(answer)
+    include = answer["include"]
+    # A malformed selection is refused, never read as "every job" (a string) or "none" (string items).
+    if not isinstance(include, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in include):
+        raise ValueError("include must be a list of 1-based job numbers")
+    return {**deny_reason(answer), "include": include}
 
 
 def redacted(payload: dict) -> dict:

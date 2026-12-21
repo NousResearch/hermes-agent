@@ -67,9 +67,10 @@ def replaying() -> Optional[dict]:
 
 
 def keep_shown_run(job: dict[str, Any], shown: dict[str, Any]) -> None:
-    """Give the replayed *job* the run time its card showed. A relative schedule (\"in 3h\") parsed again at
-    save would move by the whole wait; the record the card listed is the one the user kept."""
-    for key in ("schedule", "schedule_display", "next_run_at"):
+    """Give the replayed *job* the run time and toolsets its card showed. A relative schedule ("in 3h")
+    parsed again at save would move by the whole wait, and a rebuilt job can lose the read-only pin the card
+    listed; the record the card listed is the one the user kept."""
+    for key in ("schedule", "schedule_display", "next_run_at", "enabled_toolsets"):
         if key in shown:
             job[key] = shown[key]
 
@@ -157,9 +158,9 @@ def finish(turn: TurnProposals, session_id: str, interrupted: bool) -> None:
                                      f"you proposed were dropped and nothing was saved: {_names(proposals)}.")
         return
     kept, refusal = _ask(proposals)
-    saved = [p for i, p in enumerate(proposals, 1) if i in kept and _save(p)]
-    left = [p for i, p in enumerate(proposals, 1) if i not in kept]
-    failed = [p for i, p in enumerate(proposals, 1) if i in kept and p not in saved]
+    saved, left, failed = [], [], []  # by position: two identical proposals are still two jobs
+    for i, p in enumerate(proposals, 1):
+        (left if i not in kept else saved if _save(p) else failed).append(p)
     parts = [f"saved {_names(saved)}" if saved else "", f"left out {_names(left)}" if left else "",
              f"not saved, its first run passed or create refused it: {_names(failed)}" if failed else ""]
     note = "; ".join(part for part in parts if part)

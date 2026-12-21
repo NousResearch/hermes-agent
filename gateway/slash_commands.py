@@ -1552,7 +1552,10 @@ class GatewaySlashCommandsMixin(
         cards = pending_gateway_approvals(session_key, request_ids)
         include = _job_selection(args)
         if include is not None:
-            total = max((len(card.get("jobs") or ()) for card in cards), default=0)
+            job_cards = [card for card in cards if card.get("jobs")]
+            if len(job_cards) > 1:  # numbers name the jobs of ONE card: never every pending card's
+                return t("gateway.approve.jobs_need_one_card", count=len(job_cards))
+            total = len(job_cards[0]["jobs"]) if job_cards else 0
             missing = [i for i in include if not 1 <= i <= total]
             if missing or not total:
                 return t("gateway.approve.no_such_jobs", numbers=", ".join(map(str, missing or include)))

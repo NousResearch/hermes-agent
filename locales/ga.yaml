@@ -113,6 +113,7 @@ gateway:
     kept_jobs: "Coinníodh na {count} jab ar fad: {names}."
     kept_some_jobs: "Coinníodh {kept} as {total} jab: {names}."
     no_such_jobs: "Níl jab {numbers} ar an gcárta sin; níor freagraíodh aon rud."
+    jobs_need_one_card: "Roghnaíonn uimhreacha jabanna ar chárta amháin, agus tá {count} cárta ag fanacht. Freagair gach cárta ar leith, nó /approve gan uimhreacha."
     once_singular: "✅ Ordú ceadaithe. Tá an gníomhaire ag atosú..."
     once_plural: "✅ Orduithe ceadaithe ({count} ordú). Tá an gníomhaire ag atosú..."
     session_singular: "✅ Ordú ceadaithe (patrún ceadaithe don seisiún seo). Tá an gníomhaire ag atosú..."

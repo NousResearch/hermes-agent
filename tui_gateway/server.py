@@ -719,8 +719,13 @@ def _emit_approval_request(sid: str, data: dict | None) -> None:
                                                     "(update the Hermes app)")
             return
         choice = str(result.get("choice") or "deny")
-        _approval.resolve_gateway_approval(session_key, choice, resolve_all=bool(result.get("all")),
-                                           request_id=request_id or None, **_approval_contract.approval_answer(result))
+        from approval.schedule_card import resolve_checked  # health: allow PLC0415 -- approval loads at first answer
+        try:
+            resolve_checked(session_key, choice, resolve_all=bool(result.get("all")), request_id=request_id or None,
+                            **_approval_contract.approval_answer(result))
+        except ValueError as malformed:  # an unreadable job selection saves nothing, never "all of them"
+            _approval.resolve_gateway_approval(session_key, "deny", request_id=request_id or None,
+                                               reason=f"the app sent an unreadable answer: {malformed}")
 
     settle = server_requests.send_async("approval", sid, payload, on_result)
     # The wait can end between the frame going out and the hook attaching (the client answered by RPC, another

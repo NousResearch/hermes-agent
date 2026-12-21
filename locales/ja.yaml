@@ -113,6 +113,7 @@ gateway:
     kept_jobs: "{count} 件のジョブをすべて保持しました: {names}。"
     kept_some_jobs: "{total} 件中 {kept} 件のジョブを保持しました: {names}。"
     no_such_jobs: "このカードにジョブ {numbers} はありません。何も回答していません。"
+    jobs_need_one_card: "番号は 1 枚のカードのジョブを選びます。待機中のカードが {count} 枚あります。カードごとに回答するか、番号なしで /approve を使ってください。"
     once_singular: "✅ コマンドを承認しました。エージェントを再開しています..."
     once_plural: "✅ コマンドを承認しました ({count} 件)。エージェントを再開しています..."
     session_singular: "✅ コマンドを承認しました (このセッション中はパターンを許可)。エージェントを再開しています..."

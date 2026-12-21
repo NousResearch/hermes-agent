@@ -19,12 +19,9 @@ card (cron runs, ``-q``, kanban workers, unattended platforms) jobs save as they
 from __future__ import annotations
 
 import contextlib
-import contextvars
 import copy
-import json
 import logging
-import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional
 
@@ -77,11 +74,21 @@ def approval_when(job: dict[str, Any]) -> str:
         return f"once, {_local(job['next_run_at'])}"
     zone = f" {job['timezone']}" if job.get("timezone") else ""
     first = f", first run {_local(job['next_run_at'])}" if job.get("next_run_at") else ""
-    return f"{job.get('schedule_display', '')}{zone}{first}{approval_ends(job)}"
+    return f"{job.get('schedule_display', '')}{zone}{first}{approval_jitter(job)}{approval_ends(job)}"
+
+
+def approval_jitter(job: dict[str, Any]) -> str:
+    """A recurring job's fixed start delay (``jitter_seconds``): a 09:00 reminder may arrive up to an hour
+    late, and the card and the review must say so, not show 09:00."""
+    seconds = int(job.get("jitter_seconds") or 0)
+    if seconds <= 0:
+        return ""
+    amount = (f"{seconds // 3600}h{f' {seconds % 3600 // 60}m' if seconds % 3600 >= 60 else ''}" if seconds >= 3600
+              else f"{seconds // 60}m" if seconds >= 60 else f"{seconds}s")
+    return f", each run starts up to {amount} late"
 
 
 _ENDS_WALK_LIMIT = 1000
-_CARD_JOBS_MAX = 10  # jobs per card on the per-round fallback path (the turn-end card lists every proposal)
 
 
 def approval_ends(job: dict[str, Any]) -> str:
@@ -408,109 +415,9 @@ def undo_line(job: dict[str, Any]) -> str:
     return f"{line} Undo: /cron remove {job['id']}"
 
 
-# ---- one card per tool round for proposed jobs -------------------------------------------------
-
-@dataclass
-class _ProposalRound:
-    """One assistant message's proposed creates, each keyed by the tool call that carries it (the call id
-    and its place among that call's creates), so a bridged call, a call dispatched concurrently and its
-    row on the shared card are one identity. ``lock`` lets one card at a time be built and answered:
-    concurrent creates of the message wait, then find their answer in ``decided``."""
-    creates: list[tuple[str, dict[str, Any]]]
-    decided: dict[str, tuple[bool, str]] = field(default_factory=dict)  # key -> (kept, fingerprint shown)
-    lock: threading.RLock = field(default_factory=threading.RLock)
-    seen: dict[str, int] = field(default_factory=dict)  # call id -> creates of it dispatched so far
-
-    def key_for(self, args: dict[str, Any]) -> str:
-        """This dispatch's key: its call's next create, else (no call id bound) its arguments."""
-        call_id = approval_context.current_tool_call_id()
-        if call_id and any(key.startswith(f"call:{call_id}#") for key, _a in self.creates):
-            with self.lock:
-                ordinal = self.seen.get(call_id, 0)
-                self.seen[call_id] = ordinal + 1
-            return f"call:{call_id}#{ordinal}"
-        return _key(args)
-
-
-_round: contextvars.ContextVar[Optional[_ProposalRound]] = contextvars.ContextVar("cron_proposal_round", default=None)
-_collecting: contextvars.ContextVar[bool] = contextvars.ContextVar("cron_proposal_collecting", default=False)
-
-
 class ScheduleDeferred(ScheduleDeclined):
     """A proposed create kept for the turn-end card (``tools/cronjob_turn_proposals.py``); ``args[0]`` is
     its tool result. Nothing is saved now."""
-
-
-class _Collected(ScheduleDeclined):
-    """Raised by the approve hook during a sibling dry run: ``args[1]`` is the record it would save."""
-
-
-def _call_args(call: Any) -> tuple[str, str, dict]:
-    """``(id, name, arguments)`` of one tool call, object or dict shaped."""
-    fn = getattr(call, "function", None) or (call.get("function") if isinstance(call, dict) else None) or {}
-    name = getattr(fn, "name", None) or (fn.get("name") if isinstance(fn, dict) else "") or ""
-    raw = getattr(fn, "arguments", None) or (fn.get("arguments") if isinstance(fn, dict) else None) or "{}"
-    call_id = getattr(call, "id", None) or (call.get("id") if isinstance(call, dict) else None) or ""
-    try:
-        args = json.loads(raw, strict=False) if isinstance(raw, str) else dict(raw)
-    except (ValueError, TypeError):
-        args = {}
-    return str(call_id), name, args if isinstance(args, dict) else {}
-
-
-def _creates_in(calls: list) -> list[tuple[str, dict[str, Any]]]:
-    """Every ``cronjob_manage`` create in one tool round, direct or through the ``tool_call`` bridge in any
-    shape it accepts (a ``calls`` batch, the single ``name``/``arguments`` form, JSON-string arguments),
-    as ``(key, arguments)``: the key names the carrying call, so the create matches its own dispatch."""
-    from tools.deferral import normalize_tool_call_entries  # health: allow PLC0415 -- the bridge module loads the tool catalog
-    found = []
-    for call in calls or []:
-        call_id, name, args = _call_args(call)
-        inner = [(name, args)] if name != "tool_call" else [
-            (entry["name"], entry["arguments"]) for entry in normalize_tool_call_entries(args)[0]]
-        creates = [a for n, a in inner if n == "cronjob_manage" and isinstance(a, dict)
-                   and str(a.get("action", "")).strip().lower() == "create"]
-        found += [(f"call:{call_id}#{i}" if call_id else _key(a), a) for i, a in enumerate(creates)]
-    return found
-
-
-def _key(args: dict[str, Any]) -> str:
-    """One proposal's identity: every argument, so calls differing only in ``repeat`` or skills stay apart."""
-    return json.dumps(args, sort_keys=True, default=str)
-
-
-@contextlib.contextmanager
-def job_proposal_round(calls: list):
-    """Bind one assistant message's tool calls, so its proposed jobs share one card. Inside a bound round
-    (the dispatcher binds the whole message before splitting it into segments) a segment's own bind is a
-    no-op: it would split the message's jobs into one card per segment."""
-    if _round.get() is not None:
-        yield
-        return
-    token = _round.set(_ProposalRound(_creates_in(calls)) if len(_creates_in(calls)) > 1 else None)
-    try:
-        yield
-    finally:
-        _round.reset(token)
-
-
-def _dry_run(args: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """The record a sibling create would save (every create rule checked), or None if it would fail."""
-    from tools.cronjob_tools import _cronjob_handler  # health: allow PLC0415 -- cronjob_tools imports this module
-    token = _collecting.set(True)
-    try:
-        _cronjob_handler(args)
-    except _Collected as collected:
-        return collected.args[1]
-    finally:
-        _collecting.reset(token)
-    return None
-
-
-def _fingerprint(job: dict[str, Any]) -> str:
-    """What a shared card showed for a job, minus its run time: a relative schedule ("in 3h") prepared
-    again at save moves by the minutes the card waited, and must not re-ask an answered job."""
-    return f"{job['name']}: {approval_task(job)}"
 
 
 # ---- the create hook ----------------------------------------------------------------------------
@@ -522,30 +429,25 @@ class NewJobConsent:
 
     def __init__(self, args: dict[str, Any]):
         self.args = args
-        self.key = _key(args)
         self.notice: Optional[str] = None
         self.tier: Optional[str] = None
 
     def __call__(self, job: dict[str, Any]) -> None:
         pin_notify_only(job)
-        if _collecting.get():
-            raise _Collected(None, job)
-        if (shown := turn_proposals.replaying()) is not None:  # a job the user kept on the turn-end card
+        # A job the user kept on the turn-end card is saved as that card showed it (run time, toolsets);
+        # if it can now act outward (an MCP server took a read-only toolset's name meanwhile) it still asks.
+        if (shown := turn_proposals.replaying()) is not None:
             turn_proposals.keep_shown_run(job, shown)
-            return None
-        if (batch := _round.get()) is not None:
-            self.key = batch.key_for(self.args)
         outward = outward_reasons(job)
         request = turn_user_request()
         if outward:
             self.tier = "outward"
             return self._own_card(job, request, outward)
-        answered = batch is not None and self.key in batch.decided  # a shared card already answered it
-        if request and not answered and not job.get("model") and not _skip_reason(CREATE_KEY):
+        if shown is not None:
+            return None
+        if request and not job.get("model") and not _skip_reason(CREATE_KEY):
             if smart.smart_job_review(request, _summary(job)) == "approve":
                 self.tier, self.notice = "asked", undo_line(job)
-                if batch is not None:  # saved already: a sibling's shared card must not list it again
-                    batch.decided[self.key] = (True, _fingerprint(job))
                 return None
         self.tier = "proposed"
         if not _skip_reason(CREATE_KEY):
@@ -563,61 +465,17 @@ class NewJobConsent:
             raise _stale()
 
     def _proposal_card(self, job: dict[str, Any], request: Optional[str]) -> None:
-        batch = _round.get()
-        if batch is None:
-            return self._ask_proposal(job, request, None)
-        with batch.lock:  # one card at a time: a concurrent create waits, then reads its answer
-            return self._ask_proposal(job, request, batch)
-
-    def _ask_proposal(self, job: dict[str, Any], request: Optional[str], batch: Optional[_ProposalRound]) -> None:
-        if batch is not None and self.key in batch.decided:
-            kept, shown = batch.decided[self.key]
-            if not kept:
-                raise _declined("The user left this job out on the schedule card; nothing was saved. Do not retry it.")
-            if shown == _fingerprint(job) and not _passed_while_waiting(job.get("next_run_at")):
-                return
+        """A proposed job outside a turn (no turn-end card to join): its own card, now."""
         if reason := _skip_reason(CREATE_KEY):  # granted, or nobody can answer: saves as before
             logger.info("cronjob create %r saved without a card: %s", job["name"], reason)
             if gate.is_approved(gate.get_current_session_key(), CREATE_KEY):
                 self.notice = undo_line(job)
             return
-        siblings = []
-        if batch is not None:
-            for key, args in batch.creates:  # one row per carrying call: never this job twice
-                if key != self.key and key not in batch.decided and key not in {k for k, _r in siblings}:
-                    record = _dry_run(args)
-                    if record is not None and not outward_reasons(record):
-                        siblings.append((key, record))
-        group = [(self.key, job), *siblings[:_CARD_JOBS_MAX - 1]]  # the rest get the next card
-        if len(group) == 1:
-            description = f"Schedule {_summary(job)}\n{_why(request)}"
-        else:
-            description = "\n".join([f"Schedule these {len(group)} jobs:",
-                                     *(f"{i}. {_summary(j)}" for i, (_k, j) in enumerate(group, 1)), _why(request)])
-        description += _answer_by(*(j.get("next_run_at") for _k, j in group),
-                                  names=[j["name"] for _k, j in group] if len(group) > 1 else None)
-        try:
-            result = ask_card(action="create", name=job["name"], description=description,
-                              display_target=f"<cronjob_manage> (schedule \"{job['name']}\")",
-                              jobs=[{"index": i, "name": j["name"], "summary": _summary(j)}
-                                    for i, (_k, j) in enumerate(group, 1)] if len(group) > 1 else None)
-        except ScheduleDeclined:  # denied or unanswered: the card's other jobs are answered too, not re-asked
-            if batch is not None:
-                for key, record in group:
-                    batch.decided[key] = (False, _fingerprint(record))
-            raise
-        if result is None:
-            return
-        include = result.get("include")
-        kept = set(include) if include is not None else set(range(1, len(group) + 1))
-        if batch is not None:
-            for i, (key, record) in enumerate(group, 1):  # this job too: a later card must not list it again
-                batch.decided[key] = (i in kept, _fingerprint(record))
-        if 1 not in kept:
-            raise _declined("The user left this job out on the schedule card; nothing was saved. Do not retry it.")
-        if _passed_while_waiting(job.get("next_run_at")):
+        result = ask_card(action="create", name=job["name"],
+                          description=f"Schedule {_summary(job)}\n{_why(request)}{_answer_by(job.get('next_run_at'))}",
+                          display_target=f"<cronjob_manage> (schedule \"{job['name']}\")")
+        if result is not None and _passed_while_waiting(job.get("next_run_at")):
             raise _stale()
-        return
 
 
 # ---- edits --------------------------------------------------------------------------------------
@@ -649,6 +507,7 @@ EDIT_CARD_FIELDS = (
     ("context_from", "reads output of", lambda j: ", ".join(j.get("context_from") or [])),
     ("schedule", "schedule", schedule_shown),
     ("timezone", "timezone", lambda j: j.get("timezone") or "profile default"),
+    ("jitter_seconds", "start delay", lambda j: approval_jitter(j).removeprefix(", ") or "none"),
     ("grace_minutes", "catch-up window (minutes)", lambda j: "" if j.get("grace_minutes") is None
      else str(j["grace_minutes"])),
     ("catch_up", "catch up missed runs", lambda j: "" if j.get("catch_up") is None else str(j["catch_up"])),

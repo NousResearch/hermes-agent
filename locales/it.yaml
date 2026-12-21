@@ -113,6 +113,7 @@ gateway:
     kept_jobs: "Mantenute tutte le {count} attività: {names}."
     kept_some_jobs: "Mantenute {kept} attività su {total}: {names}."
     no_such_jobs: "La scheda non ha l’attività {numbers}; nessuna risposta inviata."
+    jobs_need_one_card: "I numeri scelgono le attività di una sola scheda, e ci sono {count} schede in attesa. Rispondi a ogni scheda separatamente, o usa /approve senza numeri."
     once_singular: "✅ Comando approvato. L'agente sta riprendendo..."
     once_plural: "✅ Comandi approvati ({count} comandi). L'agente sta riprendendo..."
     session_singular: "✅ Comando approvato (modello approvato per questa sessione). L'agente sta riprendendo..."

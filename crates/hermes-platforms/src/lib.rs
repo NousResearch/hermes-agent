@@ -1,7 +1,7 @@
 //! `hermes-platforms`: production-grade, pure-Rust adapters for extended chat
 //! platforms.
 //!
-//! The crate ships thirteen adapters on top of the shared
+//! The crate ships nineteen adapters on top of the shared
 //! [`hermes_gateway::PlatformAdapter`] contract:
 //!
 //! - [`whatsapp`]: WhatsApp Cloud API (Graph API `v21.0`) with webhook
@@ -36,7 +36,19 @@
 //! - [`irc`]: RFC 1459/IRCv3 parsing and formatting with strict nick/channel
 //!   grammars, byte-bounded `PRIVMSG` splitting, and a validated relay;
 //! - [`simplex`]: SimpleX bridge delivery with strict `@contact`/`#group`
-//!   targets, command-injection defenses, and `newChatItem` event parsing.
+//!   targets, command-injection defenses, and `newChatItem` event parsing;
+//! - [`dingtalk`]: DingTalk custom robots with timestamped HMAC-SHA256
+//!   signatures, replay bounds, and validated conversation identifiers;
+//! - [`feishu`]: Feishu / Lark event callbacks with SHA-256 signatures,
+//!   verification-token checks, challenge handling, and tenant-token sends;
+//! - [`wecom`]: WeCom callbacks with pure-Rust SHA-1 `msg_signature`
+//!   verification, DOCTYPE-free XML parsing, and recipient validation;
+//! - [`weixin`]: Weixin Official Account callbacks with SHA-1 signatures,
+//!   bounded entity-free XML parsing, and custom-message delivery;
+//! - [`qq`]: QQ Bot v2 delivery with pure-Rust Ed25519 or HMAC-SHA256
+//!   signature verification and opcode 13 validation handling;
+//! - [`home_assistant`]: Home Assistant notify and Assist calls with strict
+//!   `domain.service` grammar and constant-time webhook secrets.
 //!
 //! [`delivery`] provides the shared outbound plumbing: UTF-8-boundary-safe
 //! text chunking, a bounded idempotent delivery ledger, a media sniffer that
@@ -63,10 +75,16 @@
 /// BlueBubbles Private/REST outbound adapter.
 pub mod bluebubbles;
 pub mod delivery;
+/// DingTalk custom robot adapter.
+pub mod dingtalk;
 /// HTTP email-gateway and webhook-ingress adapter.
 pub mod email;
+/// Feishu / Lark Open Platform adapter.
+pub mod feishu;
 /// Google Chat API v1 adapter.
 pub mod google_chat;
+/// Home Assistant notify and Assist adapter.
+pub mod home_assistant;
 /// IRC protocol parser, formatter, and relay adapter.
 pub mod irc;
 /// LINE Messaging API v2 adapter.
@@ -78,12 +96,18 @@ pub mod mattermost;
 pub mod msgraph;
 /// Self-hosted ntfy notification adapter.
 pub mod ntfy;
+/// QQ Bot Open API v2 adapter.
+pub mod qq;
 /// signal-cli REST bridge adapter.
 pub mod signal;
 /// SimpleX Chat bridge adapter.
 pub mod simplex;
 /// Twilio SMS adapter.
 pub mod sms;
+/// WeCom (WeChat Work) adapter.
+pub mod wecom;
+/// Weixin Official Account adapter.
+pub mod weixin;
 pub mod whatsapp;
 
 use std::fmt;
@@ -108,17 +132,23 @@ pub use delivery::{
     sanitize_attachment_stem, sniff_media_kind, validate_media_payload,
     write_long_reply_attachment,
 };
+pub use dingtalk::{DingTalkAdapter, DingTalkConfig};
 pub use email::{EmailAdapter, EmailConfig, EmailInbound};
+pub use feishu::{FeishuAdapter, FeishuConfig};
 pub use google_chat::{GoogleChatAdapter, GoogleChatConfig};
+pub use home_assistant::{HomeAssistantAdapter, HomeAssistantConfig};
 pub use irc::{IrcAdapter, IrcConfig, IrcMessage};
 pub use line::{LineAdapter, LineConfig};
 pub use matrix::{MatrixAdapter, MatrixConfig};
 pub use mattermost::{MattermostAdapter, MattermostConfig};
 pub use msgraph::{MsGraphAdapter, MsGraphConfig};
 pub use ntfy::{NtfyAdapter, NtfyConfig};
+pub use qq::{QqAdapter, QqConfig};
 pub use signal::{SignalAdapter, SignalConfig};
 pub use simplex::{SimpleXAdapter, SimpleXConfig};
 pub use sms::{SmsAdapter, SmsConfig};
+pub use wecom::{WecomAdapter, WecomConfig, WecomEncryptedEnvelope};
+pub use weixin::{WeixinAdapter, WeixinConfig};
 pub use whatsapp::{WhatsAppAdapter, WhatsAppConfig};
 
 /// Crate semantic version string.
@@ -649,8 +679,14 @@ mod tests {
             "email",
             "irc",
             "simplex",
+            "dingtalk",
+            "feishu",
+            "wecom",
+            "weixin",
+            "qq",
+            "home_assistant",
         ];
-        assert_eq!(platforms.len(), 13);
+        assert_eq!(platforms.len(), 19);
         for platform in platforms {
             assert!(
                 validate_outbound(

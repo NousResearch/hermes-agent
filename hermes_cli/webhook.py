@@ -1,5 +1,6 @@
 """hermes webhook — manage dynamic webhook subscriptions from the CLI."""
 
+import base64
 import hashlib
 import hmac
 import json
@@ -179,16 +180,48 @@ def webhook_command(args):
 
 
 def _route_signature(args, existing: dict, is_update: bool) -> dict:
-    """The ``signature`` key for the saved route. New routes are pinned to timestamp-bound generic
-    signatures; an update keeps the route's pin (or its absence), so re-running subscribe never breaks a
-    provider route created before pins existed. An invalid stored pin (false, "") is kept too: the gateway
-    refuses that route, whereas dropping it would republish it unpinned and accept body-only GitHub/Linear
-    MACs again."""
-    if getattr(args, "signature", None) is not None:
-        return {"signature": args.signature}
-    if not is_update:
-        return {"signature": "generic"}
-    return {"signature": existing["signature"]} if "signature" in existing else {}
+    """The ``signature`` key (and custom ``hmac-sha256`` parameters) for the saved route. New routes are
+    pinned to timestamp-bound generic signatures; an update keeps the route's pin (or its absence), so
+    re-running subscribe never breaks a provider route created before pins existed. An invalid stored pin
+    (false, "") is kept too: the gateway refuses that route, whereas dropping it would republish it
+    unpinned and accept body-only GitHub/Linear MACs again."""
+    requested = getattr(args, "signature", None)
+    if requested is not None:
+        sig_block: dict[str, Any] = {"signature": requested}
+    elif not is_update:
+        sig_block = {"signature": "generic"}
+    else:
+        sig_block = {"signature": existing["signature"]} if "signature" in existing else {}
+
+    if sig_block.get("signature") == "hmac-sha256":
+        sig_header = getattr(args, "signature_header", None)
+        if sig_header is None:
+            sig_header = existing.get("signature_header")
+        if isinstance(sig_header, str) and sig_header.strip():
+            sig_block["signature_header"] = sig_header.strip()
+        sig_encoding = getattr(args, "signature_encoding", None)
+        if sig_encoding is None:
+            sig_encoding = existing.get("signature_encoding", "hex")
+        if sig_encoding:
+            sig_block["signature_encoding"] = sig_encoding
+        sig_prefix = getattr(args, "signature_prefix", None)
+        if sig_prefix is None:
+            sig_prefix = existing.get("signature_prefix", "")
+        if isinstance(sig_prefix, str) and sig_prefix:
+            sig_block["signature_prefix"] = sig_prefix
+    return sig_block
+
+
+def _route_event_type_extractors(args, existing: dict) -> dict:
+    """Optional ``event_type_header`` / ``event_type_path`` fields (kept on update when omitted)."""
+    out: dict[str, str] = {}
+    for key in ("event_type_header", "event_type_path"):
+        val = getattr(args, key, None)
+        if val is None:
+            val = existing.get(key)
+        if isinstance(val, str) and val.strip():
+            out[key] = val.strip()
+    return out
 
 
 def _is_known_delivery_target(target: object) -> bool:
@@ -276,7 +309,17 @@ def _cmd_subscribe(args):
         "deliver": args.deliver or "log",
         "profile": profile,
         **_route_signature(args, existing, is_update),
+        **_route_event_type_extractors(args, existing),
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+    from gateway.platforms.webhook import _custom_hmac_config_error, _event_type_config_error
+    if route.get("signature") == "hmac-sha256":
+        if custom_err := _custom_hmac_config_error(name, route):
+            print(f"Error: {custom_err}")
+            return 1
+    if ev_err := _event_type_config_error(name, route):
+        print(f"Error: {ev_err}")
+        return 1
 
     if getattr(args, "deliver_only", False):
         if getattr(args, "cron_job", ""):
@@ -443,7 +486,7 @@ def _cmd_test(args):
         "id": secrets.token_hex(8),
     })
     headers = {"Content-Type": "application/json",
-               **_test_signature_headers(subs[name].get("signature"), secret, payload.encode())}
+               **_test_signature_headers(subs[name].get("signature"), secret, payload.encode(), route=subs[name])}
     print(f"  Sending test POST to {url}")
     try:
         req = urllib.request.Request(url, data=payload.encode(), headers=headers, method="POST")
@@ -467,7 +510,7 @@ def _cmd_batch(args, action: str):
         return 1
     body = json.dumps({"action": action}).encode()
     headers = {"Content-Type": "application/json",
-               **_test_signature_headers(route.get("signature"), route.get("secret", ""), body)}
+               **_test_signature_headers(route.get("signature"), route.get("secret", ""), body, route=route)}
     try:
         req = urllib.request.Request(_route_url(name, route) + "/batch", data=body, headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=10) as resp:
@@ -492,9 +535,19 @@ def _cmd_batch(args, action: str):
     return 0
 
 
-def _test_signature_headers(scheme, secret: str, body: bytes) -> dict[str, str]:
+def _test_signature_headers(scheme, secret: str, body: bytes, *, route: dict | None = None) -> dict[str, str]:
     """Sign like the route's pinned provider would; generic and unpinned routes get timestamp-bound V2."""
     body_mac = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    if scheme == "hmac-sha256" and isinstance(route, dict):
+        header_name = (route.get("signature_header") or "").strip()
+        encoding = route.get("signature_encoding", "hex")
+        prefix = route.get("signature_prefix") or ""
+        digest = (base64.b64encode(hmac.new(secret.encode(), body, hashlib.sha256).digest()).decode()
+                  if encoding == "base64" else body_mac)
+        out = {header_name: prefix + digest} if header_name else {}
+        if ev_header := (route.get("event_type_header") or "").strip():
+            out[ev_header] = "test"
+        return out
     if scheme == "github":
         return {"X-Hub-Signature-256": "sha256=" + body_mac, "X-GitHub-Event": "test"}
     if scheme == "linear":

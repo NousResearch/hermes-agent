@@ -62,3 +62,32 @@ def test_edit_of_unpinned_route_without_signature_stays_unpinned(client):
     _mutate_subscriptions(lambda subs: subs.update({"legacy": {"secret": "s", "deliver": "log"}}))
     assert client.post("/api/webhooks", json={"name": "legacy", "deliver": "log"}).status_code == 200
     assert "signature" not in _stored("legacy")
+
+
+def test_custom_hmac_dashboard_create_edit_and_validation(client):
+    r_bad = client.post("/api/webhooks", json={"name": "plain", "signature": "hmac-sha256"})
+    assert r_bad.status_code == 400
+    r_v1 = client.post("/api/webhooks", json={
+        "name": "plain", "signature": "hmac-sha256", "signature_header": "X-Webhook-Signature",
+    })
+    assert r_v1.status_code == 400
+
+    r_ok = client.post("/api/webhooks", json={
+        "name": "plain",
+        "signature": "hmac-sha256",
+        "signature_header": "Plain-Request-Signature",
+        "signature_encoding": "hex",
+        "event_type_path": "eventType",
+    })
+    assert r_ok.status_code == 200
+    body = r_ok.json()
+    assert body["signature"] == "hmac-sha256"
+    assert body["signature_header"] == "Plain-Request-Signature"
+    assert body["event_type_path"] == "eventType"
+
+    # Re-POST without signature keeps the custom HMAC pin + header
+    assert client.post("/api/webhooks", json={"name": "plain", "prompt": "updated"}).status_code == 200
+    stored = _stored("plain")
+    assert stored["signature"] == "hmac-sha256"
+    assert stored["signature_header"] == "Plain-Request-Signature"
+    assert stored["event_type_path"] == "eventType"

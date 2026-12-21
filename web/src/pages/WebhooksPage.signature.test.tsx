@@ -81,3 +81,32 @@ it("sends the picked signature scheme", async () => {
     expect.objectContaining({ name: "gh-hook", signature: "github" }),
   );
 });
+
+it("sends custom HMAC header and encoding when Custom HMAC-SHA256 is picked", async () => {
+  await openForm("plain-hook");
+  const combo = document.getElementById("webhook-signature")?.closest('[role="combobox"]')
+    ?? document.querySelector('#webhook-signature [role="combobox"]');
+  if (!combo) throw new Error("Missing signature select");
+  await click(combo);
+  const option = [...document.querySelectorAll('[role="option"]')].find(
+    (o) => o.textContent?.trim() === "Custom HMAC-SHA256",
+  );
+  if (!option) throw new Error("Missing Custom HMAC-SHA256 option");
+  await click(option);
+  const headerInput = document.getElementById("webhook-signature-header") as HTMLInputElement;
+  if (!headerInput) throw new Error("Missing signature header input");
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    setter.call(headerInput, "Plain-Request-Signature");
+    headerInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click(button(/^create$/i));
+  expect(api.createWebhook).toHaveBeenCalledWith(
+    expect.objectContaining({
+      name: "plain-hook",
+      signature: "hmac-sha256",
+      signature_header: "Plain-Request-Signature",
+      signature_encoding: "hex",
+    }),
+  );
+});

@@ -71,14 +71,27 @@ const SIGNATURE_OPTIONS: ReadonlyArray<readonly [WebhookSignature, string]> = [
   ["github", "GitHub"],
   ["gitlab", "GitLab"],
   ["linear", "Linear"],
+  ["hmac-sha256", "Custom HMAC-SHA256"],
 ];
 
 function SignatureField({
   value,
   onChange,
+  signatureHeader,
+  onSignatureHeaderChange,
+  signatureEncoding,
+  onSignatureEncodingChange,
+  signaturePrefix,
+  onSignaturePrefixChange,
 }: {
   value: WebhookSignature;
   onChange: (value: WebhookSignature) => void;
+  signatureHeader: string;
+  onSignatureHeaderChange: (value: string) => void;
+  signatureEncoding: "hex" | "base64";
+  onSignatureEncodingChange: (value: "hex" | "base64") => void;
+  signaturePrefix: string;
+  onSignaturePrefixChange: (value: string) => void;
 }) {
   return (
     <div className="grid gap-2">
@@ -93,9 +106,43 @@ function SignatureField({
         ))}
       </Select>
       <p className="text-xs text-muted-foreground">
-        The only signature scheme this route accepts. GitHub, GitLab and Linear
-        deliveries need their own pin.
+        The only signature scheme this route accepts. Use Custom HMAC-SHA256 for
+        providers like Plain, Shopify, Sentry, or Notion that sign the raw body
+        under their own header.
       </p>
+      {value === "hmac-sha256" && (
+        <div className="grid gap-3 pt-1 sm:grid-cols-3">
+          <div className="grid gap-1 sm:col-span-2">
+            <Label htmlFor="webhook-signature-header">Signature header</Label>
+            <Input
+              id="webhook-signature-header"
+              placeholder="e.g. Plain-Request-Signature"
+              value={signatureHeader}
+              onChange={(e) => onSignatureHeaderChange(e.target.value)}
+            />
+          </div>
+          <div className="grid gap-1">
+            <Label htmlFor="webhook-signature-encoding">Encoding</Label>
+            <Select
+              id="webhook-signature-encoding"
+              value={signatureEncoding}
+              onValueChange={(v) => onSignatureEncodingChange(v as "hex" | "base64")}
+            >
+              <SelectOption value="hex">hex</SelectOption>
+              <SelectOption value="base64">base64</SelectOption>
+            </Select>
+          </div>
+          <div className="grid gap-1 sm:col-span-3">
+            <Label htmlFor="webhook-signature-prefix">Prefix (optional)</Label>
+            <Input
+              id="webhook-signature-prefix"
+              placeholder="e.g. sha256= (leave blank for none)"
+              value={signaturePrefix}
+              onChange={(e) => onSignaturePrefixChange(e.target.value)}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -119,6 +166,9 @@ export default function WebhooksPage() {
   const [deliver, setDeliver] = useState("log");
   const [deliverOnly, setDeliverOnly] = useState(false);
   const [signature, setSignature] = useState<WebhookSignature>("generic");
+  const [signatureHeader, setSignatureHeader] = useState("");
+  const [signatureEncoding, setSignatureEncoding] = useState<"hex" | "base64">("hex");
+  const [signaturePrefix, setSignaturePrefix] = useState("");
   const [prompt, setPrompt] = useState("");
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<CreatedWebhook | null>(null);
@@ -226,12 +276,19 @@ export default function WebhooksPage() {
     setDeliver("log");
     setDeliverOnly(false);
     setSignature("generic");
+    setSignatureHeader("");
+    setSignatureEncoding("hex");
+    setSignaturePrefix("");
     setPrompt("");
   }, []);
 
   const handleCreate = async () => {
     if (!name.trim()) {
       showToast("Name required", "error");
+      return;
+    }
+    if (signature === "hmac-sha256" && !signatureHeader.trim()) {
+      showToast("Signature header required for Custom HMAC-SHA256", "error");
       return;
     }
     setCreating(true);
@@ -247,6 +304,13 @@ export default function WebhooksPage() {
         deliver,
         deliver_only: deliverOnly,
         signature,
+        ...(signature === "hmac-sha256"
+          ? {
+              signature_header: signatureHeader.trim(),
+              signature_encoding: signatureEncoding,
+              signature_prefix: signaturePrefix.trim() || undefined,
+            }
+          : {}),
         prompt: prompt.trim() || undefined,
       });
       showToast("Created ✓", "success");
@@ -473,7 +537,16 @@ export default function WebhooksPage() {
                   </div>
                 </div>
 
-                <SignatureField value={signature} onChange={setSignature} />
+                <SignatureField
+                  value={signature}
+                  onChange={setSignature}
+                  signatureHeader={signatureHeader}
+                  onSignatureHeaderChange={setSignatureHeader}
+                  signatureEncoding={signatureEncoding}
+                  onSignatureEncodingChange={setSignatureEncoding}
+                  signaturePrefix={signaturePrefix}
+                  onSignaturePrefixChange={setSignaturePrefix}
+                />
 
                 <div className="grid gap-2">
                   <Label htmlFor="webhook-prompt">Prompt</Label>

@@ -771,7 +771,8 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
     forwarded, except that a ``structuredContent`` whose JSON also sits verbatim in a text block
     (the spec's backwards-compat dual-emit; compared as parsed JSON) is dropped, because that copy
     would reach the model twice (kimi-code#3234). ``keep_structured`` (a script's read-only call, which
-    reads the data rather than showing it to a model) keeps it: next to other text the copy is not a
+    reads the data rather than showing it to a model) keeps it as sent, the SDK's ``{"result": v}``
+    wrapper included, even on the registry's ``for_model`` path: next to other text the copy is not a
     usable value on its own. Any other usable text — a status line, a prose
     summary, a reorganised rendering — keeps ``structuredContent`` alongside it (#115430): the
     earlier "content wins whenever it rendered anything" rule irreversibly lost servers whose
@@ -790,7 +791,7 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
         if isinstance(structured, str) or (
                 not keep_structured and _content_dual_emits_structured(result, structured)):
             structured = None
-        elif for_model:
+        elif for_model and not keep_structured:
             text_result, structured = _collapse_sdk_wrapped_copy(result, text_result, structured, usable_parts)
     if structured is None and meta is None:
         return json.dumps({"result": text_result}, ensure_ascii=False)

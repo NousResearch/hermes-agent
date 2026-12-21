@@ -50,9 +50,9 @@ def test_resume_lets_the_next_turn_run(receipt):
     assert 'RECOVERY_ACK_AFTER_RESUME' in _text(receipt['after']), receipt['after']
 
 
-def test_pause_help_and_docs_say_interactive_turns_are_held_too():
-    """The decided contract is documented where operators read it (`hermes pause --help`, the CLI
-    reference): interactive CLI, TUI and Desktop turns are gateway turns and are held too."""
+def test_pause_help_says_interactive_turns_are_held_too():
+    """`hermes pause --help` tells operators the decided contract: interactive CLI, TUI and Desktop
+    turns are gateway turns and are held too."""
     import argparse
     from hermes_cli.subcommands.pause import build_pause_parser
     parser = argparse.ArgumentParser(prog='hermes')

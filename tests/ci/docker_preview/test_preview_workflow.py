@@ -796,3 +796,13 @@ def test_publish_outputs_one_outcome_digest_and_detail_per_variant():
 
 def test_build_and_report_output_nothing():
     assert "outputs" not in job("build") and "outputs" not in job("report") and job("build") and job("report")
+
+
+# --- retired publish followers -----------------------------------------------------------
+
+def test_no_workflow_file_keeps_the_label_approval_cleanup_or_publish_follower():
+    retired = re.compile(r"'preview-image'|\bpreview-image\b[^-]|preview-publish-approval|docker-preview-cleanup"
+                         r"|docker-preview-publish\.yml|Docker preview publish|workflows: \[?\"?Docker preview image")
+    hits = [(path.name, line) for path in sorted((ROOT / ".github/workflows").iterdir()) if path.is_file()
+            for line in path.read_text(encoding="utf-8").splitlines() if retired.search(line)]
+    assert not hits

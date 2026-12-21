@@ -537,12 +537,29 @@ class MemoryStore:
             return self._consolidation_failure(_no_match_error(entries, old_text, verb, current_entries=entries))
         return idx
 
-    def resolve_entry(self, target: str, old_text: str, verb: str) -> dict[str, Any]:
-        """``{"success": True, "matched_entry": <full entry>}`` for the entry *old_text* selects
-        now, read under the lock, or the error the direct edit would return."""
+    def resolve_entry(self, target: str, old_text: str, verb: str, *, content: Optional[str] = None) -> dict[str, Any]:
+        """Pin a single selection and check entry boundaries, not the eventual budget.
+
+        An earlier queued removal can free space before this write is approved.
+        """
         def _resolve(entries, limit):
-            idx = self._locate(entries, old_text.strip(), verb)
-            return idx if isinstance(idx, dict) else {"success": True, "matched_entry": entries[idx]}
+            matched = None
+            if verb != "add":
+                selector = old_text if verb == "patch" else old_text.strip()
+                idx = self._locate(entries, selector, verb)
+                if isinstance(idx, dict):
+                    return idx
+                matched = entries[idx]
+            if content is not None and verb != "remove":
+                working = list(entries)
+                message, _, failure, _ = self._apply_batch_op(
+                    working, verb, content if verb == "patch" else content.strip(), old_text, "Memory",
+                    matched, singleton=True)
+                if message:
+                    return _error(message, failure)
+                if error := _separator_error(list(dict.fromkeys(working))):
+                    return error
+            return {"success": True, "matched_entry": matched}
         return self._mutate(target, _resolve, skip_drift=True)
 
     def _edit(self, target: str, old_text: str, new_content: Optional[str],

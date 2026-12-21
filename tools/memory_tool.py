@@ -72,13 +72,10 @@ def _pin_matched_entries(store: MemoryStore, payload: dict[str, Any]) -> Optiona
         if result.get("success"):
             payload["operations"] = [op if entry is None else {**op, "matched_entry": entry}
                                      for op, entry in zip(payload["operations"], result["matched_entries"])]
-    elif payload.get("action") in {"add", "replace", "patch"}:
-        result = store.resolve_batch_entries(target, [payload])
+    elif payload.get("action") in (*_BG_DELETE_ACTIONS, "add"):
+        result = store.resolve_entry(target, payload.get("old_text") or "", payload["action"],
+                                     content=payload.get("content"))
         if result.get("success") and payload["action"] != "add":
-            payload["matched_entry"] = result["matched_entries"][0]
-    elif payload.get("action") == "remove":
-        result = store.resolve_entry(target, payload.get("old_text") or "", payload["action"])
-        if result.get("success"):
             payload["matched_entry"] = result["matched_entry"]
     else:
         return None

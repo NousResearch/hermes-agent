@@ -601,7 +601,7 @@ import {
   writeSecretStoragePolicy
 } from './secret-storage-policy'
 import { selectPathsDialogProperties } from './select-paths-dialog'
-import { selectRunnableBinary } from './select-runnable-binary'
+import { binaryRuns, cachedBinaryResolver, selectRunnableBinary } from './select-runnable-binary'
 import { denyAllPermissions, installSessionPermissionPolicy } from './session-permission-policy'
 import { assembleSidebarSessionSlices, withProfileTruncatedFlag } from './session-slice-assembly'
 import {
@@ -3051,34 +3051,6 @@ function getVenvPython(venvRoot) {
 // normal HERMES_DASHBOARD_READY stdout line and no ready-file side channel is
 // needed.
 
-// resolveGitBinary — locate git.exe on Windows. A fresh installer-driven
-// install only has PortableGit under %LOCALAPPDATA%\hermes\git (never on
-// PATH), so a bare spawn('git') ENOENTs and self-update checks fail with
-// "Couldn't check for updates". Bundled payload and PortableGit first, then UGit
-// (see ./git-binary-candidates), then standard Git-for-Windows locations,
-// then PATH. Cached after first probe.
-let _gitBinaryCache: string | null = null
-
-// A binary can exist on disk and still be unlaunchable — on macOS an
-// Intel-only build ahead on PATH (e.g. a pre-Rosetta-removal Homebrew)
-// fails at spawn time with errno -86 (EBADARCH), which callers then report
-// as an update-server/network problem. Probing `git --version` before
-// committing to a candidate skips such entries; the existence-only
-// fallback keeps behaviour unchanged where the probe itself cannot run.
-function binaryRuns(candidate) {
-  try {
-    execFileSync(candidate, ['--version'], {
-      stdio: 'ignore',
-      timeout: 5000,
-      windowsHide: true
-    })
-
-    return true
-  } catch {
-    return false
-  }
-}
-
 function findPathCandidates(command) {
   const pathEntries = String(process.env.PATH || '')
     .split(path.delimiter)
@@ -3097,21 +3069,11 @@ function findPathCandidates(command) {
   return candidates
 }
 
-function resolveGitBinary(): string | null {
-  if (_gitBinaryCache) {
-    return _gitBinaryCache
-  }
-
+const resolveGitBinary = cachedBinaryResolver(async () => {
   if (!IS_WINDOWS) {
     const candidates = findPathCandidates('git')
-    const fallbackDirs = POSIX_SANE_PATH_ENTRIES
-    const selected = resolvePosixGitBinary({ candidates, fallbackDirs, fileExists, binaryRuns })
 
-    if (selected) {
-      _gitBinaryCache = selected
-    }
-
-    return selected
+    return resolvePosixGitBinary({ candidates, fallbackDirs: POSIX_SANE_PATH_ENTRIES, fileExists, binaryRuns })
   }
 
   // The bundled payload's Git (a Store/MSIX install has no other), fixed
@@ -3124,22 +3086,14 @@ function resolveGitBinary(): string | null {
     readdirSync: dir => fs.readdirSync(dir)
   })
 
-  _gitBinaryCache = candidates.find(fileExists) || findOnPath('git') || 'git'
-
-  return _gitBinaryCache
-}
+  return candidates.find(fileExists) || findOnPath('git') || 'git'
+})
 
 // resolveGhBinary — locate the GitHub CLI. GUI-launched apps get a minimal PATH
 // that omits Homebrew (/opt/homebrew/bin, /usr/local/bin) where `gh` usually
 // lives, so a bare spawn('gh') ENOENTs even though `gh` works in the user's
 // terminal. Check the common install locations first, then PATH. Cached.
-let _ghBinaryCache: string | null = null
-
-function resolveGhBinary() {
-  if (_ghBinaryCache) {
-    return _ghBinaryCache
-  }
-
+const resolveGhBinary = cachedBinaryResolver(async () => {
   const candidates: string[] = []
 
   if (IS_WINDOWS) {
@@ -3160,16 +3114,14 @@ function resolveGhBinary() {
   // an Intel-only build from a stale Homebrew) must not shadow a working one
   // further down the list, and PATH is only consulted when none of the
   // explicit candidates is usable.
-  const selected = selectRunnableBinary({
+  const selected = await selectRunnableBinary({
     candidates,
     fileExists,
     binaryRuns
   })
 
-  _ghBinaryCache = selected || findOnPath('gh') || 'gh'
-
-  return _ghBinaryCache
-}
+  return selected || findOnPath('gh') || 'gh'
+})
 
 // ─── Self-update (git-pull against the running backend's hermes root) ──────
 
@@ -3430,7 +3382,7 @@ async function resolveCheckoutUpdateStrategy(): Promise<CheckoutStrategy> {
     ): Promise<SourceUpdate | null> =>
       readSourceUpdate({
         python: await findPythonForRoot(updateRoot),
-        git: resolveGitBinary(),
+        git: await resolveGitBinary(),
         updateRoot,
         hermesHome: HERMES_HOME,
         branchConfigPath: DESKTOP_UPDATE_CONFIG_PATH,
@@ -4959,7 +4911,7 @@ async function ensureRuntime(
         }
       },
       writeMarker: writeBootstrapMarker,
-      gitBinary: resolveGitBinary()
+      gitBinary: await resolveGitBinary()
     })
 
     bootstrapAbortController = null
@@ -16221,7 +16173,7 @@ function resolveHermesVersion(scope: { connectionId?: string; profile?: string }
 // report in-sync rather than risk a false "your install is torn" warning.
 const checkRendererSkew = createBundleSkewChecker(
   INSTALL_STAMP,
-  (args, options) => runOptionalGit(resolveGitBinary(), args, options, execGit),
+  async (args, options) => runOptionalGit(await resolveGitBinary(), args, options, execGit),
   // Only a LIVE marker defers the warning: Desktop never deletes a dead one,
   // so a leftover file would otherwise suppress it indefinitely.
   { isUpdating: async () => updateInFlight || isQuittingForHandoff || Boolean(await readLiveUpdateMarker(HERMES_HOME)) }

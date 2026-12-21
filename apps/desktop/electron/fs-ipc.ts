@@ -33,7 +33,7 @@ export interface FsIpcDeps {
   expandUserPath: (value: string) => string
   resolveRequestedPathForIpc: (value: string, options: { purpose: string }) => string
   directoryExists: (value: string) => boolean
-  resolveGitBinary: () => string | null
+  resolveGitBinary: () => Promise<string | null>
 }
 
 export function registerFsIpc({
@@ -204,7 +204,7 @@ export function registerFsIpc({
 
     const { probePluginRepo } = await import('./desktop-plugin-install')
 
-    return probePluginRepo(resolveGitBinary(), identifier, {
+    return probePluginRepo(await resolveGitBinary(), identifier, {
       ref: typeof payload?.ref === 'string' ? payload.ref : undefined
     })
   })
@@ -219,7 +219,7 @@ export function registerFsIpc({
     const catalogName = typeof payload?.catalogName === 'string' ? payload.catalogName.trim() : ''
     const { installDesktopPluginFromGit } = await import('./desktop-plugin-install')
 
-    return installDesktopPluginFromGit(resolveGitBinary(), identifier, await desktopPluginsRoot(), {
+    return installDesktopPluginFromGit(await resolveGitBinary(), identifier, await desktopPluginsRoot(), {
       force: Boolean(payload?.force),
       sha: typeof payload?.sha === 'string' ? payload.sha : undefined,
       // Recorded on disk as the plugin's catalog entry: only a name the catalog could carry.

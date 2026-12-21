@@ -113,6 +113,18 @@ def test_notebook_keeps_closures_but_reloads_host_snapshot(notebook):
     assert notebook.evaluate("emit(typeof count)", [], {}, windows=[], target=None) == ([], {}, ["undefined"])
 
 
+def test_wait_label_belongs_only_to_its_yield(notebook):
+    program_text = 'live(function*(){yield refresh("Ready"); emit(tree); yield refresh()})'
+    notebook.evaluate(program_text, [], {}, windows=[], target=None)
+    assert notebook.wait_label == "Ready"
+    rows = [{"index": 3, "role": "button", "label": "Ready"}]
+    notebook.resume(rows, {}, windows=[], target=None)
+    assert notebook.pending and notebook.wait_label is None
+    assert notebook.resume([], {}, windows=[], target=None)[2] == ["- [3] button Ready"]
+    with pytest.raises(ValueError, match="label"):
+        notebook.evaluate('live(function*(){click(1,2); yield refresh(" ")})', [], {}, windows=[], target=None)
+
+
 @pytest.mark.parametrize("label", ["North", "South", "Unknown"])
 def test_live_generator_resumes_once_with_new_rows_and_no_prefix_replay(notebook, label):
     code = """

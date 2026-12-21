@@ -17,7 +17,7 @@ from agent.stream_diag import turn_trace_await
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.config import Platform
-from gateway.run_topics import GatewayTopicThreadsMixin
+from gateway.run_topics import telegram_dm_io
 from gateway.turn_setup_io import run_store_setup
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
@@ -498,10 +498,8 @@ class GatewayTurnPrepareMixin:
         # Plain lobby recovery here even with ``dm_topic_auto_transfer`` on: the opt-in topic transfer
         # already ran at adapter ingress (``apply_root_dm_topic_transfer`` -> runner hook
         # ``_transfer_telegram_root_dm``), before session keying.
-        # Cheap sync platform guard: only Telegram sources can recover a lobby thread id.
-        recovered = (await asyncio.to_thread(self._recover_telegram_lobby_thread_id, source)
-                     if not expected_session_key and GatewayTopicThreadsMixin._is_telegram_dm(source)
-                     else None)
+        recovered = (None if expected_session_key else
+                     await telegram_dm_io(self._recover_telegram_lobby_thread_id, source))
         if recovered is not None:
             logger.info(
                 "telegram topic recovery: chat=%s user=%s %r -> %s",
@@ -565,8 +563,7 @@ class GatewayTurnPrepareMixin:
                 return
             session_entry = resolved_entry
         self._cache_session_source(session_key, source)
-        if (GatewayTopicThreadsMixin._is_telegram_dm(source)
-                and await asyncio.to_thread(self._is_telegram_topic_lane, source)):
+        if await telegram_dm_io(self._is_telegram_topic_lane, source):
             session_entry = await self._hmwa_heal_telegram_topic_binding(source, session_entry, session_key)
         from gateway.run_heartbeat_acceptance import resolve_heartbeat_owner
         if not await resolve_heartbeat_owner(self, event, session_entry):

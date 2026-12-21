@@ -22,7 +22,7 @@ from pathlib import Path
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.run_compression_hold import compression_active_for_decision
-from gateway.run_topics import GatewayTopicThreadsMixin
+from gateway.run_topics import telegram_dm_io
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
@@ -963,9 +963,7 @@ class GatewayInboundMixin(
         from gateway.session_ingress_burst import fence_held_burst
         if (adapter := self._intake_adapter_for(source)) is not None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             fence_held_burst(adapter, adapter._event_session_key(event), self._route_stop_epoch(_quick_key))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        # Cheap sync platform guard: non-Telegram traffic never queues the topic-mode store read.
-        if (GatewayTopicThreadsMixin._is_telegram_dm(source)
-                and await asyncio.to_thread(self._is_telegram_topic_root_lobby, source)):
+        if await telegram_dm_io(self._is_telegram_topic_root_lobby, source):
             return True, self._telegram_topic_root_new_message()
         # A plugin turn waiting before its agent exists leaves the chat idle here, so /new asks
         # first: the person's command still ends that turn's wait for background work at once.
@@ -1419,8 +1417,7 @@ class GatewayInboundMixin(
         # Pending exec approvals go through /approve and /deny only — no bare-text matching, or a
         # conversational "yes" would execute a dangerous command.
         if not is_internal:
-            if (GatewayTopicThreadsMixin._is_telegram_dm(source)
-                    and await asyncio.to_thread(self._is_telegram_topic_root_lobby, source)):
+            if await telegram_dm_io(self._is_telegram_topic_root_lobby, source):
                 # Debounced so a user who forgets about topic mode doesn't get ten reminders.
                 if self._should_send_telegram_lobby_reminder(source):
                     return self._telegram_topic_root_lobby_message()

@@ -825,6 +825,9 @@ def _build_result_entry(
     }
     # Model-visible per-delegation spend (unlike _child_cost_usd above).
     entry["cost_usd"] = round(entry["_child_cost_usd"], 6)
+    from agent.subagents.receipts import build_receipts
+    if checks := build_receipts(result.get("messages")):
+        entry["checks"] = checks  # what it ran and how it ended, from its tool results rather than its summary
     entry["cost_status"] = _cost_status if isinstance(_cost_status, str) and _cost_status else "unknown"
     _route = _route_report(child)
     if _route is not None:

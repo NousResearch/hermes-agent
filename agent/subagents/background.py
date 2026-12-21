@@ -1215,6 +1215,7 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
         # A runner with no measured count (a cron run without a session) omits api_calls: never a fake 0.
         payload = {
             "summary": result.get("summary"), "error": result.get("error"),
+            **({"checks": result["checks"]} if result.get("checks") else {}),
             **({"api_calls": result["api_calls"]} if result.get("api_calls") is not None else {}),
             "duration_seconds": result.get("duration_seconds", round(completed_at - dispatched_at, 2))}
     evt = {

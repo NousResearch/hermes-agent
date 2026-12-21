@@ -70,6 +70,9 @@ export function trackTerminalCwd(
   // This terminal's own last report: a retried shell's first one is news to
   // `onChange` even when it matches the cwd remembered from the shell before.
   let reported = ''
+  // Bumped by every OSC report and every probe start: a probe answer that
+  // lands after a newer report is stale and dropped.
+  let generation = 0
 
   const recordCwd = (next: string | null | undefined) => {
     const value = (next ?? '').trim()
@@ -89,7 +92,12 @@ export function trackTerminalCwd(
 
   const cwdOscHandlers = ([7, 9] as const).map(code =>
     term.parser.registerOscHandler(code, payload => {
-      recordCwd(parseOscCwd(code, payload))
+      const cwd = parseOscCwd(code, payload)
+
+      if (cwd) {
+        generation++
+        recordCwd(cwd)
+      }
 
       return false // let the sequence propagate; we only observe it
     })
@@ -105,9 +113,11 @@ export function trackTerminalCwd(
     }
 
     cwdProbeAt = Date.now()
+    const at = ++generation
+
     void terminalApi
       .cwd(sessionId)
-      .then(recordCwd)
+      .then(cwd => at === generation && recordCwd(cwd))
       .catch(() => {
         // Best-effort: no cwd probe on this platform (e.g. Windows).
       })
@@ -117,7 +127,12 @@ export function trackTerminalCwd(
   // have left stale; it is recorded like any other report.
   const current = async () => {
     const sessionId = getSessionId()
+    const at = ++generation
     const value = sessionId && terminalApi.cwd ? ((await terminalApi.cwd(sessionId).catch(() => null)) ?? '').trim() : ''
+
+    if (at !== generation) {
+      return reported || null
+    }
 
     recordCwd(value)
 

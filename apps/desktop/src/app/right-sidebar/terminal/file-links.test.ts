@@ -84,6 +84,7 @@ describe('terminal file links', () => {
     // Quotes are matched whole (apostrophes, commas inside), dot segments stay, a bare escaped name counts.
     const paths = (text: string) => pathCandidates(text).map(candidate => candidate.path)
     expect(paths(`"docs/Bob's Notes.md" "docs/a,b.md"`)).toEqual(["docs/Bob's Notes.md", 'docs/a,b.md'])
+    expect(paths('cp "src/" "./dst/Release Notes.md"')).toEqual(['src/', './dst/Release Notes.md'])
     expect(paths('cd ./dir/.. && cat my\\ notes.md')).toEqual(['./dir/..', 'my notes.md'])
   })
 

@@ -364,7 +364,12 @@ export function useTerminalSession({
 
     // Paths a shell on another machine prints live on that host, not this one.
     const fileLinks = registerTerminalFileLinks(term, {
-      isLocal: () => !runsElsewhere(terminalGatewayOf($terminals.get().find(entry => entry.id === id)) ?? gateway),
+      // An unknown owner fails closed: no local lookups until the tab's machine is known.
+      isLocal: () => {
+        const owner = terminalGatewayOf($terminals.get().find(entry => entry.id === id)) ?? gateway
+
+        return Boolean(owner && !runsElsewhere(owner))
+      },
       liveCwd: () => cwdTracker.current()
     })
 

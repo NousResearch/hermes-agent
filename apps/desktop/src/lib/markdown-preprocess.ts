@@ -450,7 +450,9 @@ function rewriteFilesystemImagesInLine(line: string): string {
 }
 
 function rewriteFilesystemImages(text: string): string {
-  if (!text.includes('![') || !text.includes('](')) {
+  // Remote images need no bracket index. Match a superset of the local prefixes
+  // here, including padded and angle-bracket destinations. The parser validates them.
+  if (!text.includes('![') || !/\]\([ \t]*<?(?:[/~]|file:|[a-z]:)/i.test(text)) {
     return text
   }
 

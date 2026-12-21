@@ -195,3 +195,63 @@ def test_a_new_slack_watch_with_a_backlog_resumes_it_and_keeps_its_baseline(monk
     assert seen == {70}  # the last 2 hours of what existed; 69 pages of history are not news
     assert any("before:" in q for q in state["queries"])  # the backlog was walked, not reread
     assert float(read_cursor("slack")) == ts(70)  # and it ended at its newest message
+
+
+def _pausing_feed(monkeypatch, pause_after: int):
+    """A two-page Gmail feed whose watcher job the user pauses once ``pause_after`` reads returned."""
+    from cron.jobs import pause_job
+
+    from awareness.watch_jobs import ensure_watcher_job
+
+    account = WatchAccount.parse("gmail")
+    job = ensure_watcher_job(account)
+    inner, _details = _gmail_feed(40, page_size=20)
+    tools: list[str] = []
+
+    def read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
+        tools.append(request.tool)
+        response = inner(request, connect_mcp=connect_mcp)
+        if len(tools) == pause_after:
+            pause_job(job["id"])  # the user pauses while this read is in flight
+        return response
+
+    monkeypatch.setattr(pull, "connector_read", read)
+    from awareness.queue import commit_tick
+    commit_tick("gmail", [], "0")
+    return account, job, tools
+
+
+def test_a_pause_during_a_multi_page_pull_stops_its_reads_and_keeps_nothing(monkeypatch):
+    """Pausing a watcher is the user's "stop reading this account": a run already reading takes no
+    further page or detail, and commits nothing it read (rows, cursor) after the pause."""
+    account, job, tools = _pausing_feed(monkeypatch, pause_after=1)
+    result = pull.run_watch_tick(account)
+    assert tools == ["GMAIL_LIST_HISTORY"]  # the page in flight finished; nothing after it was read
+    assert list_changes(None, limit=1000) == [] and read_cursor("gmail") == "0"
+    assert result.queued == 0 and result.cursor == "0"
+
+    from cron.jobs import resume_job
+    resume_job(job["id"])
+    pull.run_watch_tick(account)  # resumed: the next tick reads what the paused one left
+    assert len(list_changes(None, limit=1000)) == 40 and read_cursor("gmail") == "40"
+
+
+def test_a_pause_after_the_last_read_commits_nothing(monkeypatch):
+    """A pause landing after every read but before the commit keeps none of them either."""
+    account, _job, tools = _pausing_feed(monkeypatch, pause_after=2 + 40)  # both pages, every detail
+    pull.run_watch_tick(account)
+    assert len(tools) == 42
+    assert list_changes(None, limit=1000) == [] and read_cursor("gmail") == "0"
+
+
+def test_a_watcher_run_paused_mid_read_is_a_silent_run_not_a_broken_one(monkeypatch):
+    """The job's own run ends quietly (no incident): the pause is the user's choice, not a failure."""
+    from awareness.watch_jobs import run_watch_job
+
+    _account, job, tools = _pausing_feed(monkeypatch, pause_after=1)
+    monkeypatch.setattr("awareness.watch_jobs._resolved", lambda _job, account: account)
+    monkeypatch.setattr("awareness.watch_jobs.ingest_events", lambda running: None)
+    monkeypatch.setattr("awareness.watch_jobs.retry_withdrawals", lambda: None)
+    monkeypatch.setattr("awareness.watch_jobs.ensure_mirrored", lambda account: None)
+    assert run_watch_job(job, "gmail") == (True, "")
+    assert tools == ["GMAIL_LIST_HISTORY"] and read_cursor("gmail") == "0"

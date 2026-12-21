@@ -31,8 +31,8 @@ from hermes_time import now as _hermes_now
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
 from tools.connectors.reads import connector_read
 
-__all__ = ["READ_OK", "NoFeed", "TickResult", "WatcherBroken", "account_reader", "current_watch", "definition_for",
-           "detail_arguments", "event_revision", "last_read", "note_read", "run_watch_tick", "settled"]
+__all__ = ["READ_OK", "NoFeed", "TickResult", "WatchPaused", "WatcherBroken", "account_reader", "current_watch",
+           "definition_for", "detail_arguments", "event_revision", "last_read", "note_read", "paused", "run_watch_tick", "settled"]
 
 logger = logging.getLogger(__name__)
 
@@ -51,15 +51,26 @@ class WatcherBroken(Exception):
 READ_OK = "read_ok:"  # awareness_state: when a read of the account (key) last worked
 
 
+def paused(key: str) -> bool:
+    """Whether the user paused (or disabled) the watcher job of ``key``: the switch for every background
+    read of the account. An account with no watcher job (a direct call, a test) is not paused; a manual
+    run (``cron.jobs.trigger_job``) re-enables the job, so it reads. Local only."""
+    from awareness.watch_jobs import stopped_watches  # health: allow PLC0415 -- awareness.watch_jobs imports this module
+
+    return key in stopped_watches()
+
+
 @contextmanager
 def current_watch(key: str, generation: Optional[str]) -> Iterator[bool]:
     """Whether the watch of ``key`` a run began in (``generation``: ``queue.watch_generation`` read
-    before its first read) is still the current one: consent still held and no stop's cleanup since.
-    Held under ``watch_change_lock`` (the lock every stop and watch changes under), so a run writes
-    what it read for an account only inside the block and only when this is True: a stop, or a stop
-    and a new watch, landing while it read from the network is never written over. Local only."""
+    before its first read) is still the current one: consent still held, no stop's cleanup since, and
+    its watcher not paused (:func:`paused`). Held under ``watch_change_lock`` (the lock every stop and
+    watch changes under), so a run writes what it read for an account only inside the block and only
+    when this is True: a stop or a pause, or a stop and a new watch, landing while it read from the
+    network is never written over. Local only."""
     with watch_change_lock():
-        yield any(a.key == key for a in watched_accounts()) and watch_generation(key) == generation
+        yield (any(a.key == key for a in watched_accounts()) and watch_generation(key) == generation
+               and not paused(key))
 
 
 _NOW: Any = object()  # ``note_read``'s generation when the caller captured none: the watch as it is now
@@ -79,6 +90,14 @@ def note_read(key: str, generation: Optional[str] = _NOW) -> None:
 def last_read(key: str) -> str:
     held = read_state(READ_OK + key)
     return held[0] if held is not None else ""
+
+
+class WatchPaused(WatcherBroken):
+    """The user paused the account's watcher while a run read it: nothing more is read or kept. Not
+    broken: :func:`run_watch_tick` ends the tick quietly; other readers treat it as a skipped read."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(Failure.refused, f"Watcher for {key} was paused.")
 
 
 class NoFeed(WatcherBroken):
@@ -107,6 +126,8 @@ class _Reader:
 
     def read(self, call: Call, values: Mapping[str, Optional[str]], extra: Optional[Mapping[str, Any]] = None) -> Any:
         check_run()
+        if paused(self.account.key):  # paused since the run began: no further read of the account
+            raise WatchPaused(self.account.key)
         mcp = self.account.mcp_server is not None
         request = ReadRequest(app=self.account.mcp_server if mcp else self.app, tool=call.tool,
                               arguments={**_fill(call.args, values), **(extra or {})},
@@ -522,6 +543,8 @@ def _side_reader(reader: _Reader, definition: WatcherDefinition, account: str) -
         try:
             listing = _fetch(reader, call, definition.items, definition, values, scoped=True, page=page)
             items, handled = _with_details(reader, definition, account, listing.items, values)
+        except WatchPaused:
+            raise  # the tick ends: no other listing is read either
         except WatcherBroken as exc:
             logger.info("Watcher %s: a side listing failed: %s", account, exc)
             return None
@@ -538,7 +561,17 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     cursor and event starts, the backlog, the side listings' state, the tick event) is written only
     inside the watch it began in (:func:`current_watch`, its generation read before anything else):
     a stop landing meanwhile, or a stop and a new watch, gets none of it, so a stopped account keeps
-    nothing and a new watch starts from a fresh baseline."""
+    nothing and a new watch starts from a fresh baseline. A pause landing meanwhile also stops every
+    further read (:class:`WatchPaused`, checked before each one) and keeps nothing of the tick."""
+    try:
+        return _run_watch_tick(account, now=now)
+    except WatchPaused:
+        logger.info("Watcher %s: paused while it read; reading and keeping nothing more", account.key)
+        return TickResult(app=definition_for(account).app, seen=0, queued=0, filtered=0,
+                          cursor=read_cursor(account.key))
+
+
+def _run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> TickResult:
     generation = watch_generation(account.key)
     definition = definition_for(account)
     reader = _Reader(account=account, app=definition.app, generation=generation)
@@ -636,7 +669,7 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     seen = len(items) + len(beyond.items)
     with current_watch(account.key, generation) as current:
         if not current:
-            logger.info("Watcher %s: stopped while it read; keeping nothing of this tick", account.key)
+            logger.info("Watcher %s: stopped or paused while it read; keeping nothing of this tick", account.key)
             return TickResult(app=definition.app, seen=seen, queued=0, filtered=0, cursor=cursor)
         if definition.app == "gmail":
             sent_from_watcher(items, started)  # the user's own mail is never queued, but says who matters

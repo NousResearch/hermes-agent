@@ -26,7 +26,7 @@ from hermes_time import now as _hermes_now
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
 from tools.connectors.reads import connector_read
 
-__all__ = ["TickResult", "WatcherBroken", "account_reader", "run_watch_tick"]
+__all__ = ["NoFeed", "TickResult", "WatcherBroken", "account_reader", "run_watch_tick"]
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,15 @@ class WatcherBroken(Exception):
     def __init__(self, failure: Failure, message: str) -> None:
         super().__init__(message)
         self.failure = failure
+
+
+class NoFeed(WatcherBroken):
+    """The account has no change feed Hermes can pull (an app without a built-in watcher, an MCP
+    server exposing none of the feed tools): not broken, it is covered by the check-in instead
+    (``awareness.checkin``)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(Failure.refused, message)
 
 
 @dataclass(frozen=True)
@@ -91,7 +100,7 @@ def _definition_for(account: WatchAccount) -> WatcherDefinition:
     if account.app is not None:
         definition = DEFINITIONS.get(account.app)
         if definition is None:
-            raise WatcherBroken(Failure.refused, f"Hermes has no watcher for {account.app} yet.")
+            raise NoFeed(f"Hermes has no watcher for {account.app} yet.")
         return definition
     return _mcp_definition(str(account.mcp_server))
 
@@ -142,8 +151,7 @@ def _mcp_definition(server: str) -> WatcherDefinition:
         check_run()
         time.sleep(0.25)
     feeds = ", ".join(d.feed.tool for d in DEFINITIONS.values())
-    raise WatcherBroken(Failure.refused, f"MCP server {server!r} has none of the change-feed tools "
-                                         f"Hermes watches ({feeds}).")
+    raise NoFeed(f"MCP server {server!r} has none of the change-feed tools Hermes watches ({feeds}).")
 
 
 @dataclass(frozen=True)

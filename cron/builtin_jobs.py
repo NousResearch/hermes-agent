@@ -34,6 +34,7 @@ _RUNNERS: dict[str, str] = {
     "awareness-watch": "awareness.watch_jobs:run_watch_job",
     "awareness-tick": "awareness.pipeline:run_tick_job",
     "awareness-digest": "awareness.pipeline:run_digest_job",
+    "awareness-checkin": "awareness.pipeline:run_checkin_job",
 }
 
 _POLL_SECONDS = 0.25

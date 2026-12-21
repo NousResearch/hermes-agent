@@ -22,7 +22,7 @@ from awareness.queue import QueuedChange
 from awareness.session import WAKE_TOOLSETS, session_tip
 from persistence.core.errors import CompressionClosed
 
-__all__ = ["WAKE_TOOLSETS", "WakeResult", "read_with", "run_wake"]
+__all__ = ["WAKE_TOOLSETS", "WakeResult", "read_with", "run_turn", "run_wake"]
 
 logger = logging.getLogger(__name__)
 
@@ -140,8 +140,8 @@ def _runtime() -> tuple[dict[str, Any], str]:
 _HIDDEN = "hidden"
 
 
-def _save_items(store: Any, session_id: str, items: Sequence[QueuedChange]) -> None:
-    """The batch as a hidden connector_read call and its result (wrapped as untrusted data): the
+def _save_items(store: Any, session_id: str, payload: str, tool: str = "flagged_changes") -> None:
+    """``payload`` as a hidden connector_read call and its result (wrapped as untrusted data): the
     user sees only the reply, which opens like their agent talking to them, never a header."""
     from agent.tool_dispatch_helpers import make_tool_result_message
     from persistence.conversation.messages import NewMessage
@@ -149,20 +149,20 @@ def _save_items(store: Any, session_id: str, items: Sequence[QueuedChange]) -> N
     call_id = f"call_awareness_{uuid.uuid4().hex[:16]}"
     call = {"role": "assistant", "content": "", "display_kind": _HIDDEN, "tool_calls": [{
         "id": call_id, "type": "function",
-        "function": {"name": "connector_read", "arguments": json.dumps({"app": "awareness", "tool": "flagged_changes"})}}]}
-    result = {**make_tool_result_message("connector_read", _items_json(items), call_id), "display_kind": _HIDDEN}
+        "function": {"name": "connector_read", "arguments": json.dumps({"app": "awareness", "tool": tool})}}]}
+    result = {**make_tool_result_message("connector_read", payload, call_id), "display_kind": _HIDDEN}
     for row in (call, result):
         store.messages.append(session_id, NewMessage.from_live(row))
 
 
-def _staged(store: Any, items: Sequence[QueuedChange]) -> str:
-    """Save the flagged items on the awareness session's live tip, resolved now rather than when the
-    tick began, and return it. A user who reopened Awareness meanwhile may have compressed it onto a
+def _staged(store: Any, payload: str, tool: str = "flagged_changes") -> str:
+    """Save ``payload`` on the awareness session's live tip, resolved now rather than when the tick
+    began, and return it. A user who reopened Awareness meanwhile may have compressed it onto a
     continuation: the closed tip refuses the rows, and they go on the new one, so the batch still wakes."""
     for _attempt in range(3):
         tip = session_tip(store)
         try:
-            _save_items(store, tip, items)
+            _save_items(store, tip, payload, tool)
             return tip
         except CompressionClosed:
             continue
@@ -170,6 +170,13 @@ def _staged(store: Any, items: Sequence[QueuedChange]) -> str:
 
 
 def run_wake(store: Any, session_id: str, items: Sequence[QueuedChange]) -> WakeResult:
+    # The tick's id may be a tip compression has closed since: the items go on the live one.
+    return run_turn(store, _staged(store, _items_json(items)), _PROMPT)
+
+
+def run_turn(store: Any, session_id: str, prompt: str) -> WakeResult:
+    """One read-only turn of the awareness session (``WAKE_TOOLSETS``) on ``prompt``, saved hidden;
+    a stop of the built-in run interrupts it. Shared by the wake and the check-in."""
     from cron.builtin_jobs import check_run, on_stop
     from cron.scheduler import _is_cron_silence_response
     from hermes_cli.config import load_config_readonly
@@ -177,7 +184,6 @@ def run_wake(store: Any, session_id: str, items: Sequence[QueuedChange]) -> Wake
     from run_agent import AIAgent
 
     runtime, model = _runtime()
-    session_id = _staged(store, items)  # the tick's id may be a tip compression has closed since
     history = [m.as_openai_message() for m in store.messages.read_conversation(session_id)]
     agent = AIAgent(
         model=model, provider=runtime.get("provider"), api_key=runtime.get("api_key"),
@@ -191,7 +197,7 @@ def run_wake(store: Any, session_id: str, items: Sequence[QueuedChange]) -> Wake
     )
     try:
         with on_stop(lambda: agent.interrupt("The awareness run was stopped.", hard_cancel=True)):
-            result = agent.run_conversation(_PROMPT, conversation_history=history,
+            result = agent.run_conversation(prompt, conversation_history=history,
                                             persist_user_display_kind=_HIDDEN)
         # Stopped while the turn ran: the pipeline sends the batch to the digest instead of delivering.
         check_run()

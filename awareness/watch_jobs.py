@@ -171,7 +171,11 @@ def remove_all_jobs() -> None:
 
 def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
     """The built-in runner: ``(ok, output)`` like a script run. Empty output = a silent tick."""
-    from awareness.pull import WatcherBroken, run_watch_tick
+    from awareness.checkin import NO_FEED
+    from awareness.pull import NoFeed, WatcherBroken, run_watch_tick
+    from awareness.queue import delete_state, write_state
+    from awareness.watchers import DEFINITIONS
+    from hermes_time import now as _hermes_now
 
     try:
         account = WatchAccount.parse(argument)
@@ -191,12 +195,19 @@ def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
             account = stored
     else:
         account = stored  # the consent entry carries the account's name; the job's key alone does not
+    if account.app is not None and account.app not in DEFINITIONS:
+        return True, ""  # no change feed to pull: the check-in covers it (awareness.checkin)
     try:
         account = _resolved(job, account)
         retry_withdrawals()  # an unwatch the Portal has not confirmed yet
         ensure_mirrored(account)  # event push switched on since, or a watch the Portal never took
         ingest_events(running_watches())  # pushed changes first (a long-poll), then the pull catches anything else
-        run_watch_tick(account)
+        try:
+            run_watch_tick(account)
+        except NoFeed:
+            write_state(NO_FEED + account.key, _hermes_now().isoformat())  # the check-in covers it
+            return True, ""
+        delete_state(NO_FEED + account.key)
     except (WatcherBroken, AccountGone) as exc:
         return False, _BROKEN[exc.failure.value].format(key=account.label, detail=str(exc)).strip()
     return True, ""

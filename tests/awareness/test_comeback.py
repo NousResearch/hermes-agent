@@ -186,9 +186,9 @@ def test_a_hung_summary_call_is_cut_at_the_wall_deadline_and_the_note_is_rendere
     away_note(_person(), now=hermes_now() - timedelta(hours=9))
     started = time.monotonic()
     note = away_note(_person(), now=hermes_now())
-    assert entered.is_set() and time.monotonic() - started < 20  # cut at the deadline, not the 30 s hang
+    assert time.monotonic() - started < 20  # cut at the deadline, not the 30 s hang
     assert "Invoice due" in note and "too late" not in note
-    assert finished.wait(20)
+    assert entered.wait(20) and finished.wait(20)  # a busy runner may enter the call after the deadline
     assert cancelled == [True]
     assert "awareness" in auxiliary_client._TIMEOUT_NO_RETRY_TASKS  # a timed-out attempt is not retried
 

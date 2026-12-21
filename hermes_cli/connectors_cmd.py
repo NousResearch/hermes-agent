@@ -169,8 +169,12 @@ def _set_watch(account, on: bool) -> None:
     from awareness.watch_jobs import WATCH_SCHEDULE, start_watching, stop_watching
 
     if on:
+        from awareness.watchers import DEFINITIONS
+
         job, push = start_watching(account)
-        print(f"Watching {account.label}: Hermes checks it {WATCH_SCHEDULE} (scheduled job {job['id']}), reads only, and "
+        how = (f"checks it {WATCH_SCHEDULE} (scheduled job {job['id']})" if account.app is None or account.app in DEFINITIONS
+               else "looks at it a few times a day, when you are usually active")
+        print(f"Watching {account.label}: Hermes {how}, reads only, and "
               f"wakes the agent only for what needs you (hermes awareness status). "
               f"Stop: hermes connectors watch {account.label} off")
         if push:
@@ -186,6 +190,7 @@ def _set_watch(account, on: bool) -> None:
 def _watch(args) -> int:
     from awareness.consent import WatchAccount, main_profile_refusal
     from awareness.watchers import DEFINITIONS
+    from tools.connectors.read_allowlist import READ_ALLOWLIST
     from tools.connectors.gateway.errors import ToolGatewayError
 
     try:
@@ -199,9 +204,10 @@ def _watch(args) -> int:
         return 1
     try:
         if on and account.app is not None:
-            if account.app not in DEFINITIONS:
-                print(f"Hermes has no watcher for {account.app} yet. Watchable apps: "
-                      f"{', '.join(sorted(DEFINITIONS))}.", file=sys.stderr)
+            if account.app not in DEFINITIONS and account.app not in READ_ALLOWLIST:
+                print(f"Hermes cannot read {account.app} yet, so it cannot watch it. Watchable apps: "
+                      f"{', '.join(sorted({*DEFINITIONS, *READ_ALLOWLIST}))}, and MCP servers "
+                      f"(mcp:<server>).", file=sys.stderr)
                 return 2
             account = _with_connection(account, _hosted_watch_check(account.app, account.account))
         _set_watch(account, on)
@@ -216,12 +222,14 @@ def _offer_watch(app: str, alias: str | None, choice: bool | None) -> None:
     from awareness.consent import WatchAccount, main_profile_refusal
     from awareness.watchers import DEFINITIONS
 
-    if app not in DEFINITIONS or choice is False or main_profile_refusal():
+    from tools.connectors.read_allowlist import READ_ALLOWLIST
+
+    if (app not in DEFINITIONS and app not in READ_ALLOWLIST) or choice is False or main_profile_refusal():
         return
     if choice is None:
         if not sys.stdin.isatty():
             return
-        answer = input("Let Hermes watch this account? It checks for new changes every 5 minutes, reads only, "
+        answer = input("Let Hermes watch this account? It checks it for changes, reads only, "
                        "and wakes the agent only for what needs you. [y/N] ").strip().lower()
         if answer not in ("y", "yes"):
             print(f"Not watching. Turn it on anytime: hermes connectors watch {app}{'/' + alias if alias else ''} on")

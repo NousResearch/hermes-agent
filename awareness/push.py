@@ -132,21 +132,20 @@ def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
     A watch the Portal took is remembered per account key, so a key it never took (the feature was
     off when the user chose) is offered again (:func:`ensure_mirrored`). Turning a watch off is
     :func:`withdraw_watch`, which keeps retrying until the Portal confirms."""
-    from tools.connectors.gateway.errors import ToolGatewayError
+    from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
 
     if not on:
         withdraw_watch(account)
         return None
-    if account.app is None or not account.connection_id:
-        return None
-    from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable
+    if account.app not in _SHAPES or not account.connection_id:
+        return None  # the Portal pushes only these apps' changes; any other is pulled or checked in on
 
     write_state(_tried_key(account.key), _hermes_now().isoformat())
     try:
         response = _client().watch_account(account.connection_id, on=True)
     except ToolGatewayError as exc:
         logger.debug("awareness: gateway watch on for %s: %s", account.key, exc)
-        if not (isinstance(exc, GatewayAuthError) or (isinstance(exc, GatewayUnavailable) and exc.status == 404)):
+        if not (isinstance(exc, GatewayAuthError) or (isinstance(exc, GatewayUnavailable) and exc.status in (404, 409))):
             # It may have reached the gateway (a timeout, a 5xx): withdrawing must ask it later.
             write_state(_mirrored_key(account.key), _MAYBE)
         return None
@@ -227,7 +226,7 @@ def ensure_mirrored(account: WatchAccount) -> Optional[str]:
     from datetime import datetime
 
     held = read_state(_mirrored_key(account.key))
-    if account.app is None or not account.connection_id or (held is not None and held[0] != _MAYBE):
+    if account.app not in _SHAPES or not account.connection_id or (held is not None and held[0] != _MAYBE):
         return None
     tried = read_state(_tried_key(account.key))
     if tried is not None and _hermes_now() - datetime.fromisoformat(tried[0]) < _RETRY_MIRROR:

@@ -42,7 +42,7 @@ from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 
 __all__ = ["DIGEST_RUNNER", "TICK_RUNNER", "ensure_pipeline_jobs", "remove_pipeline_jobs",
-           "run_awareness_tick", "run_digest", "run_digest_job", "run_tick_job"]
+           "run_awareness_tick", "run_checkin_job", "run_digest", "run_digest_job", "run_tick_job"]
 
 logger = logging.getLogger(__name__)
 
@@ -504,6 +504,23 @@ def run_digest_job(job: dict, _argument: str) -> tuple[bool, str]:
     return True, run_digest(job=job)
 
 
+def run_checkin_job(job: dict, _argument: str) -> tuple[bool, str]:
+    """The check-in (awareness.checkin): accounts with no change feed, read a few times a day."""
+    from awareness.checkin import run_checkin
+    from awareness.session import ensure_session, open_store, resolve_target
+
+    if not main_profile_watches():
+        return True, ""
+    store = open_store()
+    try:
+        session_id = ensure_session(store)
+        with _delivery_lock(store):
+            post = run_checkin(store, session_id, now=_hermes_now())
+        return True, _deliver(store, _route(job, resolve_target(store)), [post] if post else [])
+    finally:
+        store.close()
+
+
 def _route(job: Optional[dict], target: Target) -> Target:
     """Point the firing job's delivery at ``target``, resolved now (Bot Chat, Inbox, else the first
     home channel), not when the job was created: the scheduler delivers this run's output through the
@@ -547,8 +564,11 @@ def ensure_pipeline_jobs() -> None:
     from cron.jobs import create_job
 
     deliver = _deliver_value()
+    from awareness.checkin import CHECKIN_RUNNER, CHECKIN_SCHEDULE
+
     specs = ((TICK_RUNNER, "Awareness", TICK_SCHEDULE),
-             (DIGEST_RUNNER, "Awareness digest", awareness_settings().digest_schedule()))
+             (DIGEST_RUNNER, "Awareness digest", awareness_settings().digest_schedule()),
+             (CHECKIN_RUNNER, "Awareness check-in", CHECKIN_SCHEDULE))
     for runner, name, schedule in specs:
         if _job(runner) is None:
             create_job(prompt=None, schedule=schedule, name=name, script=builtin_script(runner, ""),
@@ -558,7 +578,9 @@ def ensure_pipeline_jobs() -> None:
 def remove_pipeline_jobs() -> None:
     from cron.jobs import remove_job
 
-    for runner in (TICK_RUNNER, DIGEST_RUNNER):
+    from awareness.checkin import CHECKIN_RUNNER
+
+    for runner in (TICK_RUNNER, DIGEST_RUNNER, CHECKIN_RUNNER):
         job = _job(runner)
         if job is not None:
             remove_job(job["id"])

@@ -47,7 +47,9 @@ def test_golden(tmp_path: Path, lineage: str, before: str, after: str):
     owned = _owned()
     if (root / "profiles/fixture/state.db").exists():
         owned += _owned("profiles/fixture/")
-    harness.assert_owned_matches(root, lineage, after, owned=owned)
+    # This pass builds the FTS5 indexes with this host's SQLite; the golden pages came from the
+    # builder's. Compare what the indexes hold and FTS5's integrity check, not page bytes.
+    harness.assert_owned_matches(root, lineage, after, owned=owned, fts="logical")
     harness.assert_rest_untouched(root, lineage, before, owned=[*owned, *ENGINE])
     files = _files(root)
     assert all(execute(root, move))

@@ -219,6 +219,17 @@ def writer_read_lock(lock: FairFifoLock):
 _WAL_BEGIN_SLICE_MS = 25
 
 
+def _rollback_writer(conn: sqlite3.Connection) -> bool:
+    """Release the write slot even if guarded retirement keeps the handle open."""
+    try:
+        if conn.in_transaction:
+            conn.rollback()
+    except sqlite3.Error:
+        logger.warning("Rollback failed while discarding state.db writer", exc_info=True)
+        return False
+    return True
+
+
 class WriteAttempt:
     """Only a busy sliced BEGIN warrants a short retry, not reopen, SQL or COMMIT."""
 
@@ -232,11 +243,8 @@ class WriteAttempt:
             yield
             conn.commit()
         except BaseException:
-            if holder._conn is conn and conn.in_transaction:
-                try:
-                    conn.rollback()
-                except sqlite3.Error:
-                    holder._close_writer_locked()
+            if holder._conn is conn and not _rollback_writer(conn):
+                holder._close_writer_locked()
             raise
 
     def begin(self, holder, conn: sqlite3.Connection, deadline: float) -> None:
@@ -264,10 +272,7 @@ class WriteAttempt:
                 # Guarded close fences a lost WAL generation before attempting capture.
                 # Capture failure must propagate and retain the handle for close() to retry.
                 try:
-                    if conn.in_transaction:
-                        conn.rollback()
-                except sqlite3.Error:
-                    logger.warning("Rollback failed while discarding state.db writer", exc_info=True)
+                    _rollback_writer(conn)
                 finally:
                     holder._close_writer_locked()
                 # Only a SQLite restore error yields to a pending BEGIN failure, never

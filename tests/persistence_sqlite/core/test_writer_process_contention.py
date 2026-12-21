@@ -84,7 +84,7 @@ def test_begin_keeps_nowait_and_rollback_journal_policy(wal, timeout):
 
 
 @pytest.mark.parametrize("busy", [False, True])
-def test_failed_restore_preserves_begin_error_and_discards_writer(tmp_path, busy):
+def test_failed_restore_preserves_begin_error_and_discards_writer(tmp_path, busy, monkeypatch):
     with closing(StoreHolder(tmp_path / "state.db")) as db, closing(sqlite3.connect(db.db_path)) as other:
         if not db._wal_active:
             pytest.skip("needs WAL")
@@ -98,11 +98,22 @@ def test_failed_restore_preserves_begin_error_and_discards_writer(tmp_path, busy
             return sqlite3.SQLITE_OK
 
         conn.set_authorizer(deny_restore)
-        if busy:
-            other.execute("BEGIN IMMEDIATE")
-        with pytest.raises(sqlite3.DatabaseError, match="locked" if busy else "not authorized"):
-            db._execute_write(lambda _: pytest.fail("must not run"), patience_s=0)
-        other.rollback()
+        pinned = []
+        with monkeypatch.context() as m, closing(conn):
+            if busy:
+                other.execute("BEGIN IMMEDIATE")
+            else:
+                # Simulate quarantine on a runtime that must retain the handle unclosed.
+                m.setattr(StoreHolder, "_quarantine_reason", lambda self: "test quarantine")
+                m.setattr("persistence.sqlite._holder._close_time_checkpoint_configurable", lambda: False)
+                m.setattr(db, "_retire_connection", pinned.append)
+            with pytest.raises(sqlite3.DatabaseError, match="locked" if busy else "not authorized"):
+                db._execute_write(lambda _: pytest.fail("must not run"), patience_s=0)
+            if not busy:
+                assert pinned == [conn]
+                assert not conn.in_transaction
+                other.execute("BEGIN IMMEDIATE")
+            other.rollback()
         assert db._conn is None
         db.set_meta("reuse", "fresh")
         assert db.get_meta("reuse") == "fresh"

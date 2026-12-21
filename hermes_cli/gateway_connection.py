@@ -552,6 +552,8 @@ class GatewayConnection:
         client, epoch = live
         if method in ("prompt.submit", "prompt.replace_queued") and not params.get("finite"):
             params = {**cli_reply_surface(client), **params}  # Explicit voice delegation wins.
+            if getattr(client, "observe_computer_supported", False) is not True:
+                params.pop("observe_computer", None)  # older or remote owner: remain manual
         return asyncio.run_coroutine_threadsafe(client.rpc(method, _timeout=budget, **params), loop), epoch
 
     def call_until(self, method, wake, **params):

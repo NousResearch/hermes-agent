@@ -3050,6 +3050,8 @@ cli:
       resumed_all_failed_only: "(x_x) لم يتم استئناف أي مهام."
       kept_paused_one: "تبقى مهمة أخرى متوقفة."
       kept_paused_other: "تبقى {count} مهام أخرى متوقفة."
+      held_pending_one: "تبقى مهمة واحدة متوقفة حتى يتم تأكيد آخر تشغيل لها؛ شغّل /cron resume --all مرة أخرى بعد ذلك."
+      held_pending_other: "عدد المهام المتوقفة حتى تأكيد آخر تشغيل لها: {count}؛ شغّل /cron resume --all مرة أخرى بعد ذلك."
       resume_all_failed: "(x_x) لا تزال متوقفة: {name} ({job_id}): {error}"
     suggestions:
       failed: "فشل أمر الاقتراحات: {error}"

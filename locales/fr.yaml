@@ -3337,6 +3337,8 @@ cli:
       resumed_all_failed_only: "(x_x) Aucune tâche n'a été reprise."
       kept_paused_one: "1 autre tâche reste en pause."
       kept_paused_other: "{count} autres tâches restent en pause."
+      held_pending_one: "1 tâche reste en pause jusqu'à la confirmation de sa dernière exécution ; relancez ensuite /cron resume --all."
+      held_pending_other: "{count} tâches restent en pause jusqu'à la confirmation de leur dernière exécution ; relancez ensuite /cron resume --all."
       resume_all_failed: "(x_x) Toujours en pause : {name} ({job_id}) : {error}"
     suggestions:
       failed: "La commande suggestions a échoué : {error}"

@@ -399,6 +399,12 @@ resume its job afterwards: a pause you made keeps its reason. If Hermes cannot c
 run went through, whether you paused all before or after, the job stays paused for review and
 `resume --all` skips it until the run's outcome is known; it then returns to `pause all`'s hold, so
 the next `resume --all` resumes it. If you resumed that job yourself in the meantime, it stays on.
+Both commands name such jobs separately, so you know to run `resume --all` again later:
+
+```
+(x_x) No jobs were resumed.
+  1 job stays paused until its last run is confirmed; run /cron resume --all again after that.
+```
 
 Unlike [`hermes pause`](#pausing-everything-hermes-pause), which holds every scheduled fire behind
 one switch without touching the jobs, `pause all` marks each job paused, so the jobs show as

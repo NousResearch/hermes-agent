@@ -3050,6 +3050,8 @@ cli:
       resumed_all_failed_only: "(x_x) Nenhuma tarefa foi retomada."
       kept_paused_one: "1 outra tarefa continua pausada."
       kept_paused_other: "{count} outras tarefas continuam pausadas."
+      held_pending_one: "1 tarefa continua pausada até a confirmação da última execução; depois, execute /cron resume --all novamente."
+      held_pending_other: "{count} tarefas continuam pausadas até a confirmação da última execução; depois, execute /cron resume --all novamente."
       resume_all_failed: "(x_x) Ainda pausada: {name} ({job_id}): {error}"
     suggestions:
       failed: "O comando de sugestões falhou: {error}"

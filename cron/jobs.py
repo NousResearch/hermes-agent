@@ -119,6 +119,10 @@ SKIP_MISSED_ON_RESUME = "skip_missed_on_resume"
 # When that first resume happened: the stale-error re-arm counts from it, so an old failed run on
 # the other computer does not fire the copy before its next scheduled time.
 SKIP_MISSED_RESUMED_AT = "skip_missed_resumed_at"
+# ``paused_at`` of a pause for a run of unknown outcome that ``pause all`` found in place
+# (cron/pause_all.py): when that run settles, the job returns to pause all's hold. Any new pause
+# or activation drops it, so a stale value never outlives the pause it was recorded for.
+HELD_BY_PAUSE_ALL = "pause_all_held_at"
 
 
 @dataclass(frozen=True)
@@ -1667,6 +1671,7 @@ def _activate_job_record(job: dict[str, Any]) -> None:
     """Clear pause markers in place so *job* is runnable again."""
     job.update(enabled=True, state="scheduled", paused_at=None, paused_reason=None)
     job.pop(SKIP_MISSED_ON_RESUME, None)
+    job.pop(HELD_BY_PAUSE_ALL, None)
 
 
 def _normalize_workdir(workdir: Optional[str]) -> Optional[str]:
@@ -2145,6 +2150,9 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
             # An explicit schedule/lifecycle rewrite supersedes any occurrence the dispatcher
             # left unclaimed — pause/resume/edit must not resurrect a slot from before the edit.
             updated.pop("pending_slot", None)
+        if HELD_BY_PAUSE_ALL not in updates and ("paused_at" in updates or updates.get("enabled") is True):
+            # A new pause replaces the held one; a resume, run-now or enabling edit ends it.
+            updated.pop(HELD_BY_PAUSE_ALL, None)
         _fill_missing_next_run(updated)
         _reject_terminal_activation(job, updated, job_id)
         jobs[i] = updated

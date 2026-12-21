@@ -3050,6 +3050,8 @@ cli:
       resumed_all_failed_only: "(x_x) 재개된 작업이 없습니다."
       kept_paused_one: "다른 작업 1개는 계속 일시 중지됩니다."
       kept_paused_other: "다른 작업 {count}개는 계속 일시 중지됩니다."
+      held_pending_one: "작업 1개는 마지막 실행이 확인될 때까지 일시 중지됩니다. 확인 후 /cron resume --all 을 다시 실행하세요."
+      held_pending_other: "작업 {count}개는 마지막 실행이 확인될 때까지 일시 중지됩니다. 확인 후 /cron resume --all 을 다시 실행하세요."
       resume_all_failed: "(x_x) 여전히 일시 중지됨: {name} ({job_id}): {error}"
     suggestions:
       failed: "제안 명령 실패: {error}"

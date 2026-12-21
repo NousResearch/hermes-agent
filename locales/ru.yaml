@@ -3050,6 +3050,8 @@ cli:
       resumed_all_failed_only: "(x_x) Ни одна задача не возобновлена."
       kept_paused_one: "Ещё 1 задача остаётся на паузе."
       kept_paused_other: "Остальные задачи на паузе: {count}."
+      held_pending_one: "1 задача остаётся на паузе, пока не подтвердится её последний запуск; после этого снова выполните /cron resume --all."
+      held_pending_other: "Задач на паузе до подтверждения последнего запуска: {count}; после этого снова выполните /cron resume --all."
       resume_all_failed: "(x_x) Всё ещё на паузе: {name} ({job_id}): {error}"
     suggestions:
       failed: "Ошибка команды suggestions: {error}"

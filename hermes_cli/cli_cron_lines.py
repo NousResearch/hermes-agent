@@ -191,18 +191,27 @@ def _wants_all(subcommand: str, opts: dict) -> bool:
 
 
 def pause_all_lines() -> list[str]:
-    """``/cron pause all``: every active job, each tagged so ``resume all`` finds it again."""
+    """``/cron pause all``: every active job, each tagged so ``resume all`` finds it again. Jobs
+    already held until an earlier run is confirmed are named apart, never as "no active jobs"."""
     from cron.pause_all import pause_all
-    count = len(pause_all().paused)
-    return [_tn("cron.paused_all", count)] if count else [_t("cron.paused_all_none")]
+    result = pause_all()
+    count, held = len(result.paused), len(result.held)
+    out = [_tn("cron.paused_all", count)] if count else [] if held else [_t("cron.paused_all_none")]
+    if held:
+        out.append(f"  {_tn('cron.held_pending', held)}" if out else _tn("cron.held_pending", held))
+    return out
 
 
 def resume_all_lines() -> list[str]:
-    """``/cron resume all``: only the jobs ``pause all`` paused; the user's own pauses stay."""
+    """``/cron resume all``: only the jobs ``pause all`` paused; the user's own pauses stay, and a
+    job held until an earlier run is confirmed is named with when to resume it."""
     from cron.pause_all import resume_all
     result = resume_all()
     out = [_tn("cron.resumed_all", len(result.resumed)) if result.resumed
-           else _t("cron.resumed_all_failed_only") if result.failed else _t("cron.resumed_all_none")]
+           else _t("cron.resumed_all_failed_only") if result.failed or result.pending
+           else _t("cron.resumed_all_none")]
+    if result.pending:
+        out.append(f"  {_tn('cron.held_pending', len(result.pending))}")
     if result.kept_paused:
         out.append(f"  {_tn('cron.kept_paused', len(result.kept_paused))}")
     out += [f"  {_t('cron.resume_all_failed', name=job.get('name', job['id']), job_id=job['id'], error=error)}"

@@ -3050,6 +3050,8 @@ cli:
       resumed_all_failed_only: "(x_x) Hiçbir görev sürdürülmedi."
       kept_paused_one: "1 diğer görev duraklatılmış durumda."
       kept_paused_other: "{count} diğer görev duraklatılmış durumda."
+      held_pending_one: "1 görev son çalıştırması doğrulanana kadar duraklatılmış kalır; ardından /cron resume --all komutunu yeniden çalıştırın."
+      held_pending_other: "{count} görev son çalıştırmaları doğrulanana kadar duraklatılmış kalır; ardından /cron resume --all komutunu yeniden çalıştırın."
       resume_all_failed: "(x_x) Hâlâ duraklatılmış: {name} ({job_id}): {error}"
     suggestions:
       failed: "Öneriler komutu başarısız oldu: {error}"

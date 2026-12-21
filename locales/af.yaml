@@ -3050,6 +3050,8 @@ cli:
       resumed_all_failed_only: "(x_x) Geen take is hervat nie."
       kept_paused_one: "1 ander taak bly gepouseer."
       kept_paused_other: "{count} ander take bly gepouseer."
+      held_pending_one: "1 taak bly gepouseer totdat sy laaste lopie bevestig is; voer daarna /cron resume --all weer uit."
+      held_pending_other: "{count} take bly gepouseer totdat hul laaste lopie bevestig is; voer daarna /cron resume --all weer uit."
       resume_all_failed: "(x_x) Steeds gepouseer: {name} ({job_id}): {error}"
     suggestions:
       failed: "Voorstelle-opdrag het misluk: {error}"

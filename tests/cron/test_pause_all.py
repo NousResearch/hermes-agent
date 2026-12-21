@@ -129,17 +129,20 @@ def test_a_fire_in_flight_during_pause_all_cannot_lift_it(tmp_path, monkeypatch)
         assert [j["name"] for j in resume_all().resumed] == ["digest"]
 
 
-def test_pause_all_after_an_unknown_run_holds_the_job_once_it_settles(three_jobs, monkeypatch):
+def test_pause_all_after_an_unknown_run_holds_the_job_once_it_settles(three_jobs, monkeypatch, capsys):
     """Unknown first, then pause all: resume all skips the job while the run is unknown, and once it
     settles the job stays paused under pause all, unless the user resumed it meanwhile. The user's
-    own pause is left byte-identical."""
+    own pause is left byte-identical. Both bulk commands say which jobs wait for confirmation."""
     import json
 
-    from cron.pause_all import pause_all, resume_all
+    from cron.pause_all import resume_all
     from cron.scheduler_authority import _lift_pause, journal_path, pause_for_unknown
+    from hermes_cli.cli_cron_lines import cron_command_lines
+    from hermes_cli.cron import cron_command
 
     monkeypatch.setenv("HERMES_HOME", str(three_jobs))
     unknown = "Canonical cron unknown; no automatic re-execution"
+    held_line = "2 jobs stay paused until their last run is confirmed; run /cron resume --all again after that."
     with jobs.use_cron_store(three_jobs):
         ids = {name: jobs.resolve_job_ref(name)["id"] for name in ("digest", "backup", "mine")}
         mine_before = jobs.get_job(ids["mine"])
@@ -150,14 +153,22 @@ def test_pause_all_after_an_unknown_run_holds_the_job_once_it_settles(three_jobs
             journals[name].write_text(json.dumps({"params": {"job_id": ids[name]}, "receipt": None}),
                                       encoding="utf-8")
             pause_for_unknown(ids[name], f"exec-{name}", unknown)
-        pause_all()
+        assert cron_command_lines("pause all") == [held_line]  # never "No active jobs to pause"
         assert jobs.get_job(ids["mine"]) == mine_before
-        assert not resume_all().resumed
+        assert cron_command_lines("resume all") == [
+            "(x_x) No jobs were resumed.", f"  {held_line}", "  1 other job stays paused."]
+        assert cron_command(Namespace(cron_command="pause", job_id=None, all_jobs=True)) == 0
+        assert cron_command(Namespace(cron_command="resume", job_id=None, all_jobs=True,
+                                      run_at=None, run_now=False)) == 0
+        out = capsys.readouterr().out
+        assert "No active jobs" not in out and out.count("hermes cron resume --all' again") == 2, out
         jobs.resume_job(ids["backup"])  # the user resumes one job while its run is still unknown
+        assert jobs.HELD_BY_PAUSE_ALL not in jobs.get_job(ids["backup"])
         for name in ("digest", "backup"):
             _lift_pause(ids[name], json.loads(journals[name].read_text(encoding="utf-8"))["pause_recorded"])
         assert _states(three_jobs) == {"digest": (False, PAUSE_ALL_REASON), "backup": (True, None),
                                        "mine": (False, "paused from /cron")}
+        assert jobs.HELD_BY_PAUSE_ALL not in jobs.get_job(ids["digest"])
         assert [j["name"] for j in resume_all().resumed] == ["digest"]
 
 

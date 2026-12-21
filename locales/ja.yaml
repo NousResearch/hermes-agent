@@ -3050,6 +3050,8 @@ cli:
       resumed_all_failed_only: "(x_x) 再開されたジョブはありません。"
       kept_paused_one: "ほかの 1 件のジョブは停止したままです。"
       kept_paused_other: "ほかの {count} 件のジョブは停止したままです。"
+      held_pending_one: "1 件のジョブは前回の実行が確認されるまで停止したままです。確認後に /cron resume --all をもう一度実行してください。"
+      held_pending_other: "{count} 件のジョブは前回の実行が確認されるまで停止したままです。確認後に /cron resume --all をもう一度実行してください。"
       resume_all_failed: "(x_x) 停止したまま: {name} ({job_id}): {error}"
     suggestions:
       failed: "suggestions コマンドが失敗しました: {error}"

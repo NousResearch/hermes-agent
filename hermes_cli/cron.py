@@ -987,18 +987,31 @@ def _one_job_or_all(args, verb: str) -> Optional[int]:
     return None
 
 
+def _held_pending_line(count: int) -> str:
+    """Jobs held until an earlier run of unknown outcome is confirmed, and when to resume them."""
+    jobs_text = "1 job stays" if count == 1 else f"{count} jobs stay"
+    return (f"{jobs_text} paused until {'its' if count == 1 else 'their'} last run is confirmed; "
+            "run 'hermes cron resume --all' again after that.")
+
+
 def cron_pause_all() -> int:
     """``hermes cron pause --all``: pause every active job in this profile."""
     from cron.pause_all import pause_all
-    paused = pause_all().paused
-    if not paused:
+    result = pause_all()
+    paused = result.paused
+    if not paused and not result.held:
         print(color("No active jobs to pause.", Colors.YELLOW))
         return 0
-    print(color(f"Paused {len(paused)} job{'s' if len(paused) != 1 else ''}.", Colors.GREEN))
-    for job in paused:
-        print(f"  {job.get('name', job['id'])} ({job['id']})")
-    print("  Running jobs finish their current run; nothing was stopped.")
-    print("  Undo: hermes cron resume --all")
+    if paused:
+        print(color(f"Paused {len(paused)} job{'s' if len(paused) != 1 else ''}.", Colors.GREEN))
+        for job in paused:
+            print(f"  {job.get('name', job['id'])} ({job['id']})")
+        print("  Running jobs finish their current run; nothing was stopped.")
+        print("  Undo: hermes cron resume --all")
+    if result.held:
+        print(color(_held_pending_line(len(result.held)), Colors.YELLOW))
+        for job in result.held:
+            print(f"  {job.get('name', job['id'])} ({job['id']})")
     return 0
 
 
@@ -1008,13 +1021,17 @@ def cron_resume_all() -> int:
     result = resume_all()
     count, kept = len(result.resumed), len(result.kept_paused)
     head = (f"Resumed {count} job{'s' if count != 1 else ''}" if count
-            else "No jobs were resumed" if result.failed
+            else "No jobs were resumed" if result.failed or result.pending
             else "No jobs were paused by 'hermes cron pause --all'")
     if kept:
         head += f"; {kept} other {'job stays' if kept == 1 else 'jobs stay'} paused"
     print(color(head + ".", Colors.GREEN if count else Colors.YELLOW))
     for job in result.resumed:
         print(f"  {job.get('name', job['id'])} ({job['id']})  next run: {job.get('next_run_at')}")
+    if result.pending:
+        print(color(f"  {_held_pending_line(len(result.pending))}", Colors.YELLOW))
+        for job in result.pending:
+            print(f"    {job.get('name', job['id'])} ({job['id']})")
     for job, error in result.failed:
         print(color(f"  Still paused: {job.get('name', job['id'])} ({job['id']}): {error}", Colors.RED))
     return 1 if result.failed else 0

@@ -3050,6 +3050,8 @@ cli:
       resumed_all_failed_only: "(x_x) Nessun job è stato ripreso."
       kept_paused_one: "1 altro job resta in pausa."
       kept_paused_other: "{count} altri job restano in pausa."
+      held_pending_one: "1 job resta in pausa finché la sua ultima esecuzione non è confermata; poi esegui di nuovo /cron resume --all."
+      held_pending_other: "{count} job restano in pausa finché la loro ultima esecuzione non è confermata; poi esegui di nuovo /cron resume --all."
       resume_all_failed: "(x_x) Ancora in pausa: {name} ({job_id}): {error}"
     suggestions:
       failed: "Comando suggestions non riuscito: {error}"

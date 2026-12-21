@@ -3050,6 +3050,8 @@ cli:
       resumed_all_failed_only: "(x_x) 没有恢复任何任务。"
       kept_paused_one: "另有 1 个任务保持暂停。"
       kept_paused_other: "另有 {count} 个任务保持暂停。"
+      held_pending_one: "1 个任务会保持暂停，直到其上次运行得到确认；之后请再次运行 /cron resume --all。"
+      held_pending_other: "{count} 个任务会保持暂停，直到其上次运行得到确认；之后请再次运行 /cron resume --all。"
       resume_all_failed: "(x_x) 仍处于暂停：{name} ({job_id})：{error}"
     suggestions:
       failed: "suggestions 命令失败：{error}"

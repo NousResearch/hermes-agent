@@ -3050,6 +3050,8 @@ cli:
       resumed_all_failed_only: "(x_x) Es wurden keine Jobs fortgesetzt."
       kept_paused_one: "1 weiterer Job bleibt pausiert."
       kept_paused_other: "{count} weitere Jobs bleiben pausiert."
+      held_pending_one: "1 Job bleibt pausiert, bis sein letzter Lauf bestätigt ist; führe danach /cron resume --all erneut aus."
+      held_pending_other: "{count} Jobs bleiben pausiert, bis ihr letzter Lauf bestätigt ist; führe danach /cron resume --all erneut aus."
       resume_all_failed: "(x_x) Weiterhin pausiert: {name} ({job_id}): {error}"
     suggestions:
       failed: "Suggestions-Befehl fehlgeschlagen: {error}"

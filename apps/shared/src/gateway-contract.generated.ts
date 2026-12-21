@@ -1122,9 +1122,10 @@ export interface SessionControlParams {
   action: string
   args?: SessionControlArgs | null
 }
-/** Goal edits compare the original title before applying text; subgoal indices are 1-based. */
+/** Goal edits compare the original title before applying text; subgoal indices are 1-based. ``expected_created_at`` names the goal round (a goal set again with the same text is another). */
 export interface SessionControlArgs {
   expected_title?: string | null
+  expected_created_at?: number | null
   text?: string | null
   index?: number | null
 }

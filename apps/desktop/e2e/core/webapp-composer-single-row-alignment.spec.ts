@@ -11,8 +11,10 @@
 
 import { fileURLToPath } from 'node:url'
 
-import { type Browser, chromium, expect, test } from '@playwright/test'
+import { type Browser, expect, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
+
+import { launchCoreChromium } from './harness'
 
 const desktopRoot = fileURLToPath(new URL('../..', import.meta.url))
 
@@ -56,7 +58,7 @@ test.beforeAll(async () => {
   })
   await server.listen()
   url = `${server.resolvedUrls!.local[0]}portal-composer-alignment-test`
-  browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+  browser = await launchCoreChromium()
 })
 
 test.afterAll(async () => {

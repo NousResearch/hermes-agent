@@ -1,9 +1,9 @@
 name: talaria
 title: Talaria
 repo: https://github.com/otsoa-dubief/talaria
-sha: 35171768070245ad3f58cae2b18a1b86f219f974
+sha: ebb96c217a025dd45291cea90b433ad7315f0bf7
 subdir: talaria
-version: "0.15.0"
+version: "0.15.1"
 description: >-
   Voice-driven computer use for Hermes Agent: press a shortcut in any app, say what you need, and watch it happen.
   Talaria Live (a native Swift app built on the user's Mac, or an Electron app on Windows and Linux) shows a small
@@ -25,12 +25,12 @@ maintainer: otsoa-dubief
 tier: community
 category: desktop
 requires_hermes: ">=1.0.7"
-docs_url: https://github.com/otsoa-dubief/talaria/blob/35171768070245ad3f58cae2b18a1b86f219f974/README.md
-image: https://raw.githubusercontent.com/otsoa-dubief/talaria/35171768070245ad3f58cae2b18a1b86f219f974/docs/images/social-preview.png
+docs_url: https://github.com/otsoa-dubief/talaria/blob/ebb96c217a025dd45291cea90b433ad7315f0bf7/README.md
+image: https://raw.githubusercontent.com/otsoa-dubief/talaria/ebb96c217a025dd45291cea90b433ad7315f0bf7/docs/images/social-preview.png
 screenshots:
-  - https://raw.githubusercontent.com/otsoa-dubief/talaria/35171768070245ad3f58cae2b18a1b86f219f974/docs/images/screenshots/calculation.png
-  - https://raw.githubusercontent.com/otsoa-dubief/talaria/35171768070245ad3f58cae2b18a1b86f219f974/docs/images/screenshots/dictation.png
-  - https://raw.githubusercontent.com/otsoa-dubief/talaria/35171768070245ad3f58cae2b18a1b86f219f974/docs/images/screenshots/hermes-page.png
+  - https://raw.githubusercontent.com/otsoa-dubief/talaria/ebb96c217a025dd45291cea90b433ad7315f0bf7/docs/images/screenshots/calculation.png
+  - https://raw.githubusercontent.com/otsoa-dubief/talaria/ebb96c217a025dd45291cea90b433ad7315f0bf7/docs/images/screenshots/dictation.png
+  - https://raw.githubusercontent.com/otsoa-dubief/talaria/ebb96c217a025dd45291cea90b433ad7315f0bf7/docs/images/screenshots/hermes-page.png
 readme: true
 platforms: [macos, windows, linux]
 capabilities:
@@ -46,5 +46,6 @@ capabilities:
   requires_env: []
 known_issues:
   - "macOS: needs Apple's command line tools (xcode-select --install) to build Talaria Live, then Screen Recording, Accessibility and Microphone."
+  - "macOS: the permissions are asked again after each update (each build is signed for that Mac alone)."
   - "Windows and Linux: screen actions go through Hermes computer_use (hermes computer-use install)."
   - "Results depend on the model picked for Talaria's brain."

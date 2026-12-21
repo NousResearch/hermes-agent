@@ -65,21 +65,26 @@ def _stored(account: WatchAccount) -> Optional[WatchAccount]:
 def _move(old: WatchAccount, new: WatchAccount) -> None:
     """Move a watch from key ``old`` to ``new``: rows, then the job, then consent. Each step is
     idempotent and the order is recoverable: a run interrupted part way is finished by the next
-    tick, which finds the watch under either key through :func:`_stored`."""
+    tick, which finds the watch under either key through :func:`_stored`.
+
+    All three under ``watch_change_lock`` (local writes only, never a network call): a run that checks
+    its watch under that lock (the people rebuild) sees the move whole or not at all, never rows
+    already moved while consent still names ``old``."""
     from cron.jobs import remove_job, update_job
 
-    from awareness.consent import rekey
-    from awareness.queue import rekey_account
+    from awareness import consent, queue
 
-    if new.key != old.key:
-        rekey_account(old.key, new.key)
-        job = watcher_job(old)
-        if job is not None:
-            if watcher_job(new) is None:
-                update_job(job["id"], {"script": builtin_script(WATCH_RUNNER, new.key), "name": f"Watch {new.label}"})
-            else:
-                remove_job(job["id"])  # both exist (watched twice): keep one
-    rekey(old, new)
+    with watch_change_lock():
+        if new.key != old.key:
+            queue.rekey_account(old.key, new.key)
+            job = watcher_job(old)
+            if job is not None:
+                if watcher_job(new) is None:
+                    update_job(job["id"], {"script": builtin_script(WATCH_RUNNER, new.key),
+                                           "name": f"Watch {new.label}"})
+                else:
+                    remove_job(job["id"])  # both exist (watched twice): keep one
+        consent.rekey(old, new)
 
 
 def ensure_watcher_job(account: WatchAccount) -> dict[str, Any]:

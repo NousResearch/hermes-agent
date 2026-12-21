@@ -276,22 +276,44 @@ def _due(now: datetime) -> bool:
     return True
 
 
-def rebuild(store: Any, now: datetime) -> bool:
-    """The full rebuild; False when no watched account could be read (retried after ``RETRY_AFTER``)."""
+def _running_accounts() -> list[WatchAccount]:
+    """The watched accounts whose watcher runs: a watcher the user paused or turned off (or whose job
+    is gone) stops every background read of its account, this too."""
     from awareness.watch_jobs import running_watches
 
-    # A watcher the user paused or turned off (or whose job is gone) stops every background read of
-    # its account, this too.
     running = running_watches()
-    accounts = [account for account in watched_accounts() if account.key in running]
+    return [account for account in watched_accounts() if account.key in running]
+
+
+def _watches(accounts: Sequence[WatchAccount]) -> dict[str, Optional[str]]:
+    """Which watch each account is (``queue.watch_generation``): a stop or a re-key changes it."""
+    return {account.key: queue.watch_generation(account.key) for account in accounts}
+
+
+def rebuild(store: Any, now: datetime) -> bool:
+    """The full rebuild; False when no watched account could be read, or when the watches changed while
+    it read (a stop, a re-key, a pause): it then publishes nothing and is retried after ``RETRY_AFTER``.
+
+    The reads go over the network outside any lock; the watches they began in are compared under
+    ``watch_change_lock`` (the lock stops and ``watch_jobs._move`` change under), and people, rhythm
+    and the agenda are written under it only when nothing changed, so stale reads never overwrite
+    what a stop retired or a re-key migrated."""
+    from awareness.consent import watch_change_lock
+
+    accounts = _running_accounts()
+    began = _watches(accounts)  # before any read
     queue.write_state(queue.STATE_PEOPLE_TRIED, now.isoformat())
     out, failed = collect(store, now, accounts)
     if accounts and failed == len(accounts):
         return False
-    people.replace_signals(out.found, now)
-    rhythm.replace_activity(rhythm.Activity.count(out.moments))
-    queue.write_state(queue.STATE_AGENDA, json.dumps(sorted(out.agenda, key=lambda e: e["start"])[:30]))
-    queue.write_state(queue.STATE_PEOPLE_BUILT, now.isoformat())
+    with watch_change_lock():
+        if _watches(_running_accounts()) != began:
+            logger.info("awareness people: the watched accounts changed during the rebuild; retried later")
+            return False
+        people.replace_signals(out.found, now)
+        rhythm.replace_activity(rhythm.Activity.count(out.moments))
+        queue.write_state(queue.STATE_AGENDA, json.dumps(sorted(out.agenda, key=lambda e: e["start"])[:30]))
+        queue.write_state(queue.STATE_PEOPLE_BUILT, now.isoformat())
     logger.info("awareness people: %d people, %d active moments", len(out.found), len(out.moments))
     return True
 

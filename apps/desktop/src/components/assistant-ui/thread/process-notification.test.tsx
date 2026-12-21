@@ -12,17 +12,18 @@ import { Thread } from '.'
 stubThreadEnvironment()
 afterEach(cleanup)
 
-it('renders legacy and current process completions as tool disclosures without interpreting their output', () => {
+it('renders process completions as tool disclosures without interpreting their output', () => {
   const headline = 'Background process proc_example completed normally (exit code 0).'
   const output = 'Command: node verify.mjs\nOutput:\n# literal output\n[not a link](https://example.com)'
   const content = `[IMPORTANT: ${headline}\n${output}]`
 
+  // Only a row the gateway marked is a notice: an unmarked one is what someone typed.
   for (const display of [
-    {},
     {
       display_kind: 'process_complete',
       display_metadata: { display_text: 'Background Process Finished: node verify.mjs' }
-    }
+    },
+    { display_kind: 'internal_notification', display_metadata: undefined }
   ]) {
     const messages = toChatMessages([{ role: 'user', content, timestamp: 1, ...display } as SessionMessage]).map(
       toRuntimeMessage

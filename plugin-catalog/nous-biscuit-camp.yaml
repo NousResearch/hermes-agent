@@ -1,0 +1,35 @@
+name: nous-biscuit-camp
+title: Nous Biscuit Camp
+repo: https://github.com/klvnblst/hermes-living-skins
+sha: 6081403cdfbc8c6894f0ee5ff76dc6a09adee9fd
+subdir: dist/nous-biscuit-camp
+description: >-
+  Photorealistic handcrafted polymer-clay (biscuit) miniature campsite diorama for Hermes Desktop
+  with animated Nous Girl & Hermes Robot figurines (idle reading, 3/4 desk working & task-completion
+  celebration), seamless WebGL flowing river, swaying hanging stars & moon, interactive grounded
+  tripod campfire with kettle steam (2s delay, 1h timer), closed glowing night tents, steaming coffee
+  mug controls, 4 real seasons, Day/Sunset/Night lighting, and 8 languages.
+  Disclosure — 100% offline desktop-only theme using only @hermes/plugin-sdk and plugin-owned canvas
+  geometry (zero host chat DOM selectors, zero host layout observers, zero message queries); stores
+  local preferences in ctx.storage; no network calls, no shell commands, no credentials, no telemetry.
+maintainer: klvnblst
+tier: community
+category: desktop
+version: "1.0.0"
+platforms: [linux, macos, windows]
+docs_url: https://github.com/klvnblst/hermes-living-skins/tree/6081403cdfbc8c6894f0ee5ff76dc6a09adee9fd/themes/nous-biscuit-camp#readme
+image: https://raw.githubusercontent.com/klvnblst/hermes-living-skins/6081403cdfbc8c6894f0ee5ff76dc6a09adee9fd/screenshots/nous-biscuit-camp/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/6081403cdfbc8c6894f0ee5ff76dc6a09adee9fd/screenshots/nous-biscuit-camp/01-summer-day-campfire.png
+  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/6081403cdfbc8c6894f0ee5ff76dc6a09adee9fd/screenshots/nous-biscuit-camp/02-spring-sakura-idle.png
+  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/6081403cdfbc8c6894f0ee5ff76dc6a09adee9fd/screenshots/nous-biscuit-camp/03-autumn-sunset-working.png
+  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/6081403cdfbc8c6894f0ee5ff76dc6a09adee9fd/screenshots/nous-biscuit-camp/04-winter-night-closed-tent.png
+  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/6081403cdfbc8c6894f0ee5ff76dc6a09adee9fd/screenshots/nous-biscuit-camp/05-celebration-on-bar.png
+  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/6081403cdfbc8c6894f0ee5ff76dc6a09adee9fd/screenshots/nous-biscuit-camp/06-controls-popover.png
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+requires_hermes: ">=0.22.2"

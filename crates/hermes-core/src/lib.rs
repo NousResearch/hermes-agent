@@ -10,6 +10,7 @@ pub mod error;
 pub mod i18n;
 pub mod paths;
 pub mod replay_ids;
+pub mod replay_recovery;
 pub mod safe_continuation;
 pub mod secrets;
 mod subagent_schema;
@@ -43,6 +44,14 @@ pub use replay_ids::{
     PROVISIONAL_FINISH_REASONS, ReplayMessage, ReplayToolCall, coalesce_tool_call_id,
     is_provisional_finish_reason, reconcile_chat_tool_ids, tool_call_id_variants,
     tool_result_id_variants, unique_variant_map,
+};
+pub use replay_recovery::{
+    BRIDGE_TOOL_NAMES, DANGLING_NOTICES, LEGACY_TOOL_ALIASES, MAX_BRIDGE_ARGS_BYTES,
+    MAX_BRIDGE_JSON_DEPTH, MAX_BRIDGE_JSON_NODES, MAX_BRIDGED_CALLS, NO_EFFECT_TOOL_NAMES,
+    NormalizedToolCallEntry, RecoveryMessage, RecoveryToolCall, TOOL_CALL_NAME, TOOL_DESCRIBE_NAME,
+    TOOL_SEARCH_NAME, is_projected_orphan, normalize_tool_call_entries, project_partial_batches,
+    project_store_read_batches, tool_may_have_side_effect, trailing_tool_run_has_receipt,
+    trailing_tool_run_start, without_projected_orphans,
 };
 pub use safe_continuation::{
     ContinuationFences, ContinuationReason, SafeContinuationVerdict, StoredTurnRow,

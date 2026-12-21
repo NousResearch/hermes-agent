@@ -34,8 +34,8 @@ def _resolved_str(path: Path) -> str:
     return str(path)
 
 
-class _BackgroundReviewReadMarks:
-    """Read marks shared by copied tool contexts within one review run."""
+class _BackgroundReviewMarks:
+    """Resolved paths marked during one review run (read, or written), shared by copied tool contexts."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -49,9 +49,20 @@ class _BackgroundReviewReadMarks:
         with self._lock:
             return path in self._paths
 
+    def snapshot(self) -> frozenset[str]:
+        with self._lock:
+            return frozenset(self._paths)
 
-_background_review_read_paths: _ctxvars.ContextVar[Optional[_BackgroundReviewReadMarks]] = (
+    def retain(self, paths: frozenset[str]) -> None:
+        """Keep only the marks in ``paths``. A mark can be forgotten here but never brought back."""
+        with self._lock:
+            self._paths &= paths
+
+
+_background_review_read_paths: _ctxvars.ContextVar[Optional[_BackgroundReviewMarks]] = (
     _ctxvars.ContextVar("background_review_read_paths", default=None))
+_background_review_written_paths: _ctxvars.ContextVar[Optional[_BackgroundReviewMarks]] = (
+    _ctxvars.ContextVar("background_review_written_paths", default=None))
 
 
 def mark_background_review_skill_read(path: Path) -> None:
@@ -61,7 +72,7 @@ def mark_background_review_skill_read(path: Path) -> None:
     if not _is_background_review():
         return
     if (marks := _background_review_read_paths.get()) is None:
-        _background_review_read_paths.set(marks := _BackgroundReviewReadMarks())
+        _background_review_read_paths.set(marks := _BackgroundReviewMarks())
     marks.add(_resolved_str(path))
 
 
@@ -71,8 +82,39 @@ def _background_review_has_read(path: Path) -> bool:
 
 
 def _reset_background_review_read_marks() -> None:
-    """Start a fresh, isolated read set for the current review context."""
-    _background_review_read_paths.set(_BackgroundReviewReadMarks())
+    """Start fresh, isolated read and write sets for the current review context. Seed both before any
+    tool worker spawns: a store a worker creates later stays private to that worker's copied context."""
+    _background_review_read_paths.set(_BackgroundReviewMarks())
+    _background_review_written_paths.set(_BackgroundReviewMarks())
+
+
+def mark_background_review_skill_written(skill_dir: Path) -> None:
+    """Record that the active background-review fork wrote into a skill directory (SKILL.md or a
+    supporting file). ``absorbed_into`` only names a skill: a write to it is the evidence that anything
+    was moved there, so the consolidation delete requires the mark on the umbrella."""
+    if not _is_background_review():
+        return
+    if (marks := _background_review_written_paths.get()) is None:
+        _background_review_written_paths.set(marks := _BackgroundReviewMarks())
+    marks.add(_resolved_str(skill_dir))
+
+
+def _background_review_has_written(skill_dir: Path) -> bool:
+    marks = _background_review_written_paths.get()
+    return marks is not None and marks.contains(_resolved_str(skill_dir))
+
+
+def _background_review_write_marks_snapshot() -> frozenset[str]:
+    marks = _background_review_written_paths.get()
+    return marks.snapshot() if marks is not None else frozenset()
+
+
+def _restore_background_review_write_marks(snapshot: frozenset[str]) -> None:
+    """Forget writes a rolled-back batch made: its files are back to their old content, so the marks
+    would vouch for an absorption that is no longer on disk. A concurrent write by another worker in
+    the same window is forgotten too: the refusal then tells the fork to write again."""
+    if (marks := _background_review_written_paths.get()) is not None:
+        marks.retain(snapshot)
 
 
 def _resolved_roots(skill_path: Path):
@@ -285,4 +327,21 @@ def _curator_consolidation_delete_guard(
         f"umbrella must already exist) to record a verified consolidation. Pruning a skill with no "
         f"forwarding target is not permitted here — the deterministic inactivity prune handles "
         f"staleness archival separately. Keeping '{name}' active.",
+        _fail_closed=True)
+
+
+def _background_review_absorption_guard(
+    name: str, umbrella: str, umbrella_dir: Path) -> Optional[dict[str, Any]]:
+    """Refuse a background-review archive whose umbrella the fork never wrote to in this run.
+    ``absorbed_into`` is a claim: ``_delete_skill`` only checks that the umbrella exists, so any existing
+    skill name cleared the consolidation guard and an active skill was archived with nothing copied
+    anywhere (#143817, #144026). A write mark is evidence that content reached the umbrella, not proof of
+    which content: it closes declare-without-writing, not a deliberately unrelated edit."""
+    if not _is_background_review() or _background_review_has_written(umbrella_dir):
+        return None
+    return _refusal(
+        f"Refusing background curator delete of skill '{name}': nothing was written to "
+        f"absorbed_into='{umbrella}' in this review run, so the content of '{name}' has not reached "
+        f"it. Write what you are keeping into '{umbrella}' first (skill_manage patch on SKILL.md, or "
+        f"write_file under references/), then retry the delete. Keeping '{name}' active.",
         _fail_closed=True)

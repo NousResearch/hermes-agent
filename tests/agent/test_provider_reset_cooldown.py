@@ -28,16 +28,17 @@ def _fallback_client():
     return client
 
 @pytest.mark.parametrize(
-    ("reset_at", "expected_seconds"),
+    ("reset_at", "expected_seconds", "expected_hint"),
     [
-        (1_700_000_090.2, 91),
-        (1_700_274_291, 274_291),
-        (None, 60),
-        ("not-a-timestamp", 60),
-        (1_699_999_999, 60),
+        (1_700_000_090.2, 91, "2m"),
+        (1_700_008_700, 8_700, "2h 25m"),
+        (1_700_274_291, 274_291, "3.2d"),
+        (None, 60, "1m"),
+        ("not-a-timestamp", 60, "1m"),
+        (1_699_999_999, 60, "1m"),
     ],
 )
-def test_fallback_switch_benches_primary_until_valid_future_provider_reset(reset_at, expected_seconds):
+def test_fallback_switch_benches_primary_until_valid_future_provider_reset(reset_at, expected_seconds, expected_hint):
     """Drives the production entry (agent._try_activate_fallback -> try_activate_fallback):
     the reset_at kwarg must reach the cooldown arming, not just the helper."""
     agent = _agent_with_one_fallback()
@@ -45,11 +46,14 @@ def test_fallback_switch_benches_primary_until_valid_future_provider_reset(reset
         patch("agent.auxiliary_client.resolve_provider_client", return_value=(_fallback_client(), "gpt-5.5")),
         patch("agent.fallback_cooldown.time.time", return_value=1_700_000_000),
         patch("hermes_time.deadline_clock", return_value=500),
+        patch.object(agent, "_emit_status_kind") as emit_status,
     ):
         assert agent._try_activate_fallback(reason=FailoverReason.rate_limit, reset_at=reset_at) is True
 
     assert agent.model == "gpt-5.5"
     assert agent._rate_limited_until == 500 + expected_seconds
+    notice, = [args[1] for args, _ in emit_status.call_args_list if args[0] == "fallback"]
+    assert f"Primary retry eligible in ~{expected_hint}; recovery is not guaranteed." in notice
 
 @pytest.mark.parametrize(("threshold", "switched"), [(0, True), (120, False)])
 def test_min_switch_reset_seconds_keeps_primary_when_reset_is_imminent(threshold, switched):

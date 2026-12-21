@@ -9,6 +9,7 @@ while the turn runs. The error handler that classified the failure records the p
 from __future__ import annotations
 
 import logging
+import math
 
 from agent.error_classifier import FailoverReason
 
@@ -76,6 +77,15 @@ def fallback_trigger_text(agent, reason: FailoverReason | None) -> str:
     if len(detail) > _FALLBACK_DETAIL_MAX_CHARS:
         detail = detail[:_FALLBACK_DETAIL_MAX_CHARS - 1].rstrip() + "…"
     return f"{label}: {detail}"
+
+
+def fallback_retry_hint(rate_limited_until: float) -> str:
+    """Present the monotonic cooldown deadline as an approximate, readable duration."""
+    from agent.usage_pricing import format_duration_compact
+    from hermes_time import deadline_clock
+
+    remaining = max(0, math.ceil(rate_limited_until - deadline_clock()))
+    return f"Primary retry eligible in ~{format_duration_compact(remaining)}; recovery is not guaranteed."
 
 
 def fallback_notice_hidden(agent) -> bool:

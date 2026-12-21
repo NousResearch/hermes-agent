@@ -866,15 +866,16 @@ def test_local_landing_refusal_fails_closed_on_ancestry_and_subprocess_errors(tm
     assert update_cmd_git._local_landing_refusal(["git"], tmp_path, local_sha, pinned_sha) == (local_sha, None)
     assert git_calls == []
 
-    # Empty pinned with distinct incompatible local still refuses.
+    # Empty or non-OID pinned with distinct incompatible local still refuses.
     monkeypatch.setattr(
         compat, "state_compat_refusal_for_git_ref",
         lambda *a, **k: ("incompatible_saved_state", "missing viewer_close"),
     )
-    chosen, empty_pin_err = update_cmd_git._local_landing_refusal(["git"], tmp_path, local_sha, "")
-    assert chosen == local_sha and empty_pin_err is not None and empty_pin_err.args == ["incompatible_saved_state"]
+    for bad_pin in ("", "origin/main", "--flag"):
+        chosen, bad_pin_err = update_cmd_git._local_landing_refusal(["git"], tmp_path, local_sha, bad_pin)
+        assert chosen == local_sha and bad_pin_err is not None and bad_pin_err.args == ["incompatible_saved_state"]
 
-    # Incompatible local strictly behind pinned (merge-base rc=0) returns (pinned, None) for CAS update-ref.
+    # Incompatible local strictly behind pinned (merge-base rc=0) returns (pinned, None) for detached checkout.
     monkeypatch.setattr(
         update_cmd_git, "_git_run",
         lambda *a, **k: subprocess.CompletedProcess(a[1], 0, "", ""),
@@ -1250,8 +1251,8 @@ def test_switch_skips_behind_incompatible_local_and_refuses_diverged_incompatibl
     _seed_store(profile_env.hermes_home, markers=("viewer_close",), epochs=1)
     monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)
 
-    # 1) Behind, incompatible local main: CP0 must never arm or check out v1; it jumps straight to v3
-    #    and preserves branch.main tracking config.
+    # 1) Behind, incompatible local main: CP0 must never arm or check out v1; it checks out v3
+    #    detached and leaves refs/heads/main and its tracking config untouched.
     armed_targets = []
     real_arm = update_cmd._commit.arm_commit_point
     monkeypatch.setattr(
@@ -1260,7 +1261,8 @@ def test_switch_skips_behind_incompatible_local_and_refuses_diverged_incompatibl
     )
     res = update_cmd._switch_branch_at_commit_point(["git"], "main", v3, pre=v2, stash=None)
     assert res.returncode == 0 and armed_targets == [v3]
-    assert _git(repo, "rev-parse", "HEAD") == v3 and _git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+    assert _git(repo, "rev-parse", "HEAD") == v3 and _git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
+    assert _git(repo, "rev-parse", "refs/heads/main") == v1
     assert _git(repo, "config", "branch.main.remote") == "origin"
     assert _git(repo, "config", "branch.main.merge") == "refs/heads/main"
 
@@ -1287,20 +1289,22 @@ def test_switch_skips_behind_incompatible_local_and_refuses_diverged_incompatibl
     assert armed_targets == [] and _git(repo, "rev-parse", "HEAD") == v2
 
 
-def test_switch_behind_incompatible_branch_uses_cas_and_recovers(profile_env, tmp_path, monkeypatch):
+def test_switch_behind_incompatible_branch_stays_detached_and_safe(profile_env, tmp_path, monkeypatch, capsys):
+    from hermes_cli import update_cmd_git
     from hermes_cli._early_recovery import interrupted_pull_marker
 
     origin = _init_repo(tmp_path / "origin")
     _write_compat_tree(origin, schema_version=34, features=STATE_FEATURES - {"viewer_close"})
+    (origin / "note.txt").write_text("v1\n", encoding="utf-8")
     _git(origin, "add", ".")
     _git(origin, "commit", "-m", "v1 incompatible")
     v1 = _git(origin, "rev-parse", "HEAD")
     _write_compat_tree(origin)
+    (origin / "note.txt").write_text("v2\n", encoding="utf-8")
     _git(origin, "commit", "-am", "v2 compatible")
     v2 = _git(origin, "rev-parse", "HEAD")
     (origin / "note.txt").write_text("v3\n", encoding="utf-8")
-    _git(origin, "add", "note.txt")
-    _git(origin, "commit", "-m", "v3 compatible")
+    _git(origin, "commit", "-am", "v3 compatible")
     v3 = _git(origin, "rev-parse", "HEAD")
 
     repo = tmp_path / "repo"
@@ -1337,218 +1341,167 @@ def test_switch_behind_incompatible_branch_uses_cas_and_recovers(profile_env, tm
         update_cmd_commit.begin_update_attempt()
         update_cmd_commit.record_run_start(["git"], repo)
 
-    # 1) Concurrent advance between verification/arm and checkout: CAS refuses with _REF_MOVED
-    #    without wiping the concurrent commit or running checkout, and disarms marker/obligations.
-    _reset_repo()
     real_arm = update_cmd_commit.arm_commit_point
     real_git_run = update_cmd._git_run
+    real_refusal = update_cmd._local_landing_refusal
+
+    def _assert_no_shared_ref_mutation(calls: list[list[str]]) -> None:
+        assert not any(a[:1] in (["update-ref"], ["worktree"]) or a[:2] == ["checkout", "-B"] for a in calls), calls
+
+    # 1) TOCTOU linked-worktree race: attaching a clean second worktree to main right before
+    #    update-ref (or checkout) never mutates main or leaves the other worktree with a staged diff.
+    wt_race = tmp_path / "wt-race"
+    _reset_repo()
     seen_args: list[list[str]] = []
     with monkeypatch.context() as mp:
-        def _arm_then_advance(gc, r, tgt, **kw):
-            out = real_arm(gc, r, tgt, **kw)
-            _git(repo, "update-ref", "refs/heads/main", concurrent)
-            return out
-        mp.setattr(update_cmd_commit, "arm_commit_point", _arm_then_advance)
-        mp.setattr(update_cmd, "_git_run", lambda gc, a, *r, **k: seen_args.append(list(a)) or real_git_run(gc, a, *r, **k))
-        res = update_cmd._switch_branch_at_commit_point(["git"], "main", v3, pre=v2, stash=None)
-    assert res.returncode == 1 and res.args is update_cmd._REF_MOVED
-    assert _git(repo, "rev-parse", "refs/heads/main") == concurrent
-    assert _git(repo, "rev-parse", "HEAD") == v2
-    assert not marker.exists() and not pending.exists()
-    assert not any(a[:1] == ["checkout"] for a in seen_args)
-
-    # 2) Concurrent advance right after verification (before arm_commit_point) also refuses safely.
-    _reset_repo()
-    real_refusal = update_cmd._local_landing_refusal
-    with monkeypatch.context() as mp:
-        def _verify_then_advance(*a, **k):
-            out = real_refusal(*a, **k)
-            _git(repo, "update-ref", "refs/heads/main", concurrent)
-            return out
-        mp.setattr(update_cmd, "_local_landing_refusal", _verify_then_advance)
-        res = update_cmd._switch_branch_at_commit_point(["git"], "main", v3, pre=v2, stash=None)
-    assert res.returncode == 1 and res.args is update_cmd._REF_MOVED
-    assert _git(repo, "rev-parse", "refs/heads/main") == concurrent
-    assert _git(repo, "rev-parse", "HEAD") == v2
-    assert not marker.exists() and not pending.exists()
-
-    # 3) Concurrent deletion between verification and update-ref refuses without recreating main.
-    _reset_repo()
-    with monkeypatch.context() as mp:
-        def _arm_then_delete(gc, r, tgt, **kw):
-            out = real_arm(gc, r, tgt, **kw)
-            _git(repo, "branch", "-D", "main")
-            return out
-        mp.setattr(update_cmd_commit, "arm_commit_point", _arm_then_delete)
-        res = update_cmd._switch_branch_at_commit_point(["git"], "main", v3, pre=v2, stash=None)
-    assert res.returncode == 1 and res.args is update_cmd._REF_MOVED
-    assert subprocess.run(
-        ["git", "rev-parse", "-q", "--verify", "refs/heads/main"], cwd=repo, capture_output=True, check=False
-    ).returncode != 0
-    assert not marker.exists() and not pending.exists()
-
-    # 4) arm_commit_point refusal never mutates refs/heads/main.
-    _reset_repo()
-    marker.mkdir()
-    res = update_cmd._switch_branch_at_commit_point(["git"], "main", v3, pre=v2, stash=None)
-    assert res.returncode == 1 and res.args is update_cmd._ARM_REFUSED
-    assert _git(repo, "rev-parse", "refs/heads/main") == v1
-    assert _git(repo, "rev-parse", "HEAD") == v2
-
-    # 5) Failed checkout --no-guess after CAS update-ref CAS-reverts main to v1 and never runs checkout -B.
-    _reset_repo()
-    seen_args.clear()
-    with monkeypatch.context() as mp:
-        def _fail_checkout(gc, a, *r, **k):
+        def _attach_before_move(gc, a, *r, **k):
             seen_args.append(list(a))
-            if a[:2] == ["checkout", "--no-guess"]:
-                assert _git(repo, "rev-parse", "refs/heads/main") == v3
-                return subprocess.CompletedProcess(a, 1, "", "error: untracked file would be overwritten")
+            if a[:1] in (["update-ref"], ["checkout"]) and not wt_race.exists():
+                _git(repo, "worktree", "add", "-q", str(wt_race), "main")
             return real_git_run(gc, a, *r, **k)
-        mp.setattr(update_cmd, "_git_run", _fail_checkout)
+        mp.setattr(update_cmd, "_git_run", _attach_before_move)
+        capsys.readouterr()
         res = update_cmd._switch_branch_at_commit_point(["git"], "main", v3, pre=v2, stash=None)
-    assert res.returncode == 1
+    assert res.returncode == 0 and not marker.exists()
+    assert _git(repo, "rev-parse", "HEAD") == v3 and _git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
     assert _git(repo, "rev-parse", "refs/heads/main") == v1
-    assert _git(repo, "rev-parse", "HEAD") == v2
-    assert not marker.exists() and not pending.exists()
-    assert not any(a[:2] == ["checkout", "-B"] for a in seen_args)
+    assert _git(wt_race, "rev-parse", "HEAD") == v1 and _git(wt_race, "status", "--porcelain") == ""
+    assert (wt_race / "note.txt").read_text(encoding="utf-8") == "v1\n"
+    assert "kept checkout detached" in capsys.readouterr().out
+    _assert_no_shared_ref_mutation(seen_args)
 
-    # 6) Failed checkout --no-guess when main concurrently moved to concurrent keeps concurrent intact.
-    _reset_repo()
-    seen_args.clear()
-    with monkeypatch.context() as mp:
-        def _move_and_fail_checkout(gc, a, *r, **k):
-            seen_args.append(list(a))
-            if a[:2] == ["checkout", "--no-guess"]:
-                _git(repo, "update-ref", "refs/heads/main", concurrent)
-                return subprocess.CompletedProcess(a, 1, "", "error: checkout failed")
-            return real_git_run(gc, a, *r, **k)
-        mp.setattr(update_cmd, "_git_run", _move_and_fail_checkout)
-        res = update_cmd._switch_branch_at_commit_point(["git"], "main", v3, pre=v2, stash=None)
-    assert res.returncode == 1
-    assert _git(repo, "rev-parse", "refs/heads/main") == concurrent
-    assert not any(a[:2] == ["checkout", "-B"] for a in seen_args)
-
-    # 7) Concurrent advance between update-ref and checkout --no-guess keeps concurrent and returns _REF_MOVED.
-    _reset_repo()
-    with monkeypatch.context() as mp:
-        def _advance_after_update_ref(gc, a, *r, **k):
-            out = real_git_run(gc, a, *r, **k)
-            if a[:1] == ["update-ref"] and out.returncode == 0:
-                _git(repo, "update-ref", "refs/heads/main", concurrent)
-            return out
-        mp.setattr(update_cmd, "_git_run", _advance_after_update_ref)
-        res = update_cmd._switch_branch_at_commit_point(["git"], "main", v3, pre=v2, stash=None)
-    assert res.returncode == 1 and res.args is update_cmd._REF_MOVED
-    assert _git(repo, "rev-parse", "refs/heads/main") == concurrent
-    assert not marker.exists()
-
-    # 8) Branch concurrently checked out as HEAD before update-ref refuses without moving refs/heads/main.
-    _reset_repo()
-    with monkeypatch.context() as mp:
-        def _arm_then_attach_main(gc, r, tgt, **kw):
-            out = real_arm(gc, r, tgt, **kw)
-            _git(repo, "checkout", "-q", "main")
-            return out
-        mp.setattr(update_cmd_commit, "arm_commit_point", _arm_then_attach_main)
-        res = update_cmd._switch_branch_at_commit_point(["git"], "main", v3, pre=v2, stash=None)
-    assert res.returncode == 1 and res.args is update_cmd._REF_MOVED
-    assert _git(repo, "rev-parse", "refs/heads/main") == v1
-    assert not marker.exists()
-
-    # 9) OSError from update-ref propagates while cleanly disarming marker and obligations.
-    _reset_repo()
-    with monkeypatch.context() as mp:
-        def _boom_update_ref(gc, a, *r, **k):
-            if a[:1] == ["update-ref"]:
-                raise OSError("custody refused")
-            return real_git_run(gc, a, *r, **k)
-        mp.setattr(update_cmd, "_git_run", _boom_update_ref)
-        with pytest.raises(OSError, match="custody refused"):
-            update_cmd._switch_branch_at_commit_point(["git"], "main", v3, pre=v2, stash=None)
-    assert _git(repo, "rev-parse", "refs/heads/main") == v1
-    assert _git(repo, "rev-parse", "HEAD") == v2
-    assert not marker.exists() and not pending.exists()
-
-    # 10) OSError from checkout --no-guess after CAS update-ref CAS-reverts main to v1 and disarms.
-    _reset_repo()
-    with monkeypatch.context() as mp:
-        def _boom_checkout(gc, a, *r, **k):
-            if a[:2] == ["checkout", "--no-guess"]:
-                assert _git(repo, "rev-parse", "refs/heads/main") == v3
-                raise OSError("checkout boom")
-            return real_git_run(gc, a, *r, **k)
-        mp.setattr(update_cmd, "_git_run", _boom_checkout)
-        with pytest.raises(OSError, match="checkout boom"):
-            update_cmd._switch_branch_at_commit_point(["git"], "main", v3, pre=v2, stash=None)
-    assert _git(repo, "rev-parse", "refs/heads/main") == v1
-    assert _git(repo, "rev-parse", "HEAD") == v2
-    assert not marker.exists() and not pending.exists()
-
-    # 11) Linked worktree holding main (plain, locked, prunable) refuses without update-ref or checkout.
-    wt_main = tmp_path / "wt-main"
-    _reset_repo()
-    _git(repo, "worktree", "add", "-q", str(wt_main), "main")
+    # 2) Pre-existing plain, locked, and prunable worktrees holding main stay untouched while repo lands on v3.
     for mode in ("plain", "locked", "prunable"):
         if mode == "locked":
-            _git(repo, "worktree", "lock", str(wt_main))
+            _git(repo, "worktree", "lock", str(wt_race))
         elif mode == "prunable":
-            _git(repo, "worktree", "unlock", str(wt_main))
-            shutil.rmtree(wt_main)
+            _git(repo, "worktree", "unlock", str(wt_race))
+            shutil.rmtree(wt_race)
+        _git(repo, "checkout", "-q", "--detach", v2)
         seen_args.clear()
         with monkeypatch.context() as mp:
             mp.setattr(update_cmd, "_git_run", lambda gc, a, *r, **k: seen_args.append(list(a)) or real_git_run(gc, a, *r, **k))
             res = update_cmd._switch_branch_at_commit_point(["git"], "main", v3, pre=v2, stash=None)
-        assert res.returncode == 1 and res.args is update_cmd._REF_MOVED, mode
-        assert _git(repo, "rev-parse", "refs/heads/main") == v1 and _git(repo, "rev-parse", "HEAD") == v2
-        assert not marker.exists() and not pending.exists()
-        assert not any(a[:1] in (["update-ref"], ["checkout"]) for a in seen_args), (mode, seen_args)
-        assert mode == "prunable" or _git(wt_main, "rev-parse", "HEAD") == v1
+        assert res.returncode == 0 and _git(repo, "rev-parse", "HEAD") == v3, mode
+        assert _git(repo, "rev-parse", "refs/heads/main") == v1
+        assert mode == "prunable" or (_git(wt_race, "rev-parse", "HEAD") == v1 and _git(wt_race, "status", "--porcelain") == "")
+        _assert_no_shared_ref_mutation(seen_args)
     _git(repo, "worktree", "prune")
 
-    # 12) worktree list rc!=0 / OSError / SubprocessError fails closed with _REF_MOVED and disarms.
-    for wt_out in (
-        subprocess.CompletedProcess(["worktree"], 128, "", "fatal: broken\n"),
-        OSError("worktree boom"), subprocess.TimeoutExpired(["git"], 5),
-    ):
+    # 3) Concurrent advance (after verify or after arm), deletion, or repo HEAD attach never clobbers main.
+    for hook in ("verify-advance", "arm-advance", "arm-delete", "arm-attach"):
         _reset_repo()
         seen_args.clear()
-        def _bad_wt(gc, a, *r, _out=wt_out, **k):
-            seen_args.append(list(a))
-            if a[:2] != ["worktree", "list"]:
-                return real_git_run(gc, a, *r, **k)
-            if isinstance(_out, BaseException):
-                raise _out
-            return _out
         with monkeypatch.context() as mp:
-            mp.setattr(update_cmd, "_git_run", _bad_wt)
+            if hook == "verify-advance":
+                mp.setattr(update_cmd, "_local_landing_refusal", lambda *a, **k: (real_refusal(*a, **k), _git(repo, "update-ref", "refs/heads/main", concurrent))[0])
+            else:
+                def _after_arm(gc, r, tgt, _h=hook, **kw):
+                    out = real_arm(gc, r, tgt, **kw)
+                    if _h == "arm-advance":
+                        _git(repo, "update-ref", "refs/heads/main", concurrent)
+                    elif _h == "arm-delete":
+                        _git(repo, "branch", "-D", "main")
+                    else:
+                        _git(repo, "checkout", "-q", "main")
+                    return out
+                mp.setattr(update_cmd_commit, "arm_commit_point", _after_arm)
+            mp.setattr(update_cmd, "_git_run", lambda gc, a, *r, **k: seen_args.append(list(a)) or real_git_run(gc, a, *r, **k))
             res = update_cmd._switch_branch_at_commit_point(["git"], "main", v3, pre=v2, stash=None)
-        assert res.returncode == 1 and res.args is update_cmd._REF_MOVED
-        assert _git(repo, "rev-parse", "refs/heads/main") == v1 and not marker.exists() and not pending.exists()
-        assert not any(a[:1] in (["update-ref"], ["checkout"]) for a in seen_args)
+        assert res.returncode == 0 and _git(repo, "rev-parse", "HEAD") == v3, hook
+        assert _git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
+        if hook in ("verify-advance", "arm-advance"):
+            assert _git(repo, "rev-parse", "refs/heads/main") == concurrent
+        elif hook == "arm-delete":
+            assert subprocess.run(["git", "rev-parse", "-q", "--verify", "refs/heads/main"], cwd=repo, capture_output=True, check=False).returncode != 0
+        else:
+            assert _git(repo, "rev-parse", "refs/heads/main") == v1
+        assert not marker.exists()
+        _assert_no_shared_ref_mutation(seen_args)
 
-    # 13) Exact NUL-line match: main-2, detached, and lock reason with newline branch text do not block.
-    wt_sib, wt_det = tmp_path / "wt-sib", tmp_path / "wt-det"
+    # 4) arm_commit_point refusal, failed checkout --detach, and raising checkout --detach leave repo untouched.
     _reset_repo()
-    _git(repo, "worktree", "add", "-q", "-b", "main-2", str(wt_sib), v2)
-    _git(repo, "worktree", "add", "-q", "--detach", str(wt_det), v2)
-    _git(repo, "worktree", "lock", "--reason", "hold\nbranch refs/heads/main", str(wt_det))
+    marker.mkdir()
     res = update_cmd._switch_branch_at_commit_point(["git"], "main", v3, pre=v2, stash=None)
-    assert res.returncode == 0 and _git(repo, "rev-parse", "HEAD") == v3
+    assert res.returncode == 1 and res.args is update_cmd._ARM_REFUSED
+    assert _git(repo, "rev-parse", "refs/heads/main") == v1 and _git(repo, "rev-parse", "HEAD") == v2
 
-    # 14) Failed checkout after CAS advance skips rollback when main is now checked out in a worktree.
-    wt_race = tmp_path / "wt-race"
+    for outcome in (subprocess.CompletedProcess(["checkout"], 1, "", "error: untracked"), OSError("checkout boom")):
+        _reset_repo()
+        seen_args.clear()
+        def _bad_checkout(gc, a, *r, _out=outcome, **k):
+            seen_args.append(list(a))
+            if a[:2] == ["checkout", "--detach"]:
+                if isinstance(_out, BaseException):
+                    raise _out
+                return _out
+            return real_git_run(gc, a, *r, **k)
+        with monkeypatch.context() as mp:
+            mp.setattr(update_cmd, "_git_run", _bad_checkout)
+            if isinstance(outcome, BaseException):
+                with pytest.raises(OSError, match="checkout boom"):
+                    update_cmd._switch_branch_at_commit_point(["git"], "main", v3, pre=v2, stash=None)
+            else:
+                res = update_cmd._switch_branch_at_commit_point(["git"], "main", v3, pre=v2, stash=None)
+                assert res.returncode == 1
+        assert _git(repo, "rev-parse", "refs/heads/main") == v1 and _git(repo, "rev-parse", "HEAD") == v2
+        assert not marker.exists() and not pending.exists()
+        _assert_no_shared_ref_mutation(seen_args)
+
+    # 5) Non-OID detached target is refused before arming or running git.
+    non_oid = update_cmd_git._run_branch_switch_attempts(["git"], repo, "main", v1, "origin/main", v3, pre=v2, stash=None)
+    assert non_oid.returncode == 1 and non_oid.args is update_cmd._REF_MOVED
+
+    # 6) Full prepare + pull completes cleanly detached at v3 (leaving incompatible main at v1), and
+    #    the compatible fast-forward path still switches onto main and advances it to v3.
     _reset_repo()
-    with monkeypatch.context() as mp:
-        mp.setattr(
-            update_cmd, "_git_run",
-            lambda gc, a, *r, **k: (
-                _git(repo, "worktree", "add", "-q", str(wt_race), "main"),
-                subprocess.CompletedProcess(a, 1, "", "fatal: already used"),
-            )[1] if a[:2] == ["checkout", "--no-guess"] else real_git_run(gc, a, *r, **k),
-        )
-        res = update_cmd._switch_branch_at_commit_point(["git"], "main", v3, pre=v2, stash=None)
-    assert res.returncode == 1 and _git(repo, "rev-parse", "refs/heads/main") == v3 == _git(wt_race, "rev-parse", "HEAD")
+    plan = update_cmd._prepare_checkout_for_update(
+        ["git"], "main", "HEAD", is_fork=False, assume_yes=True, gateway_mode=False,
+        gw_input_fn=None, switch_branch=False, expected_sha=v3, _windows_gateway_resume=None,
+    )
+    assert plan.commit_count == 1
+    update_cmd._pull_updates(
+        ["git"], "main", plan.auto_stash_ref, prompt_for_restore=False, gw_input_fn=None,
+        discard_local_changes=False, keep_stash=False, pre_sync_sha=plan.pre_sync_sha,
+        rollback_branch=plan.rollback_branch, expected_sha=v3,
+    )
+    assert _git(repo, "rev-parse", "HEAD") == v3 and _git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
+    assert _git(repo, "rev-parse", "refs/heads/main") == v1
+
+    _git(repo, "checkout", "-q", "-b", "parked", v2)
+    _git(repo, "branch", "-f", "main", v2)
+    ff_plan = update_cmd._prepare_checkout_for_update(
+        ["git"], "main", "parked", is_fork=False, assume_yes=True, gateway_mode=False,
+        gw_input_fn=None, switch_branch=False, expected_sha=v3, _windows_gateway_resume=None,
+    )
+    assert _git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "main" and _git(repo, "rev-parse", "HEAD") == v2
+    update_cmd._pull_updates(
+        ["git"], "main", ff_plan.auto_stash_ref, prompt_for_restore=False, gw_input_fn=None,
+        discard_local_changes=False, keep_stash=False, pre_sync_sha=ff_plan.pre_sync_sha,
+        rollback_branch=ff_plan.rollback_branch, expected_sha=v3,
+    )
+    assert _git(repo, "rev-parse", "HEAD") == v3 and _git(repo, "rev-parse", "refs/heads/main") == v3
+    assert _git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+
+    # 7) Detached fork sync never force-pushes a stale local main to rewind origin/main.
+    bare_origin = tmp_path / "bare-origin.git"
+    _git(tmp_path, "clone", "-q", "--bare", str(origin), str(bare_origin))
+    fork = tmp_path / "fork"
+    _git(tmp_path, "clone", "-q", str(bare_origin), str(fork))
+    _git(fork, "config", "user.email", "t@example.invalid")
+    _git(fork, "config", "user.name", "T")
+    _git(fork, "config", "commit.gpgsign", "false")
+    (fork / "note.txt").write_text("v4\n", encoding="utf-8")
+    _git(fork, "commit", "-qam", "v4 upstream")
+    v4 = _git(fork, "rev-parse", "HEAD")
+    _git(fork, "update-ref", "refs/remotes/upstream/main", v4)
+    _git(fork, "checkout", "-q", "--detach", v4)
+    _git(fork, "branch", "-f", "main", v1)
+    update_cmd_git._push_synced_fork(["git"], fork)
+    assert _git(bare_origin, "rev-parse", "refs/heads/main") == v3
+    _git(fork, "checkout", "-q", "-B", "main", v4)
+    update_cmd_git._push_synced_fork(["git"], fork)
+    assert _git(bare_origin, "rev-parse", "refs/heads/main") == v4
 
 
 @pytest.mark.parametrize("argv", [

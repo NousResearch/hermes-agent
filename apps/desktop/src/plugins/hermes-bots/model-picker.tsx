@@ -86,14 +86,23 @@ export function ModelPicker({ bot, value, onChange }: ModelPickerProps) {
 
   const controller: ModelMenuController = {
     // `profiles.configure` pins a model and nothing else, so the menu must not
-    // offer effort or speed controls whose edits this form would drop.
+    // offer effort or speed controls whose edits this form would drop. A
+    // `…-fast` sibling is another model id, though: its Fast switch stays.
     allowEffort: false,
+    allowFastVariant: true,
     allowSpeed: false,
     applyPreset: () => undefined,
     current: { effort: '', fast: false, model: value.model, provider: value.provider },
     presetFor: () => ({}),
     select: (model, provider) => onChange({ model, provider }),
-    setOptions: () => undefined
+    // The Fast switch on a row that isn't the current pick: the menu leaves
+    // the swap to the controller, and in this form flipping it picks that id.
+    // On the current row the menu swaps the model itself, through `select`.
+    setOptions: (patch, row) => {
+      if (patch.fast !== undefined && !row.isActive) {
+        onChange({ model: patch.fast ? `${row.model}-fast` : row.model, provider: row.provider })
+      }
+    }
   }
 
   if (manualEntry) {

@@ -185,6 +185,68 @@ describe('the catalog read', () => {
   })
 })
 
+// The shared menu folds `x-fast` into the `x` row. A profile stores a plain
+// model id, so the fast id must stay reachable from that row's Fast switch.
+describe('a model with a -fast sibling', () => {
+  const FAST_CATALOG = { providers: [{ models: ['grok-4', 'grok-4-fast'], name: 'xAI', slug: 'xai' }] }
+
+  // The menu opens with the current pick already keyboard-selected; with no
+  // pick, the first ArrowDown selects the Grok row.
+  const openFastSwitch = async ({ picked = false } = {}) => {
+    openMenu()
+    await screen.findByRole('menuitem', { name: /grok 4/i })
+
+    const input = screen.getByRole('textbox')
+
+    if (!picked) {
+      fireEvent.keyDown(input, { key: 'ArrowDown' })
+    }
+
+    fireEvent.keyDown(input, { key: 'ArrowRight' })
+
+    return screen.findByRole('switch', { name: 'Fast' })
+  }
+
+  beforeEach(() => {
+    hostMock.request.mockResolvedValue(FAST_CATALOG)
+    hostMock.requestProfile.mockResolvedValue(FAST_CATALOG)
+  })
+
+  it('lists the pair once and picks the fast id from the Fast switch', async () => {
+    mount(localBot)
+    const toggle = await openFastSwitch()
+
+    expect(screen.getAllByRole('menuitem', { name: /grok/i })).toHaveLength(1)
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle)
+
+    expect(onChange).toHaveBeenLastCalledWith({ model: 'grok-4-fast', provider: 'xai' })
+  })
+
+  it('shows an agent on the fast id as Fast on, and switches it back to the base id', async () => {
+    mount(localBot, { model: 'grok-4-fast', provider: 'xai' })
+    const toggle = await openFastSwitch({ picked: true })
+
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(toggle)
+
+    expect(onChange).toHaveBeenLastCalledWith({ model: 'grok-4', provider: 'xai' })
+  })
+
+  it('offers no Ultrafast switch, since a profile cannot store a speed setting', async () => {
+    const withUltrafast = {
+      providers: [{ ...FAST_CATALOG.providers[0], capabilities: { 'grok-4': { fast: true, ultrafast: true } } }]
+    }
+
+    hostMock.request.mockResolvedValue(withUltrafast)
+    hostMock.requestProfile.mockResolvedValue(withUltrafast)
+    mount(localBot)
+    await openFastSwitch()
+
+    expect(screen.queryByRole('switch', { name: 'Ultrafast' })).toBeNull()
+  })
+})
+
 describe('a pair the catalog does not list', () => {
   it('still reads on the trigger, and can be typed by hand', async () => {
     mount(localBot, { model: 'custom-model', provider: 'my-router' })

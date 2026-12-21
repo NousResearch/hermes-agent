@@ -197,6 +197,10 @@ export interface ModelMenuController {
   allowEffort?: boolean
   /** Detached task pickers can edit effort but have no speed write path. */
   allowSpeed?: boolean
+  /** With `allowSpeed: false`, still offer a `…-fast` sibling: it is another
+   *  model id, not a speed setting, so a surface that stores only a model id
+   *  can save it. The family row would otherwise hide that id. */
+  allowFastVariant?: boolean
   /** OpenAI Daybreak, one profile-wide switch. Absent on surfaces that can't write it; shown only on
    *  rows whose `capabilities.daybreak` says this account's catalog lists the model. */
   daybreak?: DaybreakControl
@@ -1035,6 +1039,24 @@ interface ModelFamilyRowProps {
   search: string
 }
 
+/** The row's fast control. With `allowSpeed: false` only a `…-fast` sibling
+ *  survives, and only for a surface that opted in with `allowFastVariant`. */
+function rowFastControl(
+  controller: ModelMenuController,
+  model: string,
+  providerModels: readonly string[],
+  paramSupported: boolean,
+  fastOn: boolean
+): FastControl {
+  if (controller.allowSpeed !== false) {
+    return resolveFastControl(model, providerModels, paramSupported, fastOn)
+  }
+
+  const variant = controller.allowFastVariant ? resolveFastControl(model, providerModels, false, false) : null
+
+  return variant?.kind === 'variant' ? variant : { kind: 'none' }
+}
+
 function rowSpeedSetting(
   fastControl: FastControl,
   tier: string | undefined,
@@ -1121,10 +1143,7 @@ function ModelFamilyRow({
   const effFast = isCurrent ? current.fast : (preset.fast ?? false)
   const effTier = isCurrent ? current.serviceTier : preset.serviceTier
 
-  const fastControl: FastControl =
-    controller.allowSpeed === false
-      ? { kind: 'none' }
-      : resolveFastControl(activeId ?? family.id, provider.models ?? [], caps?.fast ?? false, effFast)
+  const fastControl = rowFastControl(controller, activeId ?? family.id, provider.models ?? [], caps?.fast ?? false, effFast)
 
   const daybreak = caps?.daybreak ? controller.daybreak : undefined
   const contextControl = resolveContextControl(family, activeId, provider.capabilities)

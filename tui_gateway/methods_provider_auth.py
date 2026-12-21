@@ -129,9 +129,9 @@ def _deliver_provider_auth_event(health: Any, owner_home: Path) -> None:
                 peers = list(live_transports)
             if not peers:
                 # Stdio-only gateway (no live websocket transports): emit on stdout ONLY if stdio is RPC.
-                emit = globals().get("_emit")
-                if owner_key == launch_key and globals().get("_stdio_is_rpc_channel") and callable(emit):
-                    emit(event_frame("provider.auth.changed", "", payload))
+                _emit = globals().get("_emit")
+                if owner_key == launch_key and globals().get("_stdio_is_rpc_channel") and callable(_emit):
+                    _emit("provider.auth.changed", "", payload)
                 return
             recipients = [
                 peer
@@ -152,9 +152,9 @@ def _deliver_provider_auth_event(health: Any, owner_home: Path) -> None:
                 except Exception:
                     logger.debug("Peer write failed for provider.auth.changed", exc_info=True)
             return
-        emit = globals().get("_emit")
-        if owner_key == launch_key and globals().get("_stdio_is_rpc_channel") and callable(emit) and callable(event_frame):
-            emit(event_frame("provider.auth.changed", "", payload))
+        _emit = globals().get("_emit")
+        if owner_key == launch_key and globals().get("_stdio_is_rpc_channel") and callable(_emit):
+            _emit("provider.auth.changed", "", payload)
     except Exception:
         logger.warning("Scoped provider.auth.changed routing failed; failing closed", exc_info=True)
 

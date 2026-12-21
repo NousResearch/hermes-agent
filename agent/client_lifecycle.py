@@ -719,8 +719,18 @@ class ClientLifecycleMixin:
             logger.debug("%s credential refresh returned the same token; refresh likely failed silently", provider_name)
             return False
         if old_key and not _same_principal(new_key, old_key):
-            logger.debug("%s refreshed token belongs to a different principal; keeping current credential", provider_name)
-            return False
+            # Opaque non-JWT xAI OAuth tokens carry no subject claim to compare;
+            # on an explicit forced refresh whose pre-read already matched old_key,
+            # allow adoption when neither token is a JWT with a subject claim.
+            opaque_xai_force = (
+                force
+                and provider_name == "xai-oauth"
+                and not _decode_jwt_claims(new_key).get("sub")
+                and not _decode_jwt_claims(old_key).get("sub")
+            )
+            if not opaque_xai_force:
+                logger.debug("%s refreshed token belongs to a different principal; keeping current credential", provider_name)
+                return False
         return self._adopt_openai_credentials(new_key, str(base_url), reason=f"{provider_name}_credential_refresh")
 
     @_credential_locked

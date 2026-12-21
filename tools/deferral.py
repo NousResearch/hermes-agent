@@ -207,6 +207,19 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         return None
 
 
+def _unwrap_bridge_args(args: dict[str, Any], *keys: str) -> dict[str, Any]:
+    """Accept a single unambiguous wrapper around a bridge request."""
+    if len(args) == 1:
+        wrapper, inner = next(iter(args.items()))
+        if (
+            wrapper in ("input", "args", "arguments", "parameters")
+            and isinstance(inner, dict)
+            and any(key in inner for key in keys)
+        ):
+            return inner
+    return args
+
+
 def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, Any]], Optional[str]]:
     """Normalize ``tool_call`` arguments into a ``calls[]`` list of entries.
 
@@ -216,6 +229,7 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
     a dict (JSON strings parsed, ``None`` → ``{}``). Returns ``(entries, None)``
     or ``([], error_message)``.
     """
+    args = _unwrap_bridge_args(args, "calls", "name")
     raw_calls = args.get("calls")
     if raw_calls is None:
         # Legacy single shape.
@@ -854,7 +868,7 @@ def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict
                            connector_describe: Optional[Any] = None, call: Optional[Any] = None) -> str:
     config = config or load_config_readonly()
     names, err = _string_list_arg(
-        args, "names", dedupe=True, max_items=_MAX_DESCRIBE_NAMES_PER_CALL,
+        _unwrap_bridge_args(args, "names"), "names", dedupe=True, max_items=_MAX_DESCRIBE_NAMES_PER_CALL,
         retry_hint="Retry with fewer names per call.")
     if err or names is None:
         return err or tool_error("names must be a non-empty list of strings")

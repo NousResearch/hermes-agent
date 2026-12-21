@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+import pytest
+
 from awareness import queue
 from awareness.status import status_report
 
@@ -205,18 +207,27 @@ def test_a_feed_account_is_checked_only_by_a_read_of_it_that_worked():
     assert (failed.last_status, failed.last_check_at, failed.last_ok_at) == ("error", later, read.last_ok_at)
 
 
-def test_an_unmatched_legacy_grant_is_removed_exactly_and_valid_watches_stay():
+@pytest.mark.parametrize("stopped, kept", [("gmail", "gmail@conn_1"), ("gmail@conn_1", "gmail")])
+def test_an_exact_stop_removes_only_that_grant_and_its_job_and_cursor(stopped, kept):
     """A bare legacy "gmail" grant beside an id-keyed gmail@conn_1 (whose label is also "gmail"):
-    the exact stop removes only the bare grant and its job; the plain stop would take both."""
-    from awareness.consent import watched_accounts
+    the exact stop of either removes that grant, its job and its cursor, and nothing of the other.
+    Rechecked by label, the survivor would keep the stopped key's job alive, and that orphan's next
+    run would move the stopped key's cursor and rows onto the surviving grant."""
+    from awareness.consent import WatchAccount, watched_accounts
+    from awareness.queue import commit_tick, read_cursor
     from awareness.watch_jobs import watcher_job
     from hermes_cli.connectors_cmd import set_account_watch
 
     _grant("gmail")
-    valid, _ = _grant("gmail@conn_1")
+    _grant("gmail@conn_1")
+    commit_tick("gmail", [], "cursor-of-gmail")
+    commit_tick("gmail@conn_1", [], "cursor-of-conn_1")
 
-    change = set_account_watch("gmail", False, exact=True)
+    change = set_account_watch(stopped, False, exact=True)
 
     assert change.changed and change.on is False
-    assert [a.key for a in watched_accounts()] == ["gmail@conn_1"]
-    assert watcher_job(valid) is not None
+    assert [a.key for a in watched_accounts()] == [kept]
+    assert watcher_job(WatchAccount.parse(stopped)) is None
+    assert watcher_job(WatchAccount.parse(kept)) is not None
+    assert read_cursor(stopped) is None
+    assert read_cursor(kept) == f"cursor-of-{kept.replace('gmail@', '')}"

@@ -160,8 +160,11 @@ def stop_watching(account: WatchAccount, *, report: bool = False, exact: bool = 
     removed = False
     # The local cleanup under the same owner as the choice, rechecked after the Portal answered: a watch
     # turned back on meanwhile owns its mirror state, cursor and job, and this stop removes none of them.
+    # An exact stop rechecks that exact key: by label, the grant that survives it (``gmail@conn_1`` for a
+    # stopped bare ``gmail``, or the reverse) would keep this key's job, and that orphan's next run would
+    # move this key's cursor and rows onto the surviving grant (``run_watch_job`` → ``_move``).
     with watch_change_lock():
-        if _stored(account) is None:
+        if not (any(a.key == account.key for a in watched_accounts()) if exact else _stored(account)):
             forget_mirror(account.key)
             retire_account(account.key)  # its cursor too: watching it again starts from a fresh baseline
             job = watcher_job(account)

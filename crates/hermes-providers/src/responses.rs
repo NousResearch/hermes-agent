@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -96,6 +97,7 @@ impl OpenAiResponsesProvider {
         credential: Option<&str>,
         stream_tx: Option<ChunkSender>,
         auth_after_rotation: bool,
+        emitted_any_chunk: &AtomicBool,
     ) -> Result<ChatResponse, ProviderError> {
         let timing = ApiAttemptTiming::new(
             &self.name,
@@ -103,7 +105,14 @@ impl OpenAiResponsesProvider {
             body.get("stream").and_then(Value::as_bool) == Some(true),
         );
         let result = self
-            .send_once_inner(model, body, credential, stream_tx, &timing)
+            .send_once_inner(
+                model,
+                body,
+                credential,
+                stream_tx,
+                &timing,
+                emitted_any_chunk,
+            )
             .await;
         match &result {
             Ok(_) => timing.record_refusal_if_present(),
@@ -129,6 +138,7 @@ impl OpenAiResponsesProvider {
         credential: Option<&str>,
         stream_tx: Option<ChunkSender>,
         timing: &ApiAttemptTiming,
+        emitted_any_chunk: &AtomicBool,
     ) -> Result<ChatResponse, ProviderError> {
         let active_credential = credential.filter(|value| !value.is_empty());
         let streaming = body.get("stream").and_then(Value::as_bool) == Some(true);
@@ -168,7 +178,15 @@ impl OpenAiResponsesProvider {
             return Err(status_error(status, &err_body, retry_after));
         }
         if streaming {
-            parse_stream(model, response, stream_tx, active_credential, timing).await
+            parse_stream(
+                model,
+                response,
+                stream_tx,
+                active_credential,
+                timing,
+                emitted_any_chunk,
+            )
+            .await
         } else {
             let value =
                 read_bounded_json(response, "OpenAI Responses", active_credential, timing).await?;
@@ -191,6 +209,7 @@ impl OpenAiResponsesProvider {
         let mut immediate_401_retry_used = false;
         let mut rotated_credential = None;
         let mut slept_for_429_cooldown = false;
+        let emitted_any_chunk = AtomicBool::new(false);
         loop {
             ensure_not_cancelled(cancel.as_ref())?;
             let mut credential = rotated_credential
@@ -227,6 +246,7 @@ impl OpenAiResponsesProvider {
                         credential.as_deref().map(String::as_str),
                         stream_tx.clone(),
                         immediate_401_retry_used,
+                        &emitted_any_chunk,
                     ) => result,
                 }
             } else {
@@ -236,12 +256,18 @@ impl OpenAiResponsesProvider {
                     credential.as_deref().map(String::as_str),
                     stream_tx.clone(),
                     immediate_401_retry_used,
+                    &emitted_any_chunk,
                 )
                 .await
             };
             let Err(error) = result else {
                 return result;
             };
+            // A retry would splice attempt 2's deltas onto attempt 1's partial
+            // output already delivered on the stream channel.
+            if emitted_any_chunk.load(Ordering::SeqCst) {
+                return Err(error);
+            }
             let Some(status) = provider_status(&error) else {
                 return Err(error);
             };
@@ -448,6 +474,7 @@ fn user_content_parts(message: &Message) -> Result<Vec<Value>, ProviderError> {
         parts.push(json!({"type": "input_text", "text": message.content}));
     }
     for image in &message.images {
+        let detail = image_detail(image.detail.as_deref())?;
         image
             .validate()
             .map_err(|error| ProviderError::Http(error.to_string()))?;
@@ -457,10 +484,23 @@ fn user_content_parts(message: &Message) -> Result<Vec<Value>, ProviderError> {
                 "data:{};base64,{}",
                 image.media_type, image.data_base64
             ),
-            "detail": image.detail.as_deref().unwrap_or("auto"),
+            "detail": detail,
         }));
     }
     Ok(parts)
+}
+
+/// Resolve the wire `detail` hint for an image, allowing only the values the
+/// Responses API defines and defaulting to `auto`.
+fn image_detail(detail: Option<&str>) -> Result<&'static str, ProviderError> {
+    match detail {
+        None | Some("auto") => Ok("auto"),
+        Some("low") => Ok("low"),
+        Some("high") => Ok("high"),
+        Some(_) => Err(ProviderError::Http(
+            "image detail must be 'auto', 'low', or 'high'".to_owned(),
+        )),
+    }
 }
 
 fn reject_unsupported_images(message: &Message) -> Result<(), ProviderError> {
@@ -540,7 +580,7 @@ fn parse_response(default_model: &str, value: &Value) -> Result<ChatResponse, Pr
                         "OpenAI Responses response exceeded maximum of {MAX_PENDING_TOOL_CALLS} tool calls"
                     )));
                 }
-                tool_calls.push(function_call(item));
+                tool_calls.push(function_call(item)?);
             }
             _ => {}
         }
@@ -561,9 +601,7 @@ fn parse_response(default_model: &str, value: &Value) -> Result<ChatResponse, Pr
 }
 
 fn append_message_text(item: &Value, content: &mut String) {
-    if let Some(text) = item.get("output_text").and_then(Value::as_str) {
-        content.push_str(text);
-    }
+    let before = content.len();
     match item.get("content") {
         Some(Value::String(text)) => content.push_str(text),
         Some(Value::Array(blocks)) => {
@@ -578,6 +616,11 @@ fn append_message_text(item: &Value, content: &mut String) {
             }
         }
         _ => {}
+    }
+    if content.len() == before
+        && let Some(text) = item.get("output_text").and_then(Value::as_str)
+    {
+        content.push_str(text);
     }
 }
 
@@ -598,7 +641,7 @@ fn append_reasoning_text(item: &Value, reasoning: &mut String) {
     }
 }
 
-fn function_call(item: &Value) -> ToolCall {
+fn function_call(item: &Value) -> Result<ToolCall, ProviderError> {
     let id = item
         .get("call_id")
         .or_else(|| item.get("id"))
@@ -611,22 +654,37 @@ fn function_call(item: &Value) -> ToolCall {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    ToolCall {
+    Ok(ToolCall {
         id,
         name,
-        arguments: arguments_value(item.get("arguments")),
+        arguments: arguments_value(item.get("arguments"))?,
+    })
+}
+
+fn arguments_value(arguments: Option<&Value>) -> Result<Value, ProviderError> {
+    match arguments {
+        None => Ok(json!({})),
+        Some(Value::String(raw)) => parse_tool_arguments(raw),
+        Some(value) if value.is_object() => Ok(value.clone()),
+        Some(_) => Err(malformed_tool_arguments_error()),
     }
 }
 
-fn arguments_value(arguments: Option<&Value>) -> Value {
-    match arguments {
-        None => json!({}),
-        Some(Value::String(raw)) if raw.trim().is_empty() => json!({}),
-        Some(Value::String(raw)) => {
-            serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.clone()))
-        }
-        Some(value) => value.clone(),
+/// Parse a completed tool call's arguments, requiring a JSON object.
+fn parse_tool_arguments(raw: &str) -> Result<Value, ProviderError> {
+    if raw.trim().is_empty() {
+        return Ok(json!({}));
     }
+    let value: Value = serde_json::from_str(raw).map_err(|_| malformed_tool_arguments_error())?;
+    if value.is_object() {
+        Ok(value)
+    } else {
+        Err(malformed_tool_arguments_error())
+    }
+}
+
+fn malformed_tool_arguments_error() -> ProviderError {
+    ProviderError::Protocol("OpenAI Responses tool call arguments must be a JSON object".to_owned())
 }
 
 fn response_finish_reason(value: &Value, status: &str, has_tool_calls: bool) -> String {
@@ -674,6 +732,8 @@ fn parse_usage(usage: Option<&Value>) -> TokenUsage {
 
 const MAX_ITEM_INDEX_ENTRIES: usize = MAX_PENDING_TOOL_CALLS * 2;
 
+const MAX_EVENT_NAME_BYTES: usize = 128;
+
 #[derive(Debug, Default)]
 struct PendingToolCall {
     id: String,
@@ -692,6 +752,7 @@ struct ResponsesStreamState {
     model: String,
     finish_reason: String,
     terminal: bool,
+    incomplete: bool,
     terminal_message: Option<Message>,
 }
 
@@ -708,6 +769,7 @@ impl ResponsesStreamState {
             model: default_model.to_owned(),
             finish_reason: String::new(),
             terminal: false,
+            incomplete: false,
             terminal_message: None,
         }
     }
@@ -791,6 +853,19 @@ struct StreamContext<'a> {
     credential: Option<&'a str>,
     timing: &'a ApiAttemptTiming,
     budget: StreamBudget,
+    emitted_any_chunk: &'a AtomicBool,
+}
+
+impl StreamContext<'_> {
+    /// Deliver one chunk to the live caller, if any, and mark the attempt as
+    /// having emitted output so `chat_inner` never retries it.
+    async fn emit(&self, chunk: StreamChunk) -> Result<(), ProviderError> {
+        if let Some(sender) = self.sender {
+            send_stream_chunk(Some(sender), chunk).await?;
+            self.emitted_any_chunk.store(true, Ordering::SeqCst);
+        }
+        Ok(())
+    }
 }
 
 async fn parse_stream(
@@ -799,6 +874,7 @@ async fn parse_stream(
     stream_tx: Option<ChunkSender>,
     credential: Option<&str>,
     timing: &ApiAttemptTiming,
+    emitted_any_chunk: &AtomicBool,
 ) -> Result<ChatResponse, ProviderError> {
     parse_stream_with_limits(
         default_model,
@@ -806,18 +882,21 @@ async fn parse_stream(
         stream_tx,
         credential,
         timing,
+        emitted_any_chunk,
         PROVIDER_STREAM_MAX_DURATION,
         MAX_SSE_LINES_PER_STREAM,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn parse_stream_with_limits(
     default_model: &str,
     response: reqwest::Response,
     stream_tx: Option<ChunkSender>,
     credential: Option<&str>,
     timing: &ApiAttemptTiming,
+    emitted_any_chunk: &AtomicBool,
     max_duration: Duration,
     max_lines: usize,
 ) -> Result<ChatResponse, ProviderError> {
@@ -832,6 +911,7 @@ async fn parse_stream_with_limits(
         credential,
         timing,
         budget: StreamBudget::new(MAX_SSE_ACCUMULATED_BYTES, MAX_PENDING_TOOL_CALLS),
+        emitted_any_chunk,
     };
     let mut declared_event = None;
     while let Some(item) =
@@ -919,8 +999,18 @@ async fn handle_stream_line(
     state: &mut ResponsesStreamState,
     context: &mut StreamContext<'_>,
 ) -> Result<(), ProviderError> {
+    if line.is_empty() {
+        // WHATWG SSE dispatches the buffered event on empty lines, clearing it.
+        *declared_event = None;
+        return Ok(());
+    }
     if let Some(kind) = line.strip_prefix("event:") {
-        *declared_event = Some(kind.trim().to_owned());
+        let kind = kind.trim();
+        if kind.len() <= MAX_EVENT_NAME_BYTES {
+            *declared_event = Some(kind.to_owned());
+        } else {
+            *declared_event = None;
+        }
         return Ok(());
     }
     let Some(data) = line.strip_prefix("data:") else {
@@ -971,7 +1061,7 @@ async fn handle_stream_event(
             handle_tool_arguments(event, state, context).await?;
         }
         Some("response.completed" | "response.incomplete") => {
-            finish_stream_event(event, state, context.credential)?;
+            finish_stream_event(event, state, context)?;
         }
         Some("response.failed" | "error") => {
             let detail = event
@@ -1004,9 +1094,7 @@ async fn append_stream_text(
         state.content.push_str(text);
         StreamChunk::TextDelta(text.to_owned())
     };
-    if let Some(sender) = context.sender {
-        send_stream_chunk(Some(sender), chunk).await?;
-    }
+    context.emit(chunk).await?;
     Ok(())
 }
 
@@ -1046,15 +1134,14 @@ async fn handle_tool_added(
     if !id.is_empty() || !name.is_empty() || !arguments.is_empty() {
         context.timing.first_output(FirstOutputKind::Tool);
     }
-    if let Some(sender) = context.sender {
-        let chunk = StreamChunk::ToolCallDelta {
+    context
+        .emit(StreamChunk::ToolCallDelta {
             index,
             id: (!id.is_empty()).then(|| id.to_owned()),
             name: (!name.is_empty()).then(|| name.to_owned()),
             arguments_delta: arguments.to_owned(),
-        };
-        send_stream_chunk(Some(sender), chunk).await?;
-    }
+        })
+        .await?;
     Ok(())
 }
 
@@ -1078,23 +1165,23 @@ async fn handle_tool_arguments(
     if !fragment.is_empty() {
         context.timing.first_output(FirstOutputKind::Tool);
     }
-    if let Some(sender) = context.sender {
-        let chunk = StreamChunk::ToolCallDelta {
+    context
+        .emit(StreamChunk::ToolCallDelta {
             index,
             id: None,
             name: None,
             arguments_delta: fragment.to_owned(),
-        };
-        send_stream_chunk(Some(sender), chunk).await?;
-    }
+        })
+        .await?;
     Ok(())
 }
 
 fn finish_stream_event(
     event: &Value,
     state: &mut ResponsesStreamState,
-    credential: Option<&str>,
+    context: &mut StreamContext<'_>,
 ) -> Result<(), ProviderError> {
+    let credential = context.credential;
     let response = event.get("response").ok_or_else(|| {
         protocol_error(
             "OpenAI Responses terminal event has no response object",
@@ -1118,6 +1205,7 @@ fn finish_stream_event(
     }
     if response.get("output").and_then(Value::as_array).is_some() {
         let parsed = parse_response(&state.model, response)?;
+        charge_terminal_output(state, &parsed, &mut context.budget)?;
         let has_tool_calls = !parsed.message.tool_calls.is_empty();
         state.terminal_message = Some(parsed.message);
         state.usage = parsed.usage;
@@ -1132,20 +1220,63 @@ fn finish_stream_event(
         if let Some(model) = response.get("model").and_then(Value::as_str) {
             model.clone_into(&mut state.model);
         }
-        state.finish_reason = response_finish_reason(response, status, !state.pending.is_empty());
+        state.finish_reason =
+            response_finish_reason(response, status, has_pending_tool_calls(&state.pending));
     }
-    if !state.pending.is_empty() && state.finish_reason == "stop" {
+    if has_pending_tool_calls(&state.pending) && state.finish_reason == "stop" {
         "tool_calls".clone_into(&mut state.finish_reason);
     }
+    state.incomplete = status == "incomplete";
     state.terminal = true;
     Ok(())
+}
+
+/// Charge a terminal response snapshot against the stream budget, crediting
+/// output already accumulated (and charged) through streamed deltas so the
+/// same bytes are never charged twice.
+fn charge_terminal_output(
+    state: &ResponsesStreamState,
+    parsed: &ChatResponse,
+    budget: &mut StreamBudget,
+) -> Result<(), ProviderError> {
+    budget.charge(
+        parsed
+            .message
+            .content
+            .len()
+            .saturating_sub(state.content.len()),
+    )?;
+    let reasoning_len = parsed.message.reasoning.as_deref().map_or(0, str::len);
+    budget.charge(reasoning_len.saturating_sub(state.reasoning.len()))?;
+    let credited = state
+        .pending
+        .values()
+        .map(|call| {
+            call.id
+                .len()
+                .saturating_add(call.name.len())
+                .saturating_add(call.arguments.len())
+        })
+        .fold(0_usize, usize::saturating_add);
+    let terminal = parsed
+        .message
+        .tool_calls
+        .iter()
+        .map(|call| {
+            call.id
+                .len()
+                .saturating_add(call.name.len())
+                .saturating_add(call.arguments.to_string().len())
+        })
+        .fold(0_usize, usize::saturating_add);
+    budget.charge(terminal.saturating_sub(credited))
 }
 
 async fn finish_stream(
     mut state: ResponsesStreamState,
     sender: Option<&ChunkSender>,
 ) -> Result<ChatResponse, ProviderError> {
-    let tool_calls = finish_tool_calls(state.pending);
+    let tool_calls = finish_tool_calls(state.pending, state.incomplete)?;
     let mut message = state
         .terminal_message
         .take()
@@ -1183,23 +1314,37 @@ async fn finish_stream(
     })
 }
 
-fn finish_tool_calls(pending: BTreeMap<usize, PendingToolCall>) -> Vec<ToolCall> {
+/// Whether any delta-assembled tool call carries a usable id or name; used to
+/// compute `finish_reason` only after empty entries have been filtered.
+fn has_pending_tool_calls(pending: &BTreeMap<usize, PendingToolCall>) -> bool {
+    pending
+        .values()
+        .any(|call| !call.id.is_empty() || !call.name.is_empty())
+}
+
+/// Assemble final tool calls from streamed deltas. An incomplete stream may
+/// have been cut mid-tool-call, so its pending entries are dropped instead of
+/// emitted with unverifiable arguments.
+fn finish_tool_calls(
+    pending: BTreeMap<usize, PendingToolCall>,
+    incomplete: bool,
+) -> Result<Vec<ToolCall>, ProviderError> {
+    if incomplete {
+        return Ok(Vec::new());
+    }
     pending
         .into_iter()
         .filter(|(_, call)| !call.id.is_empty() || !call.name.is_empty())
-        .map(|(index, call)| ToolCall {
-            id: if call.id.is_empty() {
-                format!("call_{index}")
-            } else {
-                call.id
-            },
-            name: call.name,
-            arguments: if call.arguments.trim().is_empty() {
-                json!({})
-            } else {
-                serde_json::from_str(&call.arguments)
-                    .unwrap_or_else(|_| Value::String(call.arguments.clone()))
-            },
+        .map(|(index, call)| {
+            Ok(ToolCall {
+                id: if call.id.is_empty() {
+                    format!("call_{index}")
+                } else {
+                    call.id
+                },
+                name: call.name,
+                arguments: parse_tool_arguments(&call.arguments)?,
+            })
         })
         .collect()
 }
@@ -1348,6 +1493,35 @@ mod tests {
         spawn_app(app).await
     }
 
+    fn stream_state_and_context<'a>(
+        timing: &'a ApiAttemptTiming,
+        emitted_any_chunk: &'a AtomicBool,
+        max_budget_bytes: usize,
+    ) -> (ResponsesStreamState, StreamContext<'a>) {
+        (
+            ResponsesStreamState::new("test-model"),
+            StreamContext {
+                sender: None,
+                credential: None,
+                timing,
+                budget: StreamBudget::new(max_budget_bytes, MAX_PENDING_TOOL_CALLS),
+                emitted_any_chunk,
+            },
+        )
+    }
+
+    async fn feed_lines(
+        lines: &[&str],
+        declared_event: &mut Option<String>,
+        state: &mut ResponsesStreamState,
+        context: &mut StreamContext<'_>,
+    ) -> Result<(), ProviderError> {
+        for line in lines {
+            handle_stream_line(line, declared_event, state, context).await?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn request_body_translates_messages_controls_and_tools() {
         let mut req = request(false);
@@ -1490,6 +1664,40 @@ mod tests {
             matches!(&error, ProviderError::Http(message) if message.contains("magic bytes")),
             "{error}"
         );
+    }
+
+    #[test]
+    fn request_body_rejects_unknown_image_detail_values() {
+        let image_with_detail = |detail: Option<&str>| {
+            Message::with_images(
+                "describe",
+                vec![ImageInput {
+                    media_type: "image/png".to_owned(),
+                    data_base64: "iVBORw0KGgo=".to_owned(),
+                    detail: detail.map(str::to_owned),
+                }],
+            )
+        };
+
+        let mut req = request(false);
+        req.messages = vec![image_with_detail(Some("ultra"))];
+        let error = request_body(&req).unwrap_err();
+        assert!(
+            matches!(&error, ProviderError::Http(text) if text.contains("detail")),
+            "{error}"
+        );
+
+        for (detail, expected) in [
+            (Some("auto"), json!("auto")),
+            (Some("low"), json!("low")),
+            (Some("high"), json!("high")),
+            (None, json!("auto")),
+        ] {
+            let mut req = request(false);
+            req.messages = vec![image_with_detail(detail)];
+            let body = request_body(&req).unwrap();
+            assert_eq!(body["input"][0]["content"][1]["detail"], expected);
+        }
     }
 
     #[test]
@@ -1660,6 +1868,60 @@ mod tests {
         );
     }
 
+    #[test]
+    fn parse_response_reads_output_text_only_when_content_yields_no_text() {
+        for item in [
+            json!({"type": "message", "output_text": "Hello", "content": [
+                {"type": "output_text", "text": "Hello"}
+            ]}),
+            json!({"type": "message", "output_text": "Hello"}),
+            json!({"type": "message", "output_text": "Hello", "content": []}),
+        ] {
+            let value = json!({"status": "completed", "output": [item]});
+            assert_eq!(
+                parse_response("test-model", &value)
+                    .unwrap()
+                    .message
+                    .content,
+                "Hello"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_response_rejects_malformed_tool_call_arguments() {
+        let response_with = |arguments: Value| {
+            json!({
+                "status": "completed",
+                "output": [
+                    {"type": "function_call", "call_id": "call_1", "name": "lookup",
+                     "arguments": arguments}
+                ]
+            })
+        };
+        for arguments in [json!("{\"q\":"), json!("[1, 2]")] {
+            let error = parse_response("test-model", &response_with(arguments)).unwrap_err();
+            assert!(
+                matches!(&error, ProviderError::Protocol(message) if message.contains("JSON object")),
+                "{error}"
+            );
+        }
+        for (arguments, expected) in [
+            (json!("{\"q\":\"rust\"}"), json!({"q": "rust"})),
+            (json!({"q": "rust"}), json!({"q": "rust"})),
+            (json!(""), json!({})),
+        ] {
+            assert_eq!(
+                parse_response("test-model", &response_with(arguments))
+                    .unwrap()
+                    .message
+                    .tool_calls[0]
+                    .arguments,
+                expected
+            );
+        }
+    }
+
     #[tokio::test]
     async fn streaming_deltas_and_tool_calls_assemble_until_completed() {
         let body = concat!(
@@ -1732,6 +1994,7 @@ mod tests {
             None,
             None,
             &timing,
+            &AtomicBool::new(false),
             Duration::from_secs(5),
             4,
         )
@@ -1760,6 +2023,7 @@ mod tests {
             None,
             None,
             &timing,
+            &AtomicBool::new(false),
             Duration::from_millis(50),
             usize::MAX,
         )
@@ -1813,6 +2077,7 @@ mod tests {
                 Some(sender),
                 None,
                 &timing,
+                &AtomicBool::new(false),
                 Duration::from_secs(5),
                 100,
             )
@@ -1854,13 +2119,9 @@ mod tests {
     #[tokio::test]
     async fn streaming_caps_item_indices_and_charges_budget_before_insert() {
         let timing = ApiAttemptTiming::new("openai-responses-test", "test-model", true);
-        let mut state = ResponsesStreamState::new("test-model");
-        let mut context = StreamContext {
-            sender: None,
-            credential: None,
-            timing: &timing,
-            budget: StreamBudget::new(MAX_SSE_ACCUMULATED_BYTES, MAX_PENDING_TOOL_CALLS),
-        };
+        let emitted = AtomicBool::new(false);
+        let (mut state, mut context) =
+            stream_state_and_context(&timing, &emitted, MAX_SSE_ACCUMULATED_BYTES);
         for index in 0..MAX_ITEM_INDEX_ENTRIES {
             let event = json!({
                 "type": "response.function_call_arguments.delta",
@@ -1885,13 +2146,8 @@ mod tests {
         assert!(matches!(error, ProviderError::Protocol(_)), "{error}");
         assert_eq!(state.item_indices.len(), MAX_ITEM_INDEX_ENTRIES);
 
-        let mut full_state = ResponsesStreamState::new("test-model");
-        let mut full_context = StreamContext {
-            sender: None,
-            credential: None,
-            timing: &timing,
-            budget: StreamBudget::new(MAX_SSE_ACCUMULATED_BYTES, MAX_PENDING_TOOL_CALLS),
-        };
+        let (mut full_state, mut full_context) =
+            stream_state_and_context(&timing, &emitted, MAX_SSE_ACCUMULATED_BYTES);
         for index in 0..MAX_PENDING_TOOL_CALLS {
             let event = json!({
                 "type": "response.function_call_arguments.delta",
@@ -1914,13 +2170,7 @@ mod tests {
         );
         assert!(!full_state.item_indices.contains_key("call_too_many"));
 
-        let mut tight_state = ResponsesStreamState::new("test-model");
-        let mut tight_context = StreamContext {
-            sender: None,
-            credential: None,
-            timing: &timing,
-            budget: StreamBudget::new(8, MAX_PENDING_TOOL_CALLS),
-        };
+        let (mut tight_state, mut tight_context) = stream_state_and_context(&timing, &emitted, 8);
         let huge_id = json!({
             "type": "response.function_call_arguments.delta",
             "item_id": "item_exceeding_budget",
@@ -1939,13 +2189,9 @@ mod tests {
     #[tokio::test]
     async fn streaming_handles_out_of_order_tool_delta_and_usize_max_output_index() {
         let timing = ApiAttemptTiming::new("openai-responses-test", "test-model", true);
-        let mut state = ResponsesStreamState::new("test-model");
-        let mut context = StreamContext {
-            sender: None,
-            credential: None,
-            timing: &timing,
-            budget: StreamBudget::new(MAX_SSE_ACCUMULATED_BYTES, MAX_PENDING_TOOL_CALLS),
-        };
+        let emitted = AtomicBool::new(false);
+        let (mut state, mut context) =
+            stream_state_and_context(&timing, &emitted, MAX_SSE_ACCUMULATED_BYTES);
         let events = [
             json!({
                 "type": "response.function_call_arguments.delta",
@@ -1991,8 +2237,8 @@ mod tests {
                 }
             }),
             json!({
-                "type": "response.incomplete",
-                "response": {}
+                "type": "response.completed",
+                "response": {"status": "completed", "output": []}
             }),
         ];
         for event in &events {
@@ -2001,7 +2247,7 @@ mod tests {
                 .unwrap();
         }
         let response = finish_stream(state, None).await.unwrap();
-        assert_eq!(response.finish_reason, "incomplete");
+        assert_eq!(response.finish_reason, "tool_calls");
         assert_eq!(response.message.tool_calls.len(), 3);
         assert_eq!(response.message.tool_calls[0].id, "call_late");
         assert_eq!(
@@ -2010,6 +2256,228 @@ mod tests {
         );
         assert_eq!(response.message.tool_calls[1].id, "call_max");
         assert_eq!(response.message.tool_calls[2].id, "call_anon");
+    }
+
+    #[tokio::test]
+    async fn terminal_snapshot_is_charged_against_stream_budget() {
+        let timing = ApiAttemptTiming::new("openai-responses-test", "test-model", true);
+        let emitted = AtomicBool::new(false);
+
+        // Snapshots that never streamed are charged in full: once for text,
+        // once for tool call id, name, and arguments bytes.
+        for (max_budget_bytes, snapshot) in [
+            (
+                8_usize,
+                json!({
+                    "type": "response.completed",
+                    "response": {"status": "completed", "output": [
+                        {"type": "message", "content": [
+                            {"type": "output_text", "text": "0123456789abcdef"}
+                        ]}
+                    ]}
+                }),
+            ),
+            (
+                4_usize,
+                json!({
+                    "type": "response.completed",
+                    "response": {"status": "completed", "output": [
+                        {"type": "function_call", "call_id": "call_1", "name": "lookup",
+                         "arguments": "{\"query\":\"value\"}"}
+                    ]}
+                }),
+            ),
+        ] {
+            let (mut state, mut context) =
+                stream_state_and_context(&timing, &emitted, max_budget_bytes);
+            let error = finish_stream_event(&snapshot, &mut state, &mut context).unwrap_err();
+            assert!(
+                matches!(&error, ProviderError::Protocol(message) if message.contains("exceeded maximum size")),
+                "{error}"
+            );
+        }
+
+        // Text already charged through streamed deltas is not charged again.
+        let (mut state, mut context) = stream_state_and_context(&timing, &emitted, 8);
+        for delta in ["0123", "4567"] {
+            handle_stream_event(
+                &json!({"type": "response.output_text.delta", "delta": delta}),
+                &mut state,
+                &mut context,
+            )
+            .await
+            .unwrap();
+        }
+        let terminal = json!({
+            "type": "response.completed",
+            "response": {"status": "completed", "output": [
+                {"type": "message", "content": [
+                    {"type": "output_text", "text": "01234567"}
+                ]}
+            ]}
+        });
+        finish_stream_event(&terminal, &mut state, &mut context).unwrap();
+        assert!(state.terminal);
+    }
+
+    #[tokio::test]
+    async fn declared_event_resets_on_empty_lines_and_rejects_oversized_names() {
+        let timing = ApiAttemptTiming::new("openai-responses-test", "test-model", true);
+        let emitted = AtomicBool::new(false);
+        let (mut state, mut context) =
+            stream_state_and_context(&timing, &emitted, MAX_SSE_ACCUMULATED_BYTES);
+        let mut declared_event = None;
+
+        // An event: line aborted by an empty line must not leak into the next
+        // type-less data event.
+        feed_lines(
+            &[
+                "event: response.output_text.delta",
+                "",
+                "data: {\"delta\":\"Hello\"}",
+            ],
+            &mut declared_event,
+            &mut state,
+            &mut context,
+        )
+        .await
+        .unwrap();
+        assert_eq!(state.content, "");
+
+        // A declared event still applies to the following data event.
+        feed_lines(
+            &[
+                "event: response.output_text.delta",
+                "data: {\"delta\":\"Hi\"}",
+            ],
+            &mut declared_event,
+            &mut state,
+            &mut context,
+        )
+        .await
+        .unwrap();
+        assert_eq!(state.content, "Hi");
+
+        // An overly long event name is cleared instead of buffered.
+        let oversized = format!("event: {}", "x".repeat(MAX_EVENT_NAME_BYTES + 1));
+        feed_lines(
+            &[oversized.as_str(), "data: {\"delta\":\"X\"}"],
+            &mut declared_event,
+            &mut state,
+            &mut context,
+        )
+        .await
+        .unwrap();
+        assert_eq!(declared_event, None);
+        assert_eq!(state.content, "Hi");
+    }
+
+    #[tokio::test]
+    async fn emitting_stream_chunks_marks_the_attempt_as_having_emitted() {
+        let timing = ApiAttemptTiming::new("openai-responses-test", "test-model", true);
+        let emitted = AtomicBool::new(false);
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
+        let mut state = ResponsesStreamState::new("test-model");
+        let mut context = StreamContext {
+            sender: Some(&sender),
+            credential: None,
+            timing: &timing,
+            budget: StreamBudget::new(MAX_SSE_ACCUMULATED_BYTES, MAX_PENDING_TOOL_CALLS),
+            emitted_any_chunk: &emitted,
+        };
+        handle_stream_event(
+            &json!({"type": "response.output_text.delta", "delta": "Hi"}),
+            &mut state,
+            &mut context,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            receiver.try_recv().unwrap(),
+            StreamChunk::TextDelta("Hi".to_owned())
+        );
+        assert!(emitted.load(Ordering::SeqCst));
+
+        // Without a live sender nothing is emitted, so the attempt stays retryable.
+        let silent = AtomicBool::new(false);
+        let (mut state, mut context) =
+            stream_state_and_context(&timing, &silent, MAX_SSE_ACCUMULATED_BYTES);
+        handle_stream_event(
+            &json!({"type": "response.output_text.delta", "delta": "Hi"}),
+            &mut state,
+            &mut context,
+        )
+        .await
+        .unwrap();
+        assert!(!silent.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn streaming_incomplete_drops_partial_tool_calls() {
+        let body = concat!(
+            "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"item_1\",\"call_id\":\"call_1\",\"name\":\"lookup\",\"arguments\":\"\"}}\n\n",
+            "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_1\",\"output_index\":0,\"delta\":\"{\\\"q\\\":\"}\n\n",
+            "data: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"output\":[]}}\n\n"
+        );
+        let provider = provider(&spawn_server(body).await);
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(32);
+        let response = provider
+            .complete(&request(true), Some(sender))
+            .await
+            .unwrap();
+        assert_eq!(response.message.tool_calls.len(), 0);
+        assert_eq!(response.finish_reason, "length");
+
+        let mut done_finish_reason = String::new();
+        while let Ok(chunk) = receiver.try_recv() {
+            if let StreamChunk::Done { finish_reason } = chunk {
+                done_finish_reason = finish_reason;
+            }
+        }
+        assert_eq!(done_finish_reason, "length");
+    }
+
+    #[tokio::test]
+    async fn streaming_completed_tool_call_requires_json_object_arguments() {
+        let body = concat!(
+            "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"item_1\",\"call_id\":\"call_1\",\"name\":\"lookup\",\"arguments\":\"\"}}\n\n",
+            "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_1\",\"output_index\":0,\"delta\":\"not-json\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n"
+        );
+        let provider = provider(&spawn_server(body).await);
+        let error = provider.complete(&request(true), None).await.unwrap_err();
+        assert!(
+            matches!(&error, hermes_core::HermesError::Protocol(message) if message.contains("JSON object")),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn streaming_finish_reason_never_claims_tool_calls_without_real_entries() {
+        let timing = ApiAttemptTiming::new("openai-responses-test", "test-model", true);
+        let emitted = AtomicBool::new(false);
+        let (mut state, mut context) =
+            stream_state_and_context(&timing, &emitted, MAX_SSE_ACCUMULATED_BYTES);
+        let events = [
+            json!({
+                "type": "response.function_call_arguments.delta",
+                "item_id": "ghost_item",
+                "delta": ""
+            }),
+            json!({
+                "type": "response.completed",
+                "response": {"status": "completed", "output": []}
+            }),
+        ];
+        for event in &events {
+            handle_stream_event(event, &mut state, &mut context)
+                .await
+                .unwrap();
+        }
+        assert_eq!(state.pending.len(), 1);
+        let response = finish_stream(state, None).await.unwrap();
+        assert_eq!(response.message.tool_calls.len(), 0);
+        assert_eq!(response.finish_reason, "stop");
     }
 
     #[tokio::test]

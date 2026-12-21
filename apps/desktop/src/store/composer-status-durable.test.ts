@@ -116,34 +116,39 @@ describe('$durableStatusItemsByStoredSession', () => {
     expect(durableRows('stored-b').map(row => row.id)).toEqual(['other-job'])
   })
 
-  it.each(['recent', 'legacy', 'project'])('retires only finished ancestor jobs after compression (%s)', source => {
-    const rows = [
-      {
-        id: 'tip',
-        _lineage_root_id: 'root',
-        _lineage_ids: ['root', 'middle', 'tip'],
-        connection_id: source === 'legacy' ? undefined : 'local',
-        profile: 'default'
-      } as ReturnType<typeof $sessions.get>[number]
-    ]
-    if (source === 'project') {
-      $portalProjectSessions.set({ project: { sessions: rows } as never })
-      setSessionOwnerHint('tip', { connectionId: 'local', profile: 'default' })
-      setSessionOwnerHint('middle', { connectionId: 'local', profile: 'default' })
-    } else {
-      $sessions.set(rows)
+  it.each(['recent', 'legacy', 'legacy routed', 'project'])(
+    'retires only finished ancestor jobs after compression (%s)',
+    source => {
+      const rows = [
+        {
+          id: 'tip',
+          _lineage_root_id: 'root',
+          _lineage_ids: ['root', 'middle', 'tip'],
+          connection_id: source.startsWith('legacy') ? undefined : 'local',
+          profile: 'default'
+        } as ReturnType<typeof $sessions.get>[number]
+      ]
+      if (source === 'project') {
+        $portalProjectSessions.set({ project: { sessions: rows } as never })
+      } else {
+        $sessions.set(rows)
+      }
+      if (source === 'legacy routed' || source === 'project') {
+        setSessionOwnerHint('tip', { connectionId: 'local', profile: 'default' })
+        setSessionOwnerHint('middle', { connectionId: 'local', profile: 'default' })
+      }
+      $sessionStates.set({ old: boundState('middle'), current: boundState('tip') })
+      const job = { command: 'build', session_id: 'build', status: 'running' }
+      const live = { ...job, session_id: 'serve' }
+      reconcileBackgroundProcesses('old', [job, live])
+      reconcileBackgroundProcesses('current', [live])
+      expect(durableRows('tip').map(row => row.id)).toEqual(['serve'])
+      reconcileBackgroundProcesses('old', [])
+      expect(durableRows('tip').map(row => row.id)).toEqual(['serve'])
+      reconcileBackgroundProcesses('current', [])
+      expect(durableRows('root')).toEqual([])
     }
-    $sessionStates.set({ old: boundState('middle'), current: boundState('tip') })
-    const job = { command: 'build', session_id: 'build', status: 'running' }
-    const live = { ...job, session_id: 'serve' }
-    reconcileBackgroundProcesses('old', [job, live])
-    reconcileBackgroundProcesses('current', [live])
-    expect(durableRows('tip').map(row => row.id)).toEqual(['serve'])
-    reconcileBackgroundProcesses('old', [])
-    expect(durableRows('tip').map(row => row.id)).toEqual(['serve'])
-    reconcileBackgroundProcesses('current', [])
-    expect(durableRows('root')).toEqual([])
-  })
+  )
 
   it('matches a resumed route before its first event without clearing a different owner', () => {
     const route = { connectionId: 'remote', profile: 'work' }

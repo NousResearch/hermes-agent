@@ -17,47 +17,60 @@ export const COMMENTARY_START_MS = 2_500
 const POLL_MS = 100
 
 interface Queued {
-  delegationId: null | string
   content: string
+  delegationId: null | string
+  id: number
+}
+
+/** A reading: the hand-offs (`say` ids) it holds, what they say joined, and its progress. */
+interface Reading {
+  content: string
+  delegationId: null | string
+  heard: boolean
+  ids: number[]
+  since: number
 }
 
 export class LiveCommentaryQueue {
   private readonly queue: Queued[] = []
-  /** The reading in flight: what was handed over, when, and whether the voice has started it. */
-  private reading: null | { content: string; delegationId: null | string; heard: boolean; since: number } = null
+  /** The reading in flight. */
+  private reading: null | Reading = null
   private lastVoiceAt = 0
+  private nextId = 0
   private timer: null | ReturnType<typeof setInterval> = null
 
   constructor(
     private readonly send: (delegationId: null | string, content: string) => void,
     private readonly utterancePending: () => boolean,
-    private readonly onAbandoned?: (delegationId: null | string, content: string) => void
+    /** A reading the voice never started: its hand-offs timed out unheard. */
+    private readonly onAbandoned?: (ids: number[], delegationId: null | string, content: string) => void,
+    /** The voice started a reading: its hand-offs are heard (what is queued behind it is not). */
+    private readonly onStarted?: (ids: number[]) => void
   ) {}
 
-  /** Hand `content` to the voice now, or once it has finished the reading it is voicing. */
-  say(delegationId: null | string, content: string): void {
+  /** Hand `content` to the voice now, or once it has finished the reading it is voicing. Returns
+   *  the hand-off's id, which `onStarted` / `onAbandoned` report it by. */
+  say(delegationId: null | string, content: string): number {
+    this.nextId += 1
+    const id = this.nextId
+
     if (this.reading?.heard) {
-      this.queue.push({ content, delegationId })
+      this.queue.push({ content, delegationId, id })
       this.arm()
-
-      return
-    }
-
-    this.send(delegationId, content)
-    if (this.reading && this.reading.delegationId === delegationId) {
-      this.reading.content = `${this.reading.content} ${content}`
     } else {
-      this.reading = { content, delegationId, heard: false, since: Date.now() }
+      this.start(delegationId, content, [id])
     }
-    this.arm()
+
+    return id
   }
 
   /** The voice is producing output (a transcript delta, or audio on its track). */
   voiceHeard(now = Date.now()): void {
     this.lastVoiceAt = now
 
-    if (this.reading) {
+    if (this.reading && !this.reading.heard) {
       this.reading.heard = true
+      this.onStarted?.(this.reading.ids)
     }
   }
 
@@ -81,6 +94,20 @@ export class LiveCommentaryQueue {
     }
   }
 
+  /** Send now: content sent before the voice starts the reading in flight joins it. */
+  private start(delegationId: null | string, content: string, ids: number[]): void {
+    this.send(delegationId, content)
+
+    if (this.reading && this.reading.delegationId === delegationId) {
+      this.reading.content = `${this.reading.content} ${content}`
+      this.reading.ids.push(...ids)
+    } else {
+      this.reading = { content, delegationId, heard: false, ids, since: Date.now() }
+    }
+
+    this.arm()
+  }
+
   private arm(): void {
     this.timer ??= setInterval(() => this.poll(), POLL_MS)
   }
@@ -98,9 +125,11 @@ export class LiveCommentaryQueue {
     }
 
     this.reading = null
+
     if (reading && !reading.heard) {
-      this.onAbandoned?.(reading.delegationId, reading.content)
+      this.onAbandoned?.(reading.ids, reading.delegationId, reading.content)
     }
+
     const next = this.queue[0]
 
     if (!next) {
@@ -112,6 +141,10 @@ export class LiveCommentaryQueue {
     // Everything queued for that delegation is one reading.
     const batch = this.queue.filter(item => item.delegationId === next.delegationId)
     this.queue.splice(0, this.queue.length, ...this.queue.filter(item => item.delegationId !== next.delegationId))
-    this.say(next.delegationId, batch.map(item => item.content).join(' '))
+    this.start(
+      next.delegationId,
+      batch.map(item => item.content).join(' '),
+      batch.map(item => item.id)
+    )
   }
 }

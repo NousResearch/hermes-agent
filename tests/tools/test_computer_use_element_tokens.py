@@ -148,3 +148,52 @@ class TestElementTokenAttachment:
 
         # Stale 99 token is gone; only the two new tokens remain.
         assert backend._snapshot_tokens == {1: "snap2:1", 2: "snap2:2"}
+
+
+class TestForegroundElementMovedSinceCapture:
+    """Foreground element input is delivered at the position the capture saw. A control that moved since then
+    must be refused before any input, never clicked through to whatever now sits at the old point."""
+
+    def _backend(self, fresh_bounds):
+        from unittest.mock import MagicMock
+        from tools.computer_use.cua_backend import CuaDriverBackend
+
+        backend = CuaDriverBackend()
+        backend._session = MagicMock()
+        backend._session.supports_input_property = lambda tool, prop: prop in {"delivery_mode", "element_index", "element_token"}
+        backend._session.supports_capability = lambda cap, tool=None: False
+        backend._session.supports_input_value = lambda tool, prop, value: False
+        frames = iter(enumerate([(308, 531, 180, 40), fresh_bounds], start=1))  # capture, then the re-read
+
+        def fake_call_tool(name, args):
+            if name == "list_windows":
+                return {"data": "", "isError": False, "structuredContent": {"windows": [{
+                    "app_name": "GammaApp.exe", "pid": 9, "window_id": 1, "is_on_screen": True,
+                    "title": "CUA9 Gamma", "z_index": 0}]}}
+            if name == "get_window_state":
+                n, (x, y, w, h) = next(frames)
+                return {"data": "", "isError": False, "images": [], "image_mime_types": [], "structuredContent": {
+                    "elements": [{"element_index": 0, "role": "Button", "label": "Left Btn",
+                                  "frame": {"x": x, "y": y, "w": w, "h": h}, "element_token": f"s{n}:0"}]}}
+            return {"data": "ok", "isError": False, "structuredContent": None}
+
+        backend._session.call_tool.side_effect = fake_call_tool
+        backend.capture(mode="ax")
+        return backend
+
+    def _input_calls(self, backend):
+        return [c.args for c in backend._session.call_tool.call_args_list if c.args[0] == "click"]
+
+    def test_moved_control_is_refused_before_input(self):
+        backend = self._backend(fresh_bounds=(508, 531, 180, 40))
+        result = backend.click(element=0, delivery_mode="foreground")
+        assert not result.ok and result.code == "stale_element"
+        assert "moved" in result.message
+        assert self._input_calls(backend) == []
+
+    def test_unmoved_control_clicks_with_the_fresh_token(self):
+        backend = self._backend(fresh_bounds=(308, 531, 180, 40))
+        result = backend.click(element=0, delivery_mode="foreground")
+        assert result.ok
+        [(_, args)] = self._input_calls(backend)
+        assert args["element_index"] == 0 and args["element_token"] == "s2:0"

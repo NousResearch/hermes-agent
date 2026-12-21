@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_platform.host.runtime import is_wsl
-from tools.computer_use.backend import ActionResult, ComputerUseBackend
+from tools.computer_use.backend import ActionResult, ComputerUseBackend, UIElement
 from tools.computer_use.cua_backend_capture import _CaptureMixin, _linux_x11_active_window_id, _x11_probe_env
 from tools.computer_use.cua_backend_daemon import _EmbeddedCuaDaemon
 from tools.computer_use.cua_backend_driver import (
@@ -450,6 +450,10 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # re-resolving to a different element. Cleared whenever a fresh capture overwrites the snapshot
         # context.
         self._snapshot_tokens: dict[int, str] = {}
+        # The capture's rows by index plus the AX query that produced them: foreground pointer input re-reads
+        # the same projection and refuses when an addressed control moved (cua_backend_input).
+        self._snapshot_elements: dict[int, UIElement] = {}
+        self._snapshot_query: Optional[str] = None
 
     def _set_active_target(self, target: dict[str, Any]) -> None:
         if hasattr(self, "notebook"):
@@ -457,6 +461,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._active_pid = target["pid"]
         self._active_window_id = target["window_id"]
         self._snapshot_tokens = {}  # prior snapshot's tokens: disarm before any capture so an exception can't pair them
+        self._snapshot_elements, self._snapshot_query = {}, None
         self._last_target = {"pid": self._active_pid, "window_id": self._active_window_id}
 
     def _local_x11(self) -> Optional[dict[str, str]]:

@@ -5,8 +5,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
-from tools.computer_use.backend import ActionResult
-from tools.computer_use.cua_backend_parse import _parse_key_combo
+from tools.computer_use.backend import ActionResult, UIElement
+from tools.computer_use.cua_backend_parse import _parse_elements_from_structured, _parse_key_combo
 
 _NO_TARGET_MSG = "No active window — call capture() first."
 _BTF_UNSUPPORTED_MSG = "The connected cua-driver does not advertise the standalone bring_to_front tool."
@@ -28,9 +28,14 @@ class _InputMixin:
         _session: Any
         _active_pid: Optional[int]
         _active_window_id: Optional[int]
+        _snapshot_tokens: dict[int, str]
+        _snapshot_elements: dict[int, UIElement]
+        _snapshot_query: Optional[str]
 
         def bring_to_front(self, *, pid: int, window_id: Optional[int] = None) -> ActionResult: ...
         def _action(self, *args: Any, **kwargs: Any) -> ActionResult: ...
+        def _gws_args(self) -> dict[str, Any]: ...
+        def _call_capture_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]: ...
 
     def _target_args(self, action: str, *, need_window: bool = False) -> tuple[Optional[ActionResult], dict[str, Any]]:
         """``(refusal, base args)`` for an input action against the sticky target."""
@@ -79,6 +84,8 @@ class _InputMixin:
         input-action property: when requested, the separately approved standalone focus action runs first,
         then the original foreground input runs unchanged."""
         refusal = self._apply_delivery(action, args, delivery_mode)
+        if refusal is None and delivery_mode == "foreground":
+            refusal = self._refuse_moved_elements(action, args)
         if refusal is not None:
             return refusal
         if bring_to_front:
@@ -97,6 +104,39 @@ class _InputMixin:
         if bring_to_front:
             result.meta["foreground_focus"] = {"invoked": True, "tool": "bring_to_front"}
         return result
+
+    def _refuse_moved_elements(self, action: str, args: dict[str, Any]) -> Optional[ActionResult]:
+        """Foreground pointer input lands where the capture saw the element, so a control that moved since then
+        sends the click to whatever now sits there. Re-read each addressed element and refuse unless it is still
+        the same control at the same bounds; on a match, the fresh read's tokens replace the superseded ones."""
+        captured = [self._snapshot_elements.get(args[k]) for k in ("element_index", "from_element", "to_element")
+                    if isinstance(args.get(k), int)]
+        # A capture without real frames (markdown fallback) has nothing to compare against.
+        if not captured or not all(e is not None and e.bounds[2] > 0 and e.bounds[3] > 0 for e in captured):
+            return None
+        # One read covers every addressed element (each read supersedes the previous snapshot's tokens). Same
+        # walk as the capture, so an index the capture returned is inside this read's bound too.
+        read: dict[str, Any] = self._gws_args()
+        if self._session.supports_input_property("get_window_state", "include_screenshot"):
+            read["include_screenshot"] = False
+        if self._snapshot_query is not None:  # a filtered press capture can address rows past the walk bound
+            read["query"] = self._snapshot_query
+        try:
+            out = self._call_capture_tool("get_window_state", read)
+        except Exception as e:  # health: allow BLE001 -- no input was sent; refuse with the cause
+            return _refuse(action, f"Could not re-read the window before {action} ({e}). No input sent. "
+                           "Capture again.", code="stale_element")
+        rows = (out.get("structuredContent") or {}).get("elements")
+        fresh = {e.index: e for e in _parse_elements_from_structured(rows if isinstance(rows, list) else [])}
+        for old in captured:
+            new = fresh.get(old.index)
+            if new is None or (new.role, new.label, new.bounds) != (old.role, old.label, old.bounds):
+                now = f"now {new.label!r} at {new.bounds}" if new else "now gone"
+                return _refuse(action, f"Element {old.index} ({old.label!r} at {old.bounds}) moved or changed since "
+                               f"the capture ({now}). No input sent. Capture again and use the new index.",
+                               code="stale_element")
+        self._snapshot_tokens = {e.index: e.element_token for e in fresh.values() if e.element_token}
+        return None
 
     def click(self, *, element: Optional[int] = None, x: Optional[int] = None, y: Optional[int] = None,
               button: str = "left", click_count: int = 1, modifiers: Optional[list[str]] = None,

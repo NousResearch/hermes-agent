@@ -99,7 +99,8 @@ async def test_turn_start_writes_the_route_row_once_with_the_touch(monkeypatch, 
 
 def test_a_lookup_joining_another_keeps_the_plain_touch_in_memory_too(tmp_path, monkeypatch):
     """``persist_touch=False`` holds for a caller that joins another caller's in-flight lookup of the
-    same route: neither commits a touch-only row; the joiner's touch still lands in memory."""
+    same route: neither commits a touch-only row; the joiner's touch still lands in memory. The owner
+    is an internal lookup (no touch), so only the joiner can advance ``updated_at``."""
     from gateway.config import GatewayConfig as _Config
     from gateway.session import SessionStore
 
@@ -129,7 +130,15 @@ def test_a_lookup_joining_another_keeps_the_plain_touch_in_memory_too(tmp_path, 
         return real_impl(self, *args, **kwargs)
 
     monkeypatch.setattr(SessionStore, "_get_or_create_session_impl", held_impl)
-    owner = threading.Thread(target=store.get_or_create_session, args=(source,), kwargs={"persist_touch": False})
+    results: dict = {}
+
+    def call(name, **kwargs):
+        try:
+            results[name] = store.get_or_create_session(source, **kwargs)
+        except BaseException as exc:  # a thread's failure must fail the test
+            results[name] = exc
+
+    owner = threading.Thread(target=call, args=("owner",), kwargs={"touch_activity": False})
     owner.start()
     assert owner_in.wait(10)
     flight = store._inflight_sessions[key]
@@ -142,12 +151,14 @@ def test_a_lookup_joining_another_keeps_the_plain_touch_in_memory_too(tmp_path, 
 
     done = _Done()
     flight.event = done
-    joiner = threading.Thread(target=store.get_or_create_session, args=(source,), kwargs={"persist_touch": False})
+    joiner = threading.Thread(target=call, args=("joiner",), kwargs={"persist_touch": False})
     joiner.start()
     assert joined.wait(10)  # the joiner is parked on the owner's flight
     release.set()
     owner.join(10)
     joiner.join(10)
+    assert not owner.is_alive() and not joiner.is_alive()
+    assert all(getattr(results.get(n), "session_key", None) == key for n in ("owner", "joiner")), results
     assert writes == []
     with store._lock:
-        assert store._entries[key].updated_at > stale
+        assert store._entries[key].updated_at > stale  # the joiner's own in-memory touch

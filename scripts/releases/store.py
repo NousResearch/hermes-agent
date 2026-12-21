@@ -176,10 +176,33 @@ def _is_abandoned(claim_tag: str) -> bool:
     return bool(refs.get(claim) and refs.get(marker) == refs[claim])
 
 
+def _is_outstanding(claim_tag: str) -> bool:
+    """Whether ``claim_tag`` can still publish: its claim exists, it has no abandon marker and
+    its version has no final tag (versioning.outstanding_attempts)."""
+    from scripts.releases.versioning import marker_ref, parse_attempt_ref
+
+    parsed = parse_attempt_ref(claim_tag)
+    if parsed is None:
+        return False
+    version, attempt = parsed
+    final = f"refs/tags/v{version}"
+    refs = {ref.removesuffix("^{}") for _sha, ref in (line.split() for line in _cli_run(
+        ["git", "ls-remote", "--tags", "origin", f"refs/tags/{claim_tag}",
+         f"refs/tags/{marker_ref(version, attempt)}", final]).splitlines())}
+    return f"refs/tags/{claim_tag}" in refs and f"refs/tags/{marker_ref(version, attempt)}" not in refs \
+        and final not in refs
+
+
 def submit(package: str, *, product_id: str, claim_tag: str | None = None,
-           is_abandoned: Callable[[str], bool] | None = None, run=_cli_run) -> dict:
+           is_abandoned: Callable[[str], bool] | None = None,
+           is_outstanding: Callable[[str], bool] | None = None, run=_cli_run) -> dict:
     """Upload an uncommitted Immediate draft; replace a committed predecessor only after its
-    claim was abandoned. The publication pass commits the draft."""
+    claim was abandoned. The publication pass commits the draft.
+
+    The draft is uploaded before the run's tests finish, so a draft another claim owns is kept
+    while that claim is still outstanding: it may yet publish, and its publication pass commits
+    only the draft that carries its own bundle.
+    """
     from scripts.releases.versioning import parse_attempt_ref
 
     if claim_tag is not None and parse_attempt_ref(claim_tag) is None:
@@ -187,6 +210,10 @@ def submit(package: str, *, product_id: str, claim_tag: str | None = None,
     submission = _submission(run(["msstore", "submission", "get", product_id]))
     status = submission[_key(submission, "status")]
     owner = _notes(submission).get("claimTag")
+    if (status == _DRAFT and isinstance(owner, str) and owner != claim_tag
+            and parse_attempt_ref(owner) is not None and (is_outstanding or _is_outstanding)(owner)):
+        raise StoreError(f"the pending Store draft belongs to {owner}, which is still outstanding (not "
+                         "published, not abandoned); publish or abandon it, then rerun stable-store")
     abandoned = (status in _COMMITTED
                  and submission.get(_key(submission, "targetPublishMode")) == "Manual"
                  and isinstance(owner, str) and parse_attempt_ref(owner) is not None

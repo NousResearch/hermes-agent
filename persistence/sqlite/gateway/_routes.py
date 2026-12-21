@@ -12,7 +12,7 @@ from persistence.gateway.routing import route_namespace
 
 from .._schema import _rebuild_table
 from .._schema_ddl import _RESET_CHILD_SQL, _RESET_END_REASONS_SQL, _sql_json_extract
-from ..conversation._store.sql_common import _DELEGATE_CHILD_SQL
+from ..conversation._store.sql_common import _DELEGATE_CHILD_SQL, _SUBAGENT_CHILD_CLAUSE
 from ..conversation._store.retirement import RETIRED_PREFIX, _mark_retired, entry_session_id
 
 # Accidental end reasons recovery treats as resumable: superseded_by_resume = sentinel-parked runtime replaced
@@ -172,8 +172,8 @@ def _reclaim_expired(conn, prefix, cutoff):
 # ── peers and orphans ─────────────────────────────────────────────────────────
 
 # Recursive CTE naming a session plus its compression ancestors (rows a
-# resume must keep on one routing peer); branch/delegate/tool/reset rows stop it
-# (same membership rule as get_compression_lineage / _CHAIN_STEP_SQL, #114271).
+# resume must keep on one routing peer); branch/delegate/tool/reset rows and a chat's subagent-created rows stop it
+# (the _CHAIN_STEP_SQL membership rule, #114271; get_compression_lineage still recognises subagent rows by marker only).
 _COMPRESSION_LINEAGE_CTE = f"""
                     WITH RECURSIVE compression_lineage(id) AS (
                         SELECT ?
@@ -187,6 +187,7 @@ _COMPRESSION_LINEAGE_CTE = f"""
                           AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
                           AND NOT ({_RESET_CHILD_SQL.format(a='child')})
                           AND COALESCE(child.source, '') != 'tool'
+                          {_SUBAGENT_CHILD_CLAUSE}
                     )
                 """
 

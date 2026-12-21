@@ -205,7 +205,7 @@ class ClientLifecycleMixin:
             # File tools key their read stamps / writer claims by the per-turn task_id (cron:
             # ``cron:<job>:<uuid>``, subagents: ``subagent-N-xxxx``), which differs from session_id;
             # cleanup_vm(session_id) alone leaves a finished run looking like a live sibling (#114446).
-            from tools.file_tools import clear_file_ops_cache
+            from tools.builtin.files.tool import clear_file_ops_cache
             for owner in getattr(self, "_process_owner_task_ids", ()):
                 if owner and owner != task_id:
                     clear_file_ops_cache(owner)
@@ -377,6 +377,9 @@ class ClientLifecycleMixin:
                 )
                 return False
             self.client = new_client
+        # Drain and retire any replaced MoA facade before retiring its sockets.
+        from agent.turn_usage import retire_moa_facade
+        retire_moa_facade(self, old_client, new_client)
         # Never hard-close the replaced shared client (another thread may still be unwinding on the old pool).
         # #70773: never hard-close the replaced shared client from here — the caller may not be the thread
         # whose request is still unwinding on the old pool (credential rotation and dead-connection cleanup

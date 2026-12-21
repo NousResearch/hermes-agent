@@ -311,11 +311,13 @@ def _has_valid_session_token(request: Request) -> bool:
     ``Authorization`` (Caddy ``basic_auth``); the legacy Bearer path stays for
     older dashboard bundles.
     """
+    from hermes_cli.web_server_boundary import matches_loopback_session_token
+    state = request.app.state
     session_header = request.headers.get(_SESSION_HEADER_NAME, "")
-    if session_header and hmac.compare_digest(session_header.encode(), _SESSION_TOKEN.encode()):
+    if session_header and matches_loopback_session_token(session_header, _SESSION_TOKEN, state):
         return True
     auth = request.headers.get("authorization", "")
-    return hmac.compare_digest(auth.encode(), f"Bearer {_SESSION_TOKEN}".encode())
+    return auth.startswith("Bearer ") and matches_loopback_session_token(auth[7:], _SESSION_TOKEN, state)
 
 
 # Routes that may also authenticate via ``?token=`` for Electron's remote
@@ -331,8 +333,8 @@ def _has_valid_query_token(request: Request, path: str) -> bool:
         return True
     if path not in _QUERY_TOKEN_API_PATHS:
         return False
-    token = request.query_params.get("token", "")
-    return bool(token) and hmac.compare_digest(token.encode(), _SESSION_TOKEN.encode())
+    from hermes_cli.web_server_boundary import matches_loopback_session_token
+    return matches_loopback_session_token(request.query_params.get("token", ""), _SESSION_TOKEN, request.app.state)
 
 
 def _require_token(request: Request) -> None:
@@ -391,6 +393,28 @@ def should_require_dashboard_auth(
     if trusted_public_hosts is None:
         trusted_public_hosts = _dashboard_public_hosts()
     return should_require_auth(host) or public_hosts_engage_gate(trusted_public_hosts)
+
+
+@app.middleware("http")
+async def _requested_profile_secrets(request: Request, call_next):
+    """Registered before the auth middlewares (runs after every auth gate): an authenticated
+    ``?profile=`` request waits off the loop for that profile's secret-source pull before its handler
+    binds the scope (#152902). Public unauthenticated routes and OPTIONS preflights are skipped."""
+    path = request.url.path
+    if (
+        request.method != "OPTIONS"
+        and path.startswith("/api/")
+        and path not in _PUBLIC_API_PATHS
+        and (profile := request.query_params.get("profile"))
+    ):
+        from hermes_cli.web_server_profiles import _PULLED_FOR_REQUEST, prepare_requested_profile_secrets
+        token = _PULLED_FOR_REQUEST.set(None)
+        try:
+            await prepare_requested_profile_secrets(profile)
+            return await call_next(request)
+        finally:
+            _PULLED_FOR_REQUEST.reset(token)
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -795,6 +819,7 @@ def _get_dashboard_plugins(force_rescan: bool = False) -> list:
 # templated siblings (e.g. /api/sessions/bulk-delete before /api/sessions/{id}).
 from hermes_cli.web_routers import (
     files as _files_routes,
+    report_export as _report_export_routes,
     git as _git_routes,
     linear as _linear_routes,
     local_models as _local_models_routes,
@@ -838,6 +863,7 @@ from fastapi import Depends as _Depends
 from hermes_cli.web_server_surface import private_launch, route_on as _route_on
 
 app.include_router(_files_routes.router)
+app.include_router(_report_export_routes.router)
 # The Webapp's routes exist only on the surfaces whose policy names them (404 elsewhere).
 app.include_router(_upload_routes.router, dependencies=[_Depends(_route_on("browser_files"))])
 app.include_router(_desktop_plugin_routes.router, dependencies=[_Depends(_route_on("desktop_plugins"))])
@@ -1064,6 +1090,7 @@ def _configure_auth_gate(
     if app.state.auth_required:
         # No escape hatch serves a gated dashboard without a provider.
         from hermes_cli.dashboard_auth import list_providers
+        from hermes_cli.dashboard_auth.registry import list_provider_entries
         if not list_providers():
             gaps = _sign_in_plugin_load_gaps()
             message = _no_auth_provider_message(host)
@@ -1073,7 +1100,7 @@ def _configure_auth_gate(
         _log.info(
             "Dashboard binding to %s with auth gate enabled. Providers: %s",
             host,
-            ", ".join(p.name for p in list_providers()),
+            ", ".join(entry.name for entry in list_provider_entries()),
         )
         from hermes_cli.dashboard_auth.single_owner import multi_account_providers, multi_account_warning
         if multi_account := multi_account_providers():

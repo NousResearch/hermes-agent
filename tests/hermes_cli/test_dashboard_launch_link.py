@@ -53,7 +53,7 @@ def test_an_unauthenticated_loopback_request_gets_no_session_token(dashboard, mo
     """Neither another account's connection nor one proxied in as the owner's uid (Docker Desktop)
     reads the token from any entry document."""
     uid = os.getuid() if peer_uid == "owner-via-proxy" else os.getuid() + 1  # windows-footgun: ok — test-only value
-    monkeypatch.setattr(webapp, "_loopback_peer_uid", lambda client, server: uid)
+    monkeypatch.setattr(webapp, "loopback_peer_uid", lambda client, server: uid)
     client = _spa(headless, monkeypatch)
     for path in ("/", "/index.html", "/sessions"):
         page = client.get(path, headers={"accept": "text/html"})

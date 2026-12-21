@@ -139,6 +139,33 @@ def test_unknown_resolution_stores_a_captured_turn_by_reference(owner):
     assert saved['result']['final_response'] == REPLY
 
 
+@pytest.mark.parametrize('recover', [False, True])
+def test_each_batch_member_replays_a_compact_result(owner, recover):
+    from persistence.authority.admissions import CapturedResult
+
+    store, epoch, sid = owner.persistence, owner.epoch, 'batch'
+    create(store, sid, source='api_server')
+    head, sibling = [admit(store, epoch=epoch, principal_id='api', session_id=sid, request_id=req,
+                           payload={'text': req})[0]['admission_id'] for req in ('one', 'two')]
+    row = claim(store, epoch=epoch, session_id=sid, head=head, batch=(sibling,))
+    messages = [{'role': 'user', 'content': 'one'}, {'role': 'tool', 'tool_call_id': 'c', 'content': TOOL_OUTPUT},
+                {'role': 'assistant', 'content': REPLY}]
+    flush(store, sid, messages)
+    result = {'result': {'messages': messages, 'current_turn_user_idx': 0, 'final_response': REPLY}}
+    if recover:
+        store.admissions.mark_unknown(epoch=epoch, admission_id=head, generation=row['generation'])
+        store.admissions.resolve_unknown(epoch=epoch, admission_id=sibling, generation=row['generation'],
+                                         captured=CapturedResult('completed', result))
+    else:
+        store.admissions.settle(epoch=epoch, admission_id=head, generation=row['generation'],
+                                outcome='completed', result=result)
+    for member in (head, sibling):
+        assert _stored_bytes(owner, member) < ROW_BOUND
+        saved = admission_result(store, member)['result']
+        assert saved['messages'][0]['content'] == TOOL_OUTPUT
+        assert saved['final_response'] == REPLY
+
+
 def test_a_turn_that_was_never_flushed_is_stored_by_value(owner):
     """No transcript row names it (a mocked or refused turn): the row keeps everything, as before."""
     create(owner.persistence, 'loose', source='api_server')

@@ -1,7 +1,8 @@
 export const frUpdateChannel = {
   title: 'Canal de mise à jour',
+  backendTitle: 'Canal de mise à jour du backend',
   description:
-    'Stable installe uniquement les versions publiées. Chaque commit suit la branche main au fil des changements.',
+    'Stable installe uniquement les versions publiées. Canary suit les builds préliminaires nocturnes. Chaque commit suit la branche main au fil des changements.',
   stable: 'Versions stables',
   main: 'Chaque commit',
   stableConfirmTitle: 'Passer aux versions stables ?',
@@ -13,11 +14,11 @@ export const frUpdateChannel = {
   branch: (b: string) => `Branche : ${b}`,
   change: 'Modifier',
   latestRelease: (v: string) => `Vous utilisez la dernière version stable (${v}).`,
-  rollbackTitle: (v: string) => `Revenir à la version stable ${v}`,
+  rollbackTitle: (v: string) => `Revenir à la version ${v}`,
   rollbackBody: (v: string) =>
-    `Cette build est plus récente que la version stable ${v}. L’installer ramène Hermes à cette version.`,
+    `Cette build est plus récente que la version ${v}. L’installer ramène Hermes à cette version.`,
   heldBody: (v: string) =>
-    `Cette version est plus récente que la version stable ${v}, et vos sessions utilisent déjà son environnement de passerelle, que ${v} ne peut pas ouvrir. Hermes reste sur cette version jusqu’à la prochaine version stable.`,
+    `Cette version est plus récente que la version ${v}, et vos sessions utilisent déjà son environnement de passerelle, que ${v} ne peut pas ouvrir. Hermes reste sur cette version jusqu’à la prochaine version.`,
   rollbackAction: (v: string) => `Revenir à ${v}`,
   allChanges: 'Voir toutes les modifications',
   packagedStableDescription:

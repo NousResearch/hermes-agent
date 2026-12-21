@@ -341,6 +341,87 @@ describe('connectSshGateway', () => {
     }
   }
 
+  test('a missed hello cools both the warm channel and a fresh attach, not a sibling profile', async () => {
+    vi.useFakeTimers()
+    try {
+      const ssh = Object.assign(fakeSsh(() => PROBE), { host: 'slow-hello' })
+      const stdout = new PassThrough()
+      ssh.openLines.mockImplementationOnce(() => createChildLineStream(Object.assign(new EventEmitter(), { stdout, kill: vi.fn() })))
+      const tickets = createSshGatewayTickets(ssh, 'hermes', { ...ENDPOINT, transport: 'ssh' } as GatewayEndpoint)
+      const failed = expect(tickets.mint('interactive')).rejects.toMatchObject({ kind: 'line-channel-timeout' })
+      await vi.advanceTimersByTimeAsync(20_000)
+      await failed
+      // The abandoned child can still flush a valid hello during shutdown.
+      stdout.write(`${JSON.stringify({ type: 'hello', protocol: 1, endpoint: ENDPOINT })}\n`)
+      const retry = { ...ssh }
+      await expect(connectSshGateway(deps(retry, { profile: 'Default' }).deps)).rejects.toMatchObject({ kind: 'gateway-attach-retry', message: expect.stringMatching(/^Retry paused for [45] s\.\nGateway ticket channel: .*no hello/) })
+      expect(ssh.execs).toHaveLength(0)
+      await expect(tickets.mint('native-http')).rejects.toThrow(/no hello/)
+      expect(ssh.openLines).toHaveBeenCalledTimes(1)
+      const sibling = createSshGatewayTickets(ssh, 'hermes', ENDPOINT as GatewayEndpoint, { profile: 'other' })
+      const grant = sibling.mint('interactive')
+      await vi.advanceTimersByTimeAsync(5)
+      expect(await grant).toBe('tk-interactive-own')
+      await vi.advanceTimersByTimeAsync(10_000)
+      // A new hello resets the delay, even if a later request on that stream stalls.
+      ssh.openLines.mockImplementationOnce(() => ({ ...ticketsServe(), write: vi.fn() }))
+      const stalled = expect(tickets.mint('native-http')).rejects.toMatchObject({ kind: 'line-channel-timeout' })
+      await vi.advanceTimersByTimeAsync(15_010)
+      await stalled
+      await expect(tickets.mint('interactive')).rejects.toMatchObject({ kind: 'line-channel-timeout' })
+      await vi.advanceTimersByTimeAsync(5_000)
+      const recovered = tickets.mint('native-http')
+      await vi.advanceTimersByTimeAsync(5)
+      expect(await recovered).toBe('tk-native-http-own')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('a retryable attach failure backs off across replacement SSH transports', async () => {
+    vi.useFakeTimers()
+    try {
+      let time = 0
+      const now = () => time
+      const ssh = Object.assign(fakeSsh(command => command.includes('--probe') ? PROBE : attachReply({ state: 'starting', reason_code: 'deadline' }, 5)), { host: 'slow-attach' })
+      const connect = () => expect(connectSshGateway(deps({ ...ssh }, { now }).deps)).rejects.toMatchObject({ kind: 'gateway-attach-retry' })
+      await Promise.all([connect(), connect()])
+      await expect(connectSshGateway(deps({ ...ssh }, { now }).deps)).rejects.toMatchObject({
+        kind: 'gateway-attach-retry',
+        message: expect.stringMatching(/^Retry paused for [45] s\.\n.*deadline/)
+      })
+      time = 3_999
+      await expect(connectSshGateway(deps({ ...ssh }, { now }).deps)).rejects.toThrow(/^Retry paused for 1 s\./)
+      time = 0
+      expect(ssh.execs).toHaveLength(4)
+      // Concurrent failures count once. Each window expires by its cap, not before 80% of it.
+      for (const delay of [5000, 10000, 20000, 40000, 60000, 60000]) {
+        const before = ssh.execs.length
+        time += delay * 0.75
+        await connect()
+        expect(ssh.execs).toHaveLength(before)
+        time += delay * 0.25
+        await connect()
+        expect(ssh.execs).toHaveLength(before + 2)
+      }
+
+      const slow = Object.assign(fakeSsh(() => { time += 70_000; return PROBE }), { host: 'slow-probe' })
+      for (const keyPath of ['a', 'a', 'b']) {
+        await expect(connectSshGateway(deps({ ...slow, keyPath }, { now }).deps)).rejects.toMatchObject({ kind: 'gateway-attach-retry' })
+      }
+      expect(slow.execs).toHaveLength(2)
+
+      for (const kind of ['superseded', 'auth-failed', 'interactive-auth', 'host-key-changed']) {
+        const denied = Object.assign(fakeSsh(command => command.includes('--probe') ? PROBE : Object.assign(new Error(kind), { kind })), { host: 'denied' })
+        await expect(connectSshGateway(deps(denied).deps)).rejects.toThrow(kind)
+        await expect(connectSshGateway(deps(denied).deps)).rejects.toThrow(kind)
+        expect(denied.execs).toHaveLength(4)
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   test('an old host returns null without attaching or forwarding', async () => {
     const ssh = fakeSsh(command => (command.includes('--probe') ? '__HERMES_DESKTOP_EXIT=2\n' : 'unexpected'))
     const { deps: d, forwards } = deps(ssh)

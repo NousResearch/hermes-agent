@@ -1212,7 +1212,7 @@ def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict,
     return entry
 
 
-def _parse_skill_file(skill_file: Path) -> tuple[bool, dict, str]:
+def _parse_skill_file(skill_file: Path, failures: list[Path] | None = None) -> tuple[bool, dict, str]:
     """Read a SKILL.md once -> (is_compatible, frontmatter, description); errors yield (True, {}, "")."""
     try:
         raw = skill_file.read_text(encoding="utf-8-sig")
@@ -1223,6 +1223,8 @@ def _parse_skill_file(skill_file: Path) -> tuple[bool, dict, str]:
         return True, frontmatter, extract_skill_description(frontmatter)
     except Exception as e:
         logger.warning("Failed to parse skill file %s: %s", skill_file, e)
+        if failures is not None:
+            failures.append(skill_file)
         return True, {}, ""
 
 
@@ -1334,14 +1336,15 @@ def _entry_name(entry: dict) -> str:
     return entry.get("frontmatter_name") or entry.get("skill_name") or ""
 
 
-def _scan_extra_root(root: Path, skill_files, tier: int, log_fmt: str) -> list[tuple[dict, bool]]:
+def _scan_extra_root(root: Path, skill_files, tier: int, log_fmt: str, failures: list[Path]) -> list[tuple[dict, bool]]:
     """``(entry tagged with tier/root, is_compatible)`` for every skill under a project/create_dir/external root."""
     rows = []
     for skill_file in skill_files:
         try:
-            is_compatible, frontmatter, desc = _parse_skill_file(skill_file)
+            is_compatible, frontmatter, desc = _parse_skill_file(skill_file, failures)
             rows.append(({**_build_snapshot_entry(skill_file, root, frontmatter, desc), "tier": tier, "root": root}, is_compatible))
         except Exception as e:
+            failures.append(skill_file)
             logger.debug(log_fmt, skill_file, e)
     return rows
 
@@ -1467,6 +1470,7 @@ def _build_skills_system_prompt_inner(
         if cached is not None and not cached[1]:
             _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
             return cached[0]
+    failures: list[Path] = []
     snapshot = _load_skills_snapshot(skills_dir, manifest)
 
     def hides(skill_name: str, conditions: dict) -> bool:
@@ -1484,7 +1488,7 @@ def _build_skills_system_prompt_inner(
     else:
         candidates = []
         for skill_file in iter_skill_index_files(skills_dir, "SKILL.md"):
-            is_compatible, frontmatter, desc = _parse_skill_file(skill_file)
+            is_compatible, frontmatter, desc = _parse_skill_file(skill_file, failures)
             candidates.append((_build_snapshot_entry(skill_file, skills_dir, frontmatter, desc), is_compatible))
     # Every tier is resolved together, exactly as skill_view resolves names (agent.skill_utils precedence:
     # project > local > create_dir > external_dirs; same-tier duplicates listed by exact path). Hidden and
@@ -1493,10 +1497,10 @@ def _build_skills_system_prompt_inner(
     project_roots = [d for t, d in extra_roots if t == TIER_PROJECT and d.exists()]
     rows: list[tuple[dict, bool]] = []
     for root in project_roots:
-        rows += _scan_extra_root(root, iter_project_skill_files(root), TIER_PROJECT, "Error reading project skill %s: %s")
+        rows += _scan_extra_root(root, iter_project_skill_files(root), TIER_PROJECT, "Error reading project skill %s: %s", failures)
     rows += [({**entry, "tier": TIER_LOCAL, "root": skills_dir}, ok) for entry, ok in candidates]
     for tier, root in ((t, d) for t, d in extra_roots if t != TIER_PROJECT and d.exists()):
-        rows += _scan_extra_root(root, iter_skill_index_files(root, "SKILL.md"), tier, "Error reading external skill %s: %s")
+        rows += _scan_extra_root(root, iter_skill_index_files(root, "SKILL.md"), tier, "Error reading external skill %s: %s", failures)
     resolved = resolve_skill_catalog([
         {**entry, "name": _entry_name(entry), "path": entry["root"] / entry["rel"],
          "visible": ok and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})}
@@ -1511,12 +1515,15 @@ def _build_skills_system_prompt_inner(
         if name not in listed:
             listed.add(name)
             skills_by_category.setdefault(category, []).append((name, desc))
-    cacheable = snapshot is not None
-    if snapshot is None:  # persist for fast cold-start reuse (best-effort)
+    # A failed read produces a name-only fallback for this call, not a reusable row.
+    cacheable = snapshot is not None and not failures
+    if snapshot is None and not failures:  # persist for fast cold-start reuse (best-effort)
         try:
             # Don't label earlier reads with a newer file manifest. Matching
             # endpoints can't detect a directory swapped out and back mid-scan.
-            cacheable = manifest == _build_skills_manifest(skills_dir)
+            # os.walk can silently skip a directory even when both manifests agree.
+            expected = {Path(rel).as_posix() for rel in manifest if Path(rel).name == "SKILL.md"}
+            cacheable = expected == {entry["rel"] for entry, _ in candidates} and manifest == _build_skills_manifest(skills_dir)
             if cacheable:
                 atomic_json_write(_skills_prompt_snapshot_path(), {
                     "version": _SKILLS_SNAPSHOT_VERSION, "desc_limit": get_skill_desc_limit(),

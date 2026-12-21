@@ -291,6 +291,51 @@ class TestBuildSkillsSystemPrompt:
         assert "Updated guide" in build_skills_system_prompt()
         assert pb._load_skills_snapshot(skill.parents[1]) is not None
 
+    @pytest.mark.parametrize("failure", ["local", "external", "enumeration"])
+    def test_incomplete_skill_scan_retries_without_file_changes(self, monkeypatch, tmp_path, failure):
+        from agent import prompt_builder as pb
+        from agent.skill_utils import TIER_EXTERNAL
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        local = tmp_path / "skills"
+        local.mkdir()
+        root = tmp_path / "extra" if failure == "external" else local
+        guide = root / "guide"
+        guide.mkdir(parents=True)
+        (guide / "SKILL.md").write_text("---\ndescription: Valid guide\n---\n", encoding="utf-8")
+        extra = [(TIER_EXTERNAL, root)] if root != local else []
+
+        def build():
+            return pb._build_skills_system_prompt_inner(local, extra, None, None, None)
+
+        if extra:  # An extra-root read can fail even on a local snapshot hit.
+            assert "Valid guide" in build()
+            pb.clear_skills_system_prompt_cache()
+        before = pb._build_skills_manifest(root)
+        target = pb.iter_skill_index_files if failure == "enumeration" else pb._parse_skill_file
+        parked = tmp_path / "parked"
+
+        def interrupt_read(frame, event, arg):
+            if frame.f_code is target.__code__:
+                if event == "call":
+                    guide.rename(parked)
+                elif event == "return":
+                    parked.rename(guide)
+
+        previous = sys.getprofile()
+        try:
+            sys.setprofile(interrupt_read)
+            first = build()
+        finally:
+            sys.setprofile(previous)
+        assert "Valid guide" not in first
+        assert ("- guide" in first) == (failure != "enumeration")
+        assert pb._build_skills_manifest(root) == before
+        assert not pb._SKILLS_PROMPT_CACHE
+        assert (pb._load_skills_snapshot(local) is not None) == bool(extra)
+        assert "Valid guide" in build()
+        assert pb._SKILLS_PROMPT_CACHE and pb._load_skills_snapshot(local) is not None
+
     def test_deduplicates_skills(self, monkeypatch, tmp_path):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         cat_dir = tmp_path / "skills" / "tools"

@@ -29,6 +29,11 @@ export const $providerAuthHealth = atom<ProviderAuthHealthState>(EMPTY_PROVIDER_
 const refreshingKeys = new Set<string>()
 const programmaticWithdrawals = new Set<string>()
 const hydrationSeqByScope = new Map<string, number>()
+const liveEventSeqByScope = new Map<string, number>()
+
+function scopeKeyFor(connectionId?: null | string, profile?: null | string): string {
+  return `${connectionId?.trim() ?? ''}\u0000${profile?.trim() ?? ''}`
+}
 
 function toastId(provider: string, profile?: null | string, connectionId?: null | string): string {
   const conn = connectionId?.trim()
@@ -78,7 +83,8 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
       onClick: () => {
         programmaticWithdrawals.add(id)
         queueMicrotask(() => programmaticWithdrawals.delete(id))
-        void startManualProviderOAuth(entry.provider, profile)
+        const targetScope = connectionId ? { connectionId, profile: profile ?? 'default' } : profile
+        void startManualProviderOAuth(entry.provider, targetScope)
       }
     },
     id,
@@ -131,10 +137,13 @@ export function handleProviderAuthChanged(payload: unknown, connectionId?: null 
   }
 
   const raw = payload as ProviderAuthHealthEntry
-  const entryKey = providerAuthEntryKey(raw.provider, raw.profile, connectionId ?? raw.connectionId)
-  const record = state.entries[entryKey] ?? raw
+  const resolvedConn = connectionId?.trim() || raw.connectionId?.trim() || null
+  const sKey = scopeKeyFor(resolvedConn, raw.profile)
+  liveEventSeqByScope.set(sKey, (liveEventSeqByScope.get(sKey) ?? 0) + 1)
+  const entryKey = providerAuthEntryKey(raw.provider, raw.profile, resolvedConn)
+  const record = state.entries[entryKey] ?? (resolvedConn ? { ...raw, connectionId: resolvedConn } : raw)
   const key = providerAuthBannerKey(record)
-  const id = toastId(record.provider, record.profile, record.connectionId)
+  const id = toastId(record.provider, record.profile, resolvedConn)
 
   if (key && !state.dismissedKeys.has(key)) {
     const wasAlreadyStale = prev.entries[entryKey]?.status === 'stale'
@@ -221,8 +230,9 @@ export async function hydrateProviderAuthHealth(profile?: string, connectionId?:
     return
   }
 
-  const scopeKey = `${connectionId?.trim() ?? ''}\u0000${profile?.trim() ?? ''}`
+  const scopeKey = scopeKeyFor(connectionId, profile)
   const seq = (hydrationSeqByScope.get(scopeKey) ?? 0) + 1
+  const liveSeqAtStart = liveEventSeqByScope.get(scopeKey) ?? 0
   hydrationSeqByScope.set(scopeKey, seq)
 
   try {
@@ -230,7 +240,11 @@ export async function hydrateProviderAuthHealth(profile?: string, connectionId?:
       | { providers?: unknown[] }
       | undefined
 
-    if (!Array.isArray(result?.providers) || hydrationSeqByScope.get(scopeKey) !== seq) {
+    if (
+      !Array.isArray(result?.providers) ||
+      hydrationSeqByScope.get(scopeKey) !== seq ||
+      (liveEventSeqByScope.get(scopeKey) ?? 0) !== liveSeqAtStart
+    ) {
       return
     }
 
@@ -261,5 +275,6 @@ export function resetProviderAuthHealthForTests(): void {
   refreshingKeys.clear()
   programmaticWithdrawals.clear()
   hydrationSeqByScope.clear()
+  liveEventSeqByScope.clear()
   $providerAuthHealth.set(EMPTY_PROVIDER_AUTH_HEALTH_STATE)
 }

@@ -75,6 +75,13 @@ it('shows the same failure again after automatic recovery but honors manual dism
     dismissNotification(id)
     handleProviderAuthChanged(stale)
     expect(visible()).toBe(false)
+
+    // Connection-scoped absent event must withdraw the connection-scoped toast.
+    const scopedId = 'provider-auth:gw-1:anthropic'
+    handleProviderAuthChanged({ ...stale, checked_at: 10 }, 'gw-1')
+    expect($notifications.get().some(item => item.id === scopedId)).toBe(true)
+    handleProviderAuthChanged({ ...stale, checked_at: 11, status: 'absent' }, 'gw-1')
+    expect($notifications.get().some(item => item.id === scopedId)).toBe(false)
   } finally {
     resetProviderAuthHealthForTests()
   }

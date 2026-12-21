@@ -257,21 +257,6 @@ def notify_failed_turn_result(result: object) -> None:
         notify_auth_surface_failure(surface)
 
 
-def schedule_failed_turn_result_async(result: object) -> None:
-    """Record a failed live turn's OAuth auth-surface off the gateway asyncio event loop."""
-    if not isinstance(result, dict) or not (result.get("failed") or result.get("completed") is False):
-        return
-    from agent.memory_provider import spawn_context_thread
-
-    def _run() -> None:
-        try:
-            notify_failed_turn_result(result)
-        except Exception:
-            logger.warning("Async failed-turn OAuth auth-surface notification failed", exc_info=True)
-
-    spawn_context_thread(_run, name="hermes-auth-turn-failure").start()
-
-
 def report_provider_auth_restored(
     provider: str,
     *,

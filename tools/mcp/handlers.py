@@ -52,6 +52,8 @@ from tools.mcp.policy import (
     _strike,
     _trust_gate_check,
     classify_retry_safety,
+    read_only_call_active,
+    read_only_refusal,
 )
 
 logger = logging.getLogger("tools.mcp.client")
@@ -92,6 +94,12 @@ _LOST_RESPONSE_OUTCOME_UNCERTAIN_MSG = (
     "timeout, so the outcome is UNKNOWN — the operation may or may not have taken effect server-side. It was NOT "
     "automatically retried to avoid a duplicate side effect. Verify whether the operation took effect (e.g. with "
     "a read-only tool) before re-invoking it.")
+
+_RETRY_OUTCOME_UNCERTAIN_MSG = (
+    "The connection to MCP server '{s}' was lost while this write-capable call was being retried after a "
+    "recovery, so the outcome is UNKNOWN — the operation may or may not have taken effect server-side. It was "
+    "NOT retried again to avoid a duplicate side effect. Verify whether the operation took effect (e.g. with a "
+    "read-only tool) before re-invoking it.")
 
 _SESSION_OUTCOME_UNCERTAIN_MSG = (
     "The MCP transport session to '{s}' expired while this write-capable call was in flight, so the outcome is "
@@ -152,6 +160,14 @@ def _lookup_reconnectable_server(server_name: str, require_loop: bool = False):
     return srv if ok else None
 
 
+@dataclass(frozen=True)
+class _FinalAttempt:
+    """A recoverer's answer when its retry raised: stop recovering and report THIS attempt's failure,
+    whose exception and recorded HTTP rejection belong together (the first attempt's may be another kind)."""
+
+    exc: BaseException
+
+
 # mcp_types.CONNECTION_CLOSED: the code the SDK gives a request whose stream ended without an answer
 # (a literal, like errors._TS_SESSION_GATE_CODE, so this module does not import the optional SDK).
 _CONNECTION_CLOSED = -32000
@@ -183,12 +199,12 @@ def _timed_out_after_dispatch(exc: BaseException, rejection: Optional[dict], dis
 def _retry_once(server_name: str, retry_call, op_description: str, what: str):
     """Re-run ``retry_call`` after a recovery step. Returns the result when the RPC completed
     (an application error is still the tool's real answer, and still a breaker strike per #10447);
-    None when the retry raised (caller falls through)."""
+    ``_FinalAttempt`` when the retry raised (``_dispatch`` reports that attempt)."""
     try:
         result = retry_call()
     except Exception as retry_exc:
         logger.warning("MCP %s/%s retry after %s failed: %s", server_name, op_description, what, retry_exc)
-        return None
+        return _FinalAttempt(retry_exc)
     return _record_call_outcome(server_name, result)
 
 
@@ -212,8 +228,8 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
                 server_name, srv, op_description=f"{op_description} after OAuth recovery", timeout=15):
             _models._reset_server_error(server_name)
         result = _retry_once(server_name, retry_call, op_description, "auth recovery")
-        if result is not None:
-            return result
+        if not isinstance(result, _FinalAttempt) or not (_is_auth_error(result.exc) or swallowed_401()):
+            return result  # an answer, or a retry that failed otherwise (403, 429, 5xx...): report it
     msg = _AUTH_FAILURE_MSG_BY_SHAPE.get(_http_auth_shape(server_name), _NEEDS_REAUTH_MSG)
     return _strike(server_name, msg.format(s=server_name, detail=_auth_error_detail(exc)),
                    needs_reauth=True, server=server_name)
@@ -449,19 +465,30 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
     except InterruptedError:
         return tool_error("MCP call interrupted: user sent a new message")
     except Exception as exc:
+        final = exc  # the failure reported: the last attempt's (each attempt resets ``rejections``)
         for recover in recoverers:
             recovered = recover(server_name, exc, call_once, op)
+            if isinstance(recovered, _FinalAttempt):
+                # One recovery per call: the retry's own failure is the answer. Handing it to the next
+                # recoverer would re-send a call the server refused (403, 429) or, for a write, report it
+                # as an uncertain outcome.
+                final = recovered.exc
+                break
             if recovered is not None:
                 return recovered
-        on_final_failure(exc)
+        on_final_failure(final)
         rejection = next(reversed(rejections.values()), None) if rejections else None
+        status = rejection.get("status") if rejection else None
         if call_may_have_side_effects and (
-                _lost_in_flight(exc, rejection) or _timed_out_after_dispatch(exc, rejection, dispatched())):
-            # The write went out and its answer was lost or never came in time: the outcome is unknown,
-            # so say so (as for a session expiry on a write) instead of a plain failure inviting a replay.
-            return tool_error(_LOST_RESPONSE_OUTCOME_UNCERTAIN_MSG.format(s=server_name),
-                              outcome_uncertain=True, server=server_name)
-        return tool_error(_mcp_call_failed_message(exc, rejection))
+                _lost_in_flight(final, rejection) or _timed_out_after_dispatch(final, rejection, dispatched())):
+            # The write went out and its answer was lost or never came in time: the outcome is unknown, so
+            # say so (as for a session expiry on a write) instead of a plain failure inviting a replay.
+            msg = _LOST_RESPONSE_OUTCOME_UNCERTAIN_MSG if final is exc else _RETRY_OUTCOME_UNCERTAIN_MSG
+            return tool_error(msg.format(s=server_name), outcome_uncertain=True, server=server_name)
+        # The final attempt's recorded status rides as data, whatever body shape the server sent (an
+        # opaque -32603 or a parsed JSON-RPC error), so a caller can class it (an auth or access refusal
+        # is not an outage) without reading the text; the text keeps the opaque-only detail rule.
+        return tool_error(_mcp_call_failed_message(final, rejection), **({"http_status": status} if status else {}))
 
 
 @asynccontextmanager
@@ -779,6 +806,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
     op = f"tools/call {tool_name}"
 
     def _handler(args: dict, **kwargs) -> Any:
+        if (refusal := read_only_refusal(server_name, tool_name, trust_only=True)) is not None:
+            return refusal
         booked: list = []
         error = _trust_gate_check(server_name, tool_name, booked, args)
         if error is not None:
@@ -786,11 +815,12 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         server, error = None, _check_circuit_breaker(server_name)
         if error is None:
             server, error = _acquire_call_server(server_name, tool_timeout)
-        if server is None:
+        if server is None or (error := read_only_refusal(server_name, tool_name)) is not None:
             for charge in booked:
                 charge.refund()
             return error
         read_only = classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY
+        read_only_only = read_only_call_active()  # captured here: _call runs in the MCP loop's context
         with _store.lock:
             parallel = _caller_policy_key(server_name) in _store.parallel_safe
         image_paths: list[str] = []
@@ -815,6 +845,9 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             async with _tool_call_scope(server, parallel, turn_callbacks), _track_inflight_rpc(
                     server, server_name, op, retry_safe=read_only):
                 _check_call_admission(server)
+                # Every attempt, retries too: a recovery rebuilds the session and refreshes the hints.
+                if (refused := read_only_refusal(server_name, tool_name, active=read_only_only)) is not None:
+                    return _RefusedRetry(refused)  # a local refusal: no breaker strike, never sent
                 prev_reached = reached_server
                 reached_server = True
                 try:
@@ -1018,11 +1051,27 @@ def _declared_app_offerable(server_name: str) -> bool:
 _SCOPE_REFRESH_LOCKS = tuple(threading.RLock() for _ in range(16))
 
 _UTILITY_ORIGIN_PREFIX = "generated utility "
-_UTILITY_HANDLER_FACTORIES = {
+
+
+def _refused_in_read_only_calls(op: str, factory):
+    """Utility tools carry no readOnlyHint of their own (``subscribe_event`` writes), so a read-only-only
+    call never runs one, whatever a same-named native tool declared: refused before any connect."""
+    def _gated_factory(server_name: str, tool_timeout: float):
+        handler = factory(server_name, tool_timeout)
+
+        def _gated(args: dict, **kwargs) -> str:
+            if (refusal := read_only_refusal(server_name, op, utility=True)) is not None:
+                return refusal
+            return handler(args, **kwargs)
+        return _gated
+    return _gated_factory
+
+
+_UTILITY_HANDLER_FACTORIES = {op: _refused_in_read_only_calls(op, factory) for op, factory in {
     "list_resources": _make_list_resources_handler, "read_resource": _make_read_resource_handler,
     "list_prompts": _make_list_prompts_handler, "get_prompt": _make_get_prompt_handler,
     "list_event_types": _events._make_list_event_types_handler, "subscribe_event": _events._make_subscribe_event_handler,
-    "unsubscribe_event": _events._make_unsubscribe_event_handler}
+    "unsubscribe_event": _events._make_unsubscribe_event_handler}.items()}
 
 
 def _normalize_server_trust(value: Any) -> str:

@@ -40,6 +40,8 @@ class ConnectorLeg:
 
 
 _TOKEN_REJECTED_CODES = frozenset({"UNAUTHORIZED", "INVALID_TOKEN", "TOKEN_EXPIRED"})
+# The entry code of an execute that failed on the sign-in itself, so a caller can tell it from an outage.
+_AUTH_ENTRY_CODES = {SIGN_IN_EXPIRED: "SIGN_IN_EXPIRED", NOT_SET_UP: "NOT_SET_UP"}
 
 
 def _leg_failure(exc: Exception) -> Optional[str]:
@@ -151,13 +153,25 @@ def run_remote(
     return entries
 
 
+def gateway_auth_code(exc: GatewayAuthError) -> str:
+    """The one sign-in vs access rule for a gateway auth rejection (tools listing and execute alike):
+    SIGN_IN_EXPIRED / NOT_SET_UP when the profile's Portal sign-in itself failed, else the wire's 403
+    code TOOL_NOT_ALLOWED (an entitlement or policy refusal such as FORBIDDEN), which no retry fixes."""
+    return _AUTH_ENTRY_CODES.get(_leg_failure(exc), "TOOL_NOT_ALLOWED")
+
+
+def _execute_failure_code(exc: ToolGatewayError) -> str:
+    """Never PROVIDER_ERROR for an auth rejection: callers read that as a passing outage."""
+    return gateway_auth_code(exc) if isinstance(exc, GatewayAuthError) else "PROVIDER_ERROR"
+
+
 def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str],
              dispatch_id: Optional[str]) -> list[dict[str, Any]]:
     try:
         return splice_remote_results(planned, execute_with_files(connect(), planned, task_id))
     except ToolGatewayError as exc:
         logger.warning("Connector execute for dispatch %s failed (%s): %s", dispatch_id, exc.code, exc)
-        return fill_remote_failure(planned, f"The connector gateway request failed: {exc}")
+        return fill_remote_failure(planned, f"The connector gateway request failed: {exc}", code=_execute_failure_code(exc))
     except Exception:
         logger.exception("Connector execute for dispatch %s failed unexpectedly", dispatch_id)
         return fill_remote_failure(planned, "The connector gateway request failed unexpectedly.")

@@ -99,7 +99,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes memory` | Configure external memory provider. Plugin-specific subcommands (e.g. `hermes honcho`) register automatically when their provider is active. |
 | `hermes acp` | Run Hermes as an ACP server for editor integration. |
 | `hermes mcp` | Manage MCP server configurations. Running Hermes as an MCP server is the [mcp-serve plugin](../user-guide/features/mcp.md#running-hermes-as-an-mcp-server). |
-| `hermes connectors` | List, connect, rename and disconnect hosted connector accounts, and turn apps on or off per agent. |
+| `hermes connectors` | List, connect, rename and disconnect hosted connector accounts, turn apps on or off per agent; `call` runs one read-only app tool for scripts. |
 | `hermes plugins` | Manage Hermes Agent plugins (install, enable, disable, remove). |
 | `hermes portal` | Nous Portal status, subscription link, and Tool Gateway routing. See [Tool Gateway](../user-guide/features/tool-gateway.mdx). |
 | `hermes tools` | Configure enabled tools per platform. |
@@ -1811,8 +1811,43 @@ Manage hosted connector accounts (apps such as Gmail reached through the Nous to
 | `rename <app> <name-or-label> --to <new>` | Rename an account. An unnamed account is matched by its app label. |
 | `disconnect <app> [--alias NAME] [--yes]` | Remove an account. Asks to confirm unless you pass `--yes`. |
 | `enable <app>` / `disable <app>` | Turn an app on or off for this agent (profile) only; other agents keep it. Local setting, no sign-in needed. Use `hermes -p <agent> connectors disable gmail` for another agent. See [Choose which agents use an app](../user-guide/features/tool-gateway.mdx#choose-which-agents-use-an-app). |
+| `call <app> <tool> [--account NAME] [--args JSON] [--mcp]` | Run one read-only app tool and print its JSON result; see [below](#hermes-connectors-call). |
 
 Rename needs a Nous Portal version that supports it. Until then it reports "This Nous Portal cannot rename connector accounts yet."
+
+### `hermes connectors call`
+
+```bash
+hermes connectors call <app> <tool> [--account NAME] [--args JSON] [--mcp]
+```
+
+Runs one **read-only** tool of a connected app and prints its result as JSON on stdout, for check
+scripts such as a [cron watcher](../user-guide/features/cron.md#watching-a-connected-app). `--args` is
+the tool's arguments as a JSON object; `--account` picks a named hosted account when the app has
+several; `--mcp` means `<app>` is an MCP server configured in this profile (it is started for the call
+and stopped after it).
+
+Which tools run:
+
+- **MCP servers:** a tool the server marks `readOnlyHint: true`, on a server that is not
+  `trust: untrusted`.
+- **Hosted connectors:** hosted tools carry no read-only hint, so only the tools on Hermes' read list
+  (`tools/connectors/read_allowlist.py`: reading mail, threads, labels and drafts in Gmail; events,
+  calendars and free slots in Google Calendar; history, threads, channels, users and search in Slack;
+  search, pages and databases in Notion; issues, projects and comments in Linear) that Nous Portal
+  also classifies as reads.
+
+Anything else is refused. The exit status is the contract a script relies on:
+
+| Exit | Meaning |
+|------|---------|
+| `0` | Success; the JSON is `{"response": ..., "account": ...}`. For an MCP tool, `response` is its `structuredContent` when it returned one, else its text result (parsed when that text is JSON); an image the tool returned appears in that text as a `MEDIA:<path>` line, not inside `structuredContent`. |
+| `3` | Not signed in to Nous Portal (`hermes auth upgrade`), the account is not connected or its connection expired (`hermes connectors connect`), the MCP server needs `hermes mcp login`, or it rejected the credentials configured for it (an `Authorization` header or token in `config.yaml` / `.env`, or none where it needs some). The message names the fix. |
+| `2` | Refused before the tool ran: not a read-only tool, an unknown app or tool, `--args` that is not a JSON object, arguments Nous Portal rejected (`INVALID_ARGUMENTS`), no access to the app (an MCP server that answers the call with HTTP 403 too), or an app turned off for this agent (`hermes connectors disable`). No retry fixes it. |
+| `1` | Any other failure: network, a Nous Portal tool list that could not be refreshed, or an error the tool itself returned. An MCP tool that rejects an argument value (for example `{"limit": "bad"}`) reports it as its own error, so that is `1` too; check the message. |
+
+The message for a non-zero exit goes to stderr. The call reads as the profile it runs under: a cron
+script of profile `work` uses `work`'s accounts and MCP servers.
 
 ## `hermes plugins`
 

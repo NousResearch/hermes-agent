@@ -34,6 +34,7 @@ from tools.code_execution_env import _child_cwd_ladder, _resolve_child_cwd, _res
 from tools.code_execution_rpc import (
     RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, tool_errors_since,
 )
+from tools.connectors.read_request import CONNECTOR_CALL, CONNECTOR_CALL_STUB, GRANT_PREFIX, sandbox_grants
 from tools.results import head_tail_split, truncation_notice
 
 logger = logging.getLogger(__name__)
@@ -157,7 +158,7 @@ def _missing_hermes_tools_import_hint(m, enabled_tools) -> str:
                 "If that import failed, the generated module may be stale or another "
                 "hermes_tools may be first on sys.path. Check hermes_tools.__file__ "
                 "and retry with reset=true.")
-    available = sorted(_sandbox_tools_for(enabled_tools))
+    available = sorted(t for t in _sandbox_tools_for(enabled_tools) if not t.startswith(GRANT_PREFIX))
     available_text = ", ".join(available) or "none"
     return (f"'{missing}' is not available inside the execute_code sandbox. "
             f"Importable tools here: {available_text}. For anything "
@@ -206,7 +207,7 @@ def generate_hermes_tools_module(enabled_tools: list[str],
     return header + "\n".join(
         f"def {name}({sig}):\n    {doc}\n    return _call({name!r}, {args_expr})\n"
         for name, (sig, doc, args_expr) in sorted(_TOOL_STUBS.items()) if name in set(enabled_tools)
-    )
+    ) + (CONNECTOR_CALL_STUB if CONNECTOR_CALL in set(enabled_tools) else "")
 
 
 # ---- Shared helpers section (embedded in both transport headers) ----------
@@ -604,7 +605,7 @@ def _sandbox_tools_for(enabled_tools: Optional[list[str]]) -> frozenset:
     (SECURITY-CLASS-faf9d60580300e16 / #84271)."""
     if enabled_tools is None:
         return SANDBOX_ALLOWED_TOOLS
-    return frozenset(SANDBOX_ALLOWED_TOOLS & set(enabled_tools))
+    return frozenset(SANDBOX_ALLOWED_TOOLS & set(enabled_tools)) | sandbox_grants(enabled_tools)
 
 
 def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,

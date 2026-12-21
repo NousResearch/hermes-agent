@@ -18,6 +18,8 @@ import time
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
 from tools.builtin.files.tracking import programmatic_file_read
+from tools.connectors.read_request import CONNECTOR_CALL, GRANT_PREFIX, rpc_grant_refusal
+from tools.connectors.reads import rpc_read
 from tools.registry import tool_error
 
 # Logger name kept as the origin module's so existing log expectations hold.
@@ -32,6 +34,9 @@ def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **ident
     # health: allow PLC0415 -- tools.calls triggers discovery of code_execution_tool, which imports this module.
     from tools import calls as tool_calls
 
+    if tool_name == CONNECTOR_CALL:
+        # Runs here, inside the cell's context, so the read uses the cell's profile scope.
+        return rpc_read(tool_args, task_id=task_id, **identity)
     with programmatic_file_read():
         result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **identity)
     note_nested_tool_call(tool_name, tool_args, task_id, result)
@@ -112,15 +117,17 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
     call consumes budget and is logged; refusals are free."""
     tool_name = request.get("tool", "")
     tool_args = request.get("args", {})
-    if tool_name not in allowed_tools:
+    if not isinstance(tool_name, str) or tool_name not in allowed_tools or tool_name.startswith(GRANT_PREFIX):
         return tool_error(f"Tool '{tool_name}' is not available in execute_code. "
-                          f"Available: {', '.join(sorted(allowed_tools))}")
+                          f"Available: {', '.join(sorted(t for t in allowed_tools if not t.startswith(GRANT_PREFIX)))}")
     if tool_call_counter[0] >= max_tool_calls:
         message = (f"Tool call limit reached ({max_tool_calls}). "
                    "No more tool calls allowed in this execution.")
         if isinstance(tool_call_log, RpcLog) and tool_call_log.limit_error is None:
             tool_call_log.limit_error = {"tool": tool_name, "error": message}
         return tool_error(message)
+    if tool_name == CONNECTOR_CALL and (refusal := rpc_grant_refusal(tool_args, allowed_tools)):
+        return refusal
     if tool_name == "terminal" and isinstance(tool_args, dict):
         for param in _TERMINAL_BLOCKED_PARAMS:
             tool_args.pop(param, None)

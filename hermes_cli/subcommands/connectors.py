@@ -14,7 +14,7 @@ def build_connectors_parser(subparsers) -> None:
     parser = subparsers.add_parser(
         "connectors", help="Manage hosted app connectors and their accounts",
         description="List, connect, rename and remove the app accounts Hermes uses through Nous Portal, "
-                    "and choose which apps each agent (profile) may use.")
+                    "choose which apps each agent (profile) may use, and run read-only app calls from scripts.")
     actions = parser.add_subparsers(dest="connectors_action")
 
     actions.add_parser("list", aliases=["ls"], help="Show every connector and whether it is connected")
@@ -40,6 +40,20 @@ def build_connectors_parser(subparsers) -> None:
     disconnect.add_argument("app", help="App the account belongs to")
     disconnect.add_argument("--alias", help="Name or label of the account to remove")
     disconnect.add_argument("--yes", "-y", action="store_true", help="Skip the confirmation prompt")
+
+    call = actions.add_parser(
+        "call", help="Run one read-only app tool and print its result as JSON",
+        description="Run one read-only tool of a connected app and print its JSON result on stdout, for "
+                    "check scripts. Only read-only tools run: an MCP tool marked readOnlyHint, or a hosted tool on "
+                    "Hermes' read list. Exit status: 0 ok, 3 not signed "
+                    "in or the account is not connected, 2 refused (not a read tool, unknown tool, bad "
+                    "arguments), 1 any other failure.")
+    call.add_argument("app", help="Hosted connector (for example gmail), or with --mcp an MCP server name")
+    call.add_argument("tool", help="Tool name, for example GMAIL_FETCH_EMAILS")
+    call.add_argument("--account", help="Name of the hosted account to use when the app has several")
+    call.add_argument("--args", dest="call_args", default="{}", metavar="JSON",
+                      help="Tool arguments as a JSON object (default: {})")
+    call.add_argument("--mcp", action="store_true", help="APP is an MCP server configured in this profile")
 
     for verb, what in (("enable", "Let this agent (profile) use an app"),
                        ("disable", "Hide an app from this agent (profile); other agents keep it")):

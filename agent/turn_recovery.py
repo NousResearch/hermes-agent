@@ -1130,6 +1130,8 @@ def nonretryable_client_error_result(
             "        for localhost, or add the server's cert to your trust store.",
         )
     logger.error("%sNon-retryable client error: %s", agent.log_prefix, api_error)
+    from agent.turn_usage import flush_pending_moa_usage
+    flush_pending_moa_usage(agent)
     if classified.reason == FailoverReason.content_policy_blocked:
         # Safety refusal that arrived as an exception (400 / APIError) rather than an HTTP-200
         # finish_reason. Treat it exactly like the HTTP-200 refusal handler: do NOT persist the
@@ -1280,6 +1282,8 @@ def max_retries_exhausted_result(
     )
     if api_kwargs is not None:
         agent._dump_api_request_debug(api_kwargs, reason="max_retries_exhausted", error=api_error)
+    from agent.turn_usage import flush_pending_moa_usage
+    flush_pending_moa_usage(agent)
     agent._persist_session(messages, conversation_history)
     _billing_block = None
     _billing_unverified = False
@@ -1824,6 +1828,8 @@ def route_classified_error(
             f"{agent.log_prefix}Context overflow ({classified.reason.value}) with "
             f"auto-compaction disabled — not compressing."
         )
+        from agent.turn_usage import flush_pending_moa_usage
+        flush_pending_moa_usage(agent)
         agent._persist_session(messages, conversation_history)
         _final_response = site_copy("compression_disabled", model=agent.model)
         return _verdict("return", stamp_failure({

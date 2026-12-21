@@ -1,0 +1,172 @@
+"""Quality gates run in the session's own terminal backend, not on the Hermes host beside it (#138868)."""
+
+import subprocess
+from unittest.mock import patch
+
+import pytest
+
+from hermes_cli.goal_command import dispatch_goal_command
+from hermes_cli.goals.manager import GoalManager
+
+pytestmark = pytest.mark.platforms("posix")
+
+
+class SandboxStub:
+    """A container stand-in: runs commands with its own environment and records where they were sent."""
+    env_type = "docker"
+
+    def __init__(self, host_cwd, scratch):
+        self.host_cwd, self.host_cwd_mount = (str(host_cwd), "/workspace") if host_cwd else (None, None)
+        self.scratch, self.cwd, self.calls = scratch, "/workspace", []
+
+    def execute(self, command, cwd="", *, timeout=None, **_):
+        self.calls.append((command, cwd))
+        try:
+            proc = subprocess.run(["bash", "-c", command], cwd=self.host_cwd or self.scratch, timeout=timeout,
+                                  env={"PATH": "/usr/bin:/bin", "IN_SANDBOX": "1"}, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True, check=False)
+        except subprocess.TimeoutExpired:
+            return {"output": "[Command timed out]", "returncode": 124, "hermes_timed_out": True}
+        return {"output": proc.stdout, "returncode": proc.returncode}
+
+    def cleanup(self):
+        pass
+
+
+@pytest.fixture
+def docker_session(tmp_path, monkeypatch):
+    """``start(mount=...)`` -> the stub sandbox of a CLI session launched in ``project``."""
+    from agent.runtime_cwd import clear_session_cwd
+    from tools import terminal_tool
+
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(terminal_tool, "_active_environments", {})
+    monkeypatch.setattr(terminal_tool, "_terminal_config_bridge_attempted", True)
+    monkeypatch.setattr(terminal_tool, "_start_cleanup_thread", lambda: None)
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.delenv("TERMINAL_CWD", raising=False)
+    monkeypatch.setenv("GATE_HOST_ONLY", "tok-TEST")
+    clear_session_cwd()
+
+    def start(*, mount=True):
+        monkeypatch.setenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "true" if mount else "false")
+        box = SandboxStub(project if mount else None, tmp_path)
+        monkeypatch.setattr(terminal_tool, "_create_configured_env", lambda *a, **k: box)
+        return project, box
+    return start
+
+
+def _goal(session_id, *gates):
+    mgr = GoalManager(session_id=session_id)
+    mgr.set("ship it")
+    for gate in gates:
+        added = dispatch_goal_command(mgr, f"gate add {gate}", authorize_gate=lambda: None)
+        assert not added.error, added.output
+    return mgr
+
+
+def _check(mgr):
+    with patch("hermes_cli.goals.manager.judge_goal", return_value=("done", "ok", False, None, False)):
+        return mgr.evaluate_after_turn("finished")
+
+
+def test_gate_runs_in_the_sandbox_without_the_host_environment(docker_session):
+    project, box = docker_session()
+    (project / "check.sh").write_text('echo "host=$GATE_HOST_ONLY sandbox=$IN_SANDBOX" > seen.txt\n', encoding="utf-8")
+    assert _check(_goal("gate-box", "sh check.sh"))["verdict"] == "done"
+    assert (project / "seen.txt").read_text(encoding="utf-8") == "host= sandbox=1\n"
+    assert [cwd for _, cwd in box.calls] == ["/workspace"]
+
+
+def test_gate_starts_in_the_project_wherever_the_agent_went(docker_session):
+    from tools.terminal_tool import record_session_cwd
+    _, box = docker_session()
+    mgr = _goal("gate-cd", "true")
+    record_session_cwd("gate-cd", "/elsewhere")
+    assert _check(mgr)["verdict"] == "done"
+    assert [cwd for _, cwd in box.calls] == ["/workspace"]
+
+
+def test_failing_gate_says_which_backend_it_ran_in(docker_session):
+    docker_session()
+    decision = _check(_goal("gate-tool", "host-only-tool --check"))
+    assert decision["verdict"] == "gate_failed" and decision["should_continue"] is True
+    assert "exit 127" in decision["reason"]
+    assert "docker terminal backend, in /workspace, not on the Hermes host" in decision["continuation_prompt"]
+
+
+def test_gate_timeout_in_the_sandbox_is_a_failed_gate(docker_session):
+    docker_session()
+    mgr = _goal("gate-slow", "sleep 30")
+    mgr.state.gates[0].timeout_seconds = 1
+    assert _check(mgr)["verdict"] == "gate_failed"
+    assert mgr.state.gates[0].last_exit_code == -1
+
+
+def test_unavailable_backend_pauses_and_runs_nothing_on_the_host(docker_session, monkeypatch):
+    from tools import terminal_tool
+    project, _ = docker_session()
+
+    def down(*a, **k):
+        raise RuntimeError("docker daemon is not running")
+    monkeypatch.setattr(terminal_tool, "_create_configured_env", down)
+    mgr = _goal("gate-down", "touch ran.txt")
+    decision = _check(mgr)
+    assert decision["status"] == "paused" and "docker daemon is not running" in decision["message"]
+    assert not (project / "ran.txt").exists()
+    assert mgr.state.gates[0].attempts == 0
+
+
+def test_frozen_gate_is_hashed_on_the_host_and_run_in_the_sandbox(docker_session):
+    project, box = docker_session()
+    (project / "check.sh").write_text('test -d "$PYTHONPYCACHEPREFIX" && echo "$PYTHONPYCACHEPREFIX" > prefix.txt\n',
+                                      encoding="utf-8")
+    mgr = _goal("gate-frozen", "--freeze check.sh sh check.sh")
+    assert box.calls == []  # adding a gate starts no sandbox
+    assert _check(mgr)["verdict"] == "done"
+    from pathlib import Path
+    assert not Path((project / "prefix.txt").read_text(encoding="utf-8").strip()).exists()
+
+    mgr = _goal("gate-frozen-edit", "--freeze check.sh sh check.sh")
+    ran = len(box.calls)
+    (project / "check.sh").write_text("exit 0\n", encoding="utf-8")
+    assert "frozen path(s) changed" in _check(mgr)["reason"]
+    assert len(box.calls) == ran
+
+
+def test_freeze_is_refused_when_the_host_cannot_see_the_sandbox(docker_session):
+    project, box = docker_session(mount=False)
+    (project / "check.sh").write_text("true\n", encoding="utf-8")
+    mgr = _goal("gate-unseen")
+    refused = dispatch_goal_command(mgr, "gate add --freeze check.sh sh check.sh", authorize_gate=lambda: None)
+    assert refused.error and "without --freeze" in refused.output and mgr.state.gates == []
+
+    # A gate frozen while the session still ran locally pauses; it never passes on the host's copy.
+    mgr.add_gate("true")
+    mgr.state.gates[0].frozen = {"check.sh": "ab" * 32}
+    assert _check(mgr)["status"] == "paused"
+    assert box.calls == []
+
+
+@pytest.mark.parametrize("raw, mount, expected", [
+    ("/srv/app", None, "/srv/app"),         # an in-container path the user configured
+    ("/home/me/app", None, "/root"),        # a host path nothing mounts
+    ("/home/me/app", "/home/me", "/workspace/app"),
+    ("/home/me", "/home/me", "/workspace"),
+])
+def test_container_start_directory(raw, mount, expected):
+    from types import SimpleNamespace
+
+    from hermes_cli.goals.gate_backend import _start_directory
+    env = SimpleNamespace(host_cwd=mount, host_cwd_mount="/workspace" if mount else None)
+    assert _start_directory(raw, SimpleNamespace(env_type="docker", config={"cwd": "/root"}), env) == expected
+
+
+def test_ssh_gate_starts_in_the_remote_directory():
+    from types import SimpleNamespace
+
+    from hermes_cli.goals.gate_backend import _start_directory
+    plan = SimpleNamespace(env_type="ssh", config={"cwd": "~"})
+    assert _start_directory("~/app", plan, SimpleNamespace()) == "~/app"

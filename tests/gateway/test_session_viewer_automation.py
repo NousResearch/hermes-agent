@@ -177,3 +177,60 @@ async def test_a_tool_that_moves_the_goal_mid_turn_repaints_the_viewers_once(own
     await tool_completes('tests pass')
     await tool_completes()
     assert [u['control']['goal']['subgoals'] for u in updates] == [['tests pass']]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('driver', ['viewer', 'gateway_hook'])
+async def test_gates_run_in_the_backend_the_session_was_created_with(owner, monkeypatch, driver):
+    """The session froze a Docker backend mounting its folder; the gateway process itself is local. Both
+    post-turn drivers run the gate in that session's sandbox, also when no turn bound this session id yet."""
+    from dataclasses import replace
+    from gateway.run import GatewayRunner
+    from hermes_cli.goals import manager as goals
+    from tools import terminal_tool
+
+    built, ran = [], []
+
+    class Sandbox:
+        env_type = 'docker'
+
+        def __init__(self, host_cwd):
+            self.host_cwd, self.host_cwd_mount, self.cwd = host_cwd, '/workspace', '/workspace'
+
+        def execute(self, command, cwd='', **_):
+            ran.append(cwd)
+            return {'output': '', 'returncode': 0}
+
+        def cleanup(self):
+            pass
+
+    def create(config, env_type, *, task_id, host_cwd, **_):
+        built.append((env_type, task_id, host_cwd))
+        return Sandbox(host_cwd)
+    monkeypatch.setenv('TERMINAL_ENV', 'local')
+    monkeypatch.setattr(terminal_tool, '_create_configured_env', create)
+    monkeypatch.setattr(terminal_tool, '_start_cleanup_thread', lambda: None)
+    monkeypatch.setattr(terminal_tool, '_active_environments', {})
+    monkeypatch.setattr(goals, 'judge_goal', lambda *a, **k: ('done', 'ok', False, None, False))
+
+    live = owner.authority.sessions[owner.ref.session_id]
+    policies = owner.authority.runner._adapter_for_source(live.source).policies
+    policy = policies[live.source.chat_id]
+    terminal = {**json.loads(policy.terminal_json), 'TERMINAL_ENV': 'docker',
+                'TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE': 'true', 'TERMINAL_CWD': policy.cwd}
+    policies[live.source.chat_id] = replace(policy, terminal_json=json.dumps(terminal))
+    await owner.call('goal', 'set', 'ship it')
+    await owner.call('goal', 'add_gate', 'touch ran-on-host')
+
+    if driver == 'viewer':
+        assert (await owner.call('goal', 'evaluate_after_turn', 'finished'))['value']['verdict'] == 'done'
+    else:
+        runner = object.__new__(GatewayRunner)
+        runner.__dict__.update(vars(owner.authority.runner))
+        entry = SimpleNamespace(session_id=owner.target, session_key=live.route)
+        await runner._post_turn_goal_continuation(session_entry=entry, source=live.source, final_response='finished')
+    assert json.loads(owner.db.state_meta.get('goal:' + owner.target))['status'] == 'done'
+    assert ran == ['/workspace']
+    [(backend, key, mounted)] = built
+    assert (backend, mounted) == ('docker', policy.cwd)
+    assert ':ws:' in key, "the session's own workspace container, not the profile's shared one"

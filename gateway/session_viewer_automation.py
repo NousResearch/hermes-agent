@@ -166,8 +166,8 @@ async def automation(connection, ref, params):
 
     def run():
         from gateway.run import _profile_runtime_scope
-        from gateway.session_commands import _session_workspace
-        with _profile_runtime_scope(home), _session_workspace(runner, live.source):
+        from gateway.session_commands import goal_workspace
+        with _profile_runtime_scope(home), goal_workspace(runner, live.source, live.route, target):
             return invoke(runner, kind, target, call, args, kwargs)
     from gateway.session_persistence import authority_persistence
     meta = authority_persistence(authority).state_meta

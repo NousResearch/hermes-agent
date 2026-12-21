@@ -452,6 +452,18 @@ def _session_workspace(runner, source):
         reset_session_cwd(cwd_token)
 
 
+@contextmanager
+def goal_workspace(runner, source, session_key, session_id):
+    """:func:`_session_workspace` for a post-turn goal check, plus the terminal identity the session's turns
+    had: quality gates run in the session's own terminal backend, and its environment is keyed by the
+    route key and the workspace bound under ``session_id`` (new after a mid-turn compression)."""
+    from gateway.session_context import scoped_session_key
+    from gateway.session_policy import bind_turn_workspace, policy_for_source
+    with _session_workspace(runner, source), scoped_session_key(session_key):
+        bind_turn_workspace(policy_for_source(runner, source), session_id)
+        yield
+
+
 def _refuse_unsupported(connection, ref, verdict, canonical, arg, definition):
     """Raise ``unsupported_command`` (with what to use instead) for a command this session cannot run."""
     if verdict == 'refused' or (verdict == 'control' and canonical in _OWNER_COMMANDS

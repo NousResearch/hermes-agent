@@ -156,6 +156,8 @@ How it works, each turn:
 3. **Every boundary re-runs a failed gate.** The command executes against the current inputs each time; a stale result is never replayed, so a gate whose input you just repaired passes on the next boundary. The retry cap bounds a genuinely stuck red suite.
 4. **Retries are bounded.** Each gate defaults to 3 retries and a 5-minute timeout. When a gate exhausts its retries the goal auto-pauses (like the turn budget) with a message telling you to fix it manually, remove the gate, or `/goal resume`.
 
+**Where gates run.** A gate runs in the session's own [terminal backend](../configuration.mdx), like the agent's commands. With the default `local` backend that is the machine Hermes runs on, in the session's folder. With Docker, SSH or another sandbox, the gate runs inside it, in the directory the session starts in there (`/workspace` when `docker_mount_cwd_to_workspace` is on), so the tools, files and credentials it needs must exist in that sandbox. A failing gate's output names the backend and directory it ran in. If the backend can't be started, the goal pauses with the reason instead of running the gate on the Hermes machine.
+
 Gates persist with the goal in the session store's `state_meta` (they survive `/resume` and context compression), and gate management (`/goal gate …`) is safe mid-run on the gateway — gates only run at turn boundary.
 
 Gates and contracts compose: use a contract to shape *what the agent aims for*, and gates to make *"done" mechanically checkable*. When both are set, gates run first.
@@ -177,6 +179,7 @@ At each turn boundary the gate first re-hashes its frozen paths. If any byte cha
 - Only the cache directories a check regenerates on each run (`__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`) are left out of the snapshot, so a passing run never counts as tampering. Everything else is included, a stray `.pyc` too. A frozen gate runs with a fresh private Python bytecode cache (`PYTHONPYCACHEPREFIX`), so bytecode the agent leaves in those directories is never loaded in place of the frozen source.
 - The frozen paths are checked again after the command finishes, and a pass is discarded if one is still changed. A process that swaps a file in and restores it before the command exits is not caught. The freeze stops an agent from taking the shortcut of editing its check; it is not a sandbox against an agent racing the gate on purpose.
 - Freeze every input the check reads that must not change: configuration such as a root `conftest.py`, `pytest.ini` or a runner script counts too.
+- Frozen paths are read on the machine Hermes runs on. With a sandboxed terminal backend, `--freeze` therefore needs Docker with `docker_mount_cwd_to_workspace: true`; elsewhere it is refused, and gates work without it.
 - Freezing is opt-in per gate. A goal that legitimately adds tests should freeze only the files that must not change.
 - To change a frozen file on purpose, `/goal gate remove` the gate and add it again. This takes a new snapshot.
 - `/goal gate list` shows each gate's frozen paths. Freezes persist with the gate across `/resume` and context compression.

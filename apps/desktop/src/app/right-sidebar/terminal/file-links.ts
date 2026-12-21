@@ -25,8 +25,9 @@ const PATH_CHAR = String.raw`[^\s"'\x60<>()[\]{}|,;]`
 const TOKEN_RE = new RegExp(String.raw`(?:\\ (?=${PATH_CHAR})|(?<=\w)'(?=\w)|${PATH_CHAR})+`, 'g')
 // A quoted run (`"docs/Bob's Notes.md"`, `"docs/a,b.md"`) is parsed up to its
 // matching quote as one path or none: its pieces are never offered. A single
-// quote inside a word is an apostrophe, not an opening quote.
-const QUOTED_RE = /(?<!\\)"([^"\n]*)"|(?<![\w\\])'([^'\n]*)'(?!\w)/g
+// quote inside a word is an apostrophe, not an opening quote. A backslash pair
+// (`\"`) inside double quotes is consumed whole, so it never ends the run early.
+const QUOTED_RE = /(?<!\\)"((?:[^"\\\n]|\\[^\n])*)"|(?<![\w\\])'([^'\n]*)'(?!\w)/g
 // `:12`, `:12:3`, `:12-20` and GitHub-style `#L12` / `#L12-L20` location suffixes.
 const LOCATION_SUFFIX_RE = /(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?):?$/
 const TRAILING_PUNCT_RE = /[.:!?]+$/
@@ -59,7 +60,8 @@ export function pathCandidates(line: string): PathCandidate[] {
 
     quoted.push([start, start + match[0].length])
 
-    if (inner === inner.trim() && looksLikePath(path, true)) {
+    // A run holding an escaped quote is not decoded: it yields no link, and none of its pieces.
+    if (inner === inner.trim() && !inner.includes('\\"') && looksLikePath(path, true)) {
       out.push({ end: start + 1 + inner.length, path, start: start + 1 })
     }
   }

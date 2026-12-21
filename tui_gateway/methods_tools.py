@@ -1924,7 +1924,8 @@ def _plugins_onboarding(rid, params):
 
 
 def _plugins_presence(rid, params):
-    """Named catalog plugins this OS runs, in the order asked, each with its app state and disclosure."""
+    """Named catalog plugins in the order asked, each with its app state, the reason and its disclosure;
+    one this OS cannot run is reported as such, not dropped."""
     return _ok(rid, {"presence": _tools_mod("hermes_cli.plugin_catalog_presence").presence_for(params.get("names") or [])})
 
 

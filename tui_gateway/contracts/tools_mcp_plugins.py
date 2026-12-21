@@ -966,7 +966,8 @@ class PluginsManageResult(Result):
     written: list[str] | None = None
     # ``onboarding`` → the curated catalog plugins for the onboarding card.
     onboarding: list[OnboardingCatalogPlugin] | None = None
-    # ``presence`` → the named catalog plugins this OS runs, in the order asked; unknown names dropped.
+    # ``presence`` → the named catalog plugins in the order asked, one this OS cannot run included; unknown
+    # names dropped.
     presence: list[CatalogPluginPresence] | None = None
     # ``inspect`` → which halves the source ships (``ok`` + ``warnings``, or ``ok=false`` + ``error``),
     # the commit it read (``sha``) and whether its URL scheme is insecure; nothing was installed

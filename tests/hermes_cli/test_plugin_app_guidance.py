@@ -642,6 +642,31 @@ def test_off_pin_refusal_never_uses_reviewed_vendor_metadata(monkeypatch, tmp_pa
     assert result["app_guidance"]["app_title"] == "nvidia-app"
 
 
+@pytest.mark.parametrize("ref,linked", [(None, True), ("0" * 40, True), ("b" * 40, False)])
+def test_fresh_install_refusal_links_the_vendor_only_at_the_reviewed_pin(monkeypatch, ref, linked):
+    """The link was reviewed for the pin: another commit gets none, even one that declares the same app."""
+    from hermes_cli import plugin_catalog as catalog
+    from hermes_cli import plugins_cmd_catalog
+
+    entry = _reviewed_entry()
+    monkeypatch.setattr(catalog, "load_catalog_live", lambda: [entry])
+    monkeypatch.setattr(presence, "_pinned_manifest", lambda *_: NEEDS_APP)
+    monkeypatch.setattr(install, "_catalog_install_on_disk", lambda *_: None)
+    monkeypatch.setattr(install, "recorded_install", lambda fn, **_kw: fn())
+
+    def refused(*_args, **_kw):
+        error = PluginOperationError("app unavailable", failure_class="incompatible")
+        error.app_guidance = presence.app_guidance(SimpleNamespace(name="nvidia-app"), "missing_app")
+        error.app_declaration = _pinned_declaration()
+        raise error
+
+    monkeypatch.setattr(plugins_cmd_catalog, "install_catalog_entry", refused)
+    result = install._place_tree(entry, "source", force=False, ref=ref,
+                                 assume_deps_consent=True, step=lambda *_: None)
+    assert result["app_guidance"]["reason"] == "missing_app"
+    assert result["app_guidance"]["download_url"] == (VENDOR_URL if linked else None)
+
+
 def test_disabled_off_pin_tree_without_ref_does_not_gain_reviewed_link(monkeypatch, tmp_path):
     from hermes_cli import plugin_catalog as catalog
     from hermes_cli import plugins_cmd_catalog

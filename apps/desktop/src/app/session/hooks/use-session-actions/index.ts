@@ -455,6 +455,12 @@ export function useSessionActions({
 
       setNewSessionTitle(draftOptions.title) // Only `/new <name>` names its own draft.
       const preserveRoute = draftOptions.preserveRoute ?? false
+      // A preserved address that names a chat keeps that chat: the state is
+      // cleared but left un-bound, so route resume reopens it on whichever
+      // backend owns it. Marking it a ready blank draft instead left the pane
+      // on a spinner that nothing resolves (#174092: a connection apply while
+      // a chat is open).
+      const keptRoutedChat = preserveRoute ? getRoutedStoredSessionId() : null
       createIntentRef.current = null
       const replaceRoute = draftOptions.replaceRoute ?? false
 
@@ -489,7 +495,9 @@ export function useSessionActions({
       // publishes /new. Submit uses that intent to heal an existing-session
       // rebind race, so leaving the old id here could revive it on a very fast
       // New Chat -> Enter sequence.
-      onFreshDraftRouteIntent?.()
+      if (!keptRoutedChat) {
+        onFreshDraftRouteIntent?.()
+      }
 
       if (!preserveRoute) {
         navigate(NEW_CHAT_ROUTE, { replace: replaceRoute })
@@ -532,9 +540,17 @@ export function useSessionActions({
       setWorkspaceCwdOwner(null)
       setCurrentBranch('')
       // Never clear the composer here — ChatBar's per-thread draft swap owns it.
-      setFreshDraftReady(true)
+      setFreshDraftReady(!keptRoutedChat)
     },
-    [activeSessionIdRef, busyRef, navigate, onFreshDraftRouteIntent, resetViewSync, selectedStoredSessionIdRef]
+    [
+      activeSessionIdRef,
+      busyRef,
+      getRoutedStoredSessionId,
+      navigate,
+      onFreshDraftRouteIntent,
+      resetViewSync,
+      selectedStoredSessionIdRef
+    ]
   )
 
   const createBackendSessionForSend = useCallback(

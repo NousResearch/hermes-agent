@@ -184,7 +184,6 @@ describe('wipeSessionListsForGatewaySwitch', () => {
     expect($stalledSessionIds.get()).toEqual([])
     expect($sessionsLoading.get()).toBe(true)
     expect($sessionsLimit.get()).toBe(SIDEBAR_SESSIONS_PAGE_SIZE)
-    expect($freshDraftReady.get()).toBe(true)
   })
 
   it("drops the outgoing gateway's draft workspace so the next gateway seeds its own (#114306)", () => {
@@ -312,6 +311,24 @@ describe('beginGatewaySwitch / endGatewaySwitch — the shared switch commit poi
 
     endGatewaySwitch()
     expect($gatewaySwitching.get()).toBe(false)
+    off()
+  })
+
+  it('keeps the open chat un-bound when the lifecycle keeps it, so route resume reopens it (#174092)', () => {
+    setFreshDraftReady(true)
+
+    const off = registerGatewaySwitchLifecycle({
+      // The address names a chat: the lifecycle clears it but keeps it the chat.
+      beforeConnectionSwitch: () => setFreshDraftReady(false),
+      refreshSessions: async () => undefined
+    })
+
+    beginGatewaySwitch()
+
+    expect($activeSessionId.get()).toBeNull()
+    expect($freshDraftReady.get()).toBe(false)
+
+    endGatewaySwitch()
     off()
   })
 

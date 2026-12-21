@@ -39,14 +39,19 @@ def test_attended_turn_retries_a_cloudflare_page_fast_once_per_turn(platform, mo
     agent = _agent(platform)
     # A cooldown the provider chose is honoured and does not spend the turn's fast retry.
     assert _wait(agent, _error(502, {"error": "bad gateway"}, {"Retry-After": "60"})) == 60
-    assert _wait(agent, _error(502, _CF_PAGE, {"Retry-After": "60"})) == 60
-    # A 429/529 the classifier reads as "overloaded" (is_rate_limited=False) keeps its wait too.
+    # A header that differs from the Cloudflare body's value came from the origin.
+    assert _wait(agent, _error(502, _CF_PAGE, {"Retry-After": "120"})) == 120
+    # Not a 5xx page: a 400, or a 429/529 the classifier reads as "overloaded" (is_rate_limited=False).
+    assert _wait(agent, _error(400, {**_CF_PAGE, "status": 400})) == 60
     assert _wait(agent, _error(429, {**_CF_PAGE, "status": 429, "message": "overloaded"})) == 60
     assert _wait(agent, _error(529, {"error": {"type": "overloaded_error"}, "retry_after": 60})) == 60
-    assert _wait(agent, _error(502, _CF_PAGE)) <= 1.0
+    # Cloudflare echoes the body's retry_after in a Retry-After header: still its boilerplate.
+    assert _wait(agent, _error(502, _CF_PAGE, {"Retry-After": "60"})) <= 1.0
     # Once per turn: a second page in the same turn (any recovery cycle, retry_count restarted
     # at 1) waits out the cooldown.
     assert _wait(agent, _error(502, _CF_PAGE)) == 60
+    # A page without the header is fast too (a fresh turn).
+    assert _wait(_agent(platform), _error(502, _CF_PAGE)) <= 1.0
 
 
 @pytest.mark.parametrize("platform", ["cron", "telegram", "subagent"])

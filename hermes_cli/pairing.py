@@ -58,10 +58,16 @@ def _cmd_approve(store, platform: str, code: str):
     platform = platform.lower().strip()
     code = code.strip()
 
-    if store.looks_like_request_id(code):
-        result = store.approve_request(platform, code)
-    else:
-        result = store.approve_code(platform, code.upper())
+    from gateway.pairing import PairingStoreUnreadableError
+
+    try:
+        if store.looks_like_request_id(code):
+            result = store.approve_request(platform, code)
+        else:
+            result = store.approve_code(platform, code.upper())
+    except PairingStoreUnreadableError as exc:
+        print(f"\n  {exc}\n")
+        return
     if result:
         uid, name = result["user_id"], result.get("user_name") or ""
         display = f"{name} ({uid})" if name else uid

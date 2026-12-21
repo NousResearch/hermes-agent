@@ -43,7 +43,7 @@ async function terminalWith(
     cwd = '/repo',
     isLocal = true,
     liveCwd
-  }: { cols?: number; cwd?: string; isLocal?: boolean; liveCwd?: () => Promise<string> } = {}
+  }: { cols?: number; cwd?: string; isLocal?: boolean; liveCwd?: () => Promise<null | string> } = {}
 ) {
   const term = new Terminal({ allowProposedApi: true, cols, rows: 5 })
   const providers: Array<Parameters<TerminalType['registerLinkProvider']>[0]> = []
@@ -124,6 +124,13 @@ describe('terminal file links', () => {
 
     link.activate(new MouseEvent('click', { metaKey: true }), link.text)
     await vi.waitFor(async () => expect(await linksAt(1)).toEqual([]))
+    expect($previewTabs.get()).toHaveLength(0)
+
+    // A cwd that can't be confirmed right now opens nothing either.
+    const unknown = await terminalWith('./README.md', { liveCwd: async () => null })
+    const [plain] = await unknown.linksAt(1)
+    plain.activate(new MouseEvent('click', { metaKey: true }), plain.text)
+    await new Promise(resolve => setTimeout(resolve, 20))
     expect($previewTabs.get()).toHaveLength(0)
   })
 

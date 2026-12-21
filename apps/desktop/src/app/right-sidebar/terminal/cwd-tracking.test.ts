@@ -26,4 +26,26 @@ describe('trackTerminalCwd', () => {
 
     expect(onChange.mock.calls).toEqual([['/new']])
   })
+
+  it("keeps a click's own read when a background probe starts during it", async () => {
+    const term = new Terminal({ allowProposedApi: true })
+    const answers: Array<(cwd: string) => void> = []
+    const cwd = vi.fn(() => new Promise<string>(resolve => answers.push(resolve)))
+    const onChange = vi.fn()
+
+    const tracker = trackTerminalCwd('t2', {
+      getSessionId: () => 's2',
+      lastObservedCwdRef: { current: null },
+      onChange,
+      term,
+      terminalApi: { cwd } as unknown as Window['hermesDesktop']['terminal']
+    })
+
+    const click = tracker.current()
+    tracker.probe()
+    answers[0]('/moved')
+
+    // The click decides on its own fresh answer; the newer probe records when it lands.
+    await expect(click).resolves.toBe('/moved')
+  })
 })

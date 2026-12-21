@@ -1262,6 +1262,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 run_message, (ctx.persist_user_display_metadata or {}).get('reply_to'), persist_user_message)
             api_message = _wrap_current_message_with_observed_context(run_message, observed_group_context)
             kwargs = {"conversation_history": agent_history, "task_id": ctx.session_id}
+            from gateway.session_ingress import executing_admission
+            # Its admission row already holds the input: the turn-start writes may follow the send.
+            agent._input_admitted = executing_admission.get() is True
             from gateway.session_api_turn import api_execution
             api = api_execution.get()
             if api is not None and api.get('relay_metadata') and _accepts_keyword(agent.run_conversation, "relay_metadata"):
@@ -1656,7 +1659,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         agent, reused_cached_agent = self._resolve_turn_agent(
             turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr,
         )
-        turn_trace_span("agent_build", _build_started, agent="cached" if reused_cached_agent else "built")
+        if getattr(ctx, "prewarm", ()):  # the next turn's agent is cached under this turn's signature; nothing runs
+            from gateway.session_prewarm import prewarmed
+            return prewarmed(agent, reused_cached_agent, ctx.prewarm)
+        turn_trace_span("agent_build", _build_started, agent=getattr(self, "_agent_origin", None) or (
+            "cached" if reused_cached_agent else "built"))
         turn_trace_mark("agent_ready")
         agent._pre_agent_fallback = bool(pending_fallback_notice)
         agent._pre_agent_primary_route = primary_route

@@ -87,8 +87,11 @@ def _best_effort(default: Any = None):
 
 @_best_effort()
 def api_timing_start(agent: Any) -> dict:
-    """The request is about to be sent: open a fresh attempt clock (returned, and current on the agent)."""
+    """The request is about to be sent: open a fresh attempt clock (returned, and current on the agent),
+    and release the turn-start writes that wait for the send (``turn_api_call._start_after_send``)."""
     timing = agent._api_timing = {"send": time.monotonic()}
+    if (sent := getattr(agent, "_request_sent", None)) is not None:
+        sent.set()
     return timing
 
 

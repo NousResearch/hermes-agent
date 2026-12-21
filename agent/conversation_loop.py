@@ -13,6 +13,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field, fields
+from functools import partial
 from typing import Any, Dict, List, Optional
 
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
@@ -36,7 +37,7 @@ from agent.runtime_cwd import resolve_agent_cwd
 from agent.surface_switch import (
     identity_line_value, note_inert_pinned_tools, runtime_host_value, stage_surface_switch_note,
 )
-from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context
+from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context, defer_until_sent
 from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
 from hermes_cli.plugins_dispatch import held_stream_transforms
 from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
@@ -974,12 +975,11 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
     except Exception:
         logger.debug("cold-start credits seed failed (fail-open)", exc_info=True)
 
-    _persist_system_prompt(
-        agent,
-        "Session DB update_system_prompt failed for session %s: %s. Subsequent turns will "
-        "rebuild the system prompt and miss the prefix cache.",
-        persist_tools=True,
-    )
+    # A new chat stores its prompt after the send: no turn-start compaction can need it sooner.
+    defer_until_sent(agent, partial(_persist_system_prompt, agent,
+                                    "Session DB update_system_prompt failed for session %s: %s. Subsequent turns will "
+                                    "rebuild the system prompt and miss the prefix cache.", persist_tools=True),
+                     defer=not conversation_history)
     stamp_prompt_epoch(agent, refresh_epoch)
 
 

@@ -15,6 +15,7 @@ import time
 import uuid
 from contextlib import suppress
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from agent.conversation_compression import recover_rotated_compression_session
@@ -1371,6 +1372,22 @@ def _persist_turn_start(
     )
 
 
+def defer_until_sent(agent: Any, fn, *, defer: bool = True) -> None:
+    """Turn-start bookkeeping (transcript, title, stored prompt): when the gateway already holds the
+    turn's input durably (its admission row: ``agent._input_admitted``), queue ``fn`` for
+    ``run_after_send`` so no write sits between the user's input and the request; else run it now."""
+    if defer and getattr(agent, "_input_admitted", False) is True:
+        agent.__dict__.setdefault("_after_send", []).append(fn)
+    else:
+        fn()
+
+
+def run_after_send(agent: Any) -> None:
+    """Run the queued turn-start bookkeeping once, in order; a later call finds nothing to do."""
+    for fn in agent.__dict__.pop("_after_send", None) or ():
+        fn()
+
+
 def build_turn_context(
     agent, user_message: Any, system_message: Optional[str],
     conversation_history: Optional[list[dict[str, Any]]], task_id: Optional[str], stream_callback,
@@ -1393,6 +1410,7 @@ def build_turn_context(
     from agent.turn_context_compaction import CompactionOutcome, run_turn_start_compaction
 
     turn_trace_mark("prompt_start")
+    run_after_send(agent)  # a previous turn that ended before any request: its writes land, as on main
     # Guard stdio against OSError from broken pipes (systemd/headless/daemon).
     install_safe_stdio()
 
@@ -1570,14 +1588,15 @@ def build_turn_context(
 
     # Title the session now: titling depends only on the user's ask (before any injected
     # context lands on list content), so it runs concurrently with the turn. Daemon thread,
-    # no-op once titled; it ensures the session row itself.
+    # no-op once titled; it ensures the session row itself. A gateway turn's input is already
+    # durable in its admission row, so its title and transcript writes wait for the send.
     if not plugin_block_message:
-        _maybe_title_session_at_turn_start(agent, messages, title_user_message)
+        defer_until_sent(agent, partial(_maybe_title_session_at_turn_start, agent, messages, title_user_message))
 
     _stamp_turn_user_row(agent, messages, current_turn_user_idx, ext_prefetch_cache, plugin_user_context,
                          plugin_block_message, original_user_message, preflight_compressed=compaction.compressed)
 
-    _persist_turn_start(agent, messages, conversation_history, pending_cli_message)
+    defer_until_sent(agent, partial(_persist_turn_start, agent, messages, conversation_history, pending_cli_message))
 
     turn_trace_mark("prompt_built")
     return TurnContext(

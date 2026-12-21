@@ -637,6 +637,8 @@ class SessionPersistenceMixin:
         """
         from agent.agent_init_session import agent_interface
         from agent.agent_runtime_helpers import note_turn_persisted
+        from agent.turn_context import run_after_send
+        run_after_send(self)  # the turn's deferred turn-start writes land first, in their order
         with _persist_lock(self):
             # Only the scaffolding goes here. Closing a tool tail this uncovers is the exit
             # owner's job (``_close_transcript_tail``, ``abort_turn_on_interrupt``): only it knows

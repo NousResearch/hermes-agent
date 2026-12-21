@@ -16,6 +16,7 @@ from hermes_cli.observability.shared_metrics_busy import (
     busy_turn_started, note_busy_admitted, note_busy_parked, settle_busy_arrival)
 from gateway.session_persistence import authority_persistence
 from agent.stream_diag import claimed_turn_trace
+from gateway.session_prewarm import schedule_prewarm, settle_prewarm
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.core.errors import AuthorityRefusal
 from hermes_cli.profile_env import is_process_home
@@ -341,10 +342,13 @@ async def execute_admission(authority, ref, row):
     busy_turn_started(row['admission_id'])
     for sibling in row.get('batch_ids', ()):
         busy_turn_started(sibling)
+    await settle_prewarm(ref)  # a prewarm building this session's agent hands it to this turn
     # The admission's latency trace covers every path below (no-viewer, cron, managed included) and
     # leaves the drain task's context when the row ends, however it ends.
     with claimed_turn_trace(row['admission_id'], ref.session_id):
-        return await _execute_claimed(authority, ref, row)
+        result = await _execute_claimed(authority, ref, row)
+    schedule_prewarm(authority, ref, after_turn=True)
+    return result
 
 
 async def _execute_claimed(authority, ref, row):

@@ -23,6 +23,7 @@ from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.session_api_turn import api_runtime_locked
 from gateway.session_policy import active_policy
+from gateway.session_prewarm import fresh_prompt_state, take_prewarmed
 from gateway.turn_context import TurnContext
 from gateway.user_device_bridge import turn_device
 from hermes_cli.config import cfg_get
@@ -159,6 +160,8 @@ class GatewaySessionAgentMixin:
                     "message_count changed (%s -> %s), "
                     "possible cross-process write", ctx.session_key, cached_mc, msg_count,
                 )
+            elif not take_prewarmed(self, cached[0], ctx):
+                logger.info("Prewarmed agent for session %s is stale: rebuilding", ctx.session_key)
             else:
                 out.agent = cached[0]
                 # Refresh LRU order so cap enforcement evicts truly-oldest entries.
@@ -263,6 +266,8 @@ class GatewaySessionAgentMixin:
         if found.reused and agent is not None:
             self._runner._apply_fallback_chain_to_agent(agent, None if locked else runner._refresh_fallback_model())
             _refresh_local_compaction(agent)
+            if getattr(self, "_agent_origin", None) == "prewarmed":
+                fresh_prompt_state(agent)
         self._displaced_agent = found.evicted  # the turn runner's notice dedupe reads it
         if found.evicted is not None:
             self._release_evicted_agent(found.evicted)

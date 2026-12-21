@@ -303,9 +303,43 @@ export function reconcilePersistedLiveTurn(
 
     const final = index === snapshots.length - 1
     const error = final ? inflight.error?.trim() : undefined
+    const local = pairedLocal ? withoutCoveredAssistantPrefix(durable, cached.intervals[index] ?? []) : []
+
+    // When the snapshot suffix is fully covered, the durable row can regain
+    // liveness from the local pending tool call below. In that case the
+    // final empty projection would be a second pending bubble, not the
+    // stream's only placeholder.
+    const waitingToolCallIds = new Set(
+      previous
+        .filter(message => message.pending)
+        .flatMap(message =>
+          message.parts.flatMap(part =>
+            part.type === 'tool-call' && part.result === undefined && part.completedAt === undefined && part.toolCallId
+              ? [part.toolCallId]
+              : []
+          )
+        )
+    )
+    const durableCarriesLiveness = durable.some(
+      message =>
+        message.pending ||
+        message.parts.some(
+          part =>
+            part.type === 'tool-call' &&
+            part.result === undefined &&
+            part.completedAt === undefined &&
+            part.toolCallId !== undefined &&
+            waitingToolCallIds.has(part.toolCallId)
+        )
+    )
+    const localHasContent = local.some(
+      message =>
+        chatMessageText(message).trim() || message.parts.some(part => part.type !== 'text') || message.error
+    )
+    const suppressEmptyFinal = final && !text.trim() && !error && durableCarriesLiveness && !localHasContent
 
     const projected: ChatMessage[] =
-      text.trim() || final
+      text.trim() || (final && !suppressEmptyFinal)
         ? [
             {
               id: final
@@ -320,7 +354,6 @@ export function reconcilePersistedLiveTurn(
           ]
         : []
 
-    const local = pairedLocal ? withoutCoveredAssistantPrefix(durable, cached.intervals[index] ?? []) : []
     result.push(...durable, ...mergeLiveAssistantRun(projected, local))
 
     if (!final) {

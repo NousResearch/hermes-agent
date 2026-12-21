@@ -70,6 +70,7 @@ import { fenceRuntimeSnapshotPatch, sessionInfoStatePatch } from '../use-message
 
 import {
   committedReplyCovers,
+  createDurableToolOnlyRetainer,
   isStrictAnswerTextExtension,
   lastFoldedResponseText,
   livePlaceOnCommittedPage,
@@ -234,6 +235,9 @@ export function reconcileResumeMessages(nextMessages: ChatMessage[], previousMes
     previousByRoleOrdinal.set(`${message.role}:${ordinal}`, message)
   }
 
+  const retain = createDurableToolOnlyRetainer(previousMessages, nextMessages)
+  const mergePending = (prev: ChatMessage, msg: ChatMessage, at: number) =>
+    reconcilePendingAssistant(prev, msg, !hasPriorPrompt(nextMessages, at), false, () => retain(msg, at, null))
   const nextRoleCounts = new Map<string, number>()
 
   return nextMessages.map((message, nextIndex) => {
@@ -246,7 +250,7 @@ export function reconcileResumeMessages(nextMessages: ChatMessage[], previousMes
       !previous ||
       conflictingTurnRow(previousMessages, previousMessages.indexOf(previous), nextMessages, nextIndex)
     ) {
-      return message
+      return retain(message, nextIndex, message)
     }
 
     const nextText = chatMessageText(message).trim()
@@ -264,7 +268,7 @@ export function reconcileResumeMessages(nextMessages: ChatMessage[], previousMes
     // hijack the slot. When a prose-less tool-only fold is a superset or holds
     // newer results, merge completed results from either side while keeping the
     // authoritative row's identity and liveness.
-    const mergedPending = reconcilePendingAssistant(previous, message, !hasPriorPrompt(nextMessages, nextIndex))
+    const mergedPending = mergePending(previous, message, nextIndex)
 
     if (mergedPending) {
       return mergedPending
@@ -471,7 +475,8 @@ const reconcilePendingAssistant = (
   local: ChatMessage,
   authoritative: ChatMessage,
   storedTruncated: boolean,
-  allowSettledShell = false
+  allowSettledShell = false,
+  fallback?: () => ChatMessage | null
 ): ChatMessage | null => {
   if (allowSettledShell && settledReplyOverEmptyShell(local, authoritative)) {
     return withAuthoritativeTurnState(local, authoritative)
@@ -481,7 +486,7 @@ const reconcilePendingAssistant = (
     return withAuthoritativeTurnState(local, authoritative, storedTruncated)
   }
 
-  return isLiveTailRow(local) ? mergeAuthoritativeToolOnlyRow(local, authoritative, { storedTruncated }) : null
+  return mergeAuthoritativeToolOnlyRow(local, authoritative, { storedTruncated }) ?? fallback?.() ?? null
 }
 
 const toolCallIdsOf = (message: ChatMessage) =>

@@ -242,6 +242,36 @@ class TestEngineDropsReplyEndToEnd:
             "not reinserting" in r.getMessage() and skip_reason in r.getMessage() for r in caplog.records
         )
 
+    @pytest.mark.parametrize("kept_final", [False, True])
+    def test_mid_turn_replay_keeps_archived_tool_round_in_display_only(self, tmp_path, kept_final):
+        """#173645: an old round can leave the prompt without disappearing from the chat."""
+        from agent.model_metadata import estimate_messages_tokens_rough as cost
+
+        large, dump, small, result = _tool_chain("bulk", "check")
+        large["content"] = "Reading the full report."
+        dump["content"] = "data " * 24000
+        small["content"] = "Checking the totals."
+        db, session_id, _, agent = _seed(
+            tmp_path, [("user", "Review this report."), large, dump, small, result], [], FOLLOWER,
+        )
+        seed_messages(db, session_id, {"role": "user", "content": FOLLOWER}, *_tool_chain("current"))
+        messages = conversation(db, session_id, ConversationRequest(include_row_ids=True))
+        tail = messages[-4:] if kept_final else messages[-3:]
+        fold = [{"role": "user", "content": SUMMARY}, *({**m, "_compaction_tail": True} for m in tail)]
+        agent.context_compressor.compress.return_value = fold
+        before = cost(messages)
+        reclaimed = before - cost(fold)
+
+        live, _ = self._compress_and_read(db, session_id, agent, messages, tail_role="tool")
+        display = conversation(db, session_id, ConversationRequest(view=TranscriptView.DISPLAY))
+
+        assert before - cost(live) >= reclaimed // 2
+        assert [m["tool_call_id"] for m in live if m["role"] == "tool"] == ["check", "current"]
+        assert [m.get("content") for m in live[1:5]] == [small["content"], "ok", REPLY.strip(), FOLLOWER]
+        assert [m["tool_call_id"] for m in display if m["role"] == "tool"] == ["bulk", "check", "current"]
+        assert _count_reply(live) == _count_reply(display) == 1
+        assert [m.get("content") for m in display].count(large["content"]) == 1
+
     def test_older_assistant_at_slot_is_not_displaced(self, tmp_path):
         """The engine kept an older assistant row ("noted") right where the reply would go,
         with "ok" twins around it: reinsertion would either create assistant;assistant or
@@ -345,35 +375,6 @@ def test_multi_row_reply_respects_shrink_budget():
         {"role": "user", "content": FOLLOWER},
     ]
     assert _ensure_compressed_keeps_last_assistant_reply(original, compressed_with_final) is None
-
-
-@pytest.mark.parametrize("kept_final", [False, True])
-def test_mid_turn_replay_leaves_room_for_the_active_tool_loop(kept_final):
-    """#173645: restoring a previous reply can undo almost all of a successful compaction."""
-    from agent.model_metadata import estimate_messages_tokens_rough as cost
-
-    large, dump, small, result = _tool_chain("bulk", "check")
-    large["content"] = "Reading the full report."
-    dump["content"] = "data " * 24000
-    small["content"] = "Checking the totals."
-    final = {"role": "assistant", "content": REPLY}
-    active = [{"role": "user", "content": FOLLOWER}, *_tool_chain("current")]
-    original = [
-        {"role": "user", "content": "Review this report. " + "x" * 2000},
-        large, dump, small, result, final, *active,
-    ]
-    compressed = [{"role": "user", "content": SUMMARY}]
-    if kept_final:
-        compressed.append(dict(final))
-    compressed.extend(active)
-    reclaimed = cost(original) - cost(compressed)
-
-    _ensure_compressed_keeps_last_assistant_reply(original, compressed)
-
-    assert cost(original) - cost(compressed) >= reclaimed // 2
-    assert [row["content"] for row in compressed[1:4]] == [small["content"], "ok", REPLY]
-    assert compressed[4:] == active
-    _assert_no_same_role_adjacency(compressed)
 
 
 def test_mid_turn_replay_shares_one_budget_across_missing_groups():

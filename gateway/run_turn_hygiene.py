@@ -17,7 +17,7 @@ from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.config import Platform
-from gateway.run_compression_hold import compression_active_for_decision
+from gateway.run_compression_hold import DEFAULT_HOLD_SECONDS, compression_active_for_decision
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent
@@ -97,7 +97,7 @@ class GatewayTurnHygieneMixin:
         return self._HygieneSettings(
             model="anthropic/claude-sonnet-4.6", threshold_pct=0.85, compression_enabled=True,
             hard_msg_limit=5000, timeout_seconds=30.0, total_ceiling_seconds=600.0,
-            max_turn_hold_seconds=10.0, failure_cooldown_seconds=300.0, config_context_length=None,
+            max_turn_hold_seconds=DEFAULT_HOLD_SECONDS, failure_cooldown_seconds=300.0, config_context_length=None,
             provider=None, base_url=None, api_key=None, data={},
         )
 

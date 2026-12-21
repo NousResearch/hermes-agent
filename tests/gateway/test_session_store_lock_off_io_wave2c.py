@@ -243,12 +243,12 @@ async def test_async_overrides_are_awaited_as_is_and_carry_no_sync_target(tmp_pa
     assert await async_store.load_transcript("sid") == "patched"
 
 
-def test_sync_target_trusts_only_the_store_wrapper_not_decorators_that_copy_its_marker(tmp_path):
-    """A ``functools.wraps`` decorator copies ``__dict__`` (and the marker); identity on the
+def test_sync_target_trusts_only_the_store_wrapper_not_decorators(tmp_path):
+    """A ``functools.wraps`` decorator sets ``__wrapped__`` too; identity on the
     wrapper's code keeps setup callers from bypassing the decorator."""
     import functools
 
-    from gateway.session import SESSION_STORE_SYNC_ATTR, AsyncSessionStore, session_store_sync_target
+    from gateway.session import AsyncSessionStore, session_store_sync_target
 
     call = AsyncSessionStore(_make_store(tmp_path)).peek_session_id
 
@@ -256,13 +256,13 @@ def test_sync_target_trusts_only_the_store_wrapper_not_decorators_that_copy_its_
     async def decorated(*args, **kwargs):
         return await call(*args, **kwargs)
 
-    assert getattr(decorated, SESSION_STORE_SYNC_ATTR, None) is not None
+    assert getattr(decorated, "__wrapped__", None) is not None
     assert session_store_sync_target(decorated) is None
 
     async def forged(*args, **kwargs):
         return None
 
-    setattr(forged, SESSION_STORE_SYNC_ATTR, print)
+    forged.__wrapped__ = print
     assert session_store_sync_target(forged) is None
     assert session_store_sync_target(lambda: None) is None
     assert session_store_sync_target(None) is None

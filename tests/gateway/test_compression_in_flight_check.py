@@ -1,13 +1,13 @@
 """#5 regression: _session_has_compression_in_flight must offload both blocking sources to thread pool."""
 import asyncio
-import contextlib
 import logging
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+
+from tests.gateway.pool_helpers import _saturated_default_pool
 
 
 def _make_runner(holder_value=None, record_thread=False, thread_sink=None):
@@ -33,30 +33,6 @@ def _make_runner(holder_value=None, record_thread=False, thread_sink=None):
     # The runner's storage handle is borrowed from its session store.
     store.persistence = SimpleNamespace(coordination=coordination)
     return runner
-
-
-@contextlib.asynccontextmanager
-async def _saturated_default_pool():
-    """Park every worker of the loop's default executor until the block exits."""
-    loop = asyncio.get_running_loop()
-    default = ThreadPoolExecutor(max_workers=2, thread_name_prefix="default-pool")
-    loop.set_default_executor(default)
-    release = threading.Event()
-    started = [threading.Event() for _ in range(2)]
-
-    def park(event):
-        event.set()
-        release.wait(30)
-
-    parked = [asyncio.ensure_future(asyncio.to_thread(park, event)) for event in started]
-    with ThreadPoolExecutor(max_workers=1) as watcher:
-        assert await loop.run_in_executor(watcher, lambda: all(event.wait(10) for event in started))
-    try:
-        yield
-    finally:
-        release.set()
-        await asyncio.gather(*parked)
-        default.shutdown(wait=True)
 
 
 def _park_pool(pool, release):
@@ -165,6 +141,33 @@ async def test_stalled_budget_read_still_honours_default_hold_deadline():
         assert check.cancelled()
     finally:
         release.set()
+        runner._shutdown_executor(drain_timeout=5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("locked", [False, True])
+async def test_stuck_config_read_does_not_delay_clear_or_shorten_another_hold(locked):
+    from gateway.run_compression_hold import hold_for_inflight_compression
+
+    runner = _make_runner(holder_value="owner" if locked else None)
+    release = threading.Event()
+    pool = runner._get_hold_budget_executor()
+    for _ in range(1 if locked else pool._max_workers):
+        pool.submit(release.wait, 10)
+    runner._hygiene_default_settings = lambda: SimpleNamespace(max_turn_hold_seconds=0.5 if locked else 8)
+    runner._hygiene_turn_hold_budget = lambda: 30.0
+    generation = runner._begin_session_run_generation("k")
+    turn = asyncio.create_task(hold_for_inflight_compression(runner, "k", generation))
+    try:
+        if locked:
+            done, _ = await asyncio.wait({turn}, timeout=1.0)
+            assert not done, "a different config reader shortened this session's budget"
+            runner._begin_session_run_generation("k")
+        assert await asyncio.wait_for(turn, 2) is not locked
+    finally:
+        release.set()
+        turn.cancel()
+        await asyncio.gather(turn, return_exceptions=True)
         runner._shutdown_executor(drain_timeout=5)
 
 
@@ -338,7 +341,7 @@ async def test_timed_out_compression_checks_do_not_starve_foreground_setup():
             asyncio.gather(*(compression_active_for_decision(runner, "k") for _ in range(checks))), 3
         )
         assert decisions == [True] * checks
-        assert blocked and not release.is_set()
+        assert len(blocked) == runner._get_compression_probe_executor(decision=True)._max_workers
         # Only the already-running calls stay stuck. A new session can read its own state.
         from gateway.run_compression_hold import hold_for_inflight_compression
 
@@ -349,7 +352,6 @@ async def test_timed_out_compression_checks_do_not_starve_foreground_setup():
         assert await asyncio.wait_for(hold_for_inflight_compression(runner, "other", generation), 2)
         runner.persistence.coordination.get_compression_lock_holder.assert_called_once_with(session_id="unrelated")
         assert await asyncio.wait_for(run_setup_io(runner, lambda: "foreground"), 2) == "foreground"
-        assert not release.is_set(), "foreground setup only ran after the stalled reads released"
         assert all(name.startswith("hermes-gateway-compress") for name in blocked), blocked
     finally:
         release.set()

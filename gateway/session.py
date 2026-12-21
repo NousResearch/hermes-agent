@@ -906,18 +906,11 @@ class _RouteDecision:
         self.prev_session_id = ended.session_id
 
 
-# Marker naming the synchronous store method behind an AsyncSessionStore call. Trusted only on
-# functions running _offload_store_call's own code (see session_store_sync_target), never because a
-# decorator copied the attribute via functools.wraps.
-SESSION_STORE_SYNC_ATTR = "__session_store_sync__"
-
-
 def _offload_store_call(sync):
     @functools.wraps(sync, updated=())  # no __dict__ copy: a Mock's internals must not leak in
     async def offloaded(*args, **kwargs):
         return await asyncio.to_thread(sync, *args, **kwargs)
 
-    setattr(offloaded, SESSION_STORE_SYNC_ATTR, sync)
     return offloaded
 
 
@@ -932,7 +925,7 @@ def session_store_sync_target(operation):
     """
     if getattr(operation, "__code__", None) is not _OFFLOADED_STORE_CALL_CODE:
         return None
-    return getattr(operation, SESSION_STORE_SYNC_ATTR, None)
+    return getattr(operation, "__wrapped__", None)
 
 
 class AsyncSessionStore:

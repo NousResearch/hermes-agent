@@ -6,6 +6,11 @@ from contextvars import ContextVar, copy_context
 from functools import partial
 
 
+GATEWAY_POOL_ATTRS = (
+    "_executor", "_housekeeping_executor", "_turn_setup_executor",
+    "_compression_probe_executor", "_compression_decision_executor", "_hold_budget_executor",
+)
+
 # Keep the four lock readers split: a cancelled decision may still occupy
 # its physical thread, so fresh turns must have capacity that decisions cannot borrow.
 DECISION_PROBE = ContextVar("gateway_decision_probe", default=False)
@@ -18,7 +23,8 @@ def compression_pool(decision: bool) -> ThreadPoolExecutor:
 
 def hold_budget_pool() -> ThreadPoolExecutor:
     # The deadline must be readable even when both lock-reader lanes are wedged.
-    return ThreadPoolExecutor(max_workers=1, thread_name_prefix="hermes-gateway-hold-budget")
+    # Match the original default executor capacity without sharing its background queue.
+    return ThreadPoolExecutor(thread_name_prefix="hermes-gateway-hold-budget")
 
 
 class ExecutorShutdownError(RuntimeError):

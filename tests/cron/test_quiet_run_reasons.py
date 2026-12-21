@@ -37,8 +37,17 @@ def _save(job_id, execution_id, output, code=None, *, stem):
     ("[SILENT]\n\x1b[31mred\x1b[0m\x07 api_key=sk-abcdefghijklmnopqrstuvwxyz123456",
      None),  # checked below: escapes and the key never reach the terminal
     ("[SILENT]\n" + "x" * 300, "agent replied [SILENT]: " + "x" * 199 + "…"),
+    ("`[SILENT]`", "agent replied [SILENT]"),
+    ("`[SILENT] No new releases`", "agent replied [SILENT]: No new releases"),
+    ("``[SILENT] No new releases``", "agent replied [SILENT]: No new releases"),
+    ("`[SILENT]` No new releases", "agent replied [SILENT]: No new releases"),
+    ("`[SILENT]` see `v2.1` notes", "agent replied [SILENT]: see `v2.1` notes"),
+    ("`[SILENT] nothing new`\nchecked 4 feeds", "agent replied [SILENT]: nothing new checked 4 feeds"),
 ])
 def test_agent_note_uses_the_delivery_matcher_and_is_terminal_safe(tmp_path, response, reason):
+    from cron.scheduler import _is_cron_silence_response
+
+    assert _is_cron_silence_response(response)  # the delivery lane would suppress this reply
     with jobs.use_cron_store(tmp_path):
         _save("abc", "a" * 32, _agent_doc(response), "agent_silent", stem="2026-12-07_08-00-00")
         got = quiet_reason(jobs.get_cron_output_dir() / "abc", "a" * 32)

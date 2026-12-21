@@ -80,35 +80,46 @@ def _framed_response(doc: str) -> Optional[str]:
     return tail[: -len(_RESPONSE_TERMINATOR)]
 
 
+def _unwrap_whole(text: str) -> str:
+    """*text* with its code wrapping peeled by the delivery lane's ``_strip_code_wrap``, but only
+    when ONE fence or ONE inline span wraps all of it; a marker span followed by another span
+    (backticked marker, then "see", then a backticked version) is two spans and stays as written."""
+    from gateway.response_filters import _strip_code_wrap
+
+    text = text.strip()
+    if text.startswith("```") and text.endswith("```") and len(text) >= 6:
+        return _strip_code_wrap(text)
+    run = len(text) - len(text.lstrip("`"))
+    if run and len(text) > 2 * run and text.find("`" * run, run) == len(text) - run:
+        return _strip_code_wrap(text)
+    return text
+
+
 def _marker_free_line(line: str) -> str:
     """*line* without a silence marker, judged by the delivery lane's canonical matcher."""
     from gateway import response_filters as rf
 
-    bare = rf._strip_code_wrap(line)
-    if rf.is_intentional_silence_response(bare) or rf._is_damaged_silent_marker(line):
+    stripped = _unwrap_whole(line)
+    if rf.is_intentional_silence_response(stripped) or rf._is_damaged_silent_marker(line):
         return ""
-    lead = rf._strip_leading_code_span(line.strip())
+    lead = rf._strip_leading_code_span(stripped)
     if rf._canonical_silence_candidate(lead).startswith(rf._BRACKETED_SILENCE_MARKERS):
-        stripped = line.strip()
         if stripped.startswith("`"):  # `[SILENT]` note
             run = len(stripped) - len(stripped.lstrip("`"))
             return stripped[stripped.find("`" * run, run) + run:].strip()
         return stripped[stripped.find("]") + 1:].lstrip(" :")
-    return line.strip()
+    return stripped
 
 
 def _agent_note(doc: str) -> str:
     """Words the agent wrote beside its silence marker: scrubbed, terminal-safe, bounded."""
     from cron.jobs_error_text import sanitize_persisted_error
-    from gateway.response_filters import _strip_code_wrap
     from utils.text import sanitize_display_text, strip_unicode_tags
 
     response = _framed_response(doc)
     if not response:
         return ""
-    text = response.strip()
-    if text.startswith("```") and text.endswith("```"):
-        text = _strip_code_wrap(text)
+    text = _unwrap_whole(response)
     note = " ".join(part for part in map(_marker_free_line, text.splitlines()) if part)
     # Terminal controls first (so an escape cannot split a secret), then the store redactor.
     note = strip_unicode_tags(sanitize_display_text(note))

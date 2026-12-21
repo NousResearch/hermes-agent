@@ -104,7 +104,11 @@ declare global {
       // re-dialing a dead remote forever. No-op for local backends (they
       // self-heal via the child 'exit' handler). `rebuilt` is true when a stale
       // remote cache was dropped.
-      revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) => Promise<{ ok: boolean; rebuilt: boolean }>
+      revalidateConnection: (opts?: {
+        connectionId?: null | string
+        force?: boolean
+        primary?: boolean
+      }) => Promise<{ ok: boolean; rebuilt: boolean }>
       getGatewayWsUrl: (
         profile?: null | string,
         options?: { signal?: AbortSignal; wake?: boolean }
@@ -474,7 +478,11 @@ declare global {
       getStagedFileDisplayName?: (path: string) => string | undefined
       /** Webapp: MIME of an audio/video clip already staged on the server (/api/chat/media-upload). */
       getStagedMediaMime?: (path: string) => string | undefined
-      normalizePreviewTarget: (target: string, baseDir?: string, mode?: 'automatic') => Promise<HermesPreviewTarget | null>
+      normalizePreviewTarget: (
+        target: string,
+        baseDir?: string,
+        mode?: 'automatic'
+      ) => Promise<HermesPreviewTarget | null>
       /** Resolves to `HermesReadFileErrorResult` when the watched file was
        *  already gone at call time (a restored tab probing a deleted path) —
        *  structured data instead of a rejection, matching the read handlers. */

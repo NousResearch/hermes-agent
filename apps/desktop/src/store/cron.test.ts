@@ -80,7 +80,7 @@ describe('cron jobs first-load outcome', () => {
     expect($cronJobsSnapshotScope.get()).toBe('')
   })
 
-  it('keeps a scope\'s known failure while a later request for it is in flight, until a list lands', () => {
+  it("keeps a scope's known failure while a later request for it is in flight, until a list lands", () => {
     const unauthorized = new Error('401: Unauthorized')
 
     failCronJobsRequest(beginCronJobsRequest('work'), unauthorized)
@@ -106,7 +106,9 @@ describe('cron jobs first-load outcome', () => {
     expect($cronJobsLoadFailure.get()).toBeNull()
 
     expect(isCronAuthError(unauthorized)).toBe(true)
-    expect(isCronAuthError(new Error("Error invoking remote method 'hermes:api': Error: 401: {\"detail\":\"Unauthorized\"}"))).toBe(true)
+    expect(
+      isCronAuthError(new Error('Error invoking remote method \'hermes:api\': Error: 401: {"detail":"Unauthorized"}'))
+    ).toBe(true)
     expect(isCronAuthError(new Error('HTTP 401 {"reason":"no_cookie","login_url":"/login"}'))).toBe(true)
     expect(isCronAuthError(new GatewayReauthRequiredError('expired'))).toBe(true)
     expect(isCronAuthError({ statusCode: 403 })).toBe(true)

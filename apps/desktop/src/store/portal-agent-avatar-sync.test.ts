@@ -247,27 +247,25 @@ describe('portal agent appearance sync', () => {
     const heldList = Promise.withResolvers<{ profiles: typeof rows }>()
     let held = true
 
-    gatewayRequest.mockImplementation(
-      async (connectionId: null | string, profile: string, method: string) => {
-        calls.push({ connectionId, method, params: {}, profile })
+    gatewayRequest.mockImplementation(async (connectionId: null | string, profile: string, method: string) => {
+      calls.push({ connectionId, method, params: {}, profile })
 
-        if (method === 'profiles.list') {
-          if (held) {
-            held = false
+      if (method === 'profiles.list') {
+        if (held) {
+          held = false
 
-            return heldList.promise
-          }
-
-          return { profiles: rows }
+          return heldList.promise
         }
 
-        if (method === 'profiles.configure') {
-          return configureReply
-        }
-
-        return { ok: true }
+        return { profiles: rows }
       }
-    )
+
+      if (method === 'profiles.configure') {
+        return configureReply
+      }
+
+      return { ok: true }
+    })
 
     const hydrated = syncAllProfileAvatarsFromGateway({ connectionId: 'conn-a', profile: 'default' })
 

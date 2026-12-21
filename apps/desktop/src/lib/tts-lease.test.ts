@@ -241,5 +241,11 @@ describe('anyTtsLeaseActive after a failed acquire', () => {
     await syncTtsLease(READ_ALOUD_LEASE, true)
 
     expect(anyTtsLeaseActive()).toBe(false)
+
+    // Nor once a final release failed: the holder is kept for a retry, but voice is off.
+    await syncTtsLease(READ_ALOUD_LEASE, true)
+    setTtsLease.mockRejectedValueOnce(new Error('gateway down'))
+    await syncTtsLease(READ_ALOUD_LEASE, false)
+    expect(anyTtsLeaseActive()).toBe(false)
   })
 })

@@ -27,14 +27,23 @@ export const CONVERSATION_LEASE = `desktop:conversation:${RENDERER_ID}`
 // a release, or a newer owner, goes to that holder.
 const holders = new Map<string, { owner?: ResolvedOwner }>()
 const latest = new Map<string, number>()
+// Each lease's latest requested state, for anyTtsLeaseActive only: a holder kept after a failed
+// release (for the next call to retry) is not speech output the renderer still wants.
+const requested = new Map<string, boolean>()
 const inFlight = new Map<string, Promise<void>>()
 let revision = 0
 
 const ownerKey = (owner?: ResolvedOwner) => (owner ? JSON.stringify([owner.connectionId, owner.profile]) : null)
 
-/** True while any speech-output lease is held (read-aloud or a conversation). */
+/** True while any speech-output lease's latest request is on (read-aloud or a conversation). */
 export function anyTtsLeaseActive(): boolean {
-  return holders.size > 0
+  for (const active of requested.values()) {
+    if (active) {
+      return true
+    }
+  }
+
+  return false
 }
 
 /**
@@ -47,6 +56,7 @@ export function anyTtsLeaseActive(): boolean {
 export function syncTtsLease(lease: string, active: boolean, owner?: ResolvedOwner): Promise<void> {
   const mine = ++revision
   latest.set(lease, mine)
+  requested.set(lease, active)
   const current = () => latest.get(lease) === mine
 
   const step = async () => {
@@ -72,8 +82,13 @@ export function syncTtsLease(lease: string, active: boolean, owner?: ResolvedOwn
   const next = previous
     .then(() => (current() ? step() : undefined))
     // Backend not up yet / older backend without the endpoint / warm-up failure: the holder is
-    // unchanged, so the next call (or a newer one already queued) retries from it.
-    .catch(() => undefined)
+    // unchanged, so the next call (or a newer one already queued) retries from it. The latest
+    // request is forgotten (as main did), so a failed acquire does not read as speech output.
+    .catch(() => {
+      if (current()) {
+        requested.delete(lease)
+      }
+    })
     .finally(() => {
       if (inFlight.get(lease) === next) {
         inFlight.delete(lease)
@@ -89,5 +104,6 @@ export function syncTtsLease(lease: string, active: boolean, owner?: ResolvedOwn
 export function resetTtsLeasesForTests() {
   holders.clear()
   latest.clear()
+  requested.clear()
   inFlight.clear()
 }

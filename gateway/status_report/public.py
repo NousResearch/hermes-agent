@@ -73,7 +73,7 @@ def merge_profile_gateway_platforms(
         try:
             from hermes_cli.profiles import get_active_profile_name
             active = get_active_profile_name()
-        except ImportError:
+        except (ImportError, OSError, RuntimeError, ValueError):
             active = "default"
     merged = dict(gateway_platforms)
     for prof, plats in (profile_platforms or {}).items():

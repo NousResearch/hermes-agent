@@ -214,7 +214,7 @@ def _parse_drain_principal(params: dict[str, Any], default: str) -> str:
     raw = params["principal"]
     if not isinstance(raw, str):
         raise ValueError("principal must be a string")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+    if not raw.isprintable():
         raise ValueError("principal must be a printable string")
     value = raw.strip()
     if not value or len(value) > _MAX_PRINCIPAL_CHARS:

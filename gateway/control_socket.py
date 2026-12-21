@@ -239,7 +239,7 @@ def _read_peer_access() -> int:
     try:
         from hermes_cli.dashboard_auth.peer_pass import peer_access_contract
         return peer_access_contract()
-    except ImportError:
+    except (ImportError, OSError, RuntimeError, ValueError):
         return 0
 
 
@@ -271,7 +271,7 @@ def _build_portal_status_fields(runtime: dict[str, Any]) -> dict[str, Any]:
     raw_platforms = runtime.get("platforms")
     projected = project_gateway_platforms(
         raw_platforms if isinstance(raw_platforms, dict) else {},
-        _read_configured_platforms(), True, gateway_state,
+        _read_configured_platforms(), gateway_state not in {"stopped", "startup_failed"}, gateway_state,
     )
     merged = merge_profile_gateway_platforms(projected, topology.get("profile_platforms") or {})
     return {
@@ -629,7 +629,7 @@ def query_gateway_control_checked(
     With ``require_absent_pipe``, a Windows access refusal is inconclusive, not proof that a
     legacy gateway has no listener. Never raises."""
     payload: dict[str, Any] = {"verb": verb, "id": 1, "protocol": CONTROL_PROTOCOL_VERSION}
-    if params:
+    if params is not None:
         payload["params"] = params
     request = json.dumps(payload).encode("utf-8") + b"\n"
     try:

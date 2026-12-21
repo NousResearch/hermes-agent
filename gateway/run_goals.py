@@ -462,9 +462,10 @@ class GatewayGoalsMixin:
     async def _goal_continuation_is_current(self, event: Any, session_entry: Any) -> bool:
         """At execution: False drops a queued /goal continuation wake whose goal is no longer active, is
         parked on a wait barrier, moved to another round, or whose session still has a live delegation
-        (its completion wakes the parent, whose judgment queues the next one). Its still-queued
-        siblings on the same route (duplicates an older build stacked) are cancelled first, so a
-        backlog collapses to the one now running; user input and other producers are untouched."""
+        (its completion wakes the parent, whose judgment queues the next one). When a legacy round-less
+        wake is accepted, its still-queued legacy siblings on the same route (duplicates an older build
+        stacked) are cancelled so a backlog collapses to the one now running; user input and other
+        producers are untouched."""
         from gateway.session_automation import goal_wake_round
         row_round = getattr(event, "_goal_round", None)
         if not row_round:
@@ -473,8 +474,6 @@ class GatewayGoalsMixin:
             is_goal, row_round = goal_wake_round(getattr(event, "message_id", None))
             if not is_goal:
                 return True
-        if row_round is None:  # Only old builds could stack duplicates; never cancel a newer round.
-            await self._cancel_waiting_goal_wakes(session_entry.session_key)
         sid = session_entry.session_id
 
         def current() -> str:
@@ -502,7 +501,10 @@ class GatewayGoalsMixin:
             reason = "goal state unreadable"
         if reason:
             logger.info("Dropping a queued goal continuation for session %s: %s", sid, reason)
-        return not reason
+            return False
+        if row_round is None:  # Only old builds could stack duplicates; never cancel a newer round.
+            await self._cancel_waiting_goal_wakes(session_entry.session_key)
+        return True
 
     async def _cancel_waiting_goal_wakes(self, session_key: str) -> None:
         from gateway.session_authorities import active_authority

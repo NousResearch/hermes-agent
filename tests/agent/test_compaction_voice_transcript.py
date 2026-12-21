@@ -114,6 +114,10 @@ def test_verbatim_block_quotes_spoken_lines_once_and_no_other_view_carries_them(
     merged = merged_batch_display_metadata([{_KEY: "\n".join(line[:30])}, {_KEY: "\n".join(line[6:])}])[_KEY]
     assert merged == "\n".join(line)[-6000:].strip()
     assert "User: line 35" in _build_verbatim_user_section([{"role": "user", "content": "go", "display_metadata": {_KEY: merged}}])
+    # An oversized newest-but-one line is skipped, not a stop: the short older constraint still fits.
+    spoken = "User: under 2000 dollars\nUser: " + "z" * 4500 + "\nUser: go"
+    block = _build_verbatim_user_section([{"role": "user", "content": "ok", "display_metadata": {_KEY: spoken}}])
+    assert "User: under 2000 dollars\n> User: go" in block
     full = merged_batch_display_metadata([{_KEY: "a" * 6000}, {_KEY: "b" * 6000}])[_KEY]
     assert len(full) <= 6000 and full.endswith("b")
     assert "User: aisle seat" in server._hud_surface_note(session, queued[0]["_queued_display_metadata"][_KEY])

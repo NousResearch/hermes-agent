@@ -196,7 +196,7 @@ def describe_stub(names, **kw):
                                            for n in names if n in known}})
 
 
-def connector_call_stub(name, arguments, tool_call_id=None, turn_id=None, task_id=None):
+def connector_call_stub(name, arguments, tool_call_id=None, turn_id=None, task_id=None, approved=None):
     from tools.connectors.gateway.errors import render_connection_required
     from tools.connectors.turn import CARD
     app = name.split("__")[1]

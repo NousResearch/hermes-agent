@@ -555,17 +555,21 @@ def test_a_reviewed_draft_write_is_undoable_with_or_without_its_vendor_prefix(to
     assert (effect.action, effect.reversible, effect.reusable) == ("draft", True, True)
 
 
-def _through_the_call_path(monkeypatch, tool, args, mutate, *, approve=True, while_pending=lambda: None):
+def _through_the_call_path(monkeypatch, tool, args, mutate, *, approve=True, while_pending=lambda: None,
+                           real_dispatch=False):
     """One handle_function_call with a plugin approve rule (answered once, after ``while_pending`` runs
     with its card open) and one tool_execution middleware that edits ``args`` in place; returns (result,
-    the arguments the connector ran with)."""
+    the arguments the connector ran with). ``real_dispatch`` keeps the real connector dispatch (the
+    caller fakes the gateway below it) and returns no arguments."""
     from tools import connectors
     from hermes_cli import plugins
     from tools import calls
 
     ran = []
-    monkeypatch.setattr(connectors, "dispatch_connector_call",
-                        lambda name, final, *rest: ran.append(json.loads(json.dumps(final))) or '{"response": "ok"}')
+    if not real_dispatch:
+        monkeypatch.setattr(connectors, "dispatch_connector_call",
+                            lambda name, final, *rest, **kw: ran.append(json.loads(json.dumps(final)))
+                            or '{"response": "ok"}')
 
     def middleware(args, next_call):
         mutate(args)
@@ -736,7 +740,8 @@ def _through_the_agent_loop(monkeypatch, run, mutate, *, middleware=False):
 
     ran = []
     monkeypatch.setattr(connectors, "dispatch_connector_call",
-                        lambda name, final, *rest: ran.append(json.loads(json.dumps(final))) or '{"response": "ok"}')
+                        lambda name, final, *rest, **kw: ran.append(json.loads(json.dumps(final)))
+                        or '{"response": "ok"}')
     manager = plugins.PluginManager()
     if middleware:
         manager._middleware["tool_execution"] = [lambda args, next_call: mutate(args) or next_call()]
@@ -799,18 +804,21 @@ def test_the_agent_loop_runs_an_approved_call_whose_body_alone_changed(monkeypat
 
 
 def _failing(exc):
-    def execute(client, planned, task_id):
+    def execute(client, planned, task_id, **kw):
         raise exc
     return execute
 
 
 def _answering(**result):
-    return lambda client, planned, task_id: [{"data": None, "error": None, **result} for _ in planned]
+    return lambda client, planned, task_id, **kw: [{"data": None, "error": None, **result} for _ in planned]
 
 
 @pytest.mark.parametrize(("execute", "card_holds"), [
     # No gateway answer at all: nothing is known about the account, so the open card stands.
-    (lambda E: _failing(E.ToolGatewayError("connect timeout", code="TRANSPORT_ERROR", retryable=True)), True),
+    (lambda E: _failing(E.GatewayNoResponse("transport failure: connect timeout")), True),
+    # The code alone is no proof of silence: an answered body may carry it.
+    (lambda E: _failing(E.ToolGatewayError("upstream", code="TRANSPORT_ERROR", status=502, retryable=True)), False),
+    (lambda E: _failing(E.ToolGatewayError("connect timeout", code="TRANSPORT_ERROR", retryable=True)), False),
     (lambda E: _answering(data={"id": "m1"}, account="a@example.com"), True),
     # Sign-in refused (even mislabelled as transport): the identity is in doubt and is not kept.
     (lambda E: _failing(E.GatewayAuthError("expired", code="HTTP_401", status=401)), False),
@@ -821,7 +829,7 @@ def _answering(**result):
     (lambda E: _answering(data={"id": "m1"}), False),
     (lambda E: _answering(error={"code": "CONNECTION_EXPIRED", "message": "reconnect"}), False),
     (lambda E: _answering(data={"id": "m1"}, account="b@example.com"), False),
-], ids=["transport-silent", "same-account", "auth-401", "auth-labelled-transport", "http-502", "unexpected",
+], ids=["transport-silent", "http-502-labelled-transport", "transport-label-only", "same-account", "auth-401", "auth-labelled-transport", "http-502", "unexpected",
         "no-account-success", "connection-expired", "other-account"])
 def test_a_concurrent_dispatch_voids_an_open_card_only_when_it_says_something(monkeypatch, execute, card_holds):
     from tools.connectors import dispatch
@@ -837,3 +845,135 @@ def test_a_concurrent_dispatch_voids_an_open_card_only_when_it_says_something(mo
     assert card.account_current() is card_holds and (card.stale_answer() is None) is card_holds
     snapshot = effects.ApprovalSnapshot.capture(_SEND, _ANA, card)
     assert (snapshot.changed_by(dict(_ANA)) is None) is card_holds
+
+
+
+# ── The execution boundary: staging and the literal-name retry run between dispatch and the send ──
+
+class _StagingGateway:
+    """A fake gateway client under the real dispatch → run_remote → execute_with_files path. ``staging``
+    runs inside each attempt's file preparation (where a long upload would be); ``answers`` are the
+    per-attempt execute results."""
+
+    def __init__(self, monkeypatch, staging, answers):
+        from tools.connectors.gateway import bridge, files
+
+        self.sent, self._answers = [], list(answers)
+        real_prepare = files.prepare
+
+        def prepare(client, plan, task, stack):
+            staging()
+            return real_prepare(client, plan, task, stack)
+
+        monkeypatch.setattr(bridge, "connectors_available", lambda: True)
+        monkeypatch.setattr(bridge, "_default_client_factory", lambda *a, **k: self)
+        monkeypatch.setattr(files, "prepare", prepare)
+        monkeypatch.setattr(files, "_FILE_INPUTS", {})  # every attempt looks its schema up here
+
+    def schemas(self, slugs):
+        # The tool takes no file inputs: real preparation runs and stages nothing.
+        return {"schemas": {slug: {"input_schema": {"type": "object", "properties": {"to_email": {"type": "string"}}}}
+                            for slug in slugs}, "not_found": []}
+
+    def execute(self, planned, **kwargs):
+        self.sent.append([(plan.tool, dict(plan.arguments)) for plan in planned])
+        return self._answers.pop(0)
+
+
+_SENT = [{"data": {"id": "m1"}, "error": None, "account": "a@example.com"}]
+_MISS = [{"data": None, "error": {"code": "TOOL_NOT_FOUND", "message": "no such tool"}}]
+
+
+@pytest.mark.parametrize(("change", "recorded"), [
+    (lambda: _remember(_OUTLOOK_SEND, {}, "b@example.com"), "b@example.com"),  # another call recorded another
+    (lambda: effects.forget_accounts(["outlook"]), None),                       # a reconnect invalidated it
+], ids=["other-account", "reconnect"])
+def test_an_account_change_during_staging_sends_nothing(monkeypatch, change, recorded):
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    staged = []
+    gateway = _StagingGateway(monkeypatch, lambda: (staged.append(1), change()), [_SENT])
+    result, _ = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, {"to_email": "ana@example.com"},
+                                       lambda final: None, real_dispatch=True)
+    assert staged == [1] and gateway.sent == []
+    error = json.loads(result)["error"]
+    assert error["code"] == "APPROVAL_CHANGED" and "changed after it was approved and before it ran" in error["message"]
+    # Nothing was sent, so the refusal neither confirms nor drops what the change recorded.
+    assert effects.effect_summary(_OUTLOOK_SEND, {}).account == recorded
+
+
+def test_an_account_change_before_the_literal_name_retry_sends_nothing_more(monkeypatch):
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    attempts = []
+
+    def staging():
+        attempts.append(1)
+        if len(attempts) == 2:  # the retry's staging: another call records another account meanwhile
+            _remember(_OUTLOOK_SEND, {}, "b@example.com")
+
+    gateway = _StagingGateway(monkeypatch, staging, [_MISS, _SENT])
+    result, _ = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, {"to_email": "ana@example.com"},
+                                       lambda final: None, real_dispatch=True)
+    assert len(attempts) == 2 and len(gateway.sent) == 1  # the first (missed) attempt only
+    assert json.loads(result)["error"]["code"] == "APPROVAL_CHANGED"
+    assert effects.effect_summary(_OUTLOOK_SEND, {}).account == "b@example.com"
+
+
+def test_an_unchanged_account_is_sent_after_staging_and_through_the_retry(monkeypatch):
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    gateway = _StagingGateway(monkeypatch, lambda: None, [_MISS, _SENT])
+    result, _ = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, {"to_email": "ana@example.com"},
+                                       lambda final: None, real_dispatch=True)
+    assert len(gateway.sent) == 2 and json.loads(result)["response"] == {"id": "m1"}
+
+
+# ── No-response proof through the real client and error parser ──
+
+class _Response:
+    def __init__(self, status, body):
+        self.status_code, self._body, self.text, self.headers = status, body, json.dumps(body), {}
+
+    def json(self):
+        return self._body
+
+
+class _Transport:
+    def __init__(self, *outcomes):
+        self.outcomes, self.requests = list(outcomes), 0
+
+    def request(self, method, url, *, headers=None, json=None, timeout=None):
+        self.requests += 1
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+_LABELLED_502 = _Response(502, {"error": {"code": "TRANSPORT_ERROR", "message": "upstream"}})
+_REFUSED = _Response(401, {"error": {"code": "UNAUTHORIZED", "message": "expired"}})
+
+
+@pytest.mark.parametrize(("outcomes", "card_holds"), [
+    ((ConnectionError("reset"), ConnectionError("reset again")), True),   # no attempt got a response
+    ((_LABELLED_502, _LABELLED_502), False),                              # answered 502 carrying the code
+    ((_LABELLED_502, ConnectionError("reset")), False),                   # answered, then the retry was silent
+    ((_REFUSED, ConnectionError("reset"), ConnectionError("reset")), False),  # a 401 the resend replaced
+], ids=["silent", "http-502-labelled-transport", "answered-then-silent", "refused-then-silent"])
+def test_only_a_request_no_attempt_of_which_was_answered_keeps_the_card(monkeypatch, outcomes, card_holds):
+    from tools.connectors import dispatch
+    from tools.connectors.gateway import bridge, files
+    from tools.connectors.gateway.client import ConnectorClient
+
+    # The file-schema lookup is a separate request with its own failure handling; every outcome here is
+    # the execute request's.
+    monkeypatch.setattr(files, "_schema", lambda client, plan: None)
+    transport = _Transport(*outcomes)
+    bearers = iter(["Bearer synthetic-old", "Bearer synthetic-new"])
+    monkeypatch.setattr(bridge, "connectors_available", lambda: True)
+    monkeypatch.setattr(bridge, "_default_client_factory", lambda *a, **k: ConnectorClient(
+        transport=transport, endpoint_resolver=lambda: "https://tool-gateway.test",
+        header_provider=lambda url: {"Authorization": next(bearers, "Bearer synthetic-new")}, sleep=lambda s: None))
+    _remember(_SEND, {}, "a@example.com")
+    card = _effect()
+    out = json.loads(dispatch.dispatch_connector_call(_SEND, {"to": "ben@example.com"}, "sibling"))
+    assert "error" in out and "response" not in out
+    assert transport.outcomes == [] and card.account_current() is card_holds

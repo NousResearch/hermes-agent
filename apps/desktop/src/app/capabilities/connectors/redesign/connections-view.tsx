@@ -9,7 +9,7 @@ import { $interfaceMode } from '@/store/interface-mode'
 
 import type { McpServersController } from '../../mcp/use-mcp-servers'
 import type { AccountOperation } from '../data/account-operations'
-import { $awareness, awarenessFor } from '../data/awareness'
+import { $awareness, awarenessFor, useAwarenessOwner } from '../data/awareness'
 import type { WriteOutcome } from '../data/mutations'
 import type { ProviderAppsView } from '../data/provider-apps'
 import type { HostedConnectorsView } from '../data/queries'
@@ -111,7 +111,7 @@ export function ConnectionsView({
   togglePendingKey = null
 }: ConnectionsViewProps) {
   const interfaceMode = useStore($interfaceMode)
-  const awareness = awarenessFor(useStore($awareness), profile).status
+  const awareness = awarenessFor(useStore($awareness), useAwarenessOwner(profile)).status
   // Local servers Awareness watches: their row says "In use for watching", as their sheet does.
   const watched = useMemo(() => {
     const keys = new Set((awareness?.accounts ?? []).map(entry => entry.key))

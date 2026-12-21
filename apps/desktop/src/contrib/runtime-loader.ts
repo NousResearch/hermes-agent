@@ -580,7 +580,7 @@ export async function loadRuntimePlugin(
 // collapse -> appear, never a placeholder flash.
 // ---------------------------------------------------------------------------
 
-const DISK_POLL_MS = 5_000
+const DISK_POLL_MS = 30_000
 
 interface DiskRoot {
   dir: string
@@ -1214,7 +1214,12 @@ export function watchRuntimePlugins(): void {
     }
 
     const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') {
+      // Older shells without watchDirectory fall back to this poll. It is a
+      // reconciliation backstop, not a live path: an unfocused or hidden window
+      // (macOS keeps a background BrowserWindow "visible") was issuing the
+      // root/list pair every 5s for nothing. Skipping here only defers the
+      // reconcile to the first tick after the user comes back.
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) {
         return
       }
 

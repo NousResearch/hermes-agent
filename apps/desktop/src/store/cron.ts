@@ -116,6 +116,30 @@ export function invalidateCronJobsRequests(): void {
   cronJobsScopeGeneration += 1
 }
 
+function sameCronValue(prev: unknown, next: unknown): boolean {
+  if (prev === next) {
+    return true
+  }
+
+  if (typeof prev !== 'object' || typeof next !== 'object' || prev === null || next === null) {
+    return false
+  }
+
+  if (Array.isArray(prev) !== Array.isArray(next)) {
+    return false
+  }
+
+  const prevKeys = Object.keys(prev)
+  const nextKeys = Object.keys(next)
+
+  return (
+    prevKeys.length === nextKeys.length &&
+    prevKeys.every(key =>
+      sameCronValue((prev as Record<string, unknown>)[key], (next as Record<string, unknown>)[key])
+    )
+  )
+}
+
 export function commitCronJobsRequest(request: CronJobsRequest, jobs: CronJob[]): boolean {
   if (!isCronJobsRequestCurrent(request)) {
     return false
@@ -127,7 +151,17 @@ export function commitCronJobsRequest(request: CronJobsRequest, jobs: CronJob[])
   $cronJobsFailedScope.set('')
   $cronJobsLoadFailure.set(null)
   $cronJobsSnapshotScope.set(request.scope)
-  $cronJobs.set(jobs)
+
+  // An idle poll that answers the same jobs must not notify $cronJobs: the
+  // sidebar, splash triggers and routines view subscribe to it, and publishing a
+  // fresh array for identical rows re-rendered all of them every poll.
+  const previous = $cronJobs.get()
+  const unchanged =
+    previous === jobs || (previous.length === jobs.length && previous.every((job, i) => sameCronValue(job, jobs[i])))
+
+  if (!unchanged) {
+    $cronJobs.set(jobs)
+  }
 
   return true
 }

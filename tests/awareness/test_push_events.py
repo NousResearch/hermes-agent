@@ -670,3 +670,68 @@ def test_a_watch_turned_back_on_while_a_stop_waits_for_the_portal_keeps_its_job_
     assert rewatched and [a.key for a in watched_accounts()] == [account.key]
     assert watcher_job(account) is not None and read_cursor(account.key) == "42"
     assert push.mirrored_since(account) is not None and portal.fake.watched == {"conn_1"}
+
+
+def test_an_older_stops_delete_never_lands_after_a_newer_watchs_put(portal):
+    """Requests about one connection go to the Portal one at a time, each re-reading the choice just
+    before it is sent. Both orders end with the Portal holding the user's latest choice: a re-watch
+    whose PUT is ready while the stop's DELETE is still out waits for it (the PUT lands last), and a
+    stop's DELETE that only gets its turn after the re-watch finished is not sent at all."""
+    import threading
+
+    from awareness.watch_jobs import watcher_job
+
+    account = WatchAccount.parse("gmail/work@conn_1")
+    _watch()
+    real = portal.fake.request
+    put_tried, rewatches = threading.Event(), []
+
+    def slow_delete(method, url, **kw):
+        if method == "PUT" and rewatches:
+            put_tried.set()
+        if method == "DELETE" and not rewatches:
+            racer = threading.Thread(target=lambda: rewatches.append(start_watching(account)))
+            rewatches.append(racer)
+            racer.start()
+            put_tried.wait(timeout=2.0)  # unserialized, the re-watch's PUT lands while this DELETE is out
+        return real(method, url, **kw)
+
+    portal.fake.request = slow_delete
+    stop_watching(account)
+    rewatches[0].join(20)
+    assert [a.key for a in watched_accounts()] == [account.key] and watcher_job(account) is not None
+    assert portal.fake.watched == {"conn_1"}  # the newer choice is what the Portal holds
+    assert [m for m, _p in portal.fake.calls[-2:]] == ["DELETE", "PUT"]
+
+    # The other order: the stop decided (and owes) its DELETE, the re-watch completes, then the DELETE
+    # gets its turn: it is no longer owed and never sent.
+    from awareness import consent
+
+    with consent.watch_change_lock():
+        consent.set_watching(account, False)
+        assert push.owe_withdrawal(account)
+    start_watching(account)
+    sent = len(portal.fake.calls)
+    assert push.withdraw_owed(account) == push.WITHDRAWN
+    assert portal.fake.calls[sent:] == [] and portal.fake.watched == {"conn_1"}
+
+
+def test_the_last_outstanding_answer_retires_the_shared_jobs_when_nothing_is_watched(portal):
+    """The stop kept the shared jobs for a PUT still out; that PUT's answer comes back, its compensating
+    DELETE succeeds at once, and nothing is watched or owed any more: the jobs go then and there, not
+    only on a later tick that may never come."""
+    from cron.jobs import list_jobs
+
+    real = portal.fake.request
+    stopped: list[bool] = []
+
+    def stop_before_the_put_lands(method, url, **kw):
+        if method == "PUT" and not stopped:
+            stopped.append(stop_watching(WatchAccount.parse("gmail/work")))
+            assert [j["name"] for j in list_jobs(include_disabled=True)]  # kept: the PUT is still out
+        return real(method, url, **kw)
+
+    portal.fake.request = stop_before_the_put_lands
+    start_watching(WatchAccount.parse("gmail/work@conn_1"))
+    assert stopped == [True] and portal.fake.watched == set() and not push.outstanding()
+    assert list_jobs(include_disabled=True) == []

@@ -18,12 +18,14 @@ the executor attributes.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import threading
 import time
 
 import pytest
 
 from gateway.run import GatewayRunner
+from gateway.turn_setup_io import run_setup_io
 
 
 def _runner(cleanup=None, *, cleanup_timeout=0.5):
@@ -31,6 +33,7 @@ def _runner(cleanup=None, *, cleanup_timeout=0.5):
     runner._executor_lock = threading.Lock()
     runner._executor = None
     runner._housekeeping_executor = None
+    runner._turn_setup_executor = None
     runner._executor_closing = False
     runner._CLEANUP_TIMEOUT_S = cleanup_timeout
     if cleanup is not None:
@@ -103,3 +106,97 @@ def test_shutdown_stops_the_housekeeping_pool():
     assert runner._housekeeping_executor is None
     with pytest.raises(RuntimeError):
         runner._get_housekeeping_executor()
+
+
+_CV = contextvars.ContextVar("_setup_cv", default="unset")
+
+
+def test_setup_io_preserves_context_and_kwargs_on_its_own_pool():
+    runner = _runner()
+
+    def probe(a, *, b):
+        return a, b, _CV.get(), threading.current_thread().name
+
+    async def main():
+        _CV.set("session-1")
+        return await run_setup_io(runner, probe, 1, b=2)
+
+    try:
+        a, b, cv, name = asyncio.run(main())
+        assert (a, b, cv) == (1, 2, "session-1")
+        assert name.startswith("hermes-gateway-setup"), name
+        assert runner._executor is None and runner._housekeeping_executor is None
+        assert runner._turn_setup_executor._max_workers == 8
+    finally:
+        runner._shutdown_executor()
+
+
+def test_setup_io_falls_back_for_doubles_without_the_pool_method():
+    class Double:
+        pass
+
+    async def main():
+        _CV.set("dbl")
+        return await run_setup_io(Double(), lambda *, k: (k, _CV.get()), k="v")
+
+    assert asyncio.run(main()) == ("v", "dbl")
+
+
+def test_wedged_setup_pool_does_not_block_turn_or_housekeeping():
+    wedge = threading.Event()
+    runner = _runner()
+    setup = runner._get_turn_setup_executor()
+    try:
+        for _ in range(8):
+            setup.submit(wedge.wait, 60)
+
+        async def main():
+            turn = await asyncio.wait_for(runner._run_in_executor_with_context(lambda: "turn"), 5)
+            hk = await asyncio.wait_for(runner._run_housekeeping_in_executor(lambda: "hk"), 5)
+            return turn, hk
+
+        assert asyncio.run(main()) == ("turn", "hk")
+        assert runner._get_executor() is not setup
+        assert runner._get_housekeeping_executor() is not setup
+    finally:
+        wedge.set()
+        runner._shutdown_executor()
+
+
+def test_shutdown_drains_and_fences_the_setup_pool():
+    wedge = threading.Event()
+    entered = threading.Event()
+
+    def wedged():
+        entered.set()
+        assert wedge.wait(60)
+
+    runner = _runner()
+    setup = runner._get_turn_setup_executor()
+    setup.submit(wedged)
+    assert entered.wait(5)
+    barrier = threading.Barrier(setup._max_workers)
+
+    def block():
+        barrier.wait(5)
+        wedge.wait(60)
+
+    for _ in range(setup._max_workers - 1):
+        setup.submit(block)
+    barrier.wait(5)
+    queued = setup.submit(lambda: None)
+    try:
+        started = time.monotonic()
+        live = runner._shutdown_executor(drain_timeout=0.2)
+        elapsed = time.monotonic() - started
+    finally:
+        wedge.set()
+    assert live == setup._max_workers and elapsed < 5
+    assert queued.cancelled()
+    with pytest.raises(RuntimeError):
+        setup.submit(lambda: None)
+    assert setup._shutdown and runner._turn_setup_executor is None
+    with pytest.raises(RuntimeError):
+        runner._get_turn_setup_executor()
+    with pytest.raises(RuntimeError):
+        asyncio.run(run_setup_io(runner, lambda: None))

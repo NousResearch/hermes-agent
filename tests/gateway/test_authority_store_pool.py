@@ -130,6 +130,44 @@ def test_drained_store_proxy_forwards_and_counts_aio_call():
         store.executor.shutdown(wait=True)
 
 
+def test_background_transcripts_do_not_consume_setup_capacity():
+    from gateway.run import GatewayRunner
+
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner.session_store = types.SimpleNamespace(load_transcript=threading.current_thread)
+    try:
+        worker = asyncio.run(runner.async_session_store.load_transcript())
+        assert not worker.name.startswith("hermes-gateway-setup")
+        assert getattr(runner, "_turn_setup_executor", None) is None
+    finally:
+        runner._shutdown_executor(drain_timeout=5)
+
+
+def test_session_setup_does_not_queue_behind_background_work():
+    from gateway.run import GatewayRunner
+
+    def record(*, key):
+        return key, threading.current_thread()
+
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner.session_store = types.SimpleNamespace(get_or_create_session=record, mark_turn_active=record,
+                                                load_transcript=record)
+
+    async def scenario():
+        from gateway.turn_setup_io import run_store_setup
+        store = runner.async_session_store
+        async with _saturated_default_pool():
+            for call in (store.get_or_create_session, store.mark_turn_active, store.load_transcript):
+                key, worker = await asyncio.wait_for(run_store_setup(runner, call, key="session"), 5)
+                assert key == "session" and worker is not threading.current_thread()
+                assert worker.name.startswith("hermes-gateway-setup")
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        runner._shutdown_executor(drain_timeout=5)
+
+
 def test_receipt_reads_its_admission_on_the_store_pool():
     threads = []
 
@@ -298,6 +336,32 @@ def test_attach_with_history_reads_on_the_store_pool_while_default_is_saturated(
     assert [row["content"] for row in snapshot.history] == ["hello", "hi"]
     steps = [step for step, _ in threads]
     assert "read_conversation" in steps and "deferred_pick" in steps, steps
+    assert all(name.startswith(_REAL_STORE_POOL) for _, name in threads), threads
+
+
+@pytest.mark.usefixtures("authority_cwd_in_tmp")
+def test_person_submit_admits_on_the_store_pool_while_default_is_saturated(tmp_path, monkeypatch):
+    """A person's ``prompt.submit`` on a real local (CLI/TUI/desktop) session commits its admission on the
+    store pool: background ``asyncio.to_thread`` work filling the default executor must not hold the
+    message before its turn is even queued (pickup delay before ``worker_start``)."""
+    from gateway.session_contract import Submission
+    from persistence.sqlite.authority.admissions import SQLiteAdmissionRepository
+    threads, scheduled = [], []
+
+    async def scenario():
+        authority, actor, ref = await _real_local_session(tmp_path, monkeypatch)
+        actor = actor.__class__(actor.subject, actor.profile_id, actor.capabilities | {"session:submit"}, actor.transport_id)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(type(authority), "_schedule_admitted", lambda self, ref, *_: scheduled.append(ref.session_id))
+            _record_threads(patch, SQLiteAdmissionRepository, "admit", threads)
+            async with _saturated_default_pool():
+                receipt = await asyncio.wait_for(
+                    authority.submit(actor, Submission("turn-1", ref, {"text": "hello"}, "queue")), 10)
+        return receipt, ref
+
+    receipt, ref = asyncio.run(scenario())
+    assert receipt.status == "queued" and scheduled == [ref.session_id]
+    assert [step for step, _ in threads] == ["admit"], threads
     assert all(name.startswith(_REAL_STORE_POOL) for _, name in threads), threads
 
 

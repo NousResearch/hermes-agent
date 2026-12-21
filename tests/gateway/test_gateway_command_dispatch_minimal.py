@@ -90,7 +90,6 @@ def _make_runner():
     runner._is_telegram_topic_root_lobby = lambda _source: False
     runner._should_send_telegram_lobby_reminder = lambda _source: False
     runner._check_slash_access = lambda _source, _command: None
-    runner._begin_session_run_generation = lambda _key: 1
     runner._release_running_agent_state = lambda key, run_generation=None: runner._running_agents.pop(key, None)
     return runner, adapter
 
@@ -120,3 +119,51 @@ async def test_idle_queue_sends_payload_as_next_turn(command_text):
     assert captured["key"] == build_session_key(_make_source())
     assert captured["generation"] == 1
     assert runner._running_agents == {}
+
+
+def _hm_new_fake(lobby_calls):
+    from types import SimpleNamespace as NS
+
+    def _lobby(source):
+        lobby_calls.append(source)
+        return True
+
+    return NS(
+        _intake_adapter_for=lambda _source: None,
+        _is_telegram_topic_root_lobby=_lobby,
+        _telegram_topic_root_new_message=lambda: "lobby-new",
+        _hm_confirm_destructive=AsyncMock(return_value=(True, "confirm")),
+        _handle_reset_command=AsyncMock(),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform, kind", [(Platform.TELEGRAM, "dm"), (Platform.TELEGRAM, "group"), (Platform.DISCORD, "dm")])
+async def test_new_lobby_check_is_queued_off_loop_only_for_telegram(monkeypatch, platform, kind):
+    """Non-Telegram /new never queues the Telegram topic-mode store read; Telegram still runs it off-loop."""
+    import asyncio
+    from gateway import run_inbound
+    import gateway.run_plugin_injection as injection
+    from gateway.run import GatewayRunner
+
+    queued = []
+    real_to_thread = asyncio.to_thread
+
+    async def _counting_to_thread(fn, *args, **kwargs):
+        queued.append(fn)
+        return await real_to_thread(fn, *args, **kwargs)
+
+    monkeypatch.setattr(run_inbound.asyncio, "to_thread", _counting_to_thread)
+    monkeypatch.setattr(injection, "person_input_joined_turn", lambda *_a: None)
+    lobby_calls = []
+    fake = _hm_new_fake(lobby_calls)
+    source = SessionSource(platform=platform, user_id="u1", chat_id="c1", chat_type=kind)
+
+    result = await GatewayRunner._hm_cmd_new(fake, _make_event("/new"), source, "k")
+
+    if platform == Platform.TELEGRAM and kind == "dm":
+        assert result == (True, "lobby-new")
+        assert queued == [fake._is_telegram_topic_root_lobby] and lobby_calls == [source]
+    else:
+        assert result == (True, "confirm")
+        assert queued == [] and lobby_calls == []

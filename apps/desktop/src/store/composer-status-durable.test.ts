@@ -25,7 +25,8 @@ import {
   setLiveWorkRosterSource
 } from './live-work-roster'
 import { $portalProjectSessions } from './portal-projects'
-import { $sessions } from './session'
+import { $sessions, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from './session'
+import { deleteRuntimeSessionOwner, recordRuntimeSessionEventScope } from './session-runtime-owners'
 import { $sessionStates, clearAllSessionStates, dropSessionState } from './session-states'
 
 const running = (id: string, title = `task ${id}`): ComposerStatusItem => ({
@@ -95,11 +96,16 @@ describe('$durableStatusItemsByStoredSession', () => {
   })
 
   it.each(['exited', 'absent'])('retires a retained runtime row when its replacement reports it %s', status => {
+    $sessions.set([
+      { id: 'stored-a', connection_id: 'local', profile: 'default' } as ReturnType<typeof $sessions.get>[number]
+    ])
     $sessionStates.set({ old: boundState('stored-a'), other: boundState('stored-b') })
     const job = { command: 'watch checks', session_id: 'watch', status: 'running' }
     reconcileBackgroundProcesses('old', [job])
     reconcileBackgroundProcesses('other', [{ ...job, session_id: 'other-job' }])
     $sessionStates.set({ ...$sessionStates.get(), current: boundState('stored-a') })
+    expect(durableRows().map(row => row.id)).toEqual(['watch'])
+    reconcileBackgroundProcesses('current', [], 0)
     expect(durableRows().map(row => row.id)).toEqual(['watch'])
 
     reconcileBackgroundProcesses('current', status === 'absent' ? [] : [{ ...job, status, exit_code: 0 }])
@@ -110,8 +116,16 @@ describe('$durableStatusItemsByStoredSession', () => {
   })
 
   it('retires only finished ancestor jobs after compression, never newer work on the tip', () => {
-    $sessions.set([{ id: 'tip', _lineage_root_id: 'root' } as ReturnType<typeof $sessions.get>[number]])
-    $sessionStates.set({ old: boundState('root'), current: boundState('tip') })
+    $sessions.set([
+      {
+        id: 'tip',
+        _lineage_root_id: 'root',
+        _lineage_ids: ['root', 'middle', 'tip'],
+        connection_id: 'local',
+        profile: 'default'
+      } as ReturnType<typeof $sessions.get>[number]
+    ])
+    $sessionStates.set({ old: boundState('middle'), current: boundState('tip') })
     const job = { command: 'build', session_id: 'build', status: 'running' }
     const live = { ...job, session_id: 'serve' }
     reconcileBackgroundProcesses('old', [job, live])
@@ -121,6 +135,30 @@ describe('$durableStatusItemsByStoredSession', () => {
     expect(durableRows('tip').map(row => row.id)).toEqual(['serve'])
     reconcileBackgroundProcesses('current', [])
     expect(durableRows('root')).toEqual([])
+  })
+
+  it('matches a resumed route before its first event without clearing a different owner', () => {
+    const route = { connectionId: 'remote', profile: 'work' }
+    $sessionStates.set({ old: boundState('stored-a'), current: boundState('stored-a') })
+    recordRuntimeSessionEventScope({ ...route, session_id: 'old' })
+    try {
+      setSessionOwnerHint('stored-a', route)
+      reconcileBackgroundProcesses('old', [{ session_id: 'p1', status: 'running' }])
+      recordRuntimeSessionEventScope({ ...route, connectionId: 'other', session_id: 'current' })
+      reconcileBackgroundProcesses('current', [])
+      expect(durableRows().map(row => row.id)).toEqual(['p1'])
+      deleteRuntimeSessionOwner('current')
+      setLiveWorkRosterRoutes({ a: ['stored-a'], b: ['stored-a'] })
+      reconcileBackgroundProcesses('current', [])
+      expect($backgroundStatusBySession.get().old).toHaveLength(1)
+      setLiveWorkRosterRoutes({})
+      reconcileBackgroundProcesses('current', [])
+      expect(durableRows()).toEqual([])
+    } finally {
+      deleteRuntimeSessionOwner('current')
+      deleteRuntimeSessionOwner('old')
+      _resetSessionOwnerHintsForTests({ storage: true })
+    }
   })
 
   it('never doubles a count once live rows arrive or the bound runtime settles', () => {

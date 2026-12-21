@@ -358,20 +358,38 @@ def test_mcp_retry_after_recovery_rechecks_read_only_on_the_rebuilt_session(monk
     assert sent == ["tools/call"]
 
 
-@pytest.mark.parametrize(("texts", "ordinary_keeps_structured"), [
-    (["Found no items", '{"items": []}'], False),  # prose plus the spec's JSON copy: the reported case
-    (['{"items": []}'], False),  # the JSON copy alone
-    (["No items"], True),  # prose only: never deduplicated
-    ([], True),  # structuredContent only
-], ids=["prose-and-copy", "copy-only", "prose-only", "structured-only"])
-def test_mcp_read_keeps_structured_content_the_model_view_deduplicates(monkeypatch, texts,
-                                                                       ordinary_keeps_structured):
-    """Through the real tool handler, _dispatch and renderer: a script read gets the tool's
-    ``structuredContent`` whatever text sits next to it, while an ordinary (model-facing) call keeps the
-    dual-emit dedupe, so the model never sees the same data twice."""
+_ITEMS = {"items": []}
+_WRAPPED = {"result": [1, 2]}  # the Python SDK's (FastMCP's) wrapper for a non-object return
+_WRAPPED_COPY = "[1, 2]"  # ...whose content block carries the bare value
+
+
+# (structuredContent, text blocks, ordinary result on the registry path (native_images=True),
+#  ordinary result for a direct caller (native_images=False)); a script read gets structuredContent as sent.
+_MIXED_RESULTS = {
+    "prose-and-copy": (_ITEMS, ["Found no items", '{"items": []}'],
+                       {"result": 'Found no items\n{"items": []}'}, {"result": 'Found no items\n{"items": []}'}),
+    "copy-only": (_ITEMS, ['{"items": []}'], {"result": '{"items": []}'}, {"result": '{"items": []}'}),
+    "prose-only": (_ITEMS, ["No items"], {"result": "No items", "structuredContent": _ITEMS},
+                   {"result": "No items", "structuredContent": _ITEMS}),
+    "structured-only": (_ITEMS, [], {"result": _ITEMS}, {"result": _ITEMS}),
+    # The model view collapses the wrapper's copy; a direct caller keeps the wrapper next to the text.
+    "wrapper-prose-and-copy": (_WRAPPED, ["Found 2", _WRAPPED_COPY], {"result": "Found 2\n[1, 2]"},
+                               {"result": "Found 2\n[1, 2]", "structuredContent": _WRAPPED}),
+    "wrapper-copy-only": (_WRAPPED, [_WRAPPED_COPY], {"result": _WRAPPED_COPY},
+                          {"result": _WRAPPED_COPY, "structuredContent": _WRAPPED}),
+}
+
+
+@pytest.mark.parametrize("native_images", [True, False], ids=["registry-handler", "direct-caller"])
+@pytest.mark.parametrize("case", list(_MIXED_RESULTS))
+def test_mcp_read_keeps_structured_content_the_model_view_deduplicates(monkeypatch, case, native_images):
+    """Through the real tool handler, _dispatch and renderer, with the registry's ``native_images=True``
+    (the handler a script read actually reaches) and a direct caller's default: a script read gets the
+    tool's ``structuredContent`` as sent, the SDK's ``{"result": v}`` wrapper included, whatever text sits
+    next to it. An ordinary call keeps its view: the model's dual-emit dedupe and wrapper collapse."""
     from mcp.types import CallToolResult, TextContent
 
-    data = {"items": []}
+    data, texts, registry_view, direct_view = _MIXED_RESULTS[case]
 
     @contextlib.asynccontextmanager
     async def _scope(*_a, **_k):
@@ -393,16 +411,13 @@ def test_mcp_read_keeps_structured_content_the_model_view_deduplicates(monkeypat
     # Each attempt in an empty context, as on the MCP loop: the read flag must be carried in.
     monkeypatch.setattr(handlers, "_run_admitted",
                         lambda _n, _s, call, _t: contextvars.Context().run(asyncio.run, call()))
-    handler = handlers._make_tool_handler("inbox", "find_items", 5.0)
+    handler = handlers._make_tool_handler("inbox", "find_items", 5.0, native_images=native_images)
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
     monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
     monkeypatch.setattr(tool_calls, "handle_function_call", lambda _name, args, **_k: handler(args))
 
     assert connector_read(ReadRequest(app="inbox", tool="find_items", mcp=True)) == {"response": data}
-    ordinary = json.loads(handler({}))
-    assert ("structuredContent" in ordinary or ordinary.get("result") == data) is ordinary_keeps_structured
-    if texts and not ordinary_keeps_structured:
-        assert ordinary == {"result": "\n".join(texts)}  # the model view is unchanged
+    assert json.loads(handler({})) == (registry_view if native_images else direct_view)
 
 
 def test_read_only_refusals_inside_the_call_never_open_the_servers_circuit_breaker(monkeypatch):

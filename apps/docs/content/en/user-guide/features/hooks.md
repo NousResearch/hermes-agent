@@ -1331,7 +1331,7 @@ def my_callback(job_id: str, job_name: str, execution_id: str, profile: str | No
 | `started_at` / `ended_at` | `str` | ISO timestamps from the execution record. |
 | `outcome` | `str` | `"ok"`, `"silent"` (succeeded with nothing to send: `[SILENT]`, an empty or gated script) or `"failed"`. |
 | `error_class` | `str \| None` | For `"failed"`: `"cancelled"` or the cron-health label (`auth_failed`, `rate_limited`, `timeout`, `network_error`, `dispatch_failed`, `interrupted`, `empty_response`, `invalid_config`, `unknown`). Never raw error text. |
-| `delivered` | `str` | `"yes"`, `"no"` (nothing to send, suppressed, held, or no target), `"failed"`, or `"unknown"` (handed to the delivery queue, not settled yet). |
+| `delivered` | `str` | `"yes"`, `"no"` (nothing to send, suppressed, held, or no target), `"failed"` (the platform refused it), or `"unknown"` (handed to the delivery queue and not settled yet, or cut off mid-send so it may have arrived; do not resend on this alone). |
 | `held_by` | `str \| None` | The plugin whose `pre_cron_delivery` held the notice. |
 | `targets` | `list[dict]` | The destinations of the lane the notice used (failure lane for a failed run). |
 

@@ -254,6 +254,37 @@ def test_script_job_reports_run_finished_with_outcome_and_delivery(tmp_path):
     assert isinstance(finished["broken"]["error_class"], str)
 
 
+@pytest.mark.parametrize("queue, delivered", [
+    ("failed", "failed"),      # the platform refused it: definite
+    ("unknown", "unknown"),    # the sender died mid-send: it may have arrived
+    ("unreadable", "unknown"),  # queue unreadable: unverified, never a definite failure
+])
+def test_run_finished_reports_an_uncertain_send_as_unknown(monkeypatch, tmp_path, queue, delivered):
+    """The ledger books a cut-off queued send as ``failed``; the finished hook must report what
+    the delivery queue knows (cron/delivery_outcome.py reported_outcomes), so a plugin that resends
+    failed notices does not resend one that may have arrived (Greptile on #165729)."""
+    from cron import delivery_queue, scheduler_hooks
+    from hermes_cli import lifecycle
+
+    monkeypatch.setattr(delivery_queue, "DELIVERY_DB", tmp_path / "deliveries.db")
+    if queue == "unreadable":
+        (tmp_path / "deliveries.db").write_bytes(b"not a sqlite database" * 64)
+    else:
+        delivery_queue.enqueue("e1", {"id": "j1"}, "the report")
+        with delivery_queue._transaction() as conn:
+            conn.execute("UPDATE deliveries SET status=? WHERE execution_id='e1'", (queue,))
+    calls = []
+    monkeypatch.setattr(lifecycle, "has_hook", lambda name: True)
+    monkeypatch.setattr(lifecycle, "invoke_hook", lambda name, **kw: calls.append(kw))
+    monkeypatch.setattr(scheduler_hooks, "get_execution", lambda _eid: {
+        "id": "e1", "status": "completed", "delivery_outcome": "failed",
+        "started_at": "2026-12-07T10:00:00", "finished_at": "2026-12-07T10:00:05"})
+
+    scheduler_hooks.cron_run_finished({"id": "j1"}, "e1", None)
+
+    assert [c["delivered"] for c in calls] == [delivered]
+
+
 @pytest.mark.parametrize("raised, fires", [
     (KeyboardInterrupt, False), (SystemExit, False), (RuntimeError, True), (asyncio.CancelledError, True)])
 def test_run_finished_never_delays_a_shutdown(monkeypatch, raised, fires):

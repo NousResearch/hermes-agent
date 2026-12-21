@@ -24,6 +24,7 @@ from typing import Any, Optional
 # Module, not name: cron_health imports cron.jobs, so importing it first runs cron/__init__,
 # which loads this module while cron_health is still initializing.
 from agent.monitoring import cron_health
+from cron.delivery_outcome import reported_outcomes
 from cron.executions import get_execution
 from cron.scheduler_delivery import _resolve_delivery_targets
 from hermes_constants import get_hermes_home, profile_name_for_home
@@ -33,10 +34,14 @@ logger = logging.getLogger(__name__)
 PRE_CRON_DELIVERY = "pre_cron_delivery"
 CRON_RUN_FINISHED = "on_cron_run_finished"
 
-# executions.db delivery_outcome -> the ``delivered`` value plugins read.
+# Reported delivery outcome (``delivery_outcome.reported_outcomes``) -> the ``delivered`` value
+# plugins read. The ledger stores a send cut off mid-flight as ``failed``; the reported outcome
+# restores ``unknown`` (it may have arrived) or ``unverified`` (queue unreadable), and neither
+# may read as a definite failure a plugin would resend.
 _DELIVERED_BY_OUTCOME = {
-    "delivered": "yes", "failed": "failed", "queued": "unknown", "held": "no",
-    "suppressed": "no", "suppressed_acked": "no", "not_configured": "no",
+    "delivered": "yes", "failed": "failed", "queued": "unknown", "unknown": "unknown",
+    "unverified": "unknown", "held": "no", "suppressed": "no", "suppressed_acked": "no",
+    "not_configured": "no",
 }
 _FAILED_STATUSES = frozenset({"failed", "cancelled"})
 _JOURNAL_HOLD = "delivery_hold"  # admission-journal key: this execution's recorded hold
@@ -231,12 +236,13 @@ def cron_run_finished(job: dict, execution_id: Optional[str], d) -> None:
             return
         outcome, error_class = _outcome(record, d)
         for_failure = outcome == "failed"
+        reported = reported_outcomes([{"id": execution_id, "delivery_outcome": record.get("delivery_outcome")}])
         invoke_hook(
             CRON_RUN_FINISHED, job_id=job["id"], job_name=job.get("name") or job["id"],
             execution_id=execution_id, profile=_profile(), no_agent=bool(job.get("no_agent")),
             started_at=record.get("started_at"), ended_at=record.get("finished_at"),
             outcome=outcome, error_class=error_class,
-            delivered=_DELIVERED_BY_OUTCOME.get(record.get("delivery_outcome") or "", "no"),
+            delivered=_DELIVERED_BY_OUTCOME.get(reported[execution_id] or "", "no"),
             held_by=getattr(d, "held_by", None), targets=_targets(job, for_failure=for_failure))
     except Exception:  # health: allow BLE001 -- observer seam: a broken plugin or ledger read must never change the run's recorded result
         logger.warning("Job '%s': on_cron_run_finished hook failed", job.get("id"), exc_info=True)

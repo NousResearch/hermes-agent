@@ -62,7 +62,7 @@ class AdmissionWritesMixin:
             state.failpoints.hit(CLAIM_FAILPOINT)
             mark = rows.max_message_id(staged.scope)
             for row in (first, *siblings):
-                row.update(status="started", owner_epoch=epoch, generation=entry["generation"])
+                row.update(status="started", owner_epoch=epoch, generation=entry["generation"], transcript_mark=mark)
             rows.drop_wait(authority, *(row["admission_id"] for row in (first, *siblings)))
             claimed_siblings = tuple(rows.claimed(row, mark, queued_epoch) for row, queued_epoch in zip(siblings, queued_epochs[1:]))
             return rows.claimed(first, mark, queued_epochs[0], claimed_siblings)
@@ -89,8 +89,8 @@ class AdmissionWritesMixin:
                 raise rows.stale("admission", admission_id)
             check_return_batch((member["admission_id"] for member in others), batch)
             for member in others:
-                member.update(status="queued", owner_epoch=batch[member["admission_id"]], generation=None)  # type: ignore[index]
-            row.update(status="queued", owner_epoch=queued_owner_epoch, generation=None)
+                member.update(status="queued", owner_epoch=batch[member["admission_id"]], generation=None, transcript_mark=None)  # type: ignore[index]
+            row.update(status="queued", owner_epoch=queued_owner_epoch, generation=None, transcript_mark=None)
             session_runtime(authority, target)["generation"] = generation - 1
             rows.drop_wait(authority, row["admission_id"], *(member["admission_id"] for member in others))
             return rows.record(row)
@@ -295,13 +295,13 @@ class AdmissionWritesMixin:
                     marked += 1
             return marked
 
-    def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None, captured: CapturedResult | None = None) -> AdmissionRecord:
+    def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None, captured: CapturedResult | None = None, owner_settle: bool = False) -> AdmissionRecord:
         state = self._state()
         with state.transaction() as staged:
             authority = staged.authority
             state.require_epoch(authority, epoch)
             row = rows.admission(authority, admission_id)
-            if (type(generation) is int and row["generation"] == generation and row["status"] == "terminal"
+            if (not owner_settle and type(generation) is int and row["generation"] == generation and row["status"] == "terminal"
                     and (row["outcome"] == "interrupted" or rows._result_key(admission_id) in authority["meta"])):
                 return rows.record(row)
             if type(generation) is not int or row["status"] != "unknown" or row["generation"] != generation:
@@ -319,7 +319,8 @@ class AdmissionWritesMixin:
                 for member in members:
                     self._store_result(authority, member, dict(captured.result))
             target = row["target_session_id"]
-            close_discarded_turn(staged.scope, self._turn_target(authority, staged.scope, target), None if committed else notice)
+            close_discarded_turn(staged.scope, self._turn_target(authority, staged.scope, target), None if committed else notice,
+                                 transcript_mark=row.get("transcript_mark"))
             rows.retire_workers(authority, row, row["owner_epoch"])
             state.failpoints.hit(SETTLE_FAILPOINT)
             for member in members:

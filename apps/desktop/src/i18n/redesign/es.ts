@@ -915,7 +915,8 @@ export const esRedesign: RedesignOverlay = {
     sessionExported: 'Chat exportado',
     sessionExportFailed: 'No se pudo exportar el chat',
     yoloSystem: active => `YOLO ${active ? 'activado' : 'desactivado'} para este chat`,
-    sessionOpenFailed: 'No se pudo abrir este chat'
+    sessionOpenFailed: 'No se pudo abrir este chat',
+    sessionReconnectFailed: 'No se pudo reconectar este chat'
   },
   tips: {
     items: {

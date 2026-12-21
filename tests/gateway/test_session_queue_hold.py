@@ -77,6 +77,36 @@ async def test_an_interrupt_without_hold_keeps_the_queue_flowing(tmp_path, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('params', 'expected'), [({}, 'active'), ({'hold_queue': False}, 'paused'),
+                                                ({'hold_queue': True}, 'paused')])
+async def test_only_a_persons_stop_of_a_running_generation_pauses_the_goal(tmp_path, monkeypatch, params, expected):
+    from hermes_cli.goals import GoalState
+
+    db, authority = _authority(tmp_path, monkeypatch)
+    with db:
+        interactive(authority.persistence)
+        meta = authority.persistence.state_meta
+        active = GoalState('finish the work').to_json()
+        meta.set('goal:s', active)
+        conn = _connection(authority)
+        turn = StoppableTurn(monkeypatch)
+        await _submit(authority, 'running')
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        generation = authority._handle(REF).execution_generation
+        stale = await _call(conn, 'session.interrupt', execution_generation=generation + 1, hold_queue=True)
+        assert 'error' in stale and meta.get('goal:s') == active
+        running = authority.sessions['s'].task
+        reply = await _call(conn, 'session.interrupt', execution_generation=generation, **params)
+        assert 'error' not in reply, reply
+        await asyncio.wait_for(running, 30)
+        assert GoalState.from_json(meta.get('goal:s')).status == expected
+        # An idle replay can have a matching execution generation; it must not pause a fresh goal.
+        meta.set('goal:s', active)
+        await _call(conn, 'session.interrupt', execution_generation=generation, hold_queue=True)
+        assert meta.get('goal:s') == active
+
+
+@pytest.mark.asyncio
 async def test_a_stop_while_the_next_claim_is_in_flight_still_holds_it(tmp_path, monkeypatch):
     db, authority = _authority(tmp_path, monkeypatch)
     interactive(authority.persistence)

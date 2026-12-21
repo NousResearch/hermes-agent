@@ -83,6 +83,16 @@ def hold(authority, ref, generation):
     live = authority.sessions[ref.session_id]
     queued = {row['admission_id']: row['request_id'] for row in authority._pending_rows(ref)
               if row['status'] == 'queued' or (row['status'] == 'started' and (row['generation'] or 0) > generation)}
+    # A transfer is temporarily absent from pending rows. If Stop discards its unread
+    # ticket, settlement restores the original request at the front of this FIFO.
+    transfers = authority.steer_transfers.get(ref.session_id)
+    if transfers and transfers[0] == generation:
+        from gateway.session_persistence import authority_persistence
+        admissions = authority_persistence(authority).admissions
+        for admission_id in transfers[1]:
+            row = admissions.get(admission_id=admission_id)
+            if row is not None:
+                queued[admission_id] = row.request_id
     if not queued:
         return queued
     live.held_requests.update(queued.values())

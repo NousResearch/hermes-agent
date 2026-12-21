@@ -719,7 +719,8 @@ export const zhOverrides = {
         notInstalled: name => `未检测到。安装 ${name} 命令行工具并登录后，Hermes 会自动识别。`,
         disabledDesc: '已检测到，但已为 Hermes 关闭。',
         lockedDesc: '已检测到。智能体需要登录信息时会请你解锁，也可立即解锁。',
-        unlockedDesc: '本会话已解锁。闲置 30 分钟或关闭 Hermes 后会自动锁定。',
+        unlockedDesc:
+          '在你选择“锁定”或 Hermes 停止运行之前，密码管理器会保持解锁，定时任务和聊天可继续访问。1Password 的交互式会话可能会提前过期。',
         statusLocked: '已锁定',
         statusNotDetected: '未检测到',
         statusOff: '已关闭',
@@ -1068,6 +1069,7 @@ export const zhOverrides = {
         autoTts: '朗读回复',
         voiceChatMode: '语音聊天模式',
         gptLive: {
+          model: 'GPT-Live 模型',
           voice: 'GPT-Live 音色',
           instructions: 'GPT-Live 人设'
         },
@@ -1268,8 +1270,10 @@ export const zhOverrides = {
         conciseResponses: '回复会被朗读时，要求用几句简短、适合口语的话作答（不用表格或代码块）。关闭后口述按键入处理。',
         autoTts: '自动朗读助手回复。',
         voiceChatMode:
-          'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gpt-live：一个全双工的 OpenAI 语音模型（gpt-live-1.1）负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。可使用 ChatGPT 登录或 OpenAI API 密钥（使用密钥时语音层按每分钟 $0.05 计费）；由下方的账户设置决定使用哪一个。 Auto 下 gpt-live 先使用登录，再使用密钥，最后使用 Nous 额度（有付费权限的 Nous 账户，按秒计费），其他方式无法接通时也会改用它。',
+          'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gpt-live：一个全双工的 OpenAI 语音模型负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。可使用 ChatGPT 登录或 OpenAI API 密钥（使用密钥时语音层按每分钟 $0.05 计费）；由下方的账户设置决定使用哪一个。 Auto 下 gpt-live 先使用登录，再使用密钥，最后使用 Nous 额度（有付费权限的 Nous 账户，按秒计费），其他方式无法接通时也会改用它。',
         gptLive: {
+          model:
+            'OpenAI 实时语音模型。留空时，使用 Nous 额度运行 gpt-live-1.2，使用 OpenAI API 密钥运行 gpt-live-1.1；ChatGPT 登录始终使用其自带的模型。gpt-live-1 已弃用。',
           voice: 'GPT-Live 模式使用的音色，可填写自定义音色 ID。',
           instructions: '附加到实时语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。'
         },
@@ -1722,6 +1726,7 @@ export const zhOverrides = {
       sshErrNotInstalled:
         '远程主机上未安装 Hermes。请在远程安装（curl -fsSL https://hermes-agent.nousresearch.com/install.sh | sh）或设置 Hermes 路径。',
       sshErrPlatform: '不支持的远程平台。Hermes Desktop 的 SSH 模式支持 Linux、macOS 和 Windows 远程主机。',
+      sshRetryPaused: (seconds: number) => `重试已暂停，请在 ${seconds} 秒后重试。`,
       sshErrTimeout: 'SSH 连接超时。主机可能无法访问或处于休眠状态。',
       sshErrUpdateRequired: '使用 Desktop SSH 连接前，请更新远程主机上的 Hermes。',
       sshErrInteractiveAuth:
@@ -3765,6 +3770,15 @@ export const zhOverrides = {
     queueSend: '发送',
     queueDelete: '删除',
     queueLostNote: '重启期间该轮次已丢失',
+    workerChecking: '正在检查上一次运行',
+    workerPaused: '聊天已暂停。上一次运行可能仍在进行。',
+    workerStillPaused: '聊天仍处于暂停状态。上一次运行可能仍在进行。',
+    workerCheckAgain: '再次检查',
+    workerInspect: '查看进度',
+    workerLeavePaused: '保持暂停',
+    workerCheckFailed: '无法检查上一次运行。聊天仍处于暂停状态。',
+    workerNoProgress: '尚无保存的进度。',
+    workerReadFailed: '无法读取已保存的进度。',
     restoreImageDraft: '恢复图片草稿',
     queueCancelFailed: '无法移除排队的轮次',
     queueLostDiscard: '丢弃',
@@ -3848,6 +3862,9 @@ export const zhOverrides = {
       goalDoneTurns: turns => `共 ${turns} 轮`,
       goalTurn: turn => `第 ${turn} 轮`,
       goalActions: '目标操作',
+      copyGoal: '复制目标',
+      editGoal: '编辑目标',
+      stopGoal: '停止目标',
       viewDetails: '查看详情',
       addCriterion: '添加条件',
       addCriterionDialogTitle: '添加条件',
@@ -4695,6 +4712,7 @@ export const zhOverrides = {
     zoneMenuLabel: title => `${title} 的区域选项`,
     lastTabKeptTitle: '保留最后一个标签',
     resizePanes: '调整窗格大小',
+    closePane: '关闭窗格并保留标签页',
     lastTabKeptBody: '该区域至少需要一个可见标签。请先显示另一个标签，或折叠整个侧边栏。',
     toggleStripTab: title => `切换 ${title} 标签`,
     minimize: '最小化',
@@ -5168,6 +5186,9 @@ export const zhOverrides = {
     readOnlyTranscriptBody:
       '尚无已连接的后端认领这个较早的会话，因此它以只读记录方式打开。历史记录完好；在有后端认领之前无法发送消息。',
     readOnlyTranscriptSendBlocked: '该会话目前以只读记录方式打开——发送已禁用。',
+    machineUnreachable: machine => (machine ? `无法连接到 ${machine}` : '无法连接到机器'),
+    chatUpdatesPaused: '更新和发送已暂停',
+    sessionReconnectFailed: '无法重新连接此会话',
     resumeStrandedTitle: '无法加载此会话',
     resumeStrandedBody: '与此会话的连接失败，自动重试已停止。请确认网关正在运行，然后重试。',
     poolSlotTimeoutBody:

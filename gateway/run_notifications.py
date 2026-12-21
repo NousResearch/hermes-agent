@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, cast
 
 from agent.completion_notices.awaiting import release, take_ready
+from agent.completion_notices.rendering import OPT_IN_WAKE_TYPES, WAKE_NOTICE_KINDS, should_surface_notification
 from agent.i18n import t
 from agent.retry_utils import jittered_backoff
 from gateway.config import Platform, _BUILTIN_PLATFORM_VALUES
@@ -732,10 +733,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if scope is None:
                 continue  # only this event: the rest of the batch still delivers
             async with scope:
-                from agent.completion_notices.rendering import should_surface_notification
                 if not should_surface_notification(evt):
                     continue
-                if self._load_background_notifications_mode() == "off":
+                if self._load_background_notifications_mode() == "off" and evt.get("type") not in OPT_IN_WAKE_TYPES:
                     continue
                 if evt.get("type") == "heartbeat":
                     from gateway.session_automation import deliver_heartbeat
@@ -1035,7 +1035,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             return (evt_type, producer_id, "")
         # A liveness tick is one watch event like a match: without an identity the session authority
         # refuses it and the drain requeues it forever.
-        if evt_type in {"watch_match", "watch_disabled", "heartbeat"} and evt.get("event_id"):
+        if evt_type in {"watch_match", "watch_disabled", "heartbeat", *WAKE_NOTICE_KINDS} and evt.get("event_id"):
             return (evt_type, str(evt["session_id"]), str(evt["event_id"]))
         if evt_type == "completion":
             return process_completion_identity(str(evt.get("session_id") or ""), evt.get("started_at"))

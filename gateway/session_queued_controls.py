@@ -11,6 +11,7 @@ under the session's ``event_stream.lock`` (the lock the drain clears ``executing
 write ever waits under that lock, which loop-side receipts, attaches and publication take.
 """
 import asyncio
+import time
 from dataclasses import asdict
 from functools import partial
 
@@ -32,8 +33,10 @@ _UNREAD = object()
 
 
 def handlers(connection):
+    from gateway.session_detached_workers import recheck_held_turn
     from gateway.session_queue_hold import resume_queue
     return {'prompt.steer_queued': partial(steer_queued, connection),
+            'prompt.recheck_detached_hold': partial(recheck_held_turn, connection),
             'prompt.replace_queued': partial(replace_queued, connection),
             'prompt.resume_queue': partial(resume_queue, connection)}
 
@@ -49,7 +52,15 @@ def _interactive(authority, session_id):
         found = authority_persistence(authority).sessions.list_row(session_id)
         if found is None:
             return False
-        source = sources[session_id] = found.source
+        source = found.source
+        if source == 'local':
+            # The transcript stores a routing label; the immutable binding records the actual
+            # launcher (e.g. gui). A local producer alone is not an interactive viewer.
+            try:
+                source = authority_persistence(authority).bindings.receipt(session_id).policy.get('source')
+            except AuthorityRefusal:
+                return False
+        sources[session_id] = source
     return source in _INTERACTIVE_SOURCES
 
 
@@ -58,7 +69,11 @@ def queued_controls(authority, row):
     lists none, so its clients show none)."""
     payload = row.get('payload') or {}
     text = payload.get('text')
-    if (row.get('status') != 'queued' or set(payload) - _TEXT_ONLY or not isinstance(text, str) or not text.strip()
+    # Desktop sends its batch-clarification preference with plain input. Other per-turn
+    # fields (model override, API text, author) must still travel as a whole turn.
+    cli = payload.get('cli_turn_v1', {})
+    if (row.get('status') != 'queued' or set(payload) - _TEXT_ONLY - {'cli_turn_v1'}
+            or cli not in ({}, {'clarify_batch': True}) or not isinstance(text, str) or not text.strip()
             or (payload.get('display_v1') or {}).get('kind') == 'hidden'
             or not _interactive(authority, row['target_session_id'])):
         return []
@@ -75,7 +90,15 @@ def pending_rows(authority, ref):
     client must not retire an admission it no longer sees. Callers do NOT hold the stream lock:
     transfer IDs are snapshotted under a brief lock, then all storage reads run outside it."""
     from gateway.session_authority import admission_row
-    rows = {row['admission_id']: row for row in authority._pending_rows(ref)}
+    pending = authority._pending_rows(ref)
+    if any(row['status'] == 'unknown' for row in pending):
+        from gateway.session_detached_workers import project_held_turns, read_hold_slots
+        # Only unknown turns need this extra read. Sample holds BEFORE the final rows:
+        # a concurrent promotion must show started, not a discardable unknown.
+        holds = read_hold_slots(authority)
+        pending = authority._pending_rows(ref)
+        project_held_turns(holds, ref, pending)
+    rows = {row['admission_id']: row for row in pending}
     live = authority.sessions.get(ref.session_id)
     if live is not None:
         with live.event_stream.lock:
@@ -138,31 +161,54 @@ def _receiving_agent(authority, session_id, generation):
     return agent
 
 
-def _deliver(authority, session_id, generation, agent, admission_id, text):
-    """Hand the committed text to the claim's agent; the caller holds the stream lock. False once the
-    claim stopped executing (its settlement then decides the row) or its agent refused the text."""
+def _deliver(authority, session_id, generation, agent, admission_id, text, yield_goal):
+    """Hand the committed text to the claim's agent; the caller holds the stream lock. Returns
+    ``(delivered, newly_delivered)``: False once the claim stopped executing (its settlement then
+    decides the row) or its agent refused the text; ``newly_delivered`` is True only when this call
+    transitions the transfer from undelivered to delivered."""
     entry = authority.steer_transfers.get(session_id)
     if (entry is None or entry[0] != generation or admission_id not in entry[1]
             or _receiving_agent(authority, session_id, generation) is not agent):
-        return False
+        return False, False
     if not entry[1][admission_id]:
         # Ticketed by its admission id: settlement withdraws exactly it if no drain of the turn consumed it.
         ticketed = callable(getattr(agent, 'withdraw_steer', None))
-        entry[1][admission_id] = bool(agent.steer(text, ticket=admission_id) if ticketed else agent.steer(text))
-    return entry[1][admission_id]
+        kwargs = {'ticket': admission_id} if ticketed else {}
+        redirect = getattr(agent, 'redirect', None) if yield_goal and ticketed else None
+        delivered = bool((callable(redirect) and redirect(text, **kwargs)) or agent.steer(text, **kwargs))
+        entry[1][admission_id] = delivered
+        return delivered, delivered
+    return True, False
+
+
+def _deliver_and_notify(authority, ref, generation, agent, admission_id, text, connection, yield_goal) -> tuple[bool, bool]:
+    """Deliver under ``live.event_stream.lock`` and notify the running turn on first delivery only."""
+    delivered, newly_delivered = _deliver(authority, ref.session_id, generation, agent, admission_id, text, yield_goal)
+    if newly_delivered and authority.executing.get(ref.session_id) == generation:
+        from gateway.session_busy_controls import notify_person_joined
+        notify_person_joined(authority, ref, connection)
+    return delivered, newly_delivered
 
 
 async def steer_queued(connection, ref, params):
+    from gateway.session_control_actions import has_running_goal, pause_interrupted_goal
+    interrupted_at = time.time()
     authority, admission_id = connection.authority, params['admission_id']
     authority.authorize(connection.actor, ref, 'session:control')
     receipt, row = await _queued(connection, ref, admission_id)
+    # Read outside the stream lock, including recovery of a committed but undelivered transfer.
+    yield_goal = await asyncio.to_thread(has_running_goal, authority, ref)
     if steer_replayed(row):
         if row['outcome'] == STEERING:
             # A transfer committed under an uncertain failure is still fenced to its claim: deliver it.
+            fresh = False
             with authority.sessions[ref.session_id].event_stream.lock:
                 agent = _receiving_agent(authority, ref.session_id, row['generation'])
                 if agent is not None:
-                    _deliver(authority, ref.session_id, row['generation'], agent, admission_id, row['payload']['text'])
+                    _, fresh = _deliver_and_notify(authority, ref, row['generation'], agent, admission_id,
+                                                   row['payload']['text'], connection, yield_goal)
+            if fresh:
+                await pause_interrupted_goal(authority, ref, interrupted_at)
         return asdict(receipt)  # an exact retry replays the committed transfer
     if receipt.status != 'queued':
         raise AuthorityRefusal('admission_started')
@@ -195,7 +241,8 @@ async def steer_queued(connection, ref, params):
         raise
     if fresh:
         with live.event_stream.lock:
-            delivered = _deliver(authority, session_id, generation, agent, admission_id, text)
+            delivered, fresh = _deliver_and_notify(authority, ref, generation, agent, admission_id, text,
+                                                   connection, yield_goal)
         if not delivered:
             # The claim ended first: the text reached nobody, so the admission is queued again.
             await tracked_write(authority, partial(admissions.revert_steer, epoch=authority.epoch,
@@ -207,6 +254,8 @@ async def steer_queued(connection, ref, params):
             raise AuthorityRefusal('steer_unavailable', field='admission_id',
                                    detail='the running turn ended before the steer reached it')
         authority._publish_pending(ref)  # the card leaves the queue: its text is in the running turn
+        if fresh:
+            await pause_interrupted_goal(authority, ref, interrupted_at)
     return asdict(authority._receipt(admission_row(committed)))
 
 
@@ -241,8 +290,12 @@ async def replace_queued(connection, ref, params):
     # An edit that says nothing about the quote keeps the one the queued row already carries: the
     # replacement is the same message, and its eventual turn must still persist the reply header.
     committed_reply = ((row.get('payload') or {}).get('display_v1') or {}).get('reply_to')
-    if committed_reply and 'reply_to' not in request_params:
-        request = connection.submission(ref, {**request_params, 'reply_to': committed_reply}, use_staged_images=False)
+    if committed_reply:
+        request_params.setdefault('reply_to', committed_reply)
+    if (row['payload'].get('cli_turn_v1') or {}).get('clarify_batch'):
+        request_params.setdefault('clarify_batch', True)
+    if committed_reply or 'clarify_batch' in request_params:
+        request = connection.submission(ref, request_params, use_staged_images=False)
     store = authority_persistence(authority)
     replacement = await asyncio.to_thread(store.admissions.find, principal_id=actor.subject,
                                           session_id=ref.session_id, request_id=request.request_id)

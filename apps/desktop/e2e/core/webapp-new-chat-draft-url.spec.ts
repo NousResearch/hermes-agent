@@ -354,12 +354,23 @@ test('New chat picker syncs local ?profile= and remote #/?connection=...&profile
       })
       .toBe(expectedNotesChatUrl)
 
-    const miniDefaultGroup = page.getByRole('group', { name: 'Hermes · Mini' })
+    const miniDefaultGroup = page
+      .getByRole('group', { name: 'Mini', exact: true })
+      .and(page.locator('[data-slot="agent-group"]'))
     await expect(miniDefaultGroup).toBeVisible({ timeout: 60_000 })
-    await miniDefaultGroup.getByRole('button', { name: 'New chat with this agent: Hermes' }).click()
+    await miniDefaultGroup.getByRole('button', { name: 'New chat with this agent: Mini', exact: true }).click()
     await expect(page.getByRole('tab', { name: 'Untitled chat', selected: true })).toBeVisible({ timeout: 30_000 })
     const afterStackUrl = new URL(page.url())
     expect(`${afterStackUrl.search}${afterStackUrl.hash}`).toBe(expectedNotesChatUrl)
+    mini.model.script(U(5), [{ text: [`${A(5)} `, 'stacked ', 'on ', 'Mini'] }])
+    await send(page, `${U(5)} stacked mini default`, 'Enter', hubWs)
+    await expect(page.getByText(`${A(5)} stacked on Mini`).first()).toBeVisible({ timeout: 120_000 })
+    await expect.poll(() => storedSessionForMarker(mini.sandbox, 'default', U(5))).not.toBeNull()
+    expect(storedSessionForMarker(mini.sandbox, 'reviewer', U(5))).toBeNull()
+    expect(storedSessionForMarker(hub.sandbox, 'notes', U(5))).toBeNull()
+    expect(storedSessionForMarker(hub.sandbox, 'default', U(5))).toBeNull()
+    const afterSendUrl = new URL(page.url())
+    expect(`${afterSendUrl.search}${afterSendUrl.hash}`).toBe(expectedNotesChatUrl)
 
     await context.close()
   } finally {

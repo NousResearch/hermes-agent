@@ -48,8 +48,8 @@ def refuse_unrecorded_dispatch(agent: Any, ref: Any) -> dict[str, str] | None:
     seen before the write or after it returns, a missing call id, or a write that is not committed (storage
     unavailable, stale epoch or generation, permission refused) blocks the call. A committed record whose call
     is then blocked is the safe direction: the record means "may have run", and the blocked result row that
-    follows, when the store can still save it, settles it as not run, except after the executor abandoned the
-    call, where its timeout or cancel row stands and the outcome stays unknown.
+    follows, when the store can still save it, settles it as not run, including when abandonment wins the dispatch race.
+    After dispatch, a timeout or cancel row leaves the outcome unknown.
     """
     store = getattr(agent, "_session_db", None)
     if store is None or getattr(store, "records_tool_dispatch", False) is not True:

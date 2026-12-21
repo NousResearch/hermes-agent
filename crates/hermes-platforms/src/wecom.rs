@@ -6,14 +6,20 @@
 //! - `msg_signature` is a pure-Rust RFC 3174 SHA-1 digest over the sorted
 //!   token, timestamp, nonce, and encrypted message, compared with
 //!   [`Redactor::constant_time_eq`];
-//! - timestamps are bounded to [`WECOM_MAX_CLOCK_SKEW_SECS`] seconds, and
-//!   callback XML rejects `DOCTYPE`/`ENTITY` declarations before parsing;
+//! - timestamps are bounded to [`WECOM_MAX_CLOCK_SKEW_SECS`] seconds, verified
+//!   callbacks are deduplicated through a bounded replay cache, and callback
+//!   XML is scanned by a depth-tracking parser that skips comments and CDATA
+//!   without smuggling and rejects `DOCTYPE`/`ENTITY` declarations;
 //! - `touser`, `toparty`, and `chatid` values use strict bounded grammars;
 //! - the API base is SSRF-validated, resolved, and address-pinned with
-//!   redirects disabled; the corp secret and access token are [`Zeroizing`];
+//!   redirects disabled; the corp secret and access token are [`Zeroizing`],
+//!   and fetched tokens are cached with a single-flight refresh;
 //! - inbound senders are admitted only through a [`PairingGate`].
 
+use std::collections::HashMap;
 use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use hermes_core::{HermesError, HermesResult};
@@ -21,6 +27,7 @@ use hermes_gateway::{InboundMessage, IntoPairingGate, OutboundMessage, PlatformA
 use hermes_security::{Redactor, SsrfPolicy};
 use reqwest::header::HeaderValue;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use url::Url;
 use zeroize::Zeroizing;
@@ -42,13 +49,37 @@ pub const DEFAULT_WECOM_API_BASE: &str = "https://qyapi.weixin.qq.com";
 pub const WECOM_MAX_MESSAGE_CHARS: usize = 2_048;
 
 /// Maximum accepted callback clock skew, in seconds.
-pub const WECOM_MAX_CLOCK_SKEW_SECS: i64 = 3_600;
+pub const WECOM_MAX_CLOCK_SKEW_SECS: i64 = 300;
 
 /// Maximum user, party, or chat identifier length, in bytes.
 pub const WECOM_MAX_ID_BYTES: usize = 256;
 
 /// Maximum callback XML size, in bytes.
 pub const WECOM_MAX_WEBHOOK_BYTES: usize = 64 * 1024;
+
+/// Maximum verified callback digests retained for replay defense.
+const MAX_REPLAY_CACHE_ENTRIES: usize = 4_096;
+
+/// How long a verified callback digest blocks replays (twice the skew window).
+const REPLAY_CACHE_TTL: Duration = Duration::from_secs(600);
+
+/// Provider errcodes indicating an expired or invalid access token.
+const EXPIRED_TOKEN_ERRCODES: [i64; 3] = [40001, 40014, 42001];
+
+/// Safety margin subtracted from an advertised token lifetime, in seconds.
+const TOKEN_EXPIRY_MARGIN_SECS: i64 = 60;
+
+/// Default cached token lifetime when the provider omits `expires_in`, in seconds.
+const DEFAULT_TOKEN_LIFETIME_SECS: i64 = 7_200;
+
+/// Bounds of a cached token lifetime, in seconds.
+const TOKEN_LIFETIME_BOUNDS_SECS: (i64, i64) = (60, 7_200);
+
+/// Maximum relay events parsed from one JSON payload.
+const MAX_INBOUND_EVENTS: usize = 256;
+
+/// Maximum relay text size, in bytes.
+const MAX_INBOUND_TEXT_BYTES: usize = 64 * 1024;
 
 /// Maximum outbound text length accepted for one message, in bytes.
 const MAX_OUTBOUND_BYTES: usize = 256 * 1024;
@@ -64,6 +95,12 @@ const MAX_SIGNATURE_CHARS: usize = 512;
 
 /// Maximum encrypted-message length, in characters.
 const MAX_ENCRYPTED_CHARS: usize = 32 * 1024;
+
+/// Maximum XML element name length, in bytes.
+const MAX_XML_NAME_BYTES: usize = 64;
+
+/// Maximum XML element nesting depth accepted by the callback scanner.
+const MAX_XML_DEPTH: usize = 16;
 
 /// A parsed encrypted WeCom callback envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,10 +188,17 @@ impl WecomConfig {
     }
 
     /// Set whether private/loopback destinations are allowed.
-    #[must_use]
-    pub fn with_private_access(mut self, allow_private: bool) -> Self {
+    ///
+    /// Toggling back to `false` fails closed: the stored API base URL is
+    /// re-validated against the new policy before the change is kept.
+    ///
+    /// # Errors
+    /// Returns a validation or security refusal when the stored API base URL
+    /// is not allowed under the new private-access policy.
+    pub fn with_private_access(mut self, allow_private: bool) -> HermesResult<Self> {
         self.allow_private = allow_private;
-        self
+        self.api_base = normalize_api_base(&self.api_base, allow_private)?;
+        Ok(self)
     }
 
     /// Attach a pre-acquired WeCom API access token.
@@ -394,7 +438,7 @@ fn timestamp_is_fresh(raw: &str, now: OffsetDateTime) -> bool {
     let Some(seconds) = parse_timestamp_secs(raw) else {
         return false;
     };
-    let difference = (seconds - now.unix_timestamp()).unsigned_abs();
+    let difference = seconds.abs_diff(now.unix_timestamp());
     difference <= u64::try_from(WECOM_MAX_CLOCK_SKEW_SECS).unwrap_or(u64::MAX)
 }
 
@@ -493,21 +537,167 @@ fn reject_unsafe_xml(xml: &str) -> HermesResult<()> {
     Ok(())
 }
 
-/// Extract the first simple XML element value, including CDATA content.
-fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}>");
+/// Callback XML tags whose duplication is rejected to prevent value smuggling.
+const PROTECTED_XML_TAGS: [&str; 8] = [
+    "Encrypt",
+    "ToUserName",
+    "FromUserName",
+    "AgentID",
+    "MsgType",
+    "Content",
+    "MsgId",
+    "CreateTime",
+];
+
+/// Build a validation error for malformed callback XML.
+fn malformed_xml(message: &str) -> HermesError {
+    HermesError::Validation(message.to_owned())
+}
+
+/// Advance past one markup section, returning the text after its terminator.
+fn skip_marker<'a>(rest: &'a str, terminator: &str) -> HermesResult<&'a str> {
+    let end = rest
+        .find(terminator)
+        .ok_or_else(|| malformed_xml("wecom callback XML has an unterminated markup section"))?;
+    Ok(&rest[end + terminator.len()..])
+}
+
+/// Parse `<name>` without attributes, returning the element name and remainder.
+fn parse_open_tag(rest: &str) -> HermesResult<(String, &str)> {
+    let after_bracket = rest
+        .strip_prefix('<')
+        .ok_or_else(|| malformed_xml("wecom callback XML element is malformed"))?;
+    let name_end = after_bracket
+        .find('>')
+        .ok_or_else(|| malformed_xml("wecom callback XML element is unterminated"))?;
+    let name = &after_bracket[..name_end];
+    if name.is_empty()
+        || name.len() > MAX_XML_NAME_BYTES
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+    {
+        return Err(malformed_xml("wecom callback XML element name is invalid"));
+    }
+    Ok((name.to_owned(), &after_bracket[name_end + 1..]))
+}
+
+/// Scan one element, returning its raw content and the text after its close tag.
+///
+/// CDATA sections, comments, processing instructions, and nested child
+/// elements are consumed without terminating the scan, so a literal close tag
+/// inside CDATA cannot truncate a value and a nested element cannot smuggle
+/// content into a sibling.
+fn scan_element<'a>(rest: &'a str, tag: &str, depth: usize) -> HermesResult<(String, &'a str)> {
+    if depth > MAX_XML_DEPTH {
+        return Err(malformed_xml(
+            "wecom callback XML nests elements too deeply",
+        ));
+    }
     let close = format!("</{tag}>");
-    let start = xml.find(&open)?.saturating_add(open.len());
-    let rest = xml.get(start..)?;
-    let end = rest.find(&close)?;
-    let value = rest.get(..end)?.trim();
-    let value = value
+    let mut consumed = 0;
+    loop {
+        let Some(offset) = rest[consumed..].find('<') else {
+            return Err(malformed_xml("wecom callback XML element is unterminated"));
+        };
+        let at = &rest[consumed + offset..];
+        if let Some(after) = at.strip_prefix(&close) {
+            return Ok((rest[..consumed + offset].to_owned(), after));
+        }
+        if at.starts_with("</") {
+            return Err(malformed_xml(
+                "wecom callback XML close tags are mismatched",
+            ));
+        }
+        let after_marker = at
+            .strip_prefix("<!--")
+            .map(|after| skip_marker(after, "-->"))
+            .or_else(|| {
+                at.strip_prefix("<![CDATA[")
+                    .map(|after| skip_marker(after, "]]>"))
+            })
+            .or_else(|| at.strip_prefix("<?").map(|after| skip_marker(after, "?>")))
+            .transpose()?;
+        if let Some(after) = after_marker {
+            consumed = rest.len() - after.len();
+            continue;
+        }
+        let (name, after_open) = parse_open_tag(at)?;
+        let (_, after_nested) = scan_element(after_open, &name, depth + 1)?;
+        consumed = rest.len() - after_nested.len();
+    }
+}
+
+/// Extract the direct-child elements of the `<xml>` root as `(tag, value)` pairs.
+///
+/// Requires a single `<xml>` root after optional whitespace, comments, and an
+/// `<?xml ...?>` declaration; ignores stray text between children; preserves
+/// CDATA content verbatim; and rejects duplicates of [`PROTECTED_XML_TAGS`],
+/// mismatched close tags, and trailing content after the root.
+fn scan_xml_children(xml: &str) -> HermesResult<Vec<(String, String)>> {
+    let mut rest = xml.trim_start();
+    loop {
+        let after = rest
+            .strip_prefix("<?")
+            .map(|after| skip_marker(after, "?>"))
+            .or_else(|| {
+                rest.strip_prefix("<!--")
+                    .map(|after| skip_marker(after, "-->"))
+            })
+            .transpose()?;
+        match after {
+            Some(skip) => rest = skip.trim_start(),
+            None => break,
+        }
+    }
+    let mut rest = rest
+        .strip_prefix("<xml>")
+        .ok_or_else(|| malformed_xml("wecom callback XML must start with an <xml> root"))?;
+    let mut children: Vec<(String, String)> = Vec::new();
+    loop {
+        let Some(offset) = rest.find('<') else {
+            return Err(malformed_xml("wecom callback XML root is unterminated"));
+        };
+        rest = &rest[offset..];
+        if let Some(after) = rest.strip_prefix("</xml>") {
+            if !after.trim_start().is_empty() {
+                return Err(malformed_xml("wecom callback XML has trailing content"));
+            }
+            return Ok(children);
+        }
+        if let Some(after) = rest.strip_prefix("<!--") {
+            rest = skip_marker(after, "-->")?;
+            continue;
+        }
+        let (name, after_open) = parse_open_tag(rest)?;
+        if PROTECTED_XML_TAGS.contains(&name.as_str())
+            && children.iter().any(|(tag, _)| tag == &name)
+        {
+            return Err(HermesError::Validation(format!(
+                "wecom callback XML contains duplicate <{name}> elements"
+            )));
+        }
+        let (value, after_close) = scan_element(after_open, &name, 1)?;
+        children.push((name, value));
+        rest = after_close;
+    }
+}
+
+/// Unwrap a full CDATA section from a scanned element value.
+fn cdata_value(raw: &str) -> &str {
+    raw.trim()
         .strip_prefix("<![CDATA[")
         .and_then(|inner| inner.strip_suffix("]]>"))
-        .unwrap_or(value)
+        .unwrap_or(raw.trim())
         .trim()
-        .to_owned();
-    Some(value)
+}
+
+/// Find the first scanned value for `tag`.
+fn xml_child<'a>(children: &'a [(String, String)], tag: &str) -> Option<&'a str> {
+    children
+        .iter()
+        .find(|(name, _)| name == tag)
+        .map(|(_, value)| value.as_str())
 }
 
 /// Parse a bounded encrypted callback envelope without XML entity expansion.
@@ -520,23 +710,104 @@ pub fn parse_encrypted_envelope(body: &[u8]) -> HermesResult<WecomEncryptedEnvel
     let xml = std::str::from_utf8(body)
         .map_err(|_| HermesError::Validation("wecom callback body is not UTF-8".to_owned()))?;
     reject_unsafe_xml(xml)?;
-    let encrypted = extract_xml_tag(xml, "Encrypt")
+    let children = scan_xml_children(xml)?;
+    let encrypted = xml_child(&children, "Encrypt")
+        .map(cdata_value)
         .filter(|value| !value.is_empty() && value.len() <= MAX_ENCRYPTED_CHARS)
         .ok_or_else(|| {
             HermesError::Validation("wecom callback envelope is missing Encrypt".to_owned())
-        })?;
+        })?
+        .to_owned();
     if encrypted.chars().any(char::is_control) {
         return Err(HermesError::Validation(
             "wecom encrypted payload must not contain control characters".to_owned(),
         ));
     }
-    let to_user_name = extract_xml_tag(xml, "ToUserName").unwrap_or_default();
-    let agent_id = extract_xml_tag(xml, "AgentID").unwrap_or_default();
+    let to_user_name = xml_child(&children, "ToUserName")
+        .map_or_default(cdata_value)
+        .to_owned();
+    let agent_id = xml_child(&children, "AgentID")
+        .map_or_default(cdata_value)
+        .to_owned();
     Ok(WecomEncryptedEnvelope {
         to_user_name,
         agent_id,
         encrypt: encrypted,
     })
+}
+
+/// A provider access token cached with its expiry.
+struct CachedAccessToken {
+    /// Token value, zeroized on drop.
+    token: Zeroizing<String>,
+    /// Instant after which the token must be refreshed.
+    expires_at: Instant,
+}
+
+impl CachedAccessToken {
+    /// Whether the token is still usable at `now`.
+    fn is_valid(&self, now: Instant) -> bool {
+        now < self.expires_at
+    }
+}
+
+/// Bounded TTL cache of verified callback digests for replay defense.
+struct ReplayCache {
+    /// Verified digests with their recording time.
+    seen: HashMap<[u8; 32], Instant>,
+}
+
+impl ReplayCache {
+    /// Record a digest, evicting expired and oldest entries beyond capacity.
+    fn record(&mut self, digest: [u8; 32]) {
+        let now = Instant::now();
+        self.seen
+            .retain(|_, recorded| now.saturating_duration_since(*recorded) < REPLAY_CACHE_TTL);
+        while self.seen.len() >= MAX_REPLAY_CACHE_ENTRIES {
+            let Some(oldest) = self
+                .seen
+                .iter()
+                .min_by_key(|(_, recorded)| **recorded)
+                .map(|(digest, _)| *digest)
+            else {
+                break;
+            };
+            self.seen.remove(&oldest);
+        }
+        self.seen.insert(digest, now);
+    }
+
+    /// Whether a digest was recorded and is still inside the TTL.
+    fn contains(&self, digest: &[u8; 32]) -> bool {
+        self.seen.get(digest).is_some_and(|recorded| {
+            Instant::now().saturating_duration_since(*recorded) < REPLAY_CACHE_TTL
+        })
+    }
+}
+
+/// SHA-256 replay digest over the normalized fields of a verified callback.
+///
+/// Each field is length-prefixed so distinct tuples cannot collide by
+/// concatenation.
+fn replay_digest(timestamp: &str, nonce: &str, signature: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    for part in [timestamp, nonce, signature] {
+        hasher.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_be_bytes());
+        hasher.update(part.as_bytes());
+    }
+    let mut digest = [0_u8; 32];
+    digest.copy_from_slice(&hasher.finalize());
+    digest
+}
+
+/// Lock the replay cache, recovering from lock poisoning.
+fn lock_replay_cache(cache: &Mutex<ReplayCache>) -> std::sync::MutexGuard<'_, ReplayCache> {
+    cache.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a provider errcode indicates an expired or invalid access token.
+fn is_expired_token_errcode(code: i64) -> bool {
+    EXPIRED_TOKEN_ERRCODES.contains(&code)
 }
 
 /// WeCom adapter implementing [`PlatformAdapter`].
@@ -546,6 +817,12 @@ pub struct WecomAdapter {
     config: WecomConfig,
     /// Inbound sender authorization.
     auth: PairingAuth,
+    /// Verified callback replay digests.
+    replay_cache: Arc<Mutex<ReplayCache>>,
+    /// Cached API access token with expiry.
+    token_cache: Arc<tokio::sync::RwLock<Option<CachedAccessToken>>>,
+    /// Single-flight lock serializing token refreshes.
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Outbound recipient selector.
@@ -577,6 +854,11 @@ impl WecomAdapter {
         Ok(Self {
             config,
             auth: PairingAuth::new(pairing)?,
+            replay_cache: Arc::new(Mutex::new(ReplayCache {
+                seen: HashMap::new(),
+            })),
+            token_cache: Arc::new(tokio::sync::RwLock::new(None)),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
 
@@ -585,7 +867,21 @@ impl WecomAdapter {
         &self.config
     }
 
+    /// Record a verified callback, returning false when it is a replay.
+    fn accept_callback(&self, timestamp: &str, nonce: &str, signature: &str) -> bool {
+        let digest = replay_digest(timestamp, nonce, signature);
+        let mut cache = lock_replay_cache(&self.replay_cache);
+        if cache.contains(&digest) {
+            return false;
+        }
+        cache.record(digest);
+        true
+    }
+
     /// Verify a `msg_signature` over an explicit encrypted message at `now`.
+    ///
+    /// Verification also rejects nonces containing control characters and
+    /// replays of an already-verified `(timestamp, nonce, signature)` tuple.
     pub fn verify_webhook_signature_at(
         &self,
         timestamp: &str,
@@ -596,10 +892,12 @@ impl WecomAdapter {
     ) -> bool {
         let signature = signature.trim();
         let nonce = nonce.trim();
+        let timestamp = timestamp.trim();
         if signature.is_empty()
             || signature.len() > MAX_SIGNATURE_CHARS
             || nonce.is_empty()
             || nonce.len() > MAX_SIGNATURE_CHARS
+            || nonce.chars().any(char::is_control)
             || encrypted.is_empty()
             || !timestamp_is_fresh(timestamp, now)
         {
@@ -607,11 +905,14 @@ impl WecomAdapter {
         }
         let expected = callback_signature(
             self.config.callback_token.as_str(),
-            timestamp.trim(),
+            timestamp,
             nonce,
             encrypted,
         );
-        Redactor::constant_time_eq(expected.as_bytes(), signature.as_bytes())
+        if !Redactor::constant_time_eq(expected.as_bytes(), signature.as_bytes()) {
+            return false;
+        }
+        self.accept_callback(timestamp, nonce, signature)
     }
 
     /// Verify a `msg_signature` using the current clock.
@@ -643,6 +944,10 @@ impl WecomAdapter {
     }
 
     /// Verify and parse an encrypted callback body.
+    ///
+    /// After signature verification, the envelope must be bound to the
+    /// configured corp (`ToUserName`) and agent (`AgentID`), rejecting
+    /// cross-tenant callbacks.
     pub fn verify_and_parse_webhook_at(
         &self,
         body: &[u8],
@@ -655,6 +960,13 @@ impl WecomAdapter {
         if !self.verify_webhook_signature_at(timestamp, nonce, &envelope.encrypt, signature, now) {
             return Err(HermesError::Security(
                 "wecom callback signature verification failed".to_owned(),
+            ));
+        }
+        if envelope.to_user_name != self.config.corp_id || envelope.agent_id != self.config.agent_id
+        {
+            return Err(HermesError::Security(
+                "wecom callback envelope ToUserName or AgentID does not match this adapter"
+                    .to_owned(),
             ));
         }
         Ok(envelope)
@@ -678,9 +990,21 @@ impl WecomAdapter {
     }
 
     /// Parse a plain JSON callback used by internal relays into inbound text.
+    ///
+    /// This parser performs no signature verification and assumes the payload
+    /// arrives from an authenticated upstream relay. Arrays are capped at
+    /// [`MAX_INBOUND_EVENTS`] entries and text at [`MAX_INBOUND_TEXT_BYTES`].
+    ///
+    /// # Errors
+    /// Returns a validation refusal when a relay array exceeds the cap.
     pub fn parse_inbound_events(&self, payload: &Value) -> HermesResult<Vec<InboundMessage>> {
         let mut messages = Vec::new();
         if let Some(items) = payload.as_array() {
+            if items.len() > MAX_INBOUND_EVENTS {
+                return Err(HermesError::Validation(format!(
+                    "wecom relay payload must contain at most {MAX_INBOUND_EVENTS} events"
+                )));
+            }
             for item in items {
                 Self::parse_one_event(item, &mut messages);
             }
@@ -715,7 +1039,7 @@ impl WecomAdapter {
             .or_else(|| payload.get("text"))
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|value| !value.is_empty());
+            .filter(|value| !value.is_empty() && value.len() <= MAX_INBOUND_TEXT_BYTES);
         let (Some(sender), Some(channel), Some(text)) = (sender, channel, text) else {
             return;
         };
@@ -776,7 +1100,9 @@ impl WecomAdapter {
     /// Send text to a `touser:`, `toparty:`, or `chatid:` target.
     ///
     /// A bare target is treated as `touser:` for compatibility with direct
-    /// recipient ids. Long bodies are split into at most 32 chunks.
+    /// recipient ids. Long bodies are split into at most 32 chunks. The access
+    /// token is reused from cache while valid, and an expired-token errcode
+    /// triggers exactly one refresh and retry per send.
     pub async fn send_message(&self, target: &str, text: &str) -> HermesResult<()> {
         let target = parse_target(target)?;
         if text.len() > MAX_OUTBOUND_BYTES {
@@ -797,34 +1123,45 @@ impl WecomAdapter {
             return Ok(());
         }
         let base = normalize_api_base(&self.config.api_base, self.config.allow_private)?;
-        let access_token = match self.config.access_token.as_ref() {
-            Some(token) => Zeroizing::new(token.as_str().to_owned()),
-            None => self.fetch_access_token(&base).await?,
-        };
-        let endpoint = build_send_url(&base, access_token.as_str())?;
-        let (url, addrs) =
-            resolve_and_validate(endpoint.as_str(), self.config.allow_private).await?;
-        let client = pinned_http_client(url.domain(), &addrs)?;
+        let mut access_token = self.cached_access_token(&base).await?;
+        let mut url = build_send_url(&base, access_token.as_str())?;
+        let (resolved, addrs) =
+            resolve_and_validate(url.as_str(), self.config.allow_private).await?;
+        let client = pinned_http_client(resolved.domain(), &addrs)?;
+        let mut refreshed = false;
         for chunk in &chunks {
             let payload = target.payload(chunk, self.config.agent_id.as_str());
-            let response = client
-                .post(url.as_str())
-                .json(&payload)
-                .send()
-                .await
-                .map_err(|error| {
-                    wecom_transport_error(error, &self.config, access_token.as_str())
-                })?;
-            let status = response.status();
-            if !status.is_success() {
-                let body = read_error_body_bounded(response, MAX_ERROR_BODY_BYTES).await;
-                let preview = scrub_wecom_error(&body, &self.config, access_token.as_str());
-                return Err(HermesError::Provider(format!(
-                    "wecom message send returned HTTP {status}: {preview}"
-                )));
-            }
-            let body = read_error_body_bounded(response, MAX_APPLICATION_BODY_BYTES).await;
-            if let Some(code) = application_error_code(&body, "errcode") {
+            loop {
+                let response = client
+                    .post(url.as_str())
+                    .json(&payload)
+                    .send()
+                    .await
+                    .map_err(|error| {
+                        wecom_transport_error(error, &self.config, access_token.as_str())
+                    })?;
+                let status = response.status();
+                if !status.is_success() {
+                    let body = read_error_body_bounded(response, MAX_ERROR_BODY_BYTES).await;
+                    let preview = scrub_wecom_error(&body, &self.config, access_token.as_str());
+                    return Err(HermesError::Provider(format!(
+                        "wecom message send returned HTTP {status}: {preview}"
+                    )));
+                }
+                let body = read_error_body_bounded(response, MAX_APPLICATION_BODY_BYTES).await;
+                let Some(code) = application_error_code(&body, "errcode") else {
+                    break;
+                };
+                if is_expired_token_errcode(code)
+                    && self.config.access_token.is_none()
+                    && !refreshed
+                {
+                    refreshed = true;
+                    self.invalidate_cached_token().await;
+                    access_token = self.cached_access_token(&base).await?;
+                    url = build_send_url(&base, access_token.as_str())?;
+                    continue;
+                }
                 return Err(HermesError::Provider(format!(
                     "wecom message send returned application errcode {code}"
                 )));
@@ -838,8 +1175,51 @@ impl WecomAdapter {
         self.send_message(target, text).await
     }
 
+    /// Return a valid access token, refreshing the shared cache when needed.
+    ///
+    /// A directly configured token always wins; otherwise a cached token is
+    /// reused while valid, and refreshes are serialized through a single-flight
+    /// lock so concurrent sends cannot exhaust the daily token quota.
+    async fn cached_access_token(&self, base: &str) -> HermesResult<Zeroizing<String>> {
+        if let Some(token) = self.config.access_token.as_ref() {
+            return Ok(Zeroizing::new(token.as_str().to_owned()));
+        }
+        if let Some(token) = self.valid_cached_token().await {
+            return Ok(token);
+        }
+        let _refresh = self.refresh_lock.lock().await;
+        if let Some(token) = self.valid_cached_token().await {
+            return Ok(token);
+        }
+        let (token, lifetime) = self.fetch_access_token(base).await?;
+        let cached = CachedAccessToken {
+            token: token.clone(),
+            expires_at: Instant::now() + Duration::from_secs(lifetime),
+        };
+        *self.token_cache.write().await = Some(cached);
+        Ok(token)
+    }
+
+    /// Clone the cached token when it is still valid.
+    async fn valid_cached_token(&self) -> Option<Zeroizing<String>> {
+        let cache = self.token_cache.read().await;
+        let cached = cache.as_ref()?;
+        cached
+            .is_valid(Instant::now())
+            .then(|| Zeroizing::new(cached.token.as_str().to_owned()))
+    }
+
+    /// Drop the cached token so the next send refreshes it.
+    async fn invalidate_cached_token(&self) {
+        *self.token_cache.write().await = None;
+    }
+
     /// Exchange corp credentials for a WeCom API access token.
-    async fn fetch_access_token(&self, base: &str) -> HermesResult<Zeroizing<String>> {
+    ///
+    /// Returns the token and its effective lifetime in seconds: the response's
+    /// `expires_in` minus a safety margin, clamped to sane bounds, with a
+    /// default when the field is absent.
+    async fn fetch_access_token(&self, base: &str) -> HermesResult<(Zeroizing<String>, u64)> {
         let endpoint =
             build_token_url(base, &self.config.corp_id, self.config.corp_secret.as_str())?;
         let (url, addrs) =
@@ -851,14 +1231,14 @@ impl WecomAdapter {
                 wecom_transport_error(error, &self.config, empty_token.as_str())
             })?;
         let status = response.status();
-        let body = read_error_body_bounded(response, MAX_ERROR_BODY_BYTES).await;
+        let body = Zeroizing::new(read_error_body_bounded(response, MAX_ERROR_BODY_BYTES).await);
         if !status.is_success() {
-            let preview = scrub_wecom_error(&body, &self.config, empty_token.as_str());
+            let preview = scrub_wecom_error(body.as_str(), &self.config, empty_token.as_str());
             return Err(HermesError::Provider(format!(
                 "wecom access token returned HTTP {status}: {preview}"
             )));
         }
-        let parsed = serde_json::from_str::<Value>(&body).map_err(|_| {
+        let parsed = serde_json::from_str::<Value>(body.as_str()).map_err(|_| {
             HermesError::Provider("wecom access token response was not valid JSON".to_owned())
         })?;
         if parsed
@@ -877,7 +1257,15 @@ impl WecomAdapter {
                 HermesError::Provider("wecom access token response omitted the token".to_owned())
             })?;
         let token = validate_header_secret("wecom access token", token)?;
-        Ok(Zeroizing::new(token))
+        let advertised = parsed
+            .get("expires_in")
+            .and_then(Value::as_i64)
+            .filter(|secs| *secs > 0)
+            .unwrap_or(DEFAULT_TOKEN_LIFETIME_SECS);
+        let lifetime = advertised
+            .saturating_sub(TOKEN_EXPIRY_MARGIN_SECS)
+            .clamp(TOKEN_LIFETIME_BOUNDS_SECS.0, TOKEN_LIFETIME_BOUNDS_SECS.1);
+        Ok((Zeroizing::new(token), u64::try_from(lifetime).unwrap_or(60)))
     }
 }
 
@@ -997,6 +1385,9 @@ fn wecom_transport_error(
 }
 
 /// Scrub corp and callback credentials from a bounded error preview.
+///
+/// Both the raw secret and its percent-encoded form are redacted, so a query
+/// string echoing `corpsecret` cannot leak it in encoded shape.
 fn scrub_wecom_error(raw: &str, config: &WecomConfig, access_token: &str) -> String {
     let mut stripped = raw.to_owned();
     for secret in [
@@ -1006,6 +1397,11 @@ fn scrub_wecom_error(raw: &str, config: &WecomConfig, access_token: &str) -> Str
     ] {
         if !secret.is_empty() {
             stripped = stripped.replace(secret, "[REDACTED]");
+            let percent_encoded: String =
+                url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+            if !percent_encoded.is_empty() {
+                stripped = stripped.replace(&percent_encoded, "[REDACTED]");
+            }
         }
     }
     scrub_error_preview(&stripped, "")
@@ -1082,6 +1478,106 @@ mod tests {
             nonce,
             encrypted,
         )
+    }
+
+    /// Mock WeCom API that counts token-endpoint hits.
+    ///
+    /// When `expire_first_token` is set, the first issued token is rejected by
+    /// the message endpoint with errcode 40001 so the refresh path runs.
+    struct TokenServer {
+        /// Bound loopback address of the server.
+        address: std::net::SocketAddr,
+        /// Token-endpoint hits recorded so far.
+        token_hits: Arc<std::sync::Mutex<u32>>,
+    }
+
+    impl TokenServer {
+        /// Spawn the mock on a random loopback port.
+        async fn spawn(expire_first_token: bool) -> Self {
+            let token_hits: Arc<std::sync::Mutex<u32>> = Arc::new(std::sync::Mutex::new(0));
+            let hits = token_hits.clone();
+            let app = axum::Router::new()
+                .route(
+                    "/cgi-bin/gettoken",
+                    axum::routing::get(move || {
+                        let hits = hits.clone();
+                        async move {
+                            let count = {
+                                let mut hits =
+                                    hits.lock().expect("token hit counter is not poisoned");
+                                *hits += 1;
+                                *hits
+                            };
+                            let token = if expire_first_token && count == 1 {
+                                "mock-stale-token"
+                            } else {
+                                "mock-fresh-token"
+                            };
+                            let body = serde_json::json!({
+                                "access_token": token,
+                                "expires_in": 7_200,
+                            });
+                            (StatusCode::OK, body.to_string())
+                        }
+                    }),
+                )
+                .route(
+                    "/cgi-bin/message/send",
+                    axum::routing::post(|uri: axum::http::Uri| async move {
+                        if uri
+                            .query()
+                            .is_some_and(|query| query.contains("mock-stale-token"))
+                        {
+                            (
+                                StatusCode::OK,
+                                "{\"errcode\":40001,\"errmsg\":\"invalid credential\"}".to_owned(),
+                            )
+                        } else {
+                            (
+                                StatusCode::OK,
+                                "{\"errcode\":0,\"errmsg\":\"ok\"}".to_owned(),
+                            )
+                        }
+                    }),
+                );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("token mock binds a loopback port");
+            let address = listener
+                .local_addr()
+                .expect("token mock reports its address");
+            tokio::spawn(async move {
+                axum::serve(listener, app)
+                    .await
+                    .expect("token mock serves until the test ends");
+            });
+            Self {
+                address,
+                token_hits,
+            }
+        }
+
+        /// Token-endpoint hits recorded so far.
+        fn token_hits(&self) -> u32 {
+            *self
+                .token_hits
+                .lock()
+                .expect("token hit counter is not poisoned")
+        }
+    }
+
+    /// Loopback adapter that fetches tokens instead of using a static one.
+    fn fetching_adapter(address: &std::net::SocketAddr) -> WecomAdapter {
+        let config = WecomConfig::new_with_private_access(
+            format!("http://127.0.0.1:{}", address.port()),
+            "ww_corp",
+            test_secret("corp-secret"),
+            "100001",
+            test_secret("callback"),
+            true,
+        )
+        .unwrap();
+        WecomAdapter::new(config, test_secret("pairing")).unwrap()
     }
 
     #[test]
@@ -1194,7 +1690,7 @@ mod tests {
     }
 
     #[test]
-    fn signatures_accept_fresh_and_reject_tampered_or_stale() {
+    fn signatures_accept_fresh_and_reject_tampered_stale_or_replayed() {
         let adapter = default_adapter();
         let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
         let timestamp = now.unix_timestamp().to_string();
@@ -1202,11 +1698,12 @@ mod tests {
         let encrypted = "ciphertext-value";
         let signature = signature_for(&adapter, &timestamp, nonce, encrypted);
         assert!(adapter.verify_webhook_signature_at(&timestamp, nonce, encrypted, &signature, now));
+        let signature_nonce2 = signature_for(&adapter, &timestamp, "nonce-2", encrypted);
         assert!(adapter.verify_webhook_signature_at(
             &timestamp,
-            nonce,
+            "nonce-2",
             encrypted,
-            &format!(" {signature} "),
+            &format!(" {signature_nonce2} "),
             now
         ));
         assert!(!adapter.verify_webhook_signature_at(&timestamp, nonce, encrypted, "", now));
@@ -1220,6 +1717,15 @@ mod tests {
             &signature.repeat(8),
             now
         ));
+        let control_nonce = "bad\nnonce";
+        let control_signature = signature_for(&adapter, &timestamp, control_nonce, encrypted);
+        assert!(!adapter.verify_webhook_signature_at(
+            &timestamp,
+            control_nonce,
+            encrypted,
+            &control_signature,
+            now
+        ));
         let stale = (now.unix_timestamp() - WECOM_MAX_CLOCK_SKEW_SECS - 1).to_string();
         let stale_signature = signature_for(&adapter, &stale, nonce, encrypted);
         assert!(!adapter.verify_webhook_signature_at(
@@ -1229,15 +1735,27 @@ mod tests {
             &stale_signature,
             now
         ));
+        let edge = (now.unix_timestamp() - WECOM_MAX_CLOCK_SKEW_SECS).to_string();
+        let edge_signature = signature_for(&adapter, &edge, "nonce-3", encrypted);
+        assert!(adapter.verify_webhook_signature_at(
+            &edge,
+            "nonce-3",
+            encrypted,
+            &edge_signature,
+            now
+        ));
         let millis = format!("{}000", now.unix_timestamp());
-        let millis_signature = signature_for(&adapter, &millis, nonce, encrypted);
+        let millis_signature = signature_for(&adapter, &millis, "nonce-4", encrypted);
         assert!(adapter.verify_webhook_signature_at(
             &millis,
-            nonce,
+            "nonce-4",
             encrypted,
             &millis_signature,
             now
         ));
+        assert!(
+            !adapter.verify_webhook_signature_at(&timestamp, nonce, encrypted, &signature, now)
+        );
     }
 
     #[test]
@@ -1257,18 +1775,49 @@ mod tests {
         assert_eq!(envelope.to_user_name, "ww_corp");
         assert_eq!(envelope.agent_id, "100001");
         assert_eq!(envelope.encrypt, encrypted);
+        let replayed = adapter
+            .verify_and_parse_webhook_at(body.as_bytes(), &timestamp, nonce, &signature, now)
+            .unwrap_err();
+        assert!(matches!(replayed, HermesError::Security(_)), "{replayed}");
         let tampered = body.replace(encrypted, "tampered");
-        assert!(
-            adapter
-                .verify_and_parse_webhook_at(
-                    tampered.as_bytes(),
-                    &timestamp,
-                    nonce,
-                    &signature,
-                    now
-                )
-                .is_err()
-        );
+        let error = adapter
+            .verify_and_parse_webhook_at(
+                tampered.as_bytes(),
+                &timestamp,
+                "nonce-2",
+                &signature,
+                now,
+            )
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
+        let cross_tenant = [
+            ("recipient", body.replace("ww_corp", "ww_other"), "nonce-3"),
+            ("agent", body.replace("100001", "100002"), "nonce-4"),
+            (
+                "no recipient",
+                body.replace("<ToUserName><![CDATA[ww_corp]]></ToUserName>", ""),
+                "nonce-5",
+            ),
+            (
+                "no agent",
+                body.replace("<AgentID>100001</AgentID>", ""),
+                "nonce-6",
+            ),
+        ];
+        for (label, bound, nonce) in cross_tenant {
+            let signature = signature_for(&adapter, &timestamp, nonce, encrypted);
+            let error = adapter
+                .verify_and_parse_webhook_at(bound.as_bytes(), &timestamp, nonce, &signature, now)
+                .unwrap_err();
+            assert!(
+                matches!(error, HermesError::Security(_)),
+                "{label}: {error}"
+            );
+            assert!(
+                error.to_string().contains("ToUserName or AgentID"),
+                "{label}: {error}"
+            );
+        }
         for unsafe_body in [
             "<!DOCTYPE xml [<!ENTITY xxe SYSTEM \"https://example.invalid/x\">]><xml/>",
             "<xml><!ENTITY xxe SYSTEM \"file:///tmp/x\"><Encrypt>x</Encrypt></xml>",
@@ -1280,6 +1829,52 @@ mod tests {
         assert!(
             parse_encrypted_envelope(b"<xml>".repeat(WECOM_MAX_WEBHOOK_BYTES).as_slice()).is_err()
         );
+    }
+
+    #[test]
+    fn xml_scanner_rejects_smuggling_and_duplicates() {
+        let base = "<xml><ToUserName>ww_corp</ToUserName><AgentID>100001</AgentID>";
+        let tail = "<Encrypt>cipher</Encrypt></xml>";
+        let comments = format!("{base}<!-- <FromUserName>spoof</FromUserName> -->{tail}");
+        let children = scan_xml_children(&comments).unwrap();
+        assert_eq!(xml_child(&children, "FromUserName"), None);
+        for hijack in [
+            format!(
+                "{base}<Content><![CDATA[<FromUserName>spoof</FromUserName>]]></Content>{tail}"
+            ),
+            format!("{base}<Content><FromUserName>spoof</FromUserName></Content>{tail}"),
+        ] {
+            let children = scan_xml_children(&hijack).unwrap();
+            assert_eq!(xml_child(&children, "FromUserName"), None, "{hijack}");
+        }
+        let literal = format!("{base}<Content><![CDATA[a</Content>b]]></Content>{tail}");
+        let children = scan_xml_children(&literal).unwrap();
+        assert_eq!(
+            xml_child(&children, "Content").map(cdata_value),
+            Some("a</Content>b")
+        );
+        for duplicate in [
+            format!("{base}<Encrypt>a</Encrypt><Encrypt>b</Encrypt></xml>"),
+            format!("{base}<ToUserName>spoof</ToUserName>{tail}"),
+        ] {
+            let error = scan_xml_children(&duplicate).unwrap_err();
+            assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        }
+        let declared = format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n{comments}");
+        assert!(scan_xml_children(&declared).is_ok());
+        assert!(scan_xml_children(&format!("  {comments}")).is_ok());
+        for malformed in [
+            "<xml><!-- unterminated".to_owned(),
+            "<xml><Encrypt>a</b></Encrypt></xml>".to_owned(),
+            "<xml><Encrypt>a</Encrypt></xml>tail".to_owned(),
+            format!("<xml>{}x{}</xml>", "<a>".repeat(20), "</a>".repeat(20)),
+            "<foo/>".to_owned(),
+        ] {
+            assert!(
+                scan_xml_children(&malformed).is_err(),
+                "XML accepted: {malformed}"
+            );
+        }
     }
 
     #[test]
@@ -1429,5 +2024,83 @@ mod tests {
             hex::encode(sha1_digest(parts.concat().as_bytes()))
         );
         assert_eq!(signature.len(), 40);
+    }
+
+    #[tokio::test]
+    async fn consecutive_sends_fetch_the_access_token_once() {
+        let server = TokenServer::spawn(false).await;
+        let adapter = fetching_adapter(&server.address);
+        adapter
+            .send_message("touser:user_1", "first body")
+            .await
+            .unwrap();
+        adapter
+            .send_message("touser:user_1", "second body")
+            .await
+            .unwrap();
+        assert_eq!(server.token_hits(), 1);
+    }
+
+    #[tokio::test]
+    async fn expired_token_errcode_refreshes_once_and_retries() {
+        let server = TokenServer::spawn(true).await;
+        let adapter = fetching_adapter(&server.address);
+        adapter
+            .send_message("touser:user_1", "hello")
+            .await
+            .unwrap();
+        assert_eq!(server.token_hits(), 2);
+        adapter
+            .send_message("touser:user_1", "again")
+            .await
+            .unwrap();
+        assert_eq!(server.token_hits(), 2);
+    }
+
+    #[test]
+    fn relay_parsing_is_bounded_and_scrubs_percent_encoded_secrets() {
+        let adapter = default_adapter();
+        let events: Vec<Value> = (0..=MAX_INBOUND_EVENTS)
+            .map(|index| {
+                serde_json::json!({
+                    "ToUserName": "ww_corp",
+                    "FromUserName": "user_1",
+                    "Content": index,
+                })
+            })
+            .collect();
+        let error = adapter
+            .parse_inbound_events(&Value::Array(events))
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        let oversized = "x".repeat(MAX_INBOUND_TEXT_BYTES + 1);
+        let messages = adapter
+            .parse_inbound_events(&serde_json::json!({
+                "ToUserName": "ww_corp",
+                "FromUserName": "user_1",
+                "Content": oversized,
+            }))
+            .unwrap();
+        assert_eq!(messages.len(), 0);
+        let secret = "sec+/=&part";
+        let config =
+            WecomConfig::new("ww_corp", secret, "100001", test_secret("callback")).unwrap();
+        let encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+        assert_ne!(secret, encoded);
+        let raw = format!("upstream echoed {secret} and {encoded}");
+        let scrubbed = scrub_wecom_error(&raw, &config, "");
+        assert!(!scrubbed.contains(secret), "{scrubbed}");
+        assert!(!scrubbed.contains(&encoded), "{scrubbed}");
+        let loopback = WecomConfig::new_with_private_access(
+            "http://127.0.0.1:8080",
+            "ww_corp",
+            test_secret("corp-secret"),
+            "100001",
+            test_secret("callback"),
+            true,
+        )
+        .unwrap();
+        assert!(loopback.allows_private_targets());
+        assert!(loopback.clone().with_private_access(false).is_err());
     }
 }

@@ -5,7 +5,6 @@ import { type OwnerScope, type ProfileScope, resolveOwnerNow } from '@/api/clien
 import {
   fetchVoiceLiveStatus,
   isLiveEngineMode,
-  LIVE_ENGINE_MODES,
   LIVE_ENGINE_SIGN_IN,
   type LiveAuthMode,
   type LiveEngineMode,
@@ -152,13 +151,23 @@ export function selectedVoiceChatMode(
   return status?.mode ?? 'chained'
 }
 
-/** Where Auto goes when the engines in `refused` would not start: the next engine in Auto's order
- *  that has a credential, else chained. Mirrors `speech/voice/live_engines.py::AUTO_ORDER`. */
+// Gateways predating auto_candidates allowed only these engines in Auto
+// (`speech/voice/live_engines.py::AUTO_ORDER`; ElevenLabs is opt-in only).
+const LEGACY_AUTO_ORDER = ['gpt-live', 'grok-live', 'gemini-live'] as const
+
+/** Where Auto goes when the engines in `refused` would not start: the next of the backend's Auto
+ *  candidates (in Auto's order) that can start, else chained. ElevenLabs is never an Auto retry. */
 export function autoFallbackMode(
   status: null | VoiceLiveStatus,
   refused: readonly LiveEngineMode[]
 ): Exclude<VoiceChatMode, 'auto'> {
-  return LIVE_ENGINE_MODES.find(mode => !refused.includes(mode) && status?.engines[mode]?.available) ?? 'chained'
+  const candidates: readonly LiveEngineMode[] = status?.autoCandidates ?? LEGACY_AUTO_ORDER
+
+  return (
+    candidates.find(
+      mode => mode !== 'elevenlabs-live' && !refused.includes(mode) && engineStatusFor(status, mode)?.available
+    ) ?? 'chained'
+  )
 }
 
 /** The live engine a conversation starts on now, or null for Voice Chat: the engine the backend

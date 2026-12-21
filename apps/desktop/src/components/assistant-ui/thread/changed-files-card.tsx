@@ -33,11 +33,14 @@ export const ChangedFilesCard: FC<{ parts: readonly unknown[] }> = ({ parts }) =
   // Review THIS surface's repo: a tile transcript pins the pane to the tile's
   // worktree; the primary passes null (follow the active session, as before).
   const view = useSessionView()
+  // An interim message can settle while this session is still working.
+  // Match the activity indicator, including in a background tile.
+  const busy = useStore(view.$busy)
   const viewCwd = useStore(view.$cwd)
   const scopeCwd = view.kind === 'primary' ? null : viewCwd || null
   const composerScope = useComposerScope()
 
-  if (files.length === 0) {
+  if (busy || files.length === 0) {
     return null
   }
 

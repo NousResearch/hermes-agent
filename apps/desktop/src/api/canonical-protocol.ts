@@ -27,11 +27,14 @@ export const canonicalProfile = (profile: unknown): string =>
 export const canonicalSessionKey = (sessionId: unknown, profile?: unknown): string =>
   JSON.stringify([canonicalProfile(profile), sessionId])
 
-const admissionObservers = new Set<(admissionId: string, status: string) => void>()
+type AdmissionObserver = (admissionId: string, status: string, submissionId?: string) => void
+
+const admissionObservers = new Set<AdmissionObserver>()
 
 /** Every `prompt.submit` this Desktop's canonical clients send (composer, edit and regenerate,
- *  Quick Entry, bots) reports its accepted admission here, whichever surface sent it. */
-export function observeCanonicalAdmissions(observer: (admissionId: string, status: string) => void): () => void {
+ *  Quick Entry, bots) reports its accepted admission here, whichever surface sent it, with the
+ *  `submission_id` the send chose (how a sender finds its own admission). */
+export function observeCanonicalAdmissions(observer: AdmissionObserver): () => void {
   admissionObservers.add(observer)
 
   return () => admissionObservers.delete(observer)
@@ -776,7 +779,11 @@ export class CanonicalDesktopProtocol {
         throw new Error('Canonical admission receipt destination mismatch')
       }
 
-      for (const observe of admissionObservers) { observe(value.admission_id, String(value.status ?? '')) }
+      const submission = params.submission_id ?? params.input_id
+
+      for (const observe of admissionObservers) {
+        observe(value.admission_id, String(value.status ?? ''), typeof submission === 'string' ? submission : undefined)
+      }
 
       return { ...value, session_id: value.ref.session_id, submission_id: params.submission_id ?? params.input_id }
     }

@@ -1,0 +1,580 @@
+{
+  "upstream_sha": "148b9eadf2ce395c94f8542c9e43db994f4a774e",
+  "upstream_paths": [
+    "tools/connectors/mcp_oauth.py"
+  ],
+  "derivation": "Upstream Python oracle extraction covering loopback redirect validation, pinned loopback resolution, start preflight checks, OAuthAttempt poll normalization, and callback receiver HTTP classification.",
+  "family": "mcp_oauth_contract",
+  "description": "Deterministic MCP OAuth RFC 8252 loopback redirect validation, pinned loopback resolution, start preflight checks, OAuthAttempt poll normalization, and callback receiver HTTP classification.",
+  "cases": [
+    {
+      "name": "redirect_valid_ipv4_callback",
+      "kind": "validate_client_redirect_uri",
+      "input": "http://127.0.0.1:8080/callback",
+      "ok": true,
+      "expected": "http://127.0.0.1:8080/callback"
+    },
+    {
+      "name": "redirect_valid_ipv4_default_path",
+      "kind": "validate_client_redirect_uri",
+      "input": "http://127.0.0.1:8080",
+      "ok": true,
+      "expected": "http://127.0.0.1:8080/callback"
+    },
+    {
+      "name": "redirect_valid_ipv4_custom_path",
+      "kind": "validate_client_redirect_uri",
+      "input": "http://127.0.0.1:43210/oauth/mcp",
+      "ok": true,
+      "expected": "http://127.0.0.1:43210/oauth/mcp"
+    },
+    {
+      "name": "redirect_valid_localhost_lower",
+      "kind": "validate_client_redirect_uri",
+      "input": "http://localhost:9000/callback",
+      "ok": true,
+      "expected": "http://localhost:9000/callback"
+    },
+    {
+      "name": "redirect_valid_localhost_upper_host",
+      "kind": "validate_client_redirect_uri",
+      "input": "http://LOCALHOST:9000/cb",
+      "ok": true,
+      "expected": "http://localhost:9000/cb"
+    },
+    {
+      "name": "redirect_valid_ipv6_loopback",
+      "kind": "validate_client_redirect_uri",
+      "input": "http://[::1]:8443/callback",
+      "ok": true,
+      "expected": "http://[::1]:8443/callback"
+    },
+    {
+      "name": "redirect_valid_ipv6_default_path",
+      "kind": "validate_client_redirect_uri",
+      "input": "http://[::1]:8443",
+      "ok": true,
+      "expected": "http://[::1]:8443/callback"
+    },
+    {
+      "name": "redirect_valid_trimmed_whitespace",
+      "kind": "validate_client_redirect_uri",
+      "input": "  http://127.0.0.1:8080/cb  ",
+      "ok": true,
+      "expected": "http://127.0.0.1:8080/cb"
+    },
+    {
+      "name": "redirect_valid_strips_query_and_fragment",
+      "kind": "validate_client_redirect_uri",
+      "input": "http://127.0.0.1:8080/cb?state=abc#frag",
+      "ok": true,
+      "expected": "http://127.0.0.1:8080/cb"
+    },
+    {
+      "name": "redirect_reject_https_loopback",
+      "kind": "validate_client_redirect_uri",
+      "input": "https://127.0.0.1:8080/callback",
+      "ok": false,
+      "error_contains": "client_redirect_uri must be a loopback http URL like http://127.0.0.1:<port>/callback"
+    },
+    {
+      "name": "redirect_reject_remote_host",
+      "kind": "validate_client_redirect_uri",
+      "input": "http://example.com:8080/callback",
+      "ok": false,
+      "error_contains": "client_redirect_uri must be a loopback http URL like http://127.0.0.1:<port>/callback"
+    },
+    {
+      "name": "redirect_reject_zero_host",
+      "kind": "validate_client_redirect_uri",
+      "input": "http://0.0.0.0:8080/callback",
+      "ok": false,
+      "error_contains": "client_redirect_uri must be a loopback http URL like http://127.0.0.1:<port>/callback"
+    },
+    {
+      "name": "redirect_reject_non_canonical_loopback_127_0_0_2",
+      "kind": "validate_client_redirect_uri",
+      "input": "http://127.0.0.2:8080/callback",
+      "ok": false,
+      "error_contains": "client_redirect_uri must be a loopback http URL like http://127.0.0.1:<port>/callback"
+    },
+    {
+      "name": "redirect_reject_ipv6_non_loopback",
+      "kind": "validate_client_redirect_uri",
+      "input": "http://[::2]:8080/callback",
+      "ok": false,
+      "error_contains": "client_redirect_uri must be a loopback http URL like http://127.0.0.1:<port>/callback"
+    },
+    {
+      "name": "redirect_reject_missing_port",
+      "kind": "validate_client_redirect_uri",
+      "input": "http://127.0.0.1/callback",
+      "ok": false,
+      "error_contains": "client_redirect_uri must be a loopback http URL like http://127.0.0.1:<port>/callback"
+    },
+    {
+      "name": "redirect_reject_zero_port",
+      "kind": "validate_client_redirect_uri",
+      "input": "http://127.0.0.1:0/callback",
+      "ok": false,
+      "error_contains": "client_redirect_uri must be a loopback http URL like http://127.0.0.1:<port>/callback"
+    },
+    {
+      "name": "redirect_reject_out_of_range_port",
+      "kind": "validate_client_redirect_uri",
+      "input": "http://127.0.0.1:70000/callback",
+      "ok": false,
+      "error_contains": "port"
+    },
+    {
+      "name": "redirect_reject_username",
+      "kind": "validate_client_redirect_uri",
+      "input": "http://user@127.0.0.1:8080/callback",
+      "ok": false,
+      "error_contains": "client_redirect_uri must be a loopback http URL like http://127.0.0.1:<port>/callback"
+    },
+    {
+      "name": "redirect_reject_username_password",
+      "kind": "validate_client_redirect_uri",
+      "input": "http://user:pass@127.0.0.1:8080/callback",
+      "ok": false,
+      "error_contains": "client_redirect_uri must be a loopback http URL like http://127.0.0.1:<port>/callback"
+    },
+    {
+      "name": "redirect_reject_empty_user_password",
+      "kind": "validate_client_redirect_uri",
+      "input": "http://:pass@127.0.0.1:8080/callback",
+      "ok": false,
+      "error_contains": "client_redirect_uri must be a loopback http URL like http://127.0.0.1:<port>/callback"
+    },
+    {
+      "name": "redirect_reject_empty",
+      "kind": "validate_client_redirect_uri",
+      "input": "",
+      "ok": false,
+      "error_contains": "client_redirect_uri must be a loopback http URL like http://127.0.0.1:<port>/callback"
+    },
+    {
+      "name": "redirect_reject_whitespace",
+      "kind": "validate_client_redirect_uri",
+      "input": "   ",
+      "ok": false,
+      "error_contains": "client_redirect_uri must be a loopback http URL like http://127.0.0.1:<port>/callback"
+    },
+    {
+      "name": "redirect_reject_javascript_scheme",
+      "kind": "validate_client_redirect_uri",
+      "input": "javascript:alert(1)",
+      "ok": false,
+      "error_contains": "client_redirect_uri must be a loopback http URL like http://127.0.0.1:<port>/callback"
+    },
+    {
+      "name": "redirect_reject_ftp_scheme",
+      "kind": "validate_client_redirect_uri",
+      "input": "ftp://127.0.0.1:8080/callback",
+      "ok": false,
+      "error_contains": "client_redirect_uri must be a loopback http URL like http://127.0.0.1:<port>/callback"
+    },
+    {
+      "name": "pinned_absent_oauth",
+      "kind": "pinned_loopback",
+      "cfg": {},
+      "expected_pinned": false,
+      "expected_uri": null
+    },
+    {
+      "name": "pinned_missing_port",
+      "kind": "pinned_loopback",
+      "cfg": {
+        "oauth": {
+          "client_id": "cid"
+        }
+      },
+      "expected_pinned": false,
+      "expected_uri": null
+    },
+    {
+      "name": "pinned_missing_client_id",
+      "kind": "pinned_loopback",
+      "cfg": {
+        "oauth": {
+          "redirect_port": 8765
+        }
+      },
+      "expected_pinned": false,
+      "expected_uri": null
+    },
+    {
+      "name": "pinned_empty_client_id",
+      "kind": "pinned_loopback",
+      "cfg": {
+        "oauth": {
+          "client_id": "",
+          "redirect_port": 8765
+        }
+      },
+      "expected_pinned": false,
+      "expected_uri": null
+    },
+    {
+      "name": "pinned_zero_port",
+      "kind": "pinned_loopback",
+      "cfg": {
+        "oauth": {
+          "client_id": "cid",
+          "redirect_port": 0
+        }
+      },
+      "expected_pinned": false,
+      "expected_uri": null
+    },
+    {
+      "name": "pinned_default_host",
+      "kind": "pinned_loopback",
+      "cfg": {
+        "oauth": {
+          "client_id": "cid",
+          "redirect_port": 8765
+        }
+      },
+      "expected_pinned": true,
+      "expected_uri": "http://127.0.0.1:8765/callback"
+    },
+    {
+      "name": "pinned_custom_localhost",
+      "kind": "pinned_loopback",
+      "cfg": {
+        "oauth": {
+          "client_id": "cid",
+          "redirect_port": 8765,
+          "redirect_host": "localhost"
+        }
+      },
+      "expected_pinned": true,
+      "expected_uri": "http://localhost:8765/callback"
+    },
+    {
+      "name": "pinned_empty_host_falls_back",
+      "kind": "pinned_loopback",
+      "cfg": {
+        "oauth": {
+          "client_id": "cid",
+          "redirect_port": 8765,
+          "redirect_host": ""
+        }
+      },
+      "expected_pinned": true,
+      "expected_uri": "http://127.0.0.1:8765/callback"
+    },
+    {
+      "name": "choose_pinned_beats_client_and_ephemeral",
+      "kind": "choose_redirect_uri",
+      "cfg": {
+        "oauth": {
+          "client_id": "cid",
+          "redirect_port": 9999
+        }
+      },
+      "client_redirect_uri": "http://localhost:8080/cb",
+      "ephemeral_port": 54321,
+      "ok": true,
+      "expected_uri": "http://127.0.0.1:9999/callback",
+      "uses_ephemeral": false
+    },
+    {
+      "name": "choose_client_beats_ephemeral",
+      "kind": "choose_redirect_uri",
+      "cfg": {},
+      "client_redirect_uri": "http://localhost:8080/cb",
+      "ephemeral_port": 54321,
+      "ok": true,
+      "expected_uri": "http://localhost:8080/cb",
+      "uses_ephemeral": false
+    },
+    {
+      "name": "choose_invalid_client_rejected",
+      "kind": "choose_redirect_uri",
+      "cfg": {},
+      "client_redirect_uri": "https://evil.example/cb",
+      "ephemeral_port": 54321,
+      "ok": false,
+      "expected_uri": null,
+      "uses_ephemeral": false
+    },
+    {
+      "name": "choose_ephemeral_fallback",
+      "kind": "choose_redirect_uri",
+      "cfg": {},
+      "client_redirect_uri": null,
+      "ephemeral_port": 54321,
+      "ok": true,
+      "expected_uri": "http://127.0.0.1:54321/callback",
+      "uses_ephemeral": true
+    },
+    {
+      "name": "preflight_missing_cfg",
+      "kind": "start_preflight",
+      "server_name": "github",
+      "cfg": {},
+      "ok": false,
+      "expected_error": "'github' is not a configured MCP server"
+    },
+    {
+      "name": "preflight_stdio_no_url",
+      "kind": "start_preflight",
+      "server_name": "local_fs",
+      "cfg": {
+        "command": "npx",
+        "args": [
+          "-y",
+          "srv"
+        ]
+      },
+      "ok": false,
+      "expected_error": "'local_fs' is a stdio server: it takes env keys, not OAuth"
+    },
+    {
+      "name": "preflight_headers_without_oauth",
+      "kind": "start_preflight",
+      "server_name": "api_srv",
+      "cfg": {
+        "url": "https://mcp.example/v1",
+        "headers": {
+          "Authorization": "Bearer x"
+        }
+      },
+      "ok": false,
+      "expected_error": "'api_srv' uses header/API-key auth, not OAuth"
+    },
+    {
+      "name": "preflight_headers_with_oauth",
+      "kind": "start_preflight",
+      "server_name": "oauth_srv",
+      "cfg": {
+        "url": "https://mcp.example/v1",
+        "headers": {
+          "X-Custom": "1"
+        },
+        "auth": "oauth"
+      },
+      "ok": true,
+      "expected_error": null
+    },
+    {
+      "name": "preflight_plain_url",
+      "kind": "start_preflight",
+      "server_name": "remote_srv",
+      "cfg": {
+        "url": "https://mcp.example/v1"
+      },
+      "ok": true,
+      "expected_error": null
+    },
+    {
+      "name": "preflight_empty_headers_allowed",
+      "kind": "start_preflight",
+      "server_name": "remote_empty_hdr",
+      "cfg": {
+        "url": "https://mcp.example/v1",
+        "headers": {}
+      },
+      "ok": true,
+      "expected_error": null
+    },
+    {
+      "name": "poll_pending_default",
+      "kind": "oauth_attempt_poll",
+      "snapshot": {
+        "status": "pending"
+      },
+      "flow_tools": [
+        {
+          "name": "t1"
+        }
+      ],
+      "flow_discovery_error": "ignored",
+      "expected": {
+        "status": "pending",
+        "error": "",
+        "tools": [],
+        "discovery_error": ""
+      }
+    },
+    {
+      "name": "poll_unknown_status_becomes_pending",
+      "kind": "oauth_attempt_poll",
+      "snapshot": {
+        "status": "waiting_for_browser"
+      },
+      "flow_tools": [
+        {
+          "name": "t1"
+        }
+      ],
+      "flow_discovery_error": "ignored",
+      "expected": {
+        "status": "pending",
+        "error": "",
+        "tools": [],
+        "discovery_error": ""
+      }
+    },
+    {
+      "name": "poll_missing_status_becomes_pending",
+      "kind": "oauth_attempt_poll",
+      "snapshot": {},
+      "flow_tools": null,
+      "flow_discovery_error": "",
+      "expected": {
+        "status": "pending",
+        "error": "",
+        "tools": [],
+        "discovery_error": ""
+      }
+    },
+    {
+      "name": "poll_error_hides_tools",
+      "kind": "oauth_attempt_poll",
+      "snapshot": {
+        "status": "error",
+        "error": "denied"
+      },
+      "flow_tools": [
+        {
+          "name": "t1"
+        }
+      ],
+      "flow_discovery_error": "disc",
+      "expected": {
+        "status": "error",
+        "error": "denied",
+        "tools": [],
+        "discovery_error": ""
+      }
+    },
+    {
+      "name": "poll_approved_filters_empty_tool_names",
+      "kind": "oauth_attempt_poll",
+      "snapshot": {
+        "status": "approved"
+      },
+      "flow_tools": [
+        {
+          "name": "search"
+        },
+        {
+          "name": ""
+        },
+        {},
+        {
+          "name": "fetch"
+        }
+      ],
+      "flow_discovery_error": "",
+      "expected": {
+        "status": "approved",
+        "error": "",
+        "tools": [
+          "search",
+          "fetch"
+        ],
+        "discovery_error": ""
+      }
+    },
+    {
+      "name": "poll_approved_exposes_discovery_error",
+      "kind": "oauth_attempt_poll",
+      "snapshot": {
+        "status": "approved"
+      },
+      "flow_tools": [],
+      "flow_discovery_error": "tools/list failed",
+      "expected": {
+        "status": "approved",
+        "error": "",
+        "tools": [],
+        "discovery_error": "tools/list failed"
+      }
+    },
+    {
+      "name": "callback_unknown_path_404",
+      "kind": "callback_classification",
+      "path": "/other",
+      "error_code": null,
+      "code": "abc",
+      "deliver_rejected": false,
+      "expected_http_status": 404,
+      "expected_page_status": null
+    },
+    {
+      "name": "callback_callback_success",
+      "kind": "callback_classification",
+      "path": "/callback",
+      "error_code": null,
+      "code": "code123",
+      "deliver_rejected": false,
+      "expected_http_status": 200,
+      "expected_page_status": "success"
+    },
+    {
+      "name": "callback_callback_trailing_slash_success",
+      "kind": "callback_classification",
+      "path": "/callback/",
+      "error_code": null,
+      "code": "code123",
+      "deliver_rejected": false,
+      "expected_http_status": 200,
+      "expected_page_status": "success"
+    },
+    {
+      "name": "callback_root_path_success",
+      "kind": "callback_classification",
+      "path": "/",
+      "error_code": null,
+      "code": "code123",
+      "deliver_rejected": false,
+      "expected_http_status": 200,
+      "expected_page_status": "success"
+    },
+    {
+      "name": "callback_access_denied_canceled",
+      "kind": "callback_classification",
+      "path": "/callback",
+      "error_code": "access_denied",
+      "code": null,
+      "deliver_rejected": false,
+      "expected_http_status": 200,
+      "expected_page_status": "canceled"
+    },
+    {
+      "name": "callback_other_error_failed",
+      "kind": "callback_classification",
+      "path": "/callback",
+      "error_code": "server_error",
+      "code": null,
+      "deliver_rejected": false,
+      "expected_http_status": 200,
+      "expected_page_status": "error"
+    },
+    {
+      "name": "callback_missing_code_failed",
+      "kind": "callback_classification",
+      "path": "/callback",
+      "error_code": null,
+      "code": null,
+      "deliver_rejected": false,
+      "expected_http_status": 200,
+      "expected_page_status": "error"
+    },
+    {
+      "name": "callback_rejected_delivery_400",
+      "kind": "callback_classification",
+      "path": "/callback",
+      "error_code": null,
+      "code": "code123",
+      "deliver_rejected": true,
+      "expected_http_status": 400,
+      "expected_page_status": "error"
+    }
+  ]
+}

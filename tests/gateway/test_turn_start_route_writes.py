@@ -67,6 +67,11 @@ async def test_turn_start_writes_the_route_row_once_with_the_touch(monkeypatch, 
 
     monkeypatch.setattr(SQLiteRoutingRepository, "upsert_routing_entry", upsert)
     monkeypatch.setattr(GatewayRunner, "_reply_is_private", lambda self, ev: private_reply)
+
+    async def _no_pins(self, *_a, **_k):  # prompt pins write the row too; they are not under test
+        return None
+
+    monkeypatch.setattr(GatewayRunner, "_persist_prompt_pins", _no_pins)
     at_agent = {}
 
     async def _run_agent(**_kwargs):

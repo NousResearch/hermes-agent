@@ -888,6 +888,8 @@ class _RouteDecision:
     # Healthy-path saves take the single-row UPSERT fast path; structural
     # transitions (recover/create) keep the full rewrite.
     metadata_only_save: bool = False
+    # The save would only advance updated_at (no origin / receiving-bot repair, no heal).
+    touch_only: bool = False
     needs_recover: bool = False
     # Auto-reset bookkeeping: reason (None = no auto-reset), whether the ended
     # session had activity, and its id (predecessor to end + continuity hint).
@@ -1040,8 +1042,9 @@ class SessionStore(
         """Single-flight session lookup/create per routing key: overlapping calls for one key (even
         concurrent ``force_new``) share the owner's result so only one transition and SQLite row is
         created. ``touch_activity=False`` (internal events) preserves the user-activity clock.
-        ``persist_touch=False`` applies a plain activity touch in memory only: the caller's next
-        write of this route (a turn's crash marker) carries it, or the caller saves it."""
+        ``persist_touch=False`` keeps a plain activity touch (updated_at only) in memory: the
+        caller's next write of this route (a turn's crash marker) carries it, or the caller saves
+        it. A touch that also repairs a missing origin or receiving bot is saved at once."""
         if detached_route_of(source):
             from gateway.session_detached import detached_entry
             return detached_entry(self, source)
@@ -1118,7 +1121,7 @@ class SessionStore(
             )
         # Phase 2 (lock): apply the decisions to _entries.
         decision = self._apply_route_checks(session_key, checks, force_new, touch_activity, now, source)
-        if decision.metadata_only_save and not persist_touch:
+        if decision.touch_only and not persist_touch:
             decision.needs_save = decision.metadata_only_save = False
 
         # Phase 3 (no lock): recovery + create + save + DB ops.
@@ -1202,6 +1205,7 @@ class SessionStore(
                 decision.needs_recover = True
             else:
                 # Internal/system events preserve the user-activity clock.
+                before = (entry.origin, entry.transport_profile)
                 if touch_activity:
                     entry.updated_at = now
                 # Creation is the only other writer of origin, so an entry persisted without one
@@ -1217,6 +1221,7 @@ class SessionStore(
                 # after a restart. Its next inbound turn records the bot that verifiably received it.
                 if touch_activity and entry.transport_profile is None:
                     entry.transport_profile = transport_profile_of(source)
+                decision.touch_only = decision.metadata_only_save and before == (entry.origin, entry.transport_profile)
         return decision
 
     def _route_recover(

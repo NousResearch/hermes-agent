@@ -25,7 +25,7 @@ import { placeCaretEnd, RICH_INPUT_SLOT } from './rich-editor'
 /** Composer routing key. The main chat is `'main'`, the edit composer
  *  `'edit'`; scoped composers (session tiles) use `'tile:<id>'`. */
 export type ComposerTarget = 'edit' | 'main' | (string & {})
-export type ComposerInsertMode = 'block' | 'inline' | 'prefix'
+export type ComposerInsertMode = 'block' | 'inline' | 'prefix' | 'caret'
 
 export interface FocusDetail {
   target: ComposerTarget
@@ -418,13 +418,15 @@ export const requestComposerInsert = (
   text: string,
   { mode = 'block', target = 'active' }: { mode?: ComposerInsertMode; target?: ComposerTarget | 'active' } = {}
 ) => {
-  const trimmed = text.trim()
+  // 'caret' inserts raw text at the caret — a lone '\n' is the newline a
+  // send-key plugin asks for, so it must not be trimmed away.
+  const payload = mode === 'caret' ? text : text.trim()
 
-  if (!trimmed) {
+  if (!payload) {
     return
   }
 
-  dispatch<InsertDetail>(INSERT_EVENT, { mode, target: resolve(target, 'insert'), text: trimmed })
+  dispatch<InsertDetail>(INSERT_EVENT, { mode, target: resolve(target, 'insert'), text: payload })
 }
 
 /** Acked insert for the plugin SDK (`host.composer.insertText`).
@@ -439,10 +441,10 @@ export const requestComposerInsertAcked = (
   text: string,
   { mode = 'block', target = 'active' }: { mode?: ComposerInsertMode; target?: ComposerTarget | 'active' } = {}
 ): Promise<boolean> => {
-  const trimmed = text.trim()
+  const payload = mode === 'caret' ? text : text.trim()
   const pending = insertReplies
 
-  if (!trimmed || !pending) {
+  if (!payload || !pending) {
     return Promise.resolve(false)
   }
 
@@ -452,7 +454,7 @@ export const requestComposerInsertAcked = (
   return new Promise<boolean>(resolve => {
     pending.set(token, resolve)
 
-    dispatch<InsertDetail>(INSERT_EVENT, { mode, target: resolvedTarget, text: trimmed, token })
+    dispatch<InsertDetail>(INSERT_EVENT, { mode, target: resolvedTarget, text: payload, token })
 
     // No claimant (unmounted address, input disabled, mid-teardown) must not
     // strand the promise: settle false and drop the slot.

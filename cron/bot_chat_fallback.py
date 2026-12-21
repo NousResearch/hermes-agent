@@ -34,7 +34,11 @@ def _fallback(job: dict, resolve: Callable[..., Optional[dict]]) -> Optional[dic
     from cron.inbox import target_for
     from persistence_assembly import open_persistence, profile_scope
 
-    platform = resolve_target(open_persistence(profile_scope())).platform
+    store = open_persistence(profile_scope())
+    try:
+        platform = resolve_target(store).platform
+    finally:
+        store.close()
     home = resolve(job, platform) if platform else None
     return home or target_for(job, lambda: resolve(job, "origin"))
 

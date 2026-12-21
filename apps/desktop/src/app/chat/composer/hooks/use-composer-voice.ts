@@ -529,6 +529,24 @@ export function useComposerVoice({
       return reportRefusedSubscription(error, refused)
     }
 
+    // A restart is due: it runs only on the call's own agent. When the composer resolves to
+    // another one by now, the call ends instead of continuing on that agent's settings.
+    let onPinnedAgent = false
+    retainVoiceAction(
+      voiceActionHost,
+      () => {
+        onPinnedAgent = true
+      },
+      undefined,
+      pin
+    )()
+
+    if (!onPinnedAgent) {
+      setVoiceConversationActive(false)
+
+      return true
+    }
+
     autoRefusedRef.current = [...autoRefusedRef.current, refused]
     const next = autoFallbackMode(status, autoRefusedRef.current)
     notify({
@@ -649,6 +667,7 @@ export function useComposerVoice({
     onAuthFallback: noteAuthFallback,
     onFatalError: () => setVoiceConversationActive(false),
     onReconnect: callAgain,
+    callOwner: () => callOwnerRef.current?.resolved ?? null,
     onInterrupt,
     onStartFailed: fallBackFromRefusedEngine,
     onStopWord: () => setVoiceConversationActive(false),

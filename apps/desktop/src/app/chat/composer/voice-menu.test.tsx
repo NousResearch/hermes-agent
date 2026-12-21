@@ -386,6 +386,19 @@ describe('VoiceEngineRows in a split of two agents (#137801)', () => {
       handoff.moveToB()
       await act(async () => rig.dictation?.resolve())
       expect(handoff.hook.result.current.voiceConversationActive).toBe(false)
+      cleanup()
+
+      // The owner resolves to B between the call's pin and its live session: the session (and so
+      // the whole call) is still A's.
+      rig.dictation = null
+      const sessions = rig.live.length
+      const pinned = pane()
+      act(() => {
+        pinned.hook.result.current.startConversation()
+        pinned.moveToB()
+      })
+      await waitFor(() => expect(rig.live.length).toBeGreaterThan(sessions))
+      expect(rig.live.at(-1)?.owner).toEqual(A)
     } finally {
       $voiceLiveOwnerStatuses.set({})
       $apiRequestScope.set({ connectionId: null, profile: null })

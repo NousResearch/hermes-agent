@@ -6,6 +6,8 @@ Covers:
 * ``SlackAdapter.connect`` wiring those handlers into the AsyncApp
 * Defensive wrapping: a plugin handler that raises does NOT take down
   the gateway and Slack still gets an ack.
+* Clicks from users outside the gateway's allowlist are acked but never
+  reach the plugin callback (same gate as the built-in buttons).
 """
 
 from __future__ import annotations
@@ -53,18 +55,17 @@ def _ensure_slack_mock() -> None:
         ("slack_sdk.web.async_client", slack_sdk.web.async_client),
     ]:
         sys.modules.setdefault(name, mod)
-    sys.modules.setdefault("aiohttp", MagicMock())
 
 
 _ensure_slack_mock()
 
-import plugins.platforms.slack.adapter as _slack_mod  # noqa: E402
+import plugins.platforms.slack.adapter as _slack_mod
 _slack_mod.SLACK_AVAILABLE = True
 
-from gateway.config import PlatformConfig  # noqa: E402
-from plugins.platforms.slack.adapter import SlackAdapter  # noqa: E402
+from gateway.config import PlatformConfig
+from plugins.platforms.slack.adapter import SlackAdapter
 
-from hermes_cli.plugins import (  # noqa: E402
+from hermes_cli.plugins import (
     PluginContext,
     PluginManager,
     PluginManifest,
@@ -187,7 +188,7 @@ def _connect_with_recording_app(
          patch.object(_slack_mod, "AsyncSocketModeHandler", return_value=MagicMock()), \
          patch.dict(os.environ, {"SLACK_APP_TOKEN": "xapp-fake"}), \
          patch("gateway.status.acquire_scoped_lock", return_value=(True, None)), \
-         patch("gateway.status.release_scoped_lock"), \
+         patch("gateway.status_scoped_locks.release_scoped_lock"), \
          patch("hermes_cli.plugins.get_plugin_manager", return_value=fake_mgr), \
          patch("asyncio.create_task"):
         result = asyncio.run(adapter.connect())
@@ -253,7 +254,7 @@ class TestSlackAdapterPluginActionWiring:
              patch.object(_slack_mod, "AsyncSocketModeHandler", return_value=MagicMock()), \
              patch.dict(os.environ, {"SLACK_APP_TOKEN": "xapp-fake"}), \
              patch("gateway.status.acquire_scoped_lock", return_value=(True, None)), \
-             patch("gateway.status.release_scoped_lock"), \
+             patch("gateway.status_scoped_locks.release_scoped_lock"), \
              patch("hermes_cli.plugins.get_plugin_manager",
                    side_effect=RuntimeError("plugins broken")), \
              patch("asyncio.create_task"):
@@ -263,3 +264,97 @@ class TestSlackAdapterPluginActionWiring:
         # Built-ins still wired even when plugin loader failed.
         action_ids = [aid for aid, _cb in registered_actions]
         assert "hermes_approve_once" in action_ids
+
+
+# ---------------------------------------------------------------------------
+# The wrapper applies the same clicker allowlist as the built-in buttons
+# ---------------------------------------------------------------------------
+
+
+def _wired_plugin_wrapper(adapter: SlackAdapter, cb):
+    """Wire ``cb`` through the adapter's real plugin-action path; return the Bolt listener."""
+    adapter._app = MagicMock()
+    mgr, ctx = _make_ctx("clicks_plugin")
+    ctx.register_slack_action_handler("plugin_btn", cb)
+    with patch("hermes_cli.plugins.get_plugin_manager", return_value=mgr):
+        adapter._register_plugin_action_handlers()
+    adapter._app.action.assert_called_once_with("plugin_btn")
+    return adapter._app.action.return_value.call_args.args[0]
+
+
+def _click(user_id: str) -> tuple[dict, dict]:
+    body = {"user": {"id": user_id, "name": "clicker"}, "channel": {"id": "C_ROOM"},
+            "team": {"id": "T_FAKE"}, "message": {"ts": "1.0"}}
+    return body, {"action_id": "plugin_btn", "value": "v-1"}
+
+
+class TestPluginActionClickerAuthorization:
+    """A plugin callback runs only for clickers the gateway's allowlist admits."""
+
+    @pytest.mark.parametrize("user_id", ["U_OUTSIDER", ""])
+    def test_clicker_outside_allowlist_is_acked_but_never_reaches_plugin(self, user_id):
+        adapter = SlackAdapter(PlatformConfig(enabled=True, token="xoxb-fake"))
+        adapter.set_authorization_check(lambda uid, _chat_type, _chat_id: uid == "U_OK")
+        calls: list = []
+
+        async def cb(ack, body, action):
+            calls.append((body, action))
+            await ack()
+
+        wrapped = _wired_plugin_wrapper(adapter, cb)
+        ack = AsyncMock()
+        asyncio.run(wrapped(ack, *_click(user_id)))
+        assert calls == []
+        ack.assert_awaited_once_with()
+
+    def test_allowlisted_clicker_reaches_plugin_with_original_body_and_action(self):
+        adapter = SlackAdapter(PlatformConfig(enabled=True, token="xoxb-fake"))
+        seen: list = []
+        adapter.set_authorization_check(
+            lambda uid, chat_type, chat_id: seen.append((uid, chat_type, chat_id)) or uid == "U_OK")
+        calls: list = []
+
+        async def cb(ack, body, action):
+            calls.append((body, action))
+            await ack("from plugin")
+
+        wrapped = _wired_plugin_wrapper(adapter, cb)
+        ack = AsyncMock()
+        body, action = _click("U_OK")
+        asyncio.run(wrapped(ack, body, action))
+        [(received_body, received_action)] = calls
+        assert received_body is body
+        assert received_action is action
+        assert seen == [("U_OK", "group", "C_ROOM")]
+        ack.assert_awaited_once_with("from plugin")
+
+    def test_env_allowlist_gates_plugin_clicks_without_a_gateway(self, monkeypatch):
+        monkeypatch.setenv("SLACK_ALLOWED_USERS", "U_OK")
+        adapter = SlackAdapter(PlatformConfig(enabled=True, token="xoxb-fake"))
+        calls: list = []
+
+        async def cb(ack, body, action):
+            calls.append(body["user"]["id"])
+
+        wrapped = _wired_plugin_wrapper(adapter, cb)
+        for uid in ("U_OUTSIDER", "U_OK"):
+            asyncio.run(wrapped(AsyncMock(), *_click(uid)))
+        assert calls == ["U_OK"]
+
+    def test_null_body_fields_do_not_break_the_gate(self):
+        """``user: null`` is refused and acked; ``message``/``channel: null`` still dispatch."""
+        adapter = SlackAdapter(PlatformConfig(enabled=True, token="xoxb-fake"))
+        adapter.set_authorization_check(lambda uid, _chat_type, _chat_id: uid == "U_OK")
+        calls: list = []
+
+        async def cb(ack, body, action):
+            calls.append((body.get("user") or {}).get("id"))
+
+        wrapped = _wired_plugin_wrapper(adapter, cb)
+        refused_ack = AsyncMock()
+        asyncio.run(wrapped(refused_ack, {"user": None}, {"action_id": "plugin_btn"}))
+        assert calls == []
+        refused_ack.assert_awaited_once_with()
+        asyncio.run(wrapped(AsyncMock(), {"user": {"id": "U_OK"}, "message": None, "channel": None},
+                            {"action_id": "plugin_btn"}))
+        assert calls == ["U_OK"]

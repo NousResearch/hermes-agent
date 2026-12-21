@@ -1,5 +1,8 @@
+import { agentPageHref } from '@/app/agent-settings/agent-page-route'
+import { translateNow } from '@/i18n'
 import type { NativeNotificationInput } from '@/store/native-notifications'
 import { dismissNotification, type NotificationInput, type NotificationKind, notify } from '@/store/notifications'
+import { requestRoute } from '@/store/recovery-requests'
 
 /**
  * Wire shape of a `notification.show` payload — the driver-agnostic
@@ -24,7 +27,68 @@ export interface AgentNoticePayload {
   ttl_ms?: null | number
   key?: string
   id?: string
+  /** Full text behind a short `text` (the low-disk auto-prune question): the toast's expandable body. */
+  detail?: string
+  /** On `notification.clear`, what ended (`NotificationClearPayload.scope`): `session` = this session no
+   *  longer needs it (it left the Nous route, or a free model suppresses it there); `account` = the account
+   *  recovered. Absent (an older gateway): the notice is withdrawn outright. */
+  scope?: 'account' | 'session' | null
 }
+
+/** Who raised (or withdrew) a notice: `backend` is the (connection, profile) scope key. */
+export interface NoticeOwner {
+  agent?: { connectionId: string; profile: string }
+  backend: string
+  sessionId: null | string
+}
+
+/** A scoped `notification.clear`: what ended, and whose frame said so. */
+export interface NoticeEnding {
+  owner: NoticeOwner
+  scope: 'account' | 'session'
+}
+
+// One toast per notice key is shown account-wide, so it can stand for many owners at once: per key, per
+// backend, the sessions whose `notification.show` raised it (a show without a session claims as NO_SESSION).
+// The toast is dismissed only when no owner remains. A session clear drops that one session (a session clear
+// naming no session drops nothing); an account clear drops every owner of ITS backend, never another
+// backend's; a replacement show of the same key only adds its owner. Entries live only while the toast does
+// (its onDismiss drops them: a clear, its ttl, the user closing it), so the map stays small.
+const NO_SESSION = '\u0000'
+const noticeOwners = new Map<string, Map<string, Set<string>>>()
+
+function claimNotice(id: string, owner: NoticeOwner | undefined): void {
+  const backends = noticeOwners.get(id) ?? new Map<string, Set<string>>()
+  const backend = owner?.backend ?? ''
+  const sessions = backends.get(backend) ?? new Set<string>()
+
+  sessions.add(owner?.sessionId || NO_SESSION)
+  backends.set(backend, sessions)
+  noticeOwners.set(id, backends)
+}
+
+/** Drop the claims `ending` withdraws; true when the notice still has an owner. */
+function releaseNotice(backends: Map<string, Set<string>>, { owner, scope }: NoticeEnding): boolean {
+  if (scope === 'account') {
+    backends.delete(owner.backend)
+  } else if (owner.sessionId) {
+    const sessions = backends.get(owner.backend)
+
+    sessions?.delete(owner.sessionId)
+
+    if (sessions?.size === 0) {
+      backends.delete(owner.backend)
+    }
+  }
+
+  return backends.size > 0
+}
+
+/** `credits.window_limit` (agent/credits_tracker.py CREDITS_WINDOW_LIMIT_KEY). */
+const WINDOW_LIMIT_KEY = 'credits.window_limit'
+
+/** `credits.window.<gauge id>`: a window plan's 90% heads-up (CREDITS_WINDOW_APPROACH_PREFIX). */
+const WINDOW_APPROACH_PREFIX = 'credits.window.'
 
 const LEVEL_TO_TOAST_KIND: Record<string, NotificationKind> = {
   error: 'error',
@@ -80,6 +144,12 @@ export function noticeAccent(payload: AgentNoticePayload | undefined): string | 
     return 'var(--ui-green)'
   }
 
+  // A window plan's 90% heads-up (`credits.window.<id>`, agent/credits_tracker.py): orange, like the
+  // credits gauge past 75%.
+  if (payload?.key?.startsWith(WINDOW_APPROACH_PREFIX)) {
+    return 'var(--ui-orange)'
+  }
+
   const frac = usageFraction(payload?.text)
 
   if (frac === null) {
@@ -108,10 +178,15 @@ export function noticeAccent(payload: AgentNoticePayload | undefined): string | 
  *   REPLACES the prior toast — the credits 50→75→90 line escalates in place
  *   instead of stacking, and a key-matched `notification.clear` can dismiss it.
  */
-export function noticeToToast(payload: AgentNoticePayload | undefined): NotificationInput | null {
+export function noticeToToast(
+  payload: AgentNoticePayload | undefined,
+  agent?: NoticeOwner['agent']
+): NotificationInput | null {
   const text = payload?.text?.trim()
 
-  if (!text) {
+  // A window plan's limit line is said by the refused turn's error card (same
+  // sentence, with Open billing / Retry at reset); a toast would say it twice.
+  if (!text || payload?.key === WINDOW_LIMIT_KEY) {
     return null
   }
 
@@ -123,7 +198,15 @@ export function noticeToToast(payload: AgentNoticePayload | undefined): Notifica
   // status line that reads fine, but the toast follows the title-plus-description
   // convention (Sonner/shadcn): the primary status is the message and the detail
   // drops to a muted second line, instead of inlining a `·` separator.
-  const [primary, meta] = splitMeta(stripGlyph(text))
+  // Kept startup warnings are plain lines, including those queued before an upgrade.
+  // Only adapt the known cadence template; never run a command or derive a route from its text.
+  const review =
+    payload?.key?.startsWith('startup-warning.') && !payload.detail
+      ? /^(Plugin update for (\S+) needs your review; nothing was changed\.) Run `(hermes plugins update \2)` in a terminal\. \(([\s\S]*)\)$/.exec(
+          text
+        )
+      : null
+  const [primary, meta] = splitMeta(review?.[1] ?? stripGlyph(text))
 
   return {
     // Icon + text tint by usage band (muted → orange → red); undefined keeps
@@ -135,7 +218,17 @@ export function noticeToToast(payload: AgentNoticePayload | undefined): Notifica
     id: payload?.key || payload?.id,
     kind: LEVEL_TO_TOAST_KIND[payload?.level ?? 'info'] ?? 'info',
     message: primary,
-    meta
+    ...(review ? { detail: `${review[4]}\n\n${review[3]}` } : {}),
+    ...(review && agent
+      ? {
+          action: {
+            label: translateNow('connectorsPage.dialog.openPlugins'),
+            onClick: () => requestRoute(agentPageHref(agent, { kind: 'collection', collection: 'plugins' }))
+          }
+        }
+      : {}),
+    meta,
+    ...(payload?.detail?.trim() ? { detail: payload.detail.trim() } : {})
   }
 }
 
@@ -154,30 +247,64 @@ export function splitMeta(text: string): [primary: string, meta: string | undefi
   return [text.slice(0, at), text.slice(at + 3) || undefined]
 }
 
-/** Render a `notification.show` notice as a toast (no-op when it has no text). */
-export function showAgentNotice(payload: AgentNoticePayload | undefined): void {
-  const toast = noticeToToast(payload)
+/** Render a `notification.show` notice as a toast (no-op when it has no text); `owner` is the raising session. */
+export function showAgentNotice(payload: AgentNoticePayload | undefined, owner?: NoticeOwner): void {
+  const toast = noticeToToast(payload, owner?.agent)
 
-  if (toast) {
-    notify(toast)
+  if (!toast) {
+    return
   }
+
+  // Identical queued updates have the same text-derived key across machines, but distinct destinations.
+  const id = toast.action && owner ? `${toast.id}:plugins:${owner.backend}` : toast.id
+
+  if (!id) {
+    notify(toast)
+
+    return
+  }
+
+  claimNotice(id, owner)
+  notify({ ...toast, id, onDismiss: () => noticeOwners.delete(id) })
 }
 
 /**
- * Dismiss the toast a `notification.clear` targets. The clear only ever names a
- * `key`, which we used as the toast id, so this is a key-matched dismissal.
+ * Withdraw what a `notification.clear` ended (the notice `key` is the toast
+ * id). `ending` absent (an older gateway's unscoped clear): dismiss outright.
+ * Scoped: drop the claims it names, and dismiss once no owner remains.
  */
-export function clearAgentNotice(key: string | undefined): void {
-  if (key) {
-    dismissNotification(key)
+export function clearAgentNotice(key: string | undefined, ending?: NoticeEnding): void {
+  if (!key || (ending?.scope === 'session' && !ending.owner.sessionId)) {
+    return
   }
+
+  if (key.startsWith('startup-warning.')) {
+    for (const id of noticeOwners.keys()) {
+      if (id.startsWith(`${key}:plugins:`)) {
+        withdrawNotice(id, ending)
+      }
+    }
+  }
+  withdrawNotice(key, ending)
 }
 
-// Only these two credit notices are urgent enough to break through as a native
-// OS notification (when Hermes is backgrounded). The escalating usage line
+function withdrawNotice(key: string, ending?: NoticeEnding): void {
+  const backends = noticeOwners.get(key)
+
+  if (ending && backends && releaseNotice(backends, ending)) {
+    return
+  }
+
+  noticeOwners.delete(key) // also on the toast's onDismiss; a clear for a toast already gone has no hook to run
+  dismissNotification(key)
+}
+
+// Only these credit notices are urgent enough to break through as a native OS
+// notification (when Hermes is backgrounded): access paused, a window plan's
+// limit reached, and access restored. The escalating usage line
 // (`credits.usage`) and the grant-spent notice stay in-app toasts only — they
 // aren't worth interrupting the user's OS for.
-const NATIVE_NOTICE_KEYS = new Set(['credits.depleted', 'credits.restored'])
+const NATIVE_NOTICE_KEYS = new Set(['credits.depleted', WINDOW_LIMIT_KEY, 'credits.restored'])
 
 /**
  * Map a notice to a native OS notification input, or `null` when it isn't one of

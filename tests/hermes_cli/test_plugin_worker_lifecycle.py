@@ -4,8 +4,8 @@ from __future__ import annotations
 import pytest
 
 from tests.hermes_cli.plugin_worker_support import (
-    plugin_world as plugin_world,
-    isolated_python as isolated_python,
+    plugin_world as plugin_world,  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
+    isolated_python as isolated_python,  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
 )
 
 
@@ -54,7 +54,7 @@ def test_declaration_consent_admission_and_resync(plugin_world, monkeypatch, cap
     import subprocess
     python = world.selected() / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     result = subprocess.run([str(python), "-I", "-c", "import plugin_proof_dep; assert plugin_proof_dep.__version__ == '2.0'"],
-                            capture_output=True, text=True, timeout=30)
+                            capture_output=True, text=True, timeout=30, check=False)
     assert result.returncode == 0, result.stderr
 
 
@@ -111,7 +111,7 @@ def test_active_reinstall_does_not_overwrite_a_later_disable(plugin_world, monke
     second = version(origin, pin="2.0")
     watched = [world.home / "config.yaml", paths.runtime_facts_path()]
     acknowledged = {}
-    def disable_after_publication(*args):
+    def disable_after_publication(*args, **kwargs):
         world.command("disable", name="plugin-worker-proof")
         acknowledged.update({path: path.read_bytes() for path in watched})
     monkeypatch.setattr(plugins_cmd, "_display_after_install", disable_after_publication)
@@ -278,3 +278,60 @@ def test_concurrent_commands_keep_acknowledged_enables(plugin_world, sibling_pro
             if process.poll() is None:
                 process.kill()
             process.communicate(timeout=10)
+
+
+def test_install_enable_waits_out_another_process_default_plugin_pass(plugin_world, monkeypatch):
+    """A fresh home's detached default-plugins installer enables what it installs while it holds the
+    installer lock. A user's `plugins install --enable` meanwhile waits for that pass, then enables on
+    top of it, instead of being refused because the installer's enable changed the selection it read."""
+    import os
+    from pathlib import Path
+    import shutil
+    import subprocess
+    import sys
+    from hermes_cli import plugins_cmd
+    from pm.environments import dependency_home_root
+    from tests.hermes_cli.plugin_worker_support import worker_command
+
+    world = plugin_world
+    left, left_revision = world.origin(name="race-left", dependency="plugin-proof-dep")
+    world.command("install", identifier=left.as_uri(), ref=left_revision, no_enable=True, allow_removed=True)
+    right, right_revision = world.origin(name="race-right", dependency="plugin-proof-other")
+    checkout = Path(__file__).resolve().parents[2]
+    command = worker_command(checkout / "pm/worker.py", shutil.which("uv"), sys.executable,
+                             runtime_python=world.runtime_python)
+    go = world.root / "installer-go"
+    installer = subprocess.Popen([sys.executable, "-I", "-B", "-c", (
+        "import sys, time; from pathlib import Path; "
+        f"sys.path.insert(0, {str(checkout)!r}); from pm import client, paths; "
+        f"paths.repo_root = lambda: Path({str(world.core)!r}); "
+        f"paths.lockfile_path = lambda: Path({str(world.root / 'lock.json')!r}); "
+        f"client.runtime_command = lambda worker, **kwargs: {command!r}\n"
+        "from hermes_cli.default_plugins import installer_lock\n"
+        "from hermes_cli.plugins_cmd import _set_plugin_enabled\n"
+        "from pm.environments import dependency_home_root\n"
+        "with installer_lock(30):\n"
+        "    print(dependency_home_root(), flush=True)\n"
+        "    deadline = time.monotonic() + 3\n"
+        f"    while not Path({str(go)!r}).exists() and time.monotonic() < deadline:\n"
+        "        time.sleep(0.02)\n"
+        "    _set_plugin_enabled('race-left', enable=True, unless_disabled=True)\n"
+    )], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, "HERMES_HOME": str(world.home)})
+    try:
+        assert installer.stdout.readline().strip() == str(dependency_home_root()), installer.stderr.read()
+        version = plugins_cmd._plugin_selection_version
+
+        def versioned_while_the_installer_runs():
+            read = version()
+            go.touch()  # the installer enables its plugin now: after this read, unless the read waited for it
+            installer.wait(60)
+            return read
+        monkeypatch.setattr(plugins_cmd, "_plugin_selection_version", versioned_while_the_installer_runs)
+        world.command("install", identifier=right.as_uri(), ref=right_revision, enable=True, yes_deps=True,
+                      allow_removed=True)
+        assert installer.returncode == 0, installer.stderr.read()
+        assert set(world.enabled()) == {"race-left", "race-right"}
+    finally:
+        if installer.poll() is None:
+            installer.kill()
+        installer.communicate(timeout=10)

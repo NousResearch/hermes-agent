@@ -71,7 +71,7 @@ class TestCredentialPoolSeedsFromDotEnv:
         _write_env_file(isolated_hermes_home, DEEPSEEK_API_KEY="sk-dotenv-only-12345")
         assert "DEEPSEEK_API_KEY" not in os.environ
 
-        from agent.credential_pool import _seed_from_env
+        from agent.credential_pool.seeding import _seed_from_env
         entries = []
         changed, active_sources = _seed_from_env("deepseek", entries)
 
@@ -86,7 +86,7 @@ class TestCredentialPoolSeedsFromDotEnv:
 
     def test_empty_dotenv_no_entries(self, isolated_hermes_home):
         """No .env file, no env vars → no entries seeded (and no crash)."""
-        from agent.credential_pool import _seed_from_env
+        from agent.credential_pool.seeding import _seed_from_env
         entries = []
         changed, active_sources = _seed_from_env("deepseek", entries)
         assert changed is False
@@ -102,7 +102,7 @@ class TestCredentialPoolSeedsFromDotEnv:
         _write_env_file(isolated_hermes_home, DEEPSEEK_API_KEY="sk-dotenv-fresh")
         monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-env-stale-xyz")
 
-        from agent.credential_pool import _seed_from_env
+        from agent.credential_pool.seeding import _seed_from_env
         entries = []
         changed, _ = _seed_from_env("deepseek", entries)
 
@@ -193,7 +193,7 @@ class TestAuthCredentialPoolFallback:
 
         from hermes_cli.auth import _resolve_api_key_provider_secret
         with patch("agent.credential_pool.load_pool", return_value=mock_pool):
-            key, source = _resolve_api_key_provider_secret(
+            key, _source = _resolve_api_key_provider_secret(
                 provider_id="deepseek",
                 pconfig=_make_pconfig(),
             )
@@ -251,7 +251,7 @@ class TestAnthropicEnvAuthTypeClassification:
     """
 
     def _seed(self, env_var, token):
-        from agent.credential_pool import _seed_from_env
+        from agent.credential_pool.seeding import _seed_from_env
         entries = []
         _seed_from_env("anthropic", entries)
         # The seeded entry whose label is the env var we wrote.

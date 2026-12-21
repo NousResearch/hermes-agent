@@ -158,7 +158,7 @@ def run_reported_turn(argv: list, *, env: MutableMapping[str, str], report_path:
 @contextlib.contextmanager
 def bind_quiet_session_key(session_id: str):
     """Bind the approval/session key to *this* quiet session for the enclosing ``with`` block."""
-    from tools.approval_context import reset_current_session_key, set_current_session_key
+    from approval.context import reset_current_session_key, set_current_session_key
 
     token = set_current_session_key(session_id or "default")
     try:
@@ -184,7 +184,7 @@ def quiet_notify_linger_seconds() -> float:
     pass, so a stuck ``notify_on_complete`` child cannot stack round-after-round waits on top of the
     finalize re-wait (pre-fix worst case: 8 rounds x 600s + 600s).
     """
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     return ProcessRegistry._oneshot_completion_wait_seconds()
 
@@ -194,6 +194,7 @@ def continue_quiet_notify_completions(
     run_turn: Callable[[str], Any],
     *,
     owns_event=None,
+    include_delegations: bool = True,
     max_rounds: int = _MAX_QUIET_NOTIFY_ROUNDS,
     linger_budget: float | None = None,
 ) -> Any:
@@ -203,10 +204,12 @@ def continue_quiet_notify_completions(
     loop shares ONE linger budget (default: ``terminal.oneshot_completion_wait_seconds``) — a
     process that times out is waited on no further this run: after the current round's drained
     texts run, the loop stops (the finalize linger still covers it once, bounded, via the
-    budget handshake below).
+    budget handshake below). ``include_delegations=False`` (passed by a gateway-backed viewer)
+    leaves queued delegation results and the ledger replay to the gateway that owns them; local
+    process completions are still drained.
     """
-    from tools.process_registry import process_registry
-    from tools.async_delegation import claim_event_delivery, complete_event_delivery
+    from terminal_backends.process_registry import process_registry
+    from agent.subagents.background import claim_event_delivery, complete_event_delivery
 
     last: Any = None
     key = session_id or ""
@@ -216,7 +219,9 @@ def continue_quiet_notify_completions(
     for _ in range(max_rounds):
         wait = process_registry.wait_for_pending_completions(None, timeout=max(deadline - time.monotonic(), 0.0))
         drained = []
-        for event, text in process_registry.drain_notifications(session_key=key, owns_event=owns_event):
+        for event, text in process_registry.drain_notifications(
+            session_key=key, owns_event=owns_event, include_delegations=include_delegations,
+        ):
             # Durable async_delegation events carry a delivery ledger: without the
             # claim/complete handshake the row stays delivery_state='pending' and
             # restore_undelivered_completions re-queues it on the next process start,
@@ -243,24 +248,3 @@ def continue_quiet_notify_completions(
         if not texts:
             return last
     return last
-
-
-def adopt_unanswered_turn(cli: Any, query: Any, environ: MutableMapping[str, str] = os.environ) -> bool:
-    """A dispatcher's re-run of a failed delivery turn resumes the DM its first attempt already
-    persisted instead of appending it again. Returns True when the tail row was adopted.
-
-    The failed attempt's turn-start persist left the DM as the transcript's unanswered tail row. A
-    fresh process cannot know that by itself (``_DB_PERSISTED_MARKER`` is in-process only), and
-    inferring it from an identical tail alone would swallow a person's deliberate re-send — so the
-    dispatcher must say so with ``tools.bot_relay.RESUME_UNANSWERED_TURN_ENV``, consumed (popped) here
-    before the turn so tool subprocesses never inherit it. Which row counts as the unanswered DM, and
-    how it is re-staged as ``_pending_cli_user_message``, is shared with the in-process peer-DM lane
-    (``agent.session_persistence.adopt_unanswered_turn``, #115325).
-    """
-    from tools.bot_relay import RESUME_UNANSWERED_TURN_ENV
-
-    if environ.pop(RESUME_UNANSWERED_TURN_ENV, None) != "1":
-        return False
-    from agent.session_persistence import adopt_unanswered_turn as _adopt_tail
-
-    return _adopt_tail(getattr(cli, "conversation_history", None) or [], query, cli.agent)

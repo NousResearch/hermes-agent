@@ -16,7 +16,8 @@ import {
   postTrainBillingState,
   postTrainSubscriptionState,
   todayBillingState,
-  todaySubscriptionState
+  todaySubscriptionState,
+  windowFixtures
 } from './fixtures.test-util'
 import { buildManageSubscriptionUrl, deriveBillingView, formatMonthlyCreditsDelta } from './use-billing-state'
 
@@ -60,6 +61,136 @@ function monthlyCapRowForSpent(spent: string) {
   return view.usageRows.find(row => row.id === 'monthly_cap')
 }
 
+// The account setting rides on billing.state; `credits_pay` (setting on AND a top-up balance left) rides on
+// plan_usage, which the page reads from subscription.state first.
+function withKeepGoing(
+  { billing, subscription }: (typeof windowFixtures)['window-low'],
+  { credits_pay, keep_going_on_credits }: { credits_pay: boolean; keep_going_on_credits: boolean }
+) {
+  const planUsage = subscription.ok ? subscription.data.plan_usage : null
+
+  if (!billing.ok || !subscription.ok || !planUsage) {
+    throw new Error('window fixtures are ok and carry plan_usage')
+  }
+
+  return [
+    okBilling({ ...billing.data, keep_going_on_credits, plan_usage: { ...planUsage, credits_pay } }),
+    okSubscription({ ...subscription.data, plan_usage: { ...planUsage, credits_pay } })
+  ] as const
+}
+
+describe('deriveBillingView (usage-window plans)', () => {
+  it('replaces the subscription credits row with today / week / month / large-model gauges', () => {
+    const fixture = windowFixtures['window-healthy']
+    const view = deriveBillingView(fixture.billing, fixture.subscription)
+
+    expect(view.usageRows.map(row => row.id)).toEqual([
+      'window_day',
+      'window_week',
+      'window_month',
+      'window_top_tier',
+      'topup_credits'
+    ])
+    expect(view.usageRows[0]).toMatchObject({
+      bar: { state: 'ok', tone: 'window' },
+      title: 'Today',
+      value: '24% used'
+    })
+    // Fixture clocks are captured at import, so allow the boundary tick (7h → 6h, 4d 1h → 4d).
+    expect(view.usageRows[0]?.caption).toMatch(/^Resets in [67]h$/)
+    expect(view.usageRows[0]?.bar?.value).toBeCloseTo(0.24)
+    expect(view.usageRows[1]).toMatchObject({ title: 'This week', value: '7% used' })
+    expect(view.usageRows[1]?.caption).toMatch(/^Resets in 4d( 1h)?$/)
+    expect(view.usageRows[2]).toMatchObject({ title: 'This month', value: '3% used' })
+    expect(view.usageRows[2]?.caption).toMatch(/^Resets in (18|17)d/)
+    expect(view.usageRows[3]).toMatchObject({ title: 'Large models (monthly)', value: '0% used' })
+    expect(JSON.stringify(view.usageRows.slice(0, 4))).not.toMatch(/\$/)
+  })
+
+  it('shows no month row when the server sends no month gauge (older portal)', () => {
+    const fixture = windowFixtures['window-low']
+    const view = deriveBillingView(fixture.billing, fixture.subscription)
+
+    expect(view.usageRows.map(row => row.id)).toEqual(['window_day', 'window_week', 'window_top_tier', 'topup_credits'])
+  })
+
+  it('colours a running-down window yellow then red, and names an exhausted large-model allowance', () => {
+    const fixture = windowFixtures['window-low']
+    // What the server sends with Keep going on credits on and a top-up balance left.
+    const view = deriveBillingView(...withKeepGoing(fixture, { credits_pay: true, keep_going_on_credits: true }))
+
+    expect(view.usageRows[0]).toMatchObject({ bar: { state: 'danger' }, value: '88% used' })
+    expect(view.usageRows[1]).toMatchObject({ bar: { state: 'warn' }, value: '59% used' })
+    expect(view.usageRows[2]).toMatchObject({
+      bar: { state: 'danger', value: 1 },
+      caption: 'Monthly allowance used up, credits cover the rest',
+      value: '100% used'
+    })
+  })
+
+  it('never says credits cover a used-up large-model allowance unless Keep going on credits is known on', () => {
+    const fixture = windowFixtures['window-low']
+
+    // Off, and unknown (a member, or an older portal: the setting is not sent).
+    for (const keep_going_on_credits of [false, null]) {
+      const billing = fixture.billing?.ok
+        ? { ...fixture.billing, data: { ...fixture.billing.data, keep_going_on_credits } }
+        : fixture.billing
+
+      const view = deriveBillingView(billing, fixture.subscription)
+
+      expect(view.usageRows[2]?.caption).toBe('Monthly allowance used up, other included models still work')
+    }
+  })
+
+  it('never says credits cover a used-up large-model allowance when no top-up balance is left', () => {
+    const fixture = windowFixtures['window-low']
+    // Keep going on credits is on, but the balance is $0: the server answers credits_pay false.
+    const view = deriveBillingView(...withKeepGoing(fixture, { credits_pay: false, keep_going_on_credits: true }))
+
+    expect(view.usageRows[2]?.caption).toBe('Monthly allowance used up, other included models still work')
+  })
+
+  it('captions every gauge as paused when the renewal payment failed', () => {
+    const fixture = windowFixtures['window-paused']
+    const view = deriveBillingView(fixture.billing, fixture.subscription)
+
+    for (const row of view.usageRows.slice(0, 3)) {
+      expect(row.caption).toBe('Paused: subscription payment failed')
+    }
+  })
+
+  it('a pause for any other reason does not claim a payment failed', () => {
+    const fixture = windowFixtures['window-paused']
+    const billing = fixture.billing.ok ? fixture.billing.data : undefined
+    const subscription = fixture.subscription.ok ? fixture.subscription.data : undefined
+    const planUsage = { ...billing!.plan_usage!, paused_reason: 'unknown' }
+
+    const view = deriveBillingView(
+      okBilling({ ...billing!, plan_usage: planUsage }),
+      okSubscription({ ...subscription!, plan_usage: planUsage })
+    )
+
+    for (const row of view.usageRows.slice(0, 3)) {
+      expect(row.caption).toBe('Paused: see Billing in the Portal')
+    }
+  })
+
+  it('names the window plan on the Usage section, and nothing on a credit-grant plan', () => {
+    const win = windowFixtures['window-healthy']
+    expect(deriveBillingView(win.billing, win.subscription).usagePlanName).toBe('Window Plan')
+    expect(
+      deriveBillingView(okBilling(todayBillingState), okSubscription(todaySubscriptionState)).usagePlanName
+    ).toBeUndefined()
+  })
+
+  it('keeps the dollar subscription row for a credit-grant plan (no plan_usage window)', () => {
+    const view = deriveBillingView(okBilling(todayBillingState), okSubscription(todaySubscriptionState))
+
+    expect(view.usageRows.map(row => row.id)).toEqual(['subscription_credits', 'topup_credits', 'monthly_cap'])
+  })
+})
+
 describe('deriveBillingView', () => {
   it.each(['zh', 'zh-hant'] as const)(
     'localizes every billing fixture in %s without changing status, amounts or control policy',
@@ -73,8 +204,7 @@ describe('deriveBillingView', () => {
         expect(view.summary[0].label).not.toBe(english.summary[0].label)
         expect(view.usageRows.map(row => row.id)).toEqual(english.usageRows.map(row => row.id))
         expect(view.usageRows.map(row => row.bar?.value)).toEqual(english.usageRows.map(row => row.bar?.value))
-        expect(view.topupRow?.chips).toEqual(english.topupRow?.chips)
-        expect(view.topupRow?.action?.disabled).toEqual(english.topupRow?.action?.disabled)
+        expect(view.topupRow?.action?.url).toEqual(english.topupRow?.action?.url)
         expect(view.plan?.tierName).toEqual(english.plan?.tierName)
         expect(view.plan?.price).toEqual(english.plan?.price)
 
@@ -85,7 +215,7 @@ describe('deriveBillingView', () => {
       }
 
       const free = deriveBillingView(
-        okBilling({ ...loggedOutBillingState, free_tier: true }),
+        okBilling({ ...loggedOutBillingState, free_tier_account: true }),
         okSubscription(loggedOutSubscriptionState),
         b
       )
@@ -154,27 +284,34 @@ describe('deriveBillingView', () => {
     }
   )
 
-  it('derives the deployed-today shape with fail-open disabled charge controls', () => {
+  it('derives the deployed-today shape with enabled portal hand-offs', () => {
     const view = deriveBillingView(okBilling(todayBillingState), okSubscription(todaySubscriptionState))
 
     expect(view.status).toBe('normal')
-    expect(view.summary).toContainEqual({ label: 'Balance', value: '$996.47' })
-    expect(view.summary).toContainEqual({ label: 'Plan', value: 'Ultra · $200/mo' })
-    expect(view.topupRow?.chips).toBeUndefined()
+    expect(view.summary).toContainEqual({ id: 'balance', label: 'Balance', value: '$996.47' })
+    expect(view.summary).toContainEqual({ id: 'plan', label: 'Plan', value: 'Ultra · $200/mo' })
+    expect(view.notice).toBeUndefined()
+    expect(view.topupRow).toMatchObject({
+      action: { label: 'Buy credits', url: 'https://portal.nousresearch.com/billing' }
+    })
     expect(view.refillRow).toMatchObject({
-      action: { label: 'Manage' },
-      manageInApp: true,
+      action: { label: 'Manage', url: 'https://portal.nousresearch.com/billing' },
       pill: { label: 'Enabled', tone: 'primary' }
     })
     expect(view.usageRows.map(row => row.id)).toEqual(['subscription_credits', 'topup_credits', 'monthly_cap'])
   })
 
-  it('derives the post-train shape with card provenance, presets, and denominated usage bars', () => {
+  it('derives the post-train shape with card provenance, portal links, and denominated usage bars', () => {
     const view = deriveBillingView(okBilling(postTrainBillingState), okSubscription(postTrainSubscriptionState))
 
     expect(view.status).toBe('normal')
-    expect(view.paymentRow?.value).toBe('Visa •••• 4242 - subscription card')
-    expect(view.topupRow?.chips?.map(chip => chip.label)).toEqual(['$25', '$50', '$100'])
+    expect(view.paymentRow).toMatchObject({
+      action: { label: 'Manage', url: 'https://portal.nousresearch.com/billing' },
+      value: 'Visa •••• 4242 - subscription card'
+    })
+    expect(view.topupRow).toMatchObject({
+      action: { label: 'Buy credits', url: 'https://portal.nousresearch.com/billing' }
+    })
     expect(view.plan?.link?.url).toBe('https://portal.nousresearch.com/manage-subscription?org_id=org_123')
     expect(view.usageRows.find(row => row.id === 'subscription_credits')).toMatchObject({
       bar: { value: 0.4 },
@@ -182,7 +319,7 @@ describe('deriveBillingView', () => {
     })
   })
 
-  it('points divergent auto-refill cards at the portal for reconciliation', () => {
+  it('sends distinct auto-refill cards to the portal without an in-app editor', () => {
     const view = deriveBillingView(
       okBilling({
         ...todayBillingState,
@@ -194,45 +331,58 @@ describe('deriveBillingView', () => {
       okSubscription(todaySubscriptionState)
     )
 
-    expect(view.refillRow?.caption).toContain('Mastercard ••4444')
-    expect(view.refillRow?.caption).toContain('reconcile')
-    expect(view.refillRow?.action).toEqual({
-      label: 'Reconcile ↗',
-      url: 'https://portal.nousresearch.com/billing'
+    expect(view.refillRow).toMatchObject({
+      action: { label: 'Manage', url: 'https://portal.nousresearch.com/billing' },
+      pill: { label: 'Enabled', tone: 'primary' }
     })
   })
 
-  it('degrades safely when a divergent auto-refill card has no display details', () => {
+  it('offers enabled portal links instead of a false no-payment-method warning', () => {
+    const fixture = billingDevFixtures['no-card']
+    const view = deriveBillingView(fixture.billing, fixture.subscription)
+
+    expect(view.notice).toBeUndefined()
+    expect(view.topupRow).toMatchObject({
+      action: { label: 'Buy credits', url: 'https://portal.nousresearch.com/billing' },
+      description: 'A single charge on your card, added to your balance today.'
+    })
+    expect(view.paymentRow).toMatchObject({
+      action: { label: 'Manage payment method', url: 'https://portal.nousresearch.com/billing' }
+    })
+    expect(view.paymentRow?.value).toBeUndefined()
+    expect(view.refillRow).toMatchObject({
+      action: { label: 'Manage', url: 'https://portal.nousresearch.com/billing' }
+    })
+  })
+
+  it('shows a Link payment method without claiming nothing is on file', () => {
     const view = deriveBillingView(
       okBilling({
         ...todayBillingState,
-        auto_reload: {
-          ...todayBillingState.auto_reload,
-          card: { kind: 'distinct', payment_method_id: 'pm_1', brand: null, last4: null }
-        }
+        card: null,
+        payment_method: { email: 'ada@example.com', kind: 'link', resolved_via: null }
       }),
       okSubscription(todaySubscriptionState)
     )
 
-    expect(view.refillRow?.caption).toContain('a different card')
-    expect(view.refillRow?.caption).not.toContain('null')
-    expect(view.refillRow?.action?.url).toBe('https://portal.nousresearch.com/billing')
+    expect(view.notice).toBeUndefined()
+    expect(view.paymentRow?.value).toBe('Link · ada@example.com')
+    expect(view.paymentRow?.action).toEqual({
+      label: 'Manage',
+      url: 'https://portal.nousresearch.com/billing'
+    })
   })
 
-  it('keeps buy credit controls visible but disabled when no card is on file', () => {
-    const fixture = billingDevFixtures['no-card']
-    const view = deriveBillingView(fixture.billing, fixture.subscription)
-    const buyCredits = view.topupRow
+  it('falls back to the known Portal billing URL when billing.portal_url is null', () => {
+    const view = deriveBillingView(
+      okBilling({ ...todayBillingState, portal_url: null }),
+      okSubscription(todaySubscriptionState)
+    )
 
-    expect(buyCredits).toMatchObject({
-      action: { disabled: true, label: 'Buy' },
-      // The no-card blocker is explained once by the page-level notice, not
-      // duplicated (emoji and all) into the row description.
-      description: 'A single charge on your card, added to your balance today.'
-    })
-    expect(buyCredits?.chips?.map(chip => chip.disabled)).toEqual([true, true, true])
-    // The page still leads with the warn banner naming the blocker + fix.
-    expect(view.notice).toMatchObject({ title: 'No payment method on file', tone: 'warn' })
+    expect(view.notice).toBeUndefined()
+    expect(view.topupRow?.action?.url).toBe('https://portal.nousresearch.com/billing')
+    expect(view.paymentRow?.action?.url).toBe('https://portal.nousresearch.com/billing')
+    expect(view.refillRow?.action?.url).toBe('https://portal.nousresearch.com/billing')
   })
 
   it('derives a calm logged-out card with no account or usage rows', () => {
@@ -265,7 +415,7 @@ describe('deriveBillingView', () => {
     // A free-tier install is logged_in:false, so this branch must win — otherwise
     // the generic "connect your account" notice sends the user to the portal.
     const view = deriveBillingView(
-      okBilling({ ...loggedOutBillingState, free_tier: true, free_tier_model: 'nous/welcome' }),
+      okBilling({ ...loggedOutBillingState, free_tier_account: true, free_tier_model: 'nous/welcome' }),
       okSubscription(loggedOutSubscriptionState)
     )
 
@@ -273,9 +423,9 @@ describe('deriveBillingView', () => {
     expect(view.notice).toMatchObject({ title: "You're on the Nous free tier", tone: 'info' })
     expect(view.notice?.action?.label).toBe('Sign in')
     expect(view.summary).toEqual([
-      { label: 'Plan', value: 'Free tier' },
-      { label: 'Model', value: 'nous/welcome' },
-      { label: 'Connectors', tone: 'primary', value: 'Included' }
+      { id: 'plan', label: 'Plan', value: 'Free tier' },
+      { id: 'model', label: 'Model', value: 'nous/welcome' },
+      { id: 'connectors', label: 'Connectors', tone: 'primary', value: 'Included' }
     ])
     expect(view.plan).toMatchObject({ tierName: 'Nous · free tier' })
     expect(view.plan?.action).toBeUndefined()

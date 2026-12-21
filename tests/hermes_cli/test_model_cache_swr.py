@@ -126,9 +126,13 @@ class TestProviderModelsSWR:
             }), encoding="utf-8")
             os.utime(auth_path, ns=(mtime_ns, mtime_ns))
 
+        def seed(models):
+            fp = mod._credential_fingerprint("openai-codex")
+            mod._store_cache_entry("openai-codex", mod._cache_entry(fp, models))
+
         write_auth(jwt("account-a", "user-a", "first"), 0, 1_000_000_000)
         astra_models = ["gpt-6-astra", "gpt-6-astra-900k"]
-        mod.update_provider_cache_entry("openai-codex", astra_models)
+        seed(astra_models)
 
         # Routine OAuth rotation and pool counters rewrite auth.json, but the
         # account-scoped catalog is still authoritative for the same principal.
@@ -143,7 +147,7 @@ class TestProviderModelsSWR:
             assert mod.cached_provider_model_ids("openai-codex", non_blocking=True) == []
         spawn.assert_called_once_with("openai-codex")
 
-        mod.update_provider_cache_entry("openai-codex", astra_models)
+        seed(astra_models)
         write_auth(jwt("account-b", "user-b", "new-account"), 0, 4_000_000_000)
         with patch.object(mod, "_spawn_swr_refresh") as spawn:
             assert mod.cached_provider_model_ids("openai-codex", non_blocking=True) == []
@@ -152,11 +156,64 @@ class TestProviderModelsSWR:
         # An expired token only ever yields the static fallback (no Astra); the refresh to a live
         # token for the same principal must bust that row instead of serving it for the whole TTL.
         write_auth(jwt("account-b", "user-b", "stale", exp=time.time() - 60), 0, 5_000_000_000)
-        mod.update_provider_cache_entry("openai-codex", ["gpt-5.6-sol"])
+        seed(["gpt-5.6-sol"])
         write_auth(jwt("account-b", "user-b", "fresh", exp=time.time() + 3600), 0, 6_000_000_000)
         with patch.object(mod, "_spawn_swr_refresh") as spawn:
             assert mod.cached_provider_model_ids("openai-codex", non_blocking=True) == []
         spawn.assert_called_once_with("openai-codex")
+
+    @pytest.mark.parametrize("fallback,age,expected", [(False, 0, True), (True, 0, False), (False, 2, True)])
+    def test_codex_gpt62_cache_requires_verified_discovery(self, monkeypatch, fallback, age, expected):
+        """A real same-credential catalog proves entitlement for its whole SWR window; only a
+        curated fallback (no discovery) hides gated models. The stale row is still served while a
+        background refresh revalidates it."""
+        from hermes_cli import models as mod
+
+        gated = ["gpt-6.2-sol", "openai/gpt-6.2-astra"]
+        row = {**self._cache_entry([*gated, "gpt-6-sol"], age), "fallback": fallback}
+        monkeypatch.setattr(mod, "_load_provider_models_cache", lambda: {"openai-codex": row})
+        monkeypatch.setattr(mod, "_credential_fingerprint", lambda _: "fp")
+        monkeypatch.setattr(mod, "_spawn_swr_refresh", lambda _: None)
+        monkeypatch.setattr(mod, "provider_model_ids", lambda *a, **kw: [])
+        assert mod.cached_provider_model_ids("openai-codex", ttl_seconds=1, non_blocking=True) == (
+            row["models"] if expected else ["gpt-6-sol"])
+        # A live fetch that degrades to the curated list must not restore gated rows either.
+        assert mod.cached_provider_model_ids("openai-codex", force_refresh=True) == ["gpt-6-sol"]
+
+    def test_stale_codex_catalog_keeps_account_models_while_refreshing(self):
+        """Regression: a real 1h+ catalog for this exact principal must keep its discovered
+        models (gpt-6.3-astra / gpt-6.2-sol / ...) on the stale-serve path instead of collapsing
+        to the hardcoded list until the next refresh lands."""
+        import hermes_cli.models as mod
+
+        models = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6-sol"]
+        cache = {"openai-codex": self._cache_entry(models, age_seconds=7200)}
+        with patch.object(mod, "_load_provider_models_cache", return_value=cache), \
+             patch.object(mod, "_credential_fingerprint", return_value="fp"), \
+             patch.object(mod, "_spawn_swr_refresh") as spawn, \
+             patch.object(mod, "provider_model_ids") as live:
+            out = mod.cached_provider_model_ids("openai-codex")
+        assert out == models
+        spawn.assert_called_once_with("openai-codex")
+        live.assert_not_called()
+
+    @pytest.mark.parametrize("fp,fallback,expected", [
+        ("fp", True, ["gpt-6-sol"]),   # curated placeholder: never proves account entitlement
+        ("other", False, []),          # another principal's catalog: not this picker's models
+    ])
+    def test_unverified_codex_catalog_still_hides_account_models(self, fp, fallback, expected):
+        import hermes_cli.models as mod
+
+        gated = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-sol"]
+        row = {**self._cache_entry(gated, age_seconds=7200, fp=fp), "fallback": fallback}
+        with patch.object(mod, "_load_provider_models_cache", return_value={"openai-codex": row}), \
+             patch.object(mod, "_credential_fingerprint", return_value="fp"), \
+             patch.object(mod, "_save_provider_models_cache"), \
+             patch.object(mod, "_spawn_swr_refresh") as spawn, \
+             patch.object(mod, "provider_model_ids", return_value=[]):
+            out = mod.cached_provider_model_ids("openai-codex")
+        assert out == expected
+        spawn.assert_not_called()
 
     def test_force_refresh_bypasses_swr(self):
         import hermes_cli.models as mod
@@ -229,7 +286,7 @@ class TestCatalogSWR:
         with patch.object(mc, "_load_catalog_config", return_value={
                  "enabled": True, "ttl_hours": 1.0, "url": "https://example/cat.json",
                  "providers": {}}), \
-             patch.object(mc, "_read_disk_cache", return_value=(manifest, time.time() - 7200)), \
+             patch.object(mc, "_read_disk_cache", return_value=mc._DiskCopy(manifest, time.time() - 7200, None)), \
              patch.object(mc, "_spawn_catalog_swr_refresh") as spawn, \
              patch.object(mc, "_fetch_manifest_with_fallback") as fetch:
             out = mc.get_catalog()
@@ -246,10 +303,11 @@ class TestCatalogSWR:
         with patch.object(mc, "_load_catalog_config", return_value={
                  "enabled": True, "ttl_hours": 1.0, "url": "https://example/cat.json",
                  "providers": {}}), \
-             patch.object(mc, "_read_disk_cache", return_value=(None, 0.0)), \
+             patch.object(mc, "_read_disk_cache", return_value=None), \
              patch.object(mc, "_spawn_catalog_swr_refresh") as spawn, \
              patch.object(mc, "_write_disk_cache"), \
-             patch.object(mc, "_fetch_manifest_with_fallback", return_value=manifest) as fetch:
+             patch.object(mc, "_fetch_manifest_with_fallback",
+                          return_value=mc.Changed(body=manifest, etag="", url="https://example/cat.json")) as fetch:
             out = mc.get_catalog()
         assert out == manifest
         fetch.assert_called_once()

@@ -57,19 +57,31 @@ function applyStatus(status: QuickEntryStatus | undefined): void {
   })
 }
 
+type QuickEntryBridge = NonNullable<Window['hermesDesktop']['quickEntry']>
+
+/** The shell's Quick Entry settings call, or undefined where there is none
+ *  (outside Electron, the Webapp's bridge). */
+function quickEntrySettingsCall<K extends 'getSettings' | 'setSettings'>(name: K): QuickEntryBridge[K] | undefined {
+  const call = typeof window === 'undefined' ? undefined : window.hermesDesktop?.quickEntry?.[name]
+
+  return typeof call === 'function' ? call : undefined
+}
+
 /** True when the shell exposes the Quick Entry capability (desktop only). */
 export function canUseQuickEntry(): boolean {
-  return typeof window !== 'undefined' && typeof window.hermesDesktop?.quickEntry?.getSettings === 'function'
+  return quickEntrySettingsCall('getSettings') !== undefined
 }
 
 /** Read the live registration state into the store (Settings mount). */
 export async function loadQuickEntrySettings(): Promise<void> {
-  if (!canUseQuickEntry()) {
+  const getSettings = quickEntrySettingsCall('getSettings')
+
+  if (!getSettings) {
     return
   }
 
   try {
-    applyStatus(await window.hermesDesktop.quickEntry.getSettings())
+    applyStatus(await getSettings())
   } catch {
     // A failed read leaves the store as-is; the row keeps its last known copy.
   }
@@ -81,7 +93,9 @@ export async function loadQuickEntrySettings(): Promise<void> {
  * instead of a silently-lost setting.
  */
 export async function saveQuickEntrySettings(patch: { enabled?: boolean; shortcut?: string }): Promise<void> {
-  if (!canUseQuickEntry()) {
+  const setSettings = quickEntrySettingsCall('setSettings')
+
+  if (!setSettings) {
     return
   }
 
@@ -91,7 +105,7 @@ export async function saveQuickEntrySettings(patch: { enabled?: boolean; shortcu
   $quickEntry.set({ ...previous, ...patch, registered: previous.registered })
 
   try {
-    applyStatus(await window.hermesDesktop.quickEntry.setSettings(patch))
+    applyStatus(await setSettings(patch))
   } catch {
     $quickEntry.set(previous)
   }
@@ -117,8 +131,23 @@ export const QUICK_TARGET_NEW = 'new'
  * disconnected (input disabled) until the first push proves otherwise.
  */
 export interface QuickEntryStatePush {
+  locale?: string
   connected: boolean
   sessions: QuickEntrySessionOption[]
+}
+
+/** A window image main captured for this Quick Entry and resolved at submit. */
+export interface QuickEntryWindowImage {
+  label: string
+  path: string
+}
+
+/** The picked window as Quick Entry shows it before sending. */
+export interface QuickEntryWindowAttachment {
+  /** Main's single-use, owner-bound handle; never a path. */
+  id: string
+  label: string
+  preview: string
 }
 
 /** What a quick-window submit carries back to the primary renderer. */
@@ -126,6 +155,20 @@ export interface QuickEntrySubmitPayload {
   /** QUICK_TARGET_CURRENT, QUICK_TARGET_NEW, or a stored session id. */
   target: string
   text: string
+  /** Quick window → main: the reviewed window capture to send with the text. */
+  windowAttachment?: string
+  /** Main → primary renderer: that capture, resolved by main. */
+  image?: QuickEntryWindowImage
+}
+
+export interface QuickEntrySubmitResult {
+  correlationId?: string
+  ok: boolean
+  code?: string
+  message?: string
+  retryable?: boolean
+  sessionId?: string | null
+  runtimeSessionId?: string | null
 }
 
 /**
@@ -142,12 +185,31 @@ export interface QuickComposerState {
   draft: string
   /** Recent sessions the picker offers, pushed by the primary renderer. */
   sessions: QuickEntrySessionOption[]
-  /** True between a send and the window actually hiding. Blocks a double-send. */
+  /** True between a send and its acknowledgement. Blocks a double-send. */
   submitting: boolean
+  /** Inline delivery failure retained with the draft until retry. */
+  error: null | string
+  /** Local correlation for ignoring an acknowledgement from an older submit. */
+  pendingSubmitId: number | null
+  /** Text of the in-flight submit, kept so a late failure can restore it. */
+  lastSubmitText: string
+  /** A failure whose generation no longer owns the window. The next summon
+   *  restores this text instead of silently dropping the prompt. */
+  orphanedFailure: null | { message: string; text: string }
+  /** A submit whose outcome is UNKNOWN (relay timeout): the backend may still
+   *  have accepted it. Kept so a late acknowledgement can reconcile, and never
+   *  presented as retryable until non-acceptance is proven. */
+  unknownSubmitId: number | null
+  unknownCorrelationId?: string
   /** Where a submit lands: current / new / a stored session id. */
   target: string
   /** Whether the window should be visible. False asks the shell to hide. */
   visible: boolean
+  /** A window capture the user reviewed; it goes with the next submit only. */
+  window: null | QuickEntryWindowAttachment
+  /** The last submit carried a capture. Main spends it on receipt, so a failed
+   *  send cannot reuse it: the surface asks to attach the window again. */
+  windowSpent: boolean
 }
 
 export type QuickComposerEvent =
@@ -156,8 +218,44 @@ export type QuickComposerEvent =
   | { type: 'edit'; draft: string }
   | { type: 'shown' }
   | { type: 'state'; connected: boolean; sessions: QuickEntrySessionOption[] }
-  | { type: 'submit' }
+  | { type: 'submit'; submitId?: number }
+  | { type: 'submit-error'; message: string; submitId: number }
+  | { correlationId?: string; message: string; submitId: number; type: 'submit-unknown' }
+  | { correlationId?: string; message: string; ok: boolean; type: 'late-result'; uncertain?: boolean }
+  | { type: 'submit-ok'; submitId: number }
   | { type: 'target'; target: string }
+  | { type: 'window'; window: null | QuickEntryWindowAttachment }
+
+export function isQuickEntryUnconfirmed(result: QuickEntrySubmitResult) {
+  return result.code === 'timeout' || result.code === 'delivery-unknown' ||
+    (result.retryable === false && (result.code === 'submit-failed' || result.code === 'submit-identity-mismatch'))
+}
+
+/**
+ * Map a relay result to the composer event that reconciles it. A timeout is an
+ * UNKNOWN outcome — the prompt may already be accepted — so it must never be
+ * mapped to a retryable failure.
+ */
+export function quickEntryResultEvent(result: QuickEntrySubmitResult, submitId: number): QuickComposerEvent {
+  if (result.ok) {
+    return { submitId, type: 'submit-ok' }
+  }
+
+  if (isQuickEntryUnconfirmed(result)) {
+    return {
+      correlationId: result.correlationId,
+      message: result.message || 'Hermes has not confirmed the prompt yet — it may still be delivered.',
+      submitId,
+      type: 'submit-unknown'
+    }
+  }
+
+  return {
+    message: result.message || 'Quick Entry could not deliver the prompt.',
+    submitId,
+    type: 'submit-error'
+  }
+}
 
 export interface QuickComposerTransition {
   /** Payload to send through the real prompt-submit path, or null for none. */
@@ -170,21 +268,57 @@ export const initialQuickComposerState: QuickComposerState = {
   // capture window that accepts text it can never deliver is a lie.
   connected: false,
   draft: '',
+  error: null,
+  lastSubmitText: '',
+  orphanedFailure: null,
+  pendingSubmitId: null,
   sessions: [],
   submitting: false,
   target: QUICK_TARGET_CURRENT,
-  visible: true
+  unknownSubmitId: null,
+  visible: true,
+  window: null,
+  windowSpent: false
+}
+
+// Blur while awaiting delivery keeps this generation. If its rejection arrives
+// while hidden, the next summon must still show the text and spent-image hint.
+// A normal dismissal clears both the draft and error, so it cannot resurrect one.
+function ownsDraft(state: QuickComposerState) {
+  return state.submitting || state.unknownSubmitId !== null || (state.error !== null && state.draft !== '' && !state.window)
+}
+
+export function quickTargetAvailable(target: string, sessions: QuickEntrySessionOption[]) {
+  return target === QUICK_TARGET_CURRENT || target === QUICK_TARGET_NEW || sessions.some(session => session.id === target)
 }
 
 export function quickComposerReducer(state: QuickComposerState, event: QuickComposerEvent): QuickComposerTransition {
   switch (event.type) {
     case 'blur':
     case 'dismiss': {
-      // Escape / focus loss discards without sending. A dismiss mid-submit still
-      // hides — the send already left for the main process.
+      // Escape / focus loss discards a surface with nothing unresolved. A submit
+      // already handed to main keeps its correlation and draft: the promise
+      // still resolves, and a late failure must be able to restore the text.
+      const unresolved = state.submitting || (event.type === 'blur' && state.unknownSubmitId !== null)
+
       return {
         send: null,
-        state: { ...state, draft: '', submitting: false, target: QUICK_TARGET_CURRENT, visible: false }
+        state: unresolved
+          ? { ...state, visible: false }
+          : {
+              ...state,
+              draft: '',
+              error: null,
+              lastSubmitText: '',
+              orphanedFailure: null,
+              pendingSubmitId: null,
+              submitting: false,
+              target: QUICK_TARGET_CURRENT,
+              unknownSubmitId: null,
+              visible: false,
+              window: null,
+              windowSpent: false
+            }
       }
     }
 
@@ -193,22 +327,37 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
     }
 
     case 'shown': {
-      // Re-summoned: a fresh capture surface every time — never a stale draft or
-      // a leftover target — but the pushed gateway truth carries over.
+      // Re-summoned. With a submit unresolved the window reconnects to the SAME
+      // generation and shows the text still being delivered. Otherwise the
+      // surface is fresh — except that a failure whose generation lost the
+      // window hands its text back rather than dropping it.
+      if (ownsDraft(state)) {
+        return { send: null, state: { ...state, visible: true } }
+      }
+
       return {
         send: null,
-        state: { ...state, draft: '', submitting: false, target: QUICK_TARGET_CURRENT, visible: true }
+        state: {
+          ...state,
+          draft: state.orphanedFailure?.text ?? '',
+          error: state.orphanedFailure?.message ?? null,
+          lastSubmitText: '',
+          orphanedFailure: null,
+          pendingSubmitId: null,
+          submitting: false,
+          target: QUICK_TARGET_CURRENT,
+          unknownSubmitId: null,
+          visible: true,
+          window: null,
+          windowSpent: false
+        }
       }
     }
 
     case 'state': {
-      // Adopt the pushed truth. A selected session that no longer exists in the
-      // pushed list must not silently swallow the prompt — fall back to current.
-      const targetStillValid =
-        event.connected &&
-        (state.target === QUICK_TARGET_CURRENT ||
-          state.target === QUICK_TARGET_NEW ||
-          event.sessions.some(session => session.id === state.target))
+      // A reconnect must not redirect a retry to a different chat. Keep the
+      // original selection until it returns or the user explicitly changes it.
+      const keepTarget = ownsDraft(state) || (event.connected && quickTargetAvailable(state.target, event.sessions))
 
       return {
         send: null,
@@ -216,7 +365,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
           ...state,
           connected: event.connected,
           sessions: event.sessions,
-          target: targetStillValid ? state.target : QUICK_TARGET_CURRENT
+          target: keepTarget ? state.target : QUICK_TARGET_CURRENT
         }
       }
     }
@@ -225,30 +374,178 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
       const text = state.draft.trim()
 
       // Nothing to send — or nowhere to send it (gateway down): stay open and
-      // keep the draft so a stray Enter can't make the text vanish.
-      if (!text || state.submitting || !state.connected) {
+      // keep the draft so a stray Enter can't make the text vanish. Re-entering
+      // changed text supersedes the pending generation; an unknown outcome never
+      // invites a second delivery attempt.
+      if (
+        !text ||
+        !state.connected ||
+        !quickTargetAvailable(state.target, state.sessions) ||
+        state.unknownSubmitId !== null ||
+        (state.submitting && text === state.lastSubmitText)
+      ) {
         return { send: null, state }
       }
 
       return {
-        send: { target: state.target, text },
-        state: { ...state, draft: '', submitting: true, visible: false }
+        send: submitPayload(state, text),
+        // Wait for main's result before clearing or hiding the capture window (#85590).
+        state: {
+          ...state,
+          error: null,
+          // If changed text supersedes an unresolved generation, retain the
+          // older prompt: its late failure must hand that text back later.
+          lastSubmitText: state.submitting ? state.lastSubmitText : text,
+          pendingSubmitId: event.submitId ?? null,
+          submitting: true,
+          window: null,
+          windowSpent: state.window !== null
+        }
       }
     }
 
-    case 'target': {
-      return { send: null, state: { ...state, target: event.target } }
+    case 'submit-ok': {
+      // The owning generation — or a submit whose outcome was unknown — clears
+      // the surface. A late success for a superseded generation is still good
+      // news, but it must not wipe the draft the window now owns.
+      const owner = state.pendingSubmitId === event.submitId || state.unknownSubmitId === event.submitId
+
+      return event.submitId > 0 && owner
+        ? {
+            send: null,
+            state: {
+              ...state,
+              draft: '',
+              error: null,
+              lastSubmitText: '',
+              // A successful newer generation does not erase an older
+              // generation's already-recorded late failure.
+              orphanedFailure: state.orphanedFailure,
+              pendingSubmitId: null,
+              submitting: false,
+              unknownSubmitId: null,
+              visible: false,
+              window: null,
+              windowSpent: false
+            }
+          }
+        : { send: null, state }
+    }
+
+    case 'submit-unknown': {
+      if (event.submitId <= 0 || state.pendingSubmitId !== event.submitId) {
+        return { send: null, state }
+      }
+
+      // Delivery is UNCONFIRMED, not failed: keep the draft, keep the
+      // correlation, and never present this as retryable.
+      return {
+        send: null,
+        state: {
+          ...state,
+          error: event.message,
+          pendingSubmitId: null,
+          submitting: false,
+          unknownSubmitId: event.submitId,
+          unknownCorrelationId: event.correlationId,
+          visible: true
+        }
+      }
+    }
+
+    case 'late-result': {
+      return reconcileLateResult(state, event)
+    }
+
+    case 'submit-error': {
+      if (event.submitId > 0 && state.pendingSubmitId === event.submitId) {
+        return {
+          send: null,
+          state: {
+            ...state,
+            error: event.message,
+            lastSubmitText: '',
+            pendingSubmitId: null,
+            submitting: false,
+            visible: true
+          }
+        }
+      }
+
+      if (event.submitId > 0 && state.unknownSubmitId === event.submitId) {
+        // Non-acceptance is now proven: drop the unknown correlation so a
+        // retry is legitimate, and keep the text.
+        return {
+          send: null,
+          state: { ...state, error: event.message, lastSubmitText: '', unknownSubmitId: null }
+        }
+      }
+
+      // Late failure whose generation no longer owns the window: keep the text
+      // for the next summon and surface the message now if nothing else has.
+      return {
+        send: null,
+        state: {
+          ...state,
+          error: state.error ?? event.message,
+          orphanedFailure: state.lastSubmitText
+            ? { message: event.message, text: state.lastSubmitText }
+            : state.orphanedFailure,
+          lastSubmitText: ''
+        }
+      }
     }
 
     default: {
-      return { send: null, state }
+      return { send: null, state: pickReducer(state, event) }
     }
   }
 }
 
+// Only a matching timeout owns this surface. Reuse the normal result transitions
+// so a stale or ambiguous acknowledgement cannot turn into permission to retry.
+function reconcileLateResult(
+  state: QuickComposerState,
+  event: Extract<QuickComposerEvent, { type: 'late-result' }>
+): QuickComposerTransition {
+  const submitId = state.unknownSubmitId
+  if (submitId === null || event.correlationId !== state.unknownCorrelationId) {
+    return { send: null, state }
+  }
+  if (event.uncertain) {
+    return { send: null, state: { ...state, error: event.message } }
+  }
+
+  return quickComposerReducer(
+    { ...state, unknownCorrelationId: undefined },
+    event.ok ? { type: 'submit-ok', submitId } : { type: 'submit-error', message: event.message, submitId }
+  )
+}
+
+// A window capture goes to the chat in front, so the target is pinned there
+// while one is attached, and the capture rides the next submit only.
+function pickReducer(state: QuickComposerState, event: QuickComposerEvent): QuickComposerState {
+  if (event.type === 'window') {
+    return {
+      ...state,
+      target: event.window ? QUICK_TARGET_CURRENT : state.target,
+      window: event.window,
+      windowSpent: false
+    }
+  }
+
+  return event.type === 'target' && !state.window ? { ...state, target: event.target } : state
+}
+
+function submitPayload(state: QuickComposerState, text: string): QuickEntrySubmitPayload {
+  return state.window
+    ? { target: QUICK_TARGET_CURRENT, text, windowAttachment: state.window.id }
+    : { target: state.target, text }
+}
+
 // ── Primary-renderer bridge ────────────────────────────────────────────────
 
-let submitHandler: ((payload: QuickEntrySubmitPayload) => void) | null = null
+let submitHandler: ((payload: QuickEntrySubmitPayload & { correlationId: string }) => void) | null = null
 let unsubscribeSubmit: (() => void) | null = null
 
 /**
@@ -256,7 +553,9 @@ let unsubscribeSubmit: (() => void) | null = null
  * primary window routes it by target: current chat → `submitText`, a stored
  * session id → resume + submit, new → fresh draft + submit.
  */
-export function setQuickEntrySubmitHandler(fn: ((payload: QuickEntrySubmitPayload) => void) | null): void {
+export function setQuickEntrySubmitHandler(
+  fn: ((payload: QuickEntrySubmitPayload & { correlationId: string }) => void) | null
+): void {
   submitHandler = fn
 }
 
@@ -278,9 +577,14 @@ function normalizeSubmitPayload(raw: unknown): null | QuickEntrySubmitPayload {
     return null
   }
 
+  const image = record.image as Partial<QuickEntryWindowImage> | null | undefined
+
   return {
     target: typeof record.target === 'string' && record.target ? record.target : QUICK_TARGET_CURRENT,
-    text
+    text,
+    ...(typeof image?.path === 'string' && image.path && typeof image.label === 'string'
+      ? { image: { label: image.label, path: image.path } }
+      : {})
   }
 }
 
@@ -298,8 +602,12 @@ export function initQuickEntryBridge(): () => void {
   unsubscribeSubmit = api.onSubmit(raw => {
     const payload = normalizeSubmitPayload(raw)
 
-    if (payload) {
-      submitHandler?.(payload)
+    if (payload && typeof raw === 'object' && raw !== null) {
+      const correlationId = (raw as unknown as Record<string, unknown>).correlationId
+
+      if (typeof correlationId === 'string') {
+        submitHandler?.({ ...payload, correlationId })
+      }
     }
   })
 

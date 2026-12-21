@@ -9,7 +9,7 @@ user's local history rather than a send queue.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 import pytest
 
@@ -25,7 +25,7 @@ from hermes_cli.observability.shared_metrics_sender import (
 from hermes_cli.sqlite_util import write_txn
 
 INSTALL_ID = "12a73e97-4de9-4766-830d-9ca1192c0420"
-NOW = datetime(2026, 8, 26, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 8, 26, 12, 0, tzinfo=UTC)
 ENDPOINT = "https://telemetry.test/v1/telemetry"
 
 
@@ -76,8 +76,8 @@ def store(tmp_path):
 
 def _grant_consent(
     store,
-    opened=datetime(2026, 8, 20, tzinfo=timezone.utc),
-    confirmed_through=datetime(2026, 10, 1, tzinfo=timezone.utc),
+    opened=datetime(2026, 8, 20, tzinfo=UTC),
+    confirmed_through=datetime(2026, 10, 1, tzinfo=UTC),
 ):
     """Open a consent window and heartbeat it forward, via the real writer."""
     with store._connection() as connection:
@@ -152,7 +152,7 @@ def _row(store, package_id):
 
 
 def _iso(moment):
-    return moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return moment.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _sender(store, transport, **kwargs):
@@ -266,7 +266,7 @@ class TestConsentGate:
     def test_packages_from_before_opt_in_are_never_sent(self, store):
         # Consent opens on Aug 24; the "old" package's period predates it.
         _clear_consent(store)
-        _grant_consent(store, opened=datetime(2026, 8, 24, tzinfo=timezone.utc))
+        _grant_consent(store, opened=datetime(2026, 8, 24, tzinfo=UTC))
         _add_package(store, "old", "2026-08-20")
         _add_package(store, "new", "2026-08-26")
         transport = FakeTransport(FakeResponse(202))
@@ -454,9 +454,12 @@ class TestClaimingAndBounds:
         assert len(transport.calls) == 1
 
     def test_attempts_are_counted(self, store):
+        # Changed with the delivery fix: a 429 (like any transient answer) gives its claim back,
+        # because send_attempts is now the poison budget (claims that never settled). Counting
+        # transient answers there stranded whole backlogs after ~6 h offline.
         _add_package(store, "pkg-1", "2026-08-26")
         _sender(store, FakeTransport(FakeResponse(429))).send_pending()
-        assert _row(store, "pkg-1")["send_attempts"] == 1
+        assert _row(store, "pkg-1")["send_attempts"] == 0
 
     def test_a_pass_is_bounded(self, store):
         for i in range(MAX_PACKAGES_PER_PASS + 5):
@@ -640,6 +643,97 @@ class TestClaimingAndBounds:
         assert len(attempts) < 100, (
             f"{len(attempts)} requests burned on one doomed package"
         )
+
+    @pytest.mark.parametrize("legacy", [False, True], ids=["current", "legacy-row"])
+    def test_a_live_final_claim_is_not_expired_or_rescued_by_another_sender(
+        self, store, legacy
+    ):
+        """PR-review P1: sender A takes a row's LAST claim (24 -> 25); while A's POST is in
+        flight on another thread, sender B runs a full pass. B must neither expire the row nor
+        (for an old client's row) reset its budget under A's live lease, so A's transient failure
+        still refunds the claim and the package survives. Both sweeps act only once the lease
+        has elapsed."""
+        import threading
+
+        _add_package(store, "pkg-1", "2026-08-26")
+        with store._connection() as connection:
+            connection.execute(
+                "UPDATE package_outbox SET send_attempts = ?, transient_failures = ?,"
+                " last_error = 'earlier outage' WHERE package_id = 'pkg-1'",
+                (MAX_SEND_ATTEMPTS - 1, 0 if legacy else 1),
+            )
+
+        in_flight, release = threading.Event(), threading.Event()
+
+        def post_a(endpoint, payload, *, timeout):
+            in_flight.set()
+            assert release.wait(10)
+            raise OSError("transient")
+
+        sender_a = SharedMetricsSender(
+            store, ENDPOINT, post=post_a, sleep=lambda _s: None, now=lambda: NOW
+        )
+        claimed = sender_a._claim_next(NOW, set())
+        assert claimed is not None and not claimed["skip"]
+        result = {}
+        thread = threading.Thread(target=lambda: result.update(a=sender_a._send_one(claimed)))
+        thread.start()
+        try:
+            assert in_flight.wait(10)
+            b_posts = FakeTransport()
+            SharedMetricsSender(
+                store, ENDPOINT, post=b_posts, sleep=lambda _s: None,
+                now=lambda: NOW + timedelta(seconds=10),
+            ).send_pending()
+            row = _row(store, "pkg-1")
+            assert row["send_state"] == "pending", "a live final claim was expired under its sender"
+            assert row["send_attempts"] == MAX_SEND_ATTEMPTS, "the budget was reset under a live lease"
+            assert b_posts.calls == []
+        finally:
+            release.set()
+            thread.join(10)
+
+        assert result["a"] == "deferred"
+        row = _row(store, "pkg-1")
+        assert row["send_state"] == "pending"
+        assert row["send_attempts"] == MAX_SEND_ATTEMPTS - 1, "A's transient failure was not refunded"
+
+    def test_an_exhausted_row_expires_once_its_lease_elapses(self, store):
+        """The lease gate delays expiry; it does not disable it."""
+        _add_package(store, "pkg-1", "2026-08-26")
+        lease_until = NOW + timedelta(seconds=300)
+        with store._connection() as connection:
+            connection.execute(
+                "UPDATE package_outbox SET send_state = 'pending', send_attempts = ?,"
+                " transient_failures = 1, next_attempt_at = ? WHERE package_id = 'pkg-1'",
+                (MAX_SEND_ATTEMPTS, _iso(lease_until)),
+            )
+        _sender(store, FakeTransport()).send_pending()
+        assert _row(store, "pkg-1")["send_state"] == "pending"
+        SharedMetricsSender(
+            store, ENDPOINT, post=FakeTransport(), sleep=lambda _s: None,
+            now=lambda: lease_until,
+        ).send_pending()
+        assert _row(store, "pkg-1")["send_state"] == "expired"
+
+    def test_a_legacy_row_is_rescued_once_its_lease_elapses(self, store):
+        _add_package(store, "pkg-1", "2026-08-26")
+        lease_until = NOW + timedelta(seconds=300)
+        with store._connection() as connection:
+            connection.execute(
+                "UPDATE package_outbox SET send_state = 'pending', send_attempts = ?,"
+                " transient_failures = 0, last_error = 'old', next_attempt_at = ?"
+                " WHERE package_id = 'pkg-1'",
+                (MAX_SEND_ATTEMPTS, _iso(lease_until)),
+            )
+        _sender(store, FakeTransport()).send_pending()
+        assert _row(store, "pkg-1")["send_attempts"] == MAX_SEND_ATTEMPTS
+        transport = FakeTransport(FakeResponse(202))
+        SharedMetricsSender(
+            store, ENDPOINT, post=transport, sleep=lambda _s: None, now=lambda: lease_until,
+        ).send_pending()
+        assert len(transport.calls) == 1
+        assert _row(store, "pkg-1")["send_state"] == "sent"
 
     def test_a_lapsed_claimant_yields_even_before_anyone_reclaims(self, store):
         """Seventh review: the check-to-POST expiry race.
@@ -1011,3 +1105,20 @@ class TestCompression:
         captured = self._captured_request(payload)
         assert captured["data"] == payload
         assert "content-encoding" not in captured["headers"]
+
+
+@pytest.mark.parametrize("status", [202, 503])
+def test_withdrawal_settles_claim_without_new_delivery_metric(store, monkeypatch, status):
+    _add_package(store, "withdrawn", "2026-08-26")
+    posts, events = [], []
+    monkeypatch.setattr(store, "record_delivery", lambda conn, event, resource: events.append(event))
+
+    def post(endpoint, payload, *, timeout):
+        posts.append(payload)
+        return FakeResponse(status)
+
+    outcome = SharedMetricsSender(store, ENDPOINT, post=post, sleep=lambda _: None, now=lambda: NOW,
+                                  consent_check=lambda: not posts, resource={}).send_pending()
+    assert len(posts) == 1
+    assert outcome.sent + outcome.deferred == 1
+    assert events == []

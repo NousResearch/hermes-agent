@@ -186,7 +186,8 @@ export const isAttachmentRef = (ref: string): boolean => /^@(?:file|folder):/.te
  * mid-prose stays where the user put it.
  */
 export function splitLeadingAttachmentRefs(text: string): { refs: string[]; text: string } {
-  const lines = text.split('\n')
+  // An image-ref line lifted off the top first leaves its blank separator behind.
+  const lines = text.trimStart().split('\n')
   const refs: string[] = []
 
   while (lines.length && isAttachmentRef(lines[0]) && REFERENCE_LINE_RE.test(lines[0].trimEnd())) {
@@ -194,4 +195,30 @@ export function splitLeadingAttachmentRefs(text: string): { refs: string[]; text
   }
 
   return refs.length ? { refs, text: lines.join('\n').trim() } : { refs, text }
+}
+
+/** Remove optional wire-format quotes while preserving every character in the value. */
+export function unquoteReferenceValue(raw: string): string {
+  if (raw.length < 2) {
+    return raw
+  }
+
+  const head = raw[0]
+  const tail = raw[raw.length - 1]
+
+  return (head === '`' && tail === '`') || (head === '"' && tail === '"') || (head === "'" && tail === "'")
+    ? raw.slice(1, -1)
+    : raw
+}
+
+/**
+ * Remove wire-format quotes; bare directives also shed terminal prose punctuation.
+ *
+ * Punctuation inside a quoted value is part of that value, while a bare
+ * `@file:report!` retains the historical sentence-boundary behavior.
+ */
+export function unwrapReferenceValue(raw: string): string {
+  const value = unquoteReferenceValue(raw)
+
+  return value === raw ? value.replace(/[,.;!?]+$/, '') : value
 }

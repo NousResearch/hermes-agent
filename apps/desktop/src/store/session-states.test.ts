@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClientSessionState } from '@/app/types'
@@ -13,18 +14,23 @@ import {
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { setPrimaryGateway, setPrimaryGatewayConnection } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
+import { $projectTree } from '@/store/projects'
 import {
   $activeSessionId,
   $connection,
   $selectedStoredSessionId,
+  $workspaceCwdOwner,
+  setCurrentCwd,
   setSessionOwnerHint,
-  setSessions
+  setSessions,
+  setUnlistedSessionOwnerRows
 } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import type { SessionTile } from '@/store/session-states'
 import type * as SessionStatesModule from '@/store/session-states'
 import {
-  $focusedStoredSessionId,
+  $focusedWorkspaceCwd,
   $sessionStates,
   $sessionTiles,
   blankDraftTile,
@@ -35,12 +41,12 @@ import {
   focusOpenSession,
   focusWorkspaceOwnerSessionTile,
   foregroundSessionScopes,
+  frontMainIfSelected,
   isSessionRemote,
   knownOwnerForSession,
   markSelectionRestore,
   nextSessionTileForWorkspace,
   openSessionTile,
-  orderTilesByTree,
   patchSessionTile,
   recordSessionEventScope,
   rekeySessionTile,
@@ -54,6 +60,8 @@ import {
   setSessionTileDelegate,
   setSessionTileWorkspaceScope
 } from '@/store/session-states'
+import { orderTilesByTree } from '@/store/session-tile-order'
+import { $shellChoice } from '@/store/shell-variant'
 
 const tile = (storedSessionId: string): SessionTile => ({ storedSessionId })
 const tilePane = (id: string) => `session-tile:${id}`
@@ -272,6 +280,7 @@ function runtimeBindingDelegate(
   return {
     archiveSession: vi.fn(),
     branchSession: vi.fn(),
+    branchSessionAtMessage: vi.fn(async () => true),
     deleteSession: vi.fn(),
     executeSlash: vi.fn(),
     interruptSession: vi.fn(),
@@ -552,6 +561,51 @@ describe('SessionTile workspace scope', () => {
       workspaceMode: 'bots',
       workspaceOwnerKey: 'connection-a::default'
     })
+  })
+})
+
+describe('frontMainIfSelected (#125899 — Bot row click while its chat sits in main)', () => {
+  const activePane = () => {
+    const tree = $layoutTree.get()
+
+    return tree?.type === 'group' ? tree.active : null
+  }
+
+  afterEach(() => {
+    $layoutTree.set(null)
+    $selectedStoredSessionId.set(null)
+    $sessionTiles.set([])
+  })
+
+  it('fronts the workspace pane over another bot tile when main holds the chat', () => {
+    // The promoted-into-main state: closing main dropped the bot tile and
+    // loaded its chat as the primary; the zone sits on another bot tile.
+    $selectedStoredSessionId.set('bot-chat')
+    $layoutTree.set(group(['workspace', tilePane('other-bot')], { active: tilePane('other-bot'), id: 'main' }))
+
+    expect(frontMainIfSelected('bot-chat')).toBe(true)
+    expect(activePane()).toBe('workspace')
+  })
+
+  it('matches a compression-lineage alias of the chat main holds', () => {
+    setSessions([{ _lineage_ids: ['seg-1', 'seg-2'], _lineage_root_id: 'seg-1', id: 'seg-2' } as never])
+    $selectedStoredSessionId.set('seg-2')
+    $layoutTree.set(group(['workspace'], { id: 'main' }))
+
+    expect(frontMainIfSelected('seg-1')).toBe(true)
+    setSessions([])
+  })
+
+  it('reports false and fronts nothing when main holds another chat', () => {
+    $selectedStoredSessionId.set('other-chat')
+    $layoutTree.set(group(['workspace', tilePane('other-bot')], { active: tilePane('other-bot'), id: 'main' }))
+
+    expect(frontMainIfSelected('bot-chat')).toBe(false)
+    expect(activePane()).toBe(tilePane('other-bot'))
+  })
+
+  it('reports false when main holds nothing', () => {
+    expect(frontMainIfSelected('bot-chat')).toBe(false)
   })
 })
 
@@ -1123,6 +1177,14 @@ describe('boot-restore selection homing (⌘R tab persistence)', () => {
     $selectedStoredSessionId.set('nav-2')
     expect(activePane()).toBe('workspace')
   })
+
+  it('markSelectionRestore(sessionId) skips homing only for that session and still fronts a different chat', () => {
+    $layoutTree.set(mainGroup())
+    markSelectionRestore('expected-a')
+    $selectedStoredSessionId.set('other-d')
+
+    expect(activePane()).toBe('workspace')
+  })
 })
 
 describe('$focusedStoredSessionId in Bot Mode (#96062)', () => {
@@ -1130,6 +1192,11 @@ describe('$focusedStoredSessionId in Bot Mode (#96062)', () => {
     $layoutTree.set(null)
     $selectedStoredSessionId.set(null)
     setWorkspaceScope('sessions')
+    // The cwd-ladder tests below load rows into slices the describe never
+    // touched before; leave every store as empty as they found it.
+    setSessions([])
+    setUnlistedSessionOwnerRows([])
+    $projectTree.set([])
   })
 
   it('a Bots-pane click keeps the main-zone bot tile focused instead of collapsing to a null selection edge', () => {
@@ -1178,7 +1245,7 @@ describe('$focusedStoredSessionId in Bot Mode (#96062)', () => {
     expect($focusedStoredSessionId.get()).toBeNull()
   })
 
-  it('sessions-sidebar focus follows the visible main tab instead of a hidden primary selection', () => {
+  it('sessions mode retains the active main-zone tile when the tracker sits on side chrome', () => {
     $selectedStoredSessionId.set('primary-1')
     $layoutTree.set(
       split('row', [
@@ -1190,6 +1257,140 @@ describe('$focusedStoredSessionId in Bot Mode (#96062)', () => {
 
     expect($workspaceMode.get()).toBe('sessions')
     expect($focusedStoredSessionId.get()).toBe('stacked')
+  })
+
+  it('computes $focusedWorkspaceCwd from the focused tile session state or sessions list', () => {
+    $selectedStoredSessionId.set('primary-1')
+    setSessions([{ cwd: '/repo-stacked', id: 'stacked' } as any])
+    $sessionTiles.set([{ storedSessionId: 'stacked', runtimeId: 'rt-stacked', workspaceMode: 'sessions' } as any])
+    $sessionStates.set({
+      'rt-stacked': { cwd: '/repo-stacked' } as any
+    })
+    $layoutTree.set(
+      split('row', [
+        group(['files'], { active: 'files', id: 'grp-files' }),
+        group(['workspace', tilePane('stacked')], { active: tilePane('stacked'), id: 'grp-main' })
+      ])
+    )
+    noteActiveTreeGroup('grp-files')
+
+    expect($focusedStoredSessionId.get()).toBe('stacked')
+    expect($focusedWorkspaceCwd.get()).toBe('/repo-stacked')
+  })
+
+  it('falls back to sessions list cwd for primary session when workspaceCwdOwner is mismatched', () => {
+    $selectedStoredSessionId.set('primary-1')
+    $workspaceCwdOwner.set('other-session-from-different-project')
+    setCurrentCwd('/repo-other')
+    setSessions([{ cwd: '/repo-primary-project', id: 'primary-1' } as any])
+    $sessionTiles.set([])
+    $sessionStates.set({})
+    $layoutTree.set(split('row', [group(['workspace'], { active: 'workspace', id: 'grp-main' })]))
+    noteActiveTreeGroup('grp-main')
+
+    expect($focusedStoredSessionId.get()).toBe('primary-1')
+    expect($focusedWorkspaceCwd.get()).toBe('/repo-primary-project')
+  })
+
+  it('resolves a cold focused tile cwd from the unlisted owner rows, not only the paginated recents page (#76535)', () => {
+    // A cold restored tile outside the recents page and project preview caps
+    // has no $sessions row; a resume-time by-id resolve parked its row on the
+    // unlisted-owner atom, which $focusedWorkspaceCwd never searched — so
+    // Files showed "No project open" for a valid tile whose cwd was known.
+    $selectedStoredSessionId.set('primary-1')
+    setSessions([{ cwd: '/repo-primary', id: 'primary-1' } as never])
+    setUnlistedSessionOwnerRows([{ cwd: '/repo-cold', id: 'cold-4' } as never])
+    $sessionTiles.set([{ storedSessionId: 'cold-4', workspaceMode: 'sessions' } as never])
+    $sessionStates.set({})
+    $layoutTree.set(
+      split('row', [
+        group(['files'], { active: 'files', id: 'grp-files' }),
+        group(['workspace', tilePane('cold-4')], { active: tilePane('cold-4'), id: 'grp-main' })
+      ])
+    )
+    noteActiveTreeGroup('grp-files')
+
+    expect($focusedStoredSessionId.get()).toBe('cold-4')
+    expect($focusedWorkspaceCwd.get()).toBe('/repo-cold')
+  })
+
+  it('resolves a cold focused tile cwd from the project tree lanes (#76535)', () => {
+    // Same class, second cache: a session opened as a tab from a project
+    // group lives only in the (capped) tree rows until new activity lands it
+    // in recents. tileStoredRow already resolves titles this way; cwd must
+    // agree.
+    $selectedStoredSessionId.set('primary-1')
+    setSessions([{ cwd: '/repo-primary', id: 'primary-1' } as never])
+    $projectTree.set([
+      {
+        id: 'proj',
+        label: 'proj',
+        path: null,
+        repos: [
+          {
+            id: 'repo',
+            label: 'repo',
+            path: null,
+            groups: [
+              { id: 'lane', label: 'lane', path: null, sessions: [{ cwd: '/repo-tree', id: 'tree-5' } as never] }
+            ],
+            sessionCount: 1
+          }
+        ],
+        sessionCount: 1
+      } as never
+    ])
+    $sessionTiles.set([{ storedSessionId: 'tree-5', workspaceMode: 'sessions' } as never])
+    $sessionStates.set({})
+    $layoutTree.set(
+      split('row', [
+        group(['files'], { active: 'files', id: 'grp-files' }),
+        group(['workspace', tilePane('tree-5')], { active: tilePane('tree-5'), id: 'grp-main' })
+      ])
+    )
+    noteActiveTreeGroup('grp-files')
+
+    expect($focusedStoredSessionId.get()).toBe('tree-5')
+    expect($focusedWorkspaceCwd.get()).toBe('/repo-tree')
+  })
+
+  it('widens the primary historical fallback the same way — a selected session outside recents resolves from the tree (#76535)', () => {
+    // The sibling path of the same defect: the primary branch's historical
+    // fallback (no owner-gated currentCwd, no live slice) scanned recents
+    // only. The focused-session row ladder must agree for both branches.
+    $selectedStoredSessionId.set('deep-primary')
+    setCurrentCwd('')
+    $sessionTiles.set([])
+    $sessionStates.set({})
+    $projectTree.set([
+      {
+        id: 'proj',
+        label: 'proj',
+        path: null,
+        repos: [
+          {
+            id: 'repo',
+            label: 'repo',
+            path: null,
+            groups: [
+              {
+                id: 'lane',
+                label: 'lane',
+                path: null,
+                sessions: [{ cwd: '/repo-deep-primary', id: 'deep-primary' } as never]
+              }
+            ],
+            sessionCount: 1
+          }
+        ],
+        sessionCount: 1
+      } as never
+    ])
+    $layoutTree.set(split('row', [group(['workspace'], { active: 'workspace', id: 'grp-main' })]))
+    noteActiveTreeGroup('grp-main')
+
+    expect($focusedStoredSessionId.get()).toBe('deep-primary')
+    expect($focusedWorkspaceCwd.get()).toBe('/repo-deep-primary')
   })
 })
 
@@ -1267,6 +1468,7 @@ describe('reopenLastClosedTile focuses the restored tab', () => {
     const { registry } = await import('@/contrib/registry')
     const session = await import('@/store/session')
     const states = await import('@/store/session-states')
+    const { $focusedStoredSessionId } = await import('@/store/session-focus')
 
     registry.register({
       area: 'panes',
@@ -1298,11 +1500,11 @@ describe('reopenLastClosedTile focuses the restored tab', () => {
     tree.noteActiveTreeGroup('grp-main')
     expect(findGroupOfPane(tree.$layoutTree.get()!, tilePane('closed'))?.active).toBe(tilePane('closed'))
 
-    return { states, tree }
+    return { $focusedStoredSessionId, states, tree }
   }
 
   it('restores the live strip slot after reordering and retains the exact owner', async () => {
-    const { states, tree } = await setup()
+    const { $focusedStoredSessionId, states, tree } = await setup()
     states.openSessionTile('after', 'center', 'workspace')
     tree.moveTreePane(tilePane('closed'), { groupId: 'grp-main', pos: 'center', before: 'workspace' })
     const order = findGroupOfPane(tree.$layoutTree.get()!, 'workspace')!.panes
@@ -1312,19 +1514,66 @@ describe('reopenLastClosedTile focuses the restored tab', () => {
     tree.noteActiveTreeGroup(null)
     states.reopenLastClosedTile()
     expect(findGroupOfPane(tree.$layoutTree.get()!, 'workspace')!.panes).toEqual(order)
-    expect(states.$focusedStoredSessionId.get()).toBe('closed')
+    expect($focusedStoredSessionId.get()).toBe('closed')
     expect(states.sessionTileOwnerRoute('closed')).toEqual(ownerRoute)
   })
 
+  it('replays a page visit after compaction when the tile keeps its original id', async () => {
+    const { $focusedStoredSessionId } = await setup()
+    const { ARTIFACTS_ROUTE, syncWorkspaceRoute } = await import('@/app/routes')
+    const { openSession } = await import('@/app/open-session')
+    const { replaySessionVisit, sessionVisitFromState } = await import('@/app/shell/session-history')
+    const session = await import('@/store/session')
+    const navigate = vi.fn()
+    window.history.replaceState(null, '', `/#${ARTIFACTS_ROUTE}`)
+    syncWorkspaceRoute(ARTIFACTS_ROUTE)
+    openSession('old', navigate, 'stack')
+    session.setSessions([{ _lineage_ids: ['old', 'tip'], _lineage_root_id: 'old', id: 'tip' } as never])
+    openSession('closed', navigate, 'stack')
+    navigate.mockClear()
+    openSession('tip', navigate, 'stack')
+    expect($focusedStoredSessionId.get()).toBe('old')
+    const visit = sessionVisitFromState(navigate.mock.calls[0]?.[1].state)
+    expect(visit?.sessionId).toBe('tip')
+    openSession('closed', navigate, 'stack')
+    expect($focusedStoredSessionId.get()).toBe('closed')
+    expect(replaySessionVisit(navigate, visit!, ARTIFACTS_ROUTE)).toBe(true)
+    expect($focusedStoredSessionId.get()).toBe('old')
+  })
+
+  it('replays a palette visit recorded over a workspace page', async () => {
+    const { $focusedStoredSessionId } = await setup()
+    const { ARTIFACTS_ROUTE, syncWorkspaceRoute } = await import('@/app/routes')
+    const { openSession } = await import('@/app/open-session')
+    const { replaySessionVisit, sessionVisitFromState } = await import('@/app/shell/session-history')
+    const navigate = vi.fn()
+    window.history.replaceState(null, '', `/#${ARTIFACTS_ROUTE}`)
+    syncWorkspaceRoute(ARTIFACTS_ROUTE)
+    openSession('palette-result', navigate, 'stack')
+    expect($focusedStoredSessionId.get()).toBe('palette-result')
+    const visit = sessionVisitFromState(navigate.mock.calls[0]?.[1].state)
+    expect(visit).not.toBeNull()
+    openSession('closed', navigate, 'stack')
+    expect($focusedStoredSessionId.get()).toBe('closed')
+    expect(replaySessionVisit(navigate, visit!, ARTIFACTS_ROUTE)).toBe(true)
+    expect($focusedStoredSessionId.get()).toBe('palette-result')
+  })
+
   it('fronts a palette-opened tab from sidebar focus without replacing main', async () => {
-    const { states, tree } = await setup()
+    const { $focusedStoredSessionId, tree } = await setup()
     const { openSession } = await import('@/app/open-session')
     const navigate = vi.fn()
     tree.noteActiveTreeGroup('sidebar')
     openSession('palette-result', navigate, 'stack')
-    expect(states.$focusedStoredSessionId.get()).toBe('palette-result')
+    expect($focusedStoredSessionId.get()).toBe('palette-result')
     expect(findGroupOfPane(tree.$layoutTree.get()!, 'workspace')!.active).toBe(tilePane('palette-result'))
-    expect(navigate).not.toHaveBeenCalled()
+
+    // Main's route is not replaced: the only navigation is the state-only visit entry on the
+    // current route, which is what lets Back return to the tab.
+    expect(navigate).toHaveBeenCalledTimes(1)
+    const [to, options] = navigate.mock.calls[0] as [string, { state?: Record<string, unknown> }]
+    expect(to).not.toContain('palette-result')
+    expect(options.state?.hermesSessionVisit).toMatchObject({ sessionId: 'palette-result' })
   })
 
   it('fronts the restored tab after ⌘⇧T', async () => {
@@ -1694,5 +1943,48 @@ describe('rekeySessionTile (#98622 — pane identity across compression tip rota
     rekeySessionTile('tip-old', 'tip-old')
 
     expect($sessionTiles.get()).toEqual([{ storedSessionId: 'tip-old' }])
+  })
+})
+
+describe('Portal Bot Chat main + tile dedupe (HADESK-1017)', () => {
+  const scope = { workspaceMode: 'bots' as const, workspaceOwnerKey: 'connection-a::default' }
+  const mountMain = (portal = true) => {
+    $shellChoice.set(portal)
+    $selectedStoredSessionId.set('bot-chat')
+    $layoutTree.set(group(['workspace'], { id: 'workspace-group' }))
+  }
+
+  afterEach(() => {
+    $shellChoice.set(null)
+    $selectedStoredSessionId.set(null)
+    $layoutTree.set(null)
+    $sessionTiles.set([])
+  })
+
+  it('transfers the selected Portal Bot Chat on a workspace tab drop', () => {
+    mountMain()
+    setSessionTileWorkspaceScope('bot-chat', scope)
+    openSessionTile('bot-chat', 'right', 'workspace', undefined)
+    expect($sessionTiles.get()).toMatchObject([{ ...scope, dir: 'right', storedSessionId: 'bot-chat' }])
+  })
+
+  it('openSessionTile fronts the workspace copy instead of minting a duplicate Bot tile', () => {
+    mountMain()
+    openSessionTile('bot-chat', 'right', 'workspace', undefined, scope)
+    expect($sessionTiles.get()).toEqual([])
+    expect(findGroupOfPane($layoutTree.get()!, 'workspace')?.active).toBe('workspace')
+  })
+
+  it('focusOpenSession reports the workspace copy for a Bot Chat MAIN already shows', () => {
+    mountMain()
+    expect(focusOpenSession('bot-chat', scope)).toBe('main')
+    expect($sessionTiles.get()).toEqual([])
+  })
+
+  it('Classic still mints a Bot tab beside the same chat loaded in MAIN', () => {
+    mountMain(false)
+    openSessionTile('bot-chat', 'right', 'workspace', undefined, scope)
+    expect($sessionTiles.get()).toEqual([expect.objectContaining({ storedSessionId: 'bot-chat', workspaceMode: 'bots' })])
+    expect(focusOpenSession('bot-chat', scope)).toBeNull()
   })
 })

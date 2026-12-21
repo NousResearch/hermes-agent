@@ -13,14 +13,16 @@ import re
 import secrets
 import time
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from hermes_cli.config import redact_key
+from hermes_cli.config_backend import ConfigBackendUnavailable, require_file_tooling
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_files import _path_is_under
 from hermes_cli.web_server_gateway import _restart_gateway_after
@@ -30,9 +32,10 @@ from hermes_cli.web_models import (
     MemoryReset, PairingApprove, PairingRevoke, WebhookCreate, WebhookEnabledToggle,
 )
 from hermes_cli.web_routers._common import (
-    config_scoped_to_thread, config_write_scope, destructive_profile, http_failure,
-    spawn_profile_action,
+    config_scoped_to_thread, config_write_allowed_or_409, config_write_scope, destructive_profile,
+    http_failure, spawn_profile_action,
 )
+from hermes_cli.web_routers import import_ops
 from hermes_cli.web_routers.files import stream_upload_to_path
 
 _log = logging.getLogger("hermes_cli.web_server")
@@ -50,7 +53,7 @@ load_config = late("load_config", "hermes_cli.config")
 save_config = late("save_config", "hermes_cli.config")
 
 
-def _spawn_action(argv: List[str], name: str, *, log_msg: str, prefix: str,
+def _spawn_action(argv: list[str], name: str, *, log_msg: str, prefix: str,
                   profile: Optional[str] = None) -> dict:
     """Spawn a ``hermes -p <profile> <argv>`` action; spawn failure -> 500.
 
@@ -84,7 +87,8 @@ def _pairing_store(profile: Optional[str] = None):
 @router.get("/api/pairing")
 async def list_pairing(profile: Optional[str] = None):
     store = _pairing_store(profile)
-    return {"pending": store.list_pending(), "approved": store.list_approved()}
+    # Pairing edits wait on a cross-process lock (gateway, CLI): never on the server's event loop.
+    return {"pending": await asyncio.to_thread(store.list_pending), "approved": store.list_approved()}
 
 
 @router.post("/api/pairing/approve")
@@ -99,7 +103,10 @@ async def approve_pairing(body: PairingApprove):
         raise HTTPException(status_code=400, detail="platform and request_id or code are required")
 
     by_request_id = bool(body.request_id) or store.looks_like_request_id(target)
-    result = store.approve_request(platform, target) if by_request_id else store.approve_code(platform, target.upper())
+    if by_request_id:
+        result = await asyncio.to_thread(store.approve_request, platform, target)
+    else:
+        result = await asyncio.to_thread(store.approve_code, platform, target.upper())
     if result:
         return {"ok": True, "user": result}
     # Lockout only gates the code path — a stale request id must not surface
@@ -119,21 +126,21 @@ async def revoke_pairing(body: PairingRevoke):
     platform = (body.platform or "").lower().strip()
     if not platform or not body.user_id:
         raise HTTPException(status_code=400, detail="platform and user_id are required")
-    if store.revoke(platform, body.user_id):
+    if await asyncio.to_thread(store.revoke, platform, body.user_id):
         return {"ok": True}
     raise HTTPException(status_code=404, detail=f"User {body.user_id} not found in approved list for {platform}.")
 
 
 @router.post("/api/pairing/clear-pending")
 async def clear_pending_pairing(profile: Optional[str] = None):
-    return {"ok": True, "cleared": _pairing_store(profile).clear_pending()}
+    return {"ok": True, "cleared": await asyncio.to_thread(_pairing_store(profile).clear_pending)}
 
 
 # --- Webhooks: same JSON store as the CLI (hermes_cli.webhook); the adapter
 # hot-reloads it. Per-route HMAC secrets are redacted on read, surfaced once on create.
 
 
-def _webhook_route_summary(name: str, route: Dict[str, Any], base_url: str) -> Dict[str, Any]:
+def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> dict[str, Any]:
     return {
         "name": name,
         "description": route.get("description", ""),
@@ -145,6 +152,7 @@ def _webhook_route_summary(name: str, route: Dict[str, Any], base_url: str) -> D
         "skills": list(route.get("skills") or []),
         "created_at": route.get("created_at"),
         "url": f"{base_url}/webhooks/{name}",
+        "signature": route.get("signature"),
         "secret_set": bool(route.get("secret")),
         # Default-enabled; only an explicit enabled:false turns a route off.
         "enabled": route.get("enabled", True) is not False,
@@ -173,6 +181,7 @@ async def list_webhooks(profile: Optional[str] = None):
 async def enable_webhooks(profile: Optional[str] = None):
     def _run():
         with config_write_scope(profile):
+            config_write_allowed_or_409("enable the webhook platform")
             _write_platform_enabled("webhook", True)
 
     with http_failure("Failed to enable webhook platform from dashboard", 500, detail="Failed to enable webhook platform."):
@@ -185,6 +194,18 @@ async def enable_webhooks(profile: Optional[str] = None):
         "needs_restart": not restart_result["restart_started"],
         **restart_result,
     }
+
+
+def _dashboard_route_signature(requested: Optional[str], expected: object) -> dict[str, str]:
+    """The saved route's ``signature`` key (#84265). An unpinned route accepts every scheme, so
+    body-only GitHub/Linear MACs replay a captured V1 request; new routes are pinned to generic.
+    A re-POST replaces the record, so an omitted field keeps the stored pin verbatim (even one the
+    gateway refuses, like ``False``); an explicit pick replaces it."""
+    if requested is not None:
+        return {"signature": requested}
+    if not isinstance(expected, dict):
+        return {"signature": "generic"}
+    return {"signature": expected["signature"]} if "signature" in expected else {}
 
 
 @router.post("/api/webhooks")
@@ -208,8 +229,14 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
             status_code=400, detail="Direct delivery requires a real target (telegram, discord, …), not 'log'.",
         )
 
+    def _snapshot():
+        subscriptions = wh._load_subscriptions()
+        return subscriptions.get(name, wh._MISSING_SUBSCRIPTION)
+
+    expected = await config_scoped_to_thread(profile, _snapshot)
+
     secret = body.secret or secrets.token_urlsafe(32)
-    route: Dict[str, Any] = {
+    route: dict[str, Any] = {
         "description": body.description or f"Dashboard-created subscription: {name}",
         "events": [e.strip() for e in body.events if e.strip()],
         "secret": secret,
@@ -217,6 +244,7 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
         "skills": [s.strip() for s in body.skills if s.strip()],
         "deliver": body.deliver or "log",
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        **_dashboard_route_signature(body.signature, expected),
     }
     if body.script and body.script.strip():
         route["script"] = body.script.strip()
@@ -226,26 +254,23 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
         route["deliver_extra"] = {"chat_id": body.deliver_chat_id}
 
     def _save():
-        subs = wh._load_subscriptions()
-        subs[name] = route
-        wh._save_subscriptions(subs)
-        return _webhook_route_summary(name, route, wh._get_webhook_base_url())
+        try:
+            published = wh._replace_subscription(name, route, expected)
+        except wh.SubscriptionMutationConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return _webhook_route_summary(name, published, wh._get_webhook_base_url())
 
     summary = await config_scoped_to_thread(profile, _save)
     summary["secret"] = secret  # surfaced exactly once, on create
     return summary
 
 
-def _webhook_subs_with(name: str):
-    """(module, subscriptions, key) for an existing route; 404 otherwise. Call inside the
-    request's profile scope — ``_load_subscriptions`` resolves the home at call time."""
-    import hermes_cli.webhook as wh
-
+def _webhook_key_in(subscriptions: dict[str, dict], name: str) -> str:
+    """Normalized key for an existing route in a lock-held subscription snapshot."""
     key = (name or "").strip().lower()
-    subs = wh._load_subscriptions()
-    if key not in subs:
+    if key not in subscriptions:
         raise HTTPException(status_code=404, detail=f"No subscription named '{key}'")
-    return wh, subs, key
+    return key
 
 
 @router.delete("/api/webhooks/{name}")
@@ -253,9 +278,12 @@ async def delete_webhook(name: str, profile: Optional[str] = None):
     profile = destructive_profile(profile, "DELETE /api/webhooks/{name}")
 
     def _run():
-        wh, subs, key = _webhook_subs_with(name)
-        del subs[key]
-        wh._save_subscriptions(subs)
+        import hermes_cli.webhook as wh
+
+        def remove(subscriptions):
+            del subscriptions[_webhook_key_in(subscriptions, name)]
+
+        wh._mutate_subscriptions(remove)
 
     await config_scoped_to_thread(profile, _run)
     return {"ok": True}
@@ -266,10 +294,14 @@ async def set_webhook_enabled(name: str, body: WebhookEnabledToggle, profile: Op
     """Disabled routes stay on disk (re-enable later) but the gateway rejects
     their events with 403; it hot-reloads the file, so no restart is needed."""
     def _run():
-        wh, subs, key = _webhook_subs_with(name)
-        subs[key]["enabled"] = bool(body.enabled)
-        wh._save_subscriptions(subs)
-        return key
+        import hermes_cli.webhook as wh
+
+        def toggle(subscriptions):
+            key = _webhook_key_in(subscriptions, name)
+            subscriptions[key]["enabled"] = bool(body.enabled)
+            return key
+
+        return wh._mutate_subscriptions(toggle)
 
     key = await config_scoped_to_thread(profile, _run)
     return {"ok": True, "name": key, "enabled": bool(body.enabled)}
@@ -293,27 +325,30 @@ async def start_gateway(profile: Optional[str] = None):
 
 
 @router.post("/api/gateway/stop")
-async def stop_gateway(profile: Optional[str] = None):
-    from hermes_cli.web_server_gateway import multiplexed_profile_refusal
+async def stop_gateway(profile: Optional[str] = None, interrupt: bool = False):
+    from hermes_cli.web_server_gateway import live_session_refusal, multiplexed_profile_refusal
     # A served profile has no gateway of its own to stop: the child prints "No gateway running for this
     # profile" (exit 0) while the multiplexer keeps serving it and the UI flips to "stopped".
     refusal = await asyncio.to_thread(multiplexed_profile_refusal, profile, "stop")
     if refusal:
         raise HTTPException(status_code=409, detail=refusal)
+    # Live sessions refuse a stop unless the caller interrupts them deliberately (`?interrupt=true`).
+    if not interrupt and (refusal := await asyncio.to_thread(live_session_refusal, profile, "stop")):
+        raise HTTPException(status_code=409, detail=refusal)
     with http_failure("Failed to spawn gateway stop", 500, "Failed to stop gateway"):
-        proc = _spawn_hermes_action(_gateway_subcommand(profile, "stop"), "gateway-stop")
+        proc = _spawn_hermes_action(_gateway_subcommand(profile, "stop") + ["--interrupt"] * interrupt, "gateway-stop")
     return {"ok": True, "pid": proc.pid, "name": "gateway-stop"}
 
 
 # --- Credential pool (auth.json -> credential_pool.<provider>[]): secrets are
 # redacted on read; only the agent sees raw values at session start.
 #
-# load_pool() may hit the network synchronously (Copilot token exchange over raw
+# load_pool() may hit the network synchronously (a provider token exchange over raw
 # urllib, whose timeout does NOT bound DNS resolution) — on a networkless host it
 # once froze the uvicorn loop for 17 minutes. Every pool load below runs off-loop.
 
 
-def _pool_entry_summary(entry: Any, index: int) -> Dict[str, Any]:
+def _pool_entry_summary(entry: Any, index: int) -> dict[str, Any]:
     """Redacted view of one PooledCredential; ``index`` is 1-based to match
     CredentialPool.remove_index()."""
     token = entry.access_token or ""
@@ -371,6 +406,8 @@ async def add_credential_pool_entry(body: CredentialPoolAdd, profile: Optional[s
         load_pool,
     )
 
+    from hermes_cli.auth_commands import _provider_base_url
+
     provider = (body.provider or "").strip().lower()
     api_key = (body.api_key or "").strip()
     if not provider or not api_key:
@@ -395,6 +432,8 @@ async def add_credential_pool_entry(body: CredentialPoolAdd, profile: Optional[s
                 priority=0,
                 source=SOURCE_MANUAL,
                 access_token=api_key,
+                # The key is bound to the address it was entered for (#130410), as `hermes auth add` does.
+                base_url=_provider_base_url(provider) or None,
             ))
             # Re-adding is an explicit re-engagement signal: lift every suppression
             # for this provider so a source deleted earlier can seed again
@@ -447,8 +486,8 @@ async def remove_credential_pool_entry(provider: str, index: int, profile: Optio
         if removed is None:
             raise HTTPException(status_code=404, detail="No pool entry at that index")
 
-        cleaned: List[str] = []
-        hints: List[str] = []
+        cleaned: list[str] = []
+        hints: list[str] = []
         step = find_removal_step(provider, removed.source or "")
         if step is not None:
             try:
@@ -504,6 +543,7 @@ async def set_memory_provider(body: MemoryProviderSelect, profile: Optional[str]
         # reads as "not ready" (refused) and one configured only in the launch profile reads as
         # ready and gets written into the target as a broken setting.
         with config_write_scope(profile):
+            config_write_allowed_or_409(f"save memory provider {provider}")
             _require_memory_provider_ready(provider)
             cfg = load_config()
             if not isinstance(cfg.get("memory"), dict):
@@ -563,8 +603,19 @@ def _dashboard_backup_dir(profile: Optional[str] = None) -> Path:
         return get_hermes_home() / "backups"
 
 
+def refuse_without_config_file(what: str) -> None:
+    """409 before spawning *what* (a command that copies config.yaml) on a backend with no such
+    file (Remote Config): the command would only fail mid-run with the same message. Clients
+    read ``config_file_tooling`` on ``/api/status`` to disable the action up front."""
+    try:
+        require_file_tooling(what)
+    except ConfigBackendUnavailable as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.post("/api/ops/backup")
 async def run_backup(body: BackupRequest, profile: Optional[str] = None):
+    refuse_without_config_file("Backup")
     archive: Optional[Path] = None
     output = (body.output or "").strip()
     if not output:
@@ -575,15 +626,15 @@ async def run_backup(body: BackupRequest, profile: Optional[str] = None):
         except OSError as exc:
             raise HTTPException(status_code=500, detail=f"Could not create backup directory: {exc}")
         output = str(archive)
-    response = _spawn_action(["backup", "-o", output], "backup", log_msg="Failed to spawn backup",
-                             prefix="Failed to run backup", profile=profile)
+    response = _spawn_action(["backup", "-o", output, *(["--routines-paused"] if body.routines_paused else [])],
+                             "backup", log_msg="Failed to spawn backup", prefix="Failed to run backup", profile=profile)
     if archive is not None:
         response["archive"] = str(archive)
     return response
 
 
-@router.get("/api/ops/backup/download")
-async def download_dashboard_backup(archive: str, profile: Optional[str] = None):
+def _dashboard_backup_path(archive: str, profile: Optional[str]) -> Path:
+    """``archive`` resolved, when it is a file in this profile's backups directory (403/404 else)."""
     try:
         backup_dir = _dashboard_backup_dir(profile).expanduser().resolve(strict=False)
         target = Path(archive).expanduser().resolve(strict=True)
@@ -591,22 +642,40 @@ async def download_dashboard_backup(archive: str, profile: Optional[str] = None)
         raise HTTPException(status_code=404, detail="Backup not found")
     except (OSError, RuntimeError):
         raise HTTPException(status_code=400, detail="Invalid backup path")
-
     if not _path_is_under(backup_dir, target):
         raise HTTPException(status_code=403, detail="Backup is outside the dashboard backup directory")
     if not target.is_file():
         raise HTTPException(status_code=404, detail="Backup not found")
+    return target
+
+
+@router.get("/api/ops/backup/download")
+async def download_dashboard_backup(archive: str, profile: Optional[str] = None):
+    target = _dashboard_backup_path(archive, profile)
     return FileResponse(
         path=str(target), media_type="application/zip", filename=target.name, content_disposition_type="attachment",
     )
 
 
-def _spawn_import(archive: str, force: bool, profile: Optional[str] = None) -> dict:
+def _spawn_import(archive: str, force: bool, profile: Optional[str] = None, *, keep_host: bool = False,
+                  messaging_off: bool = False, routines_paused: bool = False,
+                  request_key: Optional[str] = None) -> dict:
+    """``hermes import``; ``keep_host`` (the Hermes Cloud transfer and its undo) also forces it,
+    ``messaging_off`` (the transfer only) brings the bots over switched off, and ``routines_paused``
+    (the transfer only) brings the scheduled jobs over paused. The undo point the import
+    takes is reported by ``/api/actions/import/status`` once it exists. One import runs at a time,
+    and a repeated *request_key* answers with the import it started (``import_ops``)."""
+    refuse_without_config_file("Restore")
     args = ["import", archive]
-    if force:
+    if force or keep_host:
         args.append("--force")
-    return _spawn_action(args, "import", log_msg="Failed to spawn import",
-                         prefix="Failed to run import", profile=profile)
+    if keep_host:
+        args.append("--keep-host")
+    if keep_host and messaging_off:
+        args.append("--messaging-off")
+    if keep_host and routines_paused:
+        args.append("--routines-paused")
+    return import_ops.start_import(args, profile, request_key, undo_archive=archive if keep_host else None)
 
 
 @router.post("/api/ops/import")
@@ -617,7 +686,7 @@ async def run_import(body: ImportRequest, profile: Optional[str] = None):
         raise HTTPException(status_code=400, detail="archive path is required")
     if not os.path.isfile(archive):
         raise HTTPException(status_code=404, detail=f"Archive not found: {archive}")
-    return _spawn_import(archive, body.force, profile)
+    return _spawn_import(archive, body.force, profile, keep_host=body.keep_host, request_key=body.request_key)
 
 
 def _safe_backup_upload_name(filename: str | None) -> str:
@@ -628,20 +697,35 @@ def _safe_backup_upload_name(filename: str | None) -> str:
     return name
 
 
+_FORM_TRUE = frozenset({"1", "true", "on", "yes"})
+
+
 @router.post("/api/ops/import-upload")
-async def run_import_upload(
-    file: UploadFile = File(...),
-    force: bool = Form(False),
-    profile: Optional[str] = None,
-):
+async def run_import_upload(request: Request, profile: Optional[str] = None):
+    # The multipart body is parsed here, not by File()/Form() params: FastAPI parses those before
+    # the handler runs, spooling the whole archive to a temp file a refused restore never reads.
     profile = destructive_profile(profile, "POST /api/ops/import-upload")
+    refuse_without_config_file("Restore")
+    async with request.form() as form:
+        file = form.get("file")
+        if not isinstance(file, StarletteUploadFile):
+            raise HTTPException(status_code=422, detail="Missing archive file")
+        key = form.get("request_key")
+        if key is not None and not isinstance(key, str):
+            raise HTTPException(status_code=422, detail="request_key must be text")
+        force = str(form.get("force") or "").strip().lower() in _FORM_TRUE
+        return await _stage_import_upload(file, force, profile, key)
+
+
+async def _stage_import_upload(file: StarletteUploadFile, force: bool, profile: Optional[str],
+                               request_key: Optional[str]) -> dict:
     staging_dir = _dashboard_backup_dir(profile)
     try:
         staging_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Could not create import staging directory: {exc}")
 
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     target = staging_dir / f"dashboard-import-{stamp}-{secrets.token_hex(4)}-{_safe_backup_upload_name(file.filename)}"
     total = await stream_upload_to_path(
         file, target, too_large="Archive is too large",
@@ -650,7 +734,15 @@ async def run_import_upload(
     if not zipfile.is_zipfile(target):
         target.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail="Uploaded archive is not a valid zip file")
-    return {**_spawn_import(str(target), force, profile), "archive": str(target), "uploaded_bytes": total}
+    try:
+        started = _spawn_import(str(target), force, profile, request_key=request_key)
+    except HTTPException:
+        target.unlink(missing_ok=True)
+        raise
+    if started.get("replayed"):
+        target.unlink(missing_ok=True)
+        return started
+    return {**started, "archive": str(target), "uploaded_bytes": total}
 
 
 @router.get("/api/ops/hooks")
@@ -726,6 +818,7 @@ async def create_hook(body: HookCreate, profile: Optional[str] = None):
 
     def _run():
         with config_write_scope(profile):
+            config_write_allowed_or_409("add shell hook")
             cfg = load_config()
             hooks_cfg = cfg.get("hooks")
             if not isinstance(hooks_cfg, dict):
@@ -733,7 +826,7 @@ async def create_hook(body: HookCreate, profile: Optional[str] = None):
             entries = hooks_cfg.get(event)
             if not isinstance(entries, list):
                 entries = hooks_cfg[event] = []
-            new_entry: Dict[str, Any] = {"command": command}
+            new_entry: dict[str, Any] = {"command": command}
             if body.matcher:
                 new_entry["matcher"] = body.matcher
             if body.timeout is not None:
@@ -744,7 +837,7 @@ async def create_hook(body: HookCreate, profile: Optional[str] = None):
         approved = False
         if body.approve:
             try:
-                shell_hooks._record_approval(event, command)
+                shell_hooks.record_approval(event, command)
                 approved = True
             except Exception:
                 _log.exception("hook consent record failed")
@@ -764,6 +857,7 @@ async def delete_hook(body: HookDelete, profile: Optional[str] = None):
     def _run():
         removed = False
         with config_write_scope(profile):
+            config_write_allowed_or_409("remove shell hook")
             cfg = load_config()
             hooks_cfg = cfg.get("hooks")
             if isinstance(hooks_cfg, dict) and isinstance(hooks_cfg.get(event), list):

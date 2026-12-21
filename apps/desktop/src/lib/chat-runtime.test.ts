@@ -10,9 +10,11 @@ import {
   coerceThinkingText,
   createClientSessionState,
   createToolMergeCache,
+  isSlashCommandText,
   messageCreatedAt,
   optimisticAttachmentRef,
   personalityNamesFromConfig,
+  stripAttachmentRefs,
   toRuntimeMessage
 } from './chat-runtime'
 
@@ -207,7 +209,26 @@ describe('toRuntimeMessage timeline metadata', () => {
       role: 'assistant'
     })
 
-    expect((runtime.metadata?.custom as { timelineTimestamp?: number }).timelineTimestamp).toBeUndefined()
+    expect((runtime.metadata?.custom as { timelineTimestamp?: number } | undefined)?.timelineTimestamp).toBeUndefined()
+  })
+})
+
+describe('toRuntimeMessage text parts', () => {
+  it('turns non-string text into a string and leaves well-formed parts untouched', () => {
+    const healthy: ChatMessagePart[] = [
+      { text: 'thinking', type: 'reasoning' },
+      { text: 'reply', type: 'text' }
+    ]
+
+    // Same array back: a healthy row costs no copy and no re-render downstream.
+    expect(toRuntimeMessage({ id: 'ok', parts: healthy, role: 'assistant' }).content).toBe(healthy)
+
+    // A row put in the store without passing hydration can still hold a non-string part.
+    const stray = [{ text: { summary: 'why' }, type: 'reasoning' } as unknown as ChatMessagePart, healthy[1]]
+    const content = toRuntimeMessage({ id: 'stray', parts: stray, role: 'assistant' }).content as ChatMessagePart[]
+
+    expect(content.map(part => (part as { text: unknown }).text)).toEqual(['{"summary":"why"}', 'reply'])
+    expect(content[1]).toBe(healthy[1])
   })
 })
 
@@ -298,5 +319,63 @@ describe('personalityNamesFromConfig', () => {
     })
 
     expect(names).toEqual(['catgirl', 'spaced'])
+  })
+})
+
+describe('stripAttachmentRefs', () => {
+  it('strips a single leading image ref line', () => {
+    expect(stripAttachmentRefs('@image:/tmp/screenshot.png\n\n/moa what is this?')).toBe('\n/moa what is this?')
+  })
+
+  it('strips multiple ref lines joined by a single newline (producer format)', () => {
+    expect(stripAttachmentRefs('@image:a.png\n@file:b.pdf\n\n/moa hi')).toBe('\n/moa hi')
+  })
+
+  it('strips backtick-quoted ref values (formatRefValue output for spaced paths)', () => {
+    expect(stripAttachmentRefs('@image:`C:\\Users\\John Doe\\photo.png`\n\n/moa hi')).toBe('\n/moa hi')
+  })
+
+  it('strips folder/terminal/line refs from the inline palette', () => {
+    expect(stripAttachmentRefs('@folder:`apps/desktop/`\n\n/moa hi')).toBe('\n/moa hi')
+    expect(stripAttachmentRefs('@terminal:main\n\n/status')).toBe('\n/status')
+    expect(stripAttachmentRefs('@line:src/a.ts:12\n\n/moa')).toBe('\n/moa')
+  })
+
+  it('does not strip a ref-looking token in the middle of the text', () => {
+    expect(stripAttachmentRefs('look at @image:x /moa hi')).toBe('look at @image:x /moa hi')
+  })
+
+  it('leaves plain text untouched', () => {
+    expect(stripAttachmentRefs('hello world')).toBe('hello world')
+  })
+
+  it('handles an empty string', () => {
+    expect(stripAttachmentRefs('')).toBe('')
+  })
+})
+
+describe('isSlashCommandText', () => {
+  it('detects a plain slash command', () => {
+    expect(isSlashCommandText('/new')).toBe(true)
+  })
+
+  it('detects a command after an image ref (composer wire format)', () => {
+    expect(isSlashCommandText('@image:/tmp/foo.png\n\n/moa something')).toBe(true)
+  })
+
+  it('detects a command after a folder ref from the inline palette', () => {
+    expect(isSlashCommandText('@folder:`apps/desktop/`\n\n/moa hi')).toBe(true)
+  })
+
+  it('detects a command after multiple refs with one newline each', () => {
+    expect(isSlashCommandText('@image:a.png\n@file:b.pdf\n\n/compress')).toBe(true)
+  })
+
+  it('rejects plain text that merely contains a slash later', () => {
+    expect(isSlashCommandText('what is this?')).toBe(false)
+  })
+
+  it('rejects a ref-only message (no command)', () => {
+    expect(isSlashCommandText('@image:/tmp/foo.png')).toBe(false)
   })
 })

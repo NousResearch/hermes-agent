@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-import hermes_cli.auth as auth
+from hermes_cli import auth
 
 
 # --- helpers ---------------------------------------------------------------
@@ -146,7 +146,7 @@ class TestAuthStoreEncodingRoundTrip:
 
 class TestAuthJsonSiblingReaders:
     def test_has_xai_credentials_reads_non_ascii_store(self, hermes_home, windows_default_encoding, monkeypatch):
-        """tools/xai_http.has_xai_credentials must read a non-ASCII auth.json.
+        """hermes_cli/auth_xai.has_xai_credentials must read a non-ASCII auth.json.
 
         Pre-fix, a UTF-8 store with a non-ASCII label raised UnicodeDecodeError
         here (cp1252 default on Windows), the broad except swallowed it, and
@@ -167,7 +167,7 @@ class TestAuthJsonSiblingReaders:
         }
         _write_utf8(hermes_home / "auth.json", store)
 
-        from tools.xai_http import has_xai_credentials
+        from hermes_cli.auth_xai import has_xai_credentials
 
         assert has_xai_credentials() is True
 

@@ -1,15 +1,18 @@
 """Request-level helpers shared by the auth routes and both middlewares."""
 from __future__ import annotations
 
+import dataclasses
 import logging
 import time
-from typing import Callable, Optional
+from typing import Callable, Optional, TypeVar, cast
+from urllib.parse import urlsplit
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from hermes_cli.dashboard_auth import list_session_providers
-from hermes_cli.dashboard_auth.base import DashboardAuthProvider, ProviderError
+from hermes_cli.dashboard_auth.base import ProviderError, Session, TokenPrincipal
+from hermes_cli.dashboard_auth.registry import ProviderEntry, list_session_entries
+from hermes_cli.web_server_surface import surface
 
 # Paths a post-login redirect must never land on: the auth flow itself (would loop) and any
 # ``/api/*`` target (raw JSON in the address bar, indistinguishable from a weaponised redirect).
@@ -17,9 +20,13 @@ _NEXT_DENY_PREFIXES = ("/login", "/auth/", "/api/auth/")
 
 
 def client_ip(request: Request) -> str:
-    """First ``X-Forwarded-For`` hop, else the peer address."""
-    fwd = request.headers.get("x-forwarded-for", "")
-    return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "")
+    """ASGI peer address for rate limits, native pending caps, and auth audit.
+
+    Never parse client-supplied ``X-Forwarded-For`` here: direct clients can
+    spoof it. Trusted proxy normalization belongs upstream, where the server
+    may rewrite ``request.client`` only for operator-configured trusted peers.
+    """
+    return request.client.host if request.client else ""
 
 
 def extract_bearer(request: Request) -> str:
@@ -30,10 +37,91 @@ def extract_bearer(request: Request) -> str:
     return ""
 
 
+def _http_origin(value: str) -> tuple[str, str, int] | None:
+    """Parse one serialized HTTP origin, never an opaque or URL-like origin."""
+    if not value or any(ord(c) <= 32 or ord(c) >= 127 or c in "\\,?#%" for c in value):
+        return None
+    try:
+        parsed = urlsplit(value)
+        if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None or parsed.path
+                or parsed.netloc.endswith(":")):
+            return None
+        port = parsed.port
+        effective_port = port if port is not None else (443 if parsed.scheme == "https" else 80)
+        return parsed.scheme, parsed.hostname, effective_port
+    except ValueError:
+        return None
+
+
+def cookie_origin_is_allowed(request: Request) -> bool:
+    """Cookie writes must come from the listener's own origin, not just its site.
+
+    SameSite still admits siblings. Native Desktop sends no Origin; allow its header
+    shapes only after the Host check. The Webapp trusts the browser's same-origin
+    verdict behind proxies. The standalone dashboard also compares the external
+    URL, even with Fetch Metadata, and supports proxies that rewrite Host.
+    """
+    from hermes_cli.dashboard_auth.prefix import resolve_public_url
+    from hermes_cli.web_server import _is_accepted_host
+
+    bound_host = getattr(request.app.state, "bound_host", None)
+    if bound_host and not _is_accepted_host(
+        request.headers.get("host", ""), bound_host,
+        getattr(request.app.state, "trusted_public_hosts", frozenset()),
+        bool(getattr(request.app.state, "loopback_companion", None)),
+    ):
+        return False
+    origins = request.headers.getlist("origin")
+    fetch_sites = request.headers.getlist("sec-fetch-site")
+    if not origins:
+        # Electron's net.request sends Sec-Fetch-Site: none to https and loopback, and no Fetch
+        # Metadata to plain http. Pages attach Origin to every non-GET and keep none for typed GETs.
+        return fetch_sites in ([], ["none"])
+    origin = _http_origin(origins[0]) if len(origins) == 1 else None
+    if origin is None:
+        return False
+    if fetch_sites and fetch_sites != ["same-origin"]:
+        return False
+    if surface(request.app.state) == "dashboard":
+        public_url = resolve_public_url(request.app.state)
+        if public_url:
+            target = urlsplit(public_url)
+            return origin == _http_origin(f"{target.scheme}://{target.netloc}")
+        host = request.headers.get("x-forwarded-host")
+        scheme = request.url.scheme
+        if host is not None:
+            host = host.partition(",")[0].strip()
+            scheme = request.headers.get("x-forwarded-proto", scheme).partition(",")[0].strip()
+        else:
+            host = request.headers.get("host", "")
+        return origin == _http_origin(f"{scheme}://{host}")
+    if fetch_sites:
+        return True
+    target = urlsplit(resolve_public_url(request.app.state) or str(request.url))
+    return origin == _http_origin(f"{target.scheme}://{target.netloc}")
+
+
+def is_same_origin_path(path: str) -> bool:
+    """Root-relative path a browser cannot resolve off-origin: no ``//`` lead, no backslash, no
+    control character (WHATWG collapses ``\\`` to ``/`` and strips tab/CR/LF before parsing)."""
+    if not path.startswith("/") or path.startswith("//"):
+        return False
+    return "\\" not in path and not any(ord(ch) < 0x20 or ch == "\x7f" for ch in path)
+
+
 def is_safe_next_path(path: str) -> bool:
     """Same-origin post-login target: rejects non-relative and protocol-relative (``//evil``)
-    values, the auth routes themselves, and every ``/api`` path."""
-    if not path.startswith("/") or path.startswith("//"):
+    values, the backslash/control forms browsers normalise into them, the auth routes
+    themselves, and every ``/api`` path.
+
+    Browsers parse ``/\\evil`` as ``//evil`` (WHATWG URL collapses ``\\`` to ``/`` in
+    special-scheme URLs) and strip tab/CR/LF anywhere before parsing (``/\t/evil`` is
+    ``//evil``), so a string-prefix check alone cannot decide origin: any backslash or control
+    character is rejected fail-closed. A space never moves the authority, so it stays allowed
+    (deep links carry decoded ``%20`` queries).
+    """
+    if not is_same_origin_path(path):
         return False
     if any(path == p or path.startswith(p) for p in _NEXT_DENY_PREFIXES):
         return False
@@ -50,12 +138,31 @@ def unreachable_response(provider_name: str) -> JSONResponse:
     return JSONResponse({"detail": f"Auth provider {provider_name!r} unreachable"}, status_code=503)
 
 
+_Identity = TypeVar("_Identity")
+
+
+def keyed_identity(identity: _Identity, name: str) -> _Identity:
+    """*identity* (a :class:`Session` or :class:`TokenPrincipal`) naming its provider by the registry
+    key *name*. The ``provider`` field is written by the provider, which may report a name other than
+    the one it registered under; the session cookie's hint, the native bearer payload, the audit trail
+    and every later dispatch use Hermes's key instead. The copy is ``dataclasses.replace``, which
+    calls the concrete class's constructor: the supported returns are ``Session``/``TokenPrincipal``
+    themselves, or subclasses whose constructor takes every field as a keyword."""
+    # A str subclass can compare equal but serialize differently (e.g. a string enum in a cookie).
+    if isinstance(identity, (Session, TokenPrincipal)) and (
+            type(identity.provider) is not str or identity.provider != name):
+        return cast(_Identity, dataclasses.replace(identity, provider=name))
+    return identity
+
+
 def scan_session_providers(
-    provider_hint: Optional[str], call: Callable[[DashboardAuthProvider], object], *, phase: str,
+    provider_hint: Optional[str], call: Callable[[ProviderEntry], object], *, phase: str,
     log: logging.Logger, swallow: tuple[type[BaseException], ...] = (),
-    on_swallow: Optional[Callable[[DashboardAuthProvider], None]] = None,
-    on_unreachable: Optional[Callable[[DashboardAuthProvider], None]] = None):
-    """Run ``call`` across the session providers; first non-``None`` result or ``None``.
+    on_swallow: Optional[Callable[[str], None]] = None,
+    on_unreachable: Optional[Callable[[str], None]] = None):
+    """Run ``call`` across the session providers' ``(registry key, provider)`` entries; first
+    non-``None`` result or ``None``. Names (the hint, the unreachable one, the callbacks' argument)
+    are registry keys.
 
     The hinted provider goes first (stable sort; a stale/unknown hint leaves registration order
     intact). ``swallow`` exceptions reject that candidate only. A ``ProviderError`` (IDP/JWKS
@@ -63,24 +170,25 @@ def scan_session_providers(
     provider; it is logged under ``phase`` and, if nothing else succeeds, re-raised as
     ``ProviderError(name)`` so the caller answers 503 instead of forcing a re-login.
     """
-    providers = list_session_providers()
+    entries = list_session_entries()
     if provider_hint:
-        providers.sort(key=lambda provider: provider.name != provider_hint)
+        entries.sort(key=lambda entry: entry.name != provider_hint)
     unreachable: Optional[str] = None
-    for provider in providers:
+    for entry in entries:
+        name = entry.name
         try:
-            result = call(provider)
+            result = call(entry)
         except swallow:
             if on_swallow is not None:
-                on_swallow(provider)
+                on_swallow(name)
             continue
         except ProviderError as e:
             log.warning("dashboard-auth: provider %r unreachable during %s: %s",
-                        provider.name, phase, e)
+                        name, phase, e)
             if on_unreachable is not None:
-                on_unreachable(provider)
+                on_unreachable(name)
             if unreachable is None:
-                unreachable = provider.name
+                unreachable = name
             continue
         if result is not None:
             return result

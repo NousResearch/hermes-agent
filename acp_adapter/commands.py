@@ -97,13 +97,18 @@ class SlashCommandsMixin:
 
         if cmd not in self._COMMANDS:
             return None
+        from hermes_cli.observability.shared_metrics_events import record_slash_command
+        record_slash_command(command=cmd, surface="acp")
         mutating = cmd in _MID_TURN_BLOCKED_COMMANDS
         if mutating:
             with state.runtime_lock:
+                if state.closed:
+                    return "Session is closed."
                 if state.is_running or state.command_op:
                     return (f"⏳ Session is busy; /{cmd} only works while the session is "
                             "idle. Wait for the current response or cancel first.")
                 state.command_op = True
+                state.turn_idle.clear()
         handler = getattr(self, f"_cmd_{cmd}")
 
         # Handlers run outside the per-turn cwd-pinning context. ``/compress``
@@ -126,7 +131,17 @@ class SlashCommandsMixin:
         finally:
             if mutating:
                 with state.runtime_lock:
-                    state.command_op = False
+                    run_deferred = state.release(clear_command=True)
+                if run_deferred:
+                    try:
+                        state.shutdown_memory()
+                    except Exception:
+                        logger.warning(
+                            "Deferred memory shutdown failed after /%s on ACP session %s",
+                            cmd,
+                            state.session_id,
+                            exc_info=True,
+                        )
 
     def _cmd_help(self, args: str, state: SessionState) -> str:
         lines = ["Available commands:", ""]
@@ -147,9 +162,9 @@ class SlashCommandsMixin:
 
     def _cmd_tools(self, args: str, state: SessionState) -> str:
         try:
-            from model_tools import get_tool_definitions
+            from tools.schemas import get_tool_definitions
             from types import SimpleNamespace
-            from agent.memory_manager import inject_memory_provider_tools
+            from agent.memory_manager_tools import inject_memory_provider_tools
 
             toolsets = _expand_acp_enabled_toolsets(getattr(state.agent, "enabled_toolsets", None))
             tools = get_tool_definitions(
@@ -235,6 +250,8 @@ class SlashCommandsMixin:
 
     def _cmd_reset(self, args: str, state: SessionState) -> str:
         state.history.clear()
+        from agent.prepared_compaction import forget_for_agent
+        forget_for_agent(state.agent)  # /reset ends the chat: drop its prepared summary and the saved copy
         try:
             reset_session_state = getattr(state.agent, "reset_session_state", None)
             if callable(reset_session_state):
@@ -262,16 +279,17 @@ class SlashCommandsMixin:
         if request.aggressive:
             return AGGRESSIVE_UNSUPPORTED
         original_session_db = getattr(agent, "_session_db", None)
+        original_persistence = getattr(agent, "persistence", None)
         try:
             # Stable ACP session id: suppress _compress_context's SQLite session split.
-            agent._session_db = None
+            agent._session_db = agent.persistence = None
             result = compress_now(
                 agent, state.history, request, system_message=getattr(agent, "_cached_system_prompt", "") or "",
                 task_id=state.session_id)
         except Exception as e:
             return f"Compression failed: {e}"
         finally:
-            agent._session_db = original_session_db
+            agent._session_db, agent.persistence = original_session_db, original_persistence
         if result.status != "compressed":
             return "\n".join(render_compress_result(result))
         state.history = result.after_messages

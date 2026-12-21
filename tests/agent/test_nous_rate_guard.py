@@ -22,6 +22,14 @@ def rate_guard_env(tmp_path, monkeypatch):
 class TestRecordNousRateLimit:
     """Test recording rate limit state."""
 
+    def test_only_an_anonymous_spent_trial_is_remembered(self, rate_guard_env):
+        from agent.nous_rate_guard import active_nous_cooldown, record_nous_rate_limit
+        ctx = {"welcome_refusal": {"reason": "free_trial_used"}, "reset_at": time.time() + 604800}
+        record_nous_rate_limit(error_context=ctx, anonymous=True)
+        record_nous_rate_limit(error_context=ctx, anonymous=False)
+        assert active_nous_cooldown(anonymous=True).trial_used is True
+        assert active_nous_cooldown().trial_used is False
+
     def test_records_with_header_reset(self, rate_guard_env):
         from agent.nous_rate_guard import record_nous_rate_limit, _state_path
 
@@ -51,6 +59,21 @@ class TestRecordNousRateLimit:
             state = json.load(f)
         assert state["reset_at"] == pytest.approx(future_reset, abs=1)
 
+
+    def test_the_429_bodys_wait_outranks_the_hourly_window_end(self, rate_guard_env):
+        # A welcome-tier fair-share 429 said retry after 410 s; the hourly bucket's reset header (its
+        # window end, ~1 h) turned that into an hour-long block on the next turns.
+        from agent.nous_rate_guard import record_nous_rate_limit, _state_path
+
+        record_nous_rate_limit(
+            headers={"x-ratelimit-remaining-requests-1h": "37", "x-ratelimit-reset-requests-1h": "3594"},
+            error_context={"reset_at": time.time() + 410},
+            anonymous=True,
+        )
+
+        with open(_state_path(anonymous=True), encoding="utf-8-sig") as f:
+            state = json.load(f)
+        assert state["reset_seconds"] == pytest.approx(410, abs=2)
 
     def test_custom_default_cooldown(self, rate_guard_env):
         from agent.nous_rate_guard import record_nous_rate_limit, _state_path
@@ -245,13 +268,13 @@ class TestIsGenuineNousRateLimit:
 
 class TestWelcomeRouteCopy:
     @staticmethod
-    def _drive_guard(base_url, monkeypatch):
+    def _drive_guard(base_url, monkeypatch, trial_used=False):
         from types import SimpleNamespace
 
         from agent import nous_rate_guard
         from agent.turn_api_call import nous_rate_limit_guard
 
-        monkeypatch.setattr(nous_rate_guard, "nous_rate_limit_remaining", lambda **kw: 600)
+        monkeypatch.setattr(nous_rate_guard, "active_nous_cooldown", lambda **kw: nous_rate_guard.NousCooldown(time.time() + 600, trial_used=trial_used))
         buffered = []
         statuses = []
         agent = SimpleNamespace(
@@ -287,13 +310,22 @@ class TestWelcomeRouteCopy:
             "https://welcome-api.nousresearch.com/v1", monkeypatch
         )
 
-        expected = anon_auth.FREE_TIER_RATE_LIMIT_CHAT.format(reset=anon_auth.friendly_wait(600))
+        expected = anon_auth.free_tier_rate_limit_chat()
         assert verdict.action == "return"
         assert statuses == [f"⏳ {expected}"]
         assert expected in verdict.result["final_response"]
-        assert "/login" in expected
-        assert "Nous Portal" not in expected
+        # Both ways on are named; no refresh time is promised (the 600 s reset is not in it).
+        assert "/login" in expected and "hermes model" in expected
+        assert "refresh" not in expected and "10 minutes" not in expected
         assert buffered == [f"⏳ {expected} Trying fallback..."]
+        assert verdict.result["free_tier"] == {"kind": "rate_limited", "message": anon_auth.FREE_TIER_RATE_LIMIT_CARD}
+
+    def test_a_spent_trial_keeps_saying_so_with_the_sign_in_card(self, monkeypatch):
+        from hermes_cli import anon_auth
+
+        verdict, _, _ = self._drive_guard("https://welcome-api.nousresearch.com/v1", monkeypatch, trial_used=True)
+        assert anon_auth.FREE_TRIAL_USED_COPY in verdict.result["final_response"]
+        assert verdict.result["free_tier"] == {"kind": "refused", "message": anon_auth.FREE_TRIAL_USED_COPY}
 
 
 
@@ -319,8 +351,7 @@ class TestRateGuardStateEncoding:
         # which is what this guards against.
         with open(path, "w", encoding="utf-8") as f:
             f.write(
-                '{"reset_at": %d, "provider": "中文", "recorded_at": 0}'
-                % (int(time.time()) + 3600)
+                f'{{"reset_at": {int(time.time()) + 3600:d}, "provider": "中文", "recorded_at": 0}}'
             )
 
         real_open = builtins.open

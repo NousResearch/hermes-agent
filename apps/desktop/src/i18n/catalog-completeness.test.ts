@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from './catalog'
+import { BUNDLED_LOCALES, TRANSLATIONS } from './catalog'
 import { deOverrides } from './de'
 import { esOverrides } from './es'
 import { frOverrides } from './fr'
-import type { Locale } from './types'
+import type { BundledLocale } from './types'
 
 // Locales that shipped fully translated. They are `defineLocale` overlays like
 // ja/ru, so an English key added later falls back to English instead of
 // failing typecheck; these checks keep the translated copy structurally sound.
-const COMPLETE_LOCALES = ['fr', 'de', 'es'] as const satisfies readonly Locale[]
+const COMPLETE_LOCALES = ['fr', 'de', 'es'] as const satisfies readonly BundledLocale[]
 const completeOverrides = { fr: frOverrides, de: deOverrides, es: esOverrides }
 
 type Leaf = { path: string; value: unknown }
@@ -32,7 +32,7 @@ const kindOf = (value: unknown) => (Array.isArray(value) ? 'array' : typeof valu
 
 // `intro` is display-only: English lives in intro-copy.jsonl, so its catalog
 // entry is an empty shell. intro.test.tsx covers the translated rotation.
-const catalogLeaves = (locale: Locale) =>
+const catalogLeaves = (locale: BundledLocale) =>
   new Map(
     leaves(TRANSLATIONS[locale])
       .filter(leaf => !leaf.path.startsWith('intro.'))
@@ -48,6 +48,19 @@ it.each(['de', 'es', 'fr', 'ja', 'ru', 'zh', 'zh-hant', 'ar'] as const)(
     expect(TRANSLATIONS[locale].updates.discontinuedBody).not.toBe(TRANSLATIONS.en.updates.discontinuedBody)
   }
 )
+
+it.each(BUNDLED_LOCALES)('%s shows a reset time only when one is known', locale => {
+  const copy = TRANSLATIONS[locale].freePlanLimit
+  const time = new Intl.DateTimeFormat(locale, { timeStyle: 'short', timeZone: 'UTC' }).format(0)
+
+  for (const format of [copy.body, copy.status]) {
+    expect(format(time)).toContain(time)
+    expect(format(null)).not.toMatch(/null|undefined|\{time\}|·\s*$/)
+    expect(format(null)).not.toContain(time)
+    expect(format(null).trim()).not.toBe('')
+  }
+  expect(copy.sendsAt(time)).toContain(time)
+})
 
 describe.each(COMPLETE_LOCALES)('%s desktop catalog', locale => {
   const catalog = catalogLeaves(locale)

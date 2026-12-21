@@ -1,10 +1,11 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
-import { LogTail } from '@/components/chat/log-tail'
 import { getLogs } from '@/hermes'
 import { startCompletionPoll } from '@/lib/completion-poll'
 import { $activeGatewayProfile } from '@/store/profile'
+
+import { useSettingsOwner } from '../../settings/profile-scope'
 
 export const LOG_POLL_MS = 2000
 
@@ -32,17 +33,11 @@ export function filterStdioSections(lines: string[], server: string): string[] {
 
 export type McpLogSource = 'agent' | 'stdio'
 
-export function McpLogs({
-  emptyLabel,
-  server,
-  source
-}: {
-  emptyLabel: string
-  server: null | string
-  source: McpLogSource
-}) {
+export function useMcpLogLines(server: null | string, source: McpLogSource): null | string[] {
   const [lines, setLines] = useState<null | string[]>(null)
   const activeProfile = useStore($activeGatewayProfile)
+  // An agent page tails its owner's logs, not the app's active profile's.
+  const owner = useSettingsOwner()
 
   useEffect(() => {
     setLines(null)
@@ -52,14 +47,14 @@ export function McpLogs({
       poll: async () => {
         const response =
           source === 'stdio'
-            ? await getLogs({ file: 'mcp', lines: 500 })
-            : await getLogs({ file: 'agent', lines: 300, search: server ?? 'mcp' })
+            ? await getLogs({ file: 'mcp', lines: 500 }, owner)
+            : await getLogs({ file: 'agent', lines: 300, search: server ?? 'mcp' }, owner)
 
         return source === 'stdio' && server ? filterStdioSections(response.lines, server) : response.lines
       },
       publish: setLines
     })
-  }, [server, source, activeProfile])
+  }, [server, source, activeProfile, owner])
 
-  return <LogTail emptyLabel={emptyLabel} lines={lines} />
+  return lines
 }

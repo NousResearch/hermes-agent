@@ -7,46 +7,43 @@ import type { ProfileInfo } from '@/types/hermes'
 // Keep profile.ts's side-effecting imports inert: the gateway socket layer and
 // the REST query client must not run for real in a unit test.
 const ensureGatewayForProfile = vi.fn(async (_profile: string) => undefined)
-const ensureGatewayForAgent = vi.fn(async () => undefined)
+const ensureGatewayForAgent = vi.fn(async (_connectionId: string, _profile: string) => undefined)
 const openGatewayForProfile = vi.fn(async (_profile: string) => undefined)
 const openGatewayForAgent = vi.fn(async (_connectionId: null | string, _profile: string) => undefined)
-const openSecondaryCount = vi.fn(() => 0)
+const activeGatewayConnectionId = vi.fn((): null | string => null)
 const $gateway = atom<unknown>({ id: 'live-socket', connectionState: 'open' })
 const resetStarmapGraph = vi.fn()
 
 vi.mock('@/store/gateway', () => ({
   $gateway,
   activeGateway: () => null,
-  activeGatewayConnectionId: () => null,
+  activeGatewayConnectionId,
   // Activation now verifies the socket's route before publishing the profile.
   activeGatewayProfileKey: () => ensureGatewayForProfile.mock.lastCall?.[0] ?? $activeGatewayProfile.get(),
   ensureGatewayForAgent,
   ensureGatewayForProfile,
   openGatewayForAgent,
-  openGatewayForProfile,
-  openSecondaryCount
+  openGatewayForProfile
 }))
-// The pool-limits atom is profile.ts's live saturation signal — keep the real
-// one so tests can move the cap via the store, but stub its IPC bridge.
-vi.mock('@/store/pool-limits', async () => {
-  const { atom } = await import('nanostores')
-
-  return { $poolLimits: atom({ idleMs: 600_000, maxBackends: 3 }) }
-})
 vi.mock('@/hermes', () => ({
   getProfiles: vi.fn(async () => ({ profiles: [] })),
   setApiRequestProfile: vi.fn()
 }))
 vi.mock('@/lib/query-client', () => ({ invalidateProfileScopedQueries: vi.fn() }))
-vi.mock('@/store/starmap', () => ({ resetStarmapGraph }))
+vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarmapGraph }))
 
 const {
   $activeGatewayProfile,
   $profiles,
+  $profilesByConnection,
+  $unfinishedDeletesByConnection,
+  $unfinishedProfileDeletes,
   ensureGatewayProfile,
   invalidateProfileListFetches,
   newSessionInProfile,
   prewarmProfileBackend,
+  prewarmProfilePick,
+  profileLabel,
   refreshProfiles,
   selectProfile
 } = await import('./profile')
@@ -54,7 +51,6 @@ const {
 const { $projectScope, ALL_PROJECTS } = await import('./project-scope')
 const { $projectTree, resolveNewSessionCwd } = await import('./projects')
 
-const { $poolLimits } = await import('@/store/pool-limits')
 const { $connectionsRegistry } = await import('@/store/connection-registry-state')
 
 const { $connection } = await import('./session')
@@ -83,7 +79,6 @@ beforeEach(() => {
   getConnection.mockReset()
   ensureGatewayForProfile.mockClear()
   openGatewayForProfile.mockClear()
-  openSecondaryCount.mockReturnValue(0)
   $gateway.set({ id: 'live-socket', connectionState: 'open' })
   $activeGatewayProfile.set('default')
   $connection.set(localConn())
@@ -96,6 +91,14 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals()
   $connection.set(null)
+})
+
+it('names an untouched default after its machine, or Hermes on a generic one', () => {
+  expect(profileLabel({ name: 'default' }, 'Spark')).toBe('Spark')
+  expect(profileLabel({ name: 'default' }, 'This device')).toBe('Hermes')
+  expect(profileLabel({ name: 'default' }, '10.0.0.5:9119')).toBe('Hermes')
+  // An explicit display name still wins over the machine name.
+  expect(profileLabel({ display_name: 'Home', name: 'default' }, 'Spark')).toBe('Home')
 })
 
 describe('ensureGatewayProfile → $connection sync (#46651)', () => {
@@ -132,6 +135,24 @@ describe('ensureGatewayProfile → $connection sync (#46651)', () => {
 
     // Best-effort: boot/reconnect resyncs later; we must not null it out here.
     expect($connection.get()?.mode).toBe('local')
+  })
+
+  it('logs the profile name as data and keeps the descriptor error separate', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = new Error('backend unreachable')
+    getConnection.mockRejectedValue(error)
+
+    try {
+      await ensureGatewayProfile('team-%s')
+
+      expect(warn).toHaveBeenCalledWith(
+        '[profile] descriptor lookup for "%s" failed; keeping the previous connection',
+        'team-%s',
+        error
+      )
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('does not churn $connection when the target is already the active profile', async () => {
@@ -220,33 +241,27 @@ describe('prewarmProfileBackend (hover-intent pool spawn)', () => {
     expect(() => prewarmProfileBackend('warm-failing')).not.toThrow()
   })
 
-  it('skips pre-warm when the pool is saturated (#91545 evict/respawn cascade)', () => {
-    // Every pool slot occupied: a speculative spawn would LRU-evict a warm
-    // backend — often the one the user is about to click. Default limit 3,
-    // 3 open secondaries → the next spawn would exceed the cap.
-    openSecondaryCount.mockReturnValue(3)
+  // A hover-warm on a current-source pick must dial the pair the click will:
+  // the bare name resolved on the legacy door, so hovering a remote source's
+  // `default` spawned This device's default instead (#100098 review).
+  it('warms the same (connection, profile) a current-source pick activates', async () => {
+    activeGatewayConnectionId.mockReturnValue('gateway')
+    $activeGatewayProfile.set('research')
+    openGatewayForAgent.mockClear()
+    ensureGatewayForAgent.mockClear()
 
-    prewarmProfileBackend('warm-saturated')
+    try {
+      prewarmProfilePick('default')
+      selectProfile('default')
+      await vi.waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalled())
 
-    expect(openGatewayForProfile).not.toHaveBeenCalled()
-  })
-
-  it('follows the live pool-limit atom, not a hard-coded cap', () => {
-    // User raises Warm Bot Backends to 8 in Settings: prewarming must keep
-    // working well past the old default of 3.
-    openSecondaryCount.mockReturnValue(5)
-    $poolLimits.set({ idleMs: 600_000, maxBackends: 8 })
-
-    prewarmProfileBackend('warm-raised-cap')
-
-    expect(openGatewayForProfile).toHaveBeenCalledWith('warm-raised-cap')
-
-    // And lowering the cap re-engages the guard at the new boundary.
-    $poolLimits.set({ idleMs: 600_000, maxBackends: 2 })
-
-    prewarmProfileBackend('warm-lowered-cap')
-
-    expect(openGatewayForProfile).not.toHaveBeenCalledWith('warm-lowered-cap')
+      expect(openGatewayForProfile).not.toHaveBeenCalled()
+      expect(openGatewayForAgent.mock.calls.map(([connection, name]) => [connection, name])).toEqual(
+        ensureGatewayForAgent.mock.calls.map(([connection, name]) => [connection, name])
+      )
+    } finally {
+      activeGatewayConnectionId.mockReturnValue(null)
+    }
   })
 })
 
@@ -268,6 +283,19 @@ describe('refreshProfiles shared rail list (#49289)', () => {
     await refreshProfiles()
 
     expect($profiles.get().map(profile => profile.name)).toEqual(['default'])
+  })
+
+  it('publishes the unfinished profile deletes the backend lists beside its profiles', async () => {
+    const { $unfinishedProfileDeletes, refreshProfiles } = await import('./profile')
+    const gone = { message: 'Deletion of profile gone did not finish', name: 'gone', path: '/p/gone' }
+    vi.mocked(getProfiles).mockResolvedValueOnce({ profiles: [profile('default', true)], unfinished_deletes: [gone] })
+
+    await refreshProfiles()
+    expect($unfinishedProfileDeletes.get()).toEqual([gone])
+
+    vi.mocked(getProfiles).mockResolvedValueOnce({ profiles: [profile('default', true)] })
+    await refreshProfiles()
+    expect($unfinishedProfileDeletes.get()).toEqual([])
   })
 
   it('recovers from transient failures and writes the returned profile list (#70679)', async () => {
@@ -319,6 +347,79 @@ describe('refreshProfiles shared rail list (#49289)', () => {
 
     expect(vi.mocked(getProfiles)).toHaveBeenCalledTimes(3)
     expect($profiles.get().map(profile => profile.name)).toEqual(['default', 'test1'])
+  })
+
+  // A no-change poll used to re-set every list on each answer: the rail, the
+  // splash, the chat header and the composer all re-rendered in one 82–140ms
+  // freeze at idle. Identical rows must keep every atom's identity.
+  it('keeps every list atom identity when a poll answers identical rows', async () => {
+    const gone = { message: 'Deletion of profile gone did not finish', name: 'gone', path: '/p/gone' }
+    const rows = [profile('default', true), profile('healthops')]
+
+    vi.mocked(getProfiles).mockResolvedValue({ profiles: rows, unfinished_deletes: [gone] })
+    await refreshProfiles()
+
+    const profiles = $profiles.get()
+    const deletes = $unfinishedProfileDeletes.get()
+    const byConnection = $profilesByConnection.get()
+    const deletesByConnection = $unfinishedDeletesByConnection.get()
+
+    const notifications = {
+      deletes: vi.fn(),
+      deletesByConnection: vi.fn(),
+      profiles: vi.fn(),
+      profilesByConnection: vi.fn()
+    }
+    const stops = [
+      $profiles.listen(notifications.profiles),
+      $unfinishedProfileDeletes.listen(notifications.deletes),
+      $profilesByConnection.listen(notifications.profilesByConnection),
+      $unfinishedDeletesByConnection.listen(notifications.deletesByConnection)
+    ]
+
+    try {
+      // The server re-serializes the same rows: fresh objects, same fields.
+      vi.mocked(getProfiles).mockResolvedValue({
+        profiles: rows.map(row => ({ ...row })),
+        unfinished_deletes: [{ ...gone }]
+      })
+      await refreshProfiles()
+    } finally {
+      for (const stop of stops) {
+        stop()
+      }
+    }
+
+    expect(notifications.profiles).not.toHaveBeenCalled()
+    expect(notifications.deletes).not.toHaveBeenCalled()
+    expect(notifications.profilesByConnection).not.toHaveBeenCalled()
+    expect(notifications.deletesByConnection).not.toHaveBeenCalled()
+    expect($profiles.get()).toBe(profiles)
+    expect($unfinishedProfileDeletes.get()).toBe(deletes)
+    expect($profilesByConnection.get()).toBe(byConnection)
+    expect($unfinishedDeletesByConnection.get()).toBe(deletesByConnection)
+  })
+
+  it('still publishes a changed profile and delete list in the same poll', async () => {
+    await refreshProfiles()
+
+    const notified = vi.fn()
+    const stopped = vi.fn()
+    const stopProfiles = $profiles.listen(notified)
+    const stopDeletes = $unfinishedProfileDeletes.listen(stopped)
+
+    vi.mocked(getProfiles).mockResolvedValueOnce({
+      profiles: [profile('default', true), profile('newcomer')],
+      unfinished_deletes: [{ message: 'interrupted', name: 'old', path: '/p/old' }]
+    })
+    await refreshProfiles()
+    stopProfiles()
+    stopDeletes()
+
+    expect(notified).toHaveBeenCalledTimes(1)
+    expect(stopped).toHaveBeenCalledTimes(1)
+    expect($profiles.get().map(profile => profile.name)).toEqual(['default', 'newcomer'])
+    expect($unfinishedProfileDeletes.get().map(entry => entry.name)).toEqual(['old'])
   })
 })
 
@@ -398,7 +499,7 @@ describe("profile switch leaves the previous profile's project (#54990)", () => 
     ['newSessionInProfile', newSessionInProfile]
   ])('%s to another profile does not root the fresh draft in the old project', (_name, open) => {
     enterDefaultProfileProject()
-    expect(resolveNewSessionCwd()).toBe('/work/app1')
+    expect(resolveNewSessionCwd()).toBe('')
 
     // The gateway swap is async: the old profile's project tree is still loaded
     // when the fresh draft resolves its cwd.
@@ -408,11 +509,12 @@ describe("profile switch leaves the previous profile's project (#54990)", () => 
     expect(resolveNewSessionCwd()).not.toBe('/work/app1')
   })
 
-  it('keeps the entered project when the draft stays on the active profile', () => {
+  it('keeps the entered project scope, but a new chat still starts in Home', () => {
     enterDefaultProfileProject()
 
     newSessionInProfile('default')
 
-    expect(resolveNewSessionCwd()).toBe('/work/app1')
+    expect($projectScope.get()).toBe('p_app1')
+    expect(resolveNewSessionCwd()).toBe('')
   })
 })

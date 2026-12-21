@@ -1,0 +1,316 @@
+import { describe, expect, it } from 'vitest'
+
+import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
+import {
+  preserveLocalPendingTurnMessages,
+  reconcileDurableHistory
+} from '@/app/session/hooks/use-session-actions/utils'
+import { type ChatMessage, chatMessageText, toChatMessages } from '@/lib/chat-messages'
+import type { SessionMessage } from '@/types/hermes'
+
+/**
+ * A running turn stores its prompt and each finished tool round as it goes, before any completion
+ * receipt exists. A refresh that lands mid-turn (reopening the chat, a background read) brings
+ * those rows while the window still draws the turn live (#145333).
+ */
+
+const at = (id: number) => 1_000 + id
+
+const user = (id: number, text: string, submission?: string): SessionMessage =>
+  ({
+    id,
+    role: 'user',
+    content: text,
+    timestamp: at(id),
+    ...(submission ? { display_metadata: { submission_id: submission } } : {})
+  }) as SessionMessage
+
+const narration = (id: number, text: string, call: string): SessionMessage =>
+  ({
+    id,
+    role: 'assistant',
+    content: text,
+    timestamp: at(id),
+    tool_calls: [{ id: call, type: 'function', function: { name: 'terminal', arguments: '{"command":"echo"}' } }]
+  }) as SessionMessage
+
+const tool = (id: number, call: string): SessionMessage =>
+  ({ id, role: 'tool', content: 'ok', tool_call_id: call, tool_name: 'terminal', timestamp: at(id) }) as SessionMessage
+
+const answer = (id: number, text: string): SessionMessage =>
+  ({ id, role: 'assistant', content: text, timestamp: at(id) }) as SessionMessage
+
+const olderTurn = (first: number, tag: string): SessionMessage[] => [
+  user(first, `${tag} prompt`),
+  narration(first + 1, `${tag} look one`, `${tag}-1`),
+  tool(first + 2, `${tag}-1`),
+  narration(first + 3, `${tag} look two`, `${tag}-2`),
+  tool(first + 4, `${tag}-2`),
+  answer(first + 5, `${tag} answer`)
+]
+
+const PROMPT = 'tidy the release notes'
+
+const liveCall = (toolCallId: string) => ({
+  type: 'tool-call' as const,
+  toolCallId,
+  toolName: 'terminal',
+  args: { command: 'echo' } as never,
+  argsText: '{"command":"echo"}',
+  result: 'ok',
+  completedAt: 2_000
+})
+
+/** The window as the live stream drew the running turn: the send, then the streaming reply. */
+const liveTurn = (): ChatMessage[] => [
+  { id: 'user-sub-live', role: 'user', parts: [{ type: 'text', text: PROMPT }], timestamp: at(13), attachmentRefs: [] },
+  {
+    id: 'assistant-stream-1',
+    role: 'assistant',
+    pending: true,
+    parts: [
+      { type: 'text', text: 'reading the notes' },
+      liveCall('live-1'),
+      { type: 'text', text: 'checking the links' },
+      liveCall('live-2')
+    ]
+  }
+]
+
+/** What the store holds of that turn so far: the prompt under its send id and two finished tool rounds. */
+const storedTurn = [
+  user(13, PROMPT, 'sub-live'),
+  narration(14, 'reading the notes', 'live-1'),
+  tool(15, 'live-1'),
+  narration(16, 'checking the links', 'live-2'),
+  tool(17, 'live-2')
+]
+
+const history = [...olderTurn(1, 'old-a'), ...olderTurn(7, 'old-b')]
+
+const count = (messages: ChatMessage[], needle: string) =>
+  messages.filter(message => chatMessageText(message).includes(needle)).length
+
+const compositions = {
+  // use-background-sync's sessions.changed / post-turn reads.
+  'a background refresh': (page: ChatMessage[], window: ChatMessage[]) =>
+    preserveLocalPendingTurnMessages(graftRefreshedTailOntoBackfill(page, window), window),
+  // The warm reopen of the chat (use-session-actions' session.activate branch).
+  'a warm reopen': (page: ChatMessage[], window: ChatMessage[]) =>
+    reconcileDurableHistory(graftRefreshedTailOntoBackfill(page, window), window)
+}
+
+describe('a refresh that lands while the turn runs', () => {
+  describe.each(Object.entries(compositions))('through %s', (_label, refresh) => {
+    it.each([
+      // Long chat: the newest page starts inside an older turn (stored-id merge).
+      ['a page that starts inside an older turn', history.slice(3)],
+      // Short chat: the page is the whole conversation (taken as is).
+      ['a page that holds the whole chat', history]
+    ])('draws the prompt and the reply once after %s', (_page, pageHead) => {
+      const window = [...toChatMessages(history), ...liveTurn()]
+      const merged = refresh(toChatMessages([...pageHead, ...storedTurn]), window)
+
+      for (const text of [PROMPT, 'reading the notes', 'checking the links']) {
+        expect(count(merged, text), text).toBe(1)
+      }
+
+      expect(merged.findLastIndex(message => message.role === 'user')).toBeLessThan(
+        merged.findIndex(message => chatMessageText(message).includes('reading the notes'))
+      )
+    })
+  })
+
+  it('keeps a live send whose words the page stores under another send', () => {
+    // The same words sent earlier and stored; this send has no row on the page yet.
+    const earlier = [user(13, PROMPT, 'sub-earlier'), answer(14, 'notes tidied')]
+    const window = [...toChatMessages([...history, ...earlier]), ...liveTurn()]
+    const merged = graftRefreshedTailOntoBackfill(toChatMessages([...history.slice(3), ...earlier]), window)
+
+    expect(count(merged, PROMPT)).toBe(2)
+    expect(merged.at(-2)?.id).toBe('user-sub-live')
+    expect(merged.at(-1)?.id).toBe('assistant-stream-1')
+  })
+
+  describe.each(Object.entries(compositions))('through %s with trailing live rows', (_label, refresh) => {
+    it('keeps the live stream and a queued follow-up when the running send is on the page', () => {
+      const window: ChatMessage[] = [
+        ...toChatMessages(history),
+        {
+          id: 'user-sub-live',
+          role: 'user',
+          parts: [{ type: 'text', text: PROMPT }],
+          timestamp: at(13),
+          attachmentRefs: []
+        },
+        {
+          id: 'assistant-stream-1',
+          role: 'assistant',
+          pending: true,
+          parts: [{ type: 'text', text: 'working on it...' }]
+        },
+        {
+          id: 'user-sub-next',
+          role: 'user',
+          parts: [{ type: 'text', text: 'queued follow-up' }],
+          timestamp: at(14),
+          attachmentRefs: []
+        }
+      ]
+
+      const page = toChatMessages([...history.slice(3), user(13, PROMPT, 'sub-live')])
+      const merged = refresh(page, window)
+
+      expect(count(merged, PROMPT)).toBe(1)
+      expect(count(merged, 'working on it...')).toBe(1)
+      expect(count(merged, 'queued follow-up')).toBe(1)
+      expect(merged.findIndex(m => chatMessageText(m).includes('working on it...'))).toBeLessThan(
+        merged.findIndex(m => chatMessageText(m).includes('queued follow-up'))
+      )
+    })
+
+    it('keeps the live stream when an interim bubble sits between the prompt and stream', () => {
+      const window: ChatMessage[] = [
+        ...toChatMessages(history),
+        {
+          id: 'user-sub-live',
+          role: 'user',
+          parts: [{ type: 'text', text: PROMPT }],
+          timestamp: at(13),
+          attachmentRefs: []
+        },
+        {
+          id: 'assistant-interim-1',
+          role: 'assistant',
+          interim: true,
+          parts: [{ type: 'text', text: 'reading the notes' }]
+        },
+        { id: 'assistant-stream-2', role: 'assistant', pending: true, parts: [{ type: 'text', text: 'finalizing...' }] }
+      ]
+
+      const page = toChatMessages([
+        ...history.slice(3),
+        user(13, PROMPT, 'sub-live'),
+        narration(14, 'reading the notes', 'live-1'),
+        tool(15, 'live-1')
+      ])
+
+      const merged = refresh(page, window)
+
+      expect(count(merged, PROMPT)).toBe(1)
+      expect(count(merged, 'reading the notes')).toBe(1)
+      expect(count(merged, 'finalizing...')).toBe(1)
+    })
+
+    it('matches by submissionId when the stored prompt text differs from the optimistic row', () => {
+      const window: ChatMessage[] = [
+        ...toChatMessages(history),
+        {
+          id: 'user-sub-skill',
+          role: 'user',
+          parts: [{ type: 'text', text: '/tidy notes' }],
+          timestamp: at(13),
+          attachmentRefs: []
+        },
+        {
+          id: 'assistant-stream-1',
+          role: 'assistant',
+          pending: true,
+          parts: [{ type: 'text', text: 'running skill...' }]
+        }
+      ]
+
+      const page = toChatMessages([...history.slice(3), user(13, 'Expanded skill instructions for notes', 'sub-skill')])
+      const merged = refresh(page, window)
+
+      expect(merged.filter(m => m.id === 'user-sub-skill')).toHaveLength(0)
+      expect(count(merged, 'Expanded skill instructions for notes')).toBe(1)
+      expect(count(merged, 'running skill...')).toBe(1)
+    })
+  })
+
+  describe.each(Object.entries(compositions))('through %s, a new reply that repeats the last one (#162028)', (_label, refresh) => {
+    const row = (id: string, rowId: number, role: ChatMessage['role'] = 'user'): ChatMessage => ({
+      id,
+      role,
+      parts: [{ type: 'text', text: id }],
+      rowId
+    })
+
+    it.each([
+      ['a streaming reply', { id: 'assistant-stream-9', pending: true }],
+      ['a standalone interim reply', { id: 'assistant-interim-9', pending: false, interim: true }]
+    ])('keeps %s that repeats the previous reply word for word', (_shape, live) => {
+      // The page already stores the new prompt; only the previous turn's
+      // reply reads "Done.". A row glued on late sends the graft down the
+      // stored-id merge, where the text match runs.
+      const page: ChatMessage[] = [row('tail-a', 1), row('tail-b', 2), row('Done.', 3, 'assistant'), row('and the next one?', 4)]
+
+      const window: ChatMessage[] = [
+        row('old-glued', 10),
+        ...page,
+        { ...live, role: 'assistant', parts: [{ type: 'text', text: 'Done.' }] } as ChatMessage
+      ]
+
+      expect(count(refresh(page, window), 'Done.')).toBe(2)
+    })
+  })
+})
+
+describe('a reply that ran while its tab was in the background (#172434)', () => {
+  // The tab never got that turn's completion, so the reply is still the live
+  // bubble: settled by the next send, with no stored row id and no receipt.
+  const looked = [user(13, PROMPT), narration(14, 'reading the notes', 'bg-1'), tool(15, 'bg-1')]
+  const reply = answer(16, 'notes tidied')
+  const stored = toChatMessages([...looked, reply])
+  const next = [user(17, 'and the changelog?'), answer(18, 'changelog done')]
+
+  it.each(Object.entries(compositions))('keeps a missed text-only completion in its own turn through %s', (_label, refresh) => {
+    const first = user(13, PROMPT)
+    const [nextPrompt, nextReply] = toChatMessages(next)
+    const window: ChatMessage[] = [
+      ...toChatMessages([...history, first]),
+      { id: 'assistant-stream-1', role: 'assistant', pending: false, parts: [{ type: 'text', text: 'notes tidied' }] },
+      nextPrompt,
+      {
+        ...nextReply,
+        id: 'assistant-stream-2',
+        persistedTurn: { row_ids: [17, 18], user_row_id: 17, final_assistant_row_id: 18, complete: true }
+      }
+    ]
+    const page = toChatMessages([...history.slice(3), first, reply, ...next])
+    const merged = refresh(page, window)
+
+    expect(count(merged, 'notes tidied')).toBe(1)
+    expect(merged.slice(-3).map(message => chatMessageText(message))).toEqual([
+      'notes tidied',
+      'and the changelog?',
+      'changelog done'
+    ])
+  })
+
+  const staleBubble: ChatMessage = {
+    ...stored[1],
+    id: 'assistant-stream-1',
+    pending: false,
+    rowId: undefined,
+    parts: stored[1].parts.map(part => ({ ...part, sourceRowId: undefined }))
+  }
+
+  it.each([
+    ['its stored prompt', stored[0]],
+    ['its live prompt', { id: 'user-sub-bg', role: 'user', parts: [{ type: 'text', text: PROMPT }] } as ChatMessage]
+  ])('draws that reply once, above the next turn, with %s', (_label, prompt) => {
+    const [nextPrompt, nextReply] = toChatMessages(next)
+    const page = toChatMessages([...history.slice(3), ...looked, reply, ...next])
+    const window = [...toChatMessages(history), prompt, staleBubble, nextPrompt, { ...nextReply, id: 'assistant-stream-2' }]
+
+    const once = preserveLocalPendingTurnMessages(graftRefreshedTailOntoBackfill(page, window), window)
+    const twice = preserveLocalPendingTurnMessages(graftRefreshedTailOntoBackfill(page, once), once)
+    const texts = twice.map(message => chatMessageText(message))
+
+    expect(count(twice, 'notes tidied')).toBe(1)
+    expect(texts.findIndex(text => text.includes('notes tidied'))).toBeLessThan(texts.indexOf('and the changelog?'))
+    expect(texts.at(-1)).toBe('changelog done')
+  })
+})

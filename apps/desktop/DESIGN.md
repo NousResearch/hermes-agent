@@ -1176,6 +1176,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 |---|---|---|---|
 | `--portal-radius-tray-count` | `6px` | ″ | The tray's own steps (HADESK-1076): the unread count's 6px rounded rectangle and the 8px card badge tile. The notice card itself takes the 10px sheet-card step. |
 | `--portal-radius-tray-badge` | `8px` | ″ |  |
+| `--portal-radius-tray-qr` | `8px` | ″ | The mobile app card's QR tile: the tray's one white square. |
 | `--portal-radius-chip` | `2px` | ″ | Chips, counts, segments, tags (877:4186). |
 | `--portal-radius-control` | `3px` | ″ | Buttons, inputs, selects, checkboxes, keycaps, chrome buttons, page-panel rows (1036:7409). |
 | `--portal-radius-card` | `4px` | ″ | Cards, tables, banners, menus (1036:7576, 878:6044). |

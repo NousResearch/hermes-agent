@@ -194,7 +194,7 @@ def _patch_entry(entry: str, old_text: str, new_text: str, *, singleton: bool) -
     if singleton:
         # Match _parse_entries at the entry boundary, never trim a literal
         # span or an intermediate value another operation may select.
-        patched = patched.strip()
+        patched = _disk_text(patched.strip())
     if patched == entry:
         return None, f"Patch is a no-op: '{old_text}' -> '{new_text}' leaves the entry unchanged.", "invalid_args"
     if scan_error := _scan_memory_content(patched):
@@ -680,6 +680,9 @@ class MemoryStore:
                 content, old_text = op.get("content") or op.get("new_text") or "", op.get("old_text") or ""
                 if act != "patch":  # whole-entry actions; a patch span keeps its whitespace
                     content, old_text = content.strip(), old_text.strip()
+                    # Only a singleton has no later selector that needs the literal spelling.
+                    if len(ops) == 1:
+                        content = _disk_text(content)
                 if act == "add" and content and content in working:
                     unchanged.append(i + 1)
                 msg, previous_content, failure_class, after = self._apply_batch_op(
@@ -711,7 +714,7 @@ class MemoryStore:
                          or (len(ops) == 1 and working == entries))
             if grows and new_total > limit:
                 if len(ops) == 1 and ops[0].get("action") == "add":  # the advertised single add
-                    return self._add_overflow(target, (ops[0].get("content") or ops[0].get("new_text") or "").strip(), limit)
+                    return self._add_overflow(target, content, limit)
                 return self._batch_failure(target, (
                     f"Applying all {len(operations)} operations {_over_limit(new_total, limit)} more. Add "
                     f"removes or shortening patches of other stale entries to the same batch, then retry."),

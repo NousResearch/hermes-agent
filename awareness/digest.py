@@ -29,7 +29,7 @@ AUX_TASK = "awareness"
 
 _SYSTEM = """You write Hermes's once-a-day digest of what changed in the user's watched accounts.
 Write a short plain message with up to three sections, skipping empty ones:
-"Needs you" (items the daily limit held back), "Can wait" (everything else, grouped, one line
+"Needs you" (items the daily limit held back, and held "wake_failed": their alert failed), "Can wait" (everything else, grouped, one line
 each) and "Could not check" (broken watchers, and items left unsorted: say "not sorted (triage limit)" for held
 "triage_limit", "not sorted" for the rest). Show each sender exactly as "from" gives it, and repeat any
 warning word for word; never merge items or say "same sender as above". If held_by_cap is
@@ -86,12 +86,17 @@ def _line(item: QueuedChange, labels: Mapping[str, str], known: Sequence[Person]
 def render_plain(data: DigestInput) -> str:
     """The digest without a model: the fallback, and the facts the aux call is given."""
     needs = [i for i in data.items if i.held is Held.cap]
+    failed = [i for i in data.items if i.held is Held.wake_failed]  # needed the user; the alert failed
     unsorted = [i for i in data.items if _unsorted_label(i.held)]
     rest = [i for i in data.items if i.held in (None, Held.muted)]  # muted: never interrupts, still listed
     labels, known = account_labels(), people()
     parts: list[str] = ["Your awareness digest."]
-    if needs:
-        parts.append(f"{daily_limit_line(len(needs))}.\nNeeds you:\n" + _lines(needs, labels, known))
+    if needs or failed:
+        head = f"{daily_limit_line(len(needs))}.\n" if needs else ""
+        shown = [_line(i, labels, known) for i in needs[:_MAX_LINES]]
+        shown += [_line(i, labels, known, "the alert about it failed") for i in failed[:_MAX_LINES - len(shown)]]
+        more = len(needs) + len(failed) - len(shown)
+        parts.append(head + "Needs you:\n" + "\n".join(shown) + (f"\n- ... and {more} more" if more > 0 else ""))
     if rest:
         parts.append("Can wait:\n" + _lines(rest, labels, known))
     cannot = [f"- {b.error}" for b in data.broken] + [
@@ -107,7 +112,7 @@ def render_plain(data: DigestInput) -> str:
 
 
 def _urgency(item: QueuedChange) -> int:
-    return 0 if item.held is Held.cap else 1 if _unsorted_label(item.held) else 2
+    return 0 if item.held in (Held.cap, Held.wake_failed) else 1 if _unsorted_label(item.held) else 2
 
 
 def _facts(data: DigestInput) -> str:

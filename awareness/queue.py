@@ -99,6 +99,7 @@ class Held(str, Enum):
     triage_limit = "triage_limit"  # past awareness.max_triage_calls_per_tick / _per_day: never sorted
     muted = "muted"  # the user said "Don't interrupt me for <name>"
     unanswered = "unanswered"  # triage answered the batch but not this item: not sorted, never a guess
+    wake_failed = "wake_failed"  # sorted as needing the user, but the alert about it failed or was stopped
 
 
 @dataclass(frozen=True)

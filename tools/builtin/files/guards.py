@@ -125,9 +125,15 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
     nt_err = get_nt_namespace_error(filepath, verb="Write")
     if nt_err:
         return nt_err
-    if os.name == "posix" and filepath.startswith("\\\\") and _writes_host_filesystem(task_id):
-        return ("This is a Windows UNC path, not a Linux file path. Use the Linux path "
-                "(for example, /home/... or /mnt/c/...).")
+    if (
+        os.name == "posix"
+        and filepath.startswith("\\\\")
+        and _writes_host_filesystem(task_id)
+    ):
+        return (
+            "This is a Windows UNC path, not a Linux file path. Use the Linux path "
+            "(for example, /home/... or /mnt/c/...)."
+        )
     try:
         expanded = _expand_tilde(filepath, task_id)
     except ValueError as exc:  # a hosted ``~`` the sandbox gives no meaning to

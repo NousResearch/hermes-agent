@@ -28,7 +28,7 @@ from hermes_cli.plugin_sdk import http as sdk_http
 from hermes_cli.plugin_sdk import model as sdk_model
 from hermes_cli.plugin_sdk import publish_profiles
 from hermes_cli.plugin_sdk import services as sdk_services
-from hermes_cli.plugins_context import _PLUGIN_CATEGORY_ROOTS, PluginContext
+from hermes_cli.plugins_context import _BLOCKED_SECRET_ENV_VARS, _PLUGIN_CATEGORY_ROOTS, PluginContext
 from hermes_cli.plugins_manifest import _portable_data_namespace
 from hermes_cli.plugins_state import PluginState
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
@@ -184,6 +184,46 @@ def test_get_config_excludes_all_16_category_roots_and_blocks_runtime_env_vars(t
             sec_ctx.set_declared_secret(name, "evil")
     env_file = home / ".env"
     assert not env_file.exists() or "evil" not in env_file.read_text(encoding="utf-8")
+
+
+def test_get_config_allows_null_legacy_section_and_rejects_other_non_mappings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = _home_with_plugins(
+        tmp_path,
+        monkeypatch,
+        {"nat": "def register(ctx):\n    ctx.state.set('v', ctx.get_config('k', 'fallback'))\n"},
+        isolation="in_process",
+    )
+    with (home / "config.yaml").open("a", encoding="utf-8") as fh:
+        fh.write("  nat:\n")
+    mgr = plugins.get_plugin_manager()
+    mgr.discover_and_load(force=True)
+    try:
+        assert not mgr.failed_loads()
+        assert _ctx(home, name="nat").get_config("k", "fallback") == "fallback"
+        assert _ctx(home, name="nat").state.get("v") == "fallback"
+    finally:
+        mgr.unload()
+
+    (home / "config.yaml").write_text('plugins:\n  nat: "bad"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"Expected a mapping at plugins\.nat"):
+        _ctx(home, name="nat").get_config("k", "fallback")
+
+
+def test_fake_secrets_set_blocks_reserved_env_vars_in_parity_with_host() -> None:
+    from hermes_sdk import testing as sdk_testing
+
+    assert sdk_testing._BLOCKED_SECRET_ENV_VARS == _BLOCKED_SECRET_ENV_VARS
+    assert "_BLOCKED_SECRET_ENV_VARS" not in sdk_testing.__all__
+    secrets = sdk_testing.FakeSecrets(declared={"PATH", " path ", "SAFE_TOKEN"})
+    for bad in ("PATH", " path ", 123):
+        with pytest.raises(ValueError, match="reserved"):
+            secrets.set(bad, "x")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="not declared"):
+        secrets.set("UNDECLARED", "x")
+    secrets.set("SAFE_TOKEN", "ok")
+    assert secrets.get("SAFE_TOKEN") == "ok"
 
 
 def test_track_platform_handler_disposes_exact_tuple_identity(tmp_path: Path) -> None:

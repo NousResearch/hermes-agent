@@ -178,6 +178,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                 or self.plugin_id in _PLUGIN_CATEGORY_ROOTS):
             return default
         legacy = _facade()._nested_plugin_value(config, ("plugins", self.plugin_id), {})
+        if legacy is None:
+            return default
         if not isinstance(legacy, Mapping):
             raise ValueError(f"Expected a mapping at plugins.{self.plugin_id}")
         return _facade()._nested_plugin_value(legacy, segments, default)

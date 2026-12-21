@@ -711,3 +711,29 @@ def test_services_state_kw_only_and_fake_services_disposal() -> None:
     ):
         with pytest.raises(RuntimeError, match="disposed"):
             call()
+
+
+def test_invalid_field_annotation_is_not_evaluated_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import ModuleType
+    from hermes_sdk.tools import _structured_field_annotations
+
+    calls = 0
+
+    def boom() -> type:
+        nonlocal calls
+        calls += 1
+        raise TypeError("bad annotation")
+
+    mod_name = "_test_hermes_sdk_bad_ann"
+    mod = ModuleType(mod_name)
+    mod.boom = boom  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, mod_name, mod)
+
+    @dataclass
+    class Bad:
+        value: str
+
+    Bad.__annotations__ = {"value": "boom()"}
+    Bad.__module__ = mod_name
+    assert _structured_field_annotations(Bad) == ()
+    assert calls == 1

@@ -681,8 +681,9 @@ def validate_plugin_dir(
     report.add("manifest", True, "plugin.yaml parses")
 
     _check_manifest_fields(report, manifest)
+    companions: list[str] = []
     try:
-        companion_providers(manifest.get("provides_model_providers"), plugin_dir)
+        companions = companion_providers(manifest.get("provides_model_providers"), plugin_dir)
     except ValueError as exc:
         report.add("model providers", False, str(exc))
     _check_requires_hermes(report, manifest)
@@ -694,6 +695,15 @@ def validate_plugin_dir(
     recorded = _check_capabilities(report, manifest, plugin_dir, probe)
     if require_sdk and (plugin_dir / "__init__.py").is_file():
         _check_sdk(report, plugin_dir, manifest, recorded)
+    for name in companions if require_sdk else ():
+        comp_dir = plugin_dir / name
+        comp_file = comp_dir / ("plugin.yaml" if (comp_dir / "plugin.yaml").is_file() else "plugin.yml")
+        comp_manifest = yaml.safe_load(comp_file.read_text(encoding="utf-8-sig"))
+        comp_recorded, comp_err = _run_capability_probe(comp_dir, comp_manifest, probe)
+        if comp_recorded is None:
+            report.add(f"model provider {name}", False, comp_err)
+        else:
+            _check_sdk(report, comp_dir, comp_manifest, comp_recorded)
     _check_builtin_collisions(report, manifest, recorded)
     _check_trusted_inbound(report, recorded)
     _check_security_scan(report, plugin_dir, catalog_entry)

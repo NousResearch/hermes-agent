@@ -155,6 +155,14 @@ class FakeSettings(_Guarded):
         return value if isinstance(value, str) else default
 
 
+_BLOCKED_SECRET_ENV_VARS = frozenset({
+    "HERMES_HOME", "HERMES_PROFILE", "PATH", "HOME", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP",
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+})
+
+
 class FakeSecrets(_Guarded):
     """In-memory ``SecretsService`` with optional declared-name enforcement."""
 
@@ -177,6 +185,9 @@ class FakeSecrets(_Guarded):
         return self._values.get(name)
 
     def set(self, name: str, value: str) -> None:
+        self._check()
+        if not isinstance(name, str) or name.strip().upper() in _BLOCKED_SECRET_ENV_VARS:
+            raise ValueError(f"{name!r} is a reserved Hermes/runtime environment variable")
         self.get(name)
         self._values[name] = value
 

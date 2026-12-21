@@ -170,3 +170,39 @@ def test_migration_notice_survives_reload_without_repetition(
         assert len(notices) == 1 and "No removal is scheduled" in notices[0]
     finally:
         plugins.get_plugin_manager().unload()
+
+
+def test_strict_validation_probes_companion_model_providers(tmp_path: Path, capsys) -> None:
+    route = tmp_path / "route"
+    route.mkdir()
+    (tmp_path / "plugin.yaml").write_text(
+        "name: router-kit\nversion: 1.0.0\ndescription: Kit\nprovides_model_providers: [route]\n"
+    )
+    (tmp_path / "__init__.py").write_text("from hermes_sdk import Plugin\nplugin = Plugin()\n")
+    (route / "plugin.yaml").write_text("name: route\nkind: model-provider\n")
+    (route / "__init__.py").write_text("from hermes_sdk import Plugin\nplugin = Plugin()\n")
+
+    with pytest.raises(SystemExit) as empty:
+        _cli("validate", "--json", "--require-sdk", str(tmp_path))
+    empty_out = capsys.readouterr().out
+    assert empty.value.code == 1, empty_out
+    assert "ProviderProfile" in empty_out
+
+    (route / "__init__.py").write_text(
+        "from hermes_sdk import Plugin\nfrom hermes_sdk.providers import ProviderProfile\n"
+        "plugin = Plugin()\nplugin.provider(ProviderProfile(name='route'))\n"
+    )
+    with pytest.raises(SystemExit) as ok:
+        _cli("validate", "--json", "--require-sdk", str(tmp_path))
+    assert ok.value.code == 0, capsys.readouterr().out
+
+    (tmp_path / "__init__.py").unlink()
+    desktop = tmp_path / "desktop"
+    desktop.mkdir()
+    (desktop / "plugin.js").write_text("export default {};\n")
+    (route / "__init__.py").write_text("from hermes_sdk import Plugin\nplugin = Plugin()\n")
+    with pytest.raises(SystemExit) as no_root:
+        _cli("validate", "--json", "--require-sdk", str(tmp_path))
+    no_root_out = capsys.readouterr().out
+    assert no_root.value.code == 1, no_root_out
+    assert "ProviderProfile" in no_root_out

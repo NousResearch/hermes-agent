@@ -3,7 +3,7 @@
 import json
 import sys
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, fields as dataclass_fields, is_dataclass
+from dataclasses import dataclass, field as dataclass_field, fields as dataclass_fields, is_dataclass
 from functools import wraps
 from inspect import (
     Parameter,
@@ -52,7 +52,7 @@ class ToolError:
     """Report an expected failure to the model. `details` adds JSON fields beside `error`."""
 
     message: str
-    details: Mapping[str, str | int | float | bool | None] = MappingProxyType({})
+    details: Mapping[str, str | int | float | bool | None] = dataclass_field(default_factory=lambda: MappingProxyType({}))
 
     def __post_init__(self) -> None:
         if not isinstance(self.message, str) or not self.message.strip():
@@ -158,13 +158,15 @@ def _structured_field_annotations(kind: type[Any]) -> tuple[object, ...]:
     globalns = vars(mod) if mod is not None else None
     try:
         hints = get_type_hints(kind, globalns, include_extras=True)
-    except (NameError, TypeError):
+    except NameError:
         localns = _enclosing_locals(globalns)
         localns.setdefault(kind.__name__, kind)
         try:
             hints = get_type_hints(kind, globalns, localns, include_extras=True)
         except (NameError, TypeError):
             return ()
+    except TypeError:
+        return ()
     if is_dataclass(kind):
         names = {field.name for field in dataclass_fields(kind)}
         return tuple(hints[name] for name in names if name in hints)

@@ -186,9 +186,10 @@ def run_remote(
         retried = []
         for slot in misses:
             try:
-                refuse_fresh_request(before_send, earlier_may_have_run=traces[slot].earlier_may_have_run)
+                refuse_fresh_request(before_send, earlier_may_have_run=traces[slot].may_have_run)
             except SendRefused as exc:
-                (entries[slot],), (traces[slot],) = _refused(planned[slot:slot + 1], exc)
+                (entries[slot],), (traces[slot],) = _refused(planned[slot:slot + 1], exc,
+                                                             reported=bool(entries[slot].get("account")))
                 continue
             retried.append(slot)
         if retried:
@@ -207,12 +208,18 @@ def _after_miss(miss: dict[str, Any], retry: CallTrace) -> CallTrace:
     return retry
 
 
-def _refused(planned: list, exc: SendRefused) -> tuple[list[dict[str, Any]], list[CallTrace]]:
-    """The refused transmission never left the client and nothing this request received names an
-    account, so the record the guard checked (or the newer one it refused on) stands (REFUSED_SEND).
-    A refused first send never ran. After a transmission with an unknown outcome only the replay or
-    fallback was stopped, so it must not read as "never ran", nor blame an account that is unchanged.
-    The message is Hermes's own and already safe, so its trace is fresh: :func:`settle` keeps it."""
+def _refused(planned: list, exc: SendRefused, *, reported: bool = False,
+             ) -> tuple[list[dict[str, Any]], list[CallTrace]]:
+    """The refused transmission never left the client. A refused first send never ran. After a
+    transmission with an unknown outcome only the replay or fallback was stopped, so it must not read
+    as "never ran", nor blame an account that is unchanged. The message is Hermes's own and already
+    safe, so its trace is fresh: :func:`settle` keeps it.
+
+    The account axis: a guard refusal (a first send, or a replay stopped because the record changed)
+    leaves the record the guard checked, or the newer one it refused on, in place (REFUSED_SEND). A
+    fallback withheld with the account unchanged always follows an answer (the miss or rejected form
+    that invited it): like every answered failure naming no account it drops the record, unless that
+    answer reported the account (*reported*: the miss was already observed, so its record stands)."""
     if exc.after_uncertain_send:
         message = REPLAY_STOPPED_MESSAGE if exc.account_changed else FALLBACK_WITHHELD_MESSAGE
         entries = fill_remote_failure(planned, message, code=REPLAY_STOPPED_CODE)
@@ -221,7 +228,8 @@ def _refused(planned: list, exc: SendRefused) -> tuple[list[dict[str, Any]], lis
     for entry in entries:
         if exc.after_uncertain_send:
             entry["error"]["hint"] = REPLAY_STOPPED_HINT
-    return entries, [CallTrace(account_unreported=REFUSED_SEND) for _ in planned]
+    withheld_unreported = exc.after_uncertain_send and not exc.account_changed and not reported
+    return entries, [CallTrace(account_unreported=None if withheld_unreported else REFUSED_SEND) for _ in planned]
 
 
 def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str], dispatch_id: Optional[str],
@@ -242,7 +250,7 @@ def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str], 
             # Only a request no attempt of which got an HTTP response says nothing about the account; an
             # auth refusal or any answered error stays an unknown-account result.
             trace.account_unreported = UNANSWERED_SEND if proven_unanswered(exc) else None
-            if trace.earlier_may_have_run:  # quote the request's own code, as a returned failure does
+            if trace.may_have_run:  # quote the request's own code, as a returned failure does
                 entry["error"]["code"] = exc.code
         return entries, traces
     except Exception:

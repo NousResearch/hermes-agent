@@ -294,8 +294,9 @@ def test_a_gateway_outcome_unknown_with_nothing_earlier_keeps_the_gateways_answe
 
 @pytest.mark.parametrize("first", [None, *_UNCERTAIN_FIRSTS], ids=["first-answer", *_UNCERTAIN_FIRSTS])
 def test_a_legacy_answer_missing_the_calls_slot_keeps_the_uncertainty(monkeypatch, first):
-    """A legacy envelope with no result for the call: after a send that may have run it, the synthesized
-    missing-result failure is an unknown outcome too; as the first answer it stays the plain failure."""
+    """A legacy envelope with no result for the call: the 200 that carried it may have run the call, so the
+    synthesized missing-result failure is an unknown outcome whatever came before; prior uncertainty keeps
+    the earlier-send wording only where the final answer was read whole (never here)."""
     from tools.connectors.gateway import errors
 
     empty = _Response(200, {"results": [], "successCount": 0, "errorCount": 0})
@@ -304,9 +305,193 @@ def test_a_legacy_answer_missing_the_calls_slot_keeps_the_uncertainty(monkeypatc
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
     out = _approved_send(monkeypatch)
     assert len(wire.executes) == (2 if first else 1) and len(wire.outcomes) == 1
-    if first:
-        assert out == {"error": {"code": "OUTCOME_UNKNOWN", "message": errors.EARLIER_SEND_UNCERTAIN_MESSAGE.format(
-            failed=" (PROVIDER_ERROR)"), "hint": errors.REPLAY_STOPPED_HINT}}
-    else:
-        assert out == {"error": {"code": "PROVIDER_ERROR", "message": "The gateway returned no result for this call."}}
+    assert wire.keys == [wire.keys[0]] * len(wire.keys) and wire.keys[0]
+    assert out == {"error": {"code": "OUTCOME_UNKNOWN", "message": errors.FINAL_SEND_UNCERTAIN_MESSAGE.format(
+        failed=" (PROVIDER_ERROR)"), "hint": errors.REPLAY_STOPPED_HINT}}
     assert _recorded() is None
+
+
+# ── The final transmission's own evidence: an answer that could not be read is not an answer ──
+
+def _lost_200():
+    return effect_tests._response_bearing_connection_error(200)
+
+
+def _reset():
+    return ConnectionError("reset")
+
+
+_RATE_LIMITED_SHORT = _Response(429, {"error": {"code": "RATE_LIMITED", "message": "slow"}}, {"Retry-After": "1"})
+_MALFORMED_200 = _Response(200, "<html>truncated proxy page")  # a 2xx whose body is no JSON object
+_EMPTY_LEGACY = _Response(200, {"results": [], "successCount": 0, "errorCount": 0})
+
+# name -> (the execute outcomes, legacy origin, the code the unknown outcome quotes). Only the final
+# transmission may have run the call: everything before it was proven never to connect, or was a 429
+# the gateway refused the request with.
+_UNRESOLVED_FINALS = {
+    "refused-then-lost-200": ((effect_tests._refused_connect, _lost_200), False, "TRANSPORT_ERROR"),
+    "connect-timeout-then-read-timeout": ((effect_tests._connect_timeout, _read_timeout), False, "TRANSPORT_ERROR"),
+    "connect-timeout-then-reset": ((effect_tests._connect_timeout, _reset), False, "TRANSPORT_ERROR"),
+    "429-then-lost-200": ((lambda: _RATE_LIMITED_SHORT, _lost_200), False, "TRANSPORT_ERROR"),
+    "refused-then-malformed-200": ((effect_tests._refused_connect, lambda: _MALFORMED_200), False, "INVALID_RESPONSE"),
+    "malformed-single-200": ((lambda: _MALFORMED_200,), False, "INVALID_RESPONSE"),
+    "legacy-refused-then-lost-200": ((effect_tests._refused_connect, _lost_200), True, "TRANSPORT_ERROR"),
+    "legacy-connect-timeout-then-read-timeout": ((effect_tests._connect_timeout, _read_timeout), True,
+                                                 "TRANSPORT_ERROR"),
+    "legacy-connect-timeout-then-reset": ((effect_tests._connect_timeout, _reset), True, "TRANSPORT_ERROR"),
+    "legacy-refused-then-malformed-200": ((effect_tests._refused_connect, lambda: _MALFORMED_200), True,
+                                          "INVALID_RESPONSE"),
+    "legacy-malformed-200": ((lambda: _MALFORMED_200,), True, "INVALID_RESPONSE"),
+    "legacy-refused-then-missing-slot": ((effect_tests._refused_connect, lambda: _EMPTY_LEGACY), True,
+                                         "PROVIDER_ERROR"),
+}
+
+
+def _send_through(monkeypatch, outcomes, legacy):
+    wire = _Wire(*(outcome() for outcome in outcomes), _legacy() if legacy else _sent())
+    _real_client(monkeypatch, wire, legacy=legacy)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    return wire, _approved_send(monkeypatch)
+
+
+@pytest.mark.parametrize("case", list(_UNRESOLVED_FINALS))
+def test_a_final_transmission_whose_answer_was_lost_is_an_unknown_outcome(monkeypatch, case):
+    """Connection refused or a connect timeout (proven never to run) or a short 429, then the same-key
+    retry whose 200 body is lost, which times out or resets after connecting, or whose 200 is unreadable
+    or holds no result; or a lone malformed 200. Nothing earlier may have run the call, but the last
+    transmission may have: the result reports the outcome unknown and never asks for the call again."""
+    from tools.connectors.gateway import errors
+
+    outcomes, legacy, code = _UNRESOLVED_FINALS[case]
+    wire, out = _send_through(monkeypatch, outcomes, legacy)
+    assert len(wire.executes) == len(outcomes) and len(wire.outcomes) == 1  # no further send of any kind
+    assert wire.keys[0] and wire.keys == [wire.keys[0]] * len(outcomes)  # one request, one key
+    assert all(("tools" if legacy else "call") in body for body in wire.executes)
+    assert out == {"error": {"code": "OUTCOME_UNKNOWN", "message": errors.FINAL_SEND_UNCERTAIN_MESSAGE.format(
+        failed=f" ({code})"), "hint": errors.REPLAY_STOPPED_HINT}}
+    rendered = json.dumps(out).lower()
+    assert not any(word in rendered for word in _REPEAT_WORDS) and "not proven unanswered" not in rendered
+    assert "account_unreported" not in rendered and "earlier_send_uncertain" not in rendered
+    assert _recorded() is None  # answered or ambiguous, naming no account: the record is dropped
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["single-call", "legacy"])
+@pytest.mark.parametrize(("first", "then"), [
+    ("refused-connect", "refused-connect"), ("connect-timeout", "refused-connect"),
+    ("refused-connect", "connect-timeout"), ("connect-timeout", "connect-timeout")])
+def test_two_proven_pre_connect_failures_keep_the_ordinary_failure_and_the_record(monkeypatch, first, then, legacy):
+    """The negative control: neither transmission connected, so nothing ran, the ordinary transport
+    failure is shown, and the unanswered request leaves the account record in place."""
+    failures = [_PROVEN_FIRSTS[first](), _PROVEN_FIRSTS[then]()]
+    wire, out = _send_through(monkeypatch, [lambda f=f: f for f in failures], legacy)
+    assert len(wire.executes) == 2 and len(wire.outcomes) == 1 and wire.keys == [wire.keys[0]] * 2
+    last = failures[-1]
+    assert out == {"error": {"code": "PROVIDER_ERROR", "message": (
+        f"The connector gateway request failed: transport failure: {type(last).__name__}: {last}")}}
+    assert _recorded() == "a@example.com"
+
+
+_LEGACY_EXPIRED_TEXT = {"code": "CONNECTION_EXPIRED", "message": "Reconnect, then retry the call.",
+                        "connector": "outlook", "connect_url": _LINK, "hint": "Reconnect, then retry the call.",
+                        "family": "product"}
+
+
+@pytest.mark.parametrize("first", list(_PROVEN_FIRSTS))
+def test_a_definitive_legacy_expiry_after_a_proven_pre_connect_failure_keeps_ordinary_recovery(monkeypatch, first):
+    """The legacy twin of the single-call control: the expired answer was read whole after a send that
+    never connected, so its own link and reconnect-then-retry guidance stand."""
+    wire, out = _send_through(monkeypatch, [_PROVEN_FIRSTS[first], lambda: _LEGACY_EXPIRED], True)
+    assert len(wire.executes) == 2 and len(wire.outcomes) == 1 and wire.keys == [wire.keys[0]] * 2
+    assert out == {"error": _LEGACY_EXPIRED_TEXT} and _recorded() is None
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["single-call", "legacy"])
+@pytest.mark.parametrize("first", list(_PROVEN_FIRSTS))
+def test_a_definitive_success_after_a_proven_pre_connect_failure_is_kept(monkeypatch, first, legacy):
+    wire, out = _send_through(monkeypatch, [_PROVEN_FIRSTS[first], lambda: _legacy() if legacy else _sent()], legacy)
+    assert len(wire.executes) == 2 and len(wire.outcomes) == 1 and wire.keys == [wire.keys[0]] * 2
+    assert out == {"response": {"id": "m1"}, "account": "a@example.com"} and _recorded() == "a@example.com"
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["single-call", "legacy"])
+@pytest.mark.parametrize("spelled", ["TRANSPORT_ERROR", "INVALID_RESPONSE"])
+def test_a_whole_answer_spelling_a_transport_code_is_still_authoritative(monkeypatch, spelled, legacy):
+    """Typed evidence, not wire names: after a proven pre-connect failure, a 500 read whole whose body
+    names a transport-looking code is the gateway's definitive answer, shown as the ordinary failure."""
+    answer = _Response(500, {"error": {"code": spelled, "message": "upstream sent junk"}})
+    wire, out = _send_through(monkeypatch, [effect_tests._refused_connect, lambda: answer], legacy)
+    assert len(wire.executes) == 2 and len(wire.outcomes) == 1 and wire.keys == [wire.keys[0]] * 2
+    assert out == {"error": {"code": "PROVIDER_ERROR", "message": "The connector gateway request failed: upstream sent junk"}}
+    assert _recorded() is None
+
+
+def test_a_short_429_is_a_definitive_answer_to_the_legacy_form(monkeypatch):
+    """The legacy twin of 429-then-lost-200 does not exist: the array form never retries a 429, so it is
+    the request's whole, authoritative answer and nothing may have run."""
+    wire, out = _send_through(monkeypatch, [lambda: _RATE_LIMITED_SHORT], True)
+    assert len(wire.executes) == 1 and len(wire.outcomes) == 1
+    assert out == {"error": {"code": "PROVIDER_ERROR", "message": "The connector gateway request failed: slow"}}
+    assert _recorded() is None
+
+
+@pytest.mark.parametrize(("outcomes", "earlier", "final"), [
+    ((effect_tests._refused_connect, _lost_200), False, True),
+    ((effect_tests._connect_timeout, _read_timeout), False, True),
+    ((lambda: _RATE_LIMITED_SHORT, _lost_200), False, True),
+    ((lambda: _MALFORMED_200,), False, True),
+    ((effect_tests._refused_connect, effect_tests._refused_connect), False, False),
+    ((_read_timeout, _lost_200), True, True),           # prior uncertainty stays, the final adds its own
+    ((_read_timeout, lambda: _EXPIRED), True, False),   # a whole answer: only the earlier send is uncertain
+    ((effect_tests._refused_connect, lambda: _EXPIRED), False, False),
+], ids=["refused-lost-200", "connect-timeout-read-timeout", "429-lost-200", "malformed-200", "two-refused",
+        "read-timeout-lost-200", "read-timeout-expired", "refused-expired"])
+def test_the_trace_keeps_the_earlier_and_the_final_evidence_apart(monkeypatch, outcomes, earlier, final):
+    from tools.connectors.gateway import client as client_mod, merge
+
+    wire = _Wire(*(outcome() for outcome in outcomes))
+    monkeypatch.setattr(client_mod, "_LEGACY_EXECUTE_ORIGINS", set())
+    client = client_mod.ConnectorClient(transport=wire, endpoint_resolver=lambda: _GATEWAY, sleep=lambda s: None,
+                                        header_provider=lambda url: {"Authorization": "Bearer synthetic"})
+    planned = merge.partition_calls([{"name": _OUTLOOK_SEND, "arguments": {}}]).remote
+    traces = [merge.CallTrace()]
+    try:
+        client.execute(planned, traces=traces)
+    except Exception:
+        pass
+    assert (traces[0].earlier_may_have_run, traces[0].final_unresolved) == (earlier, final)
+    assert traces[0].may_have_run is (earlier or final)
+
+
+# ── A withheld fallback names no account: the old record is not kept for a grant ──
+
+@pytest.mark.parametrize(("miss", "legacy", "recorded"), [
+    (effect_tests._MISS, False, None),                                                    # no identity: A dropped
+    (effect_tests._legacy("TOOL_NOT_FOUND", account=None), True, None),
+    (effect_tests._legacy("TOOL_NOT_FOUND", account="a@example.com"), True, "a@example.com"),  # the miss says A
+    (effect_tests._legacy("TOOL_NOT_FOUND", account="b@example.com"), True, "b@example.com"),  # newer B kept
+], ids=["single-miss-no-account", "legacy-miss-no-account", "legacy-miss-reports-a", "legacy-miss-reports-b"])
+def test_a_withheld_literal_fallback_keeps_only_reported_or_newer_identity(monkeypatch, miss, legacy, recorded):
+    """A read timeout, then the same-key retry's miss: the literal-name fallback is withheld. The miss
+    was an answer, so an old A it never confirmed is dropped (the next call asks again rather than
+    reusing A's grant); an account the miss reported, or a newer record, is never erased."""
+    wire = _Wire(_read_timeout(), miss, _legacy() if legacy else _sent())
+    _real_client(monkeypatch, wire, legacy=legacy)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert len(wire.executes) == 2 and len(wire.outcomes) == 1 and wire.keys == [wire.keys[0]] * 2
+    assert out["error"]["code"] == "OUTCOME_UNKNOWN" and set(out) == {"error"}
+    assert _recorded() == recorded
+
+
+@pytest.mark.parametrize("changed", [False, True], ids=["unchanged", "newer-b"])
+def test_a_withheld_form_fallback_drops_only_an_unconfirmed_old_record(monkeypatch, changed):
+    """A lost 200, then the retry's rejected single-call form: the array-form fallback is withheld. With
+    the record still A it is dropped; a newer B recorded meanwhile stops the replay and stands."""
+    wire = _Wire(_lost_200(), effect_tests._then(effect_tests._to_b if changed else (lambda: None),
+                                                 effect_tests._SINGLE_FORM_REJECTED), _legacy())
+    _real_client(monkeypatch, wire)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert len(wire.executes) == 2 and len(wire.outcomes) == 1 and wire.keys == [wire.keys[0]] * 2
+    assert out["error"]["code"] == "OUTCOME_UNKNOWN"
+    assert _recorded() == ("b@example.com" if changed else None)

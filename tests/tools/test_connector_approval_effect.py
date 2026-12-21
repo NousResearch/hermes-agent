@@ -1128,7 +1128,8 @@ def test_no_fallback_is_sent_after_a_send_that_may_have_run(monkeypatch, first, 
     """A lost 200, a reset, a read timeout or an answered 503, then the same-key retry answered with a
     miss or a rejected single-call form. That answer refused only its own transmission: the fallback
     (a different body under a fresh key) is never sent, and the outcome is reported unknown. Only an
-    account change is blamed; the newer record stands."""
+    account change is blamed; the newer record stands. With the account unchanged, the answer that
+    invited the fallback named no account, so the old record is dropped: it is not reused for a grant."""
     from tools.connectors.gateway import client as client_mod, errors
 
     wire, out = _fallback_after(monkeypatch, _UNCERTAIN_FIRSTS[first], fallback, _to_b if changed else lambda: None)
@@ -1139,7 +1140,7 @@ def test_no_fallback_is_sent_after_a_send_that_may_have_run(monkeypatch, first, 
     if not changed:  # nothing about the account changed, so nothing blames it
         assert "account" not in json.dumps(out).lower() and "approved" not in json.dumps(out)
     assert "earlier_send_uncertain" not in json.dumps(out) and "account_unreported" not in json.dumps(out)
-    assert _recorded() == ("b@example.com" if changed else "a@example.com")
+    assert _recorded() == ("b@example.com" if changed else None)
     # A form rejection after an answer that may have run is no proof the origin is old: not remembered.
     assert client_mod._LEGACY_EXECUTE_ORIGINS == ({_GATEWAY} if _FALLBACKS[fallback][1] else set())
 
@@ -1181,7 +1182,8 @@ def test_an_unapproved_call_gets_no_fallback_after_an_uncertain_send_and_no_priv
     planned = merge.partition_calls([{"name": _OUTLOOK_SEND, "arguments": {"to_email": "ana@example.com"}}]).remote
     entries = bridge.run_remote(planned, "call-1", availability=None, client_factory=None)
     assert len(wire.executes) == 2 and len(wire.outcomes) == 1 and wire.keys == [wire.keys[0]] * 2
-    assert entries == [{"index": 0, "name": _OUTLOOK_SEND, "account_unreported": merge.REFUSED_SEND, "error": {
+    # The miss was answered and named no account: the withheld fallback is an answered failure for dispatch.
+    assert entries == [{"index": 0, "name": _OUTLOOK_SEND, "error": {
         "code": "OUTCOME_UNKNOWN", "message": errors.FALLBACK_WITHHELD_MESSAGE, "hint": errors.REPLAY_STOPPED_HINT}}]
 
 
@@ -1227,6 +1229,7 @@ def test_a_failed_transmission_may_have_run_only_without_a_4xx_or_proof_it_never
     except ToolGatewayError:
         pass
     assert attempts.maybe_ran is (maybe_ran or earlier)  # earlier uncertainty is never cleared
+    assert attempts.last_unresolved is maybe_ran  # this transmission's own evidence, whatever came before
 
 
 @pytest.mark.parametrize("path", _RESEND_PATHS)
@@ -1577,7 +1580,10 @@ def test_an_answered_redirect_whose_body_stalls_is_never_proven_silence(monkeypa
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
     card, out = _sibling_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
     assert len(adapter.sent) == 1 and set(out) == {"error"}
-    assert f"response failed after HTTP {redirect}" in out["error"]["message"]
+    assert f"response failed after HTTP {redirect}" in str(raised.value)
+    # The only transmission's answer (anything but 4xx) could not be read: its outcome is unknown.
+    assert out["error"] == {"code": "OUTCOME_UNKNOWN", "hint": errors.REPLAY_STOPPED_HINT,
+                            "message": errors.FINAL_SEND_UNCERTAIN_MESSAGE.format(failed=" (TRANSPORT_ERROR)")}
     assert card.account_current() is False and _recorded() is None  # answered: the card does not hold
 
 
@@ -1714,6 +1720,9 @@ _PARSER_SCRIPTS = {
     "refused": ConnectionRefusedError(111, "Connection refused"),   # never connected
     "connect-timeout": TimeoutError("timed out"),
     "full-401": (_FULL_401, None),
+    # A whole 200 status line and headers, then the body cut off by a reset: the call may have run.
+    "lost-200-body": (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 64\r\n\r\n{\"res",
+                      ConnectionResetError(104, "Connection reset by peer")),
 }
 
 
@@ -1761,10 +1770,15 @@ def test_a_whole_401_through_the_real_parser_is_an_answer(monkeypatch):
     (("refused", "refused"), True),
     (("connect-timeout", "refused"), True),
     (("refused", "connect-timeout"), True),
+    # A proven pre-connect failure, then the retry's 200 whose body was cut off: the retry may have run.
+    (("refused", "lost-200-body"), False),
+    (("connect-timeout", "lost-200-body"), False),
 ], ids=lambda value: "-then-".join(value) if isinstance(value, tuple) else None)
 def test_an_answer_cut_off_in_its_headers_does_not_keep_a_stale_card(monkeypatch, scripts, card_holds):
     """A card names account A; the request's first attempt is answered with a status the parser cannot
     finish, and its guarded same-key retry is silent. Only proven pre-connect failures keep A."""
+    from tools.connectors.gateway import errors
+
     opened = _scripted_sockets(monkeypatch, *(_PARSER_SCRIPTS[name] for name in scripts))
     _production_client(monkeypatch, None, origin=_HTTP_GATEWAY)
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
@@ -1775,8 +1789,11 @@ def test_an_answer_cut_off_in_its_headers_does_not_keep_a_stale_card(monkeypatch
     assert len(keys) <= 1  # the retry reuses the first attempt's key
     assert card.account_current() is card_holds
     assert _recorded() == ("a@example.com" if card_holds else None)
-    if scripts[0] in ("refused", "connect-timeout"):
-        assert ("not proven unanswered" in out["error"]["message"]) is not card_holds
+    if card_holds:  # every attempt proven never to connect: the ordinary failure
+        assert out["error"]["code"] == "PROVIDER_ERROR" and "not proven unanswered" not in out["error"]["message"]
+    elif scripts[0] in ("refused", "connect-timeout"):  # only the final transmission may have run the call
+        assert out["error"] == {"code": "OUTCOME_UNKNOWN", "hint": errors.REPLAY_STOPPED_HINT,
+                                "message": errors.FINAL_SEND_UNCERTAIN_MESSAGE.format(failed=" (TRANSPORT_ERROR)")}
     else:  # the cut-off first attempt may have run the call: the failed retry asks for nothing again
         assert out["error"]["code"] == "OUTCOME_UNKNOWN" and "(TRANSPORT_ERROR)" in out["error"]["message"]
 

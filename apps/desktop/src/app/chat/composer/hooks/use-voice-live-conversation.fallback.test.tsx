@@ -107,16 +107,14 @@ describe('useVoiceLiveConversation — Auto falls back when an engine refuses', 
     expect(autoFallbackMode(STATUS, ['grok-live', 'gemini-live'])).toBe('chained')
   })
 
-  it('respects the backend Auto candidates even if another engine is available', () => {
+  it('retries only the backend Auto candidates, and never ElevenLabs on an older gateway', () => {
     const status = parseVoiceLiveStatus({ ...STATUS, auto_candidates: ['grok-live'] })
 
     expect(autoFallbackMode(status, ['grok-live'])).toBe('chained')
-  })
 
-  it('keeps ElevenLabs opt-in with older gateways', () => {
-    const status = parseVoiceLiveStatus({ ...STATUS, engines: { ...STATUS.engines, 'elevenlabs-live': ready } })
+    const legacy = parseVoiceLiveStatus({ ...STATUS, engines: { ...STATUS.engines, 'elevenlabs-live': ready } })
 
-    expect(autoFallbackMode(status, ['grok-live', 'gemini-live'])).toBe('chained')
+    expect(autoFallbackMode(legacy, ['grok-live', 'gemini-live'])).toBe('chained')
   })
 
   it('still fails loudly for an engine the user chose', async () => {

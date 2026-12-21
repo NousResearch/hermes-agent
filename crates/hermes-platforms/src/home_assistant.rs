@@ -2,10 +2,16 @@
 //!
 //! [`HomeAssistantAdapter`] calls a self-hosted Home Assistant instance:
 //!
-//! - webhook secrets are compared with [`Redactor::constant_time_eq`];
+//! - webhook secrets are compared with [`Redactor::constant_time_eq`], and
+//!   timestamped HMAC-SHA256 webhook signatures are additionally bounded to
+//!   [`HOME_ASSISTANT_MAX_CLOCK_SKEW_SECS`] seconds of clock skew and a TTL
+//!   replay cache;
 //! - `domain.service`, `entity_id`, and notify targets must match
 //!   `^[a-z0-9_]+\.[a-z0-9_]+$`, rejecting path traversal, URL delimiters,
-//!   uppercase aliases, and extra dots;
+//!   uppercase aliases, and extra dots; notify targets and outbound sends
+//!   are restricted to the `notify` domain so only notification services
+//!   can ever be invoked;
+//! - inbound payloads are bounded in event count and text size;
 //! - the Home Assistant base URL is SSRF-validated, resolved, and
 //!   address-pinned with redirects disabled;
 //! - the long-lived access token is held in [`Zeroizing`] and never rendered by
@@ -14,13 +20,16 @@
 //! - inbound senders are admitted only through a [`PairingGate`].
 
 use std::fmt;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use hermes_core::{HermesError, HermesResult};
 use hermes_gateway::{InboundMessage, IntoPairingGate, OutboundMessage, PlatformAdapter};
 use hermes_security::{Redactor, SsrfPolicy};
+use hmac::{Hmac, Mac};
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use url::Url;
 use zeroize::Zeroizing;
@@ -41,8 +50,29 @@ pub const HOME_ASSISTANT_MAX_MESSAGE_CHARS: usize = 4_096;
 /// Maximum service, entity, or notify identifier segment length, in bytes.
 pub const HOME_ASSISTANT_MAX_ID_SEGMENT_BYTES: usize = 64;
 
+/// Maximum accepted webhook clock skew, in seconds.
+pub const HOME_ASSISTANT_MAX_CLOCK_SKEW_SECS: i64 = 300;
+
 /// Maximum webhook secret length, in characters.
 const MAX_SECRET_CHARS: usize = 1_024;
+
+/// Maximum signature-header length, in characters.
+const MAX_SIGNATURE_CHARS: usize = 512;
+
+/// Replay-cache entry lifetime, in seconds: twice the maximum clock skew.
+const REPLAY_TTL_SECS: i64 = HOME_ASSISTANT_MAX_CLOCK_SKEW_SECS * 2;
+
+/// Maximum replay-cache entries before the oldest are evicted.
+const MAX_REPLAY_CACHE_ENTRIES: usize = 4_096;
+
+/// Maximum number of events parsed from one inbound payload.
+const MAX_INBOUND_EVENTS: usize = 256;
+
+/// Maximum accepted text length of one inbound event, in bytes.
+const MAX_INBOUND_TEXT_BYTES: usize = 64 * 1024;
+
+/// Home Assistant webhook HMAC-SHA256 hasher.
+type HmacSha256 = Hmac<Sha256>;
 
 /// Maximum outbound text length accepted for one message, in bytes.
 const MAX_OUTBOUND_BYTES: usize = 256 * 1024;
@@ -217,8 +247,19 @@ pub fn validate_home_assistant_entity_id(raw: &str) -> HermesResult<&str> {
 }
 
 /// Validate a Home Assistant notify target (`notify.mobile_app_*`).
+///
+/// The domain must be exactly `notify`, so callers and inbound webhooks can
+/// only ever invoke `notify.<service>` targets; destructive or arbitrary
+/// services such as `homeassistant.stop`, `script.run`, or
+/// `shell_command.exec` are rejected.
 pub fn validate_home_assistant_notify_target(raw: &str) -> HermesResult<&str> {
-    validate_domain_object("home assistant notify target", raw)
+    let validated = validate_domain_object("home assistant notify target", raw)?;
+    if !validated.starts_with("notify.") {
+        return Err(HermesError::Validation(
+            "home assistant notify target must use the 'notify' domain".to_owned(),
+        ));
+    }
+    Ok(validated)
 }
 
 /// Validate a `domain.object_id` pair.
@@ -267,6 +308,115 @@ fn validate_id_segment<'a>(kind: &str, label: &str, segment: &'a str) -> HermesR
     Ok(segment)
 }
 
+/// Parse a webhook timestamp expressed in seconds or milliseconds.
+fn parse_timestamp_secs(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 20
+        || !trimmed.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let value = trimmed.parse::<i64>().ok()?;
+    if trimmed.len() >= 13 {
+        value.checked_div(1_000)
+    } else {
+        Some(value)
+    }
+}
+
+/// Whether a webhook timestamp is inside the bounded window around `now`.
+fn timestamp_is_fresh(raw: &str, now: OffsetDateTime) -> bool {
+    let Some(seconds) = parse_timestamp_secs(raw) else {
+        return false;
+    };
+    let difference = (seconds - now.unix_timestamp()).unsigned_abs();
+    difference <= u64::try_from(HOME_ASSISTANT_MAX_CLOCK_SKEW_SECS).unwrap_or(u64::MAX)
+}
+
+/// One recorded webhook replay-cache entry.
+struct ReplayCacheEntry {
+    /// SHA-256 digest of one verified `(timestamp, body, signature)` tuple.
+    digest: [u8; 32],
+    /// Unix second after which the entry expires.
+    expires_at: i64,
+}
+
+/// Bounded, TTL-evicting replay cache for cryptographically verified
+/// Home Assistant webhooks.
+///
+/// Entries are recorded only after HMAC verification succeeds, so invalid
+/// attacker signatures cannot fill the cache. The cache is shared through
+/// an [`Arc`] so [`HomeAssistantAdapter`] stays [`Clone`], and it is bounded
+/// to [`MAX_REPLAY_CACHE_ENTRIES`] entries with a [`REPLAY_TTL_SECS`]
+/// lifetime, evicting the oldest entries when full.
+#[derive(Clone)]
+struct ReplayCache {
+    entries: Arc<Mutex<Vec<ReplayCacheEntry>>>,
+    ttl_secs: i64,
+    max_entries: usize,
+}
+
+impl ReplayCache {
+    /// Construct an empty cache with the supplied TTL and entry cap.
+    fn new(ttl_secs: i64, max_entries: usize) -> Self {
+        Self {
+            entries: Arc::new(Mutex::new(Vec::new())),
+            ttl_secs,
+            max_entries,
+        }
+    }
+
+    /// Whether a verified webhook tuple is fresh, recording it when it is.
+    ///
+    /// Returns `false` when the exact tuple was recorded previously and has
+    /// not yet expired. Expired entries are pruned on every check and the
+    /// oldest entries are evicted when the cap is reached; lock poisoning is
+    /// recovered from the same way the pairing gate recovers.
+    fn check_and_record(
+        &self,
+        timestamp: &str,
+        body: &[u8],
+        signature: &[u8],
+        now: OffsetDateTime,
+    ) -> bool {
+        let digest = replay_digest(timestamp, body, signature);
+        let now_secs = now.unix_timestamp();
+        let mut entries = match self.entries.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        entries.retain(|entry| entry.expires_at > now_secs);
+        let replayed = entries.iter().any(|entry| entry.digest == digest);
+        if !replayed {
+            entries.push(ReplayCacheEntry {
+                digest,
+                expires_at: now_secs.saturating_add(self.ttl_secs),
+            });
+            let overflow = entries.len().saturating_sub(self.max_entries);
+            entries.drain(..overflow);
+        }
+        !replayed
+    }
+}
+
+/// Digest a verified `(timestamp, body, signature)` tuple for replay
+/// recording, framing the fields so distinct tuples cannot collide.
+fn replay_digest(timestamp: &str, body: &[u8], signature: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(timestamp.as_bytes());
+    hasher.update(b"\0");
+    let body_len = body.len().to_string();
+    hasher.update(body_len.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(body);
+    hasher.update(signature);
+    let digest = hasher.finalize();
+    let mut output = [0_u8; 32];
+    output.copy_from_slice(digest.as_slice());
+    output
+}
+
 /// Home Assistant adapter implementing [`PlatformAdapter`].
 #[derive(Clone)]
 pub struct HomeAssistantAdapter {
@@ -274,6 +424,8 @@ pub struct HomeAssistantAdapter {
     config: HomeAssistantConfig,
     /// Inbound sender authorization.
     auth: PairingAuth,
+    /// Replay cache shared with every clone of this adapter.
+    replay_cache: ReplayCache,
 }
 
 impl HomeAssistantAdapter {
@@ -292,6 +444,7 @@ impl HomeAssistantAdapter {
         Ok(Self {
             config,
             auth: PairingAuth::new(pairing)?,
+            replay_cache: ReplayCache::new(REPLAY_TTL_SECS, MAX_REPLAY_CACHE_ENTRIES),
         })
     }
 
@@ -304,6 +457,17 @@ impl HomeAssistantAdapter {
     ///
     /// A `Bearer ` prefix is accepted for convenience. An empty configured or
     /// supplied secret, or any mismatch, returns `false`.
+    ///
+    /// # Security
+    ///
+    /// This comparison proves only that the caller knows the shared secret:
+    /// on its own it provides neither message integrity nor replay
+    /// protection. It is safe only when the webhook endpoint is reachable
+    /// exclusively over an isolated network (a host-local bridge or private
+    /// VLAN) or is terminated with TLS before the Home Assistant origin, and
+    /// the secret must never be shared with untrusted parties. Pair it with
+    /// [`HomeAssistantAdapter::verify_webhook_hmac`] for timestamped,
+    /// replay-resistant verification of a request body.
     pub fn verify_webhook_secret(&self, supplied: &str) -> bool {
         let supplied = supplied.trim();
         let supplied = supplied
@@ -328,15 +492,69 @@ impl HomeAssistantAdapter {
         self.verify_webhook_secret(supplied)
     }
 
+    /// Verify a timestamped HMAC-SHA256 webhook signature over
+    /// `timestamp + body` at a known clock.
+    ///
+    /// The signature is compared in constant time, the timestamp must be
+    /// within [`HOME_ASSISTANT_MAX_CLOCK_SKEW_SECS`] of `now`, and the
+    /// verified tuple is recorded in the replay cache, so replaying the
+    /// exact same webhook a second time is rejected.
+    pub fn verify_webhook_hmac_at(
+        &self,
+        timestamp: &str,
+        body: &[u8],
+        signature: &str,
+        now: OffsetDateTime,
+    ) -> bool {
+        let signature = signature.trim();
+        if signature.is_empty() || signature.len() > MAX_SIGNATURE_CHARS {
+            return false;
+        }
+        let timestamp = timestamp.trim();
+        if !timestamp_is_fresh(timestamp, now) {
+            return false;
+        }
+        let Ok(provided) = hex::decode(signature) else {
+            return false;
+        };
+        let Ok(mut mac) =
+            HmacSha256::new_from_slice(self.config.webhook_secret.as_str().as_bytes())
+        else {
+            return false;
+        };
+        mac.update(timestamp.as_bytes());
+        mac.update(body);
+        let expected = mac.finalize().into_bytes();
+        Redactor::constant_time_eq(expected.as_slice(), provided.as_slice())
+            && self
+                .replay_cache
+                .check_and_record(timestamp, body, &provided, now)
+    }
+
+    /// Verify a timestamped HMAC-SHA256 webhook signature with the current
+    /// clock.
+    ///
+    /// Delegates to [`HomeAssistantAdapter::verify_webhook_hmac_at`].
+    pub fn verify_webhook_hmac(&self, timestamp: &str, body: &[u8], signature: &str) -> bool {
+        self.verify_webhook_hmac_at(timestamp, body, signature, OffsetDateTime::now_utc())
+    }
+
     /// Parse bounded JSON webhook events from local relays.
+    ///
+    /// Payloads are bounded to `MAX_INBOUND_EVENTS` events with text of at
+    /// most `MAX_INBOUND_TEXT_BYTES` bytes each, rejecting anything larger
+    /// with [`HermesError::Validation`].
     pub fn parse_inbound_events(&self, payload: &Value) -> HermesResult<Vec<InboundMessage>> {
         let mut messages = Vec::new();
+        let mut parsed = 0_usize;
         if let Some(items) = payload.as_array() {
             for item in items {
-                Self::parse_one_event(item, &mut messages);
+                consume_event_budget(&mut parsed)?;
+                Self::parse_one_event(item, &mut messages)?;
             }
         } else {
-            Self::parse_one_event(payload, &mut messages);
+            consume_event_budget(&mut parsed)?;
+            Self::parse_one_event(payload, &mut messages)?;
         }
         Ok(messages)
     }
@@ -346,8 +564,9 @@ impl HomeAssistantAdapter {
         self.parse_inbound_events(payload)
     }
 
-    /// Parse one webhook event, skipping malformed payloads.
-    fn parse_one_event(payload: &Value, messages: &mut Vec<InboundMessage>) {
+    /// Parse one webhook event, skipping malformed payloads and bounding
+    /// event text.
+    fn parse_one_event(payload: &Value, messages: &mut Vec<InboundMessage>) -> HermesResult<()> {
         let event = payload.get("event").unwrap_or(payload);
         let sender = event
             .get("sender_id")
@@ -372,22 +591,29 @@ impl HomeAssistantAdapter {
             .or_else(|| event.get("service"))
             .and_then(Value::as_str)
             .and_then(|raw| validate_home_assistant_notify_target(raw).ok());
-        let text = event
+        let raw_text = event
             .get("text")
             .or_else(|| event.get("message"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty());
+        if raw_text.is_some_and(|value| value.len() > MAX_INBOUND_TEXT_BYTES) {
+            return Err(HermesError::Validation(format!(
+                "home assistant inbound event text must be at most {MAX_INBOUND_TEXT_BYTES} bytes"
+            )));
+        }
+        let text = raw_text.map(str::to_owned);
         let (Some(sender), Some(target), Some(text)) = (sender, target, text) else {
-            return;
+            return Ok(());
         };
         messages.push(InboundMessage {
             platform: HOME_ASSISTANT_PLATFORM.to_owned(),
             channel_id: target.to_owned(),
             sender_id: sender.to_owned(),
-            text: text.to_owned(),
+            text: text.clone(),
             timestamp: home_assistant_timestamp(event.get("timestamp")),
         });
+        Ok(())
     }
 
     /// Alias for [`HomeAssistantAdapter::parse_inbound_events`].
@@ -600,6 +826,17 @@ impl PlatformAdapter for HomeAssistantAdapter {
     }
 }
 
+/// Consume one slot of the inbound event parsing budget.
+fn consume_event_budget(parsed: &mut usize) -> HermesResult<()> {
+    if *parsed >= MAX_INBOUND_EVENTS {
+        return Err(HermesError::Validation(format!(
+            "home assistant inbound payloads must contain at most {MAX_INBOUND_EVENTS} events"
+        )));
+    }
+    *parsed += 1;
+    Ok(())
+}
+
 /// Build a service-call endpoint below a validated base.
 fn build_service_url(api_base: &str, domain: &str, service: &str) -> HermesResult<Url> {
     let domain = validate_id_segment("home assistant service", "domain", domain)?;
@@ -700,6 +937,14 @@ mod tests {
         HomeAssistantAdapter::new(config, test_secret("pairing")).unwrap()
     }
 
+    /// HMAC signature generation for tests.
+    fn hmac_signature(secret: &str, timestamp: &str, body: &[u8]) -> String {
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(timestamp.as_bytes());
+        mac.update(body);
+        hex::encode(mac.finalize().into_bytes())
+    }
+
     /// Loopback adapter used by outbound delivery tests.
     fn loopback_adapter(server: &MockServer) -> HomeAssistantAdapter {
         let config = HomeAssistantConfig::new_with_private_access(
@@ -759,6 +1004,57 @@ mod tests {
                 "notify target accepted: {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn notify_targets_are_restricted_to_the_notify_domain() {
+        assert_eq!(
+            validate_home_assistant_notify_target(" notify.mobile_app_phone ").unwrap(),
+            "notify.mobile_app_phone"
+        );
+        // Arbitrary service invocation through other domains is rejected.
+        for bad in [
+            "homeassistant.stop",
+            "script.run",
+            "shell_command.exec",
+            "light.turn_on",
+            "notifyx.mobile_app_phone",
+            "notify",
+            "notify.",
+        ] {
+            assert!(
+                validate_home_assistant_notify_target(bad).is_err(),
+                "notify target accepted: {bad}"
+            );
+        }
+        // Inbound parsing only admits notify-domain targets.
+        let payload = serde_json::json!([
+            {
+                "event": {
+                    "sender_id": "user_1",
+                    "target": "notify.mobile_app_phone",
+                    "text": "ok"
+                }
+            },
+            {
+                "event": {
+                    "sender_id": "user_2",
+                    "target": "homeassistant.stop",
+                    "text": "bad"
+                }
+            },
+            {
+                "event": {
+                    "sender_id": "user_3",
+                    "service": "shell_command.exec",
+                    "text": "bad"
+                }
+            }
+        ]);
+        let messages = default_adapter().parse_webhook_events(&payload).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].channel_id, "notify.mobile_app_phone");
+        assert_eq!(messages[0].sender_id, "user_1");
     }
 
     #[test]
@@ -843,6 +1139,54 @@ mod tests {
     }
 
     #[test]
+    fn webhook_hmac_verification_accepts_fresh_and_rejects_replays() {
+        let adapter = default_adapter();
+        let secret = test_secret("webhook");
+        let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+        let body = br#"{"event":{"sender_id":"user_1","text":"hello"}}"#;
+        let timestamp = now.unix_timestamp().to_string();
+        let signature = hmac_signature(secret.as_str(), &timestamp, body);
+        assert!(adapter.verify_webhook_hmac_at(&timestamp, body, &signature, now));
+        // Replaying the exact verified webhook is rejected.
+        assert!(!adapter.verify_webhook_hmac_at(&timestamp, body, &signature, now));
+        // Tampered bodies, wrong secrets, and malformed signatures fail.
+        assert!(!adapter.verify_webhook_hmac_at(&timestamp, b"tampered", &signature, now));
+        assert!(!adapter.verify_webhook_hmac_at(&timestamp, body, "not-hex", now));
+        let wrong = hmac_signature("wrong-secret", &timestamp, body);
+        assert!(!adapter.verify_webhook_hmac_at(&timestamp, body, &wrong, now));
+        // Boundary timestamps inside the +/-300 second window verify.
+        for offset in [
+            -HOME_ASSISTANT_MAX_CLOCK_SKEW_SECS,
+            HOME_ASSISTANT_MAX_CLOCK_SKEW_SECS,
+        ] {
+            let boundary = (now.unix_timestamp() + offset).to_string();
+            let boundary_signature = hmac_signature(secret.as_str(), &boundary, body);
+            assert!(
+                adapter.verify_webhook_hmac_at(&boundary, body, &boundary_signature, now),
+                "timestamp with offset {offset} rejected"
+            );
+        }
+        // Timestamps more than 300 seconds old or in the future are rejected.
+        for offset in [
+            -(HOME_ASSISTANT_MAX_CLOCK_SKEW_SECS + 1),
+            HOME_ASSISTANT_MAX_CLOCK_SKEW_SECS + 1,
+        ] {
+            let skewed = (now.unix_timestamp() + offset).to_string();
+            let skewed_signature = hmac_signature(secret.as_str(), &skewed, body);
+            assert!(
+                !adapter.verify_webhook_hmac_at(&skewed, body, &skewed_signature, now),
+                "timestamp with offset {offset} accepted"
+            );
+        }
+        // The current-clock wrapper verifies a freshly signed webhook.
+        let fresh = OffsetDateTime::now_utc().unix_timestamp().to_string();
+        let fresh_signature = hmac_signature(secret.as_str(), &fresh, body);
+        assert!(adapter.verify_webhook_hmac(&fresh, body, &fresh_signature));
+        // Replaying it is still rejected.
+        assert!(!adapter.verify_webhook_hmac(&fresh, body, &fresh_signature));
+    }
+
+    #[test]
     fn inbound_parser_skips_malformed_events() {
         let adapter = default_adapter();
         let payload = serde_json::json!([
@@ -890,6 +1234,52 @@ mod tests {
                 .len(),
             0
         );
+    }
+
+    #[test]
+    fn inbound_parser_enforces_event_and_text_bounds() {
+        let adapter = default_adapter();
+        let event = |index: i64| {
+            serde_json::json!({
+                "event": {
+                    "sender_id": format!("user_{index}"),
+                    "target": "notify.mobile_app_phone",
+                    "text": format!("hello {index}")
+                }
+            })
+        };
+        let limit = i64::try_from(MAX_INBOUND_EVENTS).unwrap();
+        let events: Vec<Value> = (0..limit).map(event).collect();
+        assert_eq!(
+            adapter
+                .parse_inbound_events(&Value::Array(events.clone()))
+                .unwrap()
+                .len(),
+            MAX_INBOUND_EVENTS
+        );
+        let mut oversized = events;
+        oversized.push(event(limit));
+        let error = adapter
+            .parse_inbound_events(&Value::Array(oversized))
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        let huge_text = serde_json::json!({
+            "event": {
+                "sender_id": "user_1",
+                "target": "notify.mobile_app_phone",
+                "text": "a".repeat(MAX_INBOUND_TEXT_BYTES + 1)
+            }
+        });
+        let error = adapter.parse_inbound_events(&huge_text).unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        let bounded = serde_json::json!({
+            "event": {
+                "sender_id": "user_1",
+                "target": "notify.mobile_app_phone",
+                "text": "a".repeat(MAX_INBOUND_TEXT_BYTES)
+            }
+        });
+        assert_eq!(adapter.parse_inbound_events(&bounded).unwrap().len(), 1);
     }
 
     #[test]

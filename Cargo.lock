@@ -995,6 +995,7 @@ dependencies = [
  "hex",
  "hmac",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

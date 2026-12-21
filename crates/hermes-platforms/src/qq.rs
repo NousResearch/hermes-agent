@@ -3,19 +3,25 @@
 //! [`QqAdapter`] verifies webhook signatures and delivers text through the
 //! QQ Bot v2 message API:
 //!
-//! - webhook signatures support Ed25519 (pure Rust, no new Cargo dependency)
-//!   and an HMAC-SHA256 bridge mode, both compared with
-//!   [`Redactor::constant_time_eq`] after a bounded replay-window check;
+//! - webhook signatures support Ed25519 (through the constant-time `ring`
+//!   implementation, guarded by strict RFC 8032 canonicality and
+//!   small-order torsion rejection) and an HMAC-SHA256 bridge mode, both
+//!   compared with [`Redactor::constant_time_eq`] after a bounded
+//!   replay-window check backed by a TTL replay cache;
 //! - opcode 13 validation events are answered with an Ed25519 signature over
-//!   `event_ts + plain_token` when a signing seed is configured;
+//!   `event_ts + plain_token` only when validation challenge signing is
+//!   explicitly enabled with [`QqConfig::with_validation_challenge`], the
+//!   token matches a strict ASCII grammar, and `event_ts` is fresh;
 //! - `openid`, `group_openid`, and `channel_id` values use strict bounded ASCII
 //!   grammars before reaching a request path or body;
+//! - inbound payloads are bounded in event count and text size;
 //! - the API base is SSRF-validated, resolved, and address-pinned with
 //!   redirects disabled; the app secret, webhook secret, and access token are
 //!   [`Zeroizing`];
 //! - inbound senders are admitted only through a [`PairingGate`].
 
 use std::fmt;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use hermes_core::{HermesError, HermesResult};
@@ -23,8 +29,9 @@ use hermes_gateway::{InboundMessage, IntoPairingGate, OutboundMessage, PlatformA
 use hermes_security::{Redactor, SsrfPolicy};
 use hmac::{Hmac, Mac};
 use reqwest::header::{AUTHORIZATION, HeaderValue};
+use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use serde_json::Value;
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use url::Url;
 use zeroize::Zeroizing;
@@ -52,7 +59,19 @@ pub const DEFAULT_QQ_TOKEN_URL: &str = "https://api.bot.qq.com/app/getAppAccessT
 pub const QQ_MAX_MESSAGE_CHARS: usize = 2_000;
 
 /// Maximum accepted callback clock skew, in seconds.
-pub const QQ_MAX_CLOCK_SKEW_SECS: i64 = 3_600;
+pub const QQ_MAX_CLOCK_SKEW_SECS: i64 = 300;
+
+/// Replay-cache entry lifetime, in seconds: twice the maximum clock skew.
+const QQ_REPLAY_TTL_SECS: i64 = QQ_MAX_CLOCK_SKEW_SECS * 2;
+
+/// Maximum replay-cache entries before the oldest are evicted.
+const QQ_MAX_REPLAY_CACHE_ENTRIES: usize = 4_096;
+
+/// Maximum number of events parsed from one inbound payload.
+const MAX_INBOUND_EVENTS: usize = 256;
+
+/// Maximum accepted text length of one inbound event, in bytes.
+const MAX_INBOUND_TEXT_BYTES: usize = 64 * 1024;
 
 /// Maximum openid, group openid, or channel id length, in bytes.
 pub const QQ_MAX_ID_BYTES: usize = 256;
@@ -75,50 +94,84 @@ const MAX_VALIDATION_TOKEN_CHARS: usize = 1_024;
 /// QQ validation opcode.
 const VALIDATION_OPCODE: i64 = 13;
 
-/// Ed25519 field modulus `2^255 - 19`.
-const ED25519_P: [u64; 4] = [
-    0xFFFF_FFFF_FFFF_FFED,
-    0xFFFF_FFFF_FFFF_FFFF,
-    0xFFFF_FFFF_FFFF_FFFF,
-    0x7FFF_FFFF_FFFF_FFFF,
+/// Ed25519 field prime `2^255 - 19`, little-endian.
+const ED25519_P_LE: [u8; 32] = [
+    0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
 ];
 
-/// Ed25519 group order.
-const ED25519_L: [u64; 4] = [
-    0x5812_631A_5CF5_D3ED,
-    0x14DE_F9DE_A2F7_9CD6,
-    0x0000_0000_0000_0000,
-    0x1000_0000_0000_0000,
+/// The field element `p - 1`, little-endian; the y-coordinate of the
+/// order-2 point.
+const ED25519_P_MINUS_ONE_LE: [u8; 32] = [
+    0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
 ];
 
-/// Edwards curve constant `d = -121665 / 121666`.
-const ED25519_D: [u64; 4] = [
-    0x75EB_4DCA_1359_78A3,
-    0x0070_0A4D_4141_D8AB,
-    0x8CC7_4079_7779_E898,
-    0x5203_6CEE_2B6F_FE73,
+/// The field element `1`, little-endian.
+const ED25519_ONE_LE: [u8; 32] = [
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
-/// Twice the Edwards curve constant.
-const ED25519_D2: [u64; 4] = [
-    0xEBD6_9B94_26B2_F159,
-    0x00E0_149A_8283_B156,
-    0x198E_80F2_EEF3_D130,
-    0x2406_D9DC_56DF_FCE7,
+/// Ed25519 group order `L = 2^252 + 27742317777372353535851937790883648493`,
+/// little-endian.
+const ED25519_L_LE: [u8; 32] = [
+    0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
 ];
 
-/// Square root of `-1` in the Ed25519 base field.
-const ED25519_SQRT_M1: [u64; 4] = [
-    0xC4EE_1B27_4A0E_A0B0,
-    0x2F43_1806_AD2F_E478,
-    0x2B4D_0099_3DFB_D7A7,
-    0x2B83_2480_4FC1_DF0B,
-];
-
-/// Ed25519 base point in compressed Edwards form.
-const ED25519_BASE: [u8; 32] = [
-    0x58, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
-    0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
+/// The eight canonical encodings of Ed25519 small-order (torsion) points.
+///
+/// The identity (order 1), the order-2 point `(0, p - 1)`, both order-4
+/// points `(±√-1, 0)`, and all four order-8 points are rejected as public
+/// keys and as signature `R` values so no small-subgroup value can reach
+/// the verification equation. Encodings were verified against the standard
+/// RFC 8032 torsion decomposition.
+const ED25519_SMALL_ORDER_POINTS: [[u8; 32]; 8] = [
+    // order 1: the identity (0, 1)
+    [
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0,
+    ],
+    // order 2: (0, p - 1)
+    [
+        0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0x7f,
+    ],
+    // order 4: (√-1, 0)
+    [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0,
+    ],
+    // order 4: (p - √-1, 0)
+    [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0x80,
+    ],
+    // order 8
+    [
+        0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef, 0x98,
+        0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53,
+        0xfc, 0x05,
+    ],
+    // order 8
+    [
+        0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef, 0x98,
+        0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53,
+        0xfc, 0x85,
+    ],
+    // order 8
+    [
+        0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67,
+        0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac,
+        0x03, 0x7a,
+    ],
+    // order 8
+    [
+        0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67,
+        0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac,
+        0x03, 0xfa,
+    ],
 ];
 
 /// Configuration for the QQ Bot adapter.
@@ -145,6 +198,11 @@ pub struct QqConfig {
     access_token: Option<Zeroizing<String>>,
     /// Whether private/loopback destinations are allowed (tests only).
     allow_private: bool,
+    /// Whether opcode 13 validation challenge signing is allowed.
+    ///
+    /// Disabled by default: challenge signing is a credential-backed oracle
+    /// that must be opted into explicitly.
+    allow_validation_challenge: bool,
 }
 
 impl QqConfig {
@@ -192,6 +250,7 @@ impl QqConfig {
             ed25519_public_key: None,
             access_token: None,
             allow_private,
+            allow_validation_challenge: false,
         })
     }
 
@@ -217,6 +276,16 @@ impl QqConfig {
         self
     }
 
+    /// Set whether opcode 13 validation challenge signing is allowed.
+    ///
+    /// Disabled by default: the challenge signing path is a credential-backed
+    /// signing oracle and must be enabled explicitly.
+    #[must_use]
+    pub fn with_validation_challenge(mut self, allow: bool) -> Self {
+        self.allow_validation_challenge = allow;
+        self
+    }
+
     /// Attach a pre-acquired bot access token.
     pub fn with_access_token(mut self, token: impl AsRef<str>) -> HermesResult<Self> {
         let token = validate_header_secret("qq access token", token.as_ref())?;
@@ -230,7 +299,7 @@ impl QqConfig {
     /// verification and opcode 13 validation responses.
     pub fn with_ed25519_seed_hex(mut self, seed: impl AsRef<str>) -> HermesResult<Self> {
         let seed = parse_hex_32("qq ed25519 seed", seed.as_ref())?;
-        let public_key = ed25519_public_key(&seed);
+        let public_key = ed25519_public_key(&seed)?;
         self.ed25519_seed = Some(Zeroizing::new(seed));
         self.ed25519_public_key = Some(public_key);
         Ok(self)
@@ -265,6 +334,11 @@ impl QqConfig {
         self.allow_private
     }
 
+    /// Whether opcode 13 validation challenge signing is allowed.
+    pub fn allow_validation_challenge(&self) -> bool {
+        self.allow_validation_challenge
+    }
+
     /// Whether Ed25519 verification material is configured.
     pub fn has_ed25519(&self) -> bool {
         self.ed25519_public_key.is_some()
@@ -289,6 +363,10 @@ impl fmt::Debug for QqConfig {
             .field("ed25519_public_key", &"[REDACTED]")
             .field("access_token", &"[REDACTED]")
             .field("allow_private", &self.allow_private)
+            .field(
+                "allow_validation_challenge",
+                &self.allow_validation_challenge,
+            )
             .finish()
     }
 }
@@ -468,6 +546,19 @@ fn timestamp_is_fresh(raw: &str, now: OffsetDateTime) -> bool {
     difference <= u64::try_from(QQ_MAX_CLOCK_SKEW_SECS).unwrap_or(u64::MAX)
 }
 
+/// Whether a QQ validation token matches the strict ASCII token grammar.
+///
+/// Only 16 to 128 characters from `[0-9A-Za-z_-]` are accepted, so JSON
+/// webhook payloads (or anything containing braces, quotes, colons,
+/// whitespace, or control characters) can never be signed as a validation
+/// token.
+fn validation_token_matches_grammar(token: &str) -> bool {
+    (16..=128).contains(&token.len())
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
 /// Parse exactly 32 bytes from hexadecimal.
 fn parse_hex_32(kind: &str, raw: &str) -> HermesResult<[u8; 32]> {
     let trimmed = raw.trim();
@@ -490,433 +581,175 @@ fn public_key_hex(public_key: &[u8; 32]) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Minimal pure-Rust Ed25519 (RFC 8032) implementation.
+// Ed25519 helpers (ring-backed, with strict RFC 8032 pre-validation).
 // ---------------------------------------------------------------------------
 
-/// One element of the Ed25519 base field in four little-endian 64-bit limbs.
-type Fe = [u64; 4];
-
-/// One scalar modulo the Ed25519 group order.
-type Scalar = [u64; 4];
-
-/// Whether `a >= b` for canonical four-limb values.
-fn limbs_ge(a: &[u64; 4], b: &[u64; 4]) -> bool {
-    for index in (0..4).rev() {
-        if a[index] != b[index] {
-            return a[index] > b[index];
+/// Whether a little-endian 32-byte integer is strictly below `bound`.
+fn bytes_are_below_bound_le(bytes: &[u8; 32], bound: &[u8; 32]) -> bool {
+    for index in (0..32).rev() {
+        if bytes[index] != bound[index] {
+            return bytes[index] < bound[index];
         }
     }
-    true
+    false
 }
 
-/// Subtract `b` from `a`, assuming `a >= b`.
-fn limbs_sub(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
-    let mut output = [0_u64; 4];
-    let mut borrow = false;
-    for index in 0..4 {
-        let (value, first) = a[index].overflowing_sub(b[index]);
-        let carry = u64::from(borrow);
-        let (value, second) = value.overflowing_sub(carry);
-        output[index] = value;
-        borrow = first || second;
+/// Whether a 32-byte point encoding is canonical and not a small-order point.
+///
+/// Rejects, in order:
+///
+/// - non-canonical y-coordinates (`y >= p`, comparing with the sign bit
+///   ignored, because `ring` reduces them modulo `p` and would therefore
+///   accept mirrored encodings of small-order points);
+/// - encodings whose only x-coordinate is zero (`y == 1` or `y == p - 1`)
+///   combined with a set sign bit, which strict RFC 8032 decoding rejects;
+/// - all eight canonical small-order (torsion) encodings, compared with
+///   [`Redactor::constant_time_eq`].
+fn ed25519_point_is_canonical_non_torsion(encoded: &[u8; 32]) -> bool {
+    let mut y = *encoded;
+    let sign = y[31] >> 7;
+    y[31] &= 0x7f;
+    if !bytes_are_below_bound_le(&y, &ED25519_P_LE) {
+        return false;
     }
-    output
-}
-
-/// Canonical add modulo the Ed25519 field prime.
-#[allow(clippy::cast_possible_truncation)]
-fn fe_add(a: &Fe, b: &Fe) -> Fe {
-    let mut output = [0_u64; 4];
-    let mut carry = 0_u128;
-    for index in 0..4 {
-        let value = u128::from(a[index]) + u128::from(b[index]) + carry;
-        output[index] = value as u64;
-        carry = value >> 64;
+    if sign == 1 && (y == ED25519_ONE_LE || y == ED25519_P_MINUS_ONE_LE) {
+        return false;
     }
-    if carry != 0 || limbs_ge(&output, &ED25519_P) {
-        output = limbs_sub(&output, &ED25519_P);
-    }
-    output
-}
-
-/// Canonical subtract modulo the Ed25519 field prime.
-fn fe_sub(a: &Fe, b: &Fe) -> Fe {
-    if limbs_ge(a, b) {
-        limbs_sub(a, b)
-    } else {
-        let difference = limbs_sub(b, a);
-        limbs_sub(&ED25519_P, &difference)
-    }
-}
-
-/// Canonical negation modulo the Ed25519 field prime.
-fn fe_neg(a: &Fe) -> Fe {
-    if *a == [0_u64; 4] {
-        [0_u64; 4]
-    } else {
-        limbs_sub(&ED25519_P, a)
-    }
-}
-
-/// Reduce a 512-bit little-endian product modulo `2^255 - 19`.
-fn fe_reduce_wide(wide: &[u64; 8]) -> Fe {
-    let mut remainder = [0_u64; 4];
-    for bit in (0..512).rev() {
-        let word = bit / 64;
-        let shift = bit % 64;
-        let value = (wide[word] >> shift) & 1;
-        let mut shifted = [0_u64; 4];
-        let mut carry = value;
-        for index in 0..4 {
-            let next = remainder[index] >> 63;
-            shifted[index] = (remainder[index] << 1) | carry;
-            carry = next;
-        }
-        remainder = shifted;
-        if limbs_ge(&remainder, &ED25519_P) {
-            remainder = limbs_sub(&remainder, &ED25519_P);
-        }
-    }
-    remainder
-}
-
-/// Field multiplication modulo `2^255 - 19`.
-#[allow(clippy::cast_possible_truncation)]
-fn fe_mul(a: &Fe, b: &Fe) -> Fe {
-    let mut wide = [0_u64; 8];
-    for (left, left_limb) in a.iter().enumerate() {
-        let mut carry = 0_u128;
-        for (right, right_limb) in b.iter().enumerate() {
-            let index = left + right;
-            let value =
-                u128::from(*left_limb) * u128::from(*right_limb) + u128::from(wide[index]) + carry;
-            wide[index] = value as u64;
-            carry = value >> 64;
-        }
-        let mut index = left + 4;
-        while carry != 0 && index < 8 {
-            let value = u128::from(wide[index]) + carry;
-            wide[index] = value as u64;
-            carry = value >> 64;
-            index += 1;
-        }
-    }
-    fe_reduce_wide(&wide)
-}
-
-/// Field squaring.
-fn fe_sq(a: &Fe) -> Fe {
-    fe_mul(a, a)
-}
-
-/// Field exponentiation with a 256-bit little-endian exponent.
-fn fe_pow(base: &Fe, exponent: &[u64; 4]) -> Fe {
-    let mut result = [1_u64, 0, 0, 0];
-    let mut power = *base;
-    for bit in 0..256 {
-        let word = bit / 64;
-        let shift = bit % 64;
-        if (exponent[word] >> shift) & 1 == 1 {
-            result = fe_mul(&result, &power);
-        }
-        power = fe_sq(&power);
-    }
-    result
-}
-
-/// Field inversion by Fermat's little theorem.
-fn fe_inv(a: &Fe) -> Fe {
-    let mut exponent = ED25519_P;
-    exponent[0] = exponent[0].wrapping_sub(2);
-    fe_pow(a, &exponent)
-}
-
-/// Whether a field element is zero.
-fn fe_is_zero(a: &Fe) -> bool {
-    *a == [0_u64; 4]
-}
-
-/// Encode a canonical field element as 32 little-endian bytes.
-fn fe_to_bytes(value: &Fe) -> [u8; 32] {
-    let mut output = [0_u8; 32];
-    for (index, limb) in value.iter().enumerate() {
-        let offset = index * 8;
-        output[offset..offset + 8].copy_from_slice(&limb.to_le_bytes());
-    }
-    output
-}
-
-/// Decode 32 little-endian bytes as a canonical field element.
-fn fe_from_bytes(bytes: &[u8; 32]) -> Option<Fe> {
-    let mut limbs = [0_u64; 4];
-    for (index, limb) in limbs.iter_mut().enumerate() {
-        let offset = index * 8;
-        let mut word = [0_u8; 8];
-        word.copy_from_slice(&bytes[offset..offset + 8]);
-        *limb = u64::from_le_bytes(word);
-    }
-    if limbs_ge(&limbs, &ED25519_P) {
-        None
-    } else {
-        Some(limbs)
-    }
-}
-
-/// Extended Edwards coordinates.
-#[derive(Clone, Copy)]
-struct EdwardsPoint {
-    x: Fe,
-    y: Fe,
-    z: Fe,
-    t: Fe,
-}
-
-/// Point at infinity in extended coordinates.
-fn point_identity() -> EdwardsPoint {
-    EdwardsPoint {
-        x: [0_u64; 4],
-        y: [1_u64, 0, 0, 0],
-        z: [1_u64, 0, 0, 0],
-        t: [0_u64; 4],
-    }
-}
-
-/// Complete Edwards point addition.
-fn point_add(left: &EdwardsPoint, right: &EdwardsPoint) -> EdwardsPoint {
-    let diff_prod = fe_mul(&fe_sub(&left.y, &left.x), &fe_sub(&right.y, &right.x));
-    let sum_prod = fe_mul(&fe_add(&left.y, &left.x), &fe_add(&right.y, &right.x));
-    let t_prod = fe_mul(&ED25519_D2, &fe_mul(&left.t, &right.t));
-    let z_prod = fe_mul(&[2_u64, 0, 0, 0], &fe_mul(&left.z, &right.z));
-    let e_term = fe_sub(&sum_prod, &diff_prod);
-    let f_term = fe_sub(&z_prod, &t_prod);
-    let g_term = fe_add(&z_prod, &t_prod);
-    let h_term = fe_add(&sum_prod, &diff_prod);
-    EdwardsPoint {
-        x: fe_mul(&e_term, &f_term),
-        y: fe_mul(&g_term, &h_term),
-        t: fe_mul(&e_term, &h_term),
-        z: fe_mul(&f_term, &g_term),
-    }
-}
-
-/// Scalar multiplication by double-and-add.
-fn point_mul(point: &EdwardsPoint, scalar: &Scalar) -> EdwardsPoint {
-    let mut result = point_identity();
-    for bit in (0..256).rev() {
-        result = point_add(&result, &result);
-        let word = bit / 64;
-        let shift = bit % 64;
-        if (scalar[word] >> shift) & 1 == 1 {
-            result = point_add(&result, point);
-        }
-    }
-    result
-}
-
-/// Decode a compressed Edwards point, rejecting non-canonical encodings.
-fn point_decode(encoded: &[u8; 32]) -> Option<EdwardsPoint> {
-    let sign = encoded[31] >> 7;
-    let mut y_bytes = *encoded;
-    y_bytes[31] &= 0x7f;
-    let y = fe_from_bytes(&y_bytes)?;
-    let y_squared = fe_sq(&y);
-    let numerator = fe_sub(&y_squared, &[1_u64, 0, 0, 0]);
-    let denominator = fe_add(&fe_mul(&ED25519_D, &y_squared), &[1_u64, 0, 0, 0]);
-    let denominator_squared = fe_sq(&denominator);
-    let denominator_cubed = fe_mul(&denominator_squared, &denominator);
-    let denominator_seventh = fe_mul(&fe_sq(&denominator_cubed), &denominator);
-    let power = [
-        0xFFFF_FFFF_FFFF_FFFD,
-        0xFFFF_FFFF_FFFF_FFFF,
-        0xFFFF_FFFF_FFFF_FFFF,
-        0x0FFF_FFFF_FFFF_FFFF,
-    ];
-    let root = fe_mul(
-        &fe_mul(&numerator, &denominator_cubed),
-        &fe_pow(&fe_mul(&numerator, &denominator_seventh), &power),
-    );
-    let check = fe_mul(&denominator, &fe_sq(&root));
-    let mut x = if check == numerator {
-        root
-    } else {
-        fe_mul(&root, &ED25519_SQRT_M1)
-    };
-    if fe_mul(&denominator, &fe_sq(&x)) != numerator {
-        return None;
-    }
-    if fe_is_zero(&x) && sign == 1 {
-        return None;
-    }
-    if (fe_to_bytes(&x)[0] & 1) != sign {
-        x = fe_neg(&x);
-    }
-    let t = fe_mul(&x, &y);
-    Some(EdwardsPoint {
-        x,
-        y,
-        z: [1_u64, 0, 0, 0],
-        t,
-    })
-}
-
-/// Re-encode a point in compressed Edwards form.
-fn point_encode(point: &EdwardsPoint) -> [u8; 32] {
-    let z_inverse = fe_inv(&point.z);
-    let x = fe_mul(&point.x, &z_inverse);
-    let y = fe_mul(&point.y, &z_inverse);
-    let mut encoded = fe_to_bytes(&y);
-    encoded[31] |= (fe_to_bytes(&x)[0] & 1) << 7;
-    encoded
-}
-
-/// Projective point equality without normalizing either operand.
-fn point_eq(left: &EdwardsPoint, right: &EdwardsPoint) -> bool {
-    fe_mul(&left.x, &right.z) == fe_mul(&right.x, &left.z)
-        && fe_mul(&left.y, &right.z) == fe_mul(&right.y, &left.z)
-}
-
-/// Reduce a little-endian byte string modulo the Ed25519 group order.
-fn scalar_reduce(bytes: &[u8]) -> Scalar {
-    let mut remainder = [0_u64; 4];
-    for bit in (0..bytes.len() * 8).rev() {
-        let byte = bytes[bit / 8];
-        let value = (byte >> (bit % 8)) & 1;
-        let mut shifted = [0_u64; 4];
-        let mut carry = u64::from(value);
-        for index in 0..4 {
-            let next = remainder[index] >> 63;
-            shifted[index] = (remainder[index] << 1) | carry;
-            carry = next;
-        }
-        remainder = shifted;
-        if limbs_ge(&remainder, &ED25519_L) {
-            remainder = limbs_sub(&remainder, &ED25519_L);
-        }
-    }
-    remainder
-}
-
-/// Add two scalars modulo the group order.
-#[allow(clippy::cast_possible_truncation)]
-fn scalar_add(a: &Scalar, b: &Scalar) -> Scalar {
-    let mut output = [0_u64; 4];
-    let mut carry = 0_u128;
-    for index in 0..4 {
-        let value = u128::from(a[index]) + u128::from(b[index]) + carry;
-        output[index] = value as u64;
-        carry = value >> 64;
-    }
-    if carry != 0 || limbs_ge(&output, &ED25519_L) {
-        output = limbs_sub(&output, &ED25519_L);
-    }
-    output
-}
-
-/// Multiply two scalars modulo the group order.
-fn scalar_mul(a: &Scalar, b: &Scalar) -> Scalar {
-    let mut result = [0_u64; 4];
-    for bit in (0..256).rev() {
-        result = scalar_add(&result, &result);
-        let word = bit / 64;
-        let shift = bit % 64;
-        if (b[word] >> shift) & 1 == 1 {
-            result = scalar_add(&result, a);
-        }
-    }
-    result
-}
-
-/// Clamp an Ed25519 seed hash into the secret scalar bytes.
-fn clamp_scalar(mut bytes: [u8; 32]) -> [u8; 32] {
-    bytes[0] &= 0xf8;
-    bytes[31] &= 63;
-    bytes[31] |= 64;
-    bytes
+    !ED25519_SMALL_ORDER_POINTS
+        .iter()
+        .any(|torsion| Redactor::constant_time_eq(encoded, torsion))
 }
 
 /// Derive the Ed25519 public key from a 32-byte seed.
-fn ed25519_public_key(seed: &[u8; 32]) -> [u8; 32] {
-    let digest = Sha512::digest(seed);
-    let mut scalar_bytes = [0_u8; 32];
-    scalar_bytes.copy_from_slice(&digest[..32]);
-    let scalar_bytes = clamp_scalar(scalar_bytes);
-    let scalar = scalar_reduce(&scalar_bytes);
-    let Some(base) = point_decode(&ED25519_BASE) else {
-        return [0_u8; 32];
-    };
-    point_encode(&point_mul(&base, &scalar))
-}
-
-/// Verify an Ed25519 signature over `message`.
-fn ed25519_verify(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
-    let mut scalar = [0_u64; 4];
-    for (index, limb) in scalar.iter_mut().enumerate() {
-        let offset = 32 + index * 8;
-        let mut word = [0_u8; 8];
-        word.copy_from_slice(&signature[offset..offset + 8]);
-        *limb = u64::from_le_bytes(word);
-    }
-    if limbs_ge(&scalar, &ED25519_L) {
-        return false;
-    }
-    let Some(public_point) = point_decode(public_key) else {
-        return false;
-    };
-    let identity = point_identity();
-    if point_eq(&public_point, &identity) {
-        return false;
-    }
-    let mut encoded_r = [0_u8; 32];
-    encoded_r.copy_from_slice(&signature[..32]);
-    let Some(r_point) = point_decode(&encoded_r) else {
-        return false;
-    };
-    if point_eq(&r_point, &identity) {
-        return false;
-    }
-    let mut hasher = Sha512::new();
-    hasher.update(encoded_r);
-    hasher.update(public_key);
-    hasher.update(message);
-    let digest = hasher.finalize();
-    let k = scalar_reduce(digest.as_slice());
-    let Some(base) = point_decode(&ED25519_BASE) else {
-        return false;
-    };
-    let left = point_mul(&base, &scalar);
-    let right = point_add(&r_point, &point_mul(&public_point, &k));
-    point_eq(&left, &right)
+fn ed25519_public_key(seed: &[u8; 32]) -> HermesResult<[u8; 32]> {
+    let key_pair = Ed25519KeyPair::from_seed_unchecked(seed)
+        .map_err(|_| HermesError::Config("qq ed25519 seed was rejected".to_owned()))?;
+    KeyPair::public_key(&key_pair)
+        .as_ref()
+        .try_into()
+        .map_err(|_| {
+            HermesError::Config("qq ed25519 seed produced an invalid public key".to_owned())
+        })
 }
 
 /// Sign a message with a 32-byte Ed25519 seed.
-fn ed25519_sign(seed: &[u8; 32], message: &[u8]) -> [u8; 64] {
-    let digest = Sha512::digest(seed);
-    let mut scalar_bytes = [0_u8; 32];
-    scalar_bytes.copy_from_slice(&digest[..32]);
-    let scalar_bytes = clamp_scalar(scalar_bytes);
-    let scalar = scalar_reduce(&scalar_bytes);
-    let prefix = &digest[32..];
-    let Some(base) = point_decode(&ED25519_BASE) else {
-        return [0_u8; 64];
-    };
-    let public_key = point_encode(&point_mul(&base, &scalar));
-    let mut nonce_hasher = Sha512::new();
-    nonce_hasher.update(prefix);
-    nonce_hasher.update(message);
-    let nonce_digest = nonce_hasher.finalize();
-    let nonce = scalar_reduce(nonce_digest.as_slice());
-    let encoded_r = point_encode(&point_mul(&base, &nonce));
-    let mut challenge_hasher = Sha512::new();
-    challenge_hasher.update(encoded_r);
-    challenge_hasher.update(public_key);
-    challenge_hasher.update(message);
-    let challenge_digest = challenge_hasher.finalize();
-    let challenge = scalar_reduce(challenge_digest.as_slice());
-    let s = scalar_add(&nonce, &scalar_mul(&challenge, &scalar));
-    let mut signature = [0_u8; 64];
-    signature[..32].copy_from_slice(&encoded_r);
-    signature[32..].copy_from_slice(&fe_to_bytes(&s));
-    signature
+fn ed25519_sign(seed: &[u8; 32], message: &[u8]) -> HermesResult<[u8; 64]> {
+    let key_pair = Ed25519KeyPair::from_seed_unchecked(seed)
+        .map_err(|_| HermesError::Config("qq ed25519 seed was rejected".to_owned()))?;
+    key_pair
+        .sign(message)
+        .as_ref()
+        .try_into()
+        .map_err(|_| HermesError::Config("qq ed25519 signing failed".to_owned()))
+}
+
+/// Verify an Ed25519 signature over `message`.
+///
+/// The public key, the signature `R` value, and the scalar `S` are strictly
+/// validated before the constant-time `ring` verification runs: `ring`
+/// accepts small-subgroup inputs and non-canonical `R` encodings that a
+/// strict RFC 8032 decoder rejects, so rejecting them up front keeps
+/// torsion-forgeries and malleable scalars away from the verification
+/// equation.
+fn ed25519_verify(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
+    let mut r = [0_u8; 32];
+    r.copy_from_slice(&signature[..32]);
+    let mut s = [0_u8; 32];
+    s.copy_from_slice(&signature[32..]);
+    if !ed25519_point_is_canonical_non_torsion(public_key)
+        || !ed25519_point_is_canonical_non_torsion(&r)
+        || !bytes_are_below_bound_le(&s, &ED25519_L_LE)
+    {
+        return false;
+    }
+    let key = UnparsedPublicKey::new(&ED25519, public_key.as_slice());
+    key.verify(message, signature.as_slice()).is_ok()
+}
+
+// ---------------------------------------------------------------------------
+// Verified-webhook replay cache.
+// ---------------------------------------------------------------------------
+
+/// One recorded replay-cache entry.
+struct ReplayCacheEntry {
+    /// SHA-256 digest of one verified `(timestamp, body, signature)` tuple.
+    digest: [u8; 32],
+    /// Unix second after which the entry expires.
+    expires_at: i64,
+}
+
+/// Bounded, TTL-evicting replay cache for cryptographically verified webhooks.
+///
+/// Entries are recorded only after signature verification succeeds, so
+/// invalid attacker signatures cannot fill the cache. The cache is shared
+/// through an [`Arc`] so [`QqAdapter`] stays [`Clone`], and it is bounded to
+/// [`QQ_MAX_REPLAY_CACHE_ENTRIES`] entries with a [`QQ_REPLAY_TTL_SECS`]
+/// lifetime, evicting the oldest entries when full.
+#[derive(Clone)]
+struct ReplayCache {
+    entries: Arc<Mutex<Vec<ReplayCacheEntry>>>,
+    ttl_secs: i64,
+    max_entries: usize,
+}
+
+impl ReplayCache {
+    /// Construct an empty cache with the supplied TTL and entry cap.
+    fn new(ttl_secs: i64, max_entries: usize) -> Self {
+        Self {
+            entries: Arc::new(Mutex::new(Vec::new())),
+            ttl_secs,
+            max_entries,
+        }
+    }
+
+    /// Whether a verified webhook tuple is fresh, recording it when it is.
+    ///
+    /// Returns `false` when the exact tuple was recorded previously and has
+    /// not yet expired. Expired entries are pruned on every check and the
+    /// oldest entries are evicted when the cap is reached; lock poisoning is
+    /// recovered from the same way the pairing gate recovers.
+    fn check_and_record(
+        &self,
+        timestamp: &str,
+        body: &[u8],
+        signature: &[u8],
+        now: OffsetDateTime,
+    ) -> bool {
+        let digest = replay_digest(timestamp, body, signature);
+        let now_secs = now.unix_timestamp();
+        let mut entries = match self.entries.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        entries.retain(|entry| entry.expires_at > now_secs);
+        let replayed = entries.iter().any(|entry| entry.digest == digest);
+        if !replayed {
+            entries.push(ReplayCacheEntry {
+                digest,
+                expires_at: now_secs.saturating_add(self.ttl_secs),
+            });
+            let overflow = entries.len().saturating_sub(self.max_entries);
+            entries.drain(..overflow);
+        }
+        !replayed
+    }
+}
+
+/// Digest a verified `(timestamp, body, signature)` tuple for replay
+/// recording, framing the fields so distinct tuples cannot collide.
+fn replay_digest(timestamp: &str, body: &[u8], signature: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(timestamp.as_bytes());
+    hasher.update(b"\0");
+    let body_len = body.len().to_string();
+    hasher.update(body_len.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(body);
+    hasher.update(signature);
+    let digest = hasher.finalize();
+    let mut output = [0_u8; 32];
+    output.copy_from_slice(digest.as_slice());
+    output
 }
 
 // ---------------------------------------------------------------------------
@@ -940,6 +773,8 @@ pub struct QqAdapter {
     config: QqConfig,
     /// Inbound sender authorization.
     auth: PairingAuth,
+    /// Replay cache shared with every clone of this adapter.
+    replay_cache: ReplayCache,
 }
 
 impl QqAdapter {
@@ -961,15 +796,16 @@ impl QqAdapter {
             config.access_token = Some(Zeroizing::new(validated));
         }
         if let Some(public_key) = config.ed25519_public_key.as_ref()
-            && point_decode(public_key).is_none()
+            && !ed25519_point_is_canonical_non_torsion(public_key)
         {
             return Err(HermesError::Validation(
-                "qq ed25519 public key is not a valid curve point".to_owned(),
+                "qq ed25519 public key is not a canonical non-torsion curve point".to_owned(),
             ));
         }
         Ok(Self {
             config,
             auth: PairingAuth::new(pairing)?,
+            replay_cache: ReplayCache::new(QQ_REPLAY_TTL_SECS, QQ_MAX_REPLAY_CACHE_ENTRIES),
         })
     }
 
@@ -984,6 +820,9 @@ impl QqAdapter {
     }
 
     /// Verify an Ed25519 webhook signature over `timestamp + body`.
+    ///
+    /// The verified tuple is recorded in the replay cache, so presenting the
+    /// exact same webhook a second time is rejected.
     pub fn verify_ed25519_signature_at(
         &self,
         timestamp: &str,
@@ -997,16 +836,23 @@ impl QqAdapter {
         let Some(signature) = decode_signature(signature) else {
             return false;
         };
+        let timestamp = timestamp.trim();
         if !timestamp_is_fresh(timestamp, now) {
             return false;
         }
         let mut message = Vec::with_capacity(timestamp.len().saturating_add(body.len()));
-        message.extend_from_slice(timestamp.trim().as_bytes());
+        message.extend_from_slice(timestamp.as_bytes());
         message.extend_from_slice(body);
         ed25519_verify(public_key, &message, &signature)
+            && self
+                .replay_cache
+                .check_and_record(timestamp, body, &signature, now)
     }
 
     /// Verify an HMAC-SHA256 webhook signature over `timestamp + body`.
+    ///
+    /// The verified tuple is recorded in the replay cache, so presenting the
+    /// exact same webhook a second time is rejected.
     pub fn verify_hmac_signature_at(
         &self,
         timestamp: &str,
@@ -1015,10 +861,11 @@ impl QqAdapter {
         now: OffsetDateTime,
     ) -> bool {
         let signature = signature.trim();
-        if signature.is_empty()
-            || signature.len() > MAX_SIGNATURE_CHARS
-            || !timestamp_is_fresh(timestamp, now)
-        {
+        if signature.is_empty() || signature.len() > MAX_SIGNATURE_CHARS {
+            return false;
+        }
+        let timestamp = timestamp.trim();
+        if !timestamp_is_fresh(timestamp, now) {
             return false;
         }
         let Ok(provided) = hex::decode(signature) else {
@@ -1029,10 +876,13 @@ impl QqAdapter {
         else {
             return false;
         };
-        mac.update(timestamp.trim().as_bytes());
+        mac.update(timestamp.as_bytes());
         mac.update(body);
         let expected = mac.finalize().into_bytes();
         Redactor::constant_time_eq(expected.as_slice(), provided.as_slice())
+            && self
+                .replay_cache
+                .check_and_record(timestamp, body, &provided, now)
     }
 
     /// Verify a webhook signature using Ed25519 when configured, otherwise
@@ -1061,10 +911,34 @@ impl QqAdapter {
         self.verify_webhook_signature(timestamp, body, signature)
     }
 
-    /// Sign an opcode 13 `plain_token` with the configured Ed25519 seed.
+    /// Sign an opcode 13 `plain_token` challenge with the configured seed.
+    ///
+    /// Delegates to [`QqAdapter::sign_validation_token_at`] with the current
+    /// clock.
     pub fn sign_validation_token(&self, event_ts: &str, plain_token: &str) -> HermesResult<String> {
+        self.sign_validation_token_at(event_ts, plain_token, OffsetDateTime::now_utc())
+    }
+
+    /// Sign an opcode 13 `plain_token` challenge at a known clock.
+    ///
+    /// Fails closed with [`HermesError::Security`] unless validation
+    /// challenge signing was explicitly enabled with
+    /// [`QqConfig::with_validation_challenge`]. The event timestamp must be
+    /// numeric and fresh around `now`, and the token must match the strict
+    /// `[0-9A-Za-z_-]{16,128}` grammar so a JSON webhook payload can never be
+    /// signed, even when the challenge path is enabled.
+    pub fn sign_validation_token_at(
+        &self,
+        event_ts: &str,
+        plain_token: &str,
+        now: OffsetDateTime,
+    ) -> HermesResult<String> {
+        if !self.config.allow_validation_challenge {
+            return Err(HermesError::Security(
+                "qq validation challenge signing is disabled".to_owned(),
+            ));
+        }
         let event_ts = event_ts.trim();
-        let plain_token = plain_token.trim();
         if event_ts.is_empty()
             || event_ts.len() > MAX_VALIDATION_TOKEN_CHARS
             || !event_ts.bytes().all(|byte| byte.is_ascii_digit())
@@ -1073,12 +947,15 @@ impl QqAdapter {
                 "qq validation event_ts must be numeric".to_owned(),
             ));
         }
-        if plain_token.is_empty()
-            || plain_token.len() > MAX_VALIDATION_TOKEN_CHARS
-            || plain_token.chars().any(char::is_control)
-        {
+        if !validation_token_matches_grammar(plain_token) {
             return Err(HermesError::Validation(
-                "qq validation plain_token must be non-empty and bounded".to_owned(),
+                "qq validation plain_token must be 16 to 128 characters of ASCII letters, digits, '_' or '-'"
+                    .to_owned(),
+            ));
+        }
+        if !timestamp_is_fresh(event_ts, now) {
+            return Err(HermesError::Validation(
+                "qq validation event_ts is outside the allowed clock skew".to_owned(),
             ));
         }
         let Some(seed) = self.config.ed25519_seed.as_ref() else {
@@ -1089,14 +966,28 @@ impl QqAdapter {
         let mut message = Vec::with_capacity(event_ts.len().saturating_add(plain_token.len()));
         message.extend_from_slice(event_ts.as_bytes());
         message.extend_from_slice(plain_token.as_bytes());
-        Ok(hex::encode(ed25519_sign(seed, &message)))
+        let signature = ed25519_sign(seed, &message)?;
+        Ok(hex::encode(signature))
     }
 
     /// Handle a QQ opcode 13 validation event.
     ///
-    /// Returns `None` for other opcodes. A validation event without a signing
-    /// seed fails closed.
+    /// Delegates to [`QqAdapter::handle_validation_event_at`] with the
+    /// current clock.
     pub fn handle_validation_event(&self, payload: &Value) -> HermesResult<Option<Value>> {
+        self.handle_validation_event_at(payload, OffsetDateTime::now_utc())
+    }
+
+    /// Handle a QQ opcode 13 validation event at a known clock.
+    ///
+    /// Returns `None` for other opcodes. A validation event fails closed
+    /// unless validation challenge signing is explicitly enabled, and a
+    /// signing seed must be configured.
+    pub fn handle_validation_event_at(
+        &self,
+        payload: &Value,
+        now: OffsetDateTime,
+    ) -> HermesResult<Option<Value>> {
         let opcode = payload
             .get("op")
             .and_then(Value::as_i64)
@@ -1117,7 +1008,7 @@ impl QqAdapter {
             .ok_or_else(|| {
                 HermesError::Validation("qq validation plain_token is missing".to_owned())
             })?;
-        let signature = self.sign_validation_token(event_ts, plain_token)?;
+        let signature = self.sign_validation_token_at(event_ts, plain_token, now)?;
         Ok(Some(serde_json::json!({
             "plain_token": plain_token,
             "signature": signature,
@@ -1130,11 +1021,16 @@ impl QqAdapter {
     }
 
     /// Parse QQ Bot v2 message callbacks into inbound text messages.
+    ///
+    /// Payloads are bounded to `MAX_INBOUND_EVENTS` events with text of at
+    /// most `MAX_INBOUND_TEXT_BYTES` bytes each, rejecting anything larger
+    /// with [`HermesError::Validation`].
     pub fn parse_inbound_events(&self, payload: &Value) -> HermesResult<Vec<InboundMessage>> {
         let mut messages = Vec::new();
         if payload.get("op").and_then(Value::as_i64) == Some(VALIDATION_OPCODE) {
             return Ok(messages);
         }
+        let mut parsed = 0_usize;
         if let Some(items) = payload.as_array() {
             for item in items {
                 if item.get("op").and_then(Value::as_i64) == Some(VALIDATION_OPCODE) {
@@ -1143,20 +1039,24 @@ impl QqAdapter {
                 let data = item.get("d").unwrap_or(item);
                 if let Some(nested) = data.as_array() {
                     for event in nested {
-                        Self::parse_one_event(event, &mut messages);
+                        consume_event_budget(&mut parsed)?;
+                        Self::parse_one_event(event, &mut messages)?;
                     }
                 } else {
-                    Self::parse_one_event(data, &mut messages);
+                    consume_event_budget(&mut parsed)?;
+                    Self::parse_one_event(data, &mut messages)?;
                 }
             }
         } else {
             let data = payload.get("d").unwrap_or(payload);
             if let Some(items) = data.as_array() {
                 for item in items {
-                    Self::parse_one_event(item, &mut messages);
+                    consume_event_budget(&mut parsed)?;
+                    Self::parse_one_event(item, &mut messages)?;
                 }
             } else {
-                Self::parse_one_event(data, &mut messages);
+                consume_event_budget(&mut parsed)?;
+                Self::parse_one_event(data, &mut messages)?;
             }
         }
         Ok(messages)
@@ -1167,14 +1067,20 @@ impl QqAdapter {
         self.parse_inbound_events(payload)
     }
 
-    /// Parse one QQ event object, skipping malformed payloads.
-    fn parse_one_event(event: &Value, messages: &mut Vec<InboundMessage>) {
-        let text = event
+    /// Parse one QQ event object, skipping malformed payloads and bounding
+    /// event text.
+    fn parse_one_event(event: &Value, messages: &mut Vec<InboundMessage>) -> HermesResult<()> {
+        let raw_text = event
             .get("content")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned);
+            .filter(|value| !value.is_empty());
+        if raw_text.is_some_and(|value| value.len() > MAX_INBOUND_TEXT_BYTES) {
+            return Err(HermesError::Validation(format!(
+                "qq inbound event text must be at most {MAX_INBOUND_TEXT_BYTES} bytes"
+            )));
+        }
+        let text = raw_text.map(str::to_owned);
         let sender = event
             .pointer("/author/openid")
             .or_else(|| event.pointer("/author/user_openid"))
@@ -1187,10 +1093,10 @@ impl QqAdapter {
         let channel = channel_raw.and_then(|raw| validate_qq_channel_id(raw).ok());
         if (group_raw.is_some() && group.is_none()) || (channel_raw.is_some() && channel.is_none())
         {
-            return;
+            return Ok(());
         }
         let (Some(text), Some(sender)) = (text, sender) else {
-            return;
+            return Ok(());
         };
         let channel_id = match (group, channel) {
             (Some(group), _) => format!("group:{group}"),
@@ -1209,6 +1115,7 @@ impl QqAdapter {
                     .or_else(|| event.get("created_at")),
             ),
         });
+        Ok(())
     }
 
     /// Alias for [`QqAdapter::parse_inbound_events`].
@@ -1332,14 +1239,14 @@ impl QqAdapter {
             .await
             .map_err(|error| qq_transport_error(error, &self.config, empty_token.as_str()))?;
         let status = response.status();
-        let body = read_error_body_bounded(response, MAX_ERROR_BODY_BYTES).await;
+        let body = Zeroizing::new(read_error_body_bounded(response, MAX_ERROR_BODY_BYTES).await);
         if !status.is_success() {
-            let preview = scrub_qq_error(&body, &self.config, empty_token.as_str());
+            let preview = scrub_qq_error(body.as_str(), &self.config, empty_token.as_str());
             return Err(HermesError::Provider(format!(
                 "qq access token returned HTTP {status}: {preview}"
             )));
         }
-        let parsed = serde_json::from_str::<Value>(&body).map_err(|_| {
+        let parsed = serde_json::from_str::<Value>(body.as_str()).map_err(|_| {
             HermesError::Provider("qq access token response was not valid JSON".to_owned())
         })?;
         if parsed
@@ -1383,6 +1290,17 @@ impl PlatformAdapter for QqAdapter {
         parse_target(&msg.channel_id)?;
         self.send_message(&msg.channel_id, &msg.text).await
     }
+}
+
+/// Consume one slot of the inbound event parsing budget.
+fn consume_event_budget(parsed: &mut usize) -> HermesResult<()> {
+    if *parsed >= MAX_INBOUND_EVENTS {
+        return Err(HermesError::Validation(format!(
+            "qq inbound payloads must contain at most {MAX_INBOUND_EVENTS} events"
+        )));
+    }
+    *parsed += 1;
+    Ok(())
 }
 
 /// Parse a user, group, or channel target.
@@ -1547,42 +1465,96 @@ mod tests {
         hex::encode(mac.finalize().into_bytes())
     }
 
-    #[test]
-    fn ed25519_matches_rfc8032_test_vector() {
-        let seed: [u8; 32] =
-            hex::decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
-                .unwrap()
-                .try_into()
-                .unwrap();
-        let expected_public =
-            hex::decode("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
-                .unwrap();
-        assert_eq!(
-            ed25519_public_key(&seed).as_slice(),
-            expected_public.as_slice()
-        );
-        let signature = ed25519_sign(&seed, b"");
-        assert_eq!(
-            hex::encode(signature),
-            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
-        );
-        let public: [u8; 32] = expected_public.try_into().unwrap();
-        assert!(ed25519_verify(&public, b"", &signature));
-        assert!(!ed25519_verify(&public, b"tampered", &signature));
-        let mut tampered = signature;
-        tampered[0] ^= 1;
-        assert!(!ed25519_verify(&public, b"", &tampered));
+    /// Concatenate a webhook timestamp and body into the signed message.
+    fn signed_message(timestamp: &str, body: &[u8]) -> Vec<u8> {
+        let mut message = Vec::with_capacity(timestamp.len().saturating_add(body.len()));
+        message.extend_from_slice(timestamp.as_bytes());
+        message.extend_from_slice(body);
+        message
     }
 
     #[test]
-    fn ed25519_rejects_non_canonical_public_keys() {
-        let mut invalid = [0xFF_u8; 32];
-        invalid[31] = 0x7F;
+    fn ed25519_matches_rfc8032_test_vectors() {
+        // RFC 8032 section 7.1, TEST 1 and TEST 2.
+        for (seed_hex, public_hex, message_hex, signature_hex) in [
+            (
+                "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+                "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+                "",
+                "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+            ),
+            (
+                "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+                "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+                "72",
+                "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+            ),
+        ] {
+            let seed: [u8; 32] = hex::decode(seed_hex).unwrap().try_into().unwrap();
+            let expected_public = hex::decode(public_hex).unwrap();
+            assert_eq!(
+                ed25519_public_key(&seed).unwrap().as_slice(),
+                expected_public.as_slice()
+            );
+            let message = hex::decode(message_hex).unwrap();
+            let signature = ed25519_sign(&seed, &message).unwrap();
+            assert_eq!(hex::encode(signature), signature_hex);
+            let public: [u8; 32] = expected_public.try_into().unwrap();
+            assert!(ed25519_verify(&public, &message, &signature));
+            assert!(!ed25519_verify(&public, b"tampered", &signature));
+            let mut flipped = signature;
+            flipped[0] ^= 1;
+            assert!(!ed25519_verify(&public, &message, &flipped));
+        }
+    }
+
+    #[test]
+    fn ed25519_rejects_non_canonical_and_small_order_points() {
+        let public: [u8; 32] =
+            hex::decode("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+                .unwrap()
+                .try_into()
+                .unwrap();
+        // Non-canonical y >= p is rejected as a configured public key and as
+        // the R half of a signature.
+        let mut high_y = [0xFF_u8; 32];
+        high_y[31] = 0x7F;
         let config = QqConfig::new("1024", test_secret("app-secret"), test_secret("webhook"))
             .unwrap()
-            .with_ed25519_public_key_hex(hex::encode(invalid))
+            .with_ed25519_public_key_hex(hex::encode(high_y))
             .unwrap();
         assert!(QqAdapter::new(config, test_secret("pairing")).is_err());
+        let mut high_r = [0_u8; 64];
+        high_r[..32].copy_from_slice(&high_y);
+        high_r[32] = 1;
+        assert!(!ed25519_verify(&public, b"message", &high_r));
+        // All eight canonical small-order torsion encodings are rejected as
+        // public keys and as signature R values.
+        for torsion in ED25519_SMALL_ORDER_POINTS {
+            let config = QqConfig::new("1024", test_secret("app-secret"), test_secret("webhook"))
+                .unwrap()
+                .with_ed25519_public_key_hex(hex::encode(torsion))
+                .unwrap();
+            assert!(QqAdapter::new(config, test_secret("pairing")).is_err());
+            let mut signature = [0_u8; 64];
+            signature[..32].copy_from_slice(&torsion);
+            assert!(!ed25519_verify(&public, b"message", &signature));
+            assert!(!ed25519_point_is_canonical_non_torsion(&torsion));
+        }
+        // Encodings whose only x-coordinate is zero (y == 1 or y == p - 1)
+        // with the sign bit set are non-canonical.
+        let mut identity_flipped = [0_u8; 32];
+        identity_flipped[0] = 1;
+        identity_flipped[31] = 0x80;
+        assert!(!ed25519_point_is_canonical_non_torsion(&identity_flipped));
+        let mut order_two_flipped = ED25519_SMALL_ORDER_POINTS[1];
+        order_two_flipped[31] = 0xFF;
+        assert!(!ed25519_point_is_canonical_non_torsion(&order_two_flipped));
+        // A non-canonical scalar S >= L is rejected.
+        let mut signature = [0_u8; 64];
+        signature[..32].copy_from_slice(&public);
+        signature[32..].copy_from_slice(&ED25519_L_LE);
+        assert!(!ed25519_verify(&public, b"message", &signature));
     }
 
     #[test]
@@ -1706,33 +1678,103 @@ mod tests {
     #[test]
     fn hmac_signatures_accept_fresh_and_reject_tampering_and_replay() {
         let adapter = default_adapter();
+        let secret = test_secret("webhook");
         let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
-        let timestamp = now.unix_timestamp().to_string();
         let body = br#"{"op":0,"t":"MESSAGE_CREATE"}"#;
-        let signature = hmac_signature(test_secret("webhook").as_str(), &timestamp, body);
+        let timestamp = now.unix_timestamp().to_string();
+        let signature = hmac_signature(secret.as_str(), &timestamp, body);
         assert!(adapter.verify_hmac_signature_at(&timestamp, body, &signature, now));
-        assert!(adapter.verify_webhook_signature_at(&timestamp, body, &signature, now));
+        // Replaying the exact verified webhook is rejected.
+        assert!(!adapter.verify_hmac_signature_at(&timestamp, body, &signature, now));
+        // Distinct fresh webhooks verify through the dispatch path, including
+        // with surrounding signature whitespace.
+        let timestamp_two = (now.unix_timestamp() + 1).to_string();
+        let signature_two = hmac_signature(secret.as_str(), &timestamp_two, body);
+        assert!(adapter.verify_webhook_signature_at(&timestamp_two, body, &signature_two, now));
+        let timestamp_three = (now.unix_timestamp() + 2).to_string();
+        let signature_three = hmac_signature(secret.as_str(), &timestamp_three, body);
         assert!(adapter.verify_webhook_signature_at(
-            &timestamp,
+            &timestamp_three,
             body,
-            &format!(" {signature} "),
+            &format!(" {signature_three} "),
             now
         ));
-        assert!(!adapter.verify_hmac_signature_at(&timestamp, body, "not-hex", now));
-        assert!(!adapter.verify_hmac_signature_at(&timestamp, body, "", now));
-        assert!(!adapter.verify_hmac_signature_at(&timestamp, body, &signature.repeat(8), now));
+        assert!(!adapter.verify_hmac_signature_at(&timestamp_three, body, "not-hex", now));
+        assert!(!adapter.verify_hmac_signature_at(&timestamp_three, body, "", now));
         assert!(!adapter.verify_hmac_signature_at(
-            &timestamp,
+            &timestamp_three,
+            body,
+            &signature_three.repeat(8),
+            now
+        ));
+        assert!(!adapter.verify_hmac_signature_at(
+            &timestamp_three,
             br#"{"op":0,"t":"TAMPERED"}"#,
-            &signature,
+            &signature_three,
             now
         ));
         let stale = (now.unix_timestamp() - QQ_MAX_CLOCK_SKEW_SECS - 1).to_string();
-        let stale_signature = hmac_signature(test_secret("webhook").as_str(), &stale, body);
+        let stale_signature = hmac_signature(secret.as_str(), &stale, body);
         assert!(!adapter.verify_hmac_signature_at(&stale, body, &stale_signature, now));
         let future = (now.unix_timestamp() + QQ_MAX_CLOCK_SKEW_SECS + 1).to_string();
-        let future_signature = hmac_signature(test_secret("webhook").as_str(), &future, body);
+        let future_signature = hmac_signature(secret.as_str(), &future, body);
         assert!(!adapter.verify_hmac_signature_at(&future, body, &future_signature, now));
+    }
+
+    #[test]
+    fn webhooks_outside_skew_window_and_replays_are_rejected() {
+        let adapter = default_adapter();
+        let secret = test_secret("webhook");
+        let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+        let body = br#"{"op":0,"t":"MESSAGE_CREATE"}"#;
+        // Boundary timestamps inside the +/-300 second window verify.
+        for offset in [0, -QQ_MAX_CLOCK_SKEW_SECS, QQ_MAX_CLOCK_SKEW_SECS] {
+            let timestamp = (now.unix_timestamp() + offset).to_string();
+            let signature = hmac_signature(secret.as_str(), &timestamp, body);
+            assert!(
+                adapter.verify_hmac_signature_at(&timestamp, body, &signature, now),
+                "timestamp with offset {offset} rejected"
+            );
+        }
+        // Timestamps more than 300 seconds old or in the future are rejected.
+        for offset in [-(QQ_MAX_CLOCK_SKEW_SECS + 1), QQ_MAX_CLOCK_SKEW_SECS + 1] {
+            let timestamp = (now.unix_timestamp() + offset).to_string();
+            let signature = hmac_signature(secret.as_str(), &timestamp, body);
+            assert!(
+                !adapter.verify_hmac_signature_at(&timestamp, body, &signature, now),
+                "timestamp with offset {offset} accepted"
+            );
+        }
+        // Invalid signature attempts do not pollute the replay cache.
+        let timestamp = (now.unix_timestamp() + 100).to_string();
+        let wrong = hmac_signature("wrong-secret", &timestamp, body);
+        let zeros = "0".repeat(128);
+        for bad in ["", "not-hex", zeros.as_str(), wrong.as_str()] {
+            assert!(!adapter.verify_hmac_signature_at(&timestamp, body, bad, now));
+        }
+        let signature = hmac_signature(secret.as_str(), &timestamp, body);
+        assert!(adapter.verify_hmac_signature_at(&timestamp, body, &signature, now));
+        // The exact verified webhook cannot be replayed.
+        assert!(!adapter.verify_hmac_signature_at(&timestamp, body, &signature, now));
+    }
+
+    #[test]
+    fn replay_cache_prunes_expired_entries_and_evicts_oldest() {
+        let cache = ReplayCache::new(QQ_REPLAY_TTL_SECS, 2);
+        let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+        assert!(cache.check_and_record("1000", b"body", b"sig-a", now));
+        assert!(!cache.check_and_record("1000", b"body", b"sig-a", now));
+        assert!(cache.check_and_record("1001", b"body", b"sig-b", now));
+        // Exceeding the cap evicts the oldest entry, which can then be
+        // recorded again.
+        assert!(cache.check_and_record("1002", b"body", b"sig-c", now));
+        assert!(cache.check_and_record("1000", b"body", b"sig-a", now));
+        // Entries expire after the TTL and no longer block.
+        let later = now + time::Duration::seconds(QQ_REPLAY_TTL_SECS + 1);
+        assert!(cache.check_and_record("1000", b"body", b"sig-a", later));
+        // Distinct tuples never collide.
+        assert!(cache.check_and_record("1000", b"body", b"sig-d", later));
+        assert!(cache.check_and_record("1000", b"other", b"sig-d", later));
     }
 
     #[test]
@@ -1744,15 +1786,19 @@ mod tests {
             .unwrap();
         let adapter = QqAdapter::new(config, test_secret("pairing")).unwrap();
         let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
-        let timestamp = now.unix_timestamp().to_string();
         let body = br#"{"op":0,"t":"MESSAGE_CREATE"}"#;
         let seed_bytes: [u8; 32] = hex::decode(&seed).unwrap().try_into().unwrap();
-        let mut message = Vec::new();
-        message.extend_from_slice(timestamp.as_bytes());
-        message.extend_from_slice(body);
-        let signature = hex::encode(ed25519_sign(&seed_bytes, &message));
+        let timestamp = now.unix_timestamp().to_string();
+        let signature =
+            hex::encode(ed25519_sign(&seed_bytes, &signed_message(&timestamp, body)).unwrap());
         assert!(adapter.verify_ed25519_signature_at(&timestamp, body, &signature, now));
-        assert!(adapter.verify_webhook_signature_at(&timestamp, body, &signature, now));
+        // Replaying the exact verified webhook is rejected.
+        assert!(!adapter.verify_ed25519_signature_at(&timestamp, body, &signature, now));
+        // A distinct fresh webhook verifies through the dispatch path.
+        let timestamp_two = (now.unix_timestamp() + 1).to_string();
+        let signature_two =
+            hex::encode(ed25519_sign(&seed_bytes, &signed_message(&timestamp_two, body)).unwrap());
+        assert!(adapter.verify_webhook_signature_at(&timestamp_two, body, &signature_two, now));
         assert!(!adapter.verify_ed25519_signature_at(&timestamp, body, &signature.repeat(2), now));
         assert!(!adapter.verify_ed25519_signature_at(
             &timestamp,
@@ -1764,19 +1810,47 @@ mod tests {
     }
 
     #[test]
-    fn validation_opcode_returns_signed_challenge() {
+    fn validation_challenge_is_disabled_by_default_and_opt_in_gated() {
         let seed = test_seed();
+        let mut config =
+            QqConfig::new("1024", test_secret("app-secret"), test_secret("webhook")).unwrap();
+        assert!(!config.allow_validation_challenge());
+        config = config.with_ed25519_seed_hex(&seed).unwrap();
+        let adapter = QqAdapter::new(config, test_secret("pairing")).unwrap();
+        let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+        let event_ts = now.unix_timestamp().to_string();
+        let payload = serde_json::json!({
+            "op": 13,
+            "d": { "plain_token": "token_0123456789", "event_ts": event_ts }
+        });
+        // Disabled by default: every signing path fails closed.
+        for result in [
+            adapter.sign_validation_token(&event_ts, "token_0123456789"),
+            adapter.sign_validation_token_at(&event_ts, "token_0123456789", now),
+        ] {
+            let error = result.unwrap_err();
+            assert!(matches!(error, HermesError::Security(_)), "{error}");
+        }
+        for result in [
+            adapter.handle_validation_event(&payload),
+            adapter.handle_validation_event_at(&payload, now),
+        ] {
+            let error = result.unwrap_err();
+            assert!(matches!(error, HermesError::Security(_)), "{error}");
+        }
+        // Opting in re-enables the signed challenge response.
         let config = QqConfig::new("1024", test_secret("app-secret"), test_secret("webhook"))
             .unwrap()
             .with_ed25519_seed_hex(&seed)
-            .unwrap();
+            .unwrap()
+            .with_validation_challenge(true);
+        assert!(config.allow_validation_challenge());
         let adapter = QqAdapter::new(config, test_secret("pairing")).unwrap();
-        let payload = serde_json::json!({
-            "op": 13,
-            "d": { "plain_token": "token-1", "event_ts": "1700000000" }
-        });
-        let response = adapter.handle_validation_event(&payload).unwrap().unwrap();
-        assert_eq!(response["plain_token"], "token-1");
+        let response = adapter
+            .handle_validation_event_at(&payload, now)
+            .unwrap()
+            .unwrap();
+        assert_eq!(response["plain_token"], "token_0123456789");
         let signature = response["signature"].as_str().unwrap();
         assert_eq!(signature.len(), 128);
         let public = adapter.ed25519_public_key_hex().unwrap();
@@ -1784,25 +1858,83 @@ mod tests {
         let signature_bytes: [u8; 64] = hex::decode(signature).unwrap().try_into().unwrap();
         assert!(ed25519_verify(
             &public,
-            b"1700000000token-1",
+            signed_message(&event_ts, b"token_0123456789").as_slice(),
             &signature_bytes
         ));
+        // Non-validation opcodes pass through unchanged.
         assert!(
             adapter
-                .handle_validation_event(&serde_json::json!({ "op": 0 }))
+                .handle_validation_event_at(&serde_json::json!({ "op": 0 }), now)
                 .unwrap()
                 .is_none()
         );
+        // Without a signing seed, challenge signing still fails closed.
+        let config = QqConfig::new("1024", test_secret("app-secret"), test_secret("webhook"))
+            .unwrap()
+            .with_validation_challenge(true);
+        let no_seed = QqAdapter::new(config, test_secret("pairing")).unwrap();
+        let error = no_seed
+            .handle_validation_event_at(&payload, now)
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Config(_)), "{error}");
+    }
+
+    #[test]
+    fn validation_challenge_rejects_json_tokens_and_stale_timestamps() {
+        let seed = test_seed();
+        let config = QqConfig::new("1024", test_secret("app-secret"), test_secret("webhook"))
+            .unwrap()
+            .with_ed25519_seed_hex(&seed)
+            .unwrap()
+            .with_validation_challenge(true);
+        let adapter = QqAdapter::new(config, test_secret("pairing")).unwrap();
+        let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+        let event_ts = now.unix_timestamp().to_string();
+        // JSON-shaped and grammar-violating tokens are rejected even when the
+        // challenge path is opted in.
+        let too_short = "a".repeat(15);
+        let too_long = "a".repeat(129);
+        for bad in [
+            r#"{"op":13,"d":{"plain_token":"x"}}"#,
+            r#"{"secret":"webhook"}"#,
+            "",
+            "short_token",
+            "token with spaces",
+            "token;extra",
+            too_short.as_str(),
+            too_long.as_str(),
+        ] {
+            let error = adapter
+                .sign_validation_token_at(&event_ts, bad, now)
+                .unwrap_err();
+            assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        }
+        // Stale event timestamps are rejected.
+        let stale = (now.unix_timestamp() - QQ_MAX_CLOCK_SKEW_SECS - 1).to_string();
+        let error = adapter
+            .sign_validation_token_at(&stale, "token_0123456789", now)
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        // Boundary grammar lengths are accepted.
         assert!(
             adapter
-                .handle_validation_event(&serde_json::json!({
-                    "op": 13,
-                    "d": { "plain_token": "", "event_ts": "1" }
-                }))
-                .is_err()
+                .sign_validation_token_at(&event_ts, &"a".repeat(16), now)
+                .is_ok()
         );
-        let no_seed = default_adapter();
-        assert!(no_seed.handle_validation_event(&payload).is_err());
+        assert!(
+            adapter
+                .sign_validation_token_at(&event_ts, &"a".repeat(128), now)
+                .is_ok()
+        );
+        // A JSON-shaped plain_token inside an opcode 13 payload is rejected.
+        let payload = serde_json::json!({
+            "op": 13,
+            "d": { "plain_token": r#"{"a":1}"#, "event_ts": event_ts }
+        });
+        let error = adapter
+            .handle_validation_event_at(&payload, now)
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
     }
 
     #[test]
@@ -1862,6 +1994,44 @@ mod tests {
                 .len(),
             0
         );
+    }
+
+    #[test]
+    fn inbound_parser_enforces_event_and_text_bounds() {
+        let adapter = default_adapter();
+        let event = |index: i64| {
+            serde_json::json!({
+                "content": format!("hello {index}"),
+                "author": { "openid": format!("openid_{index}") },
+                "timestamp": 1_700_000_000 + index,
+            })
+        };
+        let limit = i64::try_from(MAX_INBOUND_EVENTS).unwrap();
+        let events: Vec<Value> = (0..limit).map(event).collect();
+        assert_eq!(
+            adapter
+                .parse_inbound_events(&serde_json::json!([events.clone()]))
+                .unwrap()
+                .len(),
+            MAX_INBOUND_EVENTS
+        );
+        let mut oversized = events;
+        oversized.push(event(limit));
+        let error = adapter
+            .parse_inbound_events(&serde_json::json!([oversized]))
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        let huge_text = serde_json::json!({
+            "content": "a".repeat(MAX_INBOUND_TEXT_BYTES + 1),
+            "author": { "openid": "openid_1" }
+        });
+        let error = adapter.parse_inbound_events(&huge_text).unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        let bounded = serde_json::json!({
+            "content": "a".repeat(MAX_INBOUND_TEXT_BYTES),
+            "author": { "openid": "openid_1" }
+        });
+        assert_eq!(adapter.parse_inbound_events(&bounded).unwrap().len(), 1);
     }
 
     #[test]

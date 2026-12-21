@@ -12,7 +12,9 @@ from pathlib import Path
 import pytest
 
 import persistence.sqlite._holder as holder_module
+import persistence.sqlite._registry as registry
 import persistence.sqlite.admin._maintenance as maintenance
+from persistence import StoreContention
 from persistence.core.errors import PersistenceError
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema import _FTS_TRIGGERS
@@ -269,3 +271,47 @@ def test_a_connection_open_across_the_rebuild_searches_and_writes_after_it(tmp_p
     finally:
         other.close()
     assert quick_check(path) == ["ok"]
+
+
+def test_only_the_search_indexes_own_tables_are_moved_aside(tmp_path):
+    path = legacy_store(tmp_path / "state.db")
+    damage_legacy_trigram(path)
+    with connect(path) as conn:
+        conn.execute("CREATE TABLE messages_fts_backup (note TEXT)")
+        conn.execute("INSERT INTO messages_fts_backup VALUES ('kept')")
+
+    assert SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes()["ok"] is True
+
+    with connect(path) as conn:
+        assert conn.execute("SELECT note FROM messages_fts_backup").fetchall() == [("kept",)]
+    assert quick_check(path) == ["ok"]
+
+
+def test_a_resume_with_nothing_left_only_clears_the_mark(tmp_path):
+    path = _store(tmp_path / "state.db")
+    with connect(path) as conn:
+        conn.execute("INSERT INTO state_meta (key, value) VALUES ('fts_self_repair', '1')")
+        data_before = conn.execute("SELECT count(*) FROM messages_fts_trigram_data").fetchone()[0]
+
+    assert SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes(restart=False)["ok"] is True
+
+    assert leftovers(path) == []
+    with connect(path) as conn:
+        assert conn.execute("SELECT count(*) FROM messages_fts_trigram_data").fetchone()[0] == data_before
+    assert hits(path, "zebra") == (30, 30)
+
+
+def test_a_pending_recovery_of_the_store_is_left_to_it(tmp_path):
+    path = legacy_store(tmp_path / "state.db")
+    damage_legacy_trigram(path)
+    live = registry.acquire(path)  # the store's writer is already open, as in a running gateway
+    try:
+        with connect(path) as conn:  # another process detached the index
+            conn.execute("INSERT INTO state_meta (key, value) VALUES ('fts_stale', '1')")
+
+        with pytest.raises(StoreContention):
+            SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes()
+    finally:
+        registry.release_or_close(live)
+
+    assert quick_check(path) == [LEGACY_FINDING]

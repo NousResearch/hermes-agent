@@ -116,12 +116,14 @@ The subagent's first message is your context followed by the goal. Its system pr
 
 A subagent's summary is its own account. Alongside it, the result carries a `checks` record that Hermes builds from the subagent's tool results, so the parent does not have to choose between believing "all tests pass" and running the suite again:
 
-- **`runs`**: each test, lint, type-check or build command the subagent ran in the foreground, with its `exit_code`, the verdict line from its output (for example `371 passed in 50.43s`), `passed`, and `current`.
-- **`current`** is true when the command ran after the subagent's last `patch` or `write_file`, so it judged the files as returned. A run from before a later edit is reported as stale; only the newest stale run is kept, and only when nothing ran after it.
-- **`passed`** needs exit code 0 and a verdict line with no failures. A piped command such as `pytest | tail` exits 0 on a red suite, so the verdict line decides.
-- **`files_changed`**: paths the subagent wrote with `patch` or `write_file`.
+- **`runs`** (at most 6): each test, lint, type-check or build command the subagent ran in the foreground, with its `exit_code`, the verdict line from its output (for example `371 passed in 50.43s`), `passed`, `current`, and `cwd` when the command named a directory.
+- **`passed`** is `true` only when the shell proves that check's own exit status was 0. A pipe (`pytest | tail`), `|| true`, or an earlier command in a `;` list hides it, so those runs are reported as unverified (`passed: null`) even when the output looks green. A verdict line that reports failures makes the run failed whatever the exit code. A command that only mentions a runner (`pip install pytest`, `pytest --version`) is not recorded.
+- **`current`** is true when the command ran after the subagent's last `patch` or `write_file` that changed a file, so it judged the files as returned. A run from before a later edit is reported as stale; only the newest stale run is kept, and only when nothing ran after it.
+- **`files_changed`** (at most 12, with `files_changed_total` beyond that): paths the subagent wrote with `patch` or `write_file`, relative to `root` when they share one.
 
-Background completion notices show the same record as a `Checks it ran` block. The parent is told to rely on a check marked passed and current, and to run a check itself only when it is missing, failed or stale, or after it changes files. Background commands and commands still running have no exit code and are left out. Edits made through shell commands are not seen, so they do not mark an earlier run stale.
+Background completion notices show the same record as a `Checks it ran` block. The parent is told to rely on a check marked passed and current, and to run a check itself only when it is missing, failed, unverified or stale, or after it changes files.
+
+What the record cannot see: background commands and commands still running have no exit code and are left out; edits made through shell commands do not mark an earlier run stale; a check run in a different directory than the files changed is shown with its directory but still counts as current. A tool result that was compacted away before the subagent returned counts against trust: an unreadable edit makes earlier runs stale, and an unreadable check is reported as unverified.
 
 ### Forwarding Images to a Subagent
 

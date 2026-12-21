@@ -1,43 +1,69 @@
-"""A parent is told what its subagent's checks actually returned, so it does not have to run them again."""
+"""A parent is told what its subagent's checks actually returned, so it does not have to run them again.
+
+Invariant: a check is reported ``passed`` only when the shell proves that check's own exit status, and ``current``
+only when nothing was edited after it. Anything else (a pipe or ``|| true`` hiding the status, a later edit, a result
+that can no longer be read) must reach the parent as failed, unverified or stale, never as a pass to rely on.
+"""
 import json
+from types import SimpleNamespace
+
+import pytest
 
 from agent.completion_notices.rendering import _format_async_delegation
+from agent.subagents.child_run import _SchemaOutcome, _build_result_entry
 from agent.subagents.receipts import build_receipts
 
 
-def _call(i, name, **args):
-    return {"role": "assistant", "tool_calls": [{"id": f"c{i}", "function": {"name": name, "arguments": json.dumps(args)}}]}
-
-
-def _result(i, **payload):
-    return {"role": "tool", "tool_call_id": f"c{i}", "content": json.dumps(payload)}
-
-
 def _transcript(*steps):
-    return [m for i, (name, args, payload) in enumerate(steps) for m in (_call(i, name, **args), _result(i, **payload))]
+    out = []
+    for i, (name, args, payload) in enumerate(steps):
+        out.append({"role": "assistant", "tool_calls": [{"id": f"c{i}", "function": {"name": name, "arguments": json.dumps(args)}}]})
+        out.append({"role": "tool", "tool_call_id": f"c{i}", "content": payload if isinstance(payload, str) else json.dumps(payload)})
+    return out
 
 
-def test_checks_come_from_tool_results_and_only_a_pass_on_the_final_tree_is_current():
-    edit = ("patch", {"path": "/w/repo/a.py"}, {"success": True, "files_modified": ["/w/repo/a.py"]})
-    red = ("terminal", {"command": "cd /w/repo && python -m pytest tests/a -q"}, {"exit_code": 1, "output": "1 failed, 2 passed in 0.3s"})
-    green = ("terminal", {"command": "cd /w/repo && python -m pytest tests/a -q"}, {"exit_code": 0, "output": "....\n3 passed in 0.3s"})
-    # `pytest | tail` exits 0 on a red suite: the verdict line decides, not the pipe's status.
-    piped = ("terminal", {"command": "pytest tests/b | tail -3"}, {"exit_code": 0, "output": "2 failed, 9 passed in 1s"})
-    other = ("terminal", {"command": "git status --short"}, {"exit_code": 0, "output": " M a.py"})
+def _term(command, exit_code, output):
+    return ("terminal", {"command": command}, {"exit_code": exit_code, "output": output})
 
-    checks = build_receipts(_transcript(edit, red, edit, green, piped, other))
-    assert [(r["command"], r["passed"], r["current"], r["result"]) for r in checks["runs"]] == [
-        ("python -m pytest tests/a -q", True, True, "3 passed in 0.3s"),
-        ("pytest tests/b | tail -3", False, True, "2 failed, 9 passed in 1s")]
-    assert checks["files_changed"] == ["/w/repo/a.py"]
 
-    # An edit after the last run leaves the final tree unchecked, and the parent is told exactly that.
-    stale = build_receipts(_transcript(edit, green, edit))
-    assert [(r["passed"], r["current"]) for r in stale["runs"]] == [(True, False)]
-    assert build_receipts(_transcript(other)) is None
+EDIT = ("patch", {"path": "/w/repo/a.py"}, {"success": True, "files_modified": ["/w/repo/a.py"]})
+GREEN = _term("cd /w/repo && python -m pytest tests/a -q", 0, "....\n3 passed in 0.3s")
 
-    notice = _format_async_delegation({"delegation_id": "d1", "is_batch": True, "goals": ["fix a"], "results": [
-        {"task_index": 0, "status": "completed", "summary": "All tests pass.", "checks": checks}]})
-    assert "[passed, current] exit 0: `python -m pytest tests/a -q` -> 3 passed in 0.3s" in notice
-    assert "[FAILED, current] exit 0: `pytest tests/b | tail -3`" in notice
-    assert "not from its summary" in notice and "Files it changed (1): /w/repo/a.py" in notice
+
+def test_the_parent_receives_the_childs_own_check_results_through_the_result_entry_and_the_notice():
+    red = _term("cd /w/repo && python -m pytest tests/a -q", 1, "1 failed, 2 passed in 0.3s")
+    result = {"final_response": "All tests pass.", "completed": True, "api_calls": 4,
+              "messages": _transcript(EDIT, red, EDIT, GREEN, _term("git status --short", 0, " M a.py"))}
+    child = SimpleNamespace(model="m", session_estimated_cost_usd=0.0, session_cost_status="unknown",
+                            session_prompt_tokens=1, session_completion_tokens=1, _delegate_role="leaf")
+
+    entry = _build_result_entry(child, result, 0, 1.0, _SchemaOutcome(None, None, [], 0))
+
+    # The red run of the same command is superseded by the green one after the second edit; git status is no check.
+    assert [(r["command"], r["cwd"], r["passed"], r["current"], r["result"]) for r in entry["checks"]["runs"]] == [
+        ("python -m pytest tests/a -q", "/w/repo", True, True, "3 passed in 0.3s")]
+    assert entry["checks"]["files_changed"] == ["/w/repo/a.py"]
+    notice = _format_async_delegation({"delegation_id": "d1", "is_batch": True, "goals": ["fix a"],
+                                       "results": [{**entry, "task_index": 0}]})
+    assert "[passed, current] exit 0: `python -m pytest tests/a -q` (in /w/repo) -> 3 passed in 0.3s" in notice
+
+
+@pytest.mark.parametrize("steps, verdict", [
+    # The shell reports the LAST command of a pipe or list, so exit 0 says nothing about the check itself.
+    ([_term("pytest tests/a | tail -3", 0, "3 passed in 1s")], (None, True)),
+    ([_term("pytest tests/a || true", 0, "3 passed in 1s")], (None, True)),
+    ([_term("pytest tests/a; pytest tests/b", 0, "3 passed in 1s")], (None, True)),
+    ([_term("go test ./... 2>&1 | tail -5", 0, "FAIL")], (False, True)),
+    ([_term("pytest tests/a && ruff check .", 0, "All checks passed!")], (True, True)),
+    ([GREEN, EDIT], (True, False)),  # edited after the last run: the returned files are unchecked
+    ([GREEN, ("patch", {"path": "/w/repo/a.py"}, "[Old tool output cleared to save context space]")], (True, False)),
+    ([GREEN, ("patch", {"path": "/w/repo/a.py"}, {"success": False, "error": "no match"})], (True, True)),
+    # A newer run whose result was compacted away replaces the older pass instead of hiding behind it.
+    ([_term("pytest -q", 0, "3 passed"), ("terminal", {"command": "pytest -q"}, "[tool] pytest -q (9,412 chars)")], (None, True)),
+    # A command that only mentions a runner is not a check at all.
+    *(([_term(c, 0, "ok")], None) for c in ("pip install pytest", "grep -rn pytest pyproject.toml", "cat scripts/run_tests.sh",
+                                            "git log --grep jest", "pytest --version", "pytest --collect-only -q")),
+])
+def test_only_a_check_whose_own_status_the_shell_proves_on_the_final_files_is_passed_and_current(steps, verdict):
+    runs = (build_receipts(_transcript(*steps)) or {"runs": []})["runs"]
+    assert [(r["passed"], r["current"]) for r in runs] == ([verdict] if verdict else [])

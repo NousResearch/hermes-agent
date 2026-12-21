@@ -2,8 +2,8 @@
 
 One append-only log per child under ``<hermes_home>/cache/delegation/live/
 <delegation_id>/task-<n>.log``, pre-created with a header at dispatch (so
-``tail -f`` attaches immediately); paths are returned from ``delegate_task``.
-``cache/delegation`` is mounted read-only into remote terminal backends, so
+``tail -f`` attaches immediately). Per-session Docker keeps these paths on the host;
+other remote terminal backends may mount ``cache/delegation`` read-only, so
 every line written here must be credential-redacted. Never raises into the
 agent loop; append mode per write (close() is the flush); 7-day retention.
 """
@@ -35,6 +35,17 @@ _KICKOFF_MAX = 500
 # event type arrives (or on completion); capped so a huge reply can't hold memory.
 _STREAM_BUFFER_FLUSH_CHARS = 4000
 _TIME_FMT = "%Y-%m-%d %H:%M:%S"
+
+
+def show_transcript_paths() -> bool:
+    """Keep host logs for recovery even when the parent's terminal cannot read them."""
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable  # health: allow PLC0415 -- avoid loading terminal backends for host log maintenance
+    from terminal_backends.credential_files import to_agent_visible_cache_path  # health: allow PLC0415 -- avoid loading terminal backends for host log maintenance
+
+    try:
+        return to_agent_visible_cache_path(str(live_transcript_root())) is not None
+    except TerminalPolicyUnavailable:
+        return False
 
 
 def live_transcript_root(home: Optional[Path] = None) -> Path:
@@ -111,7 +122,7 @@ class LiveTranscriptWriter:
                 f"delegation: {delegation_id}   task: {task_index}\n"
                 f"goal: {_redact(goal_line)}\n"  # header bypasses event(), so redact here too
                 f"started: {time.strftime(_TIME_FMT)}\n"
-                "(append-only; streams while the subagent runs — tail -f me)\n"
+                f"(append-only; streams while the subagent runs{' — tail -f me' if show_transcript_paths() else ''})\n"
                 + "=" * 40 + "\n", encoding="utf-8")
             self.path, self._ok = path, True
             self.event("user", "kickoff: " + goal_line

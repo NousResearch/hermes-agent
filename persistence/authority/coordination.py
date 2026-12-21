@@ -88,9 +88,10 @@ DELEGATION_REPLAY_MAX_AGE_SECONDS = 48 * 3600.0
 DELEGATION_ORPHAN_STALE_SECONDS = 60.0
 #: Delivered rows older than this are pruned.
 DELEGATION_RETENTION_SECONDS = 7 * 24 * 60 * 60
-#: Terminal rows kept by the prune, delivered ones deleted first.
+#: Settled rows (delivered or dropped) kept by the prune, delivered ones deleted first.
 DELEGATION_MAX_RETAINED_TERMINAL = 50
-#: Terminal rows with a pending delivery kept by the prune.
+#: Outstanding report promises (``pending`` rows: running reservations and finished, undelivered completions) at
+#: which a new dispatch is refused ``delegation_capacity``; the prune never deletes one.
 DELEGATION_MAX_DURABLE_PENDING = 1000
 #: How far back ``list_finished_delegations`` reads.
 DELEGATION_FAILURE_WINDOW_SECONDS = 24 * 3600.0
@@ -556,11 +557,11 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str, origin_ui_session_id: str, parent_session_id: Optional[SessionId], dispatched_at: float, owner: OwnerStamp, task: JsonValue, origin_session_id: str = '',
                                    siblings: Sequence[tuple[DelegationId, JsonValue]] = ()) -> None:
-        """Insert the unit and its split siblings (id and task) in one write with the same route, owner and dispatch time. Each starts ``running`` with ``pending`` delivery, zero attempts and ``updated_at`` now. A repeated or existing ID refuses the whole call with ``admission_conflict`` without changing any original."""
+        """Insert the unit and its split siblings (id and task) in one write with the same route, owner and dispatch time. Each starts ``running`` with ``pending`` delivery, zero attempts and ``updated_at`` now. A repeated or existing ID refuses the whole call with ``admission_conflict`` without changing any original. In the same write the units reserve their report slots: unless the ``pending`` rows other than the call's ids (running reservations and finished, undelivered completions, claimed or not) leave one slot per unit under :data:`DELEGATION_MAX_DURABLE_PENDING`, the call is refused ``delegation_capacity`` and writes nothing, so of two dispatches racing for the last slot exactly one lands. Delivery, a drop, or the retraction of an unsubmitted dispatch (``delete_unscheduled_delegation``) frees a slot; a claim does not. A reopened or give-up completion is an existing promise and never refused."""
         ...
 
     def prune_delegation_ledger(self) -> None:
-        """Delete delivered rows not updated for :data:`DELEGATION_RETENTION_SECONDS`, then cap terminal rows at :data:`DELEGATION_MAX_RETAINED_TERMINAL` (delivered, then oldest first) and terminal pending rows at :data:`DELEGATION_MAX_DURABLE_PENDING` (oldest first), in one write. A claimed child, or a resumable or expired child owed a report, protects its ``unit_id`` from the retention and from being counted or deleted by the terminal cap, because the child's give-up is routed through it and a refused continue can restore that promise. The pending cap still applies."""
+        """Delete delivered rows not updated for :data:`DELEGATION_RETENTION_SECONDS`, then cap settled rows (not running, delivery ``delivered`` or ``dropped``) at :data:`DELEGATION_MAX_RETAINED_TERMINAL` (delivered, then oldest first), in one write. A ``pending`` row is an outstanding report promise, bounded at dispatch, and is never counted or deleted. A claimed child, or a resumable or expired child owed a report, protects its ``unit_id`` from the retention and from being counted or deleted by the cap, because the child's give-up is routed through it and a refused continue can restore that promise."""
         ...
 
     def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending") -> Optional[DeliveryState]:
@@ -663,6 +664,14 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     def list_active_turn_lease_ids(self) -> tuple[SessionId, ...]:
         """Conversation ids holding a live (unexpired, live-holder) turn lease; never raises."""
+        ...
+
+    def list_unexpired_turn_lease_holders(self, *, now: float) -> Optional[tuple[str, ...]]:
+        """One read: the holder of every turn lease with ``expires_at`` after ``now``, whatever its process state (the caller judges liveness); None when the store has no turn-lease table (the read never creates one; a writable handle's own open may create the schema). A store failure raises."""
+        ...
+
+    def list_active_delegation_owners(self) -> Optional[tuple[RecordedOwner, ...]]:
+        """One read: the owner stamp of every delegation in ``running``, ``stalling`` or ``finalizing``, NULLs kept, whatever its process state (the caller judges liveness); None when the store has no delegation ledger table (the read never creates one; a writable handle's own open may create the schema). A store failure raises."""
         ...
 
     def get_handoff(self, *, session_id: SessionId) -> Optional[HandoffState]:

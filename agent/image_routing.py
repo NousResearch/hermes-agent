@@ -19,7 +19,10 @@ import re
 from contextlib import suppress
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple
+
+if TYPE_CHECKING:
+    from agent.model_metadata_auth import ProbeAuth
 
 logger = logging.getLogger(__name__)
 
@@ -197,59 +200,105 @@ def _resolve_inference_value(
         runtime = materialize_probe_api_key(runtime)
     if runtime and runtime_ok(runtime):
         return runtime
+    return _config_inference_value(cfg, provider, key)
+
+
+def _config_inference_value(cfg: Optional[dict[str, Any]], provider: str, key: str) -> str:
+    """The config half of :func:`_resolve_inference_value`: ``model.<key>``, then the entries."""
     if not isinstance(cfg, dict):
         return ""
-    model_cfg = _dict_or_empty(cfg.get("model"))
-    value = _clean_str(model_cfg.get(key))
+    value = _clean_str(_dict_or_empty(cfg.get("model")).get(key))
     if value:
         return value
+    return next((v for v in (_clean_str(e.get(key)) for e in _inference_entries(cfg, provider)) if v), "")
 
-    names: set[str] = set()
-    for p in filter(None, (provider, _clean_str(model_cfg.get("provider")))):
-        names.add(p)
-        names.add(p.split(":", 1)[1] if p.lower().startswith("custom:") else f"custom:{p}")
-    lowered = {n.lower() for n in names}
+
+def _inference_entries(cfg: dict[str, Any], provider: str) -> list[dict[str, Any]]:
+    """Enabled ``providers:`` then legacy ``custom_providers:`` entries named by the provider or
+    ``model.provider`` (bare or ``custom:``-prefixed, any case, as the runtime matches them), in a
+    fixed order so one config always resolves the same entry."""
+    from hermes_cli.config import is_provider_enabled
+
+    names: list[str] = []
+    for p in filter(None, (provider, _clean_str(_dict_or_empty(cfg.get("model")).get("provider")))):
+        p = p.lower()
+        names += [p, p.split(":", 1)[1] if p.startswith("custom:") else f"custom:{p}"]
+    names = list(dict.fromkeys(names))
     providers_cfg = _dict_or_empty(cfg.get("providers"))
-    entries = [e for e in map(providers_cfg.get, names) if isinstance(e, dict)]
-    entries += [
-        e for e in _custom_provider_list(cfg)
-        if _clean_str(e.get("name")) in names or _clean_str(e.get("name")).lower() in lowered
-    ]
-    return next((v for v in (_clean_str(e.get(key)) for e in entries) if v), "")
+    entries = [e for n in names for k, e in providers_cfg.items() if isinstance(k, str) and k.strip().lower() == n]
+    entries += _custom_provider_entries(cfg, names)
+    unique = {id(e): e for e in entries if isinstance(e, dict) and is_provider_enabled(e)}
+    return list(unique.values())
 
 
 def _resolve_inference_base_url(cfg: Optional[dict[str, Any]], provider: str) -> str:
     """Best-effort base URL for the active inference provider; the runtime value is
     only trusted when it belongs to the requested provider (or none was requested)."""
+    return _resolve_inference_value(cfg, provider, "base_url", runtime_ok=lambda _: _runtime_serves(provider))
+
+
+def _runtime_serves(provider: str) -> bool:
+    """True when the bound runtime belongs to *provider* (or none was requested)."""
     requested = _canonical_provider(provider)
-    return _resolve_inference_value(
-        cfg, provider, "base_url",
-        runtime_ok=lambda _: not requested or requested == _canonical_provider(_runtime_main("provider")),
-    )
+    return not requested or requested == _canonical_provider(_runtime_main("provider"))
 
 
-def _resolve_inference_api_key(cfg: Optional[dict[str, Any]], provider: str) -> str:
+def _resolve_inference_api_key(cfg: Optional[dict[str, Any]], provider: str) -> str | ProbeAuth:
     """Best-effort API key, resolved like :func:`_resolve_inference_base_url` so it
     matches the base URL actually probed; otherwise the local server-type probe hits
     a keyed remote endpoint without Authorization and sprays 401s on every image turn.
 
-    The live runtime's key comes first; a credential source there owns authentication, so its failed
-    mint sends no saved key either. For the configured ``model.base_url`` the key is the one the
+    The live runtime's key comes first when the runtime belongs to *provider* (its URL is the one
+    probed then); a credential source there owns authentication, so its failed mint sends no saved
+    key either. For the configured ``model.base_url`` the key is the one the
     runtime resolver picks for it (:func:`main_endpoint_key_for`: a pool or ``providers:`` entry
-    owning the route before ``model.key_env``, "" where the runtime sends none). Otherwise :func:`_resolve_inference_base_url`'s
-    order (``model.api_key``, then the providers blocks) keeps the key paired with the probed URL. See #89863.
+    owning the route before ``model.key_env``, "" where the runtime sends none). For a URL taken from a
+    providers entry its key and headers are final. Otherwise ``model.api_key``, then the providers blocks. See #89863.
     """
-    runtime_key = _resolve_inference_value(None, provider, "api_key", runtime_ok=lambda _: True)
-    if runtime_key or not isinstance(cfg, dict) or callable(_runtime_main("api_key")):
-        return runtime_key
+    if _runtime_serves(provider):
+        runtime_key = _resolve_inference_value(None, provider, "api_key", runtime_ok=lambda _: True)
+        if runtime_key or callable(_runtime_main("api_key")):
+            return runtime_key
+    if not isinstance(cfg, dict):
+        return ""
     from hermes_cli.runtime_provider_custom import _is_model_base_url, main_endpoint_key_for
     base_url, model_cfg = _resolve_inference_base_url(cfg, provider), _dict_or_empty(cfg.get("model"))
     if _is_model_base_url(model_cfg, base_url):
         return main_endpoint_key_for(model_cfg, base_url)
-    return _resolve_inference_value(cfg, provider, "api_key", runtime_ok=lambda _: True)
+    # A key declared on one entry is only for that entry's endpoint, never another entry's URL.
+    owner = next((e for e in _inference_entries(cfg, provider) if _clean_str(e.get("base_url"))), None)
+    if owner is not None and _clean_str(owner.get("base_url")) == base_url:
+        from agent.model_metadata_auth import ProbeAuth
+        from hermes_cli.config_providers import normalize_extra_headers
+
+        return ProbeAuth(_entry_probe_key(cfg, owner, base_url), normalize_extra_headers(owner.get("extra_headers")))
+    return _config_inference_value(cfg, provider, "api_key")
 
 
-def _should_probe_ollama_vision(provider: str, base_url: str, api_key: str = "") -> bool:
+def _entry_probe_key(cfg: dict[str, Any], owner: dict[str, Any], base_url: str) -> str:
+    """Keep the named route's pool and host-paired defaults without borrowing a sibling's key."""
+    from hermes_cli.runtime_provider_custom import _named_entry_key, _named_entry_probe_key, _owning_entry, _rp
+
+    rp = _rp()
+    slug = next((k for k, row in _dict_or_empty(cfg.get("providers")).items() if row is owner), None)
+    name = _clean_str(slug or owner.get("name"))
+    from hermes_cli.config import is_provider_enabled
+    from hermes_cli.config_providers import _normalize_custom_provider_entry
+
+    owner = _normalize_custom_provider_entry(owner, provider_key=slug or "") or owner
+    legacy = [row for row in _custom_provider_list(cfg) if is_provider_enabled(row)]
+    with rp.frozen_runtime_config({**cfg, "custom_providers": legacy}):
+        # The pool resolver checks the URL but can find a same-named legacy row
+        # first. Only use a pool when both endpoint and entry identity match.
+        route = _owning_entry(rp, base_url, name)
+        if route and route == owner:
+            return _named_entry_probe_key(rp, route, base_url) or ""
+    # Ambiguous pool ownership doesn't invalidate a default paired with this URL.
+    key = _named_entry_key(rp, owner, base_url, name)
+    return key if isinstance(key, str) else ""
+
+
+def _should_probe_ollama_vision(provider: str, base_url: str, api_key: str | ProbeAuth = "") -> bool:
     """True when the active provider likely fronts a local Ollama server. Fingerprint
     probing is only valid for LOCAL endpoints: remote OpenAI-compatible APIs (sglang,
     vLLM) expose Ollama-compat routes that can misidentify, and probing them without

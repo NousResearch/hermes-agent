@@ -251,9 +251,11 @@ class SubagentRecords:
 
     # ── continue ─────────────────────────────────────────────────────────
 
-    def claim_subagent(self, *, subagent_id: str, expected_state: SubagentState, owner_pid: int, owner_started_at: Optional[int], now: Optional[float] = None) -> bool:
+    def claim_subagent(self, *, subagent_id: str, expected_state: SubagentState, owner_pid: int, owner_started_at: Optional[int], expected_promised: Optional[bool] = None, now: Optional[float] = None) -> bool:
         row = self._row(subagent_id)
         if row is None or row["state"] != expected_state:
+            return False
+        if expected_promised is not None and bool(row["document"].get("auto_promised")) != expected_promised:
             return False
         row.update(state=S.CLAIMED.value, owner_pid=owner_pid, owner_started_at=owner_started_at, updated_at=time.time() if now is None else now)
         row["document"]["auto_promised"] = False

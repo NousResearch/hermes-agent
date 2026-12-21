@@ -71,6 +71,7 @@ import {
   finishStop,
   offerStopRetry,
   revertStoppedTurn,
+  stopHoldNotStored,
   stopInterruptParams
 } from '../session/hooks/use-prompt-actions/stop-turn'
 import { useSubmitPrompt } from '../session/hooks/use-prompt-actions/submit'
@@ -342,7 +343,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
 
       listTileSession(visibleText)
 
-      if (isSlashCommandText(visibleText)) {
+      if (options?.displayKind !== 'hidden' && isSlashCommandText(visibleText)) {
         if (attachments.length && rejectsSlashAttachments(visibleText)) {
           notify({
             kind: 'warning',
@@ -389,7 +390,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
     const storedSessionId = storedIdRef.current
 
     try {
-      await withSessionNotFoundResume(
+      const { result: reply } = await withSessionNotFoundResume(
         sessionId,
         storedSessionId,
         liveId =>
@@ -399,6 +400,11 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           onRecovered: bindRecoveredRuntime
         }
       )
+
+      if (stopHoldNotStored(reply)) {
+        notify({ kind: 'warning', message: copy.stopHoldNotStored })
+      }
+
       // A new send while the Stop was pending owns the tile now: leave its panels.
       if (finishStop(attempt, readState())) {
         clearStoppedTurnPanels(sessionId)
@@ -425,7 +431,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
 
       notifyError(err, copy.stopFailed, retry ? { action: { label: copy.stopRetry, onClick: onRetry } } : {})
     }
-  }, [bindRecoveredRuntime, copy.stopFailed, copy.stopRetry, readState, requestSessionGateway, update])
+  }, [bindRecoveredRuntime, copy.stopFailed, copy.stopHoldNotStored, copy.stopRetry, readState, requestSessionGateway, update])
 
   const cancelRunRef = useRef(cancelRun)
   cancelRunRef.current = cancelRun

@@ -98,6 +98,20 @@ describe('main chat Stop', () => {
     await vi.waitFor(() => expect(handle.state()).toMatchObject({ busy: false, interrupted: true }))
   })
 
+  it('asks a capable owner to hold unread transfers even when the visible queue is empty', async () => {
+    const requestGateway = vi.fn(async () => ({}) as never)
+    const handle = await mountRunning(requestGateway)
+
+    reconcileOwnerQueueHold(RUNTIME_SESSION_ID, false)
+    await handle.cancelRun()
+
+    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', {
+      session_id: RUNTIME_SESSION_ID,
+      hold_queue: true,
+      [USER_STOP]: true
+    })
+  })
+
   it('asks an owner that holds its queue to hold it when the Stop parked the queue', async () => {
     const requestGateway = vi.fn(async () => ({}) as never)
     const handle = await mountRunning(requestGateway)

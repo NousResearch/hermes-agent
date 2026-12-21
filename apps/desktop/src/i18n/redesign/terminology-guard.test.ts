@@ -146,8 +146,7 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.gateway.webappOauthPaste.placeholder',
     'messaging.relayLink.title',
     'messaging.relayLink.managed',
-    'messaging.relayLink.managedNote',
-    'settings.backup.gatewayDown'
+    'messaging.relayLink.managedNote'
   ),
   // A routine HAS a schedule; "cron" names the expression syntax its input accepts.
   ...keep(
@@ -163,7 +162,6 @@ const REDESIGN_KEEPS: Record<string, string> = {
 const COPY_KEEPS: Record<string, string> = {
   ...keep(
     'browser or user profile',
-    'agentSettingsLayout.summaries.browser',
     'agentSettingsLayout.rows.memory.user_profile_enabled.0',
     'agentSettingsLayout.rows.memory.user_profile_enabled.1'
   ),
@@ -274,8 +272,18 @@ const CLASSIC_KEEPS: Record<string, string> = {
     'a Hermes Cloud machine, the product noun',
     'settings.connections.kindCloudDesc',
     'settings.connections.cloudAddHint',
-    'shell.gatewayMenu.cloudMachine'
+    'shell.gatewayMenu.cloudMachine',
+    'settings.backup.intro',
+    'settings.backup.transferHelp',
+    'settings.backup.chooseAgent',
+    'settings.backup.newAgentTitle',
+    'settings.backup.machinesNotListed',
+    'settings.backup.noAgentsTitle',
+    'settings.backup.allowAccessTitle',
+    'settings.backup.allowAccessHelp',
+    'settings.backup.allowAccess'
   ),
+
   // The login-service line is product-wide: the CLI installer and Hermes-Setup print the same words.
   'gatewayAutostart.tooltip': 'the shared "run in the background" copy, worded the same in every installer'
 }

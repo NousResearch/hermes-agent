@@ -828,8 +828,8 @@ def handle_content_policy_refusal(
     # even after the owner cleans the durable transcript (#149708 review). Build it from the real
     # turn boundary, and carry the refused run's durable boundary row so the owner drops the exact turn.
     from agent.turn_context import history_before_current_turn, refused_turn_boundary_row_id
-    clean_history = history_before_current_turn(messages, current_turn_user_idx, conversation_history)
-    _boundary_row_id = refused_turn_boundary_row_id(messages, current_turn_user_idx)
+    clean_history = history_before_current_turn(messages, current_turn_user_idx, conversation_history, agent=agent)
+    _boundary_row_id = refused_turn_boundary_row_id(messages, current_turn_user_idx, agent=agent)
     return RefusalVerdict("return", _content_policy_blocked_result(
         clean_history, api_call_count, final_response=_refusal_response,
         error_detail=_refusal_text or "model declined (content_filter)",

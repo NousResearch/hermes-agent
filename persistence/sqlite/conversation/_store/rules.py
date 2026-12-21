@@ -6,7 +6,6 @@ from typing import (
     Any, MutableMapping, Optional,
 )
 from session_rules.turns import (
-    MESSAGE_UID, message_uid_or_none, mint_uid,
     _AUTO_LOAD_PREFIX, _SKILL_INVOCATION_PREFIX,
 )
 import logging
@@ -38,41 +37,8 @@ def lift_data_use(message: MutableMapping[str, Any]) -> None:
         message[DATA_USE] = list(metadata[DATA_USE])
 
 
-def stamp_message_uid(msg: MutableMapping[str, Any]) -> str:
-    """The dict's ``message_uid``, minting one (``mint_uid``) when it carries none.
-
-    Minted ONCE per logical message, at its first insert, and stamped on the caller's dict so every later
-    insert of that dict (compaction generation, rotation handoff, replace) writes the same uid. Never
-    derived from content, timestamp or tool-call ids: two distinct messages may share all three.
-    """
-    uid = message_uid_or_none(msg)
-    if uid is None:
-        uid = msg[MESSAGE_UID] = mint_uid()
-    return uid
-
-
 # As agent.conversation_compression_archive defines it.
 ABSORBED_ROW_IDS = "_absorbed_row_ids"
-
-
-# Checkpoint carriers, as agent.context_compressor finds them.
-def _is_checkpoint_item(item: Any) -> bool:
-    return isinstance(item, dict) and item.get("type") == "compaction"
-
-
-def _newest_checkpoint_carrier(messages: list[dict[str, Any]], key: str) -> int:
-    """Index of the last assistant message carrying a ``type: "compaction"`` item under *key*, or -1.
-    Transcript-side mirror of ``native_compaction.prune_pre_checkpoint_items``' newest-run-wins rule:
-    the wire builder drops every checkpoint before the last one, so this is the only carrier whose
-    checkpoint can still reach a request."""
-    for i in range(len(messages) - 1, -1, -1):
-        msg = messages[i]
-        if not isinstance(msg, dict) or msg.get("role") != "assistant":
-            continue
-        items = msg.get(key)
-        if isinstance(items, list) and any(_is_checkpoint_item(item) for item in items):
-            return i
-    return -1
 
 
 # Lone surrogates, as agent.message_sanitization replaces them.

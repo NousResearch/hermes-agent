@@ -9,7 +9,9 @@ results that were produced before it fired.  These tests pin the contract:
        restarts/kills the process never orphans the tool-call block).
     2. The SEQUENTIAL tool path flushes each tool result to the session DB
        immediately after appending it — BEFORE the next tool dispatches.
-    3. The CONCURRENT tool path flushes each tool result in append order.
+    3. The CONCURRENT tool path flushes each tool result in append order (a result
+       that finishes ahead of an earlier call is written ahead of it:
+       test_parallel_tool_incremental_persistence.py).
 
 These exercise the REAL production dispatch surfaces:
 
@@ -30,6 +32,7 @@ import time
 from types import SimpleNamespace
 from pathlib import Path
 import tempfile
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -66,8 +69,8 @@ def _make_tool_defs(*names: str) -> list:
     ]
 
 
-def _make_agent():
-    hermes_home = Path(tempfile.mkdtemp(prefix="hermes-test-home-"))
+def _make_agent(hermes_home: Path | None = None):
+    hermes_home = hermes_home or Path(tempfile.mkdtemp(prefix="hermes-test-home-"))
     (hermes_home / "logs").mkdir(parents=True, exist_ok=True)
     with (
         patch(
@@ -1063,9 +1066,14 @@ def test_execute_tool_calls_concurrent_flushes_each_tool_result_in_order():
     assistant_message = SimpleNamespace(content="", tool_calls=tool_calls)
 
     invoked_ids: list = []
+    c1_flushed = threading.Event()
+    c2_saw_c1_durable: list = []  # read on the test thread: the executor turns a tool's exception into a result
 
     def _fake_invoke(function_name, function_args, effective_task_id, tool_call_id, **kwargs):
         invoked_ids.append(tool_call_id)
+        if tool_call_id == "c2":
+            # Finish c2 only after c1 is durable: an earlier call's result lands first.
+            c2_saw_c1_durable.append(c1_flushed.wait(10))
         return f"result-{tool_call_id}"
 
     # Each flush must observe exactly one more tool result than the previous
@@ -1076,6 +1084,8 @@ def test_execute_tool_calls_concurrent_flushes_each_tool_result_in_order():
     def _record_flush(flush_messages, conversation_history=None):
         flushed_tool_ids.append(flush_messages[-1]["tool_call_id"])
         flush_lengths.append(len([m for m in flush_messages if m.get("role") == "tool"]))
+        if flush_messages[-1]["tool_call_id"] == "c1":
+            c1_flushed.set()
 
     agent._flush_messages_to_session_db = MagicMock(side_effect=_record_flush)
 
@@ -1092,8 +1102,10 @@ def test_execute_tool_calls_concurrent_flushes_each_tool_result_in_order():
     assert inv.call_count == 2, "concurrent path did not dispatch via _invoke_tool"
     assert sorted(invoked_ids) == ["c1", "c2"]
 
-    # Results appended in deterministic order.
+    assert c2_saw_c1_durable == [True]
+    # Results appended in deterministic order, each the tool's own result.
     assert [m["tool_call_id"] for m in messages] == ["c1", "c2"]
+    assert [f"result-{m['tool_call_id']}" in str(m["content"]) for m in messages] == [True, True]
 
     # Each tool result was flushed exactly once, in append order, with the
     # running tool count growing by one each time (1 then 2).  Removing either
@@ -1412,7 +1424,7 @@ def test_flush_archived_same_session_row_id_fills_active_clone(tmp_path):
 
 
 @pytest.mark.parametrize("committed", [False, True])
-@pytest.mark.parametrize("batch", ["result", "projected", "pending_user", "pre_exec"])
+@pytest.mark.parametrize("batch", ["result", "projected", "pending_user", "pre_exec", "deferred", "staged"])
 def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeypatch, committed, batch):
     agent = _make_agent()
     sid = "result-retry"
@@ -1438,6 +1450,12 @@ def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeyp
         # The request is written before its tool runs; the result follows in a later flush.
         user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
         messages = [user, request]
+    if batch == "deferred":
+        messages = [{"role": "user", "content": "read", "_persist_after_admission_interrupt": True}]
+    if batch == "staged":
+        user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
+        messages = [user]
+    history = messages if batch == "deferred" else None
     if batch == "pending_user":
         user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
         with monkeypatch.context() as scoped:
@@ -1446,12 +1464,15 @@ def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeyp
         messages.insert(0, user)
     with monkeypatch.context() as scoped:
         scoped.setattr(type(db.messages), "append_batch", lose_ack)
-        assert agent._flush_messages_to_session_db(messages) is False
+        assert agent._flush_messages_to_session_db(messages, history) is False
     assert len(transcript_rows(db, sid)) == (len(messages) if committed else 0)
     if batch == "pre_exec":
         messages.append(result())
-    assert agent._flush_messages_to_session_db(messages)
+    assert agent._flush_messages_to_session_db(messages, history)
     assert [row["role"] for row in transcript_rows(db, sid)] == [msg["role"] for msg in messages]
+    if batch in ("deferred", "staged"):
+        assert transcript_rows(db, sid)[0]["message_uid"] == messages[0]["message_uid"]
+        return
     if batch != "result":
         saved = _durable_messages(tmp_path / "state.db", sid)
         saved_request = next(msg for msg in saved if msg.get("tool_calls"))
@@ -1494,7 +1515,8 @@ def test_lost_ack_keeps_a_late_result_paired_with_its_request(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("answer_on_retry", [False, True])
-def test_lost_ack_retry_keeps_the_newest_compaction_checkpoint(tmp_path, monkeypatch, answer_on_retry):
+@pytest.mark.parametrize("first, last", [("A", "B"), ("A", " "), (" ", "B")])
+def test_lost_ack_retry_keeps_the_newest_compaction_checkpoint(tmp_path, monkeypatch, answer_on_retry, first, last):
     # The commit prunes the request's checkpoint A once answer B lands; the retry still carries A.
     from agent.turn_context import _stage_turn_user_message
 
@@ -1514,9 +1536,9 @@ def test_lost_ack_retry_keeps_the_newest_compaction_checkpoint(tmp_path, monkeyp
     user, _ = _stage_turn_user_message(agent, "go", None, None, None, None, None)
     call = {"id": "c1", "type": "function", "function": {"name": "nope", "arguments": "{}"}}
     messages = [user, {"role": "assistant", "content": None, "tool_calls": [call],
-                       "codex_reasoning_items": [reasoning, checkpoint("A")]},
+                       "codex_reasoning_items": [reasoning, checkpoint(first)]},
                 make_tool_result_message("nope", "Unknown tool", "c1")]
-    answer = {"role": "assistant", "content": "done", "codex_reasoning_items": [checkpoint("B")]}
+    answer = {"role": "assistant", "content": "done", "codex_reasoning_items": [checkpoint(last)]}
     if not answer_on_retry:
         messages.append(answer)
     with monkeypatch.context() as scoped:
@@ -1528,7 +1550,7 @@ def test_lost_ack_retry_keeps_the_newest_compaction_checkpoint(tmp_path, monkeyp
     assert [row["role"] for row in transcript_rows(db, sid)] == ["user", "assistant", "tool", "assistant"]
     saved = _durable_messages(tmp_path / "state.db", sid)
     assert [msg.get("codex_reasoning_items") for msg in saved if msg["role"] == "assistant"] == [
-        [reasoning], [checkpoint("B")]]
+        [reasoning] if last.strip() else [reasoning, checkpoint(first)], [checkpoint(last)]]
 
 
 def _checkpoint(tag):

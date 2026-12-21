@@ -33,6 +33,7 @@ from agent.daemon_pool import DaemonThreadPoolExecutor
 from storage_user_copy import error_type_name
 from tools.context import propagate_context_to_thread
 from agent.subagents.auto_resume import waiting_on_resume
+from agent.subagents.live_log import show_transcript_paths
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
 from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES
 from agent.subagents.redaction import redact_child_result, redact_completion_event
@@ -63,6 +64,11 @@ ADMISSION_CONFLICT_ERROR = ("Failed to schedule async delegation: its delegation
 # The backend is retiring: no background work is admitted, so the caller may still run it inline.
 RETIRING = "retiring"
 _DEFAULT_MAX_ASYNC_CHILDREN = 3
+# The ledger refused the dispatch (``delegation_capacity``): too many child reports are still owed.
+REPORTS_FULL = "reports_full"
+_REPORTS_FULL_ERROR = ("Async delegation refused: this profile has reached its limit for outstanding background "
+                       "reports, including work still running in other chats. Delivering those reports frees slots; "
+                       "or run this task synchronously (background=false).")
 # Completed records retained (in memory and in the ledger) for status queries.
 _MAX_RETAINED_COMPLETED = 50
 # Cap retried deliveries so an unroutable row converges to terminal 'dropped'.
@@ -166,7 +172,8 @@ def _capture_routing_origin() -> dict[str, Any]:
 
 
 def _dispatch_task(record: dict[str, Any]) -> dict[str, Any]:
-    task = {key: record[key] for key in (*DELEGATION_TASK_FIELDS, "task_transcripts", *_ROUTING_KEYS) if key in record}
+    fields = (*DELEGATION_TASK_FIELDS, "task_transcripts", "hide_transcript_paths", *_ROUTING_KEYS)
+    task = {key: record[key] for key in fields if key in record}
     task["registration_id"] = record["_registration_id"] = uuid.uuid4().hex
     try:
         task["owner_cwd"] = os.getcwd()
@@ -199,7 +206,7 @@ def _persist_dispatch(record: dict[str, Any], *siblings: dict[str, Any]) -> None
 
 
 def _prune_durable_records() -> None:
-    """Bound terminal history, preferring delivered records for deletion."""
+    """Bound settled history, preferring delivered records for deletion; pending promises are never pruned."""
     require_ledger_owner()
     with _DB_LOCK, _ledger() as store:
         store.coordination.prune_delegation_ledger()
@@ -310,6 +317,8 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
                      "results were recorded and are included below, the rest are unknown.")
         cancelled_error = error + " Parent session stopped."
         diagnostics = {"last_known_status": last_state, "task_transcripts": task.get("task_transcripts") or {}}
+        if task.get("hide_transcript_paths"):
+            diagnostics["hide_transcript_paths"] = True
         # Verbatim transcript tails + a git snapshot of the owner's cwd, so the parent can
         # continue or re-dispatch from the event alone instead of opening files (#116000).
         from agent.subagents.recovery_hints import git_state_hint, transcript_tails
@@ -962,6 +971,10 @@ def _register_dispatch(
         if isinstance(exc, AuthorityRefusal) and exc.reason == "admission_conflict":
             logger.warning("Async delegation %s refused: an ID of the call is already recorded", delegation_id)
             return 0, {**failed, "error": ADMISSION_CONFLICT_ERROR}
+        if isinstance(exc, AuthorityRefusal) and exc.reason == "delegation_capacity":
+            # ``reason``: no pool setting frees a report slot, so the caller says so.
+            logger.warning("Async delegation %s refused: too many child reports are still owed", delegation_id)
+            return 0, {"status": "rejected", "reason": REPORTS_FULL, "error": _REPORTS_FULL_ERROR}
         logger.exception("Could not register background delegation %s", delegation_id)
         return 0, failed
     return live_units, None
@@ -986,7 +999,9 @@ def _dispatch_record(
         "status": "running", "dispatched_at": dispatched_at, "completed_at": None,
         "interrupt_fn": interrupt_fn, **({"is_batch": True} if is_batch else {}), "progress_fn": progress_fn,
         "slot_key": slot_key or delegation_id,
-        **({"task_transcripts": dict(task_transcripts)} if task_transcripts else {}),
+        # Recovery may run under a different terminal policy from dispatch.
+        **({"task_transcripts": dict(task_transcripts), "hide_transcript_paths": not show_transcript_paths()}
+           if task_transcripts else {}),
         # Which of the call's ``goals`` this unit runs (None = all of them).
         **({"task_indexes": list(task_indexes)} if task_indexes is not None else {}),
         # The one stale-monitor thread serves every profile and starts with an empty Context;

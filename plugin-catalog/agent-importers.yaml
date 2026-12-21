@@ -1,11 +1,15 @@
 name: agent-importers
 repo: https://github.com/NousResearch/hermes-official-plugins
-sha: 29d4315d151fed9cd4c8c4e196f3dc5007ad4167
+sha: da4bf389299e9ffa08923efe89c523efd7e0ecbf
 subdir: agent-importers
 description: '`hermes import-agent`: import an OpenClaw (~/.openclaw, or legacy ~/.clawdbot /
-  ~/.moltbot), Claude Code (~/.claude), Codex CLI (~/.codex), Cursor (~/.cursor), Grok Bot (a self-export
-  the Bot writes from a prompt the importer prints) or OpenBot desktop (its openbot.db) setup into Hermes in one
-  command; always previews first and asks before applying. Claude Code / Codex / Cursor: instructions,
+  ~/.moltbot), Claude Code (~/.claude), Codex CLI (~/.codex), Cursor (~/.cursor), Antigravity (~/.gemini
+  plus the project folders you name, one profile per project), Grok Bot (a self-export the Bot writes from a
+  prompt the importer prints) or OpenBot desktop (its openbot.db) setup into Hermes in one command; always
+  previews first and asks before applying. Moving many Grok Bots over several days: `--status` (read-only) shows which
+  Bots are imported, exported or still need an export, and `--export-prompt --bot NAME` prints one Bot''s
+  export steps; an export from the wrong Bot is refused. Imported routines are checked before you resume
+  them (next run in your local time, where results go, missing accounts and skills). Claude Code / Codex / Cursor: instructions,
   Cursor rules and memories become memory entries, Bash permission rules become command allow/deny lists,
   MCP servers land in config.yaml, skills are copied, and `--sync` re-imports sources that changed.
   OpenClaw (core''s former `hermes claw migrate`; the plugin keeps that spelling, `hermes claw cleanup` and
@@ -15,7 +19,10 @@ description: '`hermes import-agent`: import an OpenClaw (~/.openclaw, or legacy 
   Python dependencies, no network calls and no model calls. Claude Code / Codex / Cursor: reads those
   agents'' local config trees (never their credential files; secret-looking MCP env vars and headers are
   stripped and listed) and writes only into the active profile (memories/MEMORY.md with a backup,
-  config.yaml, skills/ and import-sync.json). OpenClaw: reads the OpenClaw dir (openclaw.json, its .env,
+  config.yaml, skills/ and import-sync.json). Antigravity: reads ~/.gemini (rules, GEMINI.md / AGENTS.md,
+  skills, MCP config) and each --project folder''s documented customization files; personal items go into the
+  active profile and each project into a new or existing antigravity-<folder> profile, all listed in the
+  preview before anything is created. OpenClaw: reads the OpenClaw dir (openclaw.json, its .env,
   workspace files such as SOUL.md / MEMORY.md / USER.md, skills); API keys and bot tokens come over only
   with --migrate-secrets (allowlisted names, shown in the preview). It writes into the active profile
   (config.yaml, .env, SOUL.md, memories/, skills/openclaw-imports/, a migration/openclaw/<time>/ report
@@ -24,15 +31,16 @@ description: '`hermes import-agent`: import an OpenClaw (~/.openclaw, or legacy 
   a Hermes gateway is still running, and `hermes claw cleanup` renames the OpenClaw dir to
   *.pre-migration after a confirmation. Grok Bot / OpenBot: instructions become SOUL.md, memories and user
   facts become memory entries, skills land in skills/<source>-imports/, scheduled routines become paused cron
-  jobs (--activate-routines to start them) and event routines a notes file; credential-looking export keys
+  jobs (--activate-routines to start them) and event routines a notes file, and each imported Grok Bot is
+  recorded in grok-bot-import/imported.json; credential-looking export keys
   refuse the file, and secret MCP env vars and headers are stripped and listed. OpenBot''s database is opened
   read-only (or read from a scratch copy that is deleted after the read).'
 maintainer: NousResearch
 tier: official
 category: tools
 requires_hermes: ">=0.21.6"
-version: "1.2.4"
-image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/29d4315d151fed9cd4c8c4e196f3dc5007ad4167/assets/agent-importers.jpg
+version: "1.3.2"
+image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/da4bf389299e9ffa08923efe89c523efd7e0ecbf/assets/agent-importers.jpg
 docs_url: https://github.com/NousResearch/hermes-official-plugins/tree/main/agent-importers
 platforms: []
 capabilities:

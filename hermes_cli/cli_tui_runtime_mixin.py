@@ -102,6 +102,10 @@ class CLITuiRuntimeMixin:
         """Route one submitted input: file drop, /resume pick, ! shell, slash command, or a chat turn."""
         from cli import _DIM, _PASTE_REF_RE, _RST, _cprint, _detect_file_drop, _looks_like_slash_command, _strip_leaked_bracketed_paste_wrappers, _strip_leaked_terminal_responses_with_meta
         from agent.completion_notices.rendering import TimelineNotification
+        from hermes_cli.cli_loops_mixin import AutomaticPrompt, SubmittedPrompt
+        original = user_input[0] if isinstance(user_input, tuple) else user_input
+        original = getattr(original, "text", original)
+        automatic = original if isinstance(original, AutomaticPrompt) else None
         self._tui_dock_drop_dequeued()
         user_input, is_voice_input, is_seeded_query = self._tui_unwrap_input(user_input)
         if not user_input:
@@ -154,7 +158,9 @@ class CLITuiRuntimeMixin:
                 if self.handle_bang_shell(user_input):
                     return
                 if _looks_like_slash_command(user_input):
-                    user_input = self._tui_run_slash_input(user_input)
+                    from hermes_cli.cli_loops_mixin import queued_text
+                    user_input = self._tui_run_slash_input(queued_text(user_input, original))
+                    automatic = AutomaticPrompt(user_input or "")  # generated command seed
                     if user_input is None:
                         return
 
@@ -182,7 +188,10 @@ class CLITuiRuntimeMixin:
         try:
             self.chat(notification_preview or user_input, images=submit_images or None, voice_input=is_voice_input)
         finally:
-            self._tui_after_turn()
+            reply = automatic.human_text if automatic else ("" if notification_preview else user_input)
+            if isinstance(original, SubmittedPrompt):
+                reply = SubmittedPrompt(reply, submitted_at=original.submitted_at)
+            self._tui_after_turn(user_message=reply, verify_at=automatic.verify_at if automatic else 0.0)
 
     def _tui_run_slash_input(self, user_input: str):
         """Dispatch a slash command. Returns the pending agent seed to run as a chat turn, else None."""
@@ -202,7 +211,7 @@ class CLITuiRuntimeMixin:
             self._sync_program_resume()
         return _seed or None
 
-    def _tui_after_turn(self):
+    def _tui_after_turn(self, *, user_message="", verify_at=0.0):
         """Post-turn bookkeeping after chat() returns (normal, error, or interrupt)."""
         from cli import _DIM, _RST, _cprint
         self._agent_running = self._pet_reasoning = False
@@ -230,7 +239,8 @@ class CLITuiRuntimeMixin:
 
         # /goal continuation (queued user input still preempts), then /loop tick completion.
         for hook, what in (
-            (self._maybe_continue_goal_after_turn, "goal continuation"),
+            (lambda: self._maybe_continue_goal_after_turn(user_message=user_message, verify_at=verify_at),
+             "goal continuation"),
             (self._maybe_complete_loop_tick_after_turn, "loop completion"),
         ):
             try:

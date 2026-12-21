@@ -2,7 +2,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
-import { clearComposerTerminalSelections, setComposerTerminalSelection } from '@/store/composer'
+import { clearComposerTerminalSelections, mainComposerScope, setComposerTerminalSelection } from '@/store/composer'
 import {
   $parkedQueueSessions,
   $queuedPromptsBySession,
@@ -144,6 +144,33 @@ describe('useComposerQueue park integration', () => {
       await act(async () => { await Promise.resolve() })
       expect(onSubmit).toHaveBeenCalledTimes(2)
     } finally { $connection.set(null) }
+  })
+
+  it('removes only the queued file occurrence when an edit beats the ACK', async () => {
+    $connection.set({ mode: 'local', wsUrl: 'ws://localhost/api/ws?native_dial=unminted' } as HermesConnection)
+    const sent = { id: 'clip', occurrenceId: 'sent', label: 'clip.mp4', kind: 'file' as const }
+    const added = { ...sent, occurrenceId: 'added' }
+    const ack = Promise.withResolvers<boolean>()
+    const clearDraft = vi.fn()
+    const editorRevisionRef = { current: 1 }
+    mainComposerScope.$attachments.set([sent])
+    const hook = renderHook(() => useComposerQueue({
+      activeQueueSessionKey: SESSION_KEY, attachments: [sent], busy: true, clearDraft, editorRevisionRef,
+      draftRef: { current: 'queued' }, focusInput: vi.fn(), loadIntoComposer: vi.fn(), onCancel: vi.fn(),
+      onSteer: undefined, onSubmit: () => ack.promise, queueEditRef: { current: null },
+      queueSessionKey: SESSION_KEY, sessionId: 'rt-session-queue-hook'
+    }))
+    try {
+      const pending = hook.result.current.queueCurrentDraft()
+      editorRevisionRef.current++
+      mainComposerScope.$attachments.set([sent, added])
+      await act(async () => { ack.resolve(true); await pending })
+      expect(clearDraft).not.toHaveBeenCalled()
+      expect(mainComposerScope.$attachments.get()).toEqual([added])
+    } finally {
+      mainComposerScope.clear()
+      $connection.set(null)
+    }
   })
 
   it('does not clear the next session draft when a queue ACK arrives after navigation', async () => {

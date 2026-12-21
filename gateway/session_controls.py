@@ -1178,6 +1178,25 @@ class AuthorityConnection:
 
     async def cancel(self, ref, params):
         admission_id = params.get('admission_id')
+        input_id = params.get('input_id')
+        admission_ids = params.get('admission_ids')
+        input_ids = params.get('input_ids')
+        if admission_ids is not None or input_ids is not None:
+            if admission_id is not None or input_id is not None:
+                raise AuthorityRefusal('invalid_params')
+            if not admission_ids and not input_ids:
+                raise AuthorityRefusal('invalid_params')
+            from gateway.session_input_cancel import cancel_batch
+            return await cancel_batch(self, ref, list(input_ids or ()), list(admission_ids or ()))
+        if (admission_id is None) == (input_id is None):
+            raise AuthorityRefusal('invalid_params')
+        if admission_id is None:
+            from gateway.session_input_cancel import resolve_or_tombstone_input
+            admission_id, tombstone = await resolve_or_tombstone_input(
+                self.authority, self.actor, ref, input_id,
+            )
+            if tombstone is not None:
+                return asdict(tombstone)
         receipt = await self.authority.receipt(self.actor, ref, admission_id)
         # A transferred steer also reads started (as its receiving claim): only its own claim is stopped here;
         # the transfer is refused below and settles with that claim.

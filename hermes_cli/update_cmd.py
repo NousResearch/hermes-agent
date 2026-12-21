@@ -105,7 +105,8 @@ from hermes_cli.update_cmd_git import (
     _local_landing_refusal, _locate_real_git, _mark_skip_upstream_prompt, _normalize_managed_eol, _park_detached_head,
     _portable_git_candidates, _print_fetch_failure, _print_parked_branch_kept_notice, _print_parked_branch_skip_warning,
     _prune_orphan_rescue_refs, _push_synced_fork, _refuse_incompatible_in_place_merge, _refuse_incompatible_no_move_head,
-    _should_skip_upstream_prompt, _sync_fork_with_upstream, _sync_with_upstream_if_needed, UpstreamTargetBroken)
+    _run_branch_switch_attempts, _should_skip_upstream_prompt, _sync_fork_with_upstream, _sync_with_upstream_if_needed,
+    UpstreamTargetBroken)
 from hermes_cli.update_cmd_maint import (
     _PRE_UPDATE_SNAPSHOT_KEEP, _PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
     _checkout_version, _ensure_acp_launcher, _ensure_fhs_path_guard, _finish_dashboard_update_cleanup,
@@ -1201,50 +1202,10 @@ def _switch_branch_at_commit_point(git_cmd, branch, target_ref, *, pre, stash):
     if is_object_id(target_ref) and remote != target_ref:
         return subprocess.CompletedProcess(_REF_MOVED, 1, "", f"'{branch}' moved to {(remote or 'missing')[:10]} after {target_ref[:10]} was selected")
     pinned = target_ref if is_object_id(target_ref) else remote
-    if refusal := _local_landing_refusal(git_cmd, root, local, pinned, branch=branch):
+    local_target, refusal = _local_landing_refusal(git_cmd, root, local, pinned, branch=branch)
+    if refusal:
         return refusal
-    attempts = [(["checkout", "--no-guess", branch], local), (["checkout", "-B", branch, pinned or f"origin/{branch}"], pinned)]
-    result = None
-    for args, target in attempts:
-        if not target:
-            if args is attempts[0][0]:
-                continue  # no local branch: only the -B form can land on it
-            _commit.disarm_commit_obligations()  # an earlier attempt's arm, its move settled
-            return _git_run(git_cmd, args)  # unresolvable: git fails before touching the tree
-        # Owe what this attempt lands on: a stop before CP1 must be dischargeable at *target*
-        # (CP1 retargets the obligation before its own move).
-        refused = _commit.arm_commit_point(git_cmd, root, target, pre=pre, target=target, stash=stash)
-        if refused:  # nothing moved: the caller restores the autostash and exits
-            return subprocess.CompletedProcess(_ARM_REFUSED, 1, "", refused)
-        try:
-            result = _git_run(git_cmd, args)
-        except KeyboardInterrupt:
-            raise
-        except BaseException:
-            if _commit.settle_failed_tree_move(root):
-                _commit.disarm_commit_obligations()
-            else:
-                _commit.owe_restore_of(root, pre)
-            raise
-        if result.returncode == 0 and (landed := _landed_off_target(git_cmd, target, merged=False)) is not None:
-            # The branch moved between its resolution and the checkout: the tree is whole at a commit
-            # the debt does not name. Settled like a failed move: the debt follows the landed HEAD.
-            print(f"  ✗ The branch moved to {landed[:10]} after {target[:10]} was selected.")
-            if _commit.settle_failed_tree_move(root):
-                _commit.disarm_commit_obligations()  # off the run's start: re-owed for the landed HEAD
-            else:
-                _commit.owe_restore_of(root, pre)
-            return subprocess.CompletedProcess(_REF_MOVED, 1, result.stdout, (
-                f"'{branch}' moved to {landed[:10]} during the switch; re-run `hermes update`"))
-        if result.returncode == 0:
-            interrupted_pull_marker(root).unlink(missing_ok=True)  # git exited 0: whole at *target*
-            return result
-        if not _commit.settle_failed_tree_move(root):
-            _commit.owe_restore_of(root, pre)  # owed for what the next launch's restore lands on
-            return result  # torn and unrestorable now: the marker stays for the next launch
-    # Back at *pre*: handed back at the run's start commit, else re-owed for the HEAD it is on.
-    _commit.disarm_commit_obligations()
-    return result
+    return _run_branch_switch_attempts(git_cmd, root, branch, local, local_target, pinned, pre=pre, stash=stash)
 
 
 def _refuse_before_commit_point(git_cmd, target_ref, _windows_gateway_resume) -> str | None:

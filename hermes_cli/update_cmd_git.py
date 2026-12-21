@@ -386,37 +386,186 @@ def _restore_or_park_autostash(git_cmd, auto_stash_ref, gw_input_fn, _windows_ga
         _park_autostash(auto_stash_ref, _clear_pending_autostash)
 
 
-def _local_landing_refusal(git_cmd, root, local, pinned, *, branch: str | None = None):
-    """Refuse switching to *branch* when its merge config is unverifiable or *local* fails compat checks."""
+def _local_landing_refusal(
+    git_cmd, root, local: str, pinned: str, *, branch: str | None = None,
+) -> tuple[str, subprocess.CompletedProcess[str] | None]:
+    """Return ``(local_to_checkout, refusal)`` before arming a CP0 switch to *branch*.
+
+    Refuses unverifiable merge config or any distinct *local* commit that fails compatibility,
+    except when *local* is proven strictly behind *pinned* with ``incompatible_saved_state``:
+    then returns ``(pinned, None)`` so CP0 advances ``refs/heads/<branch>`` via CAS
+    ``git update-ref`` and runs ``checkout --no-guess <branch>`` instead of unconditional
+    ``checkout -B`` or checking out the stale incompatible commit.
+    """
     if branch and (local or pinned) and (config_err := _unverifiable_merge_config(git_cmd, root, branch)):
         from hermes_cli.update_state_compat import STATE_COMPAT_UNVERIFIED_STOP
-        return subprocess.CompletedProcess([STATE_COMPAT_UNVERIFIED_STOP], 1, "", config_err)
-    # A local branch containing the selected tip survives merge --ff-only unchanged.
-    if not local or not pinned or local == pinned:
-        return None
+        return local, subprocess.CompletedProcess([STATE_COMPAT_UNVERIFIED_STOP], 1, "", config_err)
+    if not local or local == pinned:
+        return local, None
     from hermes_cli.update_state_compat import STATE_COMPAT_UNVERIFIED_STOP, state_compat_refusal_for_git_ref
-    try:
-        ancestry = _git_run(git_cmd, ["merge-base", "--is-ancestor", pinned, local], root)
-    except (subprocess.SubprocessError, OSError) as exc:
-        return subprocess.CompletedProcess(
-            [STATE_COMPAT_UNVERIFIED_STOP], 1, "",
-            f"✗ Refusing branch switch: could not verify ancestry of {local[:12]} against {pinned[:12]}: {exc}")
-    if ancestry.returncode == 1:
-        return None
-    if ancestry.returncode != 0:
-        return subprocess.CompletedProcess(
-            [STATE_COMPAT_UNVERIFIED_STOP], 1, "",
-            f"✗ Refusing branch switch: could not verify ancestry of {local[:12]} against {pinned[:12]}{_git_error_suffix(ancestry)}")
     try:
         refused = state_compat_refusal_for_git_ref(git_cmd, root, local)
     except (subprocess.SubprocessError, OSError) as exc:
-        return subprocess.CompletedProcess(
+        return local, subprocess.CompletedProcess(
             [STATE_COMPAT_UNVERIFIED_STOP], 1, "",
             f"✗ Refusing branch switch: could not verify saved-state compatibility of {local[:12]}: {exc}")
-    if refused:
-        stop, reason = refused
-        return subprocess.CompletedProcess([stop], 1, "", reason)
+    if not refused:
+        return local, None
+    stop, reason = refused
+    if stop == "incompatible_saved_state" and pinned:
+        try:
+            behind = _git_run(git_cmd, ["merge-base", "--is-ancestor", local, pinned], root)
+        except (subprocess.SubprocessError, OSError):
+            behind = None
+        if behind is not None and behind.returncode == 0:
+            return pinned, None
+    return local, subprocess.CompletedProcess([stop], 1, "", reason)
+
+
+def _branch_worktree_refusal(git_cmd, root: Path, ref: str, branch: str, action: str) -> str | None:
+    """Return a refusal message when *ref* is checked out in any worktree or worktrees cannot be listed."""
+    from hermes_cli.update_cmd import _git_run as _cmd_git_run
+    try:
+        wt = _cmd_git_run(git_cmd, ["worktree", "list", "--porcelain", "-z"], root)
+    except (subprocess.SubprocessError, OSError) as exc:
+        return f"could not inspect worktrees before {action} '{branch}': {exc}"
+    if wt.returncode != 0:
+        return f"could not inspect worktrees before {action} '{branch}'{_git_error_suffix(wt)}"
+    target = f"branch {ref}"
+    if any(entry == target for entry in (wt.stdout or "").split("\0") if entry):
+        return f"'{branch}' is checked out in a worktree; switch that worktree off '{branch}' and re-run `hermes update`"
     return None
+
+
+def _advance_local_branch_cas(
+    git_cmd, root: Path, branch: str, old_sha: str, new_sha: str,
+) -> subprocess.CompletedProcess[str] | None:
+    """Atomically advance ``refs/heads/<branch>`` from *old_sha* to *new_sha*.
+
+    Returns ``None`` on success, or a ``CompletedProcess`` tagged with ``_REF_MOVED`` when
+    *branch* is checked out in any worktree, ``HEAD``/worktrees are unreadable, or the ref no
+    longer points at *old_sha* (leaving any concurrent non-Hermes commit untouched).
+    """
+    from hermes_cli._early_recovery import is_object_id
+    from hermes_cli.update_cmd import _REF_MOVED, _git_run as _cmd_git_run
+    if not (is_object_id(old_sha) and is_object_id(new_sha)):
+        return subprocess.CompletedProcess(
+            _REF_MOVED, 1, "", f"refusing to advance '{branch}' without verified commit IDs")
+    ref = f"refs/heads/{branch}"
+    head_ref = _cmd_git_run(git_cmd, ["symbolic-ref", "-q", "HEAD"], root)
+    if head_ref.returncode == 0 and (head_ref.stdout or "").strip() == ref:
+        return subprocess.CompletedProcess(
+            _REF_MOVED, 1, "", f"'{branch}' is currently checked out; re-run `hermes update`")
+    if head_ref.returncode not in (0, 1):
+        return subprocess.CompletedProcess(
+            _REF_MOVED, 1, "",
+            f"could not verify HEAD before advancing '{branch}'{_git_error_suffix(head_ref)}")
+    if wt_err := _branch_worktree_refusal(git_cmd, root, ref, branch, "advancing"):
+        return subprocess.CompletedProcess(_REF_MOVED, 1, "", wt_err)
+    upd = _cmd_git_run(git_cmd, ["update-ref", "--no-deref", ref, new_sha, old_sha], root)
+    if upd.returncode != 0:
+        return subprocess.CompletedProcess(
+            _REF_MOVED, 1, "",
+            f"'{branch}' moved from {old_sha[:10]} before checkout{_git_error_suffix(upd)}; re-run `hermes update`")
+    return None
+
+
+def _revert_local_branch_cas(git_cmd, root: Path, branch: str, old_sha: str, new_sha: str) -> None:
+    """Best-effort CAS rollback of ``refs/heads/<branch>`` from *new_sha* back to *old_sha*."""
+    from hermes_cli.update_cmd import _git_run as _cmd_git_run
+    ref = f"refs/heads/{branch}"
+    with suppress(OSError, subprocess.SubprocessError):
+        head_ref = _cmd_git_run(git_cmd, ["symbolic-ref", "-q", "HEAD"], root)
+        if (
+            (head_ref.returncode == 1 or (head_ref.returncode == 0 and (head_ref.stdout or "").strip() != ref))
+            and _branch_worktree_refusal(git_cmd, root, ref, branch, "reverting") is None
+        ):
+            _cmd_git_run(git_cmd, ["update-ref", "--no-deref", ref, old_sha, new_sha], root)
+
+
+def _settle_switch_failure(root: Path, pre) -> bool:
+    """Settle a failed CP0 checkout; disarm obligations when whole, else owe restore to *pre*."""
+    from hermes_cli import update_cmd_commit as _commit
+    if _commit.settle_failed_tree_move(root):
+        _commit.disarm_commit_obligations()
+        return True
+    _commit.owe_restore_of(root, pre)
+    return False
+
+
+def _disarm_if_cas_advance_fails(
+    git_cmd, root: Path, branch: str, old_sha: str, target: str,
+) -> subprocess.CompletedProcess[str] | None:
+    """Run CAS ref advance after arming CP0; disarm marker and obligations if checkout never starts."""
+    from hermes_cli import update_cmd_commit as _commit
+    from hermes_cli._early_recovery import interrupted_pull_marker
+    try:
+        moved = _advance_local_branch_cas(git_cmd, root, branch, old_sha, target)
+    except KeyboardInterrupt:
+        raise
+    except BaseException:
+        interrupted_pull_marker(root).unlink(missing_ok=True)
+        _commit.disarm_commit_obligations()
+        raise
+    if moved is not None:
+        interrupted_pull_marker(root).unlink(missing_ok=True)
+        _commit.disarm_commit_obligations()
+    return moved
+
+
+def _run_branch_switch_attempts(
+    git_cmd, root: Path, branch: str, local: str, local_target: str, pinned: str, *, pre, stash,
+) -> subprocess.CompletedProcess[str]:
+    """Run CP0 branch-switch attempts under the interrupted-pull marker and armed obligations."""
+    from hermes_cli import update_cmd_commit as _commit
+    from hermes_cli._early_recovery import interrupted_pull_marker
+    from hermes_cli.update_cmd import _ARM_REFUSED, _REF_MOVED, _git_run as _cmd_git_run, _landed_off_target
+    # Existing incompatible-behind local branch: CAS-advance and never fall back to unconditional checkout -B.
+    cas_old = local if local and local_target != local else ""
+    attempts = [(["checkout", "--no-guess", branch], local_target)]
+    if not cas_old:
+        attempts.append((["checkout", "-B", branch, pinned or f"origin/{branch}"], pinned))
+    result = None
+    for args, target in attempts:
+        if not target:
+            if args is attempts[0][0]:
+                continue  # no local branch: only the -B form can land on it
+            _commit.disarm_commit_obligations()  # an earlier attempt's arm, its move settled
+            return _cmd_git_run(git_cmd, args)  # unresolvable: git fails before touching the tree
+        # Owe what this attempt lands on: a stop before CP1 must be dischargeable at *target*
+        # (CP1 retargets the obligation before its own move).
+        if refused := _commit.arm_commit_point(git_cmd, root, target, pre=pre, target=target, stash=stash):
+            return subprocess.CompletedProcess(_ARM_REFUSED, 1, "", refused)
+        if cas_old and (moved := _disarm_if_cas_advance_fails(git_cmd, root, branch, cas_old, target)) is not None:
+            return moved
+        try:
+            result = _cmd_git_run(git_cmd, args)
+        except KeyboardInterrupt:
+            raise
+        except BaseException:
+            if cas_old:
+                _revert_local_branch_cas(git_cmd, root, branch, cas_old, target)
+            _settle_switch_failure(root, pre)
+            raise
+        if result.returncode == 0 and (landed := _landed_off_target(git_cmd, target, merged=False)) is not None:
+            # The branch moved between its resolution and the checkout: the tree is whole at a commit
+            # the debt does not name. Settled like a failed move: the debt follows the landed HEAD.
+            print(f"  ✗ The branch moved to {landed[:10]} after {target[:10]} was selected.")
+            _settle_switch_failure(root, pre)
+            return subprocess.CompletedProcess(_REF_MOVED, 1, result.stdout, (
+                f"'{branch}' moved to {landed[:10]} during the switch; re-run `hermes update`"))
+        if result.returncode == 0:
+            interrupted_pull_marker(root).unlink(missing_ok=True)  # git exited 0: whole at *target*
+            return result
+        if cas_old:
+            _revert_local_branch_cas(git_cmd, root, branch, cas_old, target)
+        if not _commit.settle_failed_tree_move(root):
+            _commit.owe_restore_of(root, pre)  # owed for what the next launch's restore lands on
+            return result  # torn and unrestorable now: the marker stays for the next launch
+    # Back at *pre*: handed back at the run's start commit, else re-owed for the HEAD it is on.
+    _commit.disarm_commit_obligations()
+    assert result is not None
+    return result
 
 
 def _prospective_merge_tree(

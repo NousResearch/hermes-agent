@@ -1566,7 +1566,8 @@ def pytest_collection_modifyitems(config, items):
     skip is diagnosable rather than mysterious.
     """
     global _SESSION_SPANS_FILES
-    _SESSION_SPANS_FILES = len({item.path for item in items}) > 1
+    # Once set, it stays: a test that calls this hook with synthetic items must not clear it.
+    _SESSION_SPANS_FILES = _SESSION_SPANS_FILES or len({item.nodeid.partition("::")[0] for item in items}) > 1
     _reject_contradictory_platform_marks(items)
 
     # platforms() gating: skip items whose specs exclude this host. The skip

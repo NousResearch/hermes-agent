@@ -7357,6 +7357,7 @@
     "statusStack.control.gateTimeout",
     "statusStack.control.goalActions",
     "statusStack.control.goalActiveTurns",
+    "statusStack.control.goalChangedReopen",
     "statusStack.control.goalDetailsTitle",
     "statusStack.control.goalDoneTurns",
     "statusStack.control.goalIdleDays",

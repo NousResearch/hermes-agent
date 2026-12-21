@@ -301,10 +301,246 @@ pub const UPSTREAM_TOOLSETS: &[(&str, &[&str])] = &[
     ("hermes-gateway", UPSTREAM_DISCORD_BUNDLE_TOOLS),
 ];
 
+const UPSTREAM_BROWSER_TOOLS: &[&str] = &[
+    "browser_cdp",
+    "browser_dialog",
+    "browser_exec",
+    "browser_vault",
+];
+
+const UPSTREAM_FILE_TOOLS: &[&str] = &["patch", "read_file", "search_files", "write_file"];
+
+const UPSTREAM_KANBAN_TOOLS: &[&str] = &[
+    "kanban_attach",
+    "kanban_attach_url",
+    "kanban_attachments",
+    "kanban_block",
+    "kanban_comment",
+    "kanban_complete",
+    "kanban_create",
+    "kanban_heartbeat",
+    "kanban_link",
+    "kanban_list",
+    "kanban_request_changes",
+    "kanban_request_review",
+    "kanban_show",
+    "kanban_unblock",
+];
+
+const UPSTREAM_DESKTOP_UI_TOOLS: &[&str] = &[
+    "annotate_preview",
+    "close_terminal",
+    "desktop_preview",
+    "drive_preview",
+    "focus_pane",
+    "gui_tour",
+    "react_to_message",
+    "read_terminal",
+    "read_window_below",
+    "set_theme",
+    "show_tip",
+];
+
+/// One static upstream toolset definition.
+///
+/// `direct_tools` and `includes` mirror the upstream `TOOLSETS` entry at the
+/// pinned parity commit. Member lists are stored in ascending name order; the
+/// resolver always returns a deduplicated, sorted view.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ToolsetDefinition {
+    /// Canonical lowercase toolset name.
+    pub name: &'static str,
+    /// Tool names directly owned by this toolset.
+    pub direct_tools: &'static [&'static str],
+    /// Toolset names whose resolved members are folded into this toolset.
+    pub includes: &'static [&'static str],
+    /// Session platforms this toolset exists for; empty when unrestricted.
+    pub session_platforms: &'static [&'static str],
+    /// Upstream `posture=True`: a per-session posture that re-lists shared core
+    /// tools without owning them. Subtract-only selection must therefore use
+    /// [`bundle_non_core_tools`] for posture toolsets.
+    pub posture: bool,
+}
+
+const fn toolset(
+    name: &'static str,
+    direct_tools: &'static [&'static str],
+    includes: &'static [&'static str],
+    session_platforms: &'static [&'static str],
+) -> ToolsetDefinition {
+    ToolsetDefinition {
+        name,
+        direct_tools,
+        includes,
+        session_platforms,
+        posture: false,
+    }
+}
+
+/// Define an upstream `_ts(..., posture=True)` toolset.
+///
+/// Upstream marks only `coding` as a posture; it is auto-selected per session
+/// and never recovered into platform tool configuration.
+const fn posture_toolset(
+    name: &'static str,
+    direct_tools: &'static [&'static str],
+    includes: &'static [&'static str],
+    session_platforms: &'static [&'static str],
+) -> ToolsetDefinition {
+    ToolsetDefinition {
+        name,
+        direct_tools,
+        includes,
+        session_platforms,
+        posture: true,
+    }
+}
+
+/// The 49 static upstream toolset definitions.
+///
+/// Composite entries keep their authored `includes` lists so resolution walks
+/// the same graph as upstream `resolve_toolset`. `onboarding` and `catalog`
+/// retain their desktop-only platform restriction, which excludes them from
+/// the `all`/`*` expansion just as upstream does.
+pub const UPSTREAM_TOOLSET_DEFINITIONS: &[ToolsetDefinition] = &[
+    toolset("web", &["web_extract", "web_search"], &[], &[]),
+    toolset("search", &["web_search"], &[], &[]),
+    toolset("x_search", &["x_search"], &[], &[]),
+    toolset("vision", &["vision_analyze"], &[], &[]),
+    toolset("video", &["video_analyze"], &[], &[]),
+    toolset("image_gen", &["image_generate"], &[], &[]),
+    toolset(
+        "video_gen",
+        &["video_generate", "xai_video_edit", "xai_video_extend"],
+        &[],
+        &[],
+    ),
+    toolset("computer_use", &["computer_use"], &[], &[]),
+    toolset("terminal", &["process_manage", "terminal"], &[], &[]),
+    toolset(
+        "skills",
+        &["skill_manage", "skill_view", "skills_list"],
+        &[],
+        &[],
+    ),
+    toolset("browser", UPSTREAM_BROWSER_TOOLS, &[], &[]),
+    toolset("cronjob", &["cronjob_manage"], &[], &[]),
+    toolset("file", UPSTREAM_FILE_TOOLS, &[], &[]),
+    toolset("tts", &["text_to_speech"], &[], &[]),
+    toolset("todo", &["todo_list"], &[], &[]),
+    toolset("memory", &["memory"], &[], &[]),
+    toolset("context_engine", &[], &[], &[]),
+    toolset("session_search", &["session_search"], &[], &[]),
+    toolset("connections", &["manage_connections"], &[], &[]),
+    toolset("project", &["desktop_project"], &[], &[]),
+    toolset("bot_room", &[], &[], &[]),
+    toolset("desktop_ui", UPSTREAM_DESKTOP_UI_TOOLS, &[], &[]),
+    toolset("onboarding", &["setup_beat"], &[], &["desktop"]),
+    toolset("catalog", &["manage_catalog"], &[], &["desktop"]),
+    toolset("clarify", &["clarify"], &[], &[]),
+    toolset("code_execution", &["execute_code"], &[], &[]),
+    toolset("delegation", &["delegate_task"], &[], &[]),
+    toolset("kanban", UPSTREAM_KANBAN_TOOLS, &[], &[]),
+    toolset("discord", &["discord"], &[], &[]),
+    toolset("discord_admin", &["discord_admin"], &[], &[]),
+    toolset(
+        "debugging",
+        &["process_manage", "terminal"],
+        &["file", "web"],
+        &[],
+    ),
+    toolset("safe", &[], &["image_gen", "vision", "web"], &[]),
+    posture_toolset("coding", UPSTREAM_CODING_TOOLS, &[], &[]),
+    toolset("hermes-acp", UPSTREAM_ACP_TOOLS, &[], &[]),
+    toolset("hermes-api-server", UPSTREAM_API_SERVER_TOOLS, &[], &[]),
+    toolset("hermes-cli", UPSTREAM_CORE_BUNDLE_TOOLS, &[], &[]),
+    toolset("hermes-cron", UPSTREAM_CORE_BUNDLE_TOOLS, &[], &[]),
+    toolset("hermes-telegram", UPSTREAM_CORE_BUNDLE_TOOLS, &[], &[]),
+    toolset("hermes-discord", UPSTREAM_DISCORD_BUNDLE_TOOLS, &[], &[]),
+    toolset("hermes-whatsapp", UPSTREAM_CORE_BUNDLE_TOOLS, &[], &[]),
+    toolset("hermes-slack", UPSTREAM_CORE_BUNDLE_TOOLS, &[], &[]),
+    toolset("hermes-signal", UPSTREAM_CORE_BUNDLE_TOOLS, &[], &[]),
+    toolset("hermes-bluebubbles", UPSTREAM_CORE_BUNDLE_TOOLS, &[], &[]),
+    toolset("hermes-email", UPSTREAM_CORE_BUNDLE_TOOLS, &[], &[]),
+    toolset("hermes-mattermost", UPSTREAM_CORE_BUNDLE_TOOLS, &[], &[]),
+    toolset("hermes-matrix", UPSTREAM_CORE_BUNDLE_TOOLS, &[], &[]),
+    toolset("hermes-sms", UPSTREAM_CORE_BUNDLE_TOOLS, &[], &[]),
+    toolset("hermes-webhook", UPSTREAM_WEBHOOK_TOOLS, &[], &[]),
+    toolset(
+        "hermes-gateway",
+        &[],
+        &[
+            "hermes-telegram",
+            "hermes-discord",
+            "hermes-whatsapp",
+            "hermes-slack",
+            "hermes-signal",
+            "hermes-bluebubbles",
+            "hermes-email",
+            "hermes-sms",
+            "hermes-mattermost",
+            "hermes-matrix",
+            "hermes-webhook",
+        ],
+        &[],
+    ),
+];
+
+/// Core-tool bundles for platforms that upstream retired from static listing.
+///
+/// Saved selections may still name these bundles, so they resolve for
+/// compatibility without appearing in [`known_toolsets`].
+pub const RETIRED_UPSTREAM_TOOLSET_DEFINITIONS: &[ToolsetDefinition] = &[
+    toolset("hermes-qqbot", UPSTREAM_CORE_BUNDLE_TOOLS, &[], &[]),
+    toolset("hermes-weixin", UPSTREAM_CORE_BUNDLE_TOOLS, &[], &[]),
+];
+
+/// Toolsets registered by upstream tool modules rather than the static table.
+///
+/// `browser-cdp` is the registry-declared subset carried by the CDP and dialog
+/// tools; it is intentionally narrower than the static `browser` toolset.
+pub const REGISTERED_UPSTREAM_TOOLSET_DEFINITIONS: &[ToolsetDefinition] = &[toolset(
+    "browser-cdp",
+    &["browser_cdp", "browser_dialog"],
+    &[],
+    &[],
+)];
+
+/// Legacy aliases that expand to one or more canonical toolset definitions.
+pub const LEGACY_TOOLSET_ALIAS_TARGETS: &[(&str, &[&str])] = &[
+    ("hermes", &["hermes-api-server", "hermes-cli"]),
+    ("filesystem", &["file"]),
+    ("fs", &["file"]),
+];
+
+/// Legacy toolset names that stand directly for a fixed member list.
+pub const LEGACY_TOOLSET_MEMBERS: &[(&str, &[&str])] = &[
+    ("cronjob_tools", &["cronjob_manage"]),
+    ("file_tools", UPSTREAM_FILE_TOOLS),
+    ("image_tools", &["image_generate"]),
+    (
+        "skills_tools",
+        &["skill_manage", "skill_view", "skills_list"],
+    ),
+    ("terminal_tools", &["terminal"]),
+    ("tts_tools", &["text_to_speech"]),
+    ("vision_tools", &["vision_analyze"]),
+    ("web_tools", &["web_extract", "web_search"]),
+];
+
+/// Maximum include depth accepted by [`resolve_toolset_members`].
+///
+/// Upstream definitions are shallow, but the bound makes resolution fail
+/// closed for malformed or adversarial include graphs instead of recursing
+/// without limit.
+pub const MAX_TOOLSET_RESOLUTION_DEPTH: usize = 32;
+
 /// Return the upstream tool names enabled by upstream toolset `name`.
 ///
 /// Lookup ignores surrounding whitespace and ASCII case. `None` means the
-/// name is not an upstream toolset with an implemented member.
+/// name is not in the compatibility subset of upstream toolsets with an
+/// implemented member. Use [`resolve_toolset_members`] for the complete
+/// 49-toolset view, including composites, aliases, and empty toolsets.
 #[must_use]
 pub fn upstream_toolset_members(name: &str) -> Option<&'static [&'static str]> {
     let normalized = name.trim().to_ascii_lowercase();
@@ -312,6 +548,183 @@ pub fn upstream_toolset_members(name: &str) -> Option<&'static [&'static str]> {
         .iter()
         .find(|(toolset, _)| *toolset == normalized.as_str())
         .map(|(_, members)| *members)
+}
+
+/// Return the 49 canonical upstream toolset names in sorted order.
+#[must_use]
+pub fn known_toolsets() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = UPSTREAM_TOOLSET_DEFINITIONS
+        .iter()
+        .map(|definition| definition.name)
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+/// Resolve `name` to its deduplicated, sorted upstream member names.
+///
+/// Resolution ignores surrounding whitespace and ASCII case, expands
+/// composites and legacy aliases, and treats `all`/`*` as the union of every
+/// non-platform-restricted static toolset. Unknown, blank, and malformed names
+/// return `None`; callers that need a fail-closed list can use
+/// `resolve_toolset_members(name).unwrap_or_default()`.
+#[must_use]
+pub fn resolve_toolset_members(name: &str) -> Option<Vec<String>> {
+    let normalized = name.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+
+    let mut visited = BTreeSet::new();
+    let mut members = BTreeSet::new();
+    let known = resolve_toolset_into(
+        &upstream_definition_tables(),
+        &normalized,
+        &mut visited,
+        &mut members,
+        0,
+    );
+    known.then(|| members.into_iter().collect())
+}
+
+/// Return `true` when `name` resolves through a definition, alias, or `all`.
+#[must_use]
+pub fn is_known_toolset(name: &str) -> bool {
+    resolve_toolset_members(name).is_some()
+}
+
+fn upstream_definition_tables() -> [&'static [ToolsetDefinition]; 3] {
+    [
+        UPSTREAM_TOOLSET_DEFINITIONS,
+        RETIRED_UPSTREAM_TOOLSET_DEFINITIONS,
+        REGISTERED_UPSTREAM_TOOLSET_DEFINITIONS,
+    ]
+}
+
+fn resolve_toolset_into(
+    tables: &[&[ToolsetDefinition]],
+    name: &str,
+    visited: &mut BTreeSet<String>,
+    members: &mut BTreeSet<String>,
+    depth: usize,
+) -> bool {
+    if depth > MAX_TOOLSET_RESOLUTION_DEPTH {
+        return false;
+    }
+
+    let normalized = name.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return false;
+    }
+    if !visited.insert(normalized.clone()) {
+        // A diamond include or cycle contributes nothing further; members
+        // reached through the first visit are already collected.
+        return true;
+    }
+
+    if normalized == "all" || normalized == "*" {
+        let Some(static_definitions) = tables.first() else {
+            return false;
+        };
+        let mut known = false;
+        for definition in *static_definitions {
+            if !definition.session_platforms.is_empty() {
+                continue;
+            }
+            let mut branch_visited = visited.clone();
+            known |= resolve_toolset_into(
+                tables,
+                definition.name,
+                &mut branch_visited,
+                members,
+                depth + 1,
+            );
+        }
+        return known;
+    }
+
+    if let Some(definition) = find_toolset_definition(tables, &normalized) {
+        members.extend(
+            definition
+                .direct_tools
+                .iter()
+                .map(|tool| (*tool).to_owned()),
+        );
+        for include in definition.includes {
+            let _ = resolve_toolset_into(tables, include, visited, members, depth + 1);
+        }
+        return true;
+    }
+
+    if let Some((_, targets)) = LEGACY_TOOLSET_ALIAS_TARGETS
+        .iter()
+        .find(|(alias, _)| *alias == normalized.as_str())
+    {
+        let mut known = false;
+        for target in *targets {
+            known |= resolve_toolset_into(tables, target, visited, members, depth + 1);
+        }
+        return known;
+    }
+
+    if let Some((_, legacy_members)) = LEGACY_TOOLSET_MEMBERS
+        .iter()
+        .find(|(alias, _)| *alias == normalized.as_str())
+    {
+        members.extend(legacy_members.iter().map(|tool| (*tool).to_owned()));
+        return true;
+    }
+
+    false
+}
+
+fn find_toolset_definition<'definitions>(
+    tables: &[&'definitions [ToolsetDefinition]],
+    name: &str,
+) -> Option<&'definitions ToolsetDefinition> {
+    tables.iter().find_map(|definitions| {
+        definitions
+            .iter()
+            .find(|definition| definition.name == name)
+    })
+}
+
+/// Return a bundle's non-core tools.
+///
+/// Mirrors upstream `bundle_non_core_tools`: a definition's direct tools plus
+/// the direct tools of its one-level `includes`, minus the shared core tool
+/// list. Platform bundles re-list those core tools without owning them, so
+/// subtract-only selection must use this delta to avoid stripping every shared
+/// tool. Unknown names fall back to full resolution minus core; blank names
+/// return an empty list.
+#[must_use]
+pub fn bundle_non_core_tools(name: &str) -> Vec<String> {
+    let normalized = name.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return Vec::new();
+    }
+
+    let tables = upstream_definition_tables();
+    let mut tools = BTreeSet::new();
+    if let Some(definition) = find_toolset_definition(&tables, &normalized) {
+        tools.extend(
+            definition
+                .direct_tools
+                .iter()
+                .map(|tool| (*tool).to_owned()),
+        );
+        for include in definition.includes {
+            if let Some(included) = find_toolset_definition(&tables, include) {
+                tools.extend(included.direct_tools.iter().map(|tool| (*tool).to_owned()));
+            }
+        }
+    } else {
+        tools.extend(resolve_toolset_members(&normalized).unwrap_or_default());
+    }
+
+    tools.retain(|tool| !UPSTREAM_CORE_BUNDLE_TOOLS.contains(&tool.as_str()));
+    tools.into_iter().collect()
 }
 
 /// Return the canonical builtin name for `name`, or `name` itself when it is
@@ -421,9 +834,11 @@ impl ToolRegistry {
     /// A tool is removed when its toolset appears in `disabled`. When `enabled`
     /// is non-empty, the toolset must also appear there. A configured name
     /// matches either the tool's Rust toolset or an upstream toolset whose
-    /// resolved members include the tool's upstream name. The `filesystem`
-    /// toolset accepts the legacy `file` and `fs` aliases used by profile
-    /// configuration.
+    /// resolved members include the tool's upstream name. Disabled `hermes-*`
+    /// platform bundles and `posture` toolsets subtract only their non-core
+    /// delta, and the legacy `hermes` alias is ignored when disabled, mirroring
+    /// upstream `_apply_toolset_selection`. The `filesystem` toolset accepts the
+    /// legacy `file` and `fs` aliases used by profile configuration.
     pub fn filtered(&self, cfg: &ToolsetsConfig) -> Self {
         let mut filtered = Self::new();
         for (name, tool) in &self.tools {
@@ -659,7 +1074,7 @@ fn toolset_is_enabled(cfg: &ToolsetsConfig, tool_name: &str, actual: &str) -> bo
     if cfg
         .disabled
         .iter()
-        .any(|configured| toolset_matches(configured, tool_name, actual))
+        .any(|configured| toolset_disables(configured, tool_name, actual))
     {
         return false;
     }
@@ -668,6 +1083,32 @@ fn toolset_is_enabled(cfg: &ToolsetsConfig, tool_name: &str, actual: &str) -> bo
             .enabled
             .iter()
             .any(|configured| toolset_matches(configured, tool_name, actual))
+}
+
+/// Return `true` when a `disabled` entry subtracts the tool named `tool_name`.
+///
+/// Mirrors upstream `_apply_toolset_selection` with `disable=True`: `hermes-*`
+/// platform bundles and `posture` toolsets subtract only their non-core delta
+/// because they re-list the shared core tools without owning them, and the
+/// legacy `hermes` platform alias is unknown on the subtract side (it only
+/// expands when enabling). Every other name subtracts its full resolved member
+/// set.
+fn toolset_disables(configured: &str, tool_name: &str, actual: &str) -> bool {
+    let normalized = configured.trim().to_ascii_lowercase();
+    if normalized.is_empty() || normalized == "hermes" {
+        return false;
+    }
+    if normalized.starts_with("hermes-") || is_posture_toolset(&normalized) {
+        let delta = bundle_non_core_tools(&normalized);
+        return toolset_members_include(delta.iter().map(String::as_str), tool_name);
+    }
+    toolset_matches(configured, tool_name, actual)
+}
+
+/// Return `true` when `name` is an upstream `posture=True` toolset.
+fn is_posture_toolset(name: &str) -> bool {
+    let tables = upstream_definition_tables();
+    find_toolset_definition(&tables, name).is_some_and(|definition| definition.posture)
 }
 
 /// Normalize a configured or tool-declared toolset name to its canonical
@@ -689,11 +1130,19 @@ fn toolset_matches(configured: &str, tool_name: &str, actual: &str) -> bool {
     if !actual_canon.is_empty() && canonical_toolset_name(configured) == actual_canon {
         return true;
     }
-    upstream_toolset_members(configured).is_some_and(|members| {
-        members
-            .iter()
-            .any(|member| *member == tool_name || canonical_tool_name(member) == tool_name)
+    if let Some(members) = upstream_toolset_members(configured) {
+        return toolset_members_include(members.iter().copied(), tool_name);
+    }
+    resolve_toolset_members(configured).is_some_and(|members| {
+        toolset_members_include(members.iter().map(String::as_str), tool_name)
     })
+}
+
+fn toolset_members_include<'a>(
+    mut members: impl Iterator<Item = &'a str>,
+    tool_name: &str,
+) -> bool {
+    members.any(|member| member == tool_name || canonical_tool_name(member) == tool_name)
 }
 
 /// List configured toolset names that match no registered tool.
@@ -1080,6 +1529,331 @@ mod canonical_alias_tests {
                     vec!["web_fetch".to_owned(), "web_search".to_owned()],
                 ),
             ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod toolset_definition_tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    fn names(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn definition_table_contains_exactly_the_upstream_toolset_names() {
+        let expected = [
+            "bot_room",
+            "browser",
+            "catalog",
+            "clarify",
+            "code_execution",
+            "coding",
+            "computer_use",
+            "connections",
+            "context_engine",
+            "cronjob",
+            "debugging",
+            "delegation",
+            "desktop_ui",
+            "discord",
+            "discord_admin",
+            "file",
+            "hermes-acp",
+            "hermes-api-server",
+            "hermes-bluebubbles",
+            "hermes-cli",
+            "hermes-cron",
+            "hermes-discord",
+            "hermes-email",
+            "hermes-gateway",
+            "hermes-matrix",
+            "hermes-mattermost",
+            "hermes-signal",
+            "hermes-slack",
+            "hermes-sms",
+            "hermes-telegram",
+            "hermes-webhook",
+            "hermes-whatsapp",
+            "image_gen",
+            "kanban",
+            "memory",
+            "onboarding",
+            "project",
+            "safe",
+            "search",
+            "session_search",
+            "skills",
+            "terminal",
+            "todo",
+            "tts",
+            "video",
+            "video_gen",
+            "vision",
+            "web",
+            "x_search",
+        ];
+
+        assert_eq!(UPSTREAM_TOOLSET_DEFINITIONS.len(), 49);
+        assert_eq!(known_toolsets(), expected.to_vec());
+    }
+
+    #[test]
+    fn compatibility_subset_matches_full_resolution() {
+        for (name, expected) in UPSTREAM_TOOLSETS {
+            assert_eq!(
+                resolve_toolset_members(name),
+                Some(names(expected)),
+                "{name} compatibility members"
+            );
+        }
+    }
+
+    #[test]
+    fn aliases_unknown_names_and_empty_toolsets_resolve_cleanly() {
+        assert_eq!(
+            resolve_toolset_members("  HERMES "),
+            resolve_toolset_members("hermes-cli")
+        );
+        assert_eq!(
+            resolve_toolset_members("fs"),
+            resolve_toolset_members("file")
+        );
+        assert_eq!(
+            resolve_toolset_members("filesystem"),
+            resolve_toolset_members("file")
+        );
+        assert_eq!(
+            resolve_toolset_members("web_tools"),
+            resolve_toolset_members("web")
+        );
+        assert_eq!(
+            resolve_toolset_members("hermes-weixin"),
+            resolve_toolset_members("hermes-cli")
+        );
+        assert_eq!(
+            resolve_toolset_members("browser-cdp"),
+            Some(names(&["browser_cdp", "browser_dialog"]))
+        );
+        assert_eq!(resolve_toolset_members("context_engine"), Some(Vec::new()));
+        assert_eq!(resolve_toolset_members("unknown_toolset"), None);
+        assert_eq!(resolve_toolset_members("hermes-"), None);
+        assert_eq!(resolve_toolset_members("   "), None);
+        assert!(is_known_toolset("all"));
+        assert!(is_known_toolset("hermes"));
+        assert!(!is_known_toolset("unknown_toolset"));
+    }
+
+    #[test]
+    fn all_expands_only_unrestricted_toolsets() {
+        let all = resolve_toolset_members("all");
+        assert_eq!(all, resolve_toolset_members("*"));
+        let Some(members) = all else {
+            panic!("all must resolve");
+        };
+
+        assert_eq!(members.len(), 60);
+        assert!(members.contains(&"read_terminal".to_owned()));
+        assert!(!members.contains(&"setup_beat".to_owned()));
+        assert!(!members.contains(&"manage_catalog".to_owned()));
+        assert!(
+            members.windows(2).all(|pair| pair[0] < pair[1]),
+            "members must be sorted and unique"
+        );
+    }
+
+    #[test]
+    fn cyclic_includes_terminate_and_depth_limit_fails_closed() {
+        const CYCLIC: &[ToolsetDefinition] = &[
+            toolset("alpha", &["a"], &["beta"], &[]),
+            toolset("beta", &["b"], &["alpha"], &[]),
+        ];
+        const UNKNOWN_INCLUDE: &[ToolsetDefinition] =
+            &[toolset("alpha", &["a"], &["missing"], &[])];
+
+        let mut visited = BTreeSet::new();
+        let mut members = BTreeSet::new();
+        assert!(resolve_toolset_into(
+            &[CYCLIC],
+            "alpha",
+            &mut visited,
+            &mut members,
+            0
+        ));
+        assert_eq!(
+            members,
+            ["a".to_owned(), "b".to_owned()]
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+        );
+
+        let mut visited = BTreeSet::new();
+        let mut members = BTreeSet::new();
+        assert!(!resolve_toolset_into(
+            &[CYCLIC],
+            "alpha",
+            &mut visited,
+            &mut members,
+            MAX_TOOLSET_RESOLUTION_DEPTH + 1,
+        ));
+        assert_eq!(members, BTreeSet::new());
+
+        let mut visited = BTreeSet::new();
+        let mut members = BTreeSet::new();
+        assert!(resolve_toolset_into(
+            &[UNKNOWN_INCLUDE],
+            "alpha",
+            &mut visited,
+            &mut members,
+            0
+        ));
+        assert_eq!(
+            members,
+            ["a".to_owned()].into_iter().collect::<BTreeSet<_>>()
+        );
+    }
+}
+
+#[cfg(test)]
+mod toolset_selection_tests {
+    use std::sync::Arc;
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    struct SelectionTool {
+        name: &'static str,
+        toolset: &'static str,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for SelectionTool {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        fn description(&self) -> &str {
+            "Toolset selection probe."
+        }
+
+        fn toolset(&self) -> &str {
+            self.toolset
+        }
+
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+
+        async fn execute(&self, _args: Value, _ctx: &ToolContext) -> HermesResult<ToolResult> {
+            Ok(ToolResult::ok("probe"))
+        }
+    }
+
+    const PROBE_TOOLS: &[(&str, &str)] = &[
+        ("discord", "discord"),
+        ("discord_admin", "discord_admin"),
+        ("read_file", "filesystem"),
+        ("terminal", "terminal"),
+        ("todo_list", "planning"),
+        ("web_search", "web"),
+    ];
+
+    fn probe_registry() -> ToolRegistry {
+        let mut registry = ToolRegistry::new();
+        for &(name, toolset) in PROBE_TOOLS {
+            registry.register(Arc::new(SelectionTool { name, toolset }));
+        }
+        registry
+    }
+
+    fn configured(disabled: &[&str]) -> ToolsetsConfig {
+        ToolsetsConfig {
+            enabled: Vec::new(),
+            disabled: disabled.iter().map(|name| (*name).to_owned()).collect(),
+        }
+    }
+
+    fn owned(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn hermes_discord_disable_subtracts_only_the_non_core_delta() {
+        assert_eq!(
+            bundle_non_core_tools("hermes-discord"),
+            owned(&["discord", "discord_admin"])
+        );
+
+        let filtered = probe_registry().filtered(&configured(&["hermes-discord"]));
+        assert_eq!(
+            filtered.names(),
+            owned(&["read_file", "terminal", "todo_list", "web_search"])
+        );
+    }
+
+    #[test]
+    fn core_only_bundles_and_legacy_hermes_alias_preserve_core_tools() {
+        let registry = probe_registry();
+        for disabled in ["hermes-qqbot", "hermes-weixin", "hermes"] {
+            assert_eq!(
+                bundle_non_core_tools(disabled),
+                Vec::<String>::new(),
+                "{disabled} must carry no non-core delta"
+            );
+            assert_eq!(
+                registry.filtered(&configured(&[disabled])).names(),
+                registry.names(),
+                "disabled '{disabled}' must preserve every core tool"
+            );
+        }
+    }
+
+    #[test]
+    fn coding_posture_disable_subtracts_only_the_non_core_delta() {
+        // Upstream marks `coding` posture=True and routes it through
+        // bundle_non_core_tools on disable. Every coding tool is shared core,
+        // so `disabled: ["coding"]` must not strip terminal, read_file, etc.
+        assert_eq!(
+            bundle_non_core_tools("coding"),
+            Vec::<String>::new(),
+            "coding must carry no non-core delta"
+        );
+
+        let registry = probe_registry();
+        let filtered = registry.filtered(&configured(&["coding"]));
+        for core_tool in ["terminal", "read_file", "web_search", "todo_list"] {
+            assert!(
+                filtered.get(core_tool).is_some(),
+                "disabled 'coding' must preserve core tool '{core_tool}'"
+            );
+        }
+        assert_eq!(
+            filtered.names(),
+            registry.names(),
+            "disabled 'coding' must preserve every core tool"
+        );
+    }
+
+    #[test]
+    fn all_and_regular_toolsets_still_subtract_their_full_members() {
+        let registry = probe_registry();
+        assert_eq!(
+            registry.filtered(&configured(&["all"])).names(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            registry.filtered(&configured(&["web"])).names(),
+            owned(&[
+                "discord",
+                "discord_admin",
+                "read_file",
+                "terminal",
+                "todo_list"
+            ])
         );
     }
 }

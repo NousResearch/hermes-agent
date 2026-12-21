@@ -62,14 +62,14 @@ _ATTACHMENT_LOCATION = re.compile(
 _FENCE_LINE = re.compile(r"(?m)^ {0,3}(`{3,}|~{3,})([^\n]*)$")
 
 
-def shorten_attachment_text(text: str, *, native_images: bool) -> str:
+def shorten_attachment_text(text: str, *, native_images: int | None) -> str:
     if 'native-inputs' not in text:
         return text
     from gateway.session_ingress_media import native_inputs_root, short_media_path
     from terminal_backends.credential_files import to_agent_visible_cache_path
 
     def replace(match: re.Match) -> str:
-        if match['label'] == '[Image attached at: ' and not native_images:
+        if match['label'] == '[Image attached at: ' and (native_images is None or start + match.start() < native_images):
             return match[0]
         try:
             root = native_inputs_root()
@@ -102,18 +102,31 @@ def shorten_attachment_text(text: str, *, native_images: bool) -> str:
     return ''.join(pieces)
 
 
-def _paired_native_images(content: list) -> bool:
-    images = hints = 0
-    for part in content:
+def native_image_handles(content: list) -> list[tuple[int, int, str]]:
+    """Match the last N hint lines to N images, never counting sampled video frames.
+
+    Both native builders append the handles after the caption. Keep their part and text
+    offsets so a quoted copy of the same path earlier in the caption stays untouched.
+    """
+    images = 0
+    hints = []
+    for index, part in enumerate(content):
         if not isinstance(part, dict):
             continue
         if part.get('type') in _IMAGE_PART_TYPES:
             images += 1
-        elif isinstance(part.get('text'), str):
-            for line in part['text'].split('\n'):
-                images += bool(_MARKER_RE.match(line))
-                hints += bool(_HINT_RE.match(line))
-    return images >= hints > 0
+            continue
+        text = part.get('text')
+        if not isinstance(text, str):
+            continue
+        if text.startswith('[Video frames from ') and '\n' not in text and ' | ' in text:
+            break
+        offset = 0
+        for line in text.split('\n'):
+            if hint := _HINT_RE.match(line):
+                hints.append((index, offset, hint['ref']))
+            offset += len(line) + 1
+    return hints[-images:] if images else []
 
 
 def shorten_attachment_notes(messages: list[dict[str, Any]]) -> None:
@@ -123,15 +136,15 @@ def shorten_attachment_notes(messages: list[dict[str, Any]]) -> None:
             continue
         content = row.get('content')
         if isinstance(content, str) and 'native-inputs' in content:
-            row['content'] = shorten_attachment_text(content, native_images=_split_rebuilt_row(content) is not None)
+            row['content'] = shorten_attachment_text(content, native_images=0 if _split_rebuilt_row(content) else None)
         elif isinstance(content, list) and any(
             isinstance(p, dict) and isinstance(p.get('text'), str) and 'native-inputs' in p['text'] for p in content
         ):
             # As in replay, don't treat a pasted handle as an attachment without its media part.
-            paired = _paired_native_images(content)
+            paired = {i: start for i, start, _ in reversed(native_image_handles(content))}
             row['content'] = [
-                {**part, 'text': shorten_attachment_text(part['text'], native_images=paired)}
-                if isinstance(part, dict) and isinstance(part.get('text'), str) else part for part in content
+                {**part, 'text': shorten_attachment_text(part['text'], native_images=paired.get(i))}
+                if isinstance(part, dict) and isinstance(part.get('text'), str) else part for i, part in enumerate(content)
             ]
 
 

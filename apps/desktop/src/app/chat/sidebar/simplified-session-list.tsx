@@ -770,6 +770,13 @@ function StoredSessionRow({
   // focusable button, as in the classic sidebar: plugin decorations (`sessionRow.*`) sit in the row
   // beside that button, never inside it, so an interactive one stays a control of its own.
   // Both wear aria-current: the row for the selection rule, the button so Tab announces the page.
+  // Same 2px slack OverflowTip uses for sub-pixel rounding.
+  const truncatedTitle = () => {
+    const el = titleRef.current
+
+    return el && el.scrollWidth > el.clientWidth + 2 ? title : undefined
+  }
+
   const titleSpan = (
     <span
       className={revealing ? 'portal-session-title portal-title-reveal' : 'portal-session-title'}
@@ -814,7 +821,7 @@ function StoredSessionRow({
         noteSubagentPopoverPointer(event.currentTarget)
 
         if (popoverEligible) {
-          scheduleSubagentPopoverOpen({ anchorEl: event.currentTarget, popoverId, sessionId: row.id }, false)
+          scheduleSubagentPopoverOpen({ anchorEl: event.currentTarget, popoverId, sessionId: row.id, title: truncatedTitle() }, false)
         }
       }}
       onMouseLeave={event => {
@@ -879,7 +886,7 @@ function StoredSessionRow({
           }
 
           if (popoverEligible && rowRef.current) {
-            scheduleSubagentPopoverOpen({ anchorEl: rowRef.current, popoverId, sessionId: row.id }, true)
+            scheduleSubagentPopoverOpen({ anchorEl: rowRef.current, popoverId, sessionId: row.id, title: truncatedTitle() }, true)
           }
         }}
       >

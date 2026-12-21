@@ -1155,3 +1155,33 @@ def test_a_legacy_or_blank_title_falls_back_to_when_it_was(cal, portal):
     assert _push(portal, old, blank) == 2
     assert _cancelled_titles() == {f"old:{old['updated']}": _unavailable(cal.at(4)),
                                    f"blank:{blank['updated']}": _unavailable(cal.at(6))}
+
+
+def test_duplicate_push_copies_of_one_occurrence_never_name_the_series(cal, portal):
+    """The same occurrence delivered twice (one custom exception, two push copies of its revision) is
+    one event, never two siblings agreeing: its title stays its own, the series keeps its name."""
+    cal.set_series("daily", 1, count=5, every=24)
+    _tick()
+    custom = dict(cal.events["daily_49"], summary="Offsite edition", updated=cal.stamp())
+    cal.events["daily_49"] = custom
+    assert _push(portal, dict(custom), dict(custom)) == 1  # one row: both copies are one revision
+    stub = _sibling(cal, "daily", "daily_9", 9)
+    assert _push(portal, stub) == 1
+    assert _cancelled_titles() == {f"daily_9:{stub['updated']}": "Weekly"}
+
+
+def test_two_distinct_occurrences_of_one_revision_name_the_series(cal, portal):
+    """Two different regular occurrences pushed at one revision, agreeing, are the series' new name; a
+    conflict between distinct ones (another series) leaves it unknown, never a guess."""
+    cal.set_series("daily", 1, count=5, every=24)
+    cal.set_series("other", 2, count=5, every=24)
+    _tick()
+    updated = cal.stamp()
+    renamed = [dict(cal.events[k], summary="Standup v2", updated=updated) for k in ("daily_25", "daily_49")]
+    split = [dict(cal.events["other_26"], summary="A", updated=updated),
+             dict(cal.events["other_50"], summary="B", updated=updated)]
+    assert _push(portal, *renamed, *split) == 4
+    stubs = [_sibling(cal, "daily", "daily_9", 9), _sibling(cal, "other", "other_10", 10)]
+    assert _push(portal, *stubs) == 2
+    assert _cancelled_titles() == {f"daily_9:{stubs[0]['updated']}": "Standup v2",
+                                   f"other_10:{stubs[1]['updated']}": _unavailable(cal.at(10))}

@@ -90,3 +90,41 @@ def test_a_parked_result_whose_bot_chat_is_gone_goes_to_the_inbox_not_a_new_chat
     else:
         assert door == [] and filed["cron_weather_0"] is None
         assert filed["cron_weather_1"]["job_name"] == "Morning weather"
+
+
+def test_a_rerouted_parked_result_uses_the_ticks_live_adapters(monkeypatch):
+    """A parked result whose Bot Chat is gone falls back to, say, a relay-served home channel. Only
+    the gateway's live adapters reach that transport, so the drain hands the tick's adapters and
+    loop to the reroute's ``_deliver_result`` instead of a standalone send that can never arrive."""
+    import hashlib
+    from cron import jobs
+    from cron import scheduler as sched
+    from cron import scheduler_tick
+    from cron.bot_chat_legacy import defer
+    from hermes_constants import get_hermes_home
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+    from persistence_assembly import open_persistence, profile_scope
+
+    # The profile's store, which the drain waits for, holding this fire's run.
+    open_persistence(profile_scope()).sessions.create(NewSession(
+        session_id=SessionId("cron_weather_1"), source="cron", model_config={"cron_job_id": "weather"}))
+    job = dict(id="weather", name="Morning weather", deliver="bot-chat", prompt="Weather?")
+    monkeypatch.setattr(jobs, "get_job", lambda key: dict(job) if key == "weather" else None)
+    monkeypatch.setattr(mailbox, "find_canonical_live_owner", lambda home: {"session_id": ""})
+    monkeypatch.setattr(mailbox, "_bot_chat_tip", lambda home: "")
+    monkeypatch.setattr(mailbox, "read_delivery_result", lambda home, key: None)
+    monkeypatch.setattr("cron.bot_chat_fallback.fallback_deliver", lambda fired, resolve: "relay:home")
+    sends = []
+    monkeypatch.setattr(delivery, "_deliver_result", lambda fired, content, adapters=None, loop=None, *,
+                        for_failure=False: sends.append((fired["deliver"], adapters, loop)))
+    monkeypatch.setattr("cron.bot_chat_legacy._settle_parked", lambda record, fired: None)
+    monkeypatch.setattr("cron.scheduler_authority.reconcile_pending", lambda **kw: None)
+    monkeypatch.setattr(sched, "_maybe_reap_dead_owners", lambda: None)
+    key = hashlib.sha256(b"weather/run-1").hexdigest()
+    defer(key, dict(job, execution_id="run-1"), "Sunny, 21C.", get_hermes_home().resolve(), for_failure=False)
+    adapters, loop = {"relay": object()}, object()
+
+    scheduler_tick._pre_dispatch_housekeeping(sched, False, adapters, loop)
+
+    assert sends == [("relay:home", adapters, loop)]

@@ -1114,6 +1114,25 @@ function trySymlink(target: string, link: string, type?: 'dir' | 'file' | 'junct
   }
 }
 
+test('automatic text previews respect a home-relative workspace', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-home-'))
+  const homeDir = vi.spyOn(os, 'homedir').mockReturnValue(home)
+  try {
+    const page = path.join(home, 'project', 'card.html')
+    fs.mkdirSync(path.dirname(page))
+    fs.writeFileSync(page, 'inside')
+    fs.writeFileSync(path.join(home, 'other.html'), 'outside')
+
+    const options = { workspaceRoot: '~/project' }
+    const file = await resolveReadableFileForIpc('~/project/card.html', options)
+    assert.equal(file.realPath, await fs.promises.realpath(page))
+    await rejectsWithCode(resolveReadableFileForIpc('~/other.html', options), 'EACCES')
+  } finally {
+    homeDir.mockRestore()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('automatic text previews follow links only within the resolved workspace', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-workspace-'))
   const root = path.join(dir, 'work')

@@ -985,7 +985,7 @@ async function resolveReadableFileForIpc(
   const file = await validateReadableResolvedPathForIpc(resolvedPath, options)
 
   if (options.workspaceRoot !== undefined) {
-    const root = await fs.promises.realpath(options.workspaceRoot)
+    const root = await fs.promises.realpath(resolveRequestedPathForIpc(options.workspaceRoot, { purpose }))
     if (!file.realPath.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) {
       throw ipcPathError('EACCES', 'Text preview is outside the workspace.')
     }

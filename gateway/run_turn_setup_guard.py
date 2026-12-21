@@ -318,7 +318,7 @@ async def save_unsaved_touch(runner: Any, event: Any, *, wait: bool) -> None:
         try:
             await run_store_setup(runner, runner.async_session_store._save_entry, key)
         except Exception as exc:
-            logger.warning("Could not persist the activity touch for %s: %s", key, exc)
+            logger.warning("Could not persist the activity touch for %s: %s", key, exc, exc_info=True)
     if wait:
         await _save()
     else:

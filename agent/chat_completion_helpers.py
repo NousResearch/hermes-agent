@@ -54,7 +54,7 @@ from agent.message_sanitization import (
 from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_reasoning_fields,
     separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
-from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
+from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated, mark_anthropic_cut, mark_chat_cut
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from agent.codex_persistent_turn import apply_codex_persistent_turn
 from agent.codex_responses_adapter import classify_responses_route, downgrade_persistent_reasoning_for_toolless_request
@@ -3102,8 +3102,7 @@ class _StreamingCall(StreamingWaitMonitor):
             refusal_parts=refusal_parts)
         carriers.apply(response)
         if runaway:
-            # Cut, not finished: the length path ends the turn on this mark instead of continuing.
-            response._runaway_repetition = True
+            mark_chat_cut(response, runaway, delta, content_parts, tool_calls_acc, refusal_parts)
         return response
 
     def _log_runaway_cut(self, channel: str) -> None:
@@ -3369,7 +3368,7 @@ class _StreamingCall(StreamingWaitMonitor):
             # No message_stop, so no final message: the SDK's snapshot is what streamed so far.
             message = accumulator.response(_stream_context["stream"].current_message_snapshot)
             message.stop_reason = "max_tokens"
-            message._runaway_repetition = True  # same hand-off as the chat_completions wire
+            mark_anthropic_cut(message, runaway, has_tool_use)
             return message
         if base_final_message is not None:
             self._check_anthropic_message(base_final_message, tool_drop=False)

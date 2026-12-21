@@ -81,8 +81,11 @@ def spies(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr("agent.delegated_mcp_scope.issue_lease", issue)
     monkeypatch.setattr("agent.delegated_mcp_scope.revoke_lease", revoke)
     monkeypatch.setattr("agent.turn_finalizer._invoke_hook_safely", hook)
-    monkeypatch.setattr("agent.turn_finalizer.finalize_turn", finalize)
+    # Patch conversation_loop first: importing it binds turn_finalizer.finalize_turn, so patching
+    # turn_finalizer first would leave the fresh module (and monkeypatch's saved old value) holding
+    # this stub past teardown.
     monkeypatch.setattr("agent.conversation_loop.finalize_turn", finalize)
+    monkeypatch.setattr("agent.turn_finalizer.finalize_turn", finalize)
     return SimpleNamespace(
         issued=issued,
         revoked=revoked,

@@ -424,9 +424,10 @@ def test_derive_caller_kind_matrix(monkeypatch):
 
     def _cron():
         from cron.execution_identity import CronExecution, _BoundCronExecution, _CURRENT
+        from hermes_constants import hermes_home_key
 
         execution = CronExecution("job", "name", "exec", "builtin", None, None, "default")
-        _CURRENT.set(_BoundCronExecution(execution, {}))
+        _CURRENT.set(_BoundCronExecution(execution, {}, hermes_home_key()))
 
     assert _run(_Agent("sess-1"), _cron) == "cron"
 

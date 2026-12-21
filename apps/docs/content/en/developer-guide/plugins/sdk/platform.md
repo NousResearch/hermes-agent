@@ -30,7 +30,7 @@ Attachment(path: str, mime_type: str, text_inlined: bool | None = None)
 `from hermes_sdk.platform import ButtonHandler`
 
 ```python
-ButtonHandler = Callable[[Services, ButtonPress], str | None | Awaitable[str | None]]
+ButtonHandler = Callable[[Services, 'ButtonPress'], str | None | Awaitable[str | None]]
 ```
 
 See [`Services`](./services.md#services), [`ButtonPress`](./platform.md#button-press).
@@ -343,7 +343,7 @@ CardAdapter.supports_exec_approval_buttons() -> bool
 Interactive exec-approval prompt; a press resolves via `approval.gate.resolve_gateway_approval`. Text and choice set are shared; adapters render them natively in `_send_exec_approval_prompt`. A preview that cannot hold the whole command is preceded by the full command; when that cannot be sent, the card offers Deny only — nobody approves a command they could not read.
 
 ```python
-CardAdapter.send_exec_approval(chat_id: str, command: str, session_key: str, description: Optional[str] = None, metadata: Optional[dict[str, Any]] = None, allow_permanent: bool = True, allow_session: bool = True, smart_denied: bool = False, request_id: Optional[str] = None) -> SendResult
+CardAdapter.send_exec_approval(chat_id: str, command: str, session_key: str, description: Optional[str] = None, metadata: Optional[dict[str, Any]] = None, allow_permanent: bool = True, allow_session: bool = True, smart_denied: bool = False, request_id: Optional[str] = None, audience: str = '') -> SendResult
 ```
 
 ### CardAdapter.send_slash_confirm [#card-adapter-send-slash-confirm]
@@ -1241,7 +1241,7 @@ PluginAdapter.supports_exec_approval_buttons() -> bool
 Interactive exec-approval prompt; a press resolves via `approval.gate.resolve_gateway_approval`. Text and choice set are shared; adapters render them natively in `_send_exec_approval_prompt`. A preview that cannot hold the whole command is preceded by the full command; when that cannot be sent, the card offers Deny only — nobody approves a command they could not read.
 
 ```python
-PluginAdapter.send_exec_approval(chat_id: str, command: str, session_key: str, description: Optional[str] = None, metadata: Optional[dict[str, Any]] = None, allow_permanent: bool = True, allow_session: bool = True, smart_denied: bool = False, request_id: Optional[str] = None) -> SendResult
+PluginAdapter.send_exec_approval(chat_id: str, command: str, session_key: str, description: Optional[str] = None, metadata: Optional[dict[str, Any]] = None, allow_permanent: bool = True, allow_session: bool = True, smart_denied: bool = False, request_id: Optional[str] = None, audience: str = '') -> SendResult
 ```
 
 ### PluginAdapter.send_slash_confirm [#plugin-adapter-send-slash-confirm]
@@ -1682,7 +1682,7 @@ ReportFailure.__call__(reason: str, *, retryable: bool) -> None
 `from hermes_sdk.platform import RouteHandler`
 
 ```python
-RouteHandler = Callable[[Services, RouteRequest], RouteResponse | Awaitable[RouteResponse]]
+RouteHandler = Callable[[Services, 'RouteRequest'], 'RouteResponse | Awaitable[RouteResponse]']
 ```
 
 See [`Services`](./services.md#services), [`RouteRequest`](./platform.md#route-request), [`RouteResponse`](./platform.md#route-response).

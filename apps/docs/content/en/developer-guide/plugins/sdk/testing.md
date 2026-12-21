@@ -217,10 +217,10 @@ Test code can examine the recorded posts, injected turns and model calls after a
 `from hermes_sdk.testing import FakeServices`
 
 ```python
-FakeServices(*, settings: Mapping[str, object] | FakeSettings | None = None, secrets: Mapping[str, str] | FakeSecrets | None = None, session_id: str = '', cwd: str | Path | None = None, surface: str = 'test', llm: FakeLlm | None = None, redaction: FakeRedaction | None = None, policy: FakePolicy | None = None, oauth: FakeOAuth | None = None, providers: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(), profile_home: str | Path | None = None, profile: str = 'default', process_role: ProcessRole = 'cli', session: FakeSession | None = None, http: HttpService | None = None, sessions: SessionReader | None = None, models: ModelFacts | None = None, backends: Backends | None = None, tools: ToolsService | None = None, cron: CronService | None = None, mcp: McpService | None = None, host_settings: HostSettings | None = None, media: MediaService | None = None, inventory: Callable[[], PluginInventory] = _offline, skills: tuple[SkillInfo, ...] = ())
+FakeServices(*, settings: Mapping[str, object] | FakeSettings | None = None, secrets: Mapping[str, str] | FakeSecrets | None = None, state: Mapping[str, object] | FakeState | None = None, session_id: str = '', cwd: str | Path | None = None, surface: str = 'test', llm: FakeLlm | None = None, redaction: FakeRedaction | None = None, policy: FakePolicy | None = None, oauth: FakeOAuth | None = None, providers: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(), profile_home: str | Path | None = None, profile: str = 'default', process_role: ProcessRole = 'cli', session: FakeSession | None = None, http: HttpService | None = None, sessions: SessionReader | None = None, models: ModelFacts | None = None, backends: Backends | None = None, tools: ToolsService | None = None, cron: CronService | None = None, mcp: McpService | None = None, host_settings: HostSettings | None = None, media: MediaService | None = None, inventory: Callable[[], PluginInventory] = _offline, skills: tuple[SkillInfo, ...] = ())
 ```
 
-See [`FakeSettings`](./testing.md#fake-settings), [`FakeSecrets`](./testing.md#fake-secrets), [`FakeLlm`](./testing.md#fake-llm), [`FakeRedaction`](./testing.md#fake-redaction), [`FakePolicy`](./testing.md#fake-policy), [`FakeOAuth`](./testing.md#fake-oauth), [`ProcessRole`](./services.md#process-role), [`FakeSession`](./testing.md#fake-session), [`HttpService`](./services.md#http-service), [`SessionReader`](./services.md#session-reader), [`ModelFacts`](./models.md#model-facts), [`Backends`](./services.md#backends), [`ToolsService`](./services.md#tools-service), [`CronService`](./services.md#cron-service), [`McpService`](./services.md#mcp-service), [`HostSettings`](./services.md#host-settings), [`MediaService`](./services.md#media-service), [`PluginInventory`](./services.md#plugin-inventory), [`SkillInfo`](./services.md#skill-info).
+See [`FakeSettings`](./testing.md#fake-settings), [`FakeSecrets`](./testing.md#fake-secrets), [`FakeState`](./testing.md#fake-state), [`FakeLlm`](./testing.md#fake-llm), [`FakeRedaction`](./testing.md#fake-redaction), [`FakePolicy`](./testing.md#fake-policy), [`FakeOAuth`](./testing.md#fake-oauth), [`ProcessRole`](./services.md#process-role), [`FakeSession`](./testing.md#fake-session), [`HttpService`](./services.md#http-service), [`SessionReader`](./services.md#session-reader), [`ModelFacts`](./models.md#model-facts), [`Backends`](./services.md#backends), [`ToolsService`](./services.md#tools-service), [`CronService`](./services.md#cron-service), [`McpService`](./services.md#mcp-service), [`HostSettings`](./services.md#host-settings), [`MediaService`](./services.md#media-service), [`PluginInventory`](./services.md#plugin-inventory), [`SkillInfo`](./services.md#skill-info).
 
 ### FakeServices.disposed [#fake-services-disposed]
 
@@ -344,7 +344,7 @@ FakeSettings.provider(family: str, name: str, key: str, default: object = None) 
 
 ## FakeState [#fake-state]
 
-Standalone JSON store. Plugins that write files should use `Services.data_dir` instead.
+In-memory `StateService` storing JSON values.
 
 `from hermes_sdk.testing import FakeState`
 

@@ -66,9 +66,10 @@ from .services import (
     SessionService,
     SettingsService,
     SetupContext,
+    StateService,
 )
 
-API_VERSION: str = "1.0"
+API_VERSION: str = "0.1.0-beta"
 """Version of the Python plugin API, independent of the Hermes release and plugin manifest version."""
 
 __all__ = [
@@ -122,6 +123,7 @@ __all__ = [
     "SettingsService",
     "SetupContext",
     "SkillInfo",
+    "StateService",
     "ToolCall",
     "ToolError",
     "ToolParams",

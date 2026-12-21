@@ -10,7 +10,7 @@ import pytest
 
 from cron.blueprint_catalog import AutomationBlueprint, BlueprintSlot, fill_blueprint, get_blueprint
 from cron.execution_identity import enter_cron_execution, exit_cron_execution
-from cron.jobs import create_job, load_jobs, update_job
+from cron.jobs import create_job, load_jobs
 from hermes_cli import plugins
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from hermes_sdk import Plugin
@@ -123,8 +123,7 @@ def test_blueprint_declarations_refuse_malformed_input() -> None:
 def test_blueprints_and_owned_cron_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     _home_with_plugins(tmp_path, monkeypatch, {"jobber": _PLUGIN, "broken": _BROKEN}, isolation=mode)
     users = create_job(prompt="water the plants", schedule="1h", name="plants")
-    rivals = create_job(prompt="rival digest", schedule="1h", name="rival")
-    update_job(rivals["id"], {"owner_plugin": "rival"})
+    rivals = create_job(prompt="rival digest", schedule="1h", name="rival", owner_plugin="rival")
     manager = plugins.get_plugin_manager()
     manager.discover_and_load(force=True)
     try:

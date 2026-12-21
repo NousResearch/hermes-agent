@@ -240,6 +240,9 @@ def test_tool_uses_speech_lists_the_profile_and_sees_its_cron_run(
 def test_model_storage_uses_the_package_id_in_the_serving_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
+    from hermes_cli.version_info import _reset_version_info_cache
+
+    _reset_version_info_cache()
     home = _home_with_plugins(tmp_path, monkeypatch, {"sample-model": _MODEL}, isolation=mode)
     (home / "plugins" / "sample-model" / "plugin.yaml").write_text(
         "name: sample-model\nkind: model-provider\nrequires_env: [LISTING_VARIANT]\n"

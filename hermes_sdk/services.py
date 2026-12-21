@@ -74,6 +74,7 @@ __all__ = [
     "SkillInfo",
     "SpeechAudio",
     "SpeechSettings",
+    "StateService",
     "ToolsService",
     "Transcript",
 ]
@@ -156,6 +157,29 @@ class HostSettings(Protocol):
         Any other key raises `ValueError`.
         """
         ...
+
+
+class StateService(Protocol):
+    """Read, write and delete durable JSON key/value state owned by this plugin."""
+
+    def get(self, key: str, default: object = None) -> object: ...
+    def set(self, key: str, value: object) -> None: ...
+    def delete(self, key: str) -> None: ...
+
+
+class _UnavailableState:
+    def get(self, key: str, default: object = None) -> object:
+        raise RuntimeError("state service is unavailable")
+
+    def set(self, key: str, value: object) -> None:
+        raise RuntimeError("state service is unavailable")
+
+    def delete(self, key: str) -> None:
+        raise RuntimeError("state service is unavailable")
+
+
+def _unavailable_state() -> StateService:
+    return _UnavailableState()
 
 
 class SettingsService(Protocol):
@@ -904,6 +928,7 @@ class Services:
     mcp: McpService
     host_settings: HostSettings
     _skills: Callable[[], tuple[SkillInfo, ...]] = field(repr=False)
+    state: StateService = field(default_factory=_unavailable_state, kw_only=True)
 
     @property
     def media(self) -> MediaService:

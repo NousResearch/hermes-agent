@@ -65,13 +65,25 @@ class Wrapper:
     callback: Callable[..., object]
 
 
+def _cli_dest(arg: CliArgument) -> str:
+    return arg.name.removeprefix("--").replace("-", "_")
+
+
 def _check_cli_tree(items: tuple[Extension, ...]) -> None:
     commands = [item for item in items if isinstance(item, CliCommand)]
     for command in commands:
-        if any(not arg.name.startswith("--") for arg in command.arguments) and any(
-            other.name.startswith(command.name + " ") for other in commands
-        ):
+        children = [other for other in commands if other.name.startswith(command.name + " ")]
+        if not children:
+            continue
+        if any(not arg.name.startswith("--") for arg in command.arguments):
             raise ValueError(f"{command.name}: a command with subcommands cannot take positional arguments")
+        parent_dests = {_cli_dest(arg) for arg in command.arguments}
+        for child in children:
+            for arg in child.arguments:
+                if _cli_dest(arg) in parent_dests:
+                    raise ValueError(
+                        f"{child.name}: {arg.name} repeats an argument of a parent command ({command.name})"
+                    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,9 +281,7 @@ class Plugin:
                 raise TypeError(
                     "CLI commands must return a string or None synchronously"
                 )
-            if len(
-                {a.name.removeprefix("--").replace("-", "_") for a in arguments}
-            ) != len(arguments):
+            if len({_cli_dest(a) for a in arguments}) != len(arguments):
                 raise ValueError("Duplicate CLI arguments")
             self._add(
                 CliCommand(
@@ -633,35 +643,51 @@ class Plugin:
 
         return declare
 
+    @staticmethod
+    def _owns_tool(item: Tool, callback: Callable[..., object]) -> bool:
+        return (
+            item.function is callback
+            or item.available is callback
+            or getattr(item.available, "__wrapped__", None) is callback
+        )
+
+    @staticmethod
+    def _owns_surface(item: surface.Surface, callback: Callable[..., object]) -> bool:
+        return (
+            (isinstance(item, surface.ApprovalTransport) and item.present is callback)
+            or (
+                isinstance(item, surface.SystemPromptSection)
+                and item.content is callback
+            )
+            or (isinstance(item, surface.SessionEnv) and item.resolver is callback)
+        )
+
     def owns(self, callback: Callable[..., object]) -> bool:
         """Whether this callback is already part of the declaration."""
-        return (
-            self._setup is callback
-            or self._memory is callback
-            or any(factory is callback for factory in (*self._speech, *self._factories))
-            or any(p._owns(callback) for p in self._platforms.values())
-            or any(e.callback is callback for e in self._endpoints.values())
-            or any(
-                isinstance(item, (SlashCommand, CliCommand, Rpc))
-                and item.callback is callback
-                for item in self.extensions
-            )
-            or any(t.function is callback for t in self._tools.values())
-            or any(item.callback is callback for item in self._subscriptions)
-            or any(item.callback is callback for item in self._wrappers)
-            or any(
-                (
-                    isinstance(item, surface.ApprovalTransport)
-                    and item.present is callback
-                )
-                or (
-                    isinstance(item, surface.SystemPromptSection)
-                    and item.content is callback
-                )
-                or (isinstance(item, surface.SessionEnv) and item.resolver is callback)
-                for item in self._surfaces
-            )
-        )
+        if self._setup is callback or self._memory is callback:
+            return True
+        if any(
+            factory is callback
+            for factory in (*self._models, *self._speech, *self._factories)
+        ):
+            return True
+        if any(p._owns(callback) for p in self._platforms.values()):
+            return True
+        if any(e.callback is callback for e in self._endpoints.values()):
+            return True
+        if any(
+            isinstance(item, (SlashCommand, CliCommand, Rpc, IdleTask))
+            and item.callback is callback
+            for item in self.extensions
+        ):
+            return True
+        if any(self._owns_tool(item, callback) for item in self._tools.values()):
+            return True
+        if any(
+            item.callback is callback for item in (*self._subscriptions, *self._wrappers)
+        ):
+            return True
+        return any(self._owns_surface(item, callback) for item in self._surfaces)
 
     def declarations(self) -> dict[str, list[str]]:
         """Names to publish with the package, independent of current availability."""

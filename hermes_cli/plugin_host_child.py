@@ -391,9 +391,10 @@ class HostRuntime:
 
     def _host_callable_proxy(self, ref: dict) -> Callable[..., Any]:
         """A host-side callable that arrived inside a call's arguments (``notice_callback``): calling
-        it sends ``host_invoke`` back to the parent. A ref the parent has since released (the next
-        turn's callback replaced it) no-ops, the same as a notice sink that is gone."""
+        it sends ``host_invoke`` back to the parent. A weakly-held ref (positive id) the parent has
+        since released no-ops; a scoped continuation (negative id, e.g. ``next_call``) raises."""
         ref_id, async_ref = int(ref["__callable__"]), bool(ref.get("async"))
+        is_continuation = ref_id < 0 or ref.get("name") in {"next_call", "cli_echo", "cli_wait"}
 
         def invoke(*args: Any, **kwargs: Any) -> Any:
             try:
@@ -401,6 +402,8 @@ class HostRuntime:
                                                                 "args": encode(list(args)),
                                                                 "kwargs": encode(dict(kwargs))}), None)
             except HostCallableReleased:
+                if is_continuation:
+                    raise
                 logger.debug("plugin host callable %s was released; dropping the call", ref.get("name"))
                 return None
 
@@ -488,16 +491,17 @@ class HostRuntime:
         request = serving_request()
         if request is None:
             raise RuntimeError("Missing provider request")
+        with self._profile_lock:
+            profiles = self.profiles.get(key)
+            if profiles is None:
+                captured = capture_profiles(*key, read_secret=self._profile_secret,
+                                            host=_RelayedModelHost(self._profile_fact))
+                profiles = self.profiles[key] = {p.name: p for p in captured}
+        # Bind secret reader and model host AFTER capture_profiles so factories cannot capture caller secrets.
         self._profile_readers[request] = self._host_callable_proxy({"__callable__": params["secret_reader"]})
         self._profile_facts[request] = {str(name): self._host_callable_proxy({"__callable__": ref})
                                         for name, ref in params["model_host"].items()}
         try:
-            with self._profile_lock:
-                profiles = self.profiles.get(key)
-                if profiles is None:
-                    captured = capture_profiles(*key, read_secret=self._profile_secret,
-                                                host=_RelayedModelHost(self._profile_fact))
-                    profiles = self.profiles[key] = {p.name: p for p in captured}
             from hermes_cli.plugin_host_profiles import wire_result
             attr = str(params["attr"])
             target = getattr(profiles[str(params["profile"])], attr)

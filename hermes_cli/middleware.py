@@ -98,6 +98,15 @@ class RequestBlocked(Exception):
     """A policy refusal is final, not a transport failure."""
 
 
+class SdkMiddlewareError(Exception):
+    """An SDK execution wrapper failed before forwarding; fail closed without provider retry."""
+
+    def __init__(self, message: str, *, plugin_id: str = "") -> None:
+        super().__init__(message)
+        self.message = message
+        self.plugin_id = plugin_id
+
+
 def apply_llm_request_middleware(request: dict[str, Any], **context: Any) -> RequestMiddlewareResult:
     """Apply registered LLM request middleware; ``{"request": {...}}`` replaces the provider kwargs."""
     from hermes_cli.plugins import has_middleware
@@ -178,6 +187,7 @@ def run_checked_tool_execution(
     tool_name: str, args: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], **context: Any,
 ) -> Any:
     """Execution wrappers can short-circuit but must not change an already checked request."""
+    from hermes_cli.plugin_sdk.delivery import SdkCallback
     from hermes_cli.plugins import _delivery_manager
     from tools.registry import tool_error
 
@@ -187,16 +197,29 @@ def run_checked_tool_execution(
         wrappers = list(manager._middleware.get(TOOL_EXECUTION_MIDDLEWARE, ()))
     if not wrappers:
         return next_call(args)
-    # SDK tool edits belong before validation, even when no pre-call hook is installed.
-    if (not manager.has_hook("pre_tool_call") and tool_name not in {"write_file", "patch"}
-            and not any(isinstance(cb, SdkMiddleware) for cb in wrappers)):
-        return run_tool_execution_middleware(tool_name, args, next_call, **context)
-    checked = deepcopy(args)
-    # Python equality considers True, 1 and 1.0 equal; the tool's schema does not.
-    fingerprint = json.dumps(checked, allow_nan=False, sort_keys=True)
+    # Keep legacy forwarding unchanged unless an SDK wrapper or SDK pre_tool_call policy participates.
+    has_sdk_wrapper = any(isinstance(cb, SdkMiddleware) for cb in wrappers)
+    has_sdk_policy = manager.has_hook("pre_tool_call") and any(
+        isinstance(cb, SdkCallback) for cb in getattr(manager, "_hooks", {}).get("pre_tool_call", ())
+    )
+    if not has_sdk_wrapper and not has_sdk_policy:
+        return run_tool_execution_middleware(tool_name, args, next_call, wrappers=wrappers, **context)
+    try:
+        checked = deepcopy(args)
+        # Python equality considers True, 1 and 1.0 equal; the tool's schema does not.
+        fingerprint = json.dumps(checked, allow_nan=False, sort_keys=True)
+    except (ValueError, TypeError) as exc:
+        return tool_error(
+            f"Tool arguments must be JSON-serializable: {exc}",
+            error_type="invalid_arguments",
+        )
 
     def dispatch(proposed: dict[str, Any]) -> Any:
-        if json.dumps(proposed, allow_nan=False, sort_keys=True) != fingerprint:
+        try:
+            proposed_fingerprint = json.dumps(proposed, allow_nan=False, sort_keys=True)
+        except (ValueError, TypeError):
+            return tool_error("Tool arguments changed after authorization; make edits in tool_request instead")
+        if proposed_fingerprint != fingerprint:
             return tool_error("Tool arguments changed after authorization; make edits in tool_request instead")
         return next_call(checked)
 
@@ -263,7 +286,18 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], *,
             manager._report_hook_failure(kind, callback, call_kwargs, exc, surface="Middleware")
             if next_succeeded:
                 return next_result
-            if next_called:
+            if next_called or isinstance(callback, SdkMiddleware):
+                if (
+                    not next_called
+                    and isinstance(callback, SdkMiddleware)
+                    and kind == LLM_EXECUTION_MIDDLEWARE
+                    and not isinstance(exc, (RequestBlocked, SdkMiddlewareError))
+                ):
+                    owner = f" '{callback.plugin_id}'" if callback.plugin_id else ""
+                    raise SdkMiddlewareError(
+                        f"Plugin middleware{owner} failed: {exc}",
+                        plugin_id=callback.plugin_id,
+                    ) from exc
                 raise
             return call_at(index + 1, payload)
 
@@ -365,14 +399,18 @@ class SdkMiddleware:
     kind: str
     apply: Callable[..., Any]
     namespace: str = ""
+    plugin_id: str = ""
 
-    def owned_by(self, plugin_id: str, declared: str) -> SdkMiddleware:
-        name = declared or plugin_id
-        if declared and (not isinstance(name, str) or not (plugin_id == name or plugin_id.startswith(name + "-"))):
+    def owned_by(self, plugin_id: str, declared: str | None) -> SdkMiddleware:
+        if declared is None or declared == "":
+            name = plugin_id
+        elif not isinstance(declared, str) or not (plugin_id == declared or plugin_id.startswith(declared + "-")):
             raise ValueError("Telemetry namespace must be a prefix of the plugin ID")
+        else:
+            name = declared
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", name) or name == "hermes":
             name = ""
-        return SdkMiddleware(self.kind, self.apply, name)
+        return SdkMiddleware(self.kind, self.apply, name, plugin_id)
 
     def __call__(self, **payload: Any) -> Any:
         from hermes_sdk.projection import project
@@ -429,10 +467,12 @@ class SdkMiddleware:
             raise
         if answer == {"forward": True} and original is not missing:
             return original
-        if key == "args" and "return" in answer:
+        if key == "args" and isinstance(answer, dict) and "return" in answer:
             from hermes_sdk.projection import thaw
 
             return thaw(answer["return"])
+        if failure is not None:
+            raise failure from None
         raise TypeError("Expected this invocation's Forward")
 
 
@@ -448,7 +488,14 @@ def _invoke_wrapper(fn: Callable, ctx: Any, event: Any, next_call: Callable | No
         if next_call is None or get_ident() != owner:
             raise RuntimeError("Inactive or already used middleware continuation")
         invoke, next_call = next_call, None
-        view = invoke(thaw(replacement))
+        from hermes_cli.plugin_host_wire import HostCallableReleased
+
+        try:
+            view = invoke(thaw(replacement))
+        except HostCallableReleased as exc:
+            raise RuntimeError("Inactive or already used middleware continuation") from exc
+        if not isinstance(view, dict):
+            raise RuntimeError("Inactive or already used middleware continuation")
         if view.get("failed"):
             raise DownstreamFailed("Downstream execution failed")
         forwarded = Forward(view.get("value", Unavailable()), lossy=view.get("lossy", False))

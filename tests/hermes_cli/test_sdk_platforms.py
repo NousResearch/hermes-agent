@@ -223,7 +223,7 @@ def test_each_adapter_owns_a_card_transport_until_it_is_dropped(install, mode):
 def test_public_sdk_version_and_transport_api() -> None:
     from hermes_sdk import API_VERSION, Plugin, platform
 
-    assert API_VERSION == "1.0"
+    assert API_VERSION == "0.1.0-beta"
 
     assert callable(Plugin.platform) and not hasattr(Plugin, "platform_handler")
     assert not any(hasattr(platform, name) for name in ("DirectMessage", "GraphNotification", "PlatformHandler"))

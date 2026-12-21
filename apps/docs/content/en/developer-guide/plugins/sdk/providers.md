@@ -756,7 +756,8 @@ Lifecycle: `start()` before first use, `stop()` at shutdown. Pointer/keyboard ac
 `from hermes_sdk.providers import ComputerUseBackend`
 
 ```python
-class ComputerUseBackend(ABC): ...
+class ComputerUseBackend(ABC):
+    input_fence: Optional[Callable[[], None]] = None
 ```
 
 ### ComputerUseBackend.input_target [#computer-use-backend-input-target]
@@ -1689,7 +1690,7 @@ VideoGenProvider.default_model() -> Optional[str]
 
 ### VideoGenProvider.capabilities [#video-gen-provider-capabilities]
 
-Supported features (keys below, all optional) used for soft validation, capability-gated params in the dynamic `video_generate` schema, and the picker. Default fails closed: text-only, no optional features. Optional `description_notes` (list of str) are appended to the `video_generate` description as `- <note>` lines, for backend-specific usage the model needs. Optional `supports_end_image` (bool) and `camera_motions` (list of str, the accepted values) advertise the `end_image_url` / `camera_motion` kwargs; a provider may repeat them per model in `list_models` entries. Optional `accepts_local_image_paths` (bool): `generate` takes local file paths for its image inputs itself, so `video_generate` hands them over un-inlined. Reference counts `max_reference_images` / `max_reference_videos` / `max_reference_audios` (0 = not taken) advertise the `reference_*_urls` lists for the selected model and route, and `min_reference_images` a required minimum; `video_generate` refuses lists the provider does not advertise instead of dropping them. Reference videos and audio reach `generate` as given (URL, `data:` URL or local path): a provider advertising them resolves local files itself.
+Supported features (keys below, all optional) used for soft validation, capability-gated params in the dynamic `video_generate` schema, and the picker. Default fails closed: text-only, no optional features. Optional `description_notes` (list of str) are appended to the `video_generate` description as `- <note>` lines, for backend-specific usage the model needs. Optional `supports_end_image` (bool) and `camera_motions` (list of str, the accepted values) advertise the `end_image_url` / `camera_motion` kwargs; a provider may repeat them per model in `list_models` entries. Optional `accepts_local_image_paths` (bool): `generate` takes local file paths for its image inputs itself, so `video_generate` hands them over un-inlined. Reference counts `max_reference_images` / `max_reference_videos` / `max_reference_audios` (0 = not taken) advertise the `reference_*_urls` lists for the selected model and route, and `min_reference_images` a required minimum; `video_generate` refuses lists the provider does not advertise instead of dropping them. Reference videos and audio reach `generate` as given (URL, `data:` URL or local path): a provider advertising them resolves local files itself. Optional `model_options` (name -> JSON schema) advertises model-specific options the tool nests under its `model_options` object and passes to `generate` as a dict; `model_options_media` (reference list -> count) widens a reference list's bound when `model_options.elements` is given (element media are named by index into the flat reference lists, so they stay on the guarded path).
 
 ```python
 VideoGenProvider.capabilities() -> dict[str, Any]
@@ -1697,7 +1698,7 @@ VideoGenProvider.capabilities() -> dict[str, Any]
 
 ### VideoGenProvider.generate [#video-gen-provider-generate]
 
-Generate a video from a prompt, or animate `image_url` when given; return `success_response` / `error_response`. Unknown `kwargs` MUST be ignored. Known optional kwargs: `upscale` (bool), a post-generation high-res pass (providers that honor it report `upscaled: True` in `extra`); `end_image_url` (str), the last frame of an image-to-video job; `camera_motion` (str), one of the model's `camera_motions`; `reference_video_urls` / `reference_audio_urls` (list of str), reference-to-video inputs beside `reference_image_urls`. A provider that cannot honour an end frame or camera move it was given returns an error rather than dropping it.
+Generate a video from a prompt, or animate `image_url` when given; return `success_response` / `error_response`. Unknown `kwargs` MUST be ignored. Known optional kwargs: `upscale` (bool), a post-generation high-res pass (providers that honor it report `upscaled: True` in `extra`); `end_image_url` (str), the last frame of an image-to-video job; `camera_motion` (str), one of the model's `camera_motions`; `reference_video_urls` / `reference_audio_urls` (list of str), reference-to-video inputs beside `reference_image_urls`; `model_options` (dict), the advertised model-specific options. A provider that cannot honour an end frame or camera move it was given returns an error rather than dropping it.
 
 Required in subclasses.
 

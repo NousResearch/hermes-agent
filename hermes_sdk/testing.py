@@ -19,7 +19,7 @@ from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, Never, Self, get_args
+from typing import TYPE_CHECKING, Any, Never, Self, get_args
 from urllib.parse import urlsplit
 
 from .commands import CliCommand, CliContext, CliUI, CliValue, SlashCommand
@@ -71,6 +71,27 @@ class _Guarded:
 
     def _bind_guard(self, check: Callable[[], None]) -> None:
         self._check = check
+
+
+class _GuardedProxy:
+    """Reject attribute reads and calls on a retained fake service handle after disposal."""
+
+    def __init__(self, target: object, check: Callable[[], None]) -> None:
+        object.__setattr__(self, "_target", target)
+        object.__setattr__(self, "_check", check)
+
+    def __getattr__(self, name: str) -> object:
+        check: Callable[[], None] = object.__getattribute__(self, "_check")
+        check()
+        attr = getattr(object.__getattribute__(self, "_target"), name)
+        if not callable(attr):
+            return attr
+
+        def wrapped(*args: object, **kwargs: object) -> object:
+            check()
+            return attr(*args, **kwargs)
+
+        return wrapped
 
 
 def _segments(key: str) -> list[str]:
@@ -164,10 +185,11 @@ class FakeSecrets(_Guarded):
         return self._location
 
 
-class FakeState:
-    """Standalone JSON store. Plugins that write files should use `Services.data_dir` instead."""
+class FakeState(_Guarded):
+    """In-memory ``StateService`` storing JSON values."""
 
     def __init__(self, initial: Mapping[str, object] | None = None) -> None:
+        super().__init__()
         self._values: dict[str, object] = {}
         for key, value in (initial or {}).items():
             self.set(key, value)
@@ -179,13 +201,16 @@ class FakeState:
         return key
 
     def get(self, key: str, default: object = None) -> object:
+        self._check()
         self._key(key)
         return thaw(self._values[key]) if key in self._values else default
 
     def set(self, key: str, value: object) -> None:
+        self._check()
         self._values[self._key(key)] = thaw(value)
 
     def delete(self, key: str) -> None:
+        self._check()
         self._values.pop(self._key(key), None)
 
 
@@ -216,10 +241,28 @@ class FakeSession(_Guarded):
         self.injected.append(text)
         return True
 
+    def _cwd(self) -> str:
+        self._check()
+        return self.cwd
+
+    def _surface(self) -> str:
+        self._check()
+        return self.surface
+
+    def _cron(self) -> None:
+        self._check()
+
+    def _identity(self) -> tuple[str, SessionOrigin | None]:
+        self._check()
+        return (self.key, self.origin)
+
+    def _ask(self, *_: object) -> None:
+        self._check()
+
     def to_session_service(self) -> SessionService:
         self._check()
-        return SessionService(self.session_id, lambda: self.cwd, lambda: self.surface, lambda: None,
-                              lambda: (self.key, self.origin), self._post, lambda *_: None, self._inject)
+        return SessionService(self.session_id, self._cwd, self._surface, self._cron,
+                              self._identity, self._post, self._ask, self._inject)
 
 
 class FakeRedaction(_Guarded):
@@ -445,6 +488,7 @@ class FakeServices:
         *,
         settings: Mapping[str, object] | FakeSettings | None = None,
         secrets: Mapping[str, str] | FakeSecrets | None = None,
+        state: Mapping[str, object] | FakeState | None = None,
         session_id: str = "",
         cwd: str | Path | None = None,
         surface: str = "test",
@@ -482,6 +526,7 @@ class FakeServices:
         self.secrets = (
             secrets if isinstance(secrets, FakeSecrets) else FakeSecrets(secrets)
         )
+        self.state = state if isinstance(state, FakeState) else FakeState(state)
         self.session = session or FakeSession(
             session_id, cwd="" if cwd is None else cwd, surface=surface
         )
@@ -492,6 +537,7 @@ class FakeServices:
         for member in (
             self.settings,
             self.secrets,
+            self.state,
             self.session,
             self.llm,
             self.redaction,
@@ -501,18 +547,45 @@ class FakeServices:
             member._bind_guard(self._check)
 
         unavailable = _Offline()
+
+        def guard(target: object) -> Any:
+            return _GuardedProxy(unavailable if target is None else target, self._check)
+
+        guarded_media = None if media is None else _GuardedProxy(media, self._check)
+
+        def get_media() -> Any:
+            self._check()
+            if guarded_media is None:
+                _offline()
+            return guarded_media
+
+        def get_inventory() -> Any:
+            self._check()
+            return inventory()
+
+        def get_profiles() -> Profiles:
+            self._check()
+            return Profiles((profile,), profile)
+
+        def get_process_role() -> ProcessRole:
+            self._check()
+            return process_role
+
+        def get_skills() -> tuple[SkillInfo, ...]:
+            self._check()
+            return skills
+
         self._bound = Services(
             settings=self.settings, secrets=self.secrets, llm=self.llm, redaction=self.redaction,
-            policy=self.policy, oauth=self.oauth, sessions=sessions if sessions is not None else unavailable,
-            backends=backends if backends is not None else unavailable,
-            http=http if http is not None else unavailable, models=models if models is not None else unavailable,
-            _media_service=lambda: media if media is not None else _offline(),
+            policy=self.policy, oauth=self.oauth, sessions=guard(sessions),
+            backends=guard(backends), http=guard(http), models=guard(models),
+            _media_service=get_media,
             _directory=lambda: self.data_dir, _home=lambda: self.profile_home,
-            _media=self.media_dir, _has_provider=self.has_provider, _inventory=inventory,
-            tools=tools if tools is not None else unavailable, cron=cron if cron is not None else unavailable,
-            _profiles=lambda: Profiles((profile,), profile), _process_role=lambda: process_role,
-            mcp=mcp if mcp is not None else unavailable,
-            host_settings=host_settings if host_settings is not None else unavailable, _skills=lambda: skills,
+            _media=self.media_dir, _has_provider=self.has_provider, _inventory=get_inventory,
+            tools=guard(tools), cron=guard(cron),
+            _profiles=get_profiles, _process_role=get_process_role,
+            mcp=guard(mcp), host_settings=guard(host_settings), _skills=get_skills,
+            state=self.state,
         )
 
     def _check(self) -> None:
@@ -737,7 +810,7 @@ class TestHost:
         """
         self._ensure_ready()
         item = self._tool(name)
-        values = item.parse(deepcopy(dict(arguments)) if arguments is not None else {})
+        values = item.parse({} if arguments is None else arguments)
         call = ToolCall(
             self._session.session_id,
             task_id=task_id,

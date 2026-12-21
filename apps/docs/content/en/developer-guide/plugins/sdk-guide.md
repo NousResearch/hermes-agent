@@ -8,7 +8,7 @@ description: Build a tool and a reply hook, prepare plugin.yaml, and migrate a r
 
 The Python SDK ships with Hermes Agent. Use the checkout or installation that will run your plugin. `hermes plugins manifest --help` tells you whether that version includes the author command. The [SDK reference](./sdk/index.md) describes the API in this version of Agent. The [Desktop SDK](../desktop-plugin-sdk.md) is a separate JavaScript API.
 
-Use `hermes_sdk.API_VERSION` (`"1.0"`) to check the Python plugin API. It is independent of the Hermes release and your plugin's version.
+Use `hermes_sdk.API_VERSION` (`"0.1.0-beta"`) to check the Python plugin API. It is independent of the Hermes release and your plugin's version.
 
 ## Put one tool in a package
 

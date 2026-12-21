@@ -46,16 +46,11 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 # skewed phase mid-turn.
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call
 from agent.turn_api_error import handle_api_error
-from agent.turn_api_request import build_api_request
+from agent.turn_api_request import build_api_request, handle_refused_api_attempt
 from agent.turn_failure_copy import failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
-from agent.turn_iteration_prep import (
-    announce_api_call,
-    apply_retry_restarts,
-    begin_iteration,
-    prepare_iteration,
-)
+from agent.turn_iteration_prep import announce_api_call, apply_retry_restarts, begin_iteration, prepare_iteration
 from agent.turn_loop_errors import handle_outer_loop_error
 from agent.turn_preflight_gate import run_preflight_gate
 from agent.turn_preload import preload_turn_completion_modules
@@ -332,9 +327,7 @@ def _moa_reference_metrics_for_hook(agent: Any) -> list[dict[str, object]] | Non
         return None
     try:
         metrics = getter()
-        if not isinstance(metrics, list) or not all(isinstance(row, dict) for row in metrics):
-            return None
-        return metrics
+        return metrics if isinstance(metrics, list) and all(isinstance(row, dict) for row in metrics) else None
     except Exception:
         return None
 
@@ -1549,6 +1542,7 @@ class _LoopState:
     _llm_middleware_trace: Any = None
     api_duration: Any = None
     assistant_message: Any = None
+    _iteration_budget_charged: bool = False
 
 
 # _LoopState fields seeded from TurnContext (same name minus the leading underscore).
@@ -1572,7 +1566,10 @@ def _run_phase(fn, agent, state: _LoopState, **extra):
     params = _PHASE_PARAMS.get(fn)
     if params is None:
         params = _PHASE_PARAMS[fn] = tuple(p for p in inspect.signature(fn).parameters if p != "agent")
+    was_grace = fn is begin_iteration and bool(agent._budget_grace_call)
     verdict = fn(agent, **{n: extra[n] if n in extra else getattr(state, n) for n in params})
+    if fn is begin_iteration:
+        state._iteration_budget_charged = verdict.action != "break" and not was_grace
     latched = _LATCHED_VERDICT_FIELDS.get(getattr(fn, "__name__", ""), ())
     for f in fields(verdict):
         if f.name in ("action", "result"):
@@ -1590,7 +1587,7 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
 
     Returns a turn result dict when a phase ends the turn, else None once the loop is left
     (success, a restart armed on ``s._retry``, interrupt, or retries exhausted)."""
-    from hermes_cli.middleware import RequestBlocked
+    from hermes_cli.middleware import RequestBlocked, SdkMiddlewareError
 
     while s.retry_count < s.max_retries:
         _ng = _run_phase(nous_rate_limit_guard, agent, s)
@@ -1607,15 +1604,8 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
                 return _rc.result
             if _rc.action == "break":
                 return None
-        except RequestBlocked as refusal:
-            from agent.turn_context import _withhold_blocked_prompt
-
-            index = s.current_turn_user_idx
-            if 0 <= index < len(s.messages) and s.messages[index].get("role") == "user":
-                _withhold_blocked_prompt(agent, s.messages[index], s.original_user_message)
-            if not s.retry_count:
-                s.api_call_count -= 1
-            return _turn_without_loop(agent, s, str(refusal))
+        except (RequestBlocked, SdkMiddlewareError) as refusal:
+            return handle_refused_api_attempt(agent, s, refusal)
         except InterruptedError:
             if _run_phase(handle_api_interrupt, agent, s).action == "break":
                 return None

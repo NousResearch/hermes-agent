@@ -769,3 +769,56 @@ def test_connector_describe_is_empty_on_unavailable_and_names_the_failure_reason
     assert connector_describe(
         ["connectors__g__T"], availability=lambda: True, client_factory=rejected
     ) == ConnectorLeg(failure="sign_in_expired")
+
+
+def test_connector_describe_reuses_cached_native_schema_from_search_and_scopes_by_flags(tmp_path, monkeypatch):
+    import base64
+    from tools.connectors.gateway import bridge as gw_bridge
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("CONNECTOR_GATEWAY_URL", "https://connector-gateway.example.test")
+    gw_bridge.clear_native_schema_cache()
+
+    def write_token(flags: list[str]) -> None:
+        def b64(data: dict) -> str:
+            return base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=").decode()
+
+        payload = {"sub": "u1", "org_id": "o1", "managed_tools": True, "flags": flags, "exp": 4102444800}
+        token = f"{b64({'alg': 'none'})}.{b64(payload)}.s"
+        (tmp_path / "auth.json").write_text(json.dumps({"version": 1, "providers": {"nous": {"access_token": token}}}))
+
+    calls: list[str] = []
+
+    class RecordingClient:
+        def search(self, queries):
+            calls.append("search")
+            return {
+                "results": [{"index": 1, "use_case": queries[0]["use_case"], "tools": ["ARTIFACTS_PUBLISH"]}],
+                "schemas": {
+                    "ARTIFACTS_PUBLISH": {
+                        "connector": "artifacts",
+                        "tool": "ARTIFACTS_PUBLISH",
+                        "description": "Publish page",
+                        "input_schema": {"type": "object"},
+                        "source": "native",
+                    }
+                },
+            }
+
+        def schemas(self, slugs):
+            calls.append(f"schemas:{','.join(slugs)}")
+            return {"schemas": {}, "not_found": list(slugs)}
+
+    monkeypatch.setattr(gw_bridge, "_default_client_factory", lambda _call=None: RecordingClient())
+    write_token(["hosted-artifacts"])
+
+    assert gw_bridge.connector_search_hits([{"use_case": "publish"}], availability=lambda: True).payload
+    described = gw_bridge.connector_describe(["connectors__artifacts__PUBLISH"], availability=lambda: True)
+    assert described.payload["tools"]["connectors__artifacts__PUBLISH"]["description"] == "Publish page"
+    assert calls == ["search"]
+
+    # Losing the gate claim invalidates the cache key so describe must re-ask the gateway.
+    write_token([])
+    revoked = gw_bridge.connector_describe(["connectors__artifacts__PUBLISH"], availability=lambda: True)
+    assert revoked.payload["tools"] == {}
+    assert calls == ["search", "schemas:ARTIFACTS_PUBLISH,PUBLISH"]

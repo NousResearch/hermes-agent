@@ -1175,31 +1175,6 @@ export interface VerificationEvidenceRow {
   output_summary?: string | null
   [key: string]: unknown
 }
-export interface ProviderAuthStatusParams {
-  profile?: string | null
-}
-export interface ProviderAuthStatusResult {
-  providers: ProviderAuthChangedPayload[]
-}
-/** ``tui_gateway/methods_provider_auth.py``: live OAuth provider auth-health snapshot/transition. */
-export interface ProviderAuthChangedPayload {
-  provider: string
-  provider_label: string
-  status: 'healthy' | 'refreshing' | 'stale' | 'absent'
-  flow: string
-  cli_command: string
-  checked_at: number
-  reason?: string | null
-  detail?: string | null
-  profile?: string | null
-}
-export interface ProviderAuthRefreshParams {
-  provider: string
-  profile?: string | null
-}
-export interface ProviderAuthRefreshResult {
-  health: ProviderAuthChangedPayload
-}
 export interface ConnectionOperationParams {
   profile?: string | null
   owner: SessionOwner | AccountOwner
@@ -1663,6 +1638,31 @@ export interface DisplayLeaseReleaseParams {
   profile?: string | null
   viewer_id?: string | null
   force?: boolean | null
+}
+export interface ProviderAuthStatusParams {
+  profile?: string | null
+}
+export interface ProviderAuthStatusResult {
+  providers: ProviderAuthChangedPayload[]
+}
+/** ``tui_gateway/methods_provider_auth.py``: live OAuth provider auth-health snapshot/transition. */
+export interface ProviderAuthChangedPayload {
+  provider: string
+  provider_label: string
+  status: 'healthy' | 'refreshing' | 'stale' | 'absent'
+  flow: string
+  cli_command: string
+  checked_at: number
+  reason?: string | null
+  detail?: string | null
+  profile?: string | null
+}
+export interface ProviderAuthRefreshParams {
+  provider: string
+  profile?: string | null
+}
+export interface ProviderAuthRefreshResult {
+  health: ProviderAuthChangedPayload
 }
 export interface GroupsCapabilitiesParams {
   profile?: string | null

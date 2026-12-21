@@ -64,4 +64,32 @@ describe('provider-auth-health reducer', () => {
 
     expect(visibleStaleProviders(removed.state).map(entry => entry.provider)).toEqual(['anthropic'])
   })
+
+  it('isolates gateways with the same profile/provider and ignores older delayed snapshots', () => {
+    const aStale = applyProviderAuthEvent(EMPTY_PROVIDER_AUTH_HEALTH_STATE, { ...STALE_CODEX, checked_at: 200 }, 'gw-a')
+    const bStale = applyProviderAuthEvent(aStale.state, { ...STALE_CODEX, checked_at: 200 }, 'gw-b')
+
+    expect(visibleStaleProviders(bStale.state)).toHaveLength(2)
+
+    // Recovering gw-b must not clear gw-a.
+    const bHealthy = applyProviderAuthEvent(
+      bStale.state,
+      { ...STALE_CODEX, checked_at: 210, detail: '', reason: null, status: 'healthy' },
+      'gw-b'
+    )
+
+    expect(visibleStaleProviders(bHealthy.state)).toHaveLength(1)
+    expect(visibleStaleProviders(bHealthy.state)[0]?.connectionId).toBe('gw-a')
+
+    // An older connect-time healthy snapshot (checked_at: 100) must not overwrite newer live stale (200).
+    const afterLateSnapshot = hydrateProviderAuthState(
+      bHealthy.state,
+      [{ ...STALE_CODEX, checked_at: 100, detail: '', reason: null, status: 'healthy' }],
+      null,
+      'gw-a'
+    )
+
+    expect(visibleStaleProviders(afterLateSnapshot)).toHaveLength(1)
+    expect(visibleStaleProviders(afterLateSnapshot)[0]?.status).toBe('stale')
+  })
 })

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
@@ -27,7 +28,17 @@ _profile_scoped = _registry.profile_scoped
 _AUTH_HEALTH_ERR = 5410
 _listener_lock = threading.Lock()
 _listener_unsubscribe: Optional[Callable[[], None]] = None
+_authorities_lock = threading.Lock()
+_registered_authorities: weakref.WeakSet[Any] = weakref.WeakSet()
 logger = logging.getLogger(__name__)
+
+
+def register_session_authority(authority: Any) -> None:
+    """Register a live ``SessionAuthority`` so OAuth recovery can hot-swap its resident agents."""
+    if authority is None:
+        return
+    with _authorities_lock:
+        _registered_authorities.add(authority)
 
 _PROVIDER_REFRESHER_SPEC: dict[str, tuple[str, dict[str, Any]]] = {
     "openai-codex": ("_try_refresh_codex_client_credentials", {"force": False}),
@@ -50,38 +61,6 @@ def _session_matches_home(rec: Any, owner_home_key: Optional[str]) -> bool:
         return False
 
 
-def _collect_authority_agents(owner_home_key: Optional[str]) -> list[Any]:
-    """Snapshot resident agents from the canonical gateway authority runner cache."""
-    authority = globals().get("_authority")
-    runner = getattr(authority, "_runner", None) if authority is not None else None
-    cache = getattr(runner, "_agent_cache", None) if runner is not None else None
-    if not isinstance(cache, dict):
-        return []
-    cache_lock = getattr(runner, "_agent_cache_lock", None)
-    if cache_lock is not None:
-        with cache_lock:
-            entries = list(cache.values())
-    else:
-        entries = list(cache.values())
-    agents: list[Any] = []
-    for entry in entries:
-        agent = getattr(entry, "agent", None) if not isinstance(entry, dict) else entry.get("agent")
-        if agent is None:
-            continue
-        if owner_home_key:
-            agent_home = getattr(agent, "_hermes_home", None) or getattr(entry, "profile_home", None)
-            if agent_home:
-                try:
-                    from hermes_constants import hermes_home_key
-
-                    if hermes_home_key(Path(agent_home)) != owner_home_key:
-                        continue
-                except (OSError, TypeError, ValueError):
-                    continue
-        agents.append(agent)
-    return agents
-
-
 def _hot_swap_live_sessions(provider: str, *, owner_home: Optional[Path] = None) -> int:
     """Refresh cached auth clients on open sessions matching *(provider, owner_home)*."""
     slug = (provider or "").strip().lower()
@@ -96,6 +75,16 @@ def _hot_swap_live_sessions(provider: str, *, owner_home: Optional[Path] = None)
         owner_key = hermes_home_key(owner_home)
 
     swapped = 0
+    with _authorities_lock:
+        authorities = list(_registered_authorities)
+    for authority in authorities:
+        refresh_fn = getattr(authority, "refresh_provider_credentials", None)
+        if callable(refresh_fn):
+            try:
+                swapped += int(refresh_fn(slug, method_name, kwargs, owner_home=owner_home) or 0)
+            except Exception:
+                logger.warning("SessionAuthority credential refresh failed for %s", slug, exc_info=True)
+
     seen_ids: set[int] = set()
     sessions_lock = globals().get("_sessions_lock")
     if sessions_lock is not None:
@@ -104,17 +93,11 @@ def _hot_swap_live_sessions(provider: str, *, owner_home: Optional[Path] = None)
     else:
         sessions = list(globals().get("_sessions", {}).values())
 
-    candidates: list[Any] = []
     for rec in sessions:
         if not _session_matches_home(rec, owner_key):
             continue
         agent = rec.get("agent") if isinstance(rec, dict) else getattr(rec, "agent", None)
-        if agent is not None:
-            candidates.append(agent)
-    candidates.extend(_collect_authority_agents(owner_key))
-
-    for agent in candidates:
-        if id(agent) in seen_ids:
+        if agent is None or id(agent) in seen_ids:
             continue
         seen_ids.add(id(agent))
         agent_provider = str(getattr(agent, "provider", "") or "").strip().lower()

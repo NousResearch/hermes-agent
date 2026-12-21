@@ -324,6 +324,19 @@ class GatewayAgent:
         state.request_listeners.append(self._on_request_withdrawn)
         state.suggestion_listeners.append(self._on_prompt_suggestion)
         self._adopt_attach_usage(state)
+        self._hydrate_provider_auth_health()
+
+    def _hydrate_provider_auth_health(self):
+        """Fetch initial OAuth auth-health snapshot on connect (also starts gateway monitor)."""
+        try:
+            resp = self.connection.call("provider.auth.status")
+        except Exception:  # health: allow BLE001 -- older gateways without provider.auth.status stay silent
+            return
+        providers = resp.get("providers") if isinstance(resp, dict) else None
+        if isinstance(providers, list):
+            for entry in providers:
+                if isinstance(entry, dict):
+                    self._on_provider_auth_changed(entry, None, None)
 
     # -- session-scope settings ------------------------------------------------------------------
     @property
@@ -1012,6 +1025,11 @@ class GatewayAgent:
                 self.connection.events.put(frame)
                 return
             params = frame.get("params") if isinstance(frame, dict) else None
+            if isinstance(params, dict) and params.get("type") == "provider.auth.changed":
+                payload = params.get("payload")
+                if isinstance(payload, dict):
+                    self._on_provider_auth_changed(payload, None, None)
+                continue
             if isinstance(params, dict) and params.get("session_id") == self.session_id:
                 missed_start(self._state(), params)
                 self._paint_viewer_turn(params)

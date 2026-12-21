@@ -19,7 +19,7 @@ import {
 } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import { activeGateway } from '@/store/gateway'
+import { activeGateway, gatewayRouteState } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { dismissNotification, notify } from '@/store/notifications'
 import { startManualProviderOAuth } from '@/store/onboarding'
@@ -28,11 +28,25 @@ export const $providerAuthHealth = atom<ProviderAuthHealthState>(EMPTY_PROVIDER_
 
 const refreshingKeys = new Set<string>()
 const programmaticWithdrawals = new Set<string>()
+const hydrationSeqByScope = new Map<string, number>()
 
-function toastId(provider: string, profile?: null | string): string {
+function toastId(provider: string, profile?: null | string, connectionId?: null | string): string {
+  const conn = connectionId?.trim()
   const scope = profile?.trim()
 
+  if (conn) {
+    return scope ? `provider-auth:${conn}:${scope}:${provider}` : `provider-auth:${conn}:${provider}`
+  }
+
   return scope ? `provider-auth:${scope}:${provider}` : `provider-auth:${provider}`
+}
+
+function resolveGatewayFor(connectionId?: null | string, profile?: null | string) {
+  if (connectionId?.trim()) {
+    return gatewayRouteState(connectionId, profile?.trim() || 'default').gateway
+  }
+
+  return activeGateway()
 }
 
 function withdrawToast(id: string): void {
@@ -48,6 +62,7 @@ function withdrawToast(id: string): void {
 function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = false): void {
   const label = entry.provider_label || entry.provider
   const profile = entry.profile ?? undefined
+  const connectionId = entry.connectionId ?? null
   const detail = entry.detail?.trim()
   const unreachable = entry.reason === 'probe_unreachable'
   const message =
@@ -55,7 +70,7 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
     (unreachable
       ? `Could not reach ${label} to verify sign-in. Click Refresh to retry.`
       : `${label} sign-in expired. Sign in again, then click Refresh.`)
-  const id = toastId(entry.provider, profile)
+  const id = toastId(entry.provider, profile, connectionId)
 
   notify({
     action: {
@@ -83,7 +98,7 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
       onClick: () => {
         programmaticWithdrawals.add(id)
         queueMicrotask(() => programmaticWithdrawals.delete(id))
-        void refreshProviderAuth(entry.provider, profile)
+        void refreshProviderAuth(entry.provider, profile, connectionId)
       }
     },
     title: unreachable ? `${label} verification unavailable` : `${label} sign-in expired`
@@ -91,9 +106,9 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
 }
 
 /** Apply one `provider.auth.changed` gateway event payload. */
-export function handleProviderAuthChanged(payload: unknown): void {
+export function handleProviderAuthChanged(payload: unknown, connectionId?: null | string): void {
   const prev = $providerAuthHealth.get()
-  const { changed, restored, state } = applyProviderAuthEvent(prev, payload)
+  const { changed, restored, state } = applyProviderAuthEvent(prev, payload, connectionId)
 
   if (!changed) {
     return
@@ -102,7 +117,7 @@ export function handleProviderAuthChanged(payload: unknown): void {
   $providerAuthHealth.set(state)
 
   if (restored) {
-    const id = toastId(restored.provider, restored.profile)
+    const id = toastId(restored.provider, restored.profile, restored.connectionId)
 
     withdrawToast(id)
     notify({
@@ -115,17 +130,18 @@ export function handleProviderAuthChanged(payload: unknown): void {
     return
   }
 
-  const record = payload as ProviderAuthHealthEntry
-  const entryKey = providerAuthEntryKey(record.provider, record.profile)
+  const raw = payload as ProviderAuthHealthEntry
+  const entryKey = providerAuthEntryKey(raw.provider, raw.profile, connectionId ?? raw.connectionId)
+  const record = state.entries[entryKey] ?? raw
   const key = providerAuthBannerKey(record)
-  const id = toastId(record.provider, record.profile)
+  const id = toastId(record.provider, record.profile, record.connectionId)
 
   if (key && !state.dismissedKeys.has(key)) {
     const wasAlreadyStale = prev.entries[entryKey]?.status === 'stale'
 
     showStaleNotification(record, refreshingKeys.has(entryKey))
 
-    if (!wasAlreadyStale) {
+    if (!wasAlreadyStale && record.reason !== 'probe_unreachable') {
       dispatchNativeNotification({
         body: record.detail?.trim() || `${record.provider_label || record.provider} OAuth expired. Click to sign in.`,
         kind: 'credits',
@@ -137,15 +153,19 @@ export function handleProviderAuthChanged(payload: unknown): void {
   }
 }
 
-/** Ask the gateway to re-read, verify, and hot-swap credentials for *provider*. */
-export async function refreshProviderAuth(provider: string, profile?: string): Promise<void> {
-  const entryKey = providerAuthEntryKey(provider, profile)
+/** Ask the owning gateway to re-read, verify, and hot-swap credentials for *provider*. */
+export async function refreshProviderAuth(
+  provider: string,
+  profile?: string,
+  connectionId?: null | string
+): Promise<void> {
+  const entryKey = providerAuthEntryKey(provider, profile, connectionId)
 
   if (refreshingKeys.has(entryKey)) {
     return
   }
 
-  const gw = activeGateway()
+  const gw = resolveGatewayFor(connectionId, profile)
 
   if (!gw) {
     return
@@ -172,7 +192,7 @@ export async function refreshProviderAuth(provider: string, profile?: string): P
     })) as { health?: unknown } | undefined
 
     if (result?.health) {
-      handleProviderAuthChanged(result.health)
+      handleProviderAuthChanged(result.health, connectionId)
     }
   } catch (err) {
     errorDetail = err instanceof Error ? err.message : 'Refresh failed. Try again.'
@@ -194,30 +214,34 @@ export async function refreshProviderAuth(provider: string, profile?: string): P
 }
 
 /** Hydrate stale provider health on gateway connect / reconnect. */
-export async function hydrateProviderAuthHealth(profile?: string): Promise<void> {
-  const gw = activeGateway()
+export async function hydrateProviderAuthHealth(profile?: string, connectionId?: null | string): Promise<void> {
+  const gw = resolveGatewayFor(connectionId, profile)
 
   if (!gw) {
     return
   }
+
+  const scopeKey = `${connectionId?.trim() ?? ''}\u0000${profile?.trim() ?? ''}`
+  const seq = (hydrationSeqByScope.get(scopeKey) ?? 0) + 1
+  hydrationSeqByScope.set(scopeKey, seq)
 
   try {
     const result = (await gw.request('provider.auth.status', profile ? { profile } : {})) as
       | { providers?: unknown[] }
       | undefined
 
-    if (!Array.isArray(result?.providers)) {
+    if (!Array.isArray(result?.providers) || hydrationSeqByScope.get(scopeKey) !== seq) {
       return
     }
 
     const prev = $providerAuthHealth.get()
-    const next = hydrateProviderAuthState(prev, result.providers, profile)
+    const next = hydrateProviderAuthState(prev, result.providers, profile, connectionId)
 
     $providerAuthHealth.set(next)
 
     for (const [key, oldEntry] of Object.entries(prev.entries)) {
       if (!next.entries[key] || next.entries[key].status === 'healthy') {
-        withdrawToast(toastId(oldEntry.provider, oldEntry.profile))
+        withdrawToast(toastId(oldEntry.provider, oldEntry.profile, oldEntry.connectionId))
       }
     }
 
@@ -236,5 +260,6 @@ export async function hydrateProviderAuthHealth(profile?: string): Promise<void>
 export function resetProviderAuthHealthForTests(): void {
   refreshingKeys.clear()
   programmaticWithdrawals.clear()
+  hydrationSeqByScope.clear()
   $providerAuthHealth.set(EMPTY_PROVIDER_AUTH_HEALTH_STATE)
 }

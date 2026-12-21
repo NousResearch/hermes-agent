@@ -101,3 +101,41 @@ def test_deliver_provider_auth_event_scopes_peers_and_launch_home(tmp_path: Path
         assert peer_host.write.call_count == 2
         assert peer_launch_bound.write.call_count == 1
         assert peer_unbound.write.call_count == 1
+
+
+def test_hot_swap_refreshes_session_authority_tuple_cache_entries(tmp_path: Path):
+    """Issue 2: canonical SessionAuthority with tuple _agent_cache entries refreshes matching home only."""
+    import threading
+    from gateway.session_authority import SessionAuthority
+    from tui_gateway.methods_provider_auth import register_session_authority
+
+    home_a = tmp_path / "profile-a"
+    home_b = tmp_path / "profile-b"
+    home_a.mkdir()
+    home_b.mkdir()
+
+    agent_a = SimpleNamespace(
+        provider="openai-codex",
+        _hermes_home=str(home_a),
+        _try_refresh_codex_client_credentials=MagicMock(return_value=True),
+    )
+    agent_b = SimpleNamespace(
+        provider="openai-codex",
+        _hermes_home=str(home_b),
+        _try_refresh_codex_client_credentials=MagicMock(return_value=True),
+    )
+    authority = object.__new__(SessionAuthority)
+    authority.runner = SimpleNamespace(
+        _agent_cache_lock=threading.Lock(),
+        _agent_cache={
+            "k1": (agent_a, ("sig-a",), 3, "sid-1"),
+            "k2": (agent_b, ("sig-b",), 1, "sid-2"),
+        },
+    )
+    register_session_authority(authority)
+    hot_swap = gw_server.__dict__["_hot_swap_live_sessions"]
+    with patch.dict(gw_server.__dict__, {"_sessions": {}}):
+        assert hot_swap("openai-codex", owner_home=home_a) == 1
+
+    agent_a._try_refresh_codex_client_credentials.assert_called_once_with(force=False)
+    agent_b._try_refresh_codex_client_credentials.assert_not_called()

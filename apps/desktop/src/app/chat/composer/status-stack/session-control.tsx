@@ -11,14 +11,19 @@ import { SessionControlHeartbeatSection } from './session-control-heartbeat'
 import { SessionControlLoopSection } from './session-control-loop'
 
 export interface SessionControlSectionsProps {
+  /** Shown session id; preserves local card state across preview-to-bound
+   *  for the same session while resetting it when switching sessions. */
+  displaySessionId: string | null
   entry: SessionControlEntry
   onSubmit?: (value: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
   /** A turn is running: a goal is never stale while it is being worked. */
   sessionBusy?: boolean
-  sessionId: string
+  /** Null for a read-only goal preview while switching chats. */
+  sessionId: string | null
 }
 
 export const SessionControlSections = memo(function SessionControlSections({
+  displaySessionId,
   entry,
   onSubmit,
   sessionBusy = false,
@@ -57,7 +62,7 @@ export const SessionControlSections = memo(function SessionControlSections({
 
   return (
     <>
-      {displayError && (
+      {sessionId && displayError && (
         <div
           className="flex items-center justify-between gap-2 border-b border-destructive/20 bg-destructive/10 px-3 py-1.5 text-xs text-destructive"
           role="alert"
@@ -85,18 +90,18 @@ export const SessionControlSections = memo(function SessionControlSections({
       )}
       {snapshot?.goal && (
         <SessionControlGoalSection
+          disabled={!sessionId || Boolean(entry.pendingAction)}
           goal={snapshot.goal}
-          key={sessionId}
+          key={displaySessionId}
           onFeedback={handleFeedback}
           onSubmit={onSubmit}
-          pendingAction={entry.pendingAction}
           // A snapshot that is still hydrating or failed to refresh may not be the goal the backend
           // holds now, so it never counts as idle: no one-click clear on what could be stale data.
-          sessionBusy={sessionBusy || entry.loading || Boolean(entry.error)}
+          sessionBusy={!sessionId || sessionBusy || entry.loading || Boolean(entry.error)}
           sessionId={sessionId}
         />
       )}
-      {snapshot?.loop && (
+      {sessionId && snapshot?.loop && (
         <SessionControlLoopSection
           loop={snapshot.loop}
           onFeedback={handleFeedback}
@@ -104,7 +109,7 @@ export const SessionControlSections = memo(function SessionControlSections({
           sessionId={sessionId}
         />
       )}
-      {snapshot?.heartbeat && (
+      {sessionId && snapshot?.heartbeat && (
         <SessionControlHeartbeatSection
           heartbeat={snapshot.heartbeat}
           onFeedback={handleFeedback}

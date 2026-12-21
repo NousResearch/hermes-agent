@@ -772,6 +772,13 @@ class CLIAgentSetupMixin:
             # subagent/background completion notice never splits the reply mid-paragraph.
             self.agent._print_fn = self._agent_status_print
             self.agent._finite = single_query_mode  # -q/-Q: a finite gateway admission (headless clarify)
+            # Only the interactive client knows that -t was typed. A profile default,
+            # a resumed chat or a finite query is not permission for a startup image.
+            self.agent._observe_computer = (
+                getattr(self, "_typed_toolsets", None) == ["computer_use"]
+                and not single_query_mode and not getattr(self, "_resumed", False)
+                and sys.stdin.isatty() and sys.stdout.isatty()
+            )
             from hermes_cli.gateway_tools import bind
             bind(self.agent)  # main's dock / status bar / /stop read this session's gateway processes
             # Hydrate credits notices at session OPEN (parity with the TUI) so a depletion

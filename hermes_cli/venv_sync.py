@@ -387,9 +387,17 @@ def unbootable_launch_exit_code(project_root: Path) -> int:
     return fatal_exit_code
 
 
+def acl_repair_paths(project_root: Path) -> tuple[Path, Path]:
+    """``(update id, deferral record)`` of the Windows ACL repair, bound to the pending tail."""
+    pending = completion_pending_path(project_root)
+    return pending.with_name("windows-acl-repair-update-id"), pending.with_name("windows-acl-repair-deferred")
+
+
 def clear_completion(root: Path) -> None:
     completion_pending_path(root).unlink(missing_ok=True)
     _completion_attempts_path(root).unlink(missing_ok=True)
+    for path in acl_repair_paths(root):
+        path.unlink(missing_ok=True)
 
 
 def refuse_foreign_owned_venv(project_root: Path) -> None:
@@ -539,6 +547,20 @@ def forget_launch_currency() -> None:
     _LAUNCH_CURRENCY.clear()
 
 
+def _is_managed_worker_launch() -> bool:
+    """True while ``python -m agent.managed_worker`` boots, before it binds its worker policy.
+
+    That worker freezes its session config (``agent.safe_worker_policy``) before any module in
+    ``_RUNTIME_IMPORTS`` (``hermes_cli.env_loader``, ``hermes_cli.config``) may load, and the
+    in-process currency check imports them to read the config backend, so its boot asks the
+    PM worker instead. The gateway spawns it only as ``-m`` (``gateway.session_managed_worker``).
+    """
+    import sys
+
+    main_spec = getattr(sys.modules.get("__main__"), "__spec__", None)
+    return getattr(main_spec, "name", None) == "agent.managed_worker"
+
+
 def _launch_venv_is_current(root: Path) -> bool:
     """PM's currency verdict for *root*, answered in this process when it can be, else by a worker.
 
@@ -550,12 +572,14 @@ def _launch_venv_is_current(root: Path) -> bool:
     stay loaded: they are what activation selects a moment later, and evicting a C extension
     such as ``_ruamel_yaml`` breaks its re-import (every C parse then fails and re-reads pure).
     A stale verdict either relaunches into a fresh process or, with no repair to run, boots the
-    generation it imported from; a generation built for another Python, or one that cannot import
-    the checker, asks the worker. Only a current verdict answered here is kept, for
-    :func:`check_runtime`.
+    generation it imported from; a generation built for another Python, a managed-worker boot
+    that must bind its policy before runtime imports, or one that cannot import the checker,
+    asks the worker. Only a current verdict answered here is kept, for :func:`check_runtime`.
     """
     import pm
 
+    if _is_managed_worker_launch():
+        return pm.venv_is_current(project_root=root)
     current = _in_process_venv_is_current(root)
     if current is None:
         return pm.venv_is_current(project_root=root)

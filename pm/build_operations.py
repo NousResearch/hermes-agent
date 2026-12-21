@@ -11,6 +11,7 @@ import threading
 import time
 from types import MappingProxyType
 
+from pm.artifact_mirror import resolve_artifacts
 from pm.filesystem import long_root, native
 from pm.install import InstalledPackage
 from pm.lock import Lockfile
@@ -128,7 +129,7 @@ def _is_tool_current(package, lock, facts, store, target: str) -> bool:
         return False
     if facts.env_for(package.name, store.root) != package.env(entry, target):
         return False
-    artifacts = lock.artifacts(package.name, target)
+    artifacts = resolve_artifacts(lock.artifacts(package.name, target), target)
     if any(store.entry(fetch_entry_name(a["sha256"])).exists() for a in artifacts):
         return False
     return _entry_verified(package, selected, store, target)
@@ -188,7 +189,7 @@ def _install_waves(missing: Sequence[Package], lock: Lockfile, target: str) -> l
             shas = (
                 set()
                 if getattr(pkg, "pin_only", False)
-                else {artifact["sha256"] for artifact in lock.artifacts(pkg.name, target)}
+                else {artifact["sha256"] for artifact in resolve_artifacts(lock.artifacts(pkg.name, target), target)}
             )
             if wave and (entry_name in used_entries or not used_shas.isdisjoint(shas)):
                 next_pending.append(pkg)

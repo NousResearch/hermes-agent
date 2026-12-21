@@ -68,7 +68,7 @@ class GatewayGoalCommandsMixin:
         if result.clear_pending:
             self._clear_goal_continuations(event, result.clear_pending)
         if result.prompt:
-            self._enqueue_goal_turn(event, result.prompt, label="command enqueue", kickoff=result.kickoff)
+            self._enqueue_goal_turn(event, result.prompt, label="command enqueue", kickoff=result.kickoff, state=mgr.state)
         return result.output
 
     def _clear_goal_continuations(self, event: MessageEvent, verb: str) -> None:
@@ -80,7 +80,7 @@ class GatewayGoalCommandsMixin:
             logger.debug("goal %s: pending continuation cleanup failed: %s", verb, exc)
 
     def _enqueue_goal_turn(
-        self, event: MessageEvent, text: str, *, label: str, kickoff: bool
+        self, event: MessageEvent, text: str, *, label: str, kickoff: bool, state=None
     ) -> None:
         """Enqueue *text* as the next turn through the adapter FIFO (the post-turn judge's path).
 
@@ -93,6 +93,8 @@ class GatewayGoalCommandsMixin:
         if (sink := active_sink()) is not None:
             sink.prompt = text
             if not kickoff:  # the resume as the user typed it (``/goal continue 30``)
+                from hermes_cli.goal_command import resume_token
+                sink.goal_resume = resume_token(state, text)
                 sink.display = f"/goal {(event.get_command_args() or '').strip() or 'resume'}"
             return
         try:

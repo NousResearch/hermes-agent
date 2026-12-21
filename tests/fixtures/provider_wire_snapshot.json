@@ -4430,6 +4430,9 @@
      "type": "enabled"
     }
    },
+   "extra_headers": {
+    "CommandCode-Session-Id": "wire-snapshot"
+   },
    "messages": [
     {
      "content": "You are a test agent.",
@@ -4495,6 +4498,9 @@
      "type": "disabled"
     }
    },
+   "extra_headers": {
+    "CommandCode-Session-Id": "wire-snapshot"
+   },
    "messages": [
     {
      "content": "You are a test agent.",
@@ -4558,6 +4564,9 @@
      "type": "enabled"
     }
    },
+   "extra_headers": {
+    "CommandCode-Session-Id": "wire-snapshot"
+   },
    "messages": [
     {
      "content": "You are a test agent.",
@@ -4620,6 +4629,9 @@
   "api_mode": "chat_completions",
   "base_url": "https://api.commandcode.ai/provider/v1",
   "high": {
+   "extra_headers": {
+    "CommandCode-Session-Id": "wire-snapshot"
+   },
    "messages": [
     {
      "content": "You are a test agent.",
@@ -4678,6 +4690,9 @@
   },
   "model": "claude-sonnet-4-6",
   "off": {
+   "extra_headers": {
+    "CommandCode-Session-Id": "wire-snapshot"
+   },
    "messages": [
     {
      "content": "You are a test agent.",
@@ -4735,6 +4750,9 @@
    ]
   },
   "unset": {
+   "extra_headers": {
+    "CommandCode-Session-Id": "wire-snapshot"
+   },
    "messages": [
     {
      "content": "You are a test agent.",

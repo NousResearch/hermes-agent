@@ -46,7 +46,7 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import build_api_request
-from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, failed_turn_notice, site_copy
+from agent.turn_failure_copy import failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
 from agent.turn_iteration_prep import (
@@ -57,6 +57,7 @@ from agent.turn_iteration_prep import (
 )
 from agent.turn_loop_errors import handle_outer_loop_error
 from agent.turn_preflight_gate import run_preflight_gate
+from agent.turn_preload import preload_turn_completion_modules
 from agent.turn_proactive_prune import route_change_offload
 from agent.turn_request_assembly import assemble_api_request
 from agent.turn_response_check import check_api_response
@@ -66,8 +67,8 @@ from hermes_logging import set_session_context
 from tools.skill_provenance import set_current_write_origin
 from utils import base_url_host_matches
 from session_rules.turns import (
-    _CODEX_ACK_CONTINUATION_NUDGE,
-    _CODEX_INCOMPLETE_NUDGE,
+    FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES,
+    _CODEX_ACK_CONTINUATION_NUDGE, _CODEX_INCOMPLETE_NUDGE,
     _DEGENERATE_FINAL_NUDGE,
     _DROPPED_TOOLCALL_NUDGE_CONTENT,
     _EMPTY_TOOL_RESPONSE_NUDGE,
@@ -1422,6 +1423,10 @@ def _notify_context_engine_turn_complete(
     """Notify the active context engine that a user turn has finished (fail-open; the engine
     gets a copy so it cannot mutate the persisted transcript)."""
     engine = getattr(agent, "context_compressor", None)
+    from agent.context_engine.host import observe_turn
+    observe_turn(engine, messages, usage, turn_id=meta.get("turn_id"), task_id=meta.get("task_id"),
+                 api_call_count=meta.get("api_call_count", 0), interrupted=meta.get("interrupted", False),
+                 failed=meta.get("failed", False), turn_exit_reason=meta.get("turn_exit_reason"))
     if not _engine_overrides_hook(engine, "on_turn_complete"):
         return
     try:
@@ -1829,8 +1834,10 @@ def run_conversation(
     from agent import turn_tool_tally
     from agent.voice_turn_route import end_voice_turn_route
     from agent.turn_observer_lifecycle import observe_turn_completion
+    from agent.message_metadata import turn_token_scope
     from tools.vision_tools_history_budget import native_turn_images
 
+    preload_turn_completion_modules()
     agent._hold_silence_reply = hold_silence_reply is True
     # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
     agent._turn_user_intervened = False
@@ -1838,7 +1845,7 @@ def run_conversation(
     agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
-    with native_turn_images(user_message), observe_turn_completion(agent) as observation:
+    with native_turn_images(user_message), observe_turn_completion(agent) as observation, turn_token_scope():
         try:
             result = _run_conversation_turn(
                 agent,

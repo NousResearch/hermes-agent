@@ -849,7 +849,11 @@ class CLIChatTurnMixin:
                     image_parts.extend(part_images or [])
                 else:
                     text_parts.append(part)
+            from hermes_cli.cli_loops_mixin import AutomaticPrompt
             combined = "\n".join(text_parts)
+            if any(isinstance(part, AutomaticPrompt) for part in text_parts):
+                human = "\n".join(part for part in text_parts if not isinstance(part, AutomaticPrompt))
+                combined = AutomaticPrompt(combined, human_text=human)
             payload = (combined, image_parts) if image_parts else combined
             preview = combined[:50] + ("..." if len(combined) > 50 else "")
             if len(all_parts) > 1:

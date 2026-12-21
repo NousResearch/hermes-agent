@@ -14,6 +14,7 @@ import threading
 import time
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
+from copy import deepcopy
 from io import StringIO
 from pathlib import Path
 from typing import Any
@@ -895,8 +896,20 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
         del dst[len(src):]
         _give_following(dst, len(src) - 1, rest)
 
+    # A full-state edit may give two references to one YAML anchor different
+    # values. Keep the original with its comments for the later reference.
+    anchors = {}
+
     def _merge_item(dst, key, value) -> None:
         current = dst[key]
+        if isinstance(current, (CommentedMap, CommentedSeq)) and current.yaml_anchor():
+            if id(current) not in anchors:
+                anchors[id(current)] = (value, deepcopy(current))
+            else:
+                first, original = anchors[id(current)]
+                if first is not value and not _same_yaml_data(first, value):
+                    current = dst[key] = deepcopy(original)
+                    current.yaml_set_anchor(None)
         # Merge in place only while the collection stays non-empty. ruamel keeps the comment ahead
         # of the first entry (``key:  # note``) on the node itself and dumps an emptied node as that
         # comment, a line break, then ``[]``/``{}`` at column 0 (#148524); an empty ``{}`` filled

@@ -20,7 +20,7 @@ from agent.message_metadata import append_message
 from agent.message_sanitization import _sanitize_surrogates
 from agent.turn_context_compaction import _refund_api_call
 from agent.turn_interrupt_exit import interruptible_backoff_sleep
-from session_rules.turns import MACHINERY_DISPLAY_KINDS as _MACHINERY_DISPLAY_KINDS
+from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -54,7 +54,7 @@ def _notification_turn_without_tool_round(messages: list[dict[str, Any]]) -> boo
         if msg.get("role") == "tool":
             return False
         if msg.get("role") == "user":
-            return msg.get("display_kind") in _MACHINERY_DISPLAY_KINDS
+            return msg.get("display_kind") in MACHINERY_DISPLAY_KINDS
     return False
 
 

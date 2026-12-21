@@ -19,15 +19,15 @@ from typing import Any, Callable, Dict, List, Optional
 
 from agent.redact import redact_for_egress
 
-from agent.memory_caller_scope import bound_scope, caller_scope, claim_instance, in_owner_home, refused_tool_message
+from agent.memory_caller_scope import SessionHistory, bound_scope, caller_scope, claim_instance, in_owner_home, refused_tool_message
 # Moved to agent.memory_context / agent.memory_manager_tools / session_rules.turns; still importable here because agent.memory_manager is a public
 # module for plugins (hermes_cli/data/plugin_api.json).
-from agent.memory_context import StreamingContextScrubber, build_memory_context_block
+from agent.memory_context import StreamingContextScrubber, build_memory_context_block, provider_visible_messages
 from agent.memory_cron_retention import CronRunRetention
 from session_rules.turns import sanitize_context
 from agent.memory_manager_tools import (inject_memory_provider_tools, memory_provider_tools_enabled,
                                         memory_provider_tools_exposed, normalize_tool_schema)
-from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, ctx_bound, spawn_context_thread
+from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, SessionMemory, ctx_bound, spawn_context_thread
 from session_rules.turns import extract_user_instruction_from_skill_message
 from hermes_constants import hermes_home_key
 from agent.hook_output_spill import get_spill_config, spill_if_oversized
@@ -138,36 +138,11 @@ def _redact_for_provider(*values: Any, urls: bool = True) -> Any:
     return scrubbed[0] if len(scrubbed) == 1 else tuple(scrubbed)
 
 
-def _without_provider_invisible_display_data(messages: Any) -> Any:
-    """Copies of transcript rows without display-only text that must stay on the host."""
-    from agent.message_metadata import without_withheld_prompts
-
-    rows = without_withheld_prompts(messages)
-    if not isinstance(rows, list):
-        return rows
-    return [
-        {
-            **row,
-            "display_metadata": {
-                key: value
-                for key, value in row["display_metadata"].items()
-                if key not in {"display_text", "plugin_card"}
-            },
-        }
-        if (
-            isinstance(row, dict)
-            and isinstance(row.get("display_metadata"), dict)
-        )
-        else row
-        for row in rows
-    ]
-
-
 def _redact_messages_for_egress(messages: Optional[list[Any]]) -> Optional[list[Any]]:
     """Scrubbed copies of whole transcript rows safe to hand to a memory provider."""
     if messages is None:
         return None
-    return list(_redact_for_provider(_without_provider_invisible_display_data(messages)))
+    return list(_redact_for_provider(provider_visible_messages(messages)))
 
 
 class _StuckCallGate:
@@ -267,6 +242,7 @@ class MemoryManager:
         # turn writes and recall must not reach the user's memory. "primary" until initialized, so the legacy
         # construction path keeps writing.
         self._agent_context = "primary"
+        self._history: SessionHistory | None = None
         self._cron_retention = CronRunRetention()  # a quiet cron run hands nothing over (memory_cron_retention)
         self._tool_call_keywords_cache: dict[int, Optional[frozenset[str]]] = {}
 
@@ -726,6 +702,8 @@ class MemoryManager:
         (``/undo``): same id, truncated transcript."""
         if not new_session_id or not self._owner_allows("on_session_switch"):
             return
+        if self._history is not None:
+            self._history.session_id = new_session_id
         if rewound:  # forward only when set so it never pollutes providers' **kwargs
             kwargs["rewound"] = True
         self._each_provider(
@@ -764,8 +742,8 @@ class MemoryManager:
         parts = []
         checkpoint_succeeded = False
         messages, evidence_messages = _redact_for_provider(
-            _without_provider_invisible_display_data(messages or []),
-            _without_provider_invisible_display_data(evidence_messages),
+            provider_visible_messages(messages or []),
+            provider_visible_messages(evidence_messages),
         )
         for provider in self._providers:
             version = self._checkpoint_api_version(provider)
@@ -837,27 +815,36 @@ class MemoryManager:
         return isinstance(result, dict) and result.get("success") is True and result.get("staged") is not True
 
     def notify_memory_tool_write(self, tool_result: Any, tool_args: dict[str, Any], *,
-                                 build_metadata: Optional[Callable[[], dict[str, Any]]] = None) -> None:
+                                 build_metadata: Optional[Callable[[], dict[str, Any]]] = None,
+                                 scope_version: Optional[str] = None) -> None:
         """Mirror a built-in memory tool call to external providers.
 
         Gates on a committed write, expands single-op and batched ``operations`` shapes, keeps only
-        mutating actions, and forwards ``old_text`` plus provenance from ``build_metadata``.
+        mutating actions, and forwards ``old_text`` plus provenance from ``build_metadata``. An add
+        the store reports as already present changed nothing and is not mirrored, so repeated
+        identical writes reach a provider once. ``scope_version`` is the target's committed content
+        version after the write (``MemoryStore.committed_version``).
         ``previous_content`` comes only from the committed store result, never the search
         argument: a partial provider registry cannot safely resolve that argument itself.
         """
         if not self._memory_tool_result_succeeded(tool_result):
             return
         result = json.loads(tool_result) if isinstance(tool_result, str) else tool_result
+        if result.get("unchanged") is True:
+            return
         target = str(tool_args.get("target") or "memory")
         operations = tool_args.get("operations")
         batched = isinstance(operations, list) and bool(operations)
+        unchanged = set(result.get("unchanged_operations") or ()) if batched else set()
         for index, op in enumerate(operations if batched else [tool_args], start=1):
             action = str(op.get("action") or "") if isinstance(op, dict) else ""
-            if action not in self._MIRRORED_MEMORY_ACTIONS:
+            if action not in self._MIRRORED_MEMORY_ACTIONS or index in unchanged:
                 continue
             try:
                 metadata = dict(build_metadata() if build_metadata else {})
                 metadata.pop("previous_content", None)
+                if scope_version:
+                    metadata["scope_version"] = scope_version
                 old_text = op.get("old_text")
                 if old_text:
                     metadata["old_text"] = str(old_text)
@@ -919,6 +906,9 @@ class MemoryManager:
     def shutdown_all(self) -> None:
         """Drain the background executor (bounded), then shut providers down in reverse order."""
         self._drain_sync_executor()
+        if self._history is not None:
+            self._history.session_id = ""
+            self._history = None
         self._each_provider("shutdown failed", lambda p: p.shutdown(), level=logging.WARNING,
                             providers=self._providers[::-1])
 
@@ -990,5 +980,16 @@ class MemoryManager:
         for provider in [p for p in self._providers if p.name != "builtin"]:
             if not claim_instance(provider, kwargs["hermes_home"], manager=self):
                 self._drop_provider(provider)
+        if self._history is not None:
+            self._history.session_id = ""
+        self._history = (SessionHistory(session_id, kwargs["hermes_home"], _redact_for_provider)
+                         if self._agent_context == "primary" else None)
+        if self._history is not None:
+            store = SessionMemory(self._history.read)
+            observers: list[MemoryProvider] = [
+                p for p in self._providers
+                if getattr(type(p), "bind_store", MemoryProvider.bind_store) is not MemoryProvider.bind_store
+            ]
+            self._each_provider("history binding failed", lambda p: p.bind_store(store), providers=observers)
         self._each_provider("initialize failed", lambda p: p.initialize(session_id=session_id, **kwargs),
                             level=logging.WARNING)

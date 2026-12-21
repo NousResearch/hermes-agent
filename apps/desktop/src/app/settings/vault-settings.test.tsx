@@ -385,8 +385,10 @@ describe('VaultSettings', () => {
 
     requestGateway.mockImplementation(async (method: string) => {
       if (method === 'vault.list') {
-        // An external item has no delete affordance; its manager is shown as a source badge instead.
-        return { items: [{ ...LOGIN_ITEM, id: 'op:xyz', label: 'GitHub via 1Password', backend: 'onepassword' }] }
+        // A locked manager lists nothing; an external item has no delete affordance once it shows.
+        const items = [{ ...LOGIN_ITEM, id: 'op:xyz', label: 'GitHub via 1Password', backend: 'onepassword' }]
+
+        return { items: sources[0].unlocked ? items : [] }
       }
 
       if (method === 'vault.sources') {
@@ -403,9 +405,7 @@ describe('VaultSettings', () => {
     })
     renderVault()
 
-    await waitFor(() => expect(screen.getByText('GitHub via 1Password')).toBeTruthy())
-    expect(screen.queryByRole('button', { name: 'Remove saved item' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Edit saved item' })).toBeNull()
+    await waitFor(() => expect(screen.getByRole('switch', { name: '1Password' })).toBeTruthy())
     // A manager that isn't installed has nothing to switch (detection is automatic); the installed one can be unlocked.
     expect(screen.queryByRole('switch', { name: 'Bitwarden' })).toBeNull()
     expect(screen.getByRole('switch', { name: '1Password' })).toBeTruthy()
@@ -423,6 +423,10 @@ describe('VaultSettings', () => {
     await waitFor(() => expect(screen.getByText('Unlocked')).toBeTruthy())
     expect(screen.queryByPlaceholderText('Master password')).toBeNull()
     expect(screen.getByRole('button', { name: 'Lock' })).toBeTruthy()
+    expect(screen.getByText(/until you select Lock or Hermes stops running.*1Password sessions can expire sooner/)).toBeTruthy()
+    await waitFor(() => expect(screen.getByText('GitHub via 1Password')).toBeTruthy())
+    expect(screen.queryByRole('button', { name: 'Remove saved item' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Edit saved item' })).toBeNull()
   })
 
   it('refreshes password-manager detection when the page is reopened', async () => {
@@ -489,5 +493,70 @@ describe('VaultSettings', () => {
 
     await waitFor(() => expect(screen.getByRole('switch', { name: '1Password' })).toBeTruthy())
     expect(requestGateway.mock.calls.filter(([method]) => method === 'vault.sources')).toHaveLength(2)
+  })
+
+  it('shows a manager locked elsewhere without reopening the page', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    try {
+      let unlocked = true
+      requestGateway.mockImplementation(async (method: string) => {
+        if (method === 'vault.sources') {
+          return {
+            sources: [
+              { name: 'bitwarden', display_name: 'Bitwarden', enabled: true, needs_unlock: true, unlocked, installed: true }
+            ]
+          }
+        }
+
+        // Refetching the list after the lock fails: the rows it showed must not linger.
+        if (!unlocked) {
+          throw new Error('vault.list failed')
+        }
+
+        return { items: [{ ...LOGIN_ITEM, id: 'bw:1', label: 'From Bitwarden', backend: 'bitwarden' }] }
+      })
+      renderVault()
+      await screen.findByText('Unlocked')
+      await screen.findByText('From Bitwarden')
+
+      unlocked = false
+      await act(() => vi.advanceTimersByTimeAsync(31_000))
+
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Unlock' })).toBeTruthy())
+      // Its logins leave the list too: the vault no longer reads them.
+      await waitFor(() => expect(screen.queryByText('From Bitwarden')).toBeNull())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('keeps browser-profile and plugin logins while a password manager is locked', async () => {
+    requestGateway.mockImplementation(async (method: string) => {
+      if (method === 'vault.sources') {
+        return {
+          sources: [
+            {
+              name: 'bitwarden',
+              display_name: 'Bitwarden',
+              enabled: true,
+              needs_unlock: true,
+              unlocked: false,
+              installed: true
+            }
+          ]
+        }
+      }
+
+      return {
+        items: [
+          { ...LOGIN_ITEM, id: 'bw:1', label: 'From Bitwarden', backend: 'bitwarden' },
+          { ...LOGIN_ITEM, id: 'chrome:1', label: 'From Chrome', backend: 'chrome' }
+        ]
+      }
+    })
+    renderVault()
+
+    await screen.findByText('From Chrome')
+    expect(screen.queryByText('From Bitwarden')).toBeNull()
   })
 })

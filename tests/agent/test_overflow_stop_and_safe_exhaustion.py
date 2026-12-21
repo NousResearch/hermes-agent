@@ -351,7 +351,7 @@ def test_stop_during_a_413_request_shrink_ends_interrupted_without_another_reque
         agent._try_strip_image_parts_from_tool_messages = shrank_then_stopped
     with patch("agent.turn_overflow.compute_payload_image_target_bytes", return_value=image_target), \
             patch("agent.turn_overflow.shrink_and_cache_image_parts", side_effect=shrank_then_stopped), \
-            patch("agent.interrupt_control.settle_turn_end_steer", return_value=SimpleNamespace(leftover=None)):
+            patch("agent.interrupt_control.settle_turn_end_steer", return_value=SimpleNamespace(leftover=None, user_stop=False)):
         verdict = _recover_payload_too_large(st, TurnRetryState())
     assert verdict.action == "return" and verdict.result is not None
     assert verdict.result["interrupted"] is True

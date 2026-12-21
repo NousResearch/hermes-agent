@@ -1,6 +1,7 @@
 import { atom, type WritableAtom } from 'nanostores'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import type { OwnerScope } from '@/api/client'
 import { useI18n } from '@/i18n'
 import { sanitizeTextForSpeech } from '@/lib/speech-text'
 import {
@@ -14,7 +15,7 @@ import {
   wrapUpLine
 } from '@/lib/voice-live'
 import { LIVE_ENGINES } from '@/lib/voice-live-engines'
-import { VoiceFloor } from '@/lib/voice-live-floor'
+import { ProgressCadence, VoiceFloor } from '@/lib/voice-live-floor'
 import { replySentences, SpokenLedger, unheardAnswerContext } from '@/lib/voice-live-reply'
 import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
@@ -69,6 +70,9 @@ interface VoiceLiveConversationOptions {
   onAuthFallback?: (fallback: LiveAuthFallback, mode: LiveEngineMode) => void
   /** Start a new call after the service ended this one (the end notice's "Call again"). */
   onReconnect?: () => void
+  /** The agent the call was pinned to when it started: every session of the call (the first and
+   *  each engine restart) opens for it, never for the composer's owner of the moment. */
+  callOwner?: () => null | OwnerScope
   /** Interrupt the in-flight Hermes turn (Stop-button seam). Fired when a new
    *  delegation supersedes one still running. */
   onInterrupt?: () => Promise<void> | void
@@ -140,6 +144,7 @@ export function useVoiceLiveConversation({
   onFatalError,
   onAside,
   onReconnect,
+  callOwner,
   onInterrupt,
   onStartFailed,
   onSteer,
@@ -233,7 +238,7 @@ export function useVoiceLiveConversation({
   // Where the boundary stood before the captions last took words as the voice's answer: a hand-off
   // that then arrives with no newer words is for those words (its restating ack read as an answer).
   const captionTakenFromRef = useRef<null | { from: LiveTranscriptFragment | null }>(null)
-  const lastProgressAtRef = useRef(0)
+  const progressCadenceRef = useRef(new ProgressCadence())
   // Hermes' reply is playing: later sentences follow it without waiting for silence, until the
   // user speaks over it (then the voice answers them first, and the rest waits for quiet).
   const resultFlowingRef = useRef(false)
@@ -282,6 +287,7 @@ export function useVoiceLiveConversation({
     onFatalError,
     onAuthFallback,
     onReconnect,
+    callOwner,
     onInterrupt,
     onStartFailed,
     onSteer,
@@ -301,6 +307,7 @@ export function useVoiceLiveConversation({
     onFatalError,
     onAuthFallback,
     onReconnect,
+    callOwner,
     onInterrupt,
     onStartFailed,
     onSteer,
@@ -755,7 +762,7 @@ export function useVoiceLiveConversation({
           idleSinceRef.current = null
           submittedAtRef.current = Date.now()
           floor.touch(submittedAtRef.current)
-          lastProgressAtRef.current = 0
+          progressCadenceRef.current.reset()
           resultFlowingRef.current = false
           latest.current.consumePendingResponse()
           refreshStatus()
@@ -791,7 +798,7 @@ export function useVoiceLiveConversation({
     }
 
     const sessionMode = modeRef.current
-    const session = LIVE_ENGINES[sessionMode].create(handlers, ownerRef.current)
+    const session = LIVE_ENGINES[sessionMode].create(handlers, latest.current.callOwner?.() ?? ownerRef.current)
 
     sessionRef.current = session
     startingRef.current = false
@@ -901,9 +908,11 @@ export function useVoiceLiveConversation({
         session.speak(delegationId, prompts?.speech(prompt) ?? prompt.question)
       }
 
-      if (!hasReply && !prompt && ledger.empty && floorRef.current.progressDue(now, lastProgressAtRef.current)) {
-        lastProgressAtRef.current = now
-        session.progress(delegationId, progressNoteRef.current)
+      const note = progressNoteRef.current
+
+      if (!hasReply && !prompt && ledger.empty && progressCadenceRef.current.due(now, floorRef.current.quietFor(now), note)) {
+        progressCadenceRef.current.said(now, note)
+        session.progress(delegationId, note)
       }
     }
 

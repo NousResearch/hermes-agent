@@ -87,6 +87,11 @@ it('keeps owned-install removal modes and confirms the selected mode', async ():
   render(<UninstallSection />)
   fireEvent.click(await screen.findByRole('button', { name: /Uninstall Chat GUI only/ }))
   expect(run).not.toHaveBeenCalled()
+  expect(
+    screen
+      .getByRole('button', { name: 'Cancel' })
+      .compareDocumentPosition(screen.getByRole('button', { name: 'Yes, uninstall' })) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Yes, uninstall' }))
   await waitFor((): void => {
     expect(run).toHaveBeenCalledWith('gui')

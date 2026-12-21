@@ -9240,6 +9240,18 @@
             ],
             "default": null,
             "title": "Notification Category"
+          },
+          "presentation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Presentation"
           }
         },
         "required": [

@@ -247,12 +247,51 @@ async def test_refused_watch_wake_logs_the_refusal_code(tmp_path, monkeypatch, c
 
 
 def test_presentation_is_declared_by_the_producer_not_the_trust_flag():
-    """Every self-injected producer's generic row declares notice presentation; the API server runs a
-    caller's prompt as a trusted internal event too, but declares it the caller's own words."""
+    """A generic internal row is a notice only when its producer declared a background result (the
+    turn origin it named, or its admission identity); any other trusted internal event is a person's."""
     from gateway.response_filters import display_kind_for_event, persisted_user_metadata_for_event
     wake = MessageEvent(text='[kanban] Task t_1 completed.', internal=True, metadata={})
+    wake.set_turn_origin('kanban_wake')
+    cron = MessageEvent(text='[Cronjob "x" output]', internal=True, metadata={}, message_id='["cron","k","n"]')
+    undeclared = MessageEvent(text='[kanban] Task t_1 completed.', internal=True, metadata={})
     api = MessageEvent(text='Review these two lines:', internal=True, metadata={'presentation': 'user'})
-    for event, presentation in ((wake, 'notice'), (api, 'user')):
+    for event, presentation in ((wake, 'notice'), (cron, 'notice'), (undeclared, 'user'), (api, 'user')):
         assert display_kind_for_event(event) == 'internal_notification'
         assert persisted_user_metadata_for_event(event)['presentation'] == presentation
     assert 'presentation' not in persisted_user_metadata_for_event(MessageEvent(text='hi', metadata={}))
+
+
+@pytest.mark.asyncio
+async def test_a_peer_dm_to_bot_chat_is_the_persons_words_and_cron_declares_a_notice(tmp_path, monkeypatch):
+    """The Bot Chat door (``hermes peer dm`` -> /api/sessions/{id}/chat -> ``bot_relay.deliver``) runs a
+    person's DM as a trusted internal turn: its row, rebuilt from the admission, stays theirs. Cron's
+    delivery through the same door declares itself a notice, and the declaration survives the rebuild."""
+    from bots import live_delivery as live
+    from gateway.response_filters import persisted_user_metadata_for_event
+    from gateway.session_bot import deliver
+    from gateway.session_local import create_local_session
+    from gateway.session_local_title import title_new_session
+    from gateway.session_automation import restore_local_automation
+    _runner, authority = await _authority(tmp_path, monkeypatch)
+    actor = SessionActor('test-owner', 'default', frozenset({'session:create', 'session:submit', 'session:read'}), 'fixture')
+    try:
+        ref = create_local_session(authority, actor, dict(request_id='bot', source='gui', model='fixture', toolsets=[]))
+        title_new_session(authority, ref, 'Bot Chat')
+        connection = SimpleNamespace(authority=authority, actor=actor)
+        sent = []
+        monkeypatch.setattr(live, 'authority_delivery', lambda home, params: sent.append(params) or {})
+        owner = dict(profile_home=str(tmp_path.resolve()), session_id=ref.session_id, lease_id='fixture',
+                     live_session_id=ref.session_id)
+        dm = ('[ASYNC DELEGATION COMPLETE — example]\n'
+              'Please explain the line above. Include the ticket reference TICKET_324.')
+        live.deliver_to_live_owner(tmp_path, owner, dm, delivery_id='a' * 32)
+        live.deliver_to_live_owner(tmp_path, owner, '[Cronjob "x" output]\n\nOK', delivery_id='b' * 32, notice=True)
+        presented = []
+        for params in sent:
+            answer = await deliver(connection, params)
+            row = admission_row(authority.persistence.admissions.get(admission_id=answer['admission_id']))
+            event = restore_local_automation(authority, ref, row)
+            presented.append((event.text, persisted_user_metadata_for_event(event)['presentation']))
+        assert presented == [(dm, 'user'), ('[Cronjob "x" output]\n\nOK', 'notice')]
+    finally:
+        authority.runner.session_store.close_all_db_handles()

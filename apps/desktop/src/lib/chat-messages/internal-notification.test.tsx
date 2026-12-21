@@ -239,6 +239,19 @@ describe('internal_notification rows', () => {
       ])
     }
   })
+
+  it('renders every word of a notice whose body the parser does not recognise', () => {
+    const text =
+      '[ASYNC DELEGATION COMPLETE — example]\nPlease explain the line above. Include the ticket reference TICKET_324.'
+
+    const { container, getByRole } = renderThread([{ role: 'user', content: text, ...NOTICE, timestamp: 1 }])
+
+    fireEvent.click(getByRole('button', { name: '[ASYNC DELEGATION COMPLETE — example]' }))
+
+    expect(container.querySelector('[data-slot="aui_background-report"]')?.textContent).toBe(
+      'Please explain the line above. Include the ticket reference TICKET_324.'
+    )
+  })
 })
 
 describe('rows stored before producers declared presentation', () => {

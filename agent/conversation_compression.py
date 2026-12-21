@@ -3124,8 +3124,7 @@ def _publish_rotated_compaction(
         _foreign_tail_ceiling = _active_watermark(store, agent._session_db, agent.session_id)
     with contextlib.suppress(Exception):  # best-effort — don't block compression on a flush error
         agent._flush_messages_to_session_db(messages, conversation_history=persisted_history)
-    # Publish closure + child + handoff in one transaction so no reader sees an empty child. Child stays on the
-    # parent's profile ("default" persists as NULL) and keeps a live /yolo; publish COALESCEs from the parent row.
+    # Atomically publish the child and durable rows only; inherit the parent's profile and live /yolo.
     _profile_for_child = None
     with contextlib.suppress(Exception):
         from hermes_cli.profiles import get_active_profile_name
@@ -3147,6 +3146,7 @@ def _publish_rotated_compaction(
         watermark=(lease.watermark if _foreign_tail_ceiling is not None else None),
         watermark_ceiling=_foreign_tail_ceiling,
     )
+    compressed = [m for m in compressed if not (isinstance(m, dict) and m.get("_projected_orphan"))]
     if store is not None:
         from persistence.conversation.lineage import CompressionChild
         from persistence.conversation.messages import NewMessage, ReplaceResult, stamp_live

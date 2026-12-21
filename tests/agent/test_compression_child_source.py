@@ -29,6 +29,26 @@ def _agent(db, session_id):
     )
 
 
+def test_rotation_keeps_missing_effect_warning_replay_only(db):
+    seed_session(db, "parent", "cli")
+    calls = [{"id": key, "type": "function", "function": {"name": "terminal", "arguments": "{}"}} for key in ("a", "b")]
+    seed_messages(db, "parent", {"role": "user", "content": "start"},
+                  {"role": "assistant", "content": "", "tool_calls": calls, "finish_reason": "tool_calls"},
+                  {"role": "tool", "tool_call_id": "b", "content": "receipt"}, {"role": "user", "content": "continue"})
+    rows = [m.as_openai_message() for m in db.messages.read_resume_conversations("parent").model]
+    notice, receipt = rows[2:4]
+    assert notice["_projected_orphan"] and receipt["content"] == "receipt"
+    agent = _agent(db, "parent")
+    cc._publish_rotated_compaction(
+        agent, rows, rows.copy(), new_system_prompt="sys", lease=types.SimpleNamespace(holder=None, ttl=60.0, watermark=None),
+        old_session_id="parent", compressed_user_turn_outcome="none",
+    )
+    views = db.messages.read_resume_conversations(agent.session_id)
+    assert [m.as_openai_message()["content"] for m in views.display if m.role == "tool"] == ["receipt"]
+    assert [m.as_openai_message().get("tool_call_id") for m in views.model if m.as_openai_message().get("_projected_orphan")] == ["a"]
+    assert receipt["message_uid"] and not notice.get("message_uid")
+
+
 @pytest.mark.parametrize("parent_source", ["tool", "oneshot", "kanban"])
 def test_compression_child_keeps_parent_source(db, parent_source):
     seed_session(db, "parent", parent_source)

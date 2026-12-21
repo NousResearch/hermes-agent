@@ -947,13 +947,16 @@ describe('ComposerStatusStack session-control UI', () => {
     act(() => show('A different goal'))
     expect(add().disabled).toBe(true)
     act(() => show('Execute complete work order'))
-    mockRunSessionControlAction.mockResolvedValueOnce({ type: 'exec' })
+    // A gateway from before this guard refuses the unknown key itself: the add still lands, once, without it.
+    mockRunSessionControlAction
+      .mockRejectedValueOnce(new Error('invalid_params'))
+      .mockResolvedValueOnce({ type: 'exec' })
     fireEvent.click(add())
     await waitFor(() =>
-      expect(mockRunSessionControlAction).toHaveBeenCalledWith('rt-1', 'subgoal.add', {
-        expected_title: 'Execute complete work order',
-        text: 'Docs updated'
-      })
+      expect(mockRunSessionControlAction.mock.calls).toEqual([
+        ['rt-1', 'subgoal.add', { expected_title: 'Execute complete work order', text: 'Docs updated' }],
+        ['rt-1', 'subgoal.add', { text: 'Docs updated' }]
+      ])
     )
   })
 

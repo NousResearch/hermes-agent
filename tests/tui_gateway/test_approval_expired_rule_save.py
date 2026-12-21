@@ -387,22 +387,79 @@ def test_write_that_does_not_land_on_disk_activates_nothing(gateway_session, mon
     assert expired_rules._expired[SESSION_KEY]["pinned"]["state"] == "expired"  # retryable
 
 
+def _after(n):
+    return lambda call: call > n
+
+
+def _nth(n):
+    return lambda call: call == n
+
+
+class _ConfigFaults:
+    """``config.load_config`` and ``save_config`` (with *readonly_fails*, ``load_config_readonly`` too) wrapped
+    with call counters and scheduled faults. Only *thread*'s calls are counted and faulted (None: every
+    thread's). *load_fails* / *save_fails* take the 1-based call number (:func:`_after`, :func:`_nth`): a
+    failing load raises ``OSError("config unreadable")``, a failing save raises ``OSError("disk full")``
+    before it writes. *on_load(call, loaded)* may replace what a counted load returns; *after_save(cfg)*
+    runs after every real write, in any thread. :meth:`restore` puts the real functions back."""
+
+    def __init__(self, monkeypatch, *, thread=None, load_fails=None, save_fails=None, readonly_fails=False,
+                 on_load=None, after_save=None):
+        from hermes_cli import config
+        self._monkeypatch, self._config, self.loads, self.saved = monkeypatch, config, 0, []
+        self.real_load, self.real_save = config.load_config, config.save_config
+        self.real_readonly = config.load_config_readonly
+
+        def counted():
+            return thread is None or threading.current_thread() is thread
+
+        def load_config(*args, **kwargs):
+            if not counted():
+                return self.real_load(*args, **kwargs)
+            self.loads += 1
+            call = self.loads
+            if load_fails is not None and load_fails(call):
+                raise OSError("config unreadable")
+            loaded = self.real_load(*args, **kwargs)
+            return loaded if on_load is None else on_load(call, loaded)
+
+        def save_config(cfg, *args, **kwargs):
+            if counted():
+                self.saved.append(dict(cfg))
+                if save_fails is not None and save_fails(len(self.saved)):
+                    raise OSError("disk full")
+            result = self.real_save(cfg, *args, **kwargs)
+            if after_save is not None:
+                after_save(cfg)
+            return result
+
+        def readonly(*args, **kwargs):
+            if counted():
+                raise OSError("config unreadable")
+            return self.real_readonly(*args, **kwargs)
+        monkeypatch.setattr(config, "load_config", load_config)
+        monkeypatch.setattr(config, "save_config", save_config)
+        if readonly_fails:
+            monkeypatch.setattr(config, "load_config_readonly", readonly)
+
+    @property
+    def saves(self):
+        return len(self.saved)
+
+    def restore(self):
+        self._monkeypatch.setattr(self._config, "load_config", self.real_load)
+        self._monkeypatch.setattr(self._config, "save_config", self.real_save)
+        self._monkeypatch.setattr(self._config, "load_config_readonly", self.real_readonly)
+
+
 def test_write_whose_read_back_fails_activates_nothing(gateway_session, monkeypatch):
     """save_config returns but the effective-config re-read raises: nothing is reported saved, no
     grant governs from memory, and the write is rolled back so the next command check still asks."""
-    from hermes_cli import config
     monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
     _record(SESSION_KEY, "unverified")
-    real_load, calls = config.load_config, []
-
-    def load_config(*args, **kwargs):
-        calls.append(1)
-        if len(calls) > 1:  # the read-back after the write
-            raise OSError("config unreadable")
-        return real_load(*args, **kwargs)
-    monkeypatch.setattr(config, "load_config", load_config)
+    faults = _ConfigFaults(monkeypatch, load_fails=_after(1))  # the read-back after the write
     assert expired_rules.save_rule(SESSION_KEY, "unverified") == {"status": "not_saved"}
-    assert len(calls) == 2
+    assert faults.loads == 2
     with gate._lock:
         governing, key = gate._governing_set()
         assert "recursive delete" not in governing
@@ -410,7 +467,7 @@ def test_write_whose_read_back_fails_activates_nothing(gateway_session, monkeypa
     assert expired_rules._expired[SESSION_KEY]["unverified"]["state"] == "expired"  # retryable
 
     # The config is readable again: ``not_saved`` held, so the rolled-back file grants nothing.
-    monkeypatch.setattr(config, "load_config", real_load)
+    faults.restore()
     assert "recursive delete" not in _saved_rules()
     prompt, _ = _expire("rm -rf build/")
     assert "recursive delete" in prompt["pattern_keys"]
@@ -419,50 +476,35 @@ def test_write_whose_read_back_fails_activates_nothing(gateway_session, monkeypa
 def test_rollback_of_a_config_without_the_key_removes_it(gateway_session, monkeypatch):
     """No ``command_allowlist`` before the save: the rollback deletes the key rather than writing a
     copied absent-marker back as if it were the prior list."""
-    from hermes_cli import config
     monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
     _record(SESSION_KEY, "absent")
-    real_load, real_save, calls, saved = config.load_config, config.save_config, [], []
 
-    def load_config(*args, **kwargs):
-        calls.append(1)
-        if len(calls) > 1:
-            raise OSError("config unreadable")
-        loaded = real_load(*args, **kwargs)
+    def without_the_key(_call, loaded):
         loaded.pop("command_allowlist", None)
         return loaded
-
-    def save_config(cfg, *args, **kwargs):
-        saved.append(dict(cfg))
-        return real_save(cfg, *args, **kwargs)
-    monkeypatch.setattr(config, "load_config", load_config)
-    monkeypatch.setattr(config, "save_config", save_config)
+    faults = _ConfigFaults(monkeypatch, load_fails=_after(1), on_load=without_the_key)
     assert expired_rules.save_rule(SESSION_KEY, "absent") == {"status": "not_saved"}
-    assert len(saved) == 2  # the write, then its rollback
-    assert "command_allowlist" not in saved[1]
-    monkeypatch.setattr(config, "load_config", real_load)
+    assert faults.saves == 2  # the write, then its rollback
+    assert "command_allowlist" not in faults.saved[1]
+    faults.restore()
     assert not _keys_active(["recursive delete"]) and "recursive delete" not in _saved_rules()
 
 
 def test_fallback_read_back_is_not_a_verified_write(gateway_session, monkeypatch):
     """The read-back serves a last-known-good fallback (``FailedConfigRead``) that holds the grant:
     that is not the file, so nothing is reported saved and the write is rolled back."""
-    from hermes_cli import config
     from hermes_cli.config_read_errors import FailedConfigRead
     monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
     _record(SESSION_KEY, "fallback")
-    real_load, calls = config.load_config, []
 
-    def load_config(*args, **kwargs):
-        calls.append(1)
-        loaded = real_load(*args, **kwargs)
-        if len(calls) > 1:
+    def fallback_after_the_first(call, loaded):
+        if call > 1:
             return FailedConfigRead({**loaded, "command_allowlist": ["recursive delete"]},
                                     error=OSError("config unreadable"))
         return loaded
-    monkeypatch.setattr(config, "load_config", load_config)
+    faults = _ConfigFaults(monkeypatch, on_load=fallback_after_the_first)
     assert expired_rules.save_rule(SESSION_KEY, "fallback") == {"status": "not_saved"}
-    monkeypatch.setattr(config, "load_config", real_load)
+    faults.restore()
     assert not _keys_active(["recursive delete"])
     assert "recursive delete" not in _saved_rules()
     assert expired_rules._expired[SESSION_KEY]["fallback"]["state"] == "expired"  # retryable
@@ -483,29 +525,20 @@ def _bulk_reload():
 def test_unverified_write_does_not_govern_a_concurrent_check(gateway_session, monkeypatch, read_back_fails, check):
     """A command checked (or the allowlist bulk-reloaded) while the rule is on disk but not yet re-read
     still asks: the grant governs only once the read-back holds it, and never after a failed one."""
-    from hermes_cli import config
     monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
     _record(SESSION_KEY, "window")
-    real_load, real_save, calls, during = config.load_config, config.save_config, [], []
+    during = []
 
-    def load_config(*args, **kwargs):
-        if threading.current_thread() is threading.main_thread():
-            calls.append(1)
-            if read_back_fails and len(calls) > 1:  # the save's read-back
-                raise OSError("config unreadable")
-        return real_load(*args, **kwargs)
-
-    def save_config(cfg, *args, **kwargs):
-        real_save(cfg, *args, **kwargs)
+    def after_save(cfg):
         if not during and "recursive delete" in (cfg.get("command_allowlist") or []):
             # Written, not yet verified: an approval check in another thread runs now.
             reader = threading.Thread(target=lambda: during.append(check()))
             reader.start()
             reader.join(5)
-    monkeypatch.setattr(config, "load_config", load_config)
-    monkeypatch.setattr(config, "save_config", save_config)
+    faults = _ConfigFaults(monkeypatch, thread=threading.main_thread(), after_save=after_save,
+                           load_fails=_after(1) if read_back_fails else None)  # the save's read-back
     status = expired_rules.save_rule(SESSION_KEY, "window")["status"]
-    monkeypatch.setattr(config, "load_config", real_load)
+    faults.restore()
     assert during == [(False, False)]
     assert not any(gate.unverified.pending.values())  # nothing stays hidden once the save settles
     assert status == ("not_saved" if read_back_fails else "saved")
@@ -521,23 +554,11 @@ def test_overlapping_retry_keeps_its_unverified_marker(gateway_session, monkeypa
     """Save A writes a rule, fails its read-back and rolls back; save B of the same rule starts as soon
     as A lets go. A's cleanup must not drop B's marker: a check between B's write and B's read-back
     still asks, and the rule governs once B has verified it."""
-    from hermes_cli import config
-    real_load, real_save, real_lock = config.load_config, config.save_config, gate._lock
-    a_thread, a_saves, a_loads = threading.current_thread(), [], []
+    real_lock, a_thread = gate._lock, threading.current_thread()
     b_written, b_release, b_result, b_start = threading.Event(), threading.Event(), [], []
 
-    def load_config(*args, **kwargs):
-        if threading.current_thread() is a_thread:
-            a_loads.append(1)
-            if len(a_loads) == 2:  # A's read-back
-                raise OSError("config unreadable")
-        return real_load(*args, **kwargs)
-
-    def save_config(cfg, *args, **kwargs):
-        real_save(cfg, *args, **kwargs)
-        if threading.current_thread() is a_thread:
-            a_saves.append(1)  # A's write, then A's rollback
-        elif "recursive delete" in (cfg.get("command_allowlist") or []):
+    def after_save(cfg):
+        if threading.current_thread() is not a_thread and "recursive delete" in (cfg.get("command_allowlist") or []):
             b_written.set()  # B's write landed; hold B before its read-back
             assert b_release.wait(10)
 
@@ -548,7 +569,7 @@ def test_overlapping_retry_keeps_its_unverified_marker(gateway_session, monkeypa
         """``gate._lock``; A's first take of it after its rollback (its marker cleanup) starts B first,
         and lets B get as far as the save serialisation allows before A's cleanup runs."""
         def __enter__(self):
-            if threading.current_thread() is a_thread and len(a_saves) == 2 and not b_start:
+            if threading.current_thread() is a_thread and faults.saves == 2 and not b_start:  # A's rollback
                 b_start.append(threading.Thread(target=save_b))
                 b_start[0].start()
                 if not gate._allowlist_write_lock._is_owned():  # B is not held off: let it write first
@@ -557,8 +578,7 @@ def test_overlapping_retry_keeps_its_unverified_marker(gateway_session, monkeypa
 
         def __exit__(self, *exc):
             return real_lock.__exit__(*exc)
-    monkeypatch.setattr(config, "load_config", load_config)
-    monkeypatch.setattr(config, "save_config", save_config)
+    faults = _ConfigFaults(monkeypatch, thread=a_thread, load_fails=_nth(2), after_save=after_save)  # A's read-back
     monkeypatch.setattr(gate, "_lock", CleanupStartsB())
     try:
         assert gate.save_permanent_grants(["recursive delete"]) is False  # A
@@ -587,9 +607,7 @@ def test_a_fallback_read_holding_the_rule_is_not_a_saved_rule(gateway_session, m
     _record(SESSION_KEY, "stale")
     if previously_saved:
         assert expired_rules.save_rule(SESSION_KEY, "stale")["status"] == "saved"
-        cfg = config.load_config()  # the operator removes it by hand ...
-        cfg["command_allowlist"] = [k for k in cfg.get("command_allowlist") or [] if k != "recursive delete"]
-        config.save_config(cfg)
+        _set_rules(sorted(_saved_rules() - {"recursive delete"}))  # the operator removes it by hand ...
     assert "recursive delete" not in _saved_rules()
     real_load, real_readonly = config.load_config, config.load_config_readonly
 
@@ -644,9 +662,7 @@ def test_memory_only_always_is_not_reported_as_a_saved_rule(gateway_session, mon
 
     # The operator removes the saved rule; a later live Always fails to save: ``already_saved``
     # must not lean on that memory-only grant, the record saves it again.
-    cfg = config.load_config()
-    cfg["command_allowlist"] = [k for k in cfg.get("command_allowlist") or [] if k != "recursive delete"]
-    config.save_config(cfg)
+    _set_rules(sorted(_saved_rules() - {"recursive delete"}))
     assert not _keys_active(["recursive delete"])
     monkeypatch.setattr(config, "save_config", broken_save)
     gate._persist_choice("chat-b", "always", ["recursive delete"])
@@ -770,40 +786,16 @@ def test_unconfirmed_rollback_keeps_the_rule_hidden_until_resolved(gateway_sessi
     config reads again, no check, bulk reload or coverage in this process honours that ``not_saved`` key
     until a retry verifies it, or a read shows it removed (after which a hand-added entry counts again).
     A grant active before, and one revoked before, keep their state."""
-    from hermes_cli import config
     monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
     _set_rules(["kept *", "revoked *"])
     gate.load_permanent_allowlist()
     _set_rules(["kept *"])  # revoked by hand
     assert gate._is_permanently_approved("kept *") and not gate._is_permanently_approved("revoked *")
     _record(SESSION_KEY, "stuck")
-    real_load, real_save, real_readonly = config.load_config, config.save_config, config.load_config_readonly
-    loads, saves = [], []
-
-    def load_config(*args, **kwargs):
-        loads.append(1)
-        if len(loads) > 1:  # the read-back
-            raise OSError("config unreadable")
-        return real_load(*args, **kwargs)
-
-    def save_config(cfg, *args, **kwargs):
-        saves.append(1)
-        if len(saves) > 1:  # the rollback
-            raise OSError("disk full")
-        return real_save(cfg, *args, **kwargs)
-
-    def readonly(*args, **kwargs):
-        if confirm_read_fails:
-            raise OSError("config unreadable")
-        return real_readonly(*args, **kwargs)
-    monkeypatch.setattr(config, "load_config", load_config)
-    monkeypatch.setattr(config, "save_config", save_config)
-    monkeypatch.setattr(config, "load_config_readonly", readonly)
+    faults = _fail_read_back_and_rollback(monkeypatch, readonly_fails=confirm_read_fails)
     assert expired_rules.save_rule(SESSION_KEY, "stuck") == {"status": "not_saved"}
-    assert len(saves) == 2  # the write landed, its rollback failed
-    monkeypatch.setattr(config, "load_config", real_load)
-    monkeypatch.setattr(config, "save_config", real_save)
-    monkeypatch.setattr(config, "load_config_readonly", real_readonly)
+    assert (faults.loads, faults.saves) == (2, 2)  # the write landed, its read-back and rollback failed
+    faults.restore()
 
     assert "recursive delete" in _saved_rules()  # still on disk ...
     assert _approval_check() == (False, False)  # ... and the recovered checks do not import it
@@ -859,16 +851,7 @@ def test_unverified_write_is_hidden_from_the_same_file_under_another_scope(gatew
                                                                             writer_bound, check):
     """The launch profile reached unscoped and the same home bound explicitly read one config file: a key
     written but not verified under one is hidden from the other too, in both directions."""
-    from hermes_cli import config
-    real_load, real_save, loads, during = config.load_config, config.save_config, [], []
-    writer = threading.current_thread()
-
-    def load_config(*args, **kwargs):
-        if threading.current_thread() is writer:
-            loads.append(1)
-            if len(loads) > 1:
-                raise OSError("config unreadable")
-        return real_load(*args, **kwargs)
+    during = []
 
     def read_in_the_other_scope():
         if writer_bound:
@@ -877,20 +860,18 @@ def test_unverified_write_is_hidden_from_the_same_file_under_another_scope(gatew
             with _bound_to_launch_home():
                 during.append(check())
 
-    def save_config(cfg, *args, **kwargs):
-        real_save(cfg, *args, **kwargs)
+    def after_save(cfg):
         if not during and "recursive delete" in (cfg.get("command_allowlist") or []):
             reader = threading.Thread(target=read_in_the_other_scope)
             reader.start()
             reader.join(5)
-    monkeypatch.setattr(config, "load_config", load_config)
-    monkeypatch.setattr(config, "save_config", save_config)
+    faults = _ConfigFaults(monkeypatch, thread=threading.current_thread(), load_fails=_after(1), after_save=after_save)
     if writer_bound:
         with _bound_to_launch_home():
             assert gate.save_permanent_grants(["recursive delete"]) is False
     else:
         assert gate.save_permanent_grants(["recursive delete"]) is False
-    monkeypatch.setattr(config, "load_config", real_load)
+    faults.restore()
     assert during == [(False, False)]
     assert "recursive delete" not in _saved_rules()
     with _bound_to_launch_home():
@@ -904,16 +885,7 @@ def test_bulk_reload_straddling_the_save_cleanup_publishes_only_its_outcome(gate
     """A bulk reload reads the written, unverified key and pauses; the save then fails its read-back, rolls
     back and clears its marker; the reload resumes. It must not publish (or return) that key. Ordinary
     checks run while it is paused. Control: after a verified save the resumed reload keeps the key."""
-    from hermes_cli import config
-    real_load, real_save, real_read = config.load_config, config.save_config, gate._read_permanent_allowlist
-    loads, read_done, release, result = [], threading.Event(), threading.Event(), []
-
-    def load_config(*args, **kwargs):
-        if threading.current_thread() is threading.main_thread():
-            loads.append(1)
-            if read_back_fails and len(loads) > 1:
-                raise OSError("config unreadable")
-        return real_load(*args, **kwargs)
+    real_read, read_done, release, result = gate._read_permanent_allowlist, threading.Event(), threading.Event(), []
 
     def read(*args, **kwargs):
         got = real_read(*args, **kwargs)
@@ -922,18 +894,17 @@ def test_bulk_reload_straddling_the_save_cleanup_publishes_only_its_outcome(gate
             assert release.wait(10)
         return got
 
-    def save_config(cfg, *args, **kwargs):
-        real_save(cfg, *args, **kwargs)
+    def after_save(cfg):
         if not result and "recursive delete" in (cfg.get("command_allowlist") or []):
             result.append(threading.Thread(name="reload", target=lambda: result.append(_bulk_reload())))
             result[0].start()
             assert read_done.wait(10)  # the reload holds the written key, not yet published
-    monkeypatch.setattr(config, "load_config", load_config)
-    monkeypatch.setattr(config, "save_config", save_config)
+    faults = _ConfigFaults(monkeypatch, thread=threading.main_thread(), after_save=after_save,
+                           load_fails=_after(1) if read_back_fails else None)
     monkeypatch.setattr(gate, "_read_permanent_allowlist", read)
     try:
         assert gate.save_permanent_grants(["recursive delete"]) is (not read_back_fails)
-        monkeypatch.setattr(config, "load_config", real_load)
+        faults.restore()
         assert _approval_check() == (not read_back_fails,) * 2  # not blocked behind the paused reload
     finally:
         release.set()
@@ -948,29 +919,11 @@ def test_bulk_reload_straddling_the_save_cleanup_publishes_only_its_outcome(gate
     assert _keys_active(["recursive delete"]) is (not read_back_fails)
 
 
-def _fail_read_back_and_rollback(monkeypatch):
-    """The next require_written save writes, then its read-back and its rollback both fail."""
-    from hermes_cli import config
-    real_load, real_save, loads, saves = config.load_config, config.save_config, [], []
-    writer = threading.current_thread()
-
-    def load_config(*args, **kwargs):
-        if threading.current_thread() is writer:
-            loads.append(1)
-            if len(loads) == 2:
-                raise OSError("config unreadable")
-        return real_load(*args, **kwargs)
-
-    def save_config(cfg, *args, **kwargs):
-        if threading.current_thread() is writer:
-            saves.append(1)
-            if len(saves) == 2:
-                raise OSError("disk full")
-        return real_save(cfg, *args, **kwargs)
-    monkeypatch.setattr(config, "load_config", load_config)
-    monkeypatch.setattr(config, "save_config", save_config)
-    return lambda: (monkeypatch.setattr(config, "load_config", real_load),
-                    monkeypatch.setattr(config, "save_config", real_save))
+def _fail_read_back_and_rollback(monkeypatch, *, readonly_fails=False):
+    """The calling thread's next require_written save writes, then its read-back and its rollback both fail
+    (*readonly_fails*: and so does the confirming read). Returns the :class:`_ConfigFaults`."""
+    return _ConfigFaults(monkeypatch, thread=threading.current_thread(), load_fails=_nth(2), save_fails=_nth(2),
+                         readonly_fails=readonly_fails)
 
 
 def test_a_read_from_before_the_failed_save_does_not_confirm_its_removal(gateway_session, monkeypatch):
@@ -990,9 +943,9 @@ def test_a_read_from_before_the_failed_save_does_not_confirm_its_removal(gateway
     reload.start()
     try:
         assert read_done.wait(10)
-        restore = _fail_read_back_and_rollback(monkeypatch)
+        faults = _fail_read_back_and_rollback(monkeypatch)
         assert gate.save_permanent_grants(["recursive delete"]) is False
-        restore()
+        faults.restore()
     finally:
         release.set()
         reload.join(10)
@@ -1004,9 +957,9 @@ def test_a_read_from_before_the_failed_save_does_not_confirm_its_removal(gateway
 def test_a_live_always_for_an_unconfirmed_key_saves_it_and_a_hand_removal_revokes_it(gateway_session, monkeypatch):
     """A failed save left its key on disk, hidden. A person then answers Always for that key: that is a saved
     rule now (already on disk), not a poisoned one, and it stays a file grant, so removing it by hand revokes it."""
-    restore = _fail_read_back_and_rollback(monkeypatch)
+    faults = _fail_read_back_and_rollback(monkeypatch)
     assert gate.save_permanent_grants(["recursive delete"]) is False
-    restore()
+    faults.restore()
     assert "recursive delete" in _saved_rules() and _approval_check() == (False, False)
     gate._persist_choice("chat-b", "always", ["recursive delete"])
     assert _keys_active(["recursive delete"]) and gate.permanently_covers(["recursive delete"])

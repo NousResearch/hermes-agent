@@ -1,7 +1,7 @@
 import { backendScopeKey } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import type { OwnerScope, ProfileScope } from '@/api/client'
+import { type OwnerScope, type ProfileScope, resolveOwnerNow } from '@/api/client'
 import {
   fetchVoiceLiveStatus,
   isLiveEngineMode,
@@ -184,7 +184,8 @@ export function prewarmVoiceLive(owner: null | OwnerScope, history: () => LiveHi
   const mode = selectedVoiceChatMode(status)
 
   if (isLiveEngineMode(mode) && status?.available) {
-    LIVE_ENGINES[mode].prewarm?.(owner, history())
+    // Warmed for the owner resolved now: the shape a call pins and its session takes the grant with.
+    LIVE_ENGINES[mode].prewarm?.(resolveOwnerNow(owner ?? undefined), history())
   }
 }
 
@@ -225,6 +226,7 @@ async function writeVoiceConfig(key: string, value: string, owner?: null | Owner
   const profile = ownerProfile || activeGatewayProfileKey()
   const connectionId = ownerProfile ? owner?.connectionId?.trim() || activeGatewayConnectionId() : null
   const params = { key, profile, value }
+  const agent = backendScopeKey(connectionId ?? activeGatewayConnectionId(), profile)
   await (connectionId
     ? requestGatewayForAgent(connectionId, profile, 'config.set', params)
     : requestGatewayForActiveRoute(profile, 'config.set', params))
@@ -233,17 +235,33 @@ async function writeVoiceConfig(key: string, value: string, owner?: null | Owner
   // A prewarmed grant carries the old engine's persona/voice.
   clearLiveGrants()
 
-  return refreshAgentVoiceLiveStatus(owner)
+  return refreshAgentVoiceLiveStatus(owner, agent)
 }
 
-/** Re-read `owner`'s status, and the ambient one when the active route is that same agent: an
- *  ambient composer's action runs with its resolved owner, but the composer reads the ambient slot. */
-function refreshAgentVoiceLiveStatus(owner?: null | OwnerScope): Promise<null | VoiceLiveStatus> {
-  const key = voiceLiveOwnerKey(owner)
+/** Re-read every status slot that names the agent `agent` (the write's destination, resolved
+ *  before the write): `owner`'s own, the ambient one when the active route is that agent, and each
+ *  mounted pane's owner entry for it, so no pane keeps the agent's old engine or credential. */
+function refreshAgentVoiceLiveStatus(
+  owner?: null | OwnerScope,
+  agent: string = voiceLiveOwnerKey(owner) ?? ambientAgentKey()
+): Promise<null | VoiceLiveStatus> {
+  const own = voiceLiveOwnerKey(owner)
 
-  if (key && key === backendScopeKey(activeGatewayConnectionId(), activeGatewayProfileKey())) {
+  if (own && agent === ambientAgentKey()) {
     void refreshVoiceLiveStatus().catch(() => undefined)
   }
 
+  for (const pane of retainedVoiceLiveOwners()) {
+    const key = voiceLiveOwnerKey(pane)
+
+    if (key === agent && key !== own) {
+      void refreshVoiceLiveStatus(pane).catch(() => undefined)
+    }
+  }
+
   return refreshVoiceLiveStatus(owner)
+}
+
+function ambientAgentKey(): string {
+  return backendScopeKey(activeGatewayConnectionId(), activeGatewayProfileKey())
 }

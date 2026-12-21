@@ -50,13 +50,16 @@ vi.mock('@/lib/voice-live-grant', async importOriginal => {
 })
 
 const { $desktopOnboarding } = await import('@/store/onboarding')
-const { $apiRequestScope } = await import('@/api/client')
+const { $apiRequestScope, resolveOwnerNow } = await import('@/api/client')
+const { takeLiveGrant } = await import('@/lib/voice-live-grant')
+const readyEngine = { available: true, model: '', reason: null, source: null, voice: '' }
 
 const {
   $voiceLiveStatus,
   autoFallbackMode,
   liveEngineToStart,
   configuredVoiceChatMode,
+  prewarmVoiceLive,
   engineStatusFor,
   refreshVoiceLiveStatus,
   selectedVoiceChatMode,
@@ -159,15 +162,16 @@ describe('voice status per chat owner (#137801)', () => {
   it("keeps each owner's status and writes apart; a newer read always wins, through the real coalescer", async () => {
     const alpha = { connectionId: 'conn-a', profile: 'alpha' }
     const bot = { connectionId: 'conn-b', profile: 'bot' }
-    const sent: Array<{ profile?: string; resolve: (body: unknown) => void }> = []
+    const sent: Array<{ path?: string; profile?: string; resolve: (body: unknown) => void }> = []
     const api = vi.fn(
-      (request: { profile?: string }) =>
+      (request: { path?: string; profile?: string }) =>
         new Promise(resolve => {
-          sent.push({ profile: request.profile, resolve })
+          sent.push({ path: request.path, profile: request.profile, resolve })
         })
     )
     const answer = (mode: string) => ({ available: true, engines: {}, mode, model: '', ok: true, selected: mode, voice: '' })
-    const reads = (profile: string) => sent.filter(request => request.profile === profile)
+    const reads = (profile: string) =>
+      sent.filter(request => request.profile === profile && request.path?.endsWith('/status'))
     const previousWindow = (globalThis as { window?: unknown }).window
     ;(globalThis as { window?: unknown }).window = { hermesDesktop: { api } }
     viaTransport.on = true
@@ -235,7 +239,7 @@ describe('voice status per chat owner (#137801)', () => {
 
       // An ambient composer's action writes with its resolved owner (the active route's agent): the
       // ambient status that composer reads is re-read too, not only that owner's entry.
-      const ambientReads = () => sent.filter(request => !request.profile)
+      const ambientReads = () => sent.filter(request => !request.profile && request.path?.endsWith('/status'))
       const ambientBefore = ambientReads().length
       const resolvedWrite = setVoiceChatMode('gpt-live', { connectionId: 'conn-a', profile: 'work' })
       await vi.waitFor(() => expect(ambientReads()).toHaveLength(ambientBefore + 1))
@@ -243,6 +247,35 @@ describe('voice status per chat owner (#137801)', () => {
       reads('work').at(-1)?.resolve(answer('gpt-live'))
       await resolvedWrite
       expect($voiceLiveStatus.get()?.mode).toBe('gpt-live')
+
+      // An engine pick in an ambient composer also re-reads another mounted pane's entry for that
+      // same agent (a tile naming conn-a/work explicitly), so its next call starts the new engine.
+      const workPane = { connectionId: 'conn-a', profile: 'work' }
+      release.push(retainVoiceLiveOwner(workPane))
+      const workBefore = reads('work').length
+      const ambientPick = setVoiceChatMode('chained')
+      await vi.waitFor(() => expect(reads('work')).toHaveLength(workBefore + 1))
+      reads('work').at(-1)?.resolve(answer('chained'))
+      ambientReads().at(-1)?.resolve(answer('chained'))
+      await ambientPick
+      await vi.waitFor(() => expect(voiceLiveStatusFor(workPane)?.mode).toBe('chained'))
+
+      // A grant warmed by an ambient composer is the one its call takes (the call's session uses
+      // the owner resolved at start): no second mint.
+      $apiRequestScope.set({ connectionId: 'conn-a', profile: 'alpha' })
+      $voiceLiveStatus.set({ ...status('grok-live'), engines: { 'grok-live': { ...readyEngine, voice: 'eve' } } })
+      const mints = () => sent.filter(request => request.path?.endsWith('/session'))
+      prewarmVoiceLive({ connectionId: null, profile: null }, () => [])
+      expect(mints()).toHaveLength(1)
+      mints()[0].resolve({ ok: true, token: 'warm' })
+      const taking = takeLiveGrant('grok-live', resolveOwnerNow({}), [])
+      const grant = await Promise.race([taking, new Promise(resolve => setTimeout(() => resolve('minted again'), 50))])
+      mints()
+        .slice(1)
+        .forEach(request => request.resolve({ ok: true, token: 'second' }))
+      expect(grant).toMatchObject({ token: 'warm' })
+      expect(mints()).toHaveLength(1)
+      $apiRequestScope.set({ connectionId: null, profile: null })
 
       // A retained action (a notice button, a pending start) runs only while its composer is
       // mounted and still resolves to the agent it was made for, ambient and profile-only too.

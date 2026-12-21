@@ -21,7 +21,7 @@ use hermes_core::{
     validate_profile_name,
 };
 use hermes_security::Redactor;
-use hermes_storage::{CronRunRecord, MemoryEntry, MemoryScope, StateStore};
+use hermes_storage::{CronJobRecord, CronRunRecord, MemoryEntry, MemoryScope, StateStore};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -57,6 +57,20 @@ const MAX_JOB_ID_BYTES: usize = 256;
 const DEFAULT_JOB_RUN_LIMIT: usize = 20;
 /// Maximum number of cron runs returned by `GET /api/jobs/{id}/runs`.
 const MAX_JOB_RUN_LIMIT: usize = 100;
+/// Maximum number of cron jobs returned by `GET /api/jobs`.
+const MAX_JOB_LIST_LIMIT: usize = 500;
+/// Maximum accepted cron job name length in characters.
+const MAX_JOB_NAME_CHARS: usize = 128;
+/// Maximum accepted cron job schedule length in characters.
+const MAX_JOB_SCHEDULE_CHARS: usize = 256;
+/// Maximum accepted cron job prompt length in bytes.
+const MAX_JOB_PROMPT_BYTES: usize = 12_288;
+/// Maximum accepted cron job platform length in characters.
+const MAX_JOB_PLATFORM_CHARS: usize = 64;
+/// Maximum accepted cron job delivery target length in characters.
+const MAX_JOB_TARGET_CHARS: usize = 256;
+/// Maximum characters retained in a sanitized dashboard validation error.
+const MAX_VALIDATION_MESSAGE_CHARS: usize = 512;
 /// Default number of memory entries returned by `GET /api/memory`.
 const DEFAULT_MEMORY_LIMIT: usize = 50;
 /// Maximum number of memory entries returned by `GET /api/memory`.
@@ -433,6 +447,71 @@ fn validate_job_id(raw: &str) -> Result<(), Response> {
     }
 }
 
+fn validate_job_text_field(
+    value: &str,
+    field: &'static str,
+    max_chars: usize,
+) -> Result<(), Response> {
+    let invalid = value.chars().count() > max_chars
+        || value
+            .chars()
+            .any(|character| character.is_control() || is_forbidden_memory_char(character));
+    if invalid {
+        Err(crate::server::error_response(
+            StatusCode::BAD_REQUEST,
+            format!("Invalid job {field}"),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn validate_job_prompt(prompt: &str) -> Result<(), Response> {
+    let invalid = prompt.len() > MAX_JOB_PROMPT_BYTES
+        || prompt.chars().any(|character| {
+            !matches!(character, '\n' | '\t')
+                && (character.is_control() || is_forbidden_memory_char(character))
+        });
+    if invalid {
+        Err(crate::server::error_response(
+            StatusCode::BAD_REQUEST,
+            "Invalid job prompt",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn validate_create_job_fields(
+    name: &str,
+    schedule: &str,
+    prompt: &str,
+    platform: &str,
+    target: Option<&str>,
+) -> Result<(), Response> {
+    validate_job_text_field(name, "name", MAX_JOB_NAME_CHARS)?;
+    validate_job_text_field(schedule, "schedule", MAX_JOB_SCHEDULE_CHARS)?;
+    validate_job_text_field(platform, "platform", MAX_JOB_PLATFORM_CHARS)?;
+    if let Some(target) = target {
+        validate_job_text_field(target, "target", MAX_JOB_TARGET_CHARS)?;
+    }
+    validate_job_prompt(prompt)
+}
+
+fn validate_fork_title(title: &str) -> Result<(), Response> {
+    if title
+        .chars()
+        .any(|character| character.is_control() || is_forbidden_memory_char(character))
+    {
+        Err(crate::server::error_response(
+            StatusCode::BAD_REQUEST,
+            "Invalid session title",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 fn validate_memory_search_query(raw: &str) -> Result<String, Response> {
     let query = raw.trim();
     if raw.len() > MAX_MEMORY_QUERY_BYTES
@@ -701,6 +780,87 @@ fn sanitize_catalog_field(raw: &str, secrets: Option<&SecretScope>, max_chars: u
         .collect()
 }
 
+fn redact_memory_entry(entry: &mut MemoryEntry, secrets: Option<&SecretScope>) {
+    entry.key = Redactor::redact_text(&entry.key, secrets);
+    entry.content = Redactor::redact_text(&entry.content, secrets);
+    for tag in &mut entry.tags {
+        *tag = Redactor::redact_text(tag.as_str(), secrets);
+    }
+}
+
+fn redact_cron_job(job: &mut CronJobRecord, secrets: Option<&SecretScope>) {
+    job.name = Redactor::redact_text(&job.name, secrets);
+    job.schedule = Redactor::redact_text(&job.schedule, secrets);
+    job.prompt = Redactor::redact_text(&job.prompt, secrets);
+    job.platform = Redactor::redact_text(&job.platform, secrets);
+    if let Some(target) = job.target.as_mut() {
+        *target = Redactor::redact_text(target.as_str(), secrets);
+    }
+    if let Some(status) = job.last_status.as_mut() {
+        *status = Redactor::redact_text(status.as_str(), secrets);
+    }
+}
+
+fn redact_json_strings(value: &mut serde_json::Value, secrets: Option<&SecretScope>) {
+    let mut pending: Vec<&mut serde_json::Value> = vec![value];
+    while let Some(current) = pending.pop() {
+        match current {
+            serde_json::Value::String(text) => {
+                *text = Redactor::redact_text(text.as_str(), secrets);
+            }
+            serde_json::Value::Array(items) => pending.extend(items.iter_mut()),
+            serde_json::Value::Object(entries) => pending.extend(entries.values_mut()),
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+            }
+        }
+    }
+}
+
+fn redact_message(message: &mut Message, secrets: Option<&SecretScope>) {
+    message.content = Redactor::redact_text(&message.content, secrets);
+    if let Some(reasoning) = message.reasoning.as_mut() {
+        *reasoning = Redactor::redact_text(reasoning.as_str(), secrets);
+    }
+    if let Some(tool_call_id) = message.tool_call_id.as_mut() {
+        *tool_call_id = Redactor::redact_text(tool_call_id.as_str(), secrets);
+    }
+    if let Some(name) = message.name.as_mut() {
+        *name = Redactor::redact_text(name.as_str(), secrets);
+    }
+    if let Some(display_kind) = message.display_kind.as_mut() {
+        *display_kind = Redactor::redact_text(display_kind.as_str(), secrets);
+    }
+    for call in &mut message.tool_calls {
+        call.id = Redactor::redact_text(&call.id, secrets);
+        call.name = Redactor::redact_text(&call.name, secrets);
+        redact_json_strings(&mut call.arguments, secrets);
+    }
+}
+
+fn detached_delivery_failure(error: &HermesError, secrets: Option<&SecretScope>) -> Response {
+    match error {
+        HermesError::NotFound(_) => {
+            crate::server::error_response(StatusCode::NOT_FOUND, "Session not found")
+        }
+        HermesError::Validation(message) => {
+            let sanitized = sanitize_catalog_field(message, secrets, MAX_VALIDATION_MESSAGE_CHARS);
+            let sanitized = if sanitized.is_empty() {
+                "Invalid request".to_owned()
+            } else {
+                sanitized
+            };
+            crate::server::error_response(StatusCode::BAD_REQUEST, sanitized)
+        }
+        _ => {
+            tracing::warn!(%error, "detached dashboard delivery failed");
+            crate::server::error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal server error",
+            )
+        }
+    }
+}
+
 async fn list_skills(State(state): State<Arc<RuntimeState>>) -> Response {
     let agent = Arc::clone(&state.agent);
     let entries = match crate::server::run_blocking_storage(&state.storage_permits, move || {
@@ -860,19 +1020,7 @@ async fn deliver_detached_result(
             })),
         )
             .into_response(),
-        Err(HermesError::NotFound(_)) => {
-            crate::server::error_response(StatusCode::NOT_FOUND, "Session not found")
-        }
-        Err(HermesError::Validation(message)) => {
-            crate::server::error_response(StatusCode::BAD_REQUEST, message)
-        }
-        Err(error) => {
-            tracing::warn!(%error, "detached dashboard delivery failed");
-            crate::server::error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Internal server error",
-            )
-        }
+        Err(error) => detached_delivery_failure(&error, state.secrets()),
     }
 }
 
@@ -961,6 +1109,8 @@ async fn undo_session(
         Ok(ready) => ready,
         Err(response) => return response,
     };
+    // The rollback response carries only a numeric turn index, so no stored
+    // free-form text can echo a secret here.
     match state.agent.rollback_latest_checkpoint(&session_id).await {
         Ok(Some(turn)) => (
             StatusCode::OK,
@@ -1459,7 +1609,13 @@ async fn session_messages(
     })
     .await;
     match messages {
-        Ok(Some(messages)) => Json(MessagesResponse { messages }).into_response(),
+        Ok(Some(mut messages)) => {
+            let secrets = state.secrets();
+            for message in &mut messages {
+                redact_message(message, secrets);
+            }
+            Json(MessagesResponse { messages }).into_response()
+        }
         Ok(None) => crate::server::error_response(StatusCode::NOT_FOUND, "Session not found"),
         Err(error) => store_failure(&error),
     }
@@ -1508,6 +1664,11 @@ async fn fork_session(
             }
         }
     };
+    if let Some(title) = title.as_deref()
+        && let Err(response) = validate_fork_title(title)
+    {
+        return response;
+    }
     let agent = Arc::clone(&state.agent);
     let store = Arc::clone(&state.store);
     let forked = crate::server::run_blocking_storage(&state.storage_permits, move || {
@@ -1529,7 +1690,14 @@ async fn list_jobs(State(state): State<Arc<RuntimeState>>) -> Response {
         crate::server::run_blocking_storage(&state.storage_permits, move || store.list_cron_jobs())
             .await;
     match jobs {
-        Ok(jobs) => Json(JobsResponse { jobs }).into_response(),
+        Ok(jobs) => {
+            let secrets = state.secrets();
+            let mut jobs: Vec<_> = jobs.into_iter().take(MAX_JOB_LIST_LIMIT).collect();
+            for job in &mut jobs {
+                redact_cron_job(job, secrets);
+            }
+            Json(JobsResponse { jobs }).into_response()
+        }
         Err(error) => store_failure(&error),
     }
 }
@@ -1549,13 +1717,21 @@ async fn create_job(State(state): State<Arc<RuntimeState>>, body: Bytes) -> Resp
         target,
     } = request;
     let platform = platform.unwrap_or_else(|| "cli".to_owned());
+    if let Err(response) =
+        validate_create_job_fields(&name, &schedule, &prompt, &platform, target.as_deref())
+    {
+        return response;
+    }
     let cron = Arc::clone(&state.cron);
     let created = crate::server::run_blocking_storage(&state.storage_permits, move || {
         cron.create_job(&name, &schedule, &prompt, &platform, target)
     })
     .await;
     match created {
-        Ok(job) => (StatusCode::CREATED, Json(JobResponse { job })).into_response(),
+        Ok(mut job) => {
+            redact_cron_job(&mut job, state.secrets());
+            (StatusCode::CREATED, Json(JobResponse { job })).into_response()
+        }
         Err(error) => store_failure(&error),
     }
 }
@@ -1602,7 +1778,13 @@ async fn job_runs(
     })
     .await;
     match runs {
-        Ok(Some(runs)) => Json(JobRunsResponse { runs }).into_response(),
+        Ok(Some(mut runs)) => {
+            let secrets = state.secrets();
+            for run in &mut runs {
+                run.summary = Redactor::redact_text(&run.summary, secrets);
+            }
+            Json(JobRunsResponse { runs }).into_response()
+        }
         Ok(None) => crate::server::error_response(StatusCode::NOT_FOUND, "Job not found"),
         Err(error) => store_failure(&error),
     }
@@ -1643,7 +1825,13 @@ async fn list_memory(
     })
     .await;
     match memories {
-        Ok(Some(memories)) => Json(MemoryListResponse { memories }).into_response(),
+        Ok(Some(mut memories)) => {
+            let secrets = state.secrets();
+            for memory in &mut memories {
+                redact_memory_entry(memory, secrets);
+            }
+            Json(MemoryListResponse { memories }).into_response()
+        }
         Ok(None) => crate::server::error_response(StatusCode::NOT_FOUND, "Memory is disabled"),
         Err(error) => store_failure(&error),
     }
@@ -1709,7 +1897,11 @@ async fn search_memory(
     })
     .await;
     match entries {
-        Ok(Some(entries)) => {
+        Ok(Some(mut entries)) => {
+            let secrets = state.secrets();
+            for entry in &mut entries {
+                redact_memory_entry(entry, secrets);
+            }
             let count = entries.len();
             Json(MemorySearchResponse { entries, count }).into_response()
         }
@@ -1761,7 +1953,10 @@ async fn upsert_memory(State(state): State<Arc<RuntimeState>>, body: Bytes) -> R
     })
     .await;
     match saved {
-        Ok(Some(memory)) => Json(MemoryResponse { memory }).into_response(),
+        Ok(Some(mut memory)) => {
+            redact_memory_entry(&mut memory, state.secrets());
+            Json(MemoryResponse { memory }).into_response()
+        }
         Ok(None) => crate::server::error_response(StatusCode::NOT_FOUND, "Memory is disabled"),
         Err(error) => store_failure(&error),
     }
@@ -2854,10 +3049,11 @@ mod tests {
     use axum::routing::post;
     use hermes_core::{
         GatewayConfig, HermesResult, Message, SecretScope, SessionId, SessionMetadata, TokenUsage,
+        ToolCall,
     };
     use hermes_cron::{CronScheduler, JobDispatchResult, JobExecutor, JobFuture, MissedRunPolicy};
     use hermes_security::PairingGate;
-    use hermes_storage::{CronJobRecord, StateStore};
+    use hermes_storage::{CronJobRecord, CronRunRecord, StateStore};
     use serde_json::{Value, json};
     use tempfile::{TempDir, tempdir};
     use time::{Duration, OffsetDateTime};
@@ -3451,6 +3647,297 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(missing_delete.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn dashboard_job_runs_redacts_stored_summary_secret() {
+        let secret = "dashboard-cron-summary-secret-4f19";
+        let fixture = dashboard_fixture_with_config(
+            Some("dashboard-token"),
+            Some(secret),
+            true,
+            GatewayConfig::default(),
+        )
+        .await;
+        let now = OffsetDateTime::now_utc();
+        fixture
+            .store
+            .record_cron_run(&CronRunRecord {
+                id: 0,
+                job_id: "dashboard-job".to_owned(),
+                started_at: now,
+                finished_at: Some(now),
+                status: "success".to_owned(),
+                summary: format!("finished with {secret}"),
+            })
+            .unwrap();
+
+        let client = test_client();
+        let response = client
+            .get(format!("{}/api/jobs/dashboard-job/runs", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["runs"].as_array().unwrap().len(), 1);
+        assert_eq!(body["runs"][0]["summary"], "finished with [REDACTED]");
+        assert!(!body.to_string().contains(secret));
+    }
+
+    #[tokio::test]
+    async fn dashboard_session_messages_redact_stored_message_secrets() {
+        let secret = "dashboard-message-secret-8c2a";
+        let fixture = dashboard_fixture_with_config(
+            Some("dashboard-token"),
+            Some(secret),
+            true,
+            GatewayConfig::default(),
+        )
+        .await;
+        fixture
+            .store
+            .append_message(
+                &fixture.session.id,
+                &Message::user(format!("leak {secret}")),
+            )
+            .unwrap();
+        fixture
+            .store
+            .append_message(
+                &fixture.session.id,
+                &Message::assistant(
+                    format!("assistant {secret}"),
+                    Some(format!("reasoning {secret}")),
+                    vec![ToolCall {
+                        id: format!("call-{secret}"),
+                        name: "lookup".to_owned(),
+                        arguments: json!({"query": format!("argument {secret}")}),
+                    }],
+                ),
+            )
+            .unwrap();
+
+        let client = test_client();
+        let body: Value = client
+            .get(format!(
+                "{}/api/sessions/{}/messages",
+                fixture.base, fixture.session.id
+            ))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!body.to_string().contains(secret));
+        let messages = body["messages"].as_array().unwrap();
+        let leaked_user = messages
+            .iter()
+            .find(|message| {
+                message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains("leak"))
+            })
+            .unwrap();
+        assert_eq!(leaked_user["content"], "leak [REDACTED]");
+        let assistant = messages
+            .iter()
+            .find(|message| message["role"] == "assistant")
+            .unwrap();
+        assert_eq!(assistant["content"], "assistant [REDACTED]");
+        assert_eq!(assistant["reasoning"], "reasoning [REDACTED]");
+        assert_eq!(
+            assistant["tool_calls"][0]["arguments"]["query"],
+            "argument [REDACTED]"
+        );
+        assert_eq!(assistant["tool_calls"][0]["id"], "call-[REDACTED]");
+    }
+
+    #[tokio::test]
+    async fn dashboard_memory_redacts_stored_secret_on_list_and_search() {
+        let secret = "dashboard-memory-secret-1d6f";
+        let fixture = dashboard_fixture_with_config(
+            Some("dashboard-token"),
+            Some(secret),
+            true,
+            GatewayConfig::default(),
+        )
+        .await;
+        fixture.store.set_memory_policy(true, 20);
+        fixture
+            .store
+            .upsert_memory(
+                MemoryScope::User,
+                "note",
+                &format!("remember the value {secret}"),
+                &[format!("tag-{secret}")],
+            )
+            .unwrap();
+
+        let client = test_client();
+        let listed: Value = client
+            .get(format!("{}/api/memory", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            listed["memories"][0]["content"],
+            "remember the value [REDACTED]"
+        );
+        assert_eq!(listed["memories"][0]["tags"][0], "tag-[REDACTED]");
+        assert!(!listed.to_string().contains(secret));
+
+        let searched: Value = client
+            .get(format!("{}/api/memory/search", fixture.base))
+            .bearer_auth("dashboard-token")
+            .query(&[("q", "remember")])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(searched["count"], 1);
+        assert_eq!(
+            searched["entries"][0]["content"],
+            "remember the value [REDACTED]"
+        );
+        assert!(!searched.to_string().contains(secret));
+    }
+
+    #[tokio::test]
+    async fn detached_validation_error_redacts_secret_and_control_characters() {
+        let secret = concat!("detached-validation-", "fixture-value");
+        let mut scope = SecretScope::in_memory();
+        scope.set("HERMES_GATEWAY_BEARER_TOKEN", secret).unwrap();
+        let response = detached_delivery_failure(
+            &HermesError::Validation(format!("bad result_key {secret}\u{0007}\u{202e}")),
+            Some(&scope),
+        );
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(!message.contains(secret));
+        assert!(!message.chars().any(char::is_control));
+        assert!(!message.chars().any(is_forbidden_memory_char));
+    }
+
+    #[tokio::test]
+    async fn dashboard_rejects_control_and_bidi_job_fields_and_fork_titles() {
+        let fixture = dashboard_fixture().await;
+        let client = test_client();
+        for payload in [
+            json!({"name": "bad\u{0007}name", "schedule": "0 8 * * *", "prompt": "ok"}),
+            json!({"name": "bad\u{202e}name", "schedule": "0 8 * * *", "prompt": "ok"}),
+            json!({"name": "a".repeat(MAX_JOB_NAME_CHARS + 1), "schedule": "0 8 * * *", "prompt": "ok"}),
+            json!({"name": "valid", "schedule": "0 8 * * *", "prompt": "ok", "platform": "cli\u{0007}"}),
+            json!({"name": "valid", "schedule": "0 8 * * *", "prompt": "ok", "target": "target\u{202e}"}),
+            json!({"name": "valid", "schedule": "0 8 * * *", "prompt": "p".repeat(MAX_JOB_PROMPT_BYTES + 1)}),
+        ] {
+            let response = client
+                .post(format!("{}/api/jobs", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&payload)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "payload={payload}"
+            );
+        }
+
+        let created = client
+            .post(format!("{}/api/jobs", fixture.base))
+            .bearer_auth("dashboard-token")
+            .json(&json!({
+                "name": "line breaks",
+                "schedule": "0 8 * * *",
+                "prompt": "line one\nline two\tend"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created: Value = created.json().await.unwrap();
+        assert_eq!(created["job"]["prompt"], "line one\nline two\tend");
+
+        for title in ["bad\u{0007}title", "bad\u{202e}title"] {
+            let response = client
+                .post(format!(
+                    "{}/api/sessions/{}/fork",
+                    fixture.base, fixture.session.id
+                ))
+                .bearer_auth("dashboard-token")
+                .json(&json!({ "title": title }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[tokio::test]
+    async fn dashboard_list_jobs_caps_response_and_redacts_prompts() {
+        let secret = "dashboard-job-prompt-secret-6e3b";
+        let fixture = dashboard_fixture_with_config(
+            Some("dashboard-token"),
+            Some(secret),
+            true,
+            GatewayConfig::default(),
+        )
+        .await;
+        let base = OffsetDateTime::now_utc();
+        let mut first = fixture
+            .store
+            .get_cron_job("dashboard-job")
+            .unwrap()
+            .unwrap();
+        first.prompt = format!("leak {secret}");
+        fixture.store.upsert_cron_job(&first).unwrap();
+        for index in 0_i64..500 {
+            let mut job = test_job();
+            job.id = format!("bulk-{index:04}");
+            job.name = format!("Bulk {index}");
+            job.created_at = base + Duration::seconds(index + 1);
+            fixture.store.upsert_cron_job(&job).unwrap();
+        }
+        let expected = fixture.store.list_cron_jobs().unwrap();
+        assert_eq!(expected.len(), MAX_JOB_LIST_LIMIT + 1);
+
+        let client = test_client();
+        let body: Value = client
+            .get(format!("{}/api/jobs", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let jobs = body["jobs"].as_array().unwrap();
+        assert_eq!(jobs.len(), MAX_JOB_LIST_LIMIT);
+        assert_eq!(jobs[0]["id"], expected[0].id.as_str());
+        let redacted = jobs
+            .iter()
+            .find(|job| job["id"] == "dashboard-job")
+            .unwrap();
+        assert_eq!(redacted["prompt"], "leak [REDACTED]");
+        for (returned, stored) in jobs.iter().zip(expected.iter()) {
+            assert_eq!(returned["id"], stored.id.as_str());
+        }
+        assert!(!body.to_string().contains(secret));
     }
 
     #[tokio::test]

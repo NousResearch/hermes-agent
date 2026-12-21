@@ -176,4 +176,4 @@ def test_a_single_watch_match_is_declared_a_notice_on_the_tui_and_cli_paths(monk
     assert queued == format_process_notification(match) and queued.display_kind == "internal_notification"
     cli.conversation_history = []
     cli._chat_stage_user_message(SimpleNamespace(run_conversation=Mock(return_value={})), queued)
-    assert cli.conversation_history[-1]["display_metadata"]["presentation"] == "notice"
+    assert cli.conversation_history[-1]["display_metadata"] == {"presentation": "notice", "notification_category": "result"}

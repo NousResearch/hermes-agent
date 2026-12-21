@@ -1134,3 +1134,27 @@ class TestTrustWarningSymlinkAware:
             self._log("sym", root / "sym" / "SKILL.md", [root], root)
 
         assert "outside the trusted" in caplog.text, caplog.text
+
+    @pytest.mark.parametrize("trusted", [True, False])
+    def test_skill_symlinked_into_a_trusted_project_root_is_quiet(self, tmp_path, caplog, monkeypatch, trusted):
+        """A profile skill folder symlinked into a project repo trusted via ``hermes skills trust``
+        stays quiet; the same link into an untrusted repo still warns."""
+        import agent.skill_utils as su
+        project = tmp_path / "project"
+        real = project / ".agents" / "skills" / "demo"
+        real.mkdir(parents=True)
+        (real / "SKILL.md").write_text("---\nname: demo\ndescription: d.\n---\nbody\n")
+        profile = tmp_path / "profile_skills"
+        profile.mkdir()
+        try:
+            (profile / "demo").symlink_to(real, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"symlinks unavailable in test environment: {exc}")
+        listed = [str(project)] if trusted else [str(tmp_path / "other")]
+        monkeypatch.setattr(su, "_skills_cfg_get",
+                            lambda key: listed if key == "trusted_project_dirs" else None)
+
+        with caplog.at_level("WARNING"):
+            self._log("demo", profile / "demo" / "SKILL.md", [profile], profile)
+
+        assert ("outside the trusted" in caplog.text) is not trusted, caplog.text

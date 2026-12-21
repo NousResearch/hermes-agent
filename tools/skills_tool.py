@@ -859,10 +859,14 @@ def _log_security_warnings(name: str, skill_md: Path, content: str, all_dirs, ac
     """Warn (never block) when loaded from outside the trusted dirs (project + local + external)
     and/or when common prompt-injection patterns appear. The check is on the RESOLVED path:
     every candidate is built as ``<search_dir>/...`` so a lexical test can never fire, and a
-    SKILL.md symlinked to a file outside every root is exactly what this guards against."""
+    SKILL.md symlinked to a file outside every root is exactly what this guards against.
+    Project roots trusted via ``hermes skills trust`` (``skills.trusted_project_dirs``) count
+    too, so a profile skill symlinked into a trusted project's skills repo stays quiet."""
     trusted_dirs = [active_skills_dir.resolve()]
     with suppress(Exception):
         trusted_dirs.extend(d.resolve() for d in all_dirs)
+    with suppress(Exception):
+        trusted_dirs.extend(skill_utils._project_trusted_dirs_from_config())
     warnings = []
     if not _under_any(skill_md, trusted_dirs):
         warnings.append(f"skill file is outside the trusted skills directory (~/.hermes/skills/): {skill_md}")

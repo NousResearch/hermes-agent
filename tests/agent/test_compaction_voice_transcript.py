@@ -123,6 +123,9 @@ def test_verbatim_block_quotes_spoken_lines_once_and_no_other_view_carries_them(
         "User: first\nUser: yes\nUser: yes\nUser: second")
     assert merged_batch_display_metadata([{_KEY: "User: a\nUser: b"}, {_KEY: ""}, {_KEY: "User: a\nUser: b\nUser: c"}])[_KEY] == (
         "User: a\nUser: b\nUser: a\nUser: b\nUser: c")
+    # An overlap reaches only into the previous window, never past a reset into earlier speech.
+    assert merged_batch_display_metadata([{_KEY: "User: a"}, {_KEY: ""}, {_KEY: "User: b"}, {_KEY: "User: a\nUser: b\nUser: c"}])[_KEY] == (
+        "User: a\nUser: b\nUser: a\nUser: b\nUser: c")
     # The budget is exact: a quote that fits to the last character keeps every spoken line.
     from session_rules.turns import user_row_content
     exact = {"role": "user", "content": "ok", "display_metadata": {_KEY: "User: one\nUser: two"}}

@@ -1371,6 +1371,22 @@ def _persist_turn_start(
     )
 
 
+def defer_until_sent(agent: Any, fn, *, defer: bool = True) -> None:
+    """A new chat's stored-prompt write: on a gateway turn (``agent._input_admitted``) queue ``fn`` for
+    ``run_after_send`` so it does not sit between the user's input and the request; else run it now.
+    The user's message and the session title stay before the send (crash parity with main)."""
+    if defer and getattr(agent, "_input_admitted", False) is True:
+        agent.__dict__.setdefault("_after_send", []).append(fn)
+    else:
+        fn()
+
+
+def run_after_send(agent: Any) -> None:
+    """Run the queued turn-start bookkeeping once, in order; a later call finds nothing to do."""
+    for fn in agent.__dict__.pop("_after_send", None) or ():
+        fn()
+
+
 def build_turn_context(
     agent, user_message: Any, system_message: Optional[str],
     conversation_history: Optional[list[dict[str, Any]]], task_id: Optional[str], stream_callback,
@@ -1393,6 +1409,7 @@ def build_turn_context(
     from agent.turn_context_compaction import CompactionOutcome, run_turn_start_compaction
 
     turn_trace_mark("prompt_start")
+    run_after_send(agent)  # a previous turn that ended before any request: its writes land, as on main
     # Guard stdio against OSError from broken pipes (systemd/headless/daemon).
     install_safe_stdio()
 
@@ -1577,6 +1594,7 @@ def build_turn_context(
     _stamp_turn_user_row(agent, messages, current_turn_user_idx, ext_prefetch_cache, plugin_user_context,
                          plugin_block_message, original_user_message, preflight_compressed=compaction.compressed)
 
+    # The user's message is written now, before the send: it must never live only in the admission row.
     _persist_turn_start(agent, messages, conversation_history, pending_cli_message)
 
     turn_trace_mark("prompt_built")

@@ -13,6 +13,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field, fields
+from functools import partial
 from typing import Any, Dict, List, Optional
 
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
@@ -36,7 +37,8 @@ from agent.runtime_cwd import resolve_agent_cwd
 from agent.surface_switch import (
     identity_line_value, note_inert_pinned_tools, runtime_host_value, stage_surface_switch_note,
 )
-from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context
+from agent.turn_context import (PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context,
+                                defer_until_sent, run_after_send)
 from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
 from hermes_cli.plugins_dispatch import held_stream_transforms
 from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
@@ -974,12 +976,11 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
     except Exception:
         logger.debug("cold-start credits seed failed (fail-open)", exc_info=True)
 
-    _persist_system_prompt(
-        agent,
-        "Session DB update_system_prompt failed for session %s: %s. Subsequent turns will "
-        "rebuild the system prompt and miss the prefix cache.",
-        persist_tools=True,
-    )
+    # A new chat stores its prompt after the send: no turn-start compaction can need it sooner.
+    defer_until_sent(agent, partial(_persist_system_prompt, agent,
+                                    "Session DB update_system_prompt failed for session %s: %s. Subsequent turns will "
+                                    "rebuild the system prompt and miss the prefix cache.", persist_tools=True),
+                     defer=not conversation_history)
     stamp_prompt_epoch(agent, refresh_epoch)
 
 
@@ -1637,6 +1638,7 @@ def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
     user_input = s.user_message
     if isinstance(user_input, str) and s._spoken_reply_note:
         user_input = f"{user_input}\n\n{s._spoken_reply_note}"
+    run_after_send(agent)  # its subprocess sends; the turn-start writes cannot follow a send seen here
     codex_result = agent._run_codex_app_server_turn(
         user_message=user_input, original_user_message=s.original_user_message,
         messages=s.messages, effective_task_id=s.effective_task_id,
@@ -1864,6 +1866,10 @@ def run_conversation(
                 prelude=prelude,
             )
         finally:
+            try:  # an exit with turn-start writes still queued: they land, as on main
+                run_after_send(agent)
+            except Exception:
+                logger.warning("Turn-start bookkeeping at turn exit failed", exc_info=True)
             from agent.turn_usage import flush_pending_moa_usage
             flush_pending_moa_usage(agent)
             end_voice_turn_route(agent)

@@ -11,6 +11,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from dataclasses import dataclass
 import logging
+import threading
 import time
 from typing import Any, Dict, Optional
 
@@ -19,6 +20,7 @@ from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholde
 from agent.message_metadata import append_message
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
 from agent.stream_diag import bind_turn_trace
+from agent.turn_context import run_after_send
 from agent.turn_failure_copy import site_copy, stamp_failure
 from agent.turn_usage import flush_pending_moa_usage, record_response_usage
 
@@ -69,6 +71,35 @@ def _should_stream(agent: Any) -> bool:
         if isinstance(getattr(agent, "client", None), Mock):
             return False
     return True
+
+
+def _start_after_send(agent: Any) -> Optional[threading.Thread]:
+    """Run the turn's deferred turn-start writes (``defer_until_sent``) on a helper thread once this
+    request's send is stamped (``api_timing_start``), so they never sit between the user's input and
+    the request; a wire that stamps no send releases them when the call returns."""
+    if not agent.__dict__.get("_after_send"):
+        return None
+    from agent.memory_provider import spawn_context_thread
+    sent = agent._request_sent = threading.Event()
+
+    def _run() -> None:
+        sent.wait()
+        try:
+            run_after_send(agent)
+        except Exception:
+            logger.warning("Turn-start bookkeeping after the send failed", exc_info=True)
+
+    helper = spawn_context_thread(_run, name="turn-after-send")  # the turn's profile and session scope
+    helper.start()
+    return helper
+
+
+def _finish_after_send(agent: Any, helper: Optional[threading.Thread]) -> None:
+    """The writes are done before the turn goes on (its later flushes keep their order)."""
+    if helper is not None:
+        agent._request_sent.set()
+        helper.join()
+        agent._request_sent = None
 
 
 def perform_api_call(
@@ -135,6 +166,7 @@ def perform_api_call(
         if _model_request_active is not None:
             _model_request_active.set()
     _call_start = time.monotonic()
+    _after_send = _start_after_send(agent)
     try:
         response = run_llm_execution_middleware(
             api_kwargs, _perform_api_call, original_request=_original_api_kwargs,
@@ -144,6 +176,7 @@ def perform_api_call(
             api_call_count=api_call_count, middleware_trace=list(_llm_middleware_trace),
         )
     finally:
+        _finish_after_send(agent, _after_send)
         with _bracket:
             if _model_request_active is not None:
                 _model_request_active.clear()

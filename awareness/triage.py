@@ -139,27 +139,33 @@ _ABOUT_PEOPLE, _ABOUT_EVENTS = 8, 5
 
 def _latest_events(stored: Sequence[Any]) -> list[tuple[str, str]]:
     """``(start, title)`` of each event at its latest revision, between the rebuild's read (``stored``)
-    and the calendar rows queued since. A calendar row's key is ``<event id>:<updated>``, one row per
-    revision: only an event's newest revision counts, a cancelled one removes the event, and a rebuild
-    entry (it carries ``id`` and ``updated`` since they were saved) gives way to a newer queued revision.
-    An entry saved without an id is kept as it is."""
-    latest: dict[str, tuple[str, str, str, bool]] = {}  # event id -> (revision, start, title, cancelled)
-    for row in queue.latest_of_app("googlecalendar"):  # newest arrival first
-        event_id, _sep, revision = row.item_id.partition(":")
-        held = latest.get(event_id)
-        if held is None or (revision != held[0] and queue.revision_newer(revision, held[0])):
-            latest[event_id] = (revision, str(row.summary.get("start") or ""), row.title,
-                                row.summary.get("status") == "cancelled")
+    and the calendar rows queued since. An event is its account and its id (an id is scoped to its
+    calendar: another account's event with the same id is another event). A calendar row's key is
+    ``<event id>:<updated>``, one row per revision. One map holds each event's newest revision from
+    both sources, so an older one, stored or queued, never shows; a queued revision wins a tie, and a
+    cancelled newest revision removes the event. A stored entry without an id is kept as it is; one
+    saved with an id but no account (an earlier build) matches only other such entries."""
+    latest: dict[tuple[str, str], tuple[str, str, str, bool]] = {}  # (account, id) -> (revision, start, title, cancelled)
+
+    def offer(key: tuple[str, str], revision: str, start: str, title: str, cancelled: bool, *, tie: bool) -> None:
+        held = latest.get(key)
+        if held is None or queue.revision_newer(revision, held[0]) or (tie and revision == held[0]):
+            latest[key] = (revision, start, title, cancelled)
+
     events: list[tuple[str, str]] = []
     for entry in stored:
         if not isinstance(entry, dict):
             continue
-        event_id, revision = str(entry.get("id") or ""), str(entry.get("updated") or "")
-        held = latest.get(event_id) if event_id else None
-        if held is not None and not queue.revision_newer(revision, held[0]):
-            continue  # the queued revision is as new or newer: it stands for the event
-        latest.pop(event_id, None)
-        events.append((str(entry.get("start") or ""), str(entry.get("title") or "")))
+        start, title = str(entry.get("start") or ""), str(entry.get("title") or "")
+        if not entry.get("id"):
+            events.append((start, title))
+            continue
+        offer((str(entry.get("account") or ""), str(entry["id"])), str(entry.get("updated") or ""), start, title,
+              False, tie=False)
+    for row in queue.latest_of_app("googlecalendar"):
+        event_id, _sep, revision = row.item_id.partition(":")
+        offer((row.account, event_id), revision, str(row.summary.get("start") or ""), row.title,
+              row.summary.get("status") == "cancelled", tie=True)
     return events + [(start, title) for _revision, start, title, cancelled in latest.values() if not cancelled]
 
 

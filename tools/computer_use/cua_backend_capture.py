@@ -308,11 +308,20 @@ class _CaptureMixin:
             "timeout_ms": 1500, "stable_samples": 1, "include_screenshot": False,
         }
 
+    def _ax_args(self, pid: int, window_id: int, include_screenshot: bool) -> dict[str, Any]:
+        args = {**self._gws_args(), "pid": pid, "window_id": window_id, "include_screenshot": include_screenshot}
+        # Native query walks beyond the standard node prefix. A busy Chromium
+        # tree can exhaust the driver's one-second default before reaching the page.
+        if self._session.supports_input_value("get_window_state", "timeout_ms", 4000):
+            args["timeout_ms"] = 4000
+        return args
+
     def can_wait_for_label(self, *, pid: int, window_id: int, label: str) -> bool:
         accepts = self._session.supports_input_value
-        return (all(accepts("verify_state", k, v) for k, v in self._wait_args(pid, window_id, label).items())
-                and accepts("get_window_state", "tree_format", "elements")
-                and accepts("get_window_state", "include_screenshot", True))
+        read = self._ax_args(pid, window_id, include_screenshot=True)
+        return (read.get("tree_format") == "elements"
+                and all(accepts("verify_state", k, v) for k, v in self._wait_args(pid, window_id, label).items())
+                and all(accepts("get_window_state", k, v) for k, v in read.items()))
 
     def wait_for_label(self, *, pid: int, window_id: int, label: str) -> None:
         """Wait on this window only. A substring hit wakes us; it is never an input target."""
@@ -344,7 +353,7 @@ class _CaptureMixin:
         if any(type(i) is not int or i <= 0 for i in (pid, window_id)):
             raise ValueError("AX read requires an exact pid and window_id")
         target = {"pid": pid, "window_id": window_id}
-        args = {**self._gws_args(), **target, "include_screenshot": include_screenshot}
+        args = self._ax_args(pid, window_id, include_screenshot)
         if args.get("tree_format") != "elements":
             raise ValueError("Structured AX reads are unavailable")
         for key, value in (("query", query), ("since", since)):
@@ -355,10 +364,6 @@ class _CaptureMixin:
         if not all(self._session.supports_input_property("get_window_state", k)
                    for k in ("include_screenshot", "query", "since") if k in args):
             raise ValueError("Unsupported native AX read")
-        # Native query walks beyond the standard node prefix. A busy Chromium
-        # tree can exhaust the driver's one-second default before reaching the page.
-        if self._session.supports_input_value("get_window_state", "timeout_ms", 4000):
-            args["timeout_ms"] = 4000
         out = self._call_capture_tool("get_window_state", args)
         result = parse_read(out.get("structuredContent") or {}, args)
         if result.capture and result.capture.elements:

@@ -234,6 +234,14 @@ each operation's previous content reflects earlier operations in that batch.
 Older Hermes versions can omit `previous_content`. Providers that require exact
 identity should skip destructive mirroring when it is absent.
 
+`metadata["write_origin"]` is `assistant_tool` for the agent's own `memory` calls
+and `background_review` for the background memory review. A background-review
+write also carries `metadata["review_attended"]`: `true` when the user started
+the review (`/refine`), `false` for an automatic one. An automatic review only
+proposes replacements and removals (they wait in `/memory pending`), so treat a
+removal with `review_attended: true` like a foreground one, not as the review
+making room.
+
 An add whose entry is already in the store changes nothing and is not sent, so
 repeating the same write reaches your provider once. Staged (awaiting approval)
 and refused writes are never sent. `metadata["scope_version"]` is a content hash

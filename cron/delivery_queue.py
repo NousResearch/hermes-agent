@@ -35,6 +35,10 @@ _ACTIVE_DELIVERIES: set[str] = set()
 _TERMINAL = ("delivered", "failed", "unknown", "suppressed")
 MAX_TERMINAL_DELIVERIES = 1000
 DEFAULT_DELIVERY_WAIT_TIMEOUT_SECONDS = 300.0
+_UNREADABLE_JOB_ERROR = (
+    "The queued job in cron/deliveries.db is unreadable, so nothing was sent. "
+    "Run the job again to get its output."
+)
 
 
 def _prune_terminal_unlocked(conn: sqlite3.Connection) -> None:
@@ -226,8 +230,35 @@ def get_status(execution_id: str) -> Optional[dict]:
     }
 
 
+def _decode_job(job_json: str) -> Optional[dict]:
+    """The queued job, or None when the stored JSON is unreadable: one bad row must not stop the queue."""
+    try:
+        job = json.loads(job_json)
+    except ValueError:
+        return None
+    return job if isinstance(job, dict) else None
+
+
+def _settle_unreadable(execution_id: str) -> None:
+    """Write the outcome back through the ledger, which still knows the job id.
+
+    The routing is lost with the payload, so no failure notice can be queued."""
+    from cron.delivery_outcome import settle_quietly
+    from cron.executions import get_execution
+
+    logger.warning("Cron delivery %s: queued job is unreadable; no failure notice sent", execution_id)
+    try:
+        execution = get_execution(execution_id)
+    except sqlite3.Error:
+        logger.warning("Cron delivery %s: ledger lookup failed", execution_id, exc_info=True)
+        return
+    settle_quietly(execution["job_id"] if execution else None, execution_id)
+
+
 def claim_next(*, execution_id: Optional[str] = None) -> Optional[dict]:
-    """Atomically claim one pending send before touching the transport."""
+    """Atomically claim one pending send before touching the transport.
+
+    ``job`` is None when the stored payload is unreadable."""
     pid = os.getpid()
     started = _process_start_time(pid)
     with _transaction() as conn:
@@ -253,7 +284,7 @@ def claim_next(*, execution_id: Optional[str] = None) -> Optional[dict]:
         ).fetchone()
         _ACTIVE_DELIVERIES.add(row["execution_id"])
     result = dict(claimed)
-    result["job"] = json.loads(result.pop("job_json"))
+    result["job"] = _decode_job(result.pop("job_json"))
     return result
 
 
@@ -288,7 +319,7 @@ def recover_abandoned() -> int:
     The firer settled long ago against a ``queued`` row, so each fenced row's outcome is written
     back here (job ``delivery_failed`` + error, ledger ``failed``) instead of leaving the run at
     ``delivery_queued`` forever."""
-    fenced: list[tuple[dict, str, str, bool]] = []
+    fenced: list[tuple[Optional[dict], str, str, bool]] = []
     with _transaction() as conn:
         rows = conn.execute(
             "SELECT execution_id, job_json, for_failure, owner_process_id, owner_pid, owner_started_at "
@@ -319,12 +350,15 @@ def recover_abandoned() -> int:
             )
             if cur.rowcount:
                 # Retain routing until the failure notice is queued; pruning redacts job_json.
-                fenced.append((json.loads(row["job_json"] or "{}"), row["execution_id"],
+                fenced.append((_decode_job(row["job_json"]), row["execution_id"],
                                error, bool(row["for_failure"])))
         _prune_terminal_unlocked(conn)
     from cron.delivery_outcome import record_delivery_result, settle_quietly
 
     for job, execution_id, error, for_failure in fenced:
+        if job is None:
+            _settle_unreadable(execution_id)
+            continue
         record_delivery_result(job, execution_id, error, for_failure=for_failure, uncertain=True)
         settle_quietly(job.get("id"), execution_id)
     return len(fenced)
@@ -344,6 +378,11 @@ def drain(
         with _lock:
             _ACTIVE_DELIVERIES.add(row["execution_id"])
         try:
+            if row["job"] is None:
+                if _finish(row["execution_id"], error=_UNREADABLE_JOB_ERROR):
+                    _settle_unreadable(row["execution_id"])
+                processed += 1
+                continue
             try:
                 error = send(
                     row["job"], row["content"], bool(row["for_failure"])

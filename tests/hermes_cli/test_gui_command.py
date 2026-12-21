@@ -1737,6 +1737,105 @@ def test_posix_swap_spares_the_desktop_driving_this_update(tmp_path, monkeypatch
     _stop_spares_the_desktop_driving_this_update(tmp_path, monkeypatch, also_posix=True)
 
 
+@pytest.mark.platforms("posix")
+def test_posix_stop_desktop_processes_signals_root_first_before_helpers(tmp_path, monkeypatch):
+    """#173986: on POSIX, signalling zygote/GPU helpers alongside the Electron browser root
+    aborts Chromium with 'FATAL: GPU process isn't usable' before clean-exit state is written.
+    Only the root Electron process should receive the initial SIGTERM."""
+    root = _make_desktop_tree(tmp_path)
+    desktop_dir = root / "apps" / "desktop"
+    live_exe = desktop_dir / "release" / _packaged_exe_rel()
+    live_exe.parent.mkdir(parents=True)
+    live_exe.write_text("old", encoding="utf-8")
+
+    events: list[tuple[str, int]] = []
+
+    class _FakeProc:
+        def __init__(self, pid, ppid, exe):
+            self.info = {"pid": pid, "exe": exe}
+            self.pid = pid
+            self._ppid = ppid
+
+        def ppid(self):
+            return self._ppid
+
+        def terminate(self):
+            events.append(("term", self.pid))
+
+        def kill(self):
+            events.append(("kill", self.pid))
+
+    browser = _FakeProc(100, 1, str(live_exe))
+    zygote = _FakeProc(101, 100, str(live_exe))
+    gpu = _FakeProc(102, 101, str(live_exe))
+
+    class _FakePsutil:
+        @staticmethod
+        def process_iter(attrs):
+            return [zygote, gpu, browser]
+
+        @staticmethod
+        def wait_procs(victims, timeout=5):
+            return list(victims), []
+
+    monkeypatch.setitem(sys.modules, "psutil", _FakePsutil)
+
+    assert main_desktop._stop_desktop_processes_locking_build(desktop_dir, also_posix=True) == [100]
+    assert events == [("term", 100)]
+
+
+@pytest.mark.platforms("posix")
+def test_posix_stop_desktop_processes_escalates_surviving_helpers(tmp_path, monkeypatch):
+    """#173986: if a helper outlives root teardown on POSIX, it receives SIGTERM and then
+    SIGKILL if it still stays alive."""
+    root = _make_desktop_tree(tmp_path)
+    desktop_dir = root / "apps" / "desktop"
+    live_exe = desktop_dir / "release" / _packaged_exe_rel()
+    live_exe.parent.mkdir(parents=True)
+    live_exe.write_text("old", encoding="utf-8")
+
+    events: list[tuple[str, int]] = []
+
+    class _FakeProc:
+        def __init__(self, pid, ppid, exe):
+            self.info = {"pid": pid, "exe": exe}
+            self.pid = pid
+            self._ppid = ppid
+
+        def ppid(self):
+            return self._ppid
+
+        def terminate(self):
+            events.append(("term", self.pid))
+
+        def kill(self):
+            events.append(("kill", self.pid))
+
+    browser = _FakeProc(100, 1, str(live_exe))
+    stuck_helper = _FakeProc(101, 100, str(live_exe))
+    wait_calls = 0
+
+    class _FakePsutil:
+        @staticmethod
+        def process_iter(attrs):
+            return [browser, stuck_helper]
+
+        @staticmethod
+        def wait_procs(victims, timeout=5):
+            nonlocal wait_calls
+            wait_calls += 1
+            if wait_calls == 1:
+                return [browser], [stuck_helper]
+            if wait_calls == 2:
+                return [], [stuck_helper]
+            return [stuck_helper], []
+
+    monkeypatch.setitem(sys.modules, "psutil", _FakePsutil)
+
+    assert main_desktop._stop_desktop_processes_locking_build(desktop_dir, also_posix=True) == [100, 101]
+    assert events == [("term", 100), ("term", 101), ("kill", 101)]
+
+
 @pytest.mark.platforms("windows")
 @pytest.mark.parametrize("also_posix", [False, True])
 def test_windows_stop_spares_the_desktop_driving_this_update(tmp_path, monkeypatch, also_posix):

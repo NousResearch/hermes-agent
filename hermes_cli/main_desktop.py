@@ -507,6 +507,26 @@ def _desktop_ancestor_in(desktop_dir: Path) -> Optional[int]:
     return None
 
 
+def _posix_root_victims(victims: list, err: type[BaseException]) -> list:
+    pids = {int(proc.pid) for proc in victims}
+    def _ppid(proc):
+        with contextlib.suppress(err, OSError, AttributeError):
+            return proc.ppid()
+        return None
+    return [proc for proc in victims if _ppid(proc) not in pids] or victims
+
+
+def _signal_procs(procs: list, method: str, stopped: list[int], err: type[BaseException]) -> list:
+    sent = []
+    for proc in procs:
+        with contextlib.suppress(err, OSError):
+            getattr(proc, method)()
+            sent.append(proc)
+            if int(proc.pid) not in stopped:
+                stopped.append(int(proc.pid))
+    return sent
+
+
 def _stop_desktop_processes_locking_build(desktop_dir: Path, *, also_posix: bool = False) -> list[int]:
     """Terminate a running desktop app whose exe lives INSIDE this build's ``release`` tree.
 
@@ -575,24 +595,21 @@ def _stop_desktop_processes_locking_build(desktop_dir: Path, *, also_posix: bool
         if release_dir in exe_path.parents:
             victims.append(proc)
 
+    err = getattr(psutil, "Error", OSError)
+    # On POSIX, signal root Electron processes first so Chromium finishes before-quit teardown
+    # instead of aborting with FATAL GPU errors when helpers exit before main (#173986).
+    targets = _posix_root_victims(victims, err) if sys.platform != "win32" and victims else victims
     stopped: list[int] = []
-    for proc in victims:
-        try:
-            proc.terminate()
-            stopped.append(int(proc.pid))
-        except Exception:
-            continue
+    _signal_procs(targets, "terminate", stopped, err)
     if stopped:
         # Wait for the handles (and thus the file locks) to actually release.
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(err, OSError):
             _, alive = psutil.wait_procs(victims, timeout=5)
-            killed = []
-            for proc in alive:
-                try:
-                    proc.kill()
-                    killed.append(proc)
-                except Exception:
-                    continue
+            if alive and sys.platform != "win32":
+                extra = _signal_procs(alive, "terminate", stopped, err)
+                if extra:
+                    _, alive = psutil.wait_procs(extra, timeout=2)
+            killed = _signal_procs(alive, "kill", stopped, err)
             if killed:
                 psutil.wait_procs(killed, timeout=5)
     return stopped

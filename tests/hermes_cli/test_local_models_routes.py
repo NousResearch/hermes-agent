@@ -496,31 +496,63 @@ def test_browsed_download_and_sideload_preserve_running_server_for_missing_profi
         assert not events and lm.bootstrap.get_supervisor() is supervisor
 
 
-@pytest.mark.parametrize("via_state", [False, True])
+def _seed_state_server(lm, monkeypatch, events: list[str], *preset_models: str) -> dict[str, dict[str, str] | None]:
+    presets_path = lm.binaries.runtimes_root() / "presets.ini"
+    presets_path.parent.mkdir(parents=True, exist_ok=True)
+    presets_path.write_text(
+        "\n".join(f"[{mid}]\nmodel = {lm.bootstrap.models_dir() / f'{mid}.gguf'}\nctx-size = 65536\n" for mid in preset_models),
+        encoding="utf-8",
+    )
+    state: dict[str, dict[str, str] | None] = {"endpoint": {"base_url": "http://127.0.0.1:18434/v1", "api_key": "k"}}
+
+    def stop_state() -> None:
+        events.append("stop_state")
+        state["endpoint"] = None
+
+    monkeypatch.setattr(lm.bootstrap, "_SUPERVISOR", None)
+    monkeypatch.setattr(lm, "_state_endpoint", lambda: state["endpoint"])
+    monkeypatch.setattr("hermes_cli.local_runtime.endpoint._state_endpoint", lambda: state["endpoint"])
+    monkeypatch.setattr(lm.bootstrap, "_stop_state_server", stop_state)
+    monkeypatch.setattr(lm.bootstrap, "refresh_local_runtime", lambda: events.append("refresh"))
+    return state
+
+
+@pytest.mark.parametrize(
+    ("via_state", "stale", "profile", "installed"),
+    [
+        (False, False, "work", "cpu"),
+        (True, True, "work", "cpu"),
+        (True, False, "work", "cpu"),
+        (True, True, None, None),
+    ],
+)
 def test_activate_unknown_model_does_not_stop_server_when_profile_engine_is_missing(
-    client, recovery_profile, monkeypatch, via_state
+    client, recovery_profile, monkeypatch, via_state, stale, profile, installed
 ):
     from hermes_cli.web_routers import local_models as lm
 
-    (recovery_profile / "config.yaml").write_text(
-        "local_runtime:\n  backend: cuda\n  enabled: false\n", encoding="utf-8")
+    target_dir = recovery_profile if profile == "work" else recovery_profile.parent.parent
+    backend = "cuda" if profile == "work" else "cpu"
+    query = "?profile=work" if profile == "work" else ""
+    (target_dir / "config.yaml").write_text(
+        f"local_runtime:\n  backend: {backend}\n  enabled: false\n", encoding="utf-8")
     for name in ("known-model", "unknown-model"):
         _write_fake_gguf(lm.bootstrap.models_dir() / f"{name}.gguf")
 
-    cpu = lm.binaries.Engine("cpu", "b12969", Path("unused"))
-    monkeypatch.setattr(lm.binaries, "installed_engine", lambda backend="auto": cpu if backend == "cpu" else None)
+    engine = lm.binaries.Engine(installed, "b12969", Path("unused")) if installed else None
+    monkeypatch.setattr(lm.binaries, "installed_engine", lambda b="auto": engine if engine and b == installed else None)
     assigned = []
     monkeypatch.setattr(
         "hermes_cli.web_server_config._apply_model_assignment_sync",
         lambda *args: assigned.append(args[2]) or {"ok": True},
     )
-    events = []
+    events: list[str] = []
+    state = None
     if via_state:
-        monkeypatch.setattr(lm.bootstrap, "_SUPERVISOR", None)
-        monkeypatch.setattr(lm.bootstrap, "ensure_local_runtime", lambda config, force: None)
-        monkeypatch.setattr(lm, "_state_endpoint", lambda: {"base_url": "http://127.0.0.1:18434/v1", "api_key": "k"})
+        preset_models = ("known-model",) if stale else ("known-model", "unknown-model")
+        state = _seed_state_server(lm, monkeypatch, events, *preset_models)
+        assert lm.bootstrap._presets_stale() is stale
         monkeypatch.setattr(lm, "_router_request", lambda *a, **k: {"data": [{"id": "known-model"}]})
-        monkeypatch.setattr(lm.bootstrap, "refresh_local_runtime", lambda: events.append("refresh"))
     else:
         class _FakeSup:
             def models(self):
@@ -531,20 +563,85 @@ def test_activate_unknown_model_does_not_stop_server_when_profile_engine_is_miss
         monkeypatch.setattr(lm.bootstrap, "shutdown_local_runtime", lambda: events.append("stop"))
         monkeypatch.setattr(lm.bootstrap, "ensure_local_runtime", lambda config, force: supervisor)
 
-    bad = _poll_job(client, client.post("/api/local-models/activate?profile=work",
+    bad = _poll_job(client, client.post(f"/api/local-models/activate{query}",
                                         json={"model_id": "unknown-model"}).json()["job_id"])
+    assert not events
+    assert state is None or state["endpoint"] is not None
     assert bad["status"] == "error"
     assert "Install runtime" in bad["error"]
-    assert not events
+    assert "does not list" in bad["error"]
     assert not assigned
-    with lm._config_profile_scope("work"):
+    with lm._config_profile_scope(profile):
         assert lm._runtime_section()["enabled"] is False
 
-    good = _poll_job(client, client.post("/api/local-models/activate?profile=work",
+    good = _poll_job(client, client.post(f"/api/local-models/activate{query}",
                                          json={"model_id": "known-model"}).json()["job_id"])
-    assert good["status"] == "done"
     assert not events
+    assert state is None or state["endpoint"] is not None
+    assert good["status"] == "done"
     assert assigned == ["known-model"]
+    with lm._config_profile_scope(profile):
+        assert lm._runtime_section()["enabled"] is True
+
+
+@pytest.mark.parametrize(("profile", "installed"), [("work", "cpu"), (None, None)])
+def test_start_server_preserves_stale_state_server_when_engine_is_missing(
+    client, recovery_profile, monkeypatch, profile, installed
+):
+    from hermes_cli.web_routers import local_models as lm
+
+    target_dir = recovery_profile if profile == "work" else recovery_profile.parent.parent
+    backend = "cuda" if profile == "work" else "cpu"
+    query = "?profile=work" if profile == "work" else ""
+    (target_dir / "config.yaml").write_text(
+        f"local_runtime:\n  backend: {backend}\n  enabled: false\n", encoding="utf-8")
+    for name in ("known-model", "unknown-model"):
+        _write_fake_gguf(lm.bootstrap.models_dir() / f"{name}.gguf")
+
+    engine = lm.binaries.Engine(installed, "b12969", Path("unused")) if installed else None
+    monkeypatch.setattr(lm.binaries, "installed_engine", lambda b="auto": engine if engine and b == installed else None)
+    events: list[str] = []
+    state = _seed_state_server(lm, monkeypatch, events, "known-model")
+    assert lm.bootstrap._presets_stale() is True
+
+    response = client.post(f"/api/local-models/server{query}", json={"action": "start"})
+    assert not events
+    assert state["endpoint"] is not None
+    assert response.status_code == 200
+    with lm._config_profile_scope(profile):
+        assert lm._runtime_section()["enabled"] is True
+
+
+def test_start_server_replaces_stale_state_server_when_engine_is_installed(
+    client, recovery_profile, monkeypatch
+):
+    from hermes_cli.web_routers import local_models as lm
+
+    for name in ("known-model", "unknown-model"):
+        _write_fake_gguf(lm.bootstrap.models_dir() / f"{name}.gguf")
+
+    cuda = lm.binaries.Engine("cuda", "b12969", Path("unused"))
+    monkeypatch.setattr(lm.binaries, "installed_engine", lambda b="auto": cuda if b == "cuda" else None)
+    monkeypatch.setattr(lm.bootstrap, "_admitted_models_max", lambda *a, **k: 1)
+    monkeypatch.setattr(lm.bootstrap, "_generate_presets", lambda *a, **k: None)
+    events: list[str] = []
+    _seed_state_server(lm, monkeypatch, events, "known-model")
+    assert lm.bootstrap._presets_stale() is True
+
+    class _AbortStart:
+        def __init__(self, *a, **k):
+            events.append("boot")
+
+        def start(self):
+            raise RuntimeError("abort after stop")
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr("hermes_cli.local_runtime.supervisor.LlamaServerSupervisor", _AbortStart)
+    response = client.post("/api/local-models/server?profile=work", json={"action": "start"})
+    assert response.status_code == 502
+    assert events == ["stop_state", "boot"]
 
 
 def test_stop_during_catalog_refresh_leaves_the_shared_server_off(client, recovery_profile, monkeypatch):

@@ -383,6 +383,10 @@ def _entry_or_404(model_id: str):
 
 def _start_local_server(config: dict, fail_detail: str):
     """Force-start the local server; raise ``fail_detail`` when neither we nor another process ended up serving."""
+    # ensure_local_runtime stops an orphaned state-file server with stale presets before checking
+    # installed_engine; keep the incumbent serving when the selected profile has no replacement.
+    if bootstrap.get_supervisor() is None and _state_endpoint() is not None and not _has_installed_engine(config):
+        return None
     sup = bootstrap.ensure_local_runtime(config, force=True)
     if sup is None and _state_endpoint() is None:
         if hint := binaries.missing_engine_hint(config):

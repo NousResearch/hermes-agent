@@ -22,7 +22,7 @@ export interface PluginRecord {
   description?: string
   /** Sensitive doors the plugin declared (`HermesPlugin.capabilities`). */
   capabilities?: string[]
-  /** Load/registration failure message (status 'error'). */
+  /** A failed enable read leaves the row disabled so package and catalog actions can retry. */
   error?: string
   /** Disk choice key when the export uses a different id. */
   folder?: string
@@ -226,6 +226,6 @@ export async function setPluginEnabled(id: string, enabled: boolean): Promise<vo
     await handle.activate()
   } else {
     handle.deactivate()
-    patchPlugin(id, { status: 'disabled' })
+    patchPlugin(id, { status: 'disabled', error: undefined })
   }
 }

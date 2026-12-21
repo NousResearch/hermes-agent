@@ -466,6 +466,8 @@ function PackageRow({
   const desktop = pkg.desktop
   const agent = pkg.agent
 
+  const desktopFailed = desktop?.status === 'error' || Boolean(desktop?.error)
+  const description = desktopFailed ? desktop?.error : pkg.description
   const desktopOn = desktop ? desktop.status !== 'disabled' : false
   const agentOn = agent?.status === 'enabled'
   const agentToggleable = Boolean(agent?.key)
@@ -501,16 +503,16 @@ function PackageRow({
                   {server.name}: {p.serverStates[server.state]}
                 </Pill>
               ))}
-              {desktop?.status === 'error' && <Pill tone="primary">{d.failed}</Pill>}
+              {desktopFailed && <Pill tone="primary">{d.failed}</Pill>}
             </div>
-            {(desktop?.status === 'error' ? desktop.error : pkg.description) && (
+            {description && (
               <div
                 className={cn(
                   'mt-0.5 text-[length:var(--conversation-caption-font-size)] break-words',
-                  desktop?.status === 'error' ? 'text-(--ui-danger,#f87171)' : 'text-(--ui-text-tertiary)'
+                  desktopFailed ? 'text-(--ui-danger,#f87171)' : 'text-(--ui-text-tertiary)'
                 )}
               >
-                {desktop?.status === 'error' ? desktop.error : pkg.description}
+                {description}
               </div>
             )}
             <PluginIdWarning plugin={desktop} />

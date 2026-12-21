@@ -50,6 +50,7 @@ import {
   diskEnabled,
   dropPlugin,
   type PackageOrigin,
+  patchPlugin,
   pluginActive,
   type PluginKind,
   publishPlugin
@@ -693,6 +694,7 @@ async function readFolderIdentity(entry: DiskPlugin, before: string) {
 }
 
 interface DiskPlugin {
+  root: string
   directory: string
   pending?: symbol
   /** Root posture, forwarded on every (re)load of this entry. */
@@ -799,7 +801,7 @@ function exportHandle(id: string, activate: () => void, entry?: DiskPlugin) {
 function diskHandle(entry: DiskPlugin) {
   return {
     activate: async () => {
-      await loadDiskPlugin(entry)
+      await loadDiskPlugin(entry, 'enable')
     },
     deactivate: () => {
       entry.pending = undefined
@@ -832,7 +834,7 @@ function deferDiskPlugin(entry: DiskPlugin, identity: LoadOptions | null): true 
 /** Returns false when the entry file could not be read (vanished mid-read) so
  *  the caller can reconcile/unload the registration instead of retaining a
  *  live ghost for a missing entry. */
-async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
+async function loadDiskPlugin(entry: DiskPlugin, reason: 'enable' | 'scan' = 'scan'): Promise<boolean> {
   const token = Symbol()
   entry.pending = token
   const current = () => disk.get(entry.file) === entry && entry.pending === token
@@ -877,11 +879,7 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
       return true
     }
 
-    // An oversize source is a REAL failure the user must see (the silent
-    // shape was the bug: a truncated file evaluated as a syntax error, or
-    // worse, as half a plugin). It is a completed read of an existing file,
-    // so report it and keep the registration (true) — everything else is a
-    // file vanishing mid-read, where false lets the caller reconcile/unload.
+    // A truncated file is a completed read, not a missing entry.
     if (error instanceof PluginSourceOversizeError) {
       console.error(`[plugins] ${entry.origin}: ${error.message}`)
       notifyError(error, `Plugin "${entry.origin}" failed to load`)
@@ -890,7 +888,29 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
       return true
     }
 
+    if (reason === 'enable') {
+      await reportEnableReadFailure(entry, error, current)
+    }
+
     return false
+  }
+}
+
+async function reportEnableReadFailure(entry: DiskPlugin, error: unknown, current: () => boolean) {
+  // A file can be temporarily unreadable. Only a successful parent listing proves removal.
+  const root = await window.hermesDesktop!.readDir(entry.root).catch(() => null)
+  if (!current()) {
+    return
+  }
+  if (root && !root.error && !root.entries.some(dir => dir.path === entry.directory)) {
+    retireDiskPlugin(entry.file, entry)
+
+    return
+  }
+
+  const message = error instanceof Error ? error.message : String(error)
+  for (const row of diskRows(entry.file)) {
+    patchPlugin(row.id, { status: 'disabled', error: message || 'Could not read plugin.js' })
   }
 }
 
@@ -1089,6 +1109,7 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
           file,
           id: null,
           origin: dir.name,
+          root: root.dir,
           directory: dir.path,
           sourceWatchId: null,
           watchId: null

@@ -482,6 +482,35 @@ describe('disk plugins that are off', () => {
     expect(revoke).not.toHaveBeenCalled()
   })
 
+  it.each(['package', 'catalog'])('keeps a failed enable read available for %s retry', async action => {
+    const id = `retry-${action}`
+    const marker: Record<string, string> = action === 'package'
+      ? { '.hermes-package.json': packageMarker(id) }
+      : { '.hermes-origin.json': JSON.stringify({ catalogName: id, repo: 'fruit/berry' }) }
+    $pluginDecisions.set({ [id]: false })
+    stubDisk({ [id]: { ...marker, 'plugin.js': countingPlugin(id) } })
+    await discoverRuntimePlugins()
+    readFileText.mockRejectedValueOnce(new Error('permission denied'))
+    await setPluginEnabled(id, true)
+    expect($pluginRecords.get()[id]).toMatchObject({ status: 'disabled', error: 'permission denied' })
+    expect(evaluated(id)).toBe(0)
+
+    await (action === 'package' ? enablePackageDesktopHalf(id) : enableCatalogDesktopPlugin(id))
+    expect($pluginRecords.get()[id].status).toBe('loaded')
+    expect($pluginRecords.get()[id].error).toBeUndefined()
+    expect(evaluated(id)).toBe(1)
+  })
+
+  it('retires a folder that vanished before enable', async () => {
+    $pluginDecisions.set({ gone: false })
+    stubDisk({ gone: { 'plugin.js': countingPlugin('gone') } })
+    await discoverRuntimePlugins()
+    stubDisk({})
+    readFileText.mockRejectedValueOnce(new Error('missing'))
+    await setPluginEnabled('gone', true)
+    expect($pluginRecords.get().gone).toBeUndefined()
+  })
+
   it('the Plugins tab cannot reactivate the previous module after a broken same-name save', async () => {
     const registered = vi.fn()
     vi.stubGlobal('regSwitch', registered)
@@ -494,13 +523,7 @@ describe('disk plugins that are off', () => {
     await discoverRuntimePlugins()
     expect($pluginDecisions.get()).toEqual({ linen: true })
     expect($pluginRecords.get().linen.status).toBe('error')
-    const previous = [$catalogCardView.get(), $shellChoice.get(), $gatewayState.get()] as const
-    $catalogCardView.set(false)
-    $shellChoice.set(true)
-    $gatewayState.set('open')
-    const page = render(createElement(QueryClientProvider, { client: queryClient },
-      createElement(PluginsTab, { profile: null, query: '', onQueryChange: () => undefined })))
-    const toggle = () => page.getByRole('switch', { name: /linen/i })
+    const { toggle, restoreTab } = renderPluginSwitch(/linen/i)
     try {
       expect(toggle().getAttribute('aria-checked')).toBe('true')
       fireEvent.click(toggle())
@@ -513,12 +536,46 @@ describe('disk plugins that are off', () => {
       expect(registered).toHaveBeenCalledOnce()
       expect($pluginRecords.get().linen.status).toBe('error')
     } finally {
+      restoreTab()
+    }
+  })
+
+  it('shows a failed enable read until the next toggle succeeds', async () => {
+    $pluginDecisions.set({ denim: false })
+    stubDisk({ denim: { 'plugin.js': countingPlugin('denim') } })
+    await discoverRuntimePlugins()
+    const { page, toggle, restoreTab } = renderPluginSwitch(/denim/i)
+    try {
+      readFileText.mockRejectedValueOnce(new Error('permission denied'))
+      fireEvent.click(toggle())
+      await page.findByText('permission denied')
+      expect($pluginDecisions.get().denim).toBe(true)
+      expect(toggle().getAttribute('aria-checked')).toBe('false')
+      fireEvent.click(toggle())
+      await vi.waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe('true'))
+      expect(page.queryByText('permission denied')).toBeNull()
+      expect(evaluated('denim')).toBe(1)
+    } finally {
+      restoreTab()
+    }
+  })
+
+  function renderPluginSwitch(name: RegExp) {
+    const previous = [$catalogCardView.get(), $shellChoice.get(), $gatewayState.get()] as const
+    $catalogCardView.set(false)
+    $shellChoice.set(true)
+    $gatewayState.set('open')
+    const page = render(createElement(QueryClientProvider, { client: queryClient },
+      createElement(PluginsTab, { profile: null, query: '', onQueryChange: () => undefined })))
+    const restoreTab = () => {
       cleanup()
       $catalogCardView.set(previous[0])
       $shellChoice.set(previous[1])
       $gatewayState.set(previous[2])
     }
-  })
+
+    return { page, restoreTab, toggle: () => page.getByRole('switch', { name }) }
+  }
 
   it.each(['toggle', 'catalog', 'package'])('retries the current file via %s after a broken save', async action => {
     const files = {

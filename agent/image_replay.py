@@ -40,10 +40,11 @@ _MARKER_RE = re.compile(r"^\[screenshot(?: detail=(?P<detail>low|high|auto))?\]$
 # Only the generated media notes on the final send copy change. Authored paths, stored hints,
 # pixels, history ownership and the API's retry digest all keep their original representation.
 _ATTACHMENT_LOCATION = re.compile(
-    r"(?P<label>\[Image attached at: |vision_analyze (?:with|using) image_url: |saved at: |"
+    r"(?P<label>\[(?:Image|Audio|Video) attached at: |vision_analyze (?:tool )?(?:with|using) image_url: |"
+    r"\[Video frames from |\[The user attached (?:an audio file|a video) at: |\[User attached file: |saved at: |; file at |"
     r"\[User sent audio: |the audio is available at: |\[Shared attachment\] file: )"
     r"(?P<root>[^\r\n\x00]{1,1024}?[/\\]native-inputs)[/\\](?P<digest>[a-f0-9]{64})[/\\]"
-    r"(?P<name>[^/\\\r\n\x00]{1,255}?)(?= ~\]|\](?:\s|$)|\. Its | instead of asking |\n|$)")
+    r"(?P<name>[^/\\\r\n\x00]{1,255}?)(?= \| | ~\]|\](?:\s|$)|\. Its | instead of asking |\n|$)")
 
 
 def _shorten_note(text: str) -> str:
@@ -60,6 +61,9 @@ def _shorten_note(text: str) -> str:
                 path = root / match['digest'] / match['name']
                 alias = short_media_path(path)
                 if alias is not None and (shown := to_agent_visible_cache_path(str(alias))):
+                    # The native frame label is also the host video reader's file handle.
+                    if match['label'] == '[Video frames from ' and shown != str(alias):
+                        return match[0]
                     return match['label'] + shown
         except (OSError, ValueError, RuntimeError):
             pass

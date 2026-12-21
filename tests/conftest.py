@@ -45,29 +45,6 @@ from hermes_agent.compat.moves import MOVES as _COMPAT_MOVES
 # In-repo code must use current module names; an old name fails here instead of being aliased.
 sys.meta_path.insert(0, _CompatFinder(_COMPAT_MOVES, strict=True))
 
-# Heavy product modules the fixtures below patch are reached through ``when_imported`` (patched now
-# if imported, else as soon as they are), so a test file that never touches one does not pay for
-# importing it in its own process.
-from tests._fixtures.import_hooks import when_imported
-
-
-#: Set at collection: this session runs more than one test file (a pooled worker, ``pytest tests/x/``).
-_SESSION_SPANS_FILES = False
-
-
-def _keep_eager_imports() -> bool:
-    """Whether the fixtures below make the eager imports they always made, before the test body.
-
-    Those imports ran provider discovery (``agent.moa_loop``) under a clean home and pinned one
-    generation of the modules they loaded, which later tests rely on: a ``patch.dict(sys.modules)``
-    window, a ``sys.modules`` stub, or a pooled file whose module identity a previous file would
-    otherwise split. So they stay wherever they cost little or are relied on: in a session that runs
-    several files (paid once per process), and in any process that loaded the provider layer (any
-    agent/gateway code). Only a single leaf test file skips them; its fixtures patch through
-    ``when_imported``.
-    """
-    return _SESSION_SPANS_FILES or "providers" in sys.modules
-
 # Every test file runs in its own process, and in a checkout without an install stamp
 # get_version_info() shells out to git 7 times (~0.55 s per process in a large local
 # clone; a whole local suite run spent ~48 CPU-minutes there). Seed the shape a shallow
@@ -493,26 +470,17 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     # 5. Reset plugin singleton so tests don't leak plugins from
     #    ~/.hermes/plugins/ (which, per step 3, is now empty — but the
     #    singleton might still be cached from a previous test).
-    if _keep_eager_imports():
+    #    Reset only if loaded: a module first imported mid-test starts clean.
+    _plugins_mod = sys.modules.get("hermes_cli.plugins")
+    if _plugins_mod is not None:
         try:
-            import hermes_cli.plugins
-        except Exception:
-            pass
-
-    def _reset_plugin_managers(plugins_mod):
-        try:
-            monkeypatch.setattr(plugins_mod, "_plugin_manager", None)
+            monkeypatch.setattr(_plugins_mod, "_plugin_manager", None)
             # Also clear the keyed per-home manager cache (and any plugin
             # submodules it left in sys.modules) so a manager built for a
-            # previous test's tmp_path HERMES_HOME can't leak forward. Paths
-            # are unique per test, so collisions are unlikely, but a full
-            # reset keeps this fixture the single source of plugin-state
-            # hygiene rather than relying on path uniqueness.
-            plugins_mod._reset_plugin_managers_for_tests()
+            # previous test's tmp_path HERMES_HOME can't leak forward.
+            _plugins_mod._reset_plugin_managers_for_tests()
         except Exception:
             pass
-
-    when_imported(monkeypatch, "hermes_cli.plugins", _reset_plugin_managers)
     # Explicitly clear provider-specific base URL overrides that don't match
     # the generic credential-shaped env-var filter above.
     monkeypatch.delenv("GMI_API_KEY", raising=False)
@@ -576,13 +544,11 @@ def _neutralize_kanban_memory_guard(request, monkeypatch):
     """
     if request.node.get_closest_marker("real_memory_guard"):
         return
-    if _keep_eager_imports():
-        try:
-            from hermes_cli import kanban_db_dispatch
-        except Exception:
-            return
-    when_imported(monkeypatch, "hermes_cli.kanban_db_dispatch",
-                  lambda kbd: monkeypatch.setattr(kbd, "_system_memory_sample", dict, raising=False))
+    try:
+        from hermes_cli import kanban_db_dispatch as _kbd_mod
+    except Exception:
+        return
+    monkeypatch.setattr(_kbd_mod, "_system_memory_sample", dict, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -1565,9 +1531,6 @@ def pytest_collection_modifyitems(config, items):
     version check: the reason string names the actual linked version so the
     skip is diagnosable rather than mysterious.
     """
-    global _SESSION_SPANS_FILES
-    # Once set, it stays: a test that calls this hook with synthetic items must not clear it.
-    _SESSION_SPANS_FILES = _SESSION_SPANS_FILES or len({item.nodeid.partition("::")[0] for item in items}) > 1
     _reject_contradictory_platform_marks(items)
 
     # platforms() gating: skip items whose specs exclude this host. The skip
@@ -1721,7 +1684,7 @@ def public_dns(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _isolate_computer_use_approval_state(monkeypatch):
+def _isolate_computer_use_approval_state():
     """Reset the computer-use explicit approval callback after every test.
 
     ``tools.computer_use.tool._approval_callback`` is a module-global handed to
@@ -1733,18 +1696,10 @@ def _isolate_computer_use_approval_state(monkeypatch):
     Both symptoms are order-dependent. Teardown-only, so tests that install
     their own callback keep it for their own duration.
     """
-    # Every real module object the test had, plus the one the package points at now (a test may
-    # re-import it). Never imports: one never imported still holds its default, no callback.
-    seen: list = []
-    when_imported(monkeypatch, "tools.computer_use.tool", seen.append)
     yield
-    if _keep_eager_imports():
-        try:
-            import tools.computer_use.tool
-        except Exception:
-            pass
-    current = getattr(sys.modules.get("tools.computer_use"), "tool", None)
-    for _cu_tool in {id(mod): mod for mod in (*seen, current) if mod is not None}.values():
+    # Reset only if loaded: a module never imported still holds its default, no callback.
+    _cu_tool = sys.modules.get("tools.computer_use.tool")
+    if _cu_tool is not None:
         try:
             _cu_tool.set_approval_callback(None)
         except Exception:
@@ -1781,7 +1736,7 @@ def _restore_aux_runtime_main():
 
 
 @pytest.fixture(autouse=True)
-def _moa_caches_isolated(monkeypatch):
+def _moa_caches_isolated():
     """Clear module-level MoA cold-start caches before each test.
 
     ``agent.moa_loop`` caches the resolved preset and each slot's provider
@@ -1790,17 +1745,15 @@ def _moa_caches_isolated(monkeypatch):
     monkeypatch resolvers and config paths, so a cache entry leaked from one
     test would poison the next. Clear both around every test.
     """
-    # A module first imported mid-test starts with empty caches; it is cleared after the test like
-    # one imported before it (every real module object the test had, even if a stub replaced it).
-    if _keep_eager_imports():
-        import agent.moa_loop
-    seen: list = []
-    when_imported(monkeypatch, "agent.moa_loop", seen.append)
-
+    # Reset only if loaded: a module first imported mid-test starts with empty caches.
     def _clear():
-        for moa in seen:
-            moa._preset_cache.clear()
-            moa._runtime_cache.clear()
+        moa = sys.modules.get("agent.moa_loop")
+        if moa is not None:
+            try:
+                moa._preset_cache.clear()
+                moa._runtime_cache.clear()
+            except AttributeError:  # a test's sys.modules stub
+                pass
 
     _clear()
     yield

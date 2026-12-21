@@ -6,10 +6,6 @@ MagicMock(...)})`` window so the module binds a fixed home. The server's import 
 the real install root through ``hermes_constants`` and exits the process when that is a MagicMock.
 Importing it once here, before any window opens, keeps boot out of the mocked import.
 
-The provider layer is loaded here for the same window: with it loaded, the root conftest's fixtures import
-``agent.moa_loop``, ``hermes_cli.plugins`` and friends before each test, so ``tui_gateway.server``'s import graph
-inside the window finds them real instead of binding the mocked ``hermes_constants``.
-
 The SQLite backend is loaded whole here for the same window: ``patch.dict`` restores ``sys.modules`` on exit,
 dropping every module first imported inside it. When the store's repository modules (``register_repository`` at
 import) and the registry in ``persistence.sqlite._backend`` land in different generations, the next import of a
@@ -20,7 +16,6 @@ same pooled worker.
 
 import hermes_bootstrap
 import persistence.sqlite
-import providers
 
 import sys
 import threading

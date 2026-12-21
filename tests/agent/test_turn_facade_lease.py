@@ -301,9 +301,9 @@ def test_lock_tolerance_never_outlives_the_committed_row_expiry(tmp_path, monkey
     holder = raw_holder(handle)
     real_retry_sleep = holder._sleep_before_write_retry
 
-    def retry_sleep(deadline, patience_s):
+    def retry_sleep(deadline, patience_s, **kwargs):
         refused.set()
-        return real_retry_sleep(deadline, patience_s)
+        return real_retry_sleep(deadline, patience_s, **kwargs)
 
     monkeypatch.setattr(holder, "_sleep_before_write_retry", retry_sleep)
     worker = threading.Thread(target=lease.refresh_tick)

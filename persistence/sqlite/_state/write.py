@@ -207,6 +207,89 @@ def describe_site(site) -> str:
 
 
 @contextmanager
+def writer_read_lock(lock: FairFifoLock):
+    """Prioritize first-reply reads without promoting checkpoints, recovery or close."""
+    lock.acquire(foreground=foreground_write())
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+_WAL_BEGIN_SLICE_MS = 25
+
+
+def _rollback_writer(conn: sqlite3.Connection) -> None:
+    """Release the write slot even if guarded retirement keeps the handle open."""
+    try:
+        if conn.in_transaction:
+            conn.rollback()
+    except sqlite3.Error:
+        logger.warning("Failed to roll back state.db writer", exc_info=True)
+
+
+class WriteAttempt:
+    """Only a busy sliced BEGIN warrants a short retry, not reopen, SQL or COMMIT."""
+
+    sliced_begin = False
+
+    @contextmanager
+    def transaction(self, holder, conn: sqlite3.Connection, deadline: float):
+        """The caller holds the writer mutex, including during cleanup."""
+        try:
+            self.begin(holder, conn, deadline)
+            yield
+            conn.commit()
+        except BaseException:
+            # Leave classification to the caller. Closing here could checkpoint
+            # damaged WAL frames before a structural error quarantines the writer.
+            if holder._conn is conn:
+                _rollback_writer(conn)
+            raise
+
+    def begin(self, holder, conn: sqlite3.Connection, deadline: float) -> None:
+        if not holder._wal_active:
+            conn.execute("BEGIN IMMEDIATE")
+            return
+        previous = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        wait_ms = min(_WAL_BEGIN_SLICE_MS, max(0, int((deadline - time.monotonic()) * 1000)))
+        if previous <= wait_ms:
+            conn.execute("BEGIN IMMEDIATE")
+            return
+        failure = None
+        try:
+            conn.execute(f"PRAGMA busy_timeout={wait_ms}")
+            self.sliced_begin = True
+            conn.execute("BEGIN IMMEDIATE")
+            self.sliced_begin = False
+        except BaseException as exc:
+            failure = exc
+            raise
+        finally:
+            try:
+                conn.execute(f"PRAGMA busy_timeout={previous}")
+            except BaseException as restore_error:
+                # Neither error may trigger a checkpoint before quarantine. This
+                # runs under the writer mutex, so check replacement without reacquiring.
+                try:
+                    try:
+                        _rollback_writer(conn)
+                    finally:
+                        for error in (failure, restore_error):
+                            if isinstance(error, sqlite3.DatabaseError) and holder._is_structural_corruption_error(error):
+                                holder._raise_if_db_replaced()
+                                holder._halt_db_corrupt(error)
+                        holder._close_writer_locked()
+                except Exception as cleanup_error:
+                    for error in (restore_error, failure):
+                        if isinstance(error, (KeyboardInterrupt, SystemExit)):
+                            raise error from cleanup_error
+                    raise
+                if failure is None or not isinstance(restore_error, sqlite3.Error):
+                    raise
+
+
+@contextmanager
 def writer_mutex_until(lock, deadline, *, db=None, site=None):
     """Do not let an observation or lease renewal queue forever behind another writer.
 

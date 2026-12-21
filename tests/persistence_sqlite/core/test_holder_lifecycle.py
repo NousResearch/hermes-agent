@@ -172,9 +172,9 @@ class TestWriteLockReplay:
         retries = []
         original = holder._sleep_before_write_retry
 
-        def counting(deadline, patience_s):
+        def counting(deadline, patience_s, **kwargs):
             retries.append(patience_s)
-            return original(deadline, patience_s)
+            return original(deadline, patience_s, **kwargs)
 
         monkeypatch.setattr(holder, "_sleep_before_write_retry", counting)
         started = threading.Event()

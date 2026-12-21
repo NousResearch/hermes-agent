@@ -270,3 +270,37 @@ def test_foreground_turn_write_is_served_before_queued_background_writes(tmp_pat
         return spawned.run(foreground_write)
 
     assert not contextvars.copy_context().run(unclaimed_turn), "an ended turn's spawned context stayed foreground"
+
+
+def test_turn_reads_on_writer_connection_observe_state_before_queued_update(tmp_path, monkeypatch):
+    with closing(StoreHolder(tmp_path / "state.db")) as db:
+        monkeypatch.setattr(db, "_checkout_read_conn", lambda: None)
+        db.set_meta("phase", "before")
+        start = db._write_generation()
+        seen = {}
+
+        def read(name, fn, waiting):
+            turn = _Turn()
+            turn.awaiting_reply = waiting
+            FOREGROUND_TURN.set(turn)
+            seen[name] = fn()
+
+        def fallback():
+            row = db._read_one("SELECT value FROM state_meta WHERE key='phase'")
+            assert row is not None
+            return row[0]
+
+        workers = []
+        with db._lock:
+            workers.append(_queue_waiter(db._lock, db.set_meta, ("phase", "after"), 1))
+            for index, (name, fn) in enumerate((
+                ("meta", lambda: db.get_meta("phase")),
+                ("generation", db._write_generation),
+                ("fallback", fallback),
+            ), 1):
+                workers.append(_queue_waiter(db._lock, read, (name, fn, True), index, foreground=True))
+            workers.append(_queue_waiter(db._lock, read, ("done", lambda: db.get_meta("phase"), False), 2))
+        for worker in workers:
+            worker.join(5.0)
+            assert not worker.is_alive()
+        assert seen == {"meta": "before", "generation": start, "fallback": "before", "done": "after"}

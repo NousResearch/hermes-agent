@@ -688,8 +688,8 @@ from hermes_cli.runtime_provider_custom import (
     _LLAMACPP_ALIASES, _apply_custom_provider_extras, _custom_provider_request_overrides, _filter_capabilities, _find_custom_identity,
     _get_named_custom_provider, _lift_common_custom_fields, _lift_extra_headers,
     _lift_model_capabilities, _normalize_base_url_for_match, _normalize_custom_provider_name, _resolve_named_custom_runtime,
-    _try_resolve_from_custom_pool, canonical_custom_identity, codex_model_provider_id, direct_alias_provider,
-    expand_direct_api_alias, find_custom_provider_identity,
+    _try_resolve_from_custom_pool, canonical_custom_identity, codex_model_provider_id, expand_direct_api_alias,
+    find_custom_provider_identity,
     find_custom_provider_identity_by_model, has_named_custom_provider, is_routable_provider,
 )
 from hermes_cli.runtime_provider_backends import (
@@ -1427,13 +1427,6 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
     from hermes_cli.runtime_provider_missing_key import raise_if_declared_key_missing
     raise_if_declared_key_missing(requested_provider, runtime, _get_model_config(), _FROZEN_RUNTIME_CONFIG.get(),
                                   explicit_api_key=explicit_api_key)
-    if requested_alias != requested_provider and runtime.get("provider") == "custom":
-        # The alias's own endpoint is that provider, not an anonymous custom route (cached agents report it).
-        # Both names move together: a ``custom`` requested_provider beside a built-in provider reads as a
-        # custom route to the pool and header lookups (``agent.custom_entry_pool._custom_identity``).
-        provider = direct_alias_provider(requested_alias, runtime.get("base_url"), runtime.get("api_key"))
-        if provider != "custom":
-            runtime["provider"] = runtime["requested_provider"] = provider
     return runtime
 
 

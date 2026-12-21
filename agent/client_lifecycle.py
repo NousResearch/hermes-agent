@@ -707,7 +707,10 @@ class ClientLifecycleMixin:
         if not force:
             return False
         try:
-            creds = resolve(force_refresh=True)
+            if provider_name == "xai-oauth" and old_key:
+                creds = resolve(force_refresh=True, expected_access_token=old_key)
+            else:
+                creds = resolve(force_refresh=True)
         except Exception as exc:
             logger.debug("%s credential refresh failed: %s", provider_name, exc)
             return False

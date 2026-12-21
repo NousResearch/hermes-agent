@@ -834,13 +834,26 @@ fn http_scheme_prefix_len(bytes: &[u8]) -> Option<usize> {
     }
 }
 
+/// Whether a character terminates an embedded URL token.
+fn is_url_token_delimiter(ch: char) -> bool {
+    matches!(ch, '"' | '\'' | '<' | '>' | '`')
+}
+
+/// Whether `candidate` is the closing delimiter matching `opening`.
+fn closes_url_token_delimiter(opening: char, candidate: char) -> bool {
+    matches!(
+        (opening, candidate),
+        ('"', '"') | ('\'', '\'') | ('`', '`') | ('<', '>')
+    )
+}
+
 /// End of an embedded URL token, stopping at whitespace or a delimiter.
 fn embedded_url_token_end(text: &str, start: usize) -> usize {
     let Some(rest) = text.get(start..) else {
         return text.len();
     };
     for (offset, ch) in rest.char_indices() {
-        if ch.is_whitespace() || matches!(ch, '"' | '\'' | '<' | '>' | '`') {
+        if ch.is_whitespace() || is_url_token_delimiter(ch) {
             return start + offset;
         }
     }
@@ -857,8 +870,9 @@ fn is_bare_http_authority(token: &str, prefix_len: usize) -> bool {
     !rest.is_empty() && !rest.bytes().any(|byte| matches!(byte, b'/' | b'?' | b'#'))
 }
 
-/// Extend a whitespace-split malformed URL token when the following token
-/// looks like a host/port/path continuation carrying query or fragment data.
+/// Extend a whitespace- or delimiter-split malformed URL token when the
+/// following token looks like a host/port/path continuation carrying query or
+/// fragment data.
 fn malformed_url_continuation_end(
     text: &str,
     token_start: usize,
@@ -869,12 +883,24 @@ fn malformed_url_continuation_end(
     if !is_bare_http_authority(token, prefix_len) {
         return None;
     }
-    let bytes = text.as_bytes();
+    let preceding = text
+        .get(..token_start)
+        .and_then(|prefix| prefix.chars().next_back());
     let mut continuation_start = token_end;
-    while continuation_start < bytes.len()
-        && matches!(bytes.get(continuation_start).copied(), Some(b' ' | b'\t'))
+    while let Some(ch) = text
+        .get(continuation_start..)
+        .and_then(|rest| rest.chars().next())
     {
-        continuation_start += 1;
+        if ch.is_whitespace() {
+            continuation_start += ch.len_utf8();
+        } else if is_url_token_delimiter(ch) {
+            if preceding.is_some_and(|opening| closes_url_token_delimiter(opening, ch)) {
+                return None;
+            }
+            continuation_start += ch.len_utf8();
+        } else {
+            break;
+        }
     }
     if continuation_start == token_end {
         return None;
@@ -892,21 +918,23 @@ fn looks_like_malformed_url_continuation(token: &str) -> bool {
     let Some(&first) = bytes.first() else {
         return false;
     };
-    if http_scheme_prefix_len(bytes).is_some() || !(first.is_ascii_alphanumeric() || first == b'[')
+    if http_scheme_prefix_len(bytes).is_some()
+        || !(first.is_ascii_alphanumeric() || matches!(first, b'[' | b'@'))
     {
         return false;
     }
     let Some(segment_end) = token.find(['/', '?', '#']) else {
         return false;
     };
-    if first == b'[' {
-        return true;
-    }
     let authority = token.get(..segment_end).unwrap_or("");
-    if authority.contains('.') {
+    let host = authority.strip_prefix('@').unwrap_or(authority);
+    if host.starts_with('[') {
         return true;
     }
-    if authority
+    if host.contains('.') {
+        return true;
+    }
+    if host
         .rsplit_once(':')
         .is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
     {
@@ -1426,6 +1454,34 @@ mod tests {
     }
 
     #[test]
+    fn enclosed_urls_preserve_matching_delimiters() {
+        assert_eq!(
+            strip_url_sensitive_parts("\"https://alice:pw@example.test/p?q=1\" next"),
+            "\"https://example.test/p\" next"
+        );
+        assert_eq!(
+            strip_url_sensitive_parts("<https://alice:pw@example.test/p?q=1>"),
+            "<https://example.test/p>"
+        );
+        assert_eq!(
+            strip_url_sensitive_parts("\"https://example.test\""),
+            "\"https://example.test/\""
+        );
+        assert_eq!(
+            strip_url_sensitive_parts("<https://example.test>"),
+            "<https://example.test/>"
+        );
+        assert_eq!(
+            strip_url_sensitive_parts("'https://example.test'"),
+            "'https://example.test/'"
+        );
+        assert_eq!(
+            strip_url_sensitive_parts("`https://example.test`"),
+            "`https://example.test/`"
+        );
+    }
+
+    #[test]
     fn malformed_embedded_http_urls_fail_closed_without_leaking_secrets() {
         let malformed_space =
             "Malformed https://alice:s3cr3t@bad host:99999/cb?code=one-time-secret#frag tail";
@@ -1444,6 +1500,11 @@ mod tests {
             "Malformed https://alice:s3cr3t@bad.test:99999/cb?code=one-time-secret#frag tail",
             "Malformed https://alice:s3cr3t@[::1/cb?code=one-time-secret#frag tail",
             "Malformed https://alice:s3cr3t@bad/path?code=one-time-secret#frag tail",
+            "Malformed https://alice:s3cr3t@bad\nhost:99999/cb?code=one-time-secret#frag tail",
+            "Malformed https://alice:s3cr3t@bad\r\nhost:99999/cb?code=one-time-secret#frag tail",
+            "Malformed https://alice:s3cr3t@bad\u{00a0}host:99999/cb?code=one-time-secret#frag tail",
+            "Malformed https://alice:s3cr3t@bad\"host:99999/cb?code=one-time-secret#frag tail",
+            "Malformed https://alice:s3cr3t\n@host.example/cb?code=one-time-secret#frag tail",
         ] {
             let stripped = strip_url_sensitive_parts(malformed);
             for secret in ["alice", "s3cr3t", "code=one-time-secret", "#frag"] {
@@ -1451,6 +1512,71 @@ mod tests {
             }
             assert!(stripped.contains("Malformed https://"), "{stripped}");
             assert!(stripped.ends_with(" tail"), "{stripped}");
+        }
+    }
+
+    #[tokio::test]
+    async fn split_malformed_url_continuations_are_scrubbed_in_session_fields() {
+        let sessions = BrowserSessionManager::default();
+        sessions
+            .open_session("one", "main", Arc::new(CountingTransport::default()))
+            .await
+            .unwrap();
+
+        for raw in [
+            "Malformed https://alice:s3cr3t@bad\nhost:99999/cb?code=one-time-secret#frag tail",
+            "Malformed https://alice:s3cr3t@bad\r\nhost:99999/cb?code=one-time-secret#frag tail",
+            "Malformed https://alice:s3cr3t@bad\"host:99999/cb?code=one-time-secret#frag tail",
+            "Malformed https://alice:s3cr3t\n@host.example/cb?code=one-time-secret#frag tail",
+        ] {
+            sessions
+                .set_title("one", "main", Some(raw.to_owned()))
+                .await
+                .unwrap();
+            sessions
+                .set_dialog(
+                    "one",
+                    "main",
+                    DialogState {
+                        open: true,
+                        kind: Some("alert".to_owned()),
+                        message: Some(raw.to_owned()),
+                        default_prompt: Some(raw.to_owned()),
+                    },
+                )
+                .await
+                .unwrap();
+
+            let info = sessions.info("one", "main").await.unwrap();
+            for value in [
+                info.last_title.as_deref().unwrap(),
+                info.dialog.message.as_deref().unwrap(),
+                info.dialog.default_prompt.as_deref().unwrap(),
+            ] {
+                for secret in ["alice", "s3cr3t", "code=one-time-secret", "#frag"] {
+                    assert!(!value.contains(secret), "{secret} leaked in {value:?}");
+                }
+                assert!(value.starts_with("Malformed "), "{value:?}");
+                assert!(value.ends_with(" tail"), "{value:?}");
+            }
+
+            let mut crafted = info.clone();
+            crafted.last_title = Some(raw.to_owned());
+            crafted.dialog.kind = Some("alert".to_owned());
+            crafted.dialog.message = Some(raw.to_owned());
+            crafted.dialog.default_prompt = Some(raw.to_owned());
+            let serialized = serde_json::to_value(&crafted).unwrap();
+            for value in [
+                serialized["last_title"].as_str().unwrap(),
+                serialized["dialog"]["message"].as_str().unwrap(),
+                serialized["dialog"]["default_prompt"].as_str().unwrap(),
+            ] {
+                for secret in ["alice", "s3cr3t", "code=one-time-secret", "#frag"] {
+                    assert!(!value.contains(secret), "{secret} leaked in {value:?}");
+                }
+                assert!(value.starts_with("Malformed "), "{value:?}");
+                assert!(value.ends_with(" tail"), "{value:?}");
+            }
         }
     }
 

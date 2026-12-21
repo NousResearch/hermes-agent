@@ -42,7 +42,7 @@ import { LiveVoiceCaptions } from './live-voice-captions'
 import { LiveVoiceCorrections, type PendingVoiceResponse } from './live-voice-corrections'
 import { LiveFinishedNote } from './live-voice-finished-note'
 import { LiveHandOffs } from './live-voice-handoffs'
-import { answeredByVoice, delegationPrompt, delegationTurn, requestKey } from './live-voice-prompt'
+import { answeredByVoice, delegationPrompt, delegationTurn, newUserSpeech, requestKey } from './live-voice-prompt'
 import { micError } from './use-mic-recorder'
 import type { ConversationStatus } from './use-voice-conversation'
 
@@ -688,7 +688,9 @@ export function useVoiceLiveConversation({
     const askedCard = new LiveAskedCard(() => latest.current.voicePrompts)
     askedCardRef.current = askedCard
     taskInCallRef.current = false
-    handOffs.clear() // a new call: no hand-off of an earlier one is retried or counted as heard
+    // A new call: no reply state of an earlier one is retried, counted as heard or deduplicated.
+    handOffs.clear()
+    runningRequestRef.current = null
 
     /** Redirect the running turn. The redirect restarts it (a longer quiet spell before it counts as
      *  over). Its correction row goes into the chat as it is sent (flagged spoken), and only what
@@ -723,12 +725,12 @@ export function useVoiceLiveConversation({
     /** A task runs, unless its reply reads as stopped (Desktop Stop): then none does, until a refusal. */
     const taskRunning = () => delegationRef.current !== null && !handOffs.paused
 
-    /** A request already waiting is the same request, whatever holds the call (a typed turn, too); so
-     *  is the running one again, or the last one again with no new user speech (Gemini's second
-     *  copy), whether its reply runs, is stopped or has settled. */
+    /** With no new user speech (Gemini's second copy), a request already waiting or the last one
+     *  again is the same request, whatever holds the call and whether its reply runs, is stopped or
+     *  has settled. New user speech always makes it a new request. */
     const sameRequest = (request: string, freshSpeech: boolean) =>
-      queuedRef.current.some(entry => entry.request === request) ||
-      (request === runningRequestRef.current && (delegationRef.current !== null || !freshSpeech))
+      !freshSpeech &&
+      (queuedRef.current.some(entry => entry.request === request) || request === runningRequestRef.current)
 
     /** A steer redirects the turn already running (its reply keeps streaming into this call); an
      *  aside joins it as a note. With nothing running, or when the turn refuses, either is a fresh
@@ -1208,7 +1210,7 @@ export function useVoiceLiveConversation({
           })
         }
 
-        return joinRunningTurn(options?.action, prompt, generation, submit, request, Boolean(source.said))
+        return joinRunningTurn(options?.action, prompt, generation, submit, request, newUserSpeech(source, owned))
       },
       onError: whileCurrent((message, fatal) => {
         notify({ kind: fatal ? 'error' : 'warning', message, title: voiceCopy.liveError })
@@ -1526,9 +1528,20 @@ export function useVoiceLiveConversation({
      *  unsaid, queued speech is dropped, nothing is retried); the moment it no longer does (a
      *  refused Stop restores the running turn) the reply resumes from unsaid. The stopped reply is
      *  dropped only by the next voice request (forgetUnsaid) or the end of the call. */
-    const stoppedFromChat = () => {
+    const stoppedFromChat = (over: boolean, turn: TurnWindow | undefined) => {
+      if (over) {
+        // A later admission's turn began: that is the next request, and the stopped reply's
+        // record goes with its admission (B is promoted, nothing of A is retried or said).
+        handOffs.clear()
+        latest.current.consumePendingResponse(turn)
+        handOver()
+        refreshStatus()
+
+        return
+      }
+
       ledger.unmark(handOffs.unheardSentences())
-      handOffs.clear()
+      handOffs.dropRecords()
       session.dropQueuedSpeech?.()
 
       if (!handOffs.paused) {
@@ -1569,7 +1582,7 @@ export function useVoiceLiveConversation({
       const pending = latest.current.pendingResponse(turn)
 
       if (pending?.stopped) {
-        stoppedFromChat()
+        stoppedFromChat(over, turn)
 
         return
       }

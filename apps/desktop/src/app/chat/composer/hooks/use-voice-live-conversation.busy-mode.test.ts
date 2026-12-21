@@ -782,6 +782,62 @@ describe('Live voice: each queued request is its own owner admission', () => {
 
   // The recorded turn starts stay bounded: once no request needs them, settled starts are dropped
   // (a running request keeps its own start and the next one, its window's end).
+  // Reply state belongs to one admission: a stopped answer (Desktop Stop) holds the call only until
+  // the next voice request's turn starts; that one is promoted and spoken.
+  it('a stopped answer gives the call to the next voice request once its turn starts', async () => {
+    const { chat, hook, idle, push, said, say, start, wait } = await runningA()
+    await say('del-2', 'And also run the linter')
+    await wait(500)
+    chat.messages.push({ id: 'a-1', interrupted: true, parts: [{ text: 'The build is', type: 'text' }], role: 'assistant' } as ChatMessage)
+    idle()
+    await wait(500)
+    start('adm-and', 'u-b', 'And also run the linter')
+    await wait(1_000)
+    push('b-1', 'assistant', 'The linter is clean.')
+    idle()
+    await wait(5_000)
+
+    expect(said('del-2')).toContain('The linter is clean.')
+    expect(hook.result.current.status).toBe('listening')
+  })
+
+  // New user speech always makes a new request, whatever holds the call: the same words said
+  // again after a Stop are sent again.
+  it('the same request said again after a Stop is a new request', async () => {
+    const { chat, handlersNow, idle, onSubmit, wait } = await runningA()
+    chat.messages.push({ id: 'a-1', interrupted: true, parts: [{ text: 'Building', type: 'text' }], role: 'assistant' } as ChatMessage)
+    idle()
+    await wait(2_000)
+    await act(async () => {
+      const again = [{ endMs: 5_000, speaker: 'user' as const, startMs: 4_000, text: 'Run the slow build' }]
+      void handlersNow().onDelegation('del-2', again, { action: 'ask', request: 'Run the slow build' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+  })
+
+  // A new call starts with no reply state of the last one: the same request, handed off before its
+  // transcript arrives, is not taken for the last call's.
+  it("a call started again never takes a request for the last call's", async () => {
+    const { handlersNow, hook, onSubmit, say } = await admissionChat()
+    await say('del-1', 'Run the slow build')
+    await act(async () => {
+      await hook.result.current.end()
+    })
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    await act(async () => {
+      void handlersNow().onDelegation('del-2', [], { action: 'ask', request: 'Run the slow build' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+  })
+
   it('settled turn starts are pruned', async () => {
     const { chat, idle, push, said, say, start, wait } = await runningA()
     push('a-1', 'assistant', 'The build passed.')

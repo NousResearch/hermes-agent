@@ -199,6 +199,15 @@ export function delegationTurn(
   return { prompt: own || restated || heard.prompt, restatement }
 }
 
+/** `heard` holds user words spoken after what `owned` delegated: new speech, not the same audio
+ *  transcribed again (a repeated fragment ends no later than the one already delegated). */
+export function newUserSpeech(
+  heard: { said: string; through: LiveTranscriptFragment | null },
+  owned: LiveTranscriptFragment | null
+): boolean {
+  return Boolean(heard.said) && !(owned && heard.through && heard.through.endMs <= owned.endMs)
+}
+
 /** An engine's request in comparable form (case, punctuation and spacing are not what was
  *  asked); null when it named none. */
 export function requestKey(request: string | undefined): null | string {

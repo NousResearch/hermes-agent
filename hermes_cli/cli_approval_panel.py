@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from agent.i18n import t
-from hermes_cli.cli_approval_kinds import approval_card, batch_body
+from hermes_cli.cli_approval_kinds import JOBS_PAGE, approval_card, batch_checklist, batch_full_text, jobs_page
 from hermes_cli.cli_tui_wrap import _num_prefix, _wrap_rows
 
 
@@ -35,11 +35,11 @@ def approval_panel_layout(state: dict, available: int) -> ApprovalPanelLayout:
     card = approval_card(state.get("kind"))
     command, description = card.subject(state["command"], state["description"])
     jobs = state.get("jobs")
+    title = t(card.batch_title_key if jobs and card.batch_title_key else card.title_key)
     if jobs:
-        command, description = batch_body(state["description"], jobs, state["kept"], state.get("page", 0)), ""
+        return _batch_layout(state, available, card, title)
     choices = state["choices"]
     selected = state.get("selected", 0)
-    title = t(card.batch_title_key if jobs and card.batch_title_key else card.title_key)
 
     preview_lines = wrap(description, 60)
     preview_lines.extend(wrap(command, 60))
@@ -83,3 +83,50 @@ def approval_panel_layout(state: dict, available: int) -> ApprovalPanelLayout:
     elif len(desc_wrapped) > available_for_desc:
         desc_wrapped = desc_wrapped[:max(1, available_for_desc - 1)] + [t("cli.tui.approval_description_truncated")]
     return ApprovalPanelLayout(title, box_width, cmd_wrapped, choice_wrapped, desc_wrapped, compact, body_cut)
+
+
+def _batch_layout(state: dict, available: int, card, title: str) -> ApprovalPanelLayout:
+    """A batched card: header, one row per job of the page, the hint, then the choices. The page is
+    sized to the rows the panel has (1-9), so every digit toggles a row on screen; each row is clipped
+    to the panel's measured cells (prefix included, CJK as two) and never wraps; the hint (with the
+    page turn first) is reserved. Each job's full text follows when it fits; otherwise the body is
+    cut and the whole card goes to scrollback (``body_cut``)."""
+    from cli import _panel_box_width, _wrap_panel_text_keep_ws as wrap
+    from hermes_cli.cli_render import _clip_cells
+    jobs, selected = state["jobs"], state.get("selected", 0)
+    header, full = batch_full_text(state["description"], jobs)
+    labels = [f"{'❯' if i == selected else ' '} {card.choice_label(c)}" for i, c in enumerate(state["choices"])]
+    box_width = _panel_box_width(title, [header, *labels, *(f"[x] 9: {j.index}. {j.label()}" for j in jobs)])
+    width = max(8, box_width - 2)
+    choice_rows = _wrap_rows(wrap, labels, width, "    ")
+    head_rows = wrap(header, width) if header else []
+
+    def fit(chrome: int) -> tuple[int, list[str], str]:
+        size = min(JOBS_PAGE, len(jobs))
+        for _ in range(3):  # the hint's rows depend on whether the card pages, which depends on size
+            _rows, hint = batch_checklist(jobs, state["kept"], state.get("page", 0), size, width, _clip_cells)
+            room = available - chrome - len(head_rows) - len(wrap(hint, width)) - len(choice_rows)
+            size = max(1, min(JOBS_PAGE, len(jobs), room))
+        return size, *batch_checklist(jobs, state["kept"], state.get("page", 0), size, width, _clip_cells)
+
+    compact = False
+    size, rows, hint = fit(5)
+    if size < min(JOBS_PAGE, len(jobs)):
+        compact = True
+        size, rows, hint = fit(3)
+    previous = state.get("page_size")
+    if previous and previous != size:  # a resize: keep the first job shown on the new page
+        first = jobs_page(jobs, state.get("page", 0), previous)[0]
+        state["page"] = jobs.index(first) // size
+        rows, hint = batch_checklist(jobs, state["kept"], state["page"], size, width, _clip_cells)
+    state["page_size"] = size
+    body = [*head_rows, *rows, *wrap(hint, width)]
+    room = available - (3 if compact else 5) - len(body) - len(choice_rows)
+    full_rows = wrap(full, width) if full else []
+    body_cut = len(full_rows) > room
+    if not body_cut:
+        body += full_rows
+    elif room > 0:
+        notice = card.truncated_key if state.get("body_printed") else "cli.approval.schedule_truncated_enlarge"
+        body += wrap(t(notice), width)[:room]
+    return ApprovalPanelLayout(title, box_width, body, choice_rows, [], compact, body_cut)

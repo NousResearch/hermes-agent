@@ -1244,7 +1244,7 @@ class CLITuiMixin:
                 # (a card can list more jobs than there are digits); Enter answers.
                 from hermes_cli.cli_approval_kinds import jobs_page
                 page = state.get("page", 0)
-                shown = jobs_page(state["jobs"], page)
+                shown = jobs_page(state["jobs"], page, state.get("page_size", 9))  # the rows the panel shows
                 if idx == 9:
                     if len(shown) < len(state["jobs"]):
                         state["page"] = page + 1

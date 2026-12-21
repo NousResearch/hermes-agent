@@ -287,8 +287,13 @@ class TestCliApprovalUi:
             "<cronjob_manage>", description, kind="schedule", jobs=jobs)), daemon=True)
         thread.start()
         wait_until(lambda: cli._approval_state is not None, what="the approval panel")
-        cli._tui_make_approval_number_handler(9)(event)  # "0": the next page (jobs 10-12)
-        cli._tui_make_approval_number_handler(1)(event)  # "2" on that page: job 11
+        from hermes_cli.cli_approval_kinds import jobs_page
+        state = cli._approval_state
+        size = state.get("page_size", 9)  # the panel sizes its page to the rows it can draw
+        while 11 not in [j.index for j in jobs_page(state["jobs"], state.get("page", 0), size)]:
+            cli._tui_make_approval_number_handler(9)(event)  # "0": the next page
+        shown = [j.index for j in jobs_page(state["jobs"], state["page"], size)]
+        cli._tui_make_approval_number_handler(shown.index(11))(event)  # job 11's digit on that page
         cli._approval_state["response_queue"].put("once")
         thread.join(timeout=2)
         assert out["value"] == "once" and out["value"].include == [i for i in range(1, 13) if i != 11]

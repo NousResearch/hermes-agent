@@ -137,9 +137,8 @@ class BatchJob:
                      for row in rows)
 
     def label(self) -> str:
-        """One short line for the checklist (the job's full text is listed after it)."""
-        text = (self.name or self.summary).split("\n", 1)[0]
-        return text if len(text) <= 60 else text[:59] + "…"
+        """The checklist row's text: the job's name, one line (the panel clips it to its width)."""
+        return (self.name or self.summary).split("\n", 1)[0]
 
 
 class JobsChoice(str):
@@ -161,30 +160,39 @@ def batch_answer(choice: str, kept: Iterable[int]) -> str:
     return JobsChoice(choice, kept) if kept else "deny"
 
 
-JOBS_PAGE = 9  # digits 1-9 toggle the jobs on the page shown; 0 turns the page
+JOBS_PAGE = 9  # at most: digits 1-9 toggle the jobs on the page shown; 0 turns the page
 
 
-def jobs_page(jobs: tuple[BatchJob, ...], page: int) -> tuple[BatchJob, ...]:
-    """The jobs a batched card's digits address now: page *page* (wrapping) of ``JOBS_PAGE``."""
-    pages = max(1, -(-len(jobs) // JOBS_PAGE))
-    start = (page % pages) * JOBS_PAGE
-    return jobs[start:start + JOBS_PAGE]
+def jobs_page(jobs: tuple[BatchJob, ...], page: int, size: int = JOBS_PAGE) -> tuple[BatchJob, ...]:
+    """The jobs a batched card's digits address now: page *page* (wrapping) of *size* (1-9) rows. The
+    panel sizes the page to the rows it can show (``batch_checklist``), so every digit maps to a row
+    on screen; the key handler reads the same size from the panel state."""
+    size = max(1, min(JOBS_PAGE, size))
+    pages = max(1, -(-len(jobs) // size))
+    start = (page % pages) * size
+    return jobs[start:start + size]
 
 
-def batch_body(description: str, jobs: tuple[BatchJob, ...], kept: set[int], page: int = 0) -> str:
-    """The card body with each job as a checklist row: the description's own ``N. summary`` lines are
-    replaced by ``[x] N. summary`` rows under its header line, and a hint says how to toggle them. Past
-    ``JOBS_PAGE`` jobs the rows shown are one page, the digit is the job's place on it, and 0 pages on."""
-    listed = [f"{job.index}. {job.summary}" for job in jobs]
-    lines = [line for line in description.split("\n") if line not in set(listed)]
-    shown = jobs_page(jobs, page)
+def batch_checklist(jobs: tuple[BatchJob, ...], kept: set[int], page: int, size: int, width: int,
+                    clip) -> tuple[list[str], str]:
+    """``(rows, hint)`` of a batched card: one row per job of the page, each clipped to *width*
+    terminal cells (``clip``: CJK and emoji count two) with its checkbox and number, so a row never
+    wraps; and the hint, which leads with the page turn when the card pages (it must stay readable)."""
+    shown = jobs_page(jobs, page, size)
     paged = len(shown) < len(jobs)
-    # The checklist is one short row per job, first, so every checkbox stays on screen; each job's full
-    # text follows the hint (a panel too short for it cuts there, and the whole card goes to scrollback).
-    marks = [f"[{'x' if job.index in kept else ' '}] {f'{d}: ' if paged else ''}{job.index}. {job.label()}"
-             for d, job in enumerate(shown, 1)]
-    hint = (t("cli.approval.jobs_toggle_hint", last=len(shown)) if kept else t("cli.approval.jobs_none_kept"))
+    rows = [clip(f"[{'x' if job.index in kept else ' '}] {f'{d}: ' if paged else ''}{job.index}. {job.label()}", width)
+            for d, job in enumerate(shown, 1)]
+    hint = t("cli.approval.jobs_toggle_hint", last=len(shown)) if kept else t("cli.approval.jobs_none_kept")
     if paged:
-        hint += f"  [{shown[0].index}–{shown[-1].index} / {len(jobs)}]  0 ⇒ " + (
-            f"{nxt[0].index}–{nxt[-1].index}" if (nxt := jobs_page(jobs, page + 1)) else "")
-    return "\n".join([*lines[:1], *marks, hint, *listed, *lines[1:]])
+        nxt = jobs_page(jobs, page + 1, size)
+        hint = f"[{shown[0].index}–{shown[-1].index} / {len(jobs)}]  0 ⇒ {nxt[0].index}–{nxt[-1].index}  " + hint
+    return rows, hint
+
+
+def batch_full_text(description: str, jobs: tuple[BatchJob, ...]) -> tuple[str, str]:
+    """``(header, rest)``: the description's first line, and everything after it with each job's full
+    ``N. summary`` text, which the panel shows below the checklist when it fits (else scrollback)."""
+    lines = description.split("\n")
+    listed = [f"{job.index}. {job.summary}" for job in jobs]
+    rest = [line for line in lines[1:] if line not in set(listed)]
+    return (lines[0] if lines else ""), "\n".join([*listed, *rest])

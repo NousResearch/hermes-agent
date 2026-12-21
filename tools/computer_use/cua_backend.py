@@ -587,7 +587,10 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
             args["element_token"] = token
             if token_only:
                 args.pop("element_index", None)
-        elif isinstance(idx, int) and token_only:
+        elif isinstance(idx, int) and not token and (token_only or (
+                idx in self._snapshot_elements and self._snapshot_elements[idx].element_token)):
+            # A refreshed snapshot can invalidate one sibling even on index-capable drivers.
+            # Never fall through to a bare index in that case.
             # A strict token-only schema never accepts the bare `element_index` either, so an index
             # without a token (the model reusing an index from an older capture, or a capture that
             # returned no tokens) cannot succeed — refuse it here with an actionable message instead

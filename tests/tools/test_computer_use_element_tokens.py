@@ -214,9 +214,10 @@ class TestForegroundElementMovedSinceCapture:
         [(_, sent)] = self._inputs(backend)
         assert sent["element_index"] == 0 and sent["element_token"] == "s2:0"
         assert self.reads[1] == self.reads[0]  # the capture's own request: a screenshot iff it took one
-        # B became C at the same index in that re-read: B keeps its superseded capture token, never "s2:1"...
-        assert backend._snapshot_tokens == {0: "s2:0", 1: "s1:1"}
-        # ...and a foreground action on B compares against the capture's row, not the last re-read.
+        # B became C at the same index: neither the superseded token nor a bare index is usable.
+        assert backend._snapshot_tokens == {0: "s2:0"}
+        assert backend.click(element=1).code == "stale_element"
+        # A foreground action on B compares against the capture's row, not the last re-read.
         refused = backend.click(element=1, delivery_mode="foreground")
         assert refused.code == "stale_element" and "No input was sent" in refused.message
         from tools.computer_use.tool import _classify_action_result

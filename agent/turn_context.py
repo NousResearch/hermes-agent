@@ -15,7 +15,6 @@ import time
 import uuid
 from contextlib import suppress
 from dataclasses import dataclass
-from functools import partial
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from agent.conversation_compression import recover_rotated_compression_session
@@ -1373,9 +1372,9 @@ def _persist_turn_start(
 
 
 def defer_until_sent(agent: Any, fn, *, defer: bool = True) -> None:
-    """Turn-start bookkeeping that is not the user's message (title, a new chat's stored prompt): on a
-    gateway turn (``agent._input_admitted``) queue ``fn`` for ``run_after_send`` so it does not sit
-    between the user's input and the request; else run it now."""
+    """A new chat's stored-prompt write: on a gateway turn (``agent._input_admitted``) queue ``fn`` for
+    ``run_after_send`` so it does not sit between the user's input and the request; else run it now.
+    The user's message and the session title stay before the send (crash parity with main)."""
     if defer and getattr(agent, "_input_admitted", False) is True:
         agent.__dict__.setdefault("_after_send", []).append(fn)
     else:
@@ -1588,9 +1587,9 @@ def build_turn_context(
 
     # Title the session now: titling depends only on the user's ask (before any injected
     # context lands on list content), so it runs concurrently with the turn. Daemon thread,
-    # no-op once titled; it ensures the session row itself. A gateway turn's title waits for the send.
+    # no-op once titled; it ensures the session row itself.
     if not plugin_block_message:
-        defer_until_sent(agent, partial(_maybe_title_session_at_turn_start, agent, messages, title_user_message))
+        _maybe_title_session_at_turn_start(agent, messages, title_user_message)
 
     _stamp_turn_user_row(agent, messages, current_turn_user_idx, ext_prefetch_cache, plugin_user_context,
                          plugin_block_message, original_user_message, preflight_compressed=compaction.compressed)

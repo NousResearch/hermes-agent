@@ -1263,7 +1263,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             api_message = _wrap_current_message_with_observed_context(run_message, observed_group_context)
             kwargs = {"conversation_history": agent_history, "task_id": ctx.session_id}
             from gateway.session_ingress import executing_admission
-            # A gateway turn: its title and stored prompt may follow the send (agent/turn_context.py).
+            # A gateway turn: a new chat's stored prompt may follow the send (agent/turn_context.py).
             agent._input_admitted = executing_admission.get() is True
             from gateway.session_api_turn import api_execution
             api = api_execution.get()

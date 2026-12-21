@@ -4446,6 +4446,7 @@ export const deOverrides = {
       noCriteria: 'Keine Kriterien',
       goalDetailsTitle: 'Ziel-Details',
       objectiveLabel: 'Zielvorgabe',
+      goalChangedReopen: 'Dieses Ziel hat sich geändert, seit du das geöffnet hast. Brich ab und öffne es erneut, um das aktuelle Ziel zu bearbeiten.',
       contractOutcome: 'Ergebnis',
       contractVerification: 'Verifikation',
       contractConstraints: 'Einschränkungen',

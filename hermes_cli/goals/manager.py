@@ -23,10 +23,10 @@ import time
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
-from hermes_cli.goals.progress import PROGRESS_RULES, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
+from hermes_cli.goals.progress import PROGRESS_RULES, _truncate, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
 from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
 
@@ -836,12 +836,6 @@ def migrate_goal_to_session(old_session_id: str, new_session_id: str, *, reason:
 
 # ── Judge ─────────────────────────────────────────────────────────────
 
-def _truncate(text: str, limit: int) -> str:
-    if not text:
-        return ""
-    return text if len(text) <= limit else text[:limit] + "… [truncated]"
-
-
 def _pid_alive(pid: int) -> bool:
     """Liveness via ``gateway.status._pid_exists`` (psutil + ctypes/POSIX fallback). Never uses
     ``os.kill(pid, 0)``: on Windows that routes to CTRL_C_EVENT and hard-kills the target's console
@@ -1315,9 +1309,11 @@ class GoalManager:
         save_goal(self.session_id, state, new_blocker=new_blocker)
         return state
 
-    def _require_goal(self) -> GoalState:
+    def _require_goal(self, expected_title: str | None = None, expected_created_at: float | None = None) -> GoalState:
         if self._state is None or not self.has_goal():
             raise RuntimeError("no active goal")
+        if expected_title not in (None, self._state.goal) or expected_created_at not in (None, self._state.created_at):
+            raise ValueError("Goal changed. Reopen the editor to see the current goal.")  # same text set again: created_at differs
         return self._state
 
     def _require_active(self) -> GoalState:
@@ -1347,16 +1343,20 @@ class GoalManager:
         )
         return self._save()
 
-    def edit(self, text: str, *, expected_title: str) -> GoalState:
+    def edit(self, text: str, *, expected_title: str, expected_created_at: float | None = None) -> GoalState:
         """Edit the current objective without restarting the round or replacing a concurrent update."""
-        state = self._require_goal()
-        if state.goal != expected_title:
-            raise ValueError("Goal changed. Reopen the editor to see the current goal.")
+        state = self._require_goal(expected_title, expected_created_at)
         if not text.strip():
             raise ValueError("goal text is empty")
-        with self.unless_replaced():
-            state.edited_round_key = goal_round_key(state)
-            state.goal = text.strip()
+        def apply(goal: GoalState) -> None:
+            goal.edited_round_key, goal.goal = goal_round_key(goal), text.strip()
+        return self._mutate(state, apply)
+
+    def _mutate(self, state: GoalState, apply: Callable[[GoalState], None], *, guarded: bool = True) -> GoalState:
+        """Apply and save; guarded, a goal another writer replaced meanwhile is refused, never overwritten."""
+        self.superseded = False  # this write's own verdict, not an earlier refusal's
+        with self.unless_replaced() if guarded else contextlib.nullcontext():
+            apply(state)
             self._save()
         if self.superseded:
             self.refresh()
@@ -1437,14 +1437,14 @@ class GoalManager:
 
     # --- /goal add|remove|subgoals user controls ---------------------------------------
 
-    def add_subgoal(self, text: str) -> str:
-        """Append a user-added criterion; raises ``RuntimeError`` without ``has_goal()``."""
-        state = self._require_goal()
+    def add_subgoal(self, text: str, *, expected_title: str | None = None, expected_created_at: float | None = None) -> str:
+        """Append a user-added criterion; ``expected_*`` refuse it for a goal replaced meanwhile."""
+        state = self._require_goal(expected_title, expected_created_at)
         text = (text or "").strip()
         if not text:
             raise ValueError("subgoal text is empty")
-        state.subgoals.append(text)
-        self._save()
+        guarded = expected_title is not None or expected_created_at is not None
+        self._mutate(state, lambda goal: goal.subgoals.append(text), guarded=guarded)
         return text
 
     def _pop_item(self, attr: str, index_1based: int):

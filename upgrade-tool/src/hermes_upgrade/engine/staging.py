@@ -3,7 +3,8 @@
 import hashlib
 import os
 import sqlite3
-from collections.abc import Sequence
+import stat
+from collections.abc import Iterable, Sequence
 from contextlib import closing
 from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
@@ -12,6 +13,7 @@ from hermes_upgrade.engine.api import EntryInfo, ReadOnlyViewError, UpgradeError
 from hermes_upgrade.engine.home import SIDECARS, Home, Installation, sidecar_size
 from hermes_upgrade.engine.journal import Journal
 from hermes_upgrade.lib.fsx import (
+    chmod_durable,
     copy_file,
     create_private_file,
     existing_parent,
@@ -62,6 +64,8 @@ class Operation(TypedDict):
     temporary: NotRequired[str]
     skip_external: NotRequired[bool]
     directory_ids: NotRequired[dict[str, list[int]]]
+    read_grant: NotRequired[bool]
+    sync_grant: NotRequired[Literal['open', 'close']]
 
 
 def destination(op: Operation) -> Path:
@@ -86,6 +90,29 @@ def origin(p: Path, ops: Sequence[Operation]) -> Path | None:
     return p
 
 
+def _owned(st: os.stat_result) -> bool:
+    """Only the owner (or a privileged user, who needs no grant) may change a mode."""
+    return st.st_uid == os.geteuid()
+
+
+def revert_read_grants(grants: Iterable[tuple[Path, ModeChange]]) -> None:
+    """Restore originals that a transaction without COMMIT_INTENT gave owner read (Overlay.grant_read).
+
+    Newest first; only the identified inode, and only while it still has the granted mode
+    (otherwise the grant never took effect or something else changed it since; left as is).
+    """
+    for path, change in reversed(list(grants)):
+        if path.parent.resolve() != path.parent:
+            continue
+        try:
+            st = path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if (stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == (change['dev'], change['ino'])
+                and stat.S_IMODE(st.st_mode) == change['after']):
+            chmod_durable(path, change['before'])
+
+
 def transform(raw: bytes, encoding: str, newline: str) -> bytes:
     if encoding not in ('utf-8', 'utf-8-sig') or newline not in ('\n', '\r\n'):
         raise ValueError('unsupported text transfer')
@@ -95,6 +122,7 @@ def transform(raw: bytes, encoding: str, newline: str) -> bytes:
 class Overlay:
     def __init__(self, installation: Installation, journal: Journal, txn: str) -> None:
         self.work = installation.root / '.upgrade'
+        self.homes = {home.id: home for home in installation.homes}
         self.journal = journal
         self.txn = txn
         self.withheld: tuple[Path, ...] = ()
@@ -103,6 +131,8 @@ class Overlay:
         self.stage_modes: dict[Path, tuple[Home, ModeChange]] = {}
         self.modes: dict[Path, tuple[Home, ModeChange]] = {}
         self.chmod_stages: set[Path] = set()
+        # Originals given owner read before COMMIT_INTENT (grant_read): physical -> (logical, home, change).
+        self.read_grants: dict[Path, tuple[Path, Home, ModeChange]] = {}
         # Physical pre-images, including files reached through an earlier overlay MOVE.
         self.stages: dict[Path, Path | None] = {}
         self.preimages: dict[Path, tuple[str, int]] = {}
@@ -116,7 +146,13 @@ class Overlay:
         self.stage_readers: dict[Path, list[sqlite3.Connection]] = {}
 
     def mode(self, p: Path, default: int) -> int:
-        return self.modes[p][1]['after'] if p in self.modes else default
+        if p in self.modes:
+            return self.modes[p][1]['after']
+        physical = self.lookup(p)
+        if physical in self.read_grants:
+            # A read grant is not a change of the step: without a pending chmod, the original mode.
+            return self.read_grants[physical][2]['before']
+        return default
 
     def chmod(self, p: Path, home: Home, mode: int, entry: EntryInfo) -> None:
         physical = self.lookup(p)
@@ -141,6 +177,152 @@ class Overlay:
             op = self._op('CHMOD', p, home)
             op['change'] = change
             self.ops.append(op)
+        self.ops[:0] = self._read_grant_ops()
+        self.ops[:0] = self._sync_grant_ops()
+
+    def grant_read(self, physical: Path, logical: Path, home: Home) -> None:
+        """Apply the release's owner-read repair to an original before the first read of it.
+
+        The release adds owner read and write to its store family and then reads it
+        (v0.23.2:hermes_state.py:291-315,834-842; v2026.8.13:hermes_state.py:1763-1805). A
+        pending chmod that gives owner read to an owned regular original without it does the
+        same here, inside the transaction: a ``READ_GRANT`` record (path, identity, mode before
+        and after) is durable before the live original changes, then only the owner read/write
+        bits of the pending chmod are added. The intent carries the grant ahead of every other
+        file operation (``seal_modes``); a transaction without COMMIT_INTENT restores the mode
+        (``txn.revert_read_grants``), and so does every undo. A read the release could not make
+        either (no pending grant, another owner, a different inode, a read-only filesystem) is
+        left to fail as the opener would; it is never treated as readable.
+        """
+        if (os.name == 'nt' or physical in self.read_grants or physical in self.stages
+                or physical.is_relative_to(self.work)):
+            return
+        pending = self.modes.get(logical)
+        if pending is None or os.access(physical, os.R_OK):
+            return
+        try:
+            st = physical.lstat()
+        except FileNotFoundError:
+            return
+        change = pending[1]
+        if (not stat.S_ISREG(st.st_mode) or change['directory'] or st.st_uid != os.geteuid()
+                or change['dev'] not in (None, st.st_dev) or change['ino'] not in (None, st.st_ino)
+                or not change['after'] & stat.S_IRUSR or os.statvfs(physical).f_flag & os.ST_RDONLY):
+            return
+        before = stat.S_IMODE(st.st_mode)
+        grant = ModeChange(before=before, after=before | (change['after'] & (stat.S_IRUSR | stat.S_IWUSR)),
+                           dev=st.st_dev, ino=st.st_ino, directory=False)
+        self.journal.append(self.txn, 'READ_GRANT', {'path': str(physical), 'change': grant})
+        self.read_grants[physical] = logical, home, grant
+        chmod_durable(physical, grant['after'])
+
+    def grant_family_read(self, logical: Path, home: Home) -> None:
+        """grant_read for a store main and every recovery sidecar a reader or stage would copy."""
+        for suffix in ('', *SIDECARS):
+            member = Path(f'{logical}{suffix}')
+            physical = self.lookup(member)
+            if physical is not None:
+                self.grant_read(physical, member, home)
+
+    def release_home(self, home: Home) -> None:
+        """Undo the repairs staged for a home that a hold withholds: pending modes and read grants.
+
+        A held home is left byte-identical. A grant's journal record stays; recovery reverts only
+        an inode that still has the granted mode, so a grant reverted here is never applied twice.
+        """
+        for physical, (_, owner, grant) in list(self.read_grants.items()):
+            if owner == home:
+                revert_read_grants(((physical, grant),))
+                del self.read_grants[physical]
+        self.modes = {p: v for p, v in self.modes.items() if v[0] != home}
+
+    def _read_grant_ops(self) -> list[Operation]:
+        """Carry each pre-intent read grant into the intent and settle the live original's mode.
+
+        The grant operation comes first, so forward replay finds it applied and every undo
+        restores the original mode after the original itself is back. An original that stays
+        live gets its final mode from the pending chmod (which now starts from the granted
+        mode) or, when no chmod remains, from an operation that restores the original mode.
+        """
+        front = []
+        for physical, (_, home, grant) in self.read_grants.items():
+            op = self._op('CHMOD', physical, home)
+            op['change'] = grant
+            op['read_grant'] = True
+            front.append(op)
+            final: Path | None = physical
+            for later in self.ops:
+                if (later['kind'] not in ('MOVE', 'REPLACE', 'DELETE')
+                        or not final.is_relative_to(a := Path(later['path']))):
+                    continue
+                if later['kind'] != 'MOVE':
+                    final = None  # replaced or deleted: the backup keeps the granted inode
+                    break
+                final = destination(later) / final.relative_to(a)
+            if final is None:
+                continue
+            settle = next((o for o in self.ops if o['kind'] == 'CHMOD' and Path(o['path']) == final), None)
+            if settle is not None:
+                settle['change'] = ModeChange(**{**settle['change'], 'before': grant['after']})
+            else:
+                settle = self._op('CHMOD', final, home)
+                settle['change'] = ModeChange(**{**grant, 'before': grant['after'], 'after': grant['before']})
+                self.ops.append(settle)
+        return front
+
+    def _sync_grant_ops(self) -> list[Operation]:
+        """Owner read around the directory fsyncs of the commit renames (POSIX only).
+
+        Every commit rename and unlink syncs the directory holding the entry (lib/fsx.py
+        replace, remove_tree), and a POSIX directory can only be opened for that fsync with
+        read permission. A directory the user owns but cannot read (e.g. 0300, which the
+        release writes into) gets a journaled temporary owner-read grant: an opening CHMOD
+        (``sync_grant='open'``) ahead of every other operation and a closing CHMOD back to the
+        original mode after them, so the pair completes with the mode it found and every undo
+        regrants read for the inverse renames before it restores the mode. A pending chmod of
+        the same directory closes the grant itself. A directory that cannot be read nor
+        granted (another owner) refuses the pair before the intent: never a skipped fsync.
+        """
+        if os.name == 'nt':
+            return []
+        directories: dict[Path, str] = {}
+        for op in self.ops:
+            if op['kind'] in ('CHMOD', 'EXTERNAL'):
+                continue
+            entries = (Path(op['path']), destination(op)) if op['kind'] == 'MOVE' else (Path(op['path']),)
+            for entry in entries:
+                directories.setdefault(existing_parent(entry.parent), op['home'])
+        front = []
+        for directory, home_id in directories.items():
+            try:
+                os.close(os.open(directory, os.O_RDONLY | os.O_DIRECTORY))
+                continue
+            except PermissionError:
+                pass
+            st = directory.lstat()
+            if not stat.S_ISDIR(st.st_mode) or not _owned(st):
+                raise UpgradeError(f'cannot sync directory without read permission: {directory}')
+            if any(op['kind'] in ('MOVE', 'DELETE', 'REPLACE') and directory.is_relative_to(op['path'])
+                   for op in self.ops):
+                raise UpgradeError(f'cannot sync a directory the migration also moves: {directory}')
+            home = self.homes[home_id]
+            mode = stat.S_IMODE(st.st_mode)
+            change = ModeChange(before=mode, after=mode | stat.S_IRUSR, dev=st.st_dev, ino=st.st_ino,
+                                directory=True)
+            op = self._op('CHMOD', directory, home)
+            op['change'] = change
+            op['sync_grant'] = 'open'
+            front.append(op)
+            pending = next((o for o in self.ops if o['kind'] == 'CHMOD' and Path(o['path']) == directory),
+                           None)
+            if pending is not None:
+                pending['change'] = ModeChange(**{**pending['change'], 'before': change['after']})
+                continue
+            close = self._op('CHMOD', directory, home)
+            close['change'] = ModeChange(**{**change, 'before': change['after'], 'after': mode})
+            close['sync_grant'] = 'close'
+            self.ops.append(close)
+        return front
 
     def lookup(self, p: Path) -> Path | None:
         """Translate a virtual entry through pending renames, writes and tombstones."""
@@ -263,9 +445,11 @@ class Overlay:
         if exists:
             if q is None or not q.is_file():
                 raise IsADirectoryError(p)
+            self.grant_read(q, p, home)
             digest = copy_file(q, s, writable=True, fingerprint=True)
             assert digest is not None
-            self.preimages[s] = digest, q.stat().st_mode & 0o7777
+            granted = self.read_grants.get(q)
+            self.preimages[s] = digest, granted[2]['before'] if granted else q.stat().st_mode & 0o7777
             self.replacements[q] = s
             if p in self.modes:
                 self.stage_modes[s] = self.modes.pop(p)
@@ -291,6 +475,7 @@ class Overlay:
             raise IsADirectoryError(src)
         if source is None or not source.is_file():
             raise FileNotFoundError(src)
+        self.grant_read(source, src, home)
         stage = self.stage(dst, home, create=True, copy_from=source)
         if src in self.modes:
             stage.chmod(self.modes[src][1]['after'])
@@ -299,6 +484,7 @@ class Overlay:
         source = self.lookup(src)
         if source is None:
             raise FileNotFoundError(src)
+        self.grant_read(source, src, home)
         raw = source.read_bytes()
         data = transform(raw, encoding, newline)
         stage = self.stage(dst, home, create=True)
@@ -399,6 +585,7 @@ class Overlay:
                 side = Path(f'{p}{suffix}')
                 q = self.lookup(side)
                 if q is not None and sidecar_size(q) is not None:
+                    self.grant_read(q, side, home)
                     copy_file(q, Path(f'{s}{suffix}'), writable=True)
                     self.remove(side, home)
                     self.sidecar_deletes.setdefault(s, []).append(self.ops[-1])

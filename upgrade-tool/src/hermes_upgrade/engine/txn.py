@@ -35,7 +35,15 @@ from hermes_upgrade.engine.external import (
 )
 from hermes_upgrade.engine.home import Installation, View, reader
 from hermes_upgrade.engine.journal import Journal, canonical
-from hermes_upgrade.engine.staging import Image, ModeChange, Operation, Overlay, destination, origin
+from hermes_upgrade.engine.staging import (
+    Image,
+    ModeChange,
+    Operation,
+    Overlay,
+    destination,
+    origin,
+    revert_read_grants,
+)
 from hermes_upgrade.engine.versions import index_of
 from hermes_upgrade.lib import yamlio
 from hermes_upgrade.lib.fsx import (
@@ -224,13 +232,17 @@ def complete(journal: Journal, txn: str, ops: Sequence[Operation], done: Collect
     paths = {op['path'] for op in ops if op['kind'] not in ('CHMOD', 'EXTERNAL')}
     paths.update(op['dst'] for op in ops if 'dst' in op)
     for op in ops:
-        if op['kind'] == 'CHMOD' and ('change' not in op or not check_mode(Path(op['path']), op['change'])):
+        # A grant's mode is transient: its settling CHMOD (or the replacement) is checked instead.
+        if op['kind'] == 'CHMOD' and not (op.get('read_grant') or op.get('sync_grant') == 'open') and (
+            'change' not in op or not check_mode(Path(op['path']), op['change'])
+        ):
             raise UpgradeError(f'installed mode changed: {op["path"]}')
     paths.update(p for op in ops if op['kind'] != 'EXTERNAL' for p in op['parents'])
     changed = tuple(Path(q) for q in paths)
-    # Refresh content stamps for previously written entries and their ancestors only.
-    paths.update(p for p in watched if any(op['kind'] == 'CHMOD' and Path(op['path']).is_relative_to(p)
-                                          for op in ops))
+    # Refresh content stamps for previously written entries and their ancestors only. A directory
+    # sync grant ends with the mode it found, so it changes nothing to refresh.
+    paths.update(p for p in watched if any(op['kind'] == 'CHMOD' and not op.get('sync_grant')
+                                          and Path(op['path']).is_relative_to(p) for op in ops))
     paths.update(p for p in watched if any(q.is_relative_to(p) or Path(p).is_relative_to(q) for q in changed))
     data = {'written': {p: stamp(Path(p), known) for p in sorted(paths)}}
     if external_images:
@@ -493,16 +505,27 @@ def later(evidence: Evidence, home: str, datum: str, target: str) -> bool:
 
 
 def check_holds(migration: Migration, readers: Sequence[HomeView], holds: dict[str, Owed],
-                record: Callable[[Owed], None] | None = None) -> None:
-    """The first matching reason wins. Root data is shared: it cannot be withheld safely."""
-    for view in readers:
+                record: Callable[[Owed], None] | None = None,
+                writers: Sequence[View] | None = None) -> None:
+    """The first matching reason wins. Root data is shared: it cannot be withheld safely.
+
+    With the transaction's writable views, a hold's ``repairs`` are staged as chmods first, so
+    ``applies`` judges the original as the release repairs it before opening (Overlay.grant_read);
+    a held home's repairs are undone again.
+    """
+    for i, view in enumerate(readers):
         if view.id in holds:
             continue
         for hold in migration.holds:
+            if writers is not None and hold.repairs is not None:
+                for rel, mode in hold.repairs(view).items():
+                    writers[i].chmod(rel, mode)
             message = hold.applies(view)
             if message is None:
                 continue
             reason = f'{hold.id}: {message}'
+            if writers is not None and (overlay := writers[i].overlay) is not None:
+                overlay.release_home(writers[i].home)
             if view.is_root:
                 raise UpgradeError(f'cannot upgrade root: {reason}')
             entry = Owed(f'{migration.source}__{migration.target}', view.id, 'held', reason)
@@ -544,7 +567,7 @@ def execute(installation: Installation, migration: Migration, units: Sequence[tu
         journal.append(txn, 'HELD', {'owed': asdict(entry)})
 
     try:
-        check_holds(migration, readers, holds, record)
+        check_holds(migration, readers, holds, record, views)
         held = frozenset(holds)
         owed.extend(holds.values())
         overlay.withheld = tuple(h.path for h in installation.homes if h.id in held)
@@ -603,7 +626,13 @@ def execute(installation: Installation, migration: Migration, units: Sequence[tu
             cleanup_stage(overlay.work, journal, txn)
             if externals:
                 remove_tree(external_stage.base)
-            journal.append(txn, 'TXN_ROLLED_BACK', {})
+            try:
+                revert_read_grants((p, grant) for p, (_, _, grant) in overlay.read_grants.items())
+            except OSError as error:
+                # Without TXN_ROLLED_BACK, recovery restores the grants at the next start.
+                exc.add_note(f'owner-read grant not restored yet: {error}')
+            else:
+                journal.append(txn, 'TXN_ROLLED_BACK', {})
         raise
     previous = watched.baseline_ops()
     for op in overlay.ops:

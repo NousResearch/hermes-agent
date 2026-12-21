@@ -837,10 +837,14 @@ def test_cjk_catalog_lookup_does_not_detach_trigger_for_different_case_parent(tm
     assert store.execute("SELECT key FROM state_meta WHERE key='fts_cjk_stale'") == []
 
 
-@pytest.mark.parametrize("target", (
+_UNREADABLE_ZEROED = (
     "0.20.1", "0.20.6", "0.21.0", "0.21.1", "0.21.2", "0.21.3", "0.21.4", "0.23.2", "0.23.3", "1.0.2",
-))
-def test_q01_unreadable_zeroed_header_is_not_probed(tmp_path, target, monkeypatch):
+)
+
+
+@pytest.mark.parametrize("target", _UNREADABLE_ZEROED)
+def test_q01_unreadable_zeroed_header_of_another_user_is_not_probed(tmp_path, target, monkeypatch):
+    # The release's owner-read repair fails on another user's file: Q01 before any header probe.
     if not Machine.current().platform.posix_modes:
         pytest.skip("requires stored POSIX permissions")
     path = tmp_path / "state.db"
@@ -850,13 +854,21 @@ def test_q01_unreadable_zeroed_header_is_not_probed(tmp_path, target, monkeypatc
     install = discover(tmp_path)
     evidence = detect(install)
     read_prefix = View.read_prefix
+    info = View.info
 
     def no_header_read(view, key, size):
         if key == "state.db":
             pytest.fail("Q01 must refuse an unreadable stored mode before probing the header")
         return read_prefix(view, key, size)
 
+    def foreign(view, rel="", **kwargs):
+        entry = info(view, rel, **kwargs)
+        if rel == "state.db" and entry is not None:
+            entry = replace(entry, uid=os.geteuid() + 1, owned_by_effective_user=False)
+        return entry
+
     monkeypatch.setattr(View, "read_prefix", no_header_read)
+    monkeypatch.setattr(View, "info", foreign)
     path.chmod(0)
     try:
         with pytest.raises(MigrationRolledBackError, match=r"Q01: Cannot establish a readable state\.db"):
@@ -868,6 +880,25 @@ def test_q01_unreadable_zeroed_header_is_not_probed(tmp_path, target, monkeypatc
     finally:
         path.chmod(0o600)
     assert path.read_bytes() == bytes(100)
+
+
+@pytest.mark.parametrize("target", _UNREADABLE_ZEROED)
+def test_owned_unreadable_zeroed_store_is_repaired_then_set_aside(tmp_path, target):
+    # S7R-02: the release first restores owner read and write on its own store, then its pre-open
+    # gate sets the zeroed store aside and opens a fresh one; the pair does the same.
+    if not Machine.current().platform.posix_modes:
+        pytest.skip("requires stored POSIX permissions")
+    path = tmp_path / "state.db"
+    path.write_bytes(bytes(100))
+    path.chmod(0)
+    install = discover(tmp_path)
+    result = run(install, [migration(target)], evidence=detect(install), reporter=Mock(spec=Reporter))
+    (backup,) = tmp_path.glob("state.db.zeroed-*.bak")
+    assert [o.message for o in result.owed if o.kind == "damaged"] == [
+        f"Q01: Replaced damaged state.db with a fresh session database; saved as {backup.name}."
+    ]
+    assert backup.stat().st_mode & 0o777 == 0o600 and backup.read_bytes() == bytes(100)
+    assert path.read_bytes().startswith(b"SQLite format 3")
 
 
 # Newer quarantines report scoped damage, so use run (not the no-debt execute helper).

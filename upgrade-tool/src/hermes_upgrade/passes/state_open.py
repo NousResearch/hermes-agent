@@ -21,7 +21,7 @@ when it is in the root, leaving even healthy profiles unchanged.
 """
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, suppress
 from dataclasses import replace
 from functools import partial
@@ -375,23 +375,44 @@ def _unreadable_store(home: HomeView) -> bool:
     return info is not None and info.kind == "file" and info.mode is not None and not info.mode & 0o444
 
 
+_FAMILY = ("state.db", "state.db-wal", "state.db-shm")
+
+
+# Copied from hermes-agent v0.23.2 hermes_state.py:291-315,834-842 (also v2026.9.14 hermes_state.py:
+# 218-274, v1.0.2 persistence/sqlite/_holder.py:187-202,571-579: chmod 0600) and v2026.8.13
+# hermes_state.py:1763-1805 (0.20.1-0.21.2: add u+rw when not readable and writable); changes: only
+# the owned regular members without owner read, which the engine must read to stage or judge. The
+# engine stages these chmods before the Q01 holds (Hold.repairs) and journals the live owner-read
+# grant before the first read, so the open and its settlement run on the repaired family inside the
+# pair; rollback restores the modes. Readable read-only members are a separate gap (S7R-07).
+def _repairs(home: HomeView, *, target: str) -> dict[str, int]:
+    repairs = {}
+    for rel in _FAMILY:
+        info = home.info(rel, follow_symlinks=False)
+        if (info is not None and info.kind == "file" and info.mode is not None
+                and info.owned_by_effective_user and not info.mode & 0o400):
+            repairs[rel] = info.mode | 0o600 if target in (*FLOOR_TARGETS, *EARLY_30[:2]) else 0o600
+    return repairs
+
+
 _UNREADABLE_STATE = "Cannot establish a readable state.db schema; original family retained."
-# Declared deviation (Q10): every target adds owner read and write to its own regular state.db before
-# connecting (v2026.8.13:hermes_state.py:1763-1781,1796-1805; v2026.9.14:hermes_state.py:218-274;
-# v0.23.2:hermes_state.py:291-315,834-842; v1.0.2:persistence/sqlite/_holder.py:187-202,571-579).
-# The engine reads only through a private preimage and never changes an original to probe it, so a
-# healthy store it cannot read is held like unreadable damage (S7-4), with the repair named.
-_UNREADABLE_OWNED = (
-    _UNREADABLE_STATE
-    + " The release first restores owner read and write on its own state.db; the upgrade does not change"
-    " a store it cannot read. Restore owner read (chmod u+rw state.db) and rerun."
-)
 
 
+# Original: name a family member only when its stored mode establishes that it cannot be read here:
+# owned without owner read (the repair did not take effect), or another owner's without group and
+# other read. Otherwise the plain Q01 text (group membership and ACLs are not stored facts).
 def _unreadable(home: HomeView) -> str:
-    info = home.info("state.db", follow_symlinks=False)
-    owned = info is not None and info.kind == "file" and info.owned_by_effective_user is True
-    return _UNREADABLE_OWNED if owned else _UNREADABLE_STATE
+    for rel in (*_FAMILY, "state.db-journal"):
+        info = home.info(rel, follow_symlinks=False)
+        if info is None or info.kind != "file" or info.mode is None or info.owned_by_effective_user is None:
+            continue
+        if info.owned_by_effective_user and not info.mode & 0o400:
+            return (f"{_UNREADABLE_STATE} {rel} has no owner read (mode {info.mode:03o}); restore it"
+                    f" (chmod u+rw {rel}) and rerun.")
+        if not info.owned_by_effective_user and not info.mode & 0o044:
+            return (f"{_UNREADABLE_STATE} {rel} belongs to another user and is not readable here"
+                    f" (mode {info.mode:03o}); its owner must make it readable, then rerun.")
+    return _UNREADABLE_STATE
 
 
 def _unrecoverable(home: HomeView, *, checked_header: bool = False) -> str | None:
@@ -444,7 +465,39 @@ def _save_round(db: sqlite3.Connection, state: PassState[Memory], stopped: bool)
         state.ctx.owe(kind, message)
 
 
-NOTICES = {_CJK_NOTICE: NoticePredicate(applies=_pending_cjk)}
+# Owner ruling S7R-01/S7R-03 = B: the bounded umask differences (Q09, Q08) each give one notice.
+_STORE_MODE_NOTICE = "state-schema-umask-store-mode"
+_CACHE_NOTICE = "state-schema-umask-cache"
+
+
+# Original: the release's own file creation keeps no owner read under this umask (Q09).
+def _store_mode_differs(machine: Machine) -> bool:
+    return machine.platform.posix_modes and not machine.created_mode(0o644) & 0o400
+
+
+# Original: mkstemp's 0600 keeps no owner read under this umask, so no leaf is written (Q08).
+def _cache_leaf_differs(machine: Machine) -> bool:
+    return machine.platform.posix_modes and not _leaf_mode(machine) & 0o400
+
+
+def _owe_notice(ctx: StepContext, notice: str) -> None:
+    _, _, _, _, kind, message = NOTICE_ROWS[notice]
+    ctx.owe(kind, message)
+
+
+def _fresh_store_mode_notice(home: HomeView) -> bool:
+    return _store_mode_differs(Machine.current()) and not home.exists("state.db")
+
+
+def _cache_leaf_notice(home: HomeView) -> bool:
+    return _cache_leaf_differs(Machine.current()) and not home.is_file(CACHE)
+
+
+NOTICES = {
+    _CJK_NOTICE: NoticePredicate(applies=_pending_cjk),
+    _STORE_MODE_NOTICE: NoticePredicate(applies=_fresh_store_mode_notice),
+    _CACHE_NOTICE: NoticePredicate(applies=_cache_leaf_notice),
+}
 
 
 # Whole-home preflight guards vary by target; link refusal entered in 0.23.2.
@@ -484,28 +537,38 @@ def _refuse_links(home: HomeView) -> str | None:
         return None  # The following Q01 readability hold owns this diagnostic.
 
 
+# Original: a member the release repairs before opening is judged only after that repair. In a
+# transaction the engine has staged it (Hold.repairs) and the view shows the repaired mode; without
+# one (plan) the original cannot be read yet and the hold is not claimed.
+def _repaired_first(check: Callable[[HomeView], str | None], target: str) -> Callable[[HomeView], str | None]:
+    def applies(home: HomeView) -> str | None:
+        return None if _repairs(home, target=target) else check(home)
+
+    return applies
+
+
+def _holds(target: str, *checks: tuple[str, Callable[[HomeView], str | None]]) -> tuple[Hold, ...]:
+    repairs = partial(_repairs, target=target)
+    return tuple(Hold(hold_id, _repaired_first(check, target), repairs) for hold_id, check in checks)
+
+
+_LATER = (
+    "0.21.4", "0.21.5", "0.21.6", "0.21.7", "0.22.0", "0.22.1", "0.22.2", "0.22.3", "0.22.4", "0.22.5",
+    "0.22.6", "0.22.7", "0.23.0", "0.23.1",
+)
+_LINKED = ("0.23.2", "0.23.3", "0.23.4", "0.23.5", "0.23.6", "1.0.0", "1.0.1")
 HOLDS = {
-    **{target: (Hold("Q01", partial(_floor_hold, target=target)),) for target in (*FLOOR_TARGETS, *EARLY_30)},
-    **dict.fromkeys(("0.22.3", "0.22.4", "0.22.5"), (Hold("Q01", _unrecoverable),)),
-    **dict.fromkeys(("0.22.6", "0.22.7", "0.23.0"), (Hold("Q01", _unrecoverable),)),
-    "0.23.1": (Hold("Q01", _unrecoverable),),
-    **dict.fromkeys(
-        ("0.23.2", "0.23.3", "0.23.4", "0.23.5"),
-        (Hold("Q01-links", _refuse_links), Hold("Q01", _unrecoverable)),
-    ),
+    **{
+        target: _holds(target, ("Q01", partial(_floor_hold, target=target)))
+        for target in (*FLOOR_TARGETS, *EARLY_30)
+    },
+    **{target: _holds(target, ("Q01", _unrecoverable)) for target in _LATER},
+    **{target: _holds(target, ("Q01-links", _refuse_links), ("Q01", _unrecoverable)) for target in _LINKED},
 }
-
-
-HOLDS["0.22.1"] = (Hold("Q01", _unrecoverable),)
-HOLDS.update(dict.fromkeys(("0.21.4", "0.21.5"), HOLDS["0.22.1"]))
-HOLDS.update(dict.fromkeys(("0.21.6", "0.21.7", "0.22.0", "0.22.2"), HOLDS["0.22.1"]))
-HOLDS["0.23.6"] = HOLDS["0.23.2"]
-HOLDS["1.0.0"] = HOLDS["0.23.2"]
-HOLDS["1.0.1"] = HOLDS["1.0.0"]
 # Copied from hermes-agent v1.0.2 persistence/sqlite/_holder.py:457-469; changes: admit no raw repair.
 # The tagged _handle_quarantine_if_invalid at 524-544 still uses the headerless backup path above.
 # A malformed catalog instead needs a backed-up repair and reopen the overlay cannot yet express.
-HOLDS["1.0.2"] = HOLDS["1.0.0"]
+HOLDS["1.0.2"] = _holds("1.0.2", ("Q01-links", _refuse_links), ("Q01", _unrecoverable))
 
 
 # Copied from hermes-agent v0.23.1 hermes_state_dbfile.py:696-730; changes: reserve the whole family.
@@ -566,11 +629,11 @@ def _cache_outcome(home: HomeView, machine: Machine) -> tuple[str | None, int | 
         # The engine moves a new directory into place (owner write) and lists it (owner read):
         # only such a directory is published; 000, 0400 and 0500 are not created (Q08).
         return ("mkdir" if mode is not None and access & 0o6 == 0o6 else None), mode
-    if not access & 0o4:
-        # Writable but unlistable (owner 0o300): a new such directory is not created (Q08). In an
-        # existing one the release writes the file (owner ruling S7R-04 = A), but the engine's
-        # durable rename opens the destination directory to fsync it, which needs owner read
-        # (lib/fsx.py fsync_dir). Until the engine can publish there, it is left as found (Q08).
+    if not access & 0o4 and (mode is not None or info.owned_by_effective_user is not True):
+        # Writable but unlistable: a NEW such directory (owner 0o300) is not created (Q08). In an
+        # existing one the release writes the file (owner ruling S7R-04 = A); the engine syncs the
+        # rename there under a journaled temporary owner-read grant, which needs the directory to
+        # be the user's own. Another user's such directory is left as found (Q08).
         return None, mode
     return "write", mode
 
@@ -665,6 +728,13 @@ def open_work(
     ctx: StepContext, member: Member, write: bool, machine: Machine
 ) -> Iterator[tuple[sqlite3.Connection, Memory]]:
     home, key = member.home, member.key
+    if not write and _repairs(home, target=ctx.target):
+        # Outside a transaction (plan) the release's owner-read repair is not applied yet, so the
+        # store cannot be read; the pair repairs it at least (in a transaction the view shows the
+        # staged repair and this branch is not taken).
+        with closing(sqlite3.connect(":memory:")) as empty:
+            yield empty, Memory(None, cache_miss=True)
+        return
     if ctx.target in (*FLOOR_TARGETS, *EARLY_30):
         with _floor_work(ctx, member, write, machine) as work:
             yield work
@@ -705,6 +775,8 @@ def open_work(
     db = home.store(key) if write else home.store_reader(key)
     cache_eligible = _cache_eligible(ctx, home)
     tables = _cached_tables(home, ctx.target) if cache_eligible else None
+    if write and cache_eligible and tables is None and _cache_leaf_differs(machine):
+        _owe_notice(ctx, _CACHE_NOTICE)
     memory = Memory(
         version(db),
         cache_miss=tables is None and cache_eligible and _cache_outcome(home, machine)[0] is not None,
@@ -775,8 +847,12 @@ def _floor_work(
     db = home.store(key) if write else home.store_reader(key)
     eligible = _cache_eligible(ctx, home)
     tables = _cached_tables(home, ctx.target) if eligible else None
+    if write and eligible and tables is None and _cache_leaf_differs(machine):
+        _owe_notice(ctx, _CACHE_NOTICE)
     if write and not exists and machine.platform.posix_modes:
         home.chmod(key, _fresh_floor_mode(machine))
+        if ctx.target != "0.21.3" and _store_mode_differs(machine):
+            _owe_notice(ctx, _STORE_MODE_NOTICE)
     save_cache = partial(_save_cache, home, machine) if write and eligible else None
     main = home.info(key, follow_symlinks=False) if private else None
     yield db, Memory(

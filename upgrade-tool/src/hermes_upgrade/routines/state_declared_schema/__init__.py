@@ -27,11 +27,12 @@ _QUARANTINE = Deviation(
     "state-schema.md §3 state-declared-schema",
 )
 _CACHE_ACCESS = Deviation(
-    "Q08", "Create no schema cache directory that would lack owner read or write (umask leaving 0500, 0400,"
-    " 000 or 0300), write no cache file into an existing directory without owner read, and write no cache"
-    " file whose creation mode would lack owner read.",
-    "The engine cannot publish such a directory or read such a file back; Hermes re-derives the reference"
-    " in memory and persists it only when permissions allow.",
+    "Q08", "Create no schema cache directory that would lack owner read or write (umask leaving 0500,"
+    " 0400, 000 or 0300), write no cache file into another user's existing directory without read,"
+    " and write no cache file whose creation mode would lack owner read.",
+    "The engine cannot publish such a directory, read such a file back or sync another user's"
+    " unlistable directory; Hermes re-derives the reference in memory and persists it only when"
+    " permissions allow.",
     "state-schema.md §3 state-declared-schema",
 )
 _FRESH_MODE = Deviation(

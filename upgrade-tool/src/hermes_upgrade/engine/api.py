@@ -152,7 +152,11 @@ class HomeView(Protocol):
     def chmod(self, rel: str, mode: int) -> None:
         """Set the permission bits of an existing file or directory at commit.
 
-        The original keeps its mode until commit; rollback restores it. On a file that the
+        The original keeps its mode until commit; rollback restores it. Exception: when this
+        chmod gives owner read to an owned regular original that lacks it, the first read of
+        that original in the transaction journals a ``READ_GRANT`` and adds the owner read/write
+        bits of this chmod to the live file (the release repairs before it reads); a transaction
+        that does not commit and every undo restore the original mode. On a file that the
         transaction also rewrites, the staged copy gets the mode. A symlink is followed. On
         Windows the call is accepted and changes nothing.
         """
@@ -313,10 +317,19 @@ class Hold:
     home and cannot repair it itself, else None. A held home is left byte-identical: the engine
     runs no step for it in this migration or in any later migration of the same run, lists it in
     ``StepContext.held`` and reports an ``Owed`` of kind ``"held"``. The other homes proceed.
+
+    ``repairs`` (optional, read-only) names the permission repairs the target release itself makes
+    before it opens what ``applies`` inspects: home-relative path -> mode (for example owner read
+    on its own store). In a transaction the engine stages them as ``chmod`` of the home before
+    ``applies`` runs, and the first read of such an original journals a ``READ_GRANT`` and adds
+    the owner read/write bits to the live file, so ``applies`` judges the repaired original. A
+    held home's repairs are undone; otherwise they commit with the migration, and rollback
+    restores the modes. Outside a transaction (``plan``) nothing is repaired.
     """
 
     id: str
     applies: Callable[[HomeView], str | None]
+    repairs: Callable[[HomeView], dict[str, int]] | None = None
 
 
 @dataclass(frozen=True, slots=True)

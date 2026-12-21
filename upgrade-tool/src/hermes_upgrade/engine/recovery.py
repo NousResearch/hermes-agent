@@ -10,7 +10,14 @@ from hermes_upgrade.engine.api import Owed, UpgradeError
 from hermes_upgrade.engine.external import inverse_external, remove_external_parents, still_written
 from hermes_upgrade.engine.home import Installation
 from hermes_upgrade.engine.journal import Journal
-from hermes_upgrade.engine.staging import Image, ModeChange, Operation, destination, origin
+from hermes_upgrade.engine.staging import (
+    Image,
+    ModeChange,
+    Operation,
+    destination,
+    origin,
+    revert_read_grants,
+)
 from hermes_upgrade.engine.txn import check_mode, cleanup_stage, complete, matches, present, stamp
 from hermes_upgrade.lib.fsx import chmod_durable, fsync_dir, private_directory, remove_tree, replace
 
@@ -51,12 +58,15 @@ class History:
         self.pending: str | None = None
         self.undo: tuple[str, Undo] | None = None
         self.pruned: set[str] = set()
+        self.read_grants: dict[str, list[tuple[Path, ModeChange]]] = {}
         for r in journal.records:
             t, d = r['txn'], r['data']
             match r['type']:
                 case 'TXN_BEGIN':
                     self.begin[t] = d
                     self.pending = t
+                case 'READ_GRANT':
+                    self.read_grants.setdefault(t, []).append((Path(d['path']), d['change']))
                 case 'COMMIT_INTENT':
                     self.intents[t] = list(d['operations'])
                     self.owed[t] = tuple(Owed(**o) for o in d['owed']) if 'owed' in d else None
@@ -277,11 +287,15 @@ def recover_locked(installation: Installation, journal: Journal,
         outcome: Outcome = 'rolled-back'
         if txn not in h.intents:
             cleanup_stage(installation.root / '.upgrade', journal, txn)
+            # Before the intent only a journaled owner-read grant changed a live original.
+            revert_read_grants(h.read_grants.get(txn, ()))
             journal.append(txn, 'TXN_ROLLED_BACK', {})
         elif rollback:
-            # Only the first unacknowledged operation can be half-applied.
+            # Only the first unacknowledged operation can be half-applied; every read grant
+            # was applied before the intent, so it is undone even when not yet acknowledged.
             n = len(h.done.get(txn, ()))
-            start_undo(journal, h.intents[txn][:n + 1], txn, source, target)
+            ops = [op for i, op in enumerate(h.intents[txn]) if i <= n or op.get('read_grant')]
+            start_undo(journal, ops, txn, source, target)
         else:
             complete(journal, txn, h.intents[txn], h.done.get(txn, ()), h.written)
             outcome = 'completed'

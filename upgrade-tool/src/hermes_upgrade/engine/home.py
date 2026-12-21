@@ -298,6 +298,8 @@ class View:
         p = self._read(rel)
         if p is None:
             raise FileNotFoundError(rel)
+        if self.overlay is not None:
+            self.overlay.grant_read(p, self._resolve(rel), self.home)
         return p.read_bytes()
 
     def read_prefix(self, rel: str, size: int) -> bytes:
@@ -311,6 +313,8 @@ class View:
         path = self._read(rel)
         if path is None:
             raise FileNotFoundError(rel)
+        if self.overlay is not None:
+            self.overlay.grant_read(path, self._resolve(rel), self.home)
         with path.open('rb', buffering=0) as stream:
             return stream.read(size)
 
@@ -361,6 +365,7 @@ class View:
         if p is None:
             raise FileNotFoundError(rel)
         if self.overlay:
+            self.overlay.grant_family_read(self._resolve(rel), self.home)
             probe = self.work / 'probe' / self.overlay.txn
             if probe.resolve() != probe:
                 raise ValueError(f'unsafe probe directory: {probe}')

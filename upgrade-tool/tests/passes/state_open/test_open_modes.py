@@ -1,4 +1,4 @@
-"""Modes, permission holds and the UID cursor at the writable open (review round S7R-01..S7R-05)."""
+"""Modes, permission repairs and holds and the UID cursor at the writable open (S7R-01..S7R-05)."""
 
 import dataclasses
 import os
@@ -12,14 +12,17 @@ from unittest.mock import Mock
 
 import harness
 import pytest
-from test_0_23_2 import PAIRS, _cache_state, _only
+from test_0_23_2 import CACHE_NOTICE, PAIRS, _cache_state, _only, execute_noticed, umask_notices
 from test_state_open import CACHE, execute
 
 from hermes_upgrade import RELEASES
 from hermes_upgrade.detect import detect
 from hermes_upgrade.engine.api import Reporter
-from hermes_upgrade.engine.home import View, discover
-from hermes_upgrade.engine.runner import MigrationRolledBackError, recover, run
+from hermes_upgrade.engine.home import View, discover, readonly_views
+from hermes_upgrade.engine.journal import InstallationJournal
+from hermes_upgrade.engine.runner import MigrationRolledBackError, finalize, recover, rollback, run, session
+from hermes_upgrade.passes.machine import Machine
+from hermes_upgrade.passes.state_open import NOTICES
 
 posix = pytest.mark.skipif(not harness.compare_modes(), reason="requires POSIX modes")
 
@@ -59,7 +62,8 @@ def test_fresh_floor_main_mode(tmp_path: Path, target: str, mask: int, expected:
     move = _only(_source(target), target, mask)
     main = tmp_path / "state.db"
     try:
-        assert execute(tmp_path, move) == [False]
+        # 0400, 0477 and 0777 keep owner read (owner ruling S7R-01 = B, Q09) and give its notice.
+        assert execute_noticed(tmp_path, move, umask_notices(target, mask, fresh=True)) == [False]
         assert _mode(main) == expected
         assert _integrity(main) == [("ok",)]
         before = _identity(main)
@@ -113,62 +117,265 @@ def _held(root: Path, target: str) -> str:
 
 
 HEALTHY = ("0.20.1", "0.21.1", "0.21.3", "0.22.6", "0.23.2", "1.0.2")
+STORED = (0o000, 0o200, 0o044)
 
 
-# S7R-02 (Q10). Every target restores owner read and write on its own regular store before it connects.
-# The engine cannot read such a store without changing the original first, so it holds it unchanged
-# and names the repair; once owner read is back the same open runs normally.
+def _baseline(root: Path, target: str) -> None:
+    # A finalized fresh store: a later rollback undoes only the pair under test.
+    assert execute(root, _only(_source(target), target)) == [False]
+    finalize(discover(root))
+
+
+def _repaired(target: str, stored: int) -> int:
+    # v2026.8.13:hermes_state.py:1763-1805 (through 0.21.2): u+rw added; later tags: 0600.
+    return stored | 0o600 if target in ("0.20.1", "0.21.1") else 0o600
+
+
+# S7R-02. Every target restores owner read and write on its own regular store family before it
+# connects (v0.23.2:hermes_state.py:291-315,834-842; v2026.9.14:hermes_state.py:218-274;
+# v2026.8.13:hermes_state.py:1763-1805; v1.0.2:persistence/sqlite/_holder.py:187-202,571-579). The
+# pair stages that repair before its Q01 holds, journals the live owner-read grant before the first
+# read (READ_GRANT, before COMMIT_INTENT) and opens and settles the repaired store; rollback restores
+# the stored mode.
 @posix
 @pytest.mark.parametrize("target", HEALTHY)
-@pytest.mark.parametrize("stored", (0o000, 0o200, 0o044), ids=("mode-000", "mode-200", "mode-044"))
-def test_healthy_store_without_owner_read_is_held_with_the_repair_named(
-    tmp_path: Path, target: str, stored: int
+@pytest.mark.parametrize("stored", STORED, ids=("mode-000", "mode-200", "mode-044"))
+@pytest.mark.parametrize("work", ("current", "cache-miss"))
+def test_healthy_store_without_owner_read_is_repaired_and_opened(
+    tmp_path: Path, target: str, stored: int, work: str
 ) -> None:
     move = _only(_source(target), target)
-    assert execute(tmp_path, move) == [False]
+    _baseline(tmp_path, target)
     main = tmp_path / "state.db"
-    before = main.read_bytes(), main.stat().st_ino, main.stat().st_mtime_ns
+    content = main.read_bytes()
+    if work == "cache-miss":
+        (tmp_path / CACHE).unlink()
     main.chmod(stored)
-    try:
-        message = _held(tmp_path, target)
-        assert "Q01: Cannot establish a readable state.db schema" in message
-        assert "chmod u+rw state.db" in message
-        assert _mode(main) == stored
-        assert not list(tmp_path.glob("state.db.*.bak"))
-    finally:
-        main.chmod(0o600)
-    assert (main.read_bytes(), main.stat().st_ino, main.stat().st_mtime_ns) == before
+    assert execute(tmp_path, move) == [work == "current"]
+    assert _mode(main) == _repaired(target, stored)
     assert _integrity(main) == [("ok",)]
+    if work == "current":
+        assert main.read_bytes() == content
+    else:
+        assert (tmp_path / CACHE).is_file()
+    assert not list(tmp_path.glob("state.db.*.bak"))
+    log = [r["type"] for r in InstallationJournal(tmp_path).records]
+    log = log[len(log) - log[::-1].index("TXN_BEGIN") - 1 :]  # this pair only
+    assert log.count("READ_GRANT") == 1 and log.index("READ_GRANT") < log.index("COMMIT_INTENT")
+    before = _identity(main)
     assert execute(tmp_path, move) == [True]
+    assert _identity(main) == before
+    rollback(discover(tmp_path), reporter=Mock(spec=Reporter))
+    assert _mode(main) == stored
+    main.chmod(0o600)
+    assert _integrity(main) == [("ok",)]
 
 
 @posix
-@pytest.mark.parametrize("target", ("0.20.1", "0.23.2", "1.0.2"))
-def test_unreadable_store_of_another_user_names_no_repair(tmp_path: Path, target: str, monkeypatch) -> None:
-    # Control: the release's chmod fails on a file it does not own, so its open fails too. Ownership is
-    # a stored fact the view reports; present state.db as another user's.
+@pytest.mark.parametrize("target", ("0.20.1", "0.21.3", "0.23.2", "1.0.2"))
+def test_plan_of_a_store_the_release_repairs_first_is_needed(tmp_path: Path, target: str) -> None:
+    # Outside a transaction nothing is repaired or read: the plan claims no hold, the step is needed.
+    _baseline(tmp_path, target)
+    main = tmp_path / "state.db"
+    main.chmod(0)
+    install = discover(tmp_path)
+    with session(install, create=False) as current:
+        (planned,) = current.plan([_only(_source(target), target)], evidence=detect(install))
+    assert not planned.held and [u.reason for u in planned.units] == ["needed"]
+    assert _mode(main) == 0
+
+
+def _with_wal(main: Path) -> None:
+    # A committed row that lives only in a WAL the next opener must recover.
+    with closing(sqlite3.connect(main, autocommit=True)) as db:
+        assert db.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        db.execute("INSERT INTO sessions(id,source,started_at) VALUES('wal-only','cli',0)")
+        snapshot = {p: p.read_bytes() for p in (main, Path(f"{main}-wal"))}
+    for path, data in snapshot.items():
+        path.write_bytes(data)
+        path.chmod(0o600)
+    Path(f"{main}-shm").unlink(missing_ok=True)
+    assert Path(f"{main}-wal").stat().st_size > 0
+
+
+def _sessions(main: Path) -> list:
+    with closing(sqlite3.connect(main.as_uri() + "?mode=ro", uri=True)) as db:
+        return db.execute("SELECT id FROM sessions WHERE id='wal-only'").fetchall()
+
+
+# The sidecar control: a readable owned main with an owned WAL the user cannot read. The release
+# repairs the WAL too, then SQLite recovers its frames.
+@posix
+@pytest.mark.parametrize("target", ("0.20.1", "0.21.3", "0.23.2", "1.0.2"))
+@pytest.mark.parametrize("main_mode", (0o600, 0o000), ids=("main-600", "main-000"))
+def test_unreadable_wal_is_repaired_and_recovered(tmp_path: Path, target: str, main_mode: int) -> None:
+    move = _only(_source(target), target)
+    _baseline(tmp_path, target)
+    main = tmp_path / "state.db"
+    _with_wal(main)
+    wal = Path(f"{main}-wal")
+    wal.chmod(0)
+    main.chmod(main_mode)
+    execute(tmp_path, move)
+    assert _mode(main) == _repaired(target, main_mode)
+    assert _sessions(main) == [("wal-only",)]
+    assert _integrity(main) == [("ok",)]
+    assert not wal.exists() or _mode(wal) == _repaired(target, 0)
+    rollback(discover(tmp_path), reporter=Mock(spec=Reporter))
+    assert (_mode(main), _mode(wal)) == (main_mode, 0)
+    main.chmod(0o600)
+    wal.chmod(0o600)
+    assert _sessions(main) == [("wal-only",)]
+
+
+def _damage(main: Path) -> bytes:
+    main.chmod(0o600)
+    with closing(sqlite3.connect(main, autocommit=True)) as db:
+        db.execute("UPDATE schema_version SET version='x'")
+    return main.read_bytes()
+
+
+# A store the release cannot open even after its own repair stays Q01: untouched (the repair is
+# undone) and reported; a damaged profile is held while the root proceeds.
+@posix
+@pytest.mark.parametrize("target", ("0.20.1", "0.21.3", "0.23.2", "1.0.2"))
+def test_damaged_store_without_owner_read_stays_q01_with_its_mode(tmp_path: Path, target: str) -> None:
     move = _only(_source(target), target)
     assert execute(tmp_path, move) == [False]
     main = tmp_path / "state.db"
-    before = main.read_bytes()
+    data = _damage(main)
+    main.chmod(0)
+    message = _held(tmp_path, target)
+    assert "Q01: state.db: invalid schema version row" in message
+    assert _mode(main) == 0
+    main.chmod(0o600)
+    assert main.read_bytes() == data
+    assert not list(tmp_path.glob("state.db.*.bak"))
+
+
+@posix
+@pytest.mark.parametrize("target", ("0.20.1", "0.23.2"))
+def test_damaged_unreadable_profile_is_held_and_left_as_found(tmp_path: Path, target: str) -> None:
+    move = _only(_source(target), target)
+    profile = tmp_path / "profiles" / "p"
+    profile.mkdir(parents=True)
+    install = discover(tmp_path)
+    run(install, [move], evidence=detect(install), reporter=Mock(spec=Reporter))
+    main = profile / "state.db"
+    data = _damage(main)
+    main.chmod(0)
+    root_main = tmp_path / "state.db"
+    root_main.chmod(0)
+    install = discover(tmp_path)
+    result = run(install, [move], evidence=detect(install), reporter=Mock(spec=Reporter))
+    held = [o for o in result.owed if o.kind == "held"]
+    assert [o.home for o in held] == ["profile:p"] and "invalid schema version row" in held[0].message
+    assert _mode(main) == 0 and _mode(root_main) == _repaired(target, 0)
+    main.chmod(0o600)
+    assert main.read_bytes() == data
+
+
+def _foreign(monkeypatch: pytest.MonkeyPatch, member: str) -> None:
     info = View.info
 
     def foreign(view, rel="", **kwargs):
         entry = info(view, rel, **kwargs)
-        if rel == "state.db" and entry is not None:
+        if rel == member and entry is not None:
             entry = dataclasses.replace(entry, uid=os.geteuid() + 1, owned_by_effective_user=False)
         return entry
 
     monkeypatch.setattr(View, "info", foreign)
+
+
+@posix
+@pytest.mark.parametrize("target", ("0.20.1", "0.23.2", "1.0.2"))
+def test_unreadable_store_of_another_user_is_held_and_named(tmp_path: Path, target: str, monkeypatch) -> None:
+    # Control: the release's chmod fails on a file it does not own, so its open fails too. Ownership is
+    # a stored fact the view reports; present state.db as another user's. No repair is staged.
+    move = _only(_source(target), target)
+    assert execute(tmp_path, move) == [False]
+    main = tmp_path / "state.db"
+    before = main.read_bytes()
+    _foreign(monkeypatch, "state.db")
     main.chmod(0)
     try:
         message = _held(tmp_path, target)
         assert "Q01: Cannot establish a readable state.db schema; original family retained." in message
+        assert "state.db belongs to another user and is not readable here (mode 000)" in message
         assert "chmod" not in message
         assert _mode(main) == 0
     finally:
         main.chmod(0o600)
     assert main.read_bytes() == before
+    assert "READ_GRANT" not in [r["type"] for r in InstallationJournal(tmp_path).records]
+
+
+@posix
+@pytest.mark.parametrize("target", ("0.20.1", "0.23.2", "1.0.2"))
+def test_unreadable_wal_of_another_user_names_the_wal(tmp_path: Path, target: str, monkeypatch) -> None:
+    # The hint names the member whose stored mode establishes the failure, never the readable main.
+    move = _only(_source(target), target)
+    assert execute(tmp_path, move) == [False]
+    main = tmp_path / "state.db"
+    _with_wal(main)
+    wal = Path(f"{main}-wal")
+    before = main.read_bytes(), wal.read_bytes()
+    _foreign(monkeypatch, "state.db-wal")
+    wal.chmod(0)
+    try:
+        message = _held(tmp_path, target)
+        assert "state.db-wal belongs to another user and is not readable here (mode 000)" in message
+        assert "chmod" not in message
+        assert (_mode(main), _mode(wal)) == (0o600, 0)
+    finally:
+        wal.chmod(0o600)
+    assert (main.read_bytes(), wal.read_bytes()) == before
+
+
+@posix
+@pytest.mark.parametrize("target", ("0.20.1", "0.23.2"))
+@pytest.mark.parametrize("direction", ("forward", "abandon"))
+def test_repaired_store_crash_after_the_grant(tmp_path: Path, target: str, direction: str) -> None:
+    # The crash lands right after the journaled grant is applied as the first commit operation.
+    move = _only(_source(target), target)
+    assert execute(tmp_path, move) == [False]
+    main = tmp_path / "state.db"
+    (tmp_path / CACHE).unlink()
+    data = main.read_bytes()
+    main.chmod(0)
+    child = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from test_open_modes import execute,_only,Path,sys; "
+            "execute(Path(sys.argv[1]), _only(sys.argv[2], sys.argv[3]))",
+            str(tmp_path),
+            _source(target),
+            target,
+        ],
+        cwd=Path(__file__).parent,
+        capture_output=True,
+        timeout=120,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "golden"),
+            "HERMES_UPGRADE_CRASH_IN_OP": "0",
+        },
+    )
+    assert child.returncode == 70, child.stderr
+    assert _mode(main) == _repaired(target, 0)
+    outcome = recover(discover(tmp_path), rollback=direction == "abandon", reporter=Mock(spec=Reporter))
+    assert outcome is not None
+    if direction == "forward":
+        assert outcome.outcome == "completed"
+        assert _mode(main) == _repaired(target, 0) and (tmp_path / CACHE).is_file()
+        assert execute(tmp_path, move) == [True]
+    else:
+        assert outcome.outcome == "rolled-back"
+        assert _mode(main) == 0 and not (tmp_path / CACHE).exists()
+        main.chmod(0o600)
+        assert main.read_bytes() == data
 
 
 # S7R-03. mkstemp creates the leaf 0600 under the umask and the release never chmods it
@@ -188,7 +395,10 @@ def test_cache_leaf_mode_follows_the_umask(
     cache.chmod(0o700)
     move = _only(source, target, mask)
     try:
-        assert execute(tmp_path, move) == [False]
+        # A leaf without owner read is not written (owner ruling S7R-03 = B, Q08), with its notice.
+        notices = umask_notices(target, mask, fresh=True)
+        assert (CACHE_NOTICE in notices) == (leaf is None)
+        assert execute_noticed(tmp_path, move, notices) == [False]
         assert _cache_state(cache) == (0o700, [] if leaf is None else ["schema_columns.json"])
         if leaf is not None:
             assert _mode(tmp_path / CACHE) == leaf
@@ -203,6 +413,25 @@ def test_cache_leaf_mode_follows_the_umask(
         if (tmp_path / CACHE).exists():
             (tmp_path / CACHE).chmod(0o600)
         (tmp_path / "state.db").chmod(0o600)
+
+
+@posix
+@pytest.mark.parametrize(
+    ("mask", "store", "cache"), ((0o477, True, True), (0o200, False, False), (0o022, False, False))
+)
+def test_umask_notice_predicates(tmp_path: Path, mask: int, store: bool, cache: bool, monkeypatch) -> None:
+    # The plan-time predicates of the two ruling-B notices read the process umask and stored facts.
+    machine = dataclasses.replace(Machine.current(), umask=mask)
+    monkeypatch.setattr(Machine, "current", staticmethod(lambda: machine))
+    with readonly_views(discover(tmp_path)) as (view,):
+        assert NOTICES["state-schema-umask-store-mode"].applies(view) is store
+        assert NOTICES["state-schema-umask-cache"].applies(view) is cache
+    (tmp_path / "state.db").write_bytes(b"")
+    (tmp_path / "cache").mkdir()
+    (tmp_path / CACHE).write_bytes(b"{}")
+    with readonly_views(discover(tmp_path)) as (view,):
+        assert not NOTICES["state-schema-umask-store-mode"].applies(view)
+        assert not NOTICES["state-schema-umask-cache"].applies(view)
 
 
 # S7R-05. The tags start an absent UID cursor at the implicit 0 and save it only after a processed

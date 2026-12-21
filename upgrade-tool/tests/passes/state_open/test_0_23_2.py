@@ -1,5 +1,6 @@
 """0.23.1 → 0.23.2 writable open, isolated from other startup writers."""
 
+import dataclasses
 import os
 import subprocess
 import sys
@@ -18,7 +19,7 @@ from test_state_open import CACHE, ENGINE, MIGRATION, assert_created, execute
 from hermes_upgrade import RELEASES
 from hermes_upgrade.detect import detect
 from hermes_upgrade.engine.api import Migration, Reporter
-from hermes_upgrade.engine.home import discover
+from hermes_upgrade.engine.home import View, discover
 from hermes_upgrade.engine.runner import recover, run
 from hermes_upgrade.passes import plan
 from hermes_upgrade.passes import registry as published
@@ -195,7 +196,8 @@ def test_state_mode_is_explicit_even_with_container_facts_and_restrictive_umask(
         host_file=lambda name: b"" if name == "docker-marker" else b"docker",
         hermes_env=lambda _: "1",
     )
-    assert execute(tmp_path, move) == [False]
+    # Owner ruling S7R-03 = B: no cache leaf without owner read, with its notice (Q08).
+    assert execute_noticed(tmp_path, move, [CACHE_NOTICE]) == [False]
     # v0.23.2:hermes_state.py:268,281,300-315: OS check only, final explicit chmod.
     assert (tmp_path / "state.db").stat().st_mode & 0o777 == 0o600
     assert not (tmp_path / "cache").exists()
@@ -208,6 +210,32 @@ def _only(source: str, target: str, mask: int = 0o022) -> Migration:
     machine = replace(Machine.current(), umask=mask)
     only = Registry(plan.PLANS, plan.PASSES, {"state-open": replace(BINDING, machine=machine)}, VARIANTS)
     return Migration(source, target, only.steps(target), holds=HOLDS[target])
+
+
+# Owner ruling S7R-01/S7R-03 = B: a umask removing owner read gives one notice per kept difference.
+STORE_MODE_NOTICE = plan.NOTICES["state-schema-umask-store-mode"][5]
+CACHE_NOTICE = plan.NOTICES["state-schema-umask-cache"][5]
+_STORE_MODE_TARGETS = (
+    "0.20.1", "0.20.2", "0.20.3", "0.20.4", "0.20.5", "0.20.6", "0.21.0", "0.21.1", "0.21.2",
+)
+
+
+def umask_notices(target: str, mask: int, *, fresh: bool, cache: bool = True) -> list[str]:
+    notices = []
+    if fresh and target in _STORE_MODE_TARGETS and not 0o644 & ~mask & 0o400:
+        notices.append(STORE_MODE_NOTICE)
+    if cache and not 0o600 & ~mask & 0o400:
+        notices.append(CACHE_NOTICE)
+    return sorted(notices)
+
+
+def execute_noticed(root: Path, move: Migration, notices: list[str]) -> list[bool]:
+    reporter = Mock(spec=Reporter)
+    install = discover(root)
+    result = run(install, [move], reporter=reporter, evidence=detect(install))
+    assert sorted(o.message for o in result.owed) == notices
+    assert all(o.kind == "(a)" for o in result.owed)
+    return [c.kwargs["skipped"] for c in reporter.step_finished.call_args_list]
 
 
 def _cache_state(cache: Path) -> tuple[int, list[str]] | None:
@@ -262,51 +290,31 @@ def test_existing_cache_dir_without_owner_write_is_left_as_found(
 @pytest.mark.skipif(not harness.compare_modes(), reason="requires POSIX modes")
 @pytest.mark.parametrize(("source", "target"), PAIRS)
 @pytest.mark.parametrize(
-    ("mask", "existing", "expected"),
-    (
-        (0o277, None, None),
-        (0o377, None, None),
-        (0o777, None, None),
-        (0o477, None, None),
-        (0o022, 0o300, (0o300, [])),
-    ),
-    ids=("new-500", "new-400", "new-000", "new-300", "existing-300"),
+    "mask", (0o277, 0o377, 0o777, 0o477), ids=("new-500", "new-400", "new-000", "new-300")
 )
 def test_cache_dir_without_owner_read_or_write_is_not_published(
-    tmp_path: Path,
-    source: str,
-    target: str,
-    mask: int,
-    existing: int | None,
-    expected: tuple[int, list[str]] | None,
+    tmp_path: Path, source: str, target: str, mask: int
 ) -> None:
     # Declared deviation Q08 (state-schema.md §3 state-declared-schema). The release's mkdir would
-    # leave a 0500/0400/000 directory, or a 0300 one holding the file; mkstemp writes only with
-    # owner write and search. The tool creates no such directory, writes no file into an existing
-    # unlistable one (pending S7R-04, see below), commits the open and never needs recovery; Hermes
-    # re-derives the reference in memory and persists it only when permissions allow
-    # (LEFT-TO-HERMES Q03). A rerun is skipped and changes nothing.
+    # leave a NEW 0500/0400/000 directory, or a 0300 one holding the file; mkstemp writes only with
+    # owner write and search. The tool creates no such directory, commits the open and never needs
+    # recovery; Hermes re-derives the reference in memory and persists it only when permissions
+    # allow (LEFT-TO-HERMES Q03). A rerun is skipped and changes nothing. An EXISTING 0300
+    # directory receives the leaf (S7R-04, below).
     cache = tmp_path / "cache"
-    if existing is not None:
-        cache.mkdir()
-        cache.chmod(existing)
     try:
-        assert execute(tmp_path, _only(source, target, mask)) == [False]
+        notices = umask_notices(target, mask, fresh=True)
+        assert execute_noticed(tmp_path, _only(source, target, mask), notices) == [False]
         assert (tmp_path / "state.db").is_file()
-        assert _cache_state(cache) == expected
+        assert _cache_state(cache) is None
         assert execute(tmp_path, _only(source, target, mask)) == [True]
-        assert _cache_state(cache) == expected
+        assert _cache_state(cache) is None
     finally:
         if cache.is_dir():
             cache.chmod(0o700)
 
 
 @pytest.mark.skipif(not harness.compare_modes(), reason="requires POSIX modes")
-@pytest.mark.xfail(
-    strict=True,
-    reason="owner ruling S7R-04 = A: the engine's durable rename fsyncs the destination directory, "
-    "which needs owner read (lib/fsx.py fsync_dir); the write is declined until the engine can publish there",
-)
 @pytest.mark.parametrize(("source", "target"), (("0.20.0", "0.20.1"), *PAIRS))
 @pytest.mark.parametrize(("mask", "leaf"), ((0o022, 0o600), (0o200, 0o400)), ids=("mask-022", "mask-200"))
 def test_existing_unlistable_cache_dir_receives_the_leaf(
@@ -314,7 +322,8 @@ def test_existing_unlistable_cache_dir_receives_the_leaf(
 ) -> None:
     # Owner ruling S7R-04 = A. In an EXISTING writable and searchable directory without owner read
     # (0300) the release's mkstemp and replace succeed: the 0600 leaf under the umask is written and
-    # the directory keeps its mode. Only a NEW such directory stays omitted (Q08).
+    # the directory keeps its mode. Only a NEW such directory stays omitted (Q08). The engine syncs
+    # the rename under a journaled temporary owner-read grant on the directory (sync_grant).
     reference = tmp_path / "reference"
     (reference / "cache").mkdir(parents=True)
     assert execute(reference, _only(source, target, mask)) == [False]
@@ -332,6 +341,34 @@ def test_existing_unlistable_cache_dir_receives_the_leaf(
         assert execute(root, _only(source, target, mask)) == [True]
         assert (written.stat().st_ino, written.stat().st_mtime_ns) == before
         assert _cache_state(cache) == (0o300, ["schema_columns.json"])
+    finally:
+        cache.chmod(0o700)
+
+
+@pytest.mark.skipif(not harness.compare_modes(), reason="requires POSIX modes")
+@pytest.mark.parametrize(("source", "target"), (("0.20.0", "0.20.1"), *PAIRS))
+def test_unlistable_cache_dir_of_another_user_is_left_as_found(
+    tmp_path: Path, source: str, target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Control for S7R-04 (Q08): the engine can grant itself read only on its own directory, so
+    # another user's writable, searchable but unlistable directory (others 0o3) receives nothing.
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    cache.chmod(0o303)
+    info = View.info
+
+    def foreign(view, rel="", **kwargs):
+        entry = info(view, rel, **kwargs)
+        if rel == "cache" and entry is not None:
+            entry = dataclasses.replace(entry, uid=os.geteuid() + 1, owned_by_effective_user=False)
+        return entry
+
+    monkeypatch.setattr(View, "info", foreign)
+    try:
+        assert execute(tmp_path, _only(source, target)) == [False]
+        assert (tmp_path / "state.db").is_file()
+        assert _cache_state(cache) == (0o303, [])
+        assert execute(tmp_path, _only(source, target)) == [True]
     finally:
         cache.chmod(0o700)
 

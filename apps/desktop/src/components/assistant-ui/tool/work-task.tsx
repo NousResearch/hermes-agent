@@ -98,7 +98,6 @@ export function WorkTaskRow({ task }: { task: WorkTaskRowModel }): ReactNode {
             className="inline-flex size-5 shrink-0 items-center justify-center rounded text-(--conversation-scaffold-meta) transition-colors hover:text-(--conversation-scaffold-text) focus-visible:text-(--conversation-scaffold-text) focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-(--ui-focus)"
             data-slot="aui_work-task-open"
             onClick={openSession}
-            title={copy.openTask(task.goal)}
             type="button"
           >
             <ArrowUpRight aria-hidden className="size-3" />

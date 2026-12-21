@@ -30,12 +30,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useViewedInterval } from '@/hooks/use-viewed-interval'
 import { useI18n } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
-import {
-  $goalDialogDrafts,
-  type GoalEditDraft,
-  setGoalCriterionDraft,
-  setGoalEditDraft
-} from '@/store/goal-editor-drafts'
+import { type GoalEditDraft, useGoalDialogDrafts } from '@/store/goal-editor-drafts'
 import { $gatewayState } from '@/store/session'
 import {
   runSessionControlAction,
@@ -160,17 +155,16 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
   const [detailsOpen, setDetailsOpen] = useState(false)
   // The open dialogs and their unsaved text live outside this card: a reconnect can unmount it
   // (the chat's runtime is rebound) and must not close the dialog or drop what was typed.
-  const drafts = useStore($goalDialogDrafts)[draftKey]
-  const editDraft = drafts?.edit
-  const criterionDraft = drafts?.criterion
-  const addCriterionOpen = Boolean(criterionDraft)
-  const newCriterionText = criterionDraft?.text ?? ''
-  const setNewCriterionText = (text: string) => setGoalCriterionDraft(draftKey, { text })
-  const setAddCriterionOpen = (open: boolean) =>
-    setGoalCriterionDraft(draftKey, open ? (criterionDraft ?? { text: '' }) : null)
+  const {
+    editDraft,
+    criterionOpen: addCriterionOpen,
+    criterionText: newCriterionText,
+    setCriterionOpen: setAddCriterionOpen,
+    setCriterionText: setNewCriterionText,
+    setEditDraft
+  } = useGoalDialogDrafts(draftKey)
   const [addCriterionError, setAddCriterionError] = useState<string | null>(null)
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null)
-  const offline = useStore($gatewayState) !== 'open'
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   // A goal can cross the stale line while the card sits open; a minute clock is plenty for it.
@@ -302,7 +296,7 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
   }
 
   const startEditing = () =>
-    setGoalEditDraft(draftKey, {
+    setEditDraft({
       originalTitle: goal.title,
       text: goal.title,
       selectionStart: goal.title.length,
@@ -530,9 +524,8 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
         <GoalEditor
           busy={isBusy}
           draft={editDraft}
-          offline={offline}
-          onClose={() => setGoalEditDraft(draftKey, null)}
-          onDraftChange={next => setGoalEditDraft(draftKey, next)}
+          onClose={() => setEditDraft(null)}
+          onDraftChange={setEditDraft}
           onSave={(text, originalTitle, onFailure) =>
             handleAction('goal.edit', { text, expected_title: originalTitle }, onFailure)
           }
@@ -592,7 +585,7 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
               <Button disabled={isBusy} onClick={() => setAddCriterionOpen(false)} type="button" variant="ghost">
                 {t.common.cancel}
               </Button>
-              <Button disabled={isBusy || offline || !newCriterionText.trim()} type="submit">
+              <Button disabled={isBusy || !newCriterionText.trim()} type="submit">
                 {ctrl.add}
               </Button>
             </DialogFooter>
@@ -630,15 +623,12 @@ function goalResumeLabel(
 function GoalEditor({
   busy,
   draft,
-  offline,
   onClose,
   onDraftChange,
   onSave
 }: {
   busy: boolean
   draft: GoalEditDraft
-  /** The gateway is unreachable: keep editing, but saving waits until it is back. */
-  offline: boolean
   onClose: () => void
   onDraftChange: (draft: GoalEditDraft) => void
   onSave: (text: string, originalTitle: string, onFailure: (message: string) => void) => Promise<boolean>
@@ -646,6 +636,8 @@ function GoalEditor({
   const { t } = useI18n()
   const ctrl = t.statusStack.control
   const [error, setError] = useState<string | null>(null)
+  // The gateway is unreachable: editing goes on, saving waits until it is back (never automatic).
+  const offline = useStore($gatewayState) !== 'open'
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   // The edit is based on the title captured when it opened; a snapshot refresh never rebases it.
   const { originalTitle } = draft

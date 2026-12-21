@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 
 /**
@@ -55,4 +56,19 @@ export function setGoalCriterionDraft(key: string | null | undefined, draft: Goa
 
   const { criterion: _criterion, ...current } = goalDialogDrafts(key) ?? {}
   update(key, draft ? { ...current, criterion: draft } : current)
+}
+
+/** One chat's open goal dialogs, with setters bound to it (the goal card's view of this store). */
+export function useGoalDialogDrafts(key: string) {
+  const drafts = useStore($goalDialogDrafts)[key]
+  const criterion = drafts?.criterion
+
+  return {
+    editDraft: drafts?.edit,
+    criterionOpen: Boolean(criterion),
+    criterionText: criterion?.text ?? '',
+    setCriterionText: (text: string) => setGoalCriterionDraft(key, { text }),
+    setCriterionOpen: (open: boolean) => setGoalCriterionDraft(key, open ? (criterion ?? { text: '' }) : null),
+    setEditDraft: (draft: GoalEditDraft | null) => setGoalEditDraft(key, draft)
+  }
 }

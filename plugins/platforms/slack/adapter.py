@@ -101,6 +101,7 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
 logger = logging.getLogger(__name__)
 
 # User-Agent prefix (``HermesAgent/<version>``) for platform-partner attribution of API calls.
+from hermes_cli.sizefmt import format_bytes
 from hermes_cli.version_info import hermes_user_agent
 
 _SLACK_ERROR_BODY_LIMIT_BYTES = 8 * 1024
@@ -1446,6 +1447,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             if template:
                 return template.format(file_label=file_label)
         message = str(exc)
+        if "payload is too large" in message:  # streaming cap: size missing or understated
+            return (f"Slack attachment {file_label} was not downloaded: it is over the "
+                    f"{format_bytes(get_inbound_media_max_bytes())} attachment limit.")
         if "Slack returned HTML instead of media" in message or "non-image data" in message:
             return (
                 f"Slack attachment access failed for {file_label}: Slack returned an HTML/login or non-media response. "

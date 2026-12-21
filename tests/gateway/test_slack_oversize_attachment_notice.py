@@ -61,14 +61,15 @@ async def test_a_failed_attachments_name_carries_no_reference(adapter):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mimetype, name, size, downloaded", [
-    ("image/png", "big.png", 4096, False),
-    ("video/mp4", "clip.mp4", 4096, False),
-    ("application/pdf", "doc.pdf", 4096, False),  # under Slack's 20 MB, over the media cap
-    ("image/png", "edge.png", 1024, True),
+@pytest.mark.parametrize("mimetype, name, size, outcome", [
+    ("image/png", "big.png", 4096, "skipped"),
+    ("video/mp4", "clip.mp4", 4096, "skipped"),
+    ("application/pdf", "doc.pdf", 4096, "skipped"),  # under Slack's 20 MB, over the media cap
+    ("image/png", "edge.png", 1024, "downloaded"),
+    ("video/mp4", "liar.mp4", 512, "stream_cap"),  # understated size: the streaming cap stops it
 ])
 async def test_file_over_the_media_cap_is_skipped_before_download_and_named(
-        adapter, monkeypatch, mimetype, name, size, downloaded):
+        adapter, monkeypatch, mimetype, name, size, outcome):
     """``gateway.max_inbound_media_bytes`` gates every Slack file kind on its reported size before
     the download opens, and the turn names the skipped file and the limit that applied."""
     monkeypatch.setattr(_slack_mod, "get_inbound_media_max_bytes", lambda: 1024)
@@ -78,13 +79,17 @@ async def test_file_over_the_media_cap_is_skipped_before_download_and_named(
         "files": [{"mimetype": mimetype, "name": name, "size": size,
                    "url_private_download": f"https://files.slack.com/{name}"}],
     }
-    with patch.object(adapter, "_download_slack_file_bytes", new_callable=AsyncMock,
-                      return_value=b"x" * size) as dl, \
+    capped = ValueError("Inbound attachment payload is too large (1536 bytes > 1024 bytes)")
+    effect = {"side_effect": capped} if outcome == "stream_cap" else {"return_value": b"x" * size}
+    with patch.object(adapter, "_download_slack_file_bytes", new_callable=AsyncMock, **effect) as dl, \
             patch.object(adapter, "_download_slack_file", new_callable=AsyncMock,
                          return_value="/cache/edge.png") as dl_media:
         await adapter._handle_slack_message(event)
 
-    assert (dl.called or dl_media.called) is downloaded
+    assert (dl.called or dl_media.called) is (outcome != "skipped")
     text = adapter.handle_message.call_args[0][0].text
-    assert (f"{name} (4.0 KB, {mimetype}) was not downloaded: it is over the 1.0 KB attachment limit"
-            in text) is not downloaded
+    expected = {
+        "skipped": f"{name} (4.0 KB, {mimetype}) was not downloaded: it is over the 1.0 KB attachment limit",
+        "stream_cap": f"{name} was not downloaded: it is over the 1.0 KB attachment limit",
+    }.get(outcome)
+    assert (expected in text) if expected else "not downloaded" not in text

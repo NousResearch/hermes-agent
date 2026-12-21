@@ -63,8 +63,6 @@ _FUTURE_TYPES = (asyncio.Future, concurrent.futures.Future)
 # Boundary finalize text when nothing has accumulated yet (overridable per boundary).
 _DEFAULT_BOUNDARY_PLACEHOLDER = "⏸ 等待审批中..."
 
-# The drain loop's poll interval between queue drains (``finish()`` cuts one short).
-_DRAIN_POLL_S = 0.05
 
 
 @dataclass
@@ -599,7 +597,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             await asyncio.sleep(0)
             return
         with contextlib.suppress(TimeoutError):
-            async with asyncio.timeout(_DRAIN_POLL_S):
+            async with asyncio.timeout(0.05):
                 await self._done_wake.wait()
         self._done_wake.clear()
 

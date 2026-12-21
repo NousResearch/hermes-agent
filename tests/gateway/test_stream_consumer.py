@@ -1609,16 +1609,27 @@ async def test_finish_from_the_agent_thread_ends_the_run_without_waiting_out_a_p
 
     from gateway import stream_consumer
 
-    real_sleep = asyncio.sleep
+    real_sleep, real_timeout = asyncio.sleep, asyncio.timeout
+    ticking = threading.Event()  # the drain loop has entered its poll tick
 
-    async def long_tick(delay, *args, **kwargs):  # main's literal 50 ms tick
-        return await real_sleep(30 if delay == 0.05 else delay, *args, **kwargs)
+    async def long_sleep(delay, *args, **kwargs):  # a tick that sleeps it out
+        if delay == 0.05:
+            ticking.set()
+            delay = 30
+        return await real_sleep(delay, *args, **kwargs)
 
-    monkeypatch.setattr(stream_consumer, "_DRAIN_POLL_S", 30, raising=False)
-    monkeypatch.setattr(stream_consumer.asyncio, "sleep", long_tick)
+    def long_timeout(delay):  # a tick that waits for the wake under a timeout
+        if delay == 0.05:
+            ticking.set()
+            delay = 30
+        return real_timeout(delay)
+
+    monkeypatch.setattr(stream_consumer.asyncio, "sleep", long_sleep)
+    monkeypatch.setattr(stream_consumer.asyncio, "timeout", long_timeout)
     holder = {}
 
-    def agent_thread():
+    def agent_thread():  # as the agent thread does, once the loop is already in its tick
+        assert ticking.wait(5)
         for delta in before_finish:
             holder["consumer"].on_delta(delta)
         holder["consumer"].finish()
@@ -1626,7 +1637,7 @@ async def test_finish_from_the_agent_thread_ends_the_run_without_waiting_out_a_p
     async def send(**_kw):
         if not holder.get("finishing"):
             holder["finishing"] = True
-            threading.Thread(target=agent_thread).start()  # as the agent thread does
+            threading.Thread(target=agent_thread).start()
         return SimpleNamespace(success=True, message_id="m1")
 
     adapter = MagicMock()

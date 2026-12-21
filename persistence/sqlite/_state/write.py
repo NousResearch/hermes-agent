@@ -256,28 +256,36 @@ class WriteAttempt:
         if previous <= wait_ms:
             conn.execute("BEGIN IMMEDIATE")
             return
-        failed = False
+        failure = None
         try:
             conn.execute(f"PRAGMA busy_timeout={wait_ms}")
             self.sliced_begin = True
             conn.execute("BEGIN IMMEDIATE")
             self.sliced_begin = False
-        except BaseException:
-            failed = True
+        except BaseException as exc:
+            failure = exc
             raise
         finally:
             try:
                 conn.execute(f"PRAGMA busy_timeout={previous}")
             except BaseException as restore_error:
-                # Guarded close fences a lost WAL generation before attempting capture.
-                # Capture failure must propagate and retain the handle for close() to retry.
+                # Neither error may trigger a checkpoint before quarantine. This
+                # runs under the writer mutex, so check replacement without reacquiring.
                 try:
-                    _rollback_writer(conn)
-                finally:
-                    holder._close_writer_locked()
-                # Only a SQLite restore error yields to a pending BEGIN failure, never
-                # an interrupt or shutdown request.
-                if not failed or not isinstance(restore_error, sqlite3.Error):
+                    try:
+                        _rollback_writer(conn)
+                    finally:
+                        for error in (failure, restore_error):
+                            if isinstance(error, sqlite3.DatabaseError) and holder._is_structural_corruption_error(error):
+                                holder._raise_if_db_replaced()
+                                holder._halt_db_corrupt(error)
+                        holder._close_writer_locked()
+                except Exception as cleanup_error:
+                    for error in (restore_error, failure):
+                        if isinstance(error, (KeyboardInterrupt, SystemExit)):
+                            raise error from cleanup_error
+                    raise
+                if failure is None or not isinstance(restore_error, sqlite3.Error):
                     raise
 
 

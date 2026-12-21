@@ -985,6 +985,7 @@ class StoreHolder:
         try:
             conn = self._open_writer_conn()
             self._conn = conn
+            self._connection_pinned = False  # a new handle needs its own retirement pin
         except Exception as exc:
             raise sqlite3.OperationalError(
                 f"state.db connection was closed while a {context} was still "

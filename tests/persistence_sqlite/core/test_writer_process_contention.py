@@ -156,7 +156,37 @@ def test_failed_rollback_keeps_writer_for_corruption_quarantine(tmp_path):
         conn.rollback()
 
 
-def test_restore_interrupt_wins_over_busy_begin():
+@pytest.mark.parametrize("phase", ["begin", "restore"])
+def test_failed_restore_quarantines_corruption_before_close(tmp_path, phase):
+    with closing(StoreHolder(tmp_path / "state.db")) as db:
+        if not db._wal_active:
+            pytest.skip("needs WAL")
+        conn = db._conn
+        original = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+
+        class BrokenWriter:
+            def __getattr__(self, name):
+                return getattr(conn, name)
+
+            def execute(self, sql, *args):
+                if phase == "begin" and sql == "BEGIN IMMEDIATE":
+                    raise sqlite3.DatabaseError("database disk image is malformed")
+                if sql == f"PRAGMA busy_timeout={original}":
+                    if phase == "restore":
+                        raise sqlite3.DatabaseError("database disk image is malformed")
+                    raise sqlite3.DatabaseError("restore failed")
+                return conn.execute(sql, *args)
+
+        db._conn = writer = BrokenWriter()
+        with pytest.raises(sqlite3.DatabaseError):
+            db._execute_write(lambda _: pytest.fail("must not run"))
+        assert db._db_corrupt
+        assert db._conn is writer
+        assert not conn.in_transaction
+
+
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_restore_interrupt_wins_over_busy_begin(close_fails):
     class InterruptedRestore(sqlite3.Connection):
         def execute(self, sql, *args):
             if sql == "BEGIN IMMEDIATE":
@@ -166,7 +196,15 @@ def test_restore_interrupt_wins_over_busy_begin():
             return super().execute(sql, *args)
 
     with closing(sqlite3.connect(":memory:", timeout=1, factory=InterruptedRestore)) as conn:
-        holder = SimpleNamespace(_wal_active=True, _close_writer_locked=conn.close)
+        def close_writer():
+            conn.close()
+            if close_fails:
+                raise RuntimeError("retirement failed")
+
+        holder = SimpleNamespace(
+            _wal_active=True, _close_writer_locked=close_writer,
+            _is_structural_corruption_error=StoreHolder._is_structural_corruption_error,
+        )
         with pytest.raises(KeyboardInterrupt):
             WriteAttempt().begin(holder, conn, 0)
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):

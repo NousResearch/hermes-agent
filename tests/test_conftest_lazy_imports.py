@@ -1,5 +1,6 @@
 """The root conftest patches product modules without importing them into every test process."""
 
+import importlib
 import os
 import subprocess
 import sys
@@ -16,7 +17,6 @@ _FIXTURE_TARGETS = (
     "hermes_cli.plugins",
     "hermes_cli.voice",
     "hermes_cli.kanban_db_dispatch",
-    "hermes_cli.web_server_session_relay",
     "tools.computer_use.tool",
 )
 
@@ -38,22 +38,22 @@ def test_a_test_that_imports_nothing_loads_no_fixture_target():
     assert "1 passed" in result.stdout
 
 
-def test_a_module_first_imported_mid_test_is_patched_once(request, tmp_path, monkeypatch):
+def test_a_module_imported_mid_test_is_patched_until_monkeypatch_undoes(tmp_path, monkeypatch):
     (tmp_path / "lazy_target_mod.py").write_text("VALUE = 'real'\n", encoding="utf-8")
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(sys.modules, "lazy_target_mod", raising=False)
     calls = []
 
     def patch(module):
-        calls.append(module.__name__)
+        calls.append(module)
         monkeypatch.setattr(module, "VALUE", "patched")
 
-    when_imported(request, "lazy_target_mod", patch)
+    when_imported(monkeypatch, "lazy_target_mod", patch)
     from lazy_target_mod import VALUE  # the import under test
 
     assert VALUE == "patched"
-    del sys.modules["lazy_target_mod"]
-    import lazy_target_mod  # a re-import is a new module the fixture never saw
-
-    assert lazy_target_mod.VALUE == "real"
-    assert calls == ["lazy_target_mod"]
+    del sys.modules["lazy_target_mod"]  # what a patch.dict(sys.modules) exit does to a module imported inside it
+    fresh = importlib.import_module("lazy_target_mod")
+    assert fresh.VALUE == "patched"
+    assert importlib.reload(fresh).VALUE == "real"  # a reload discards a fixture patch, as it always did
+    assert len(calls) == 2

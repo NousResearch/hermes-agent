@@ -20,6 +20,7 @@ test runner at ``scripts/run_tests.sh``.
 
 import asyncio
 import atexit
+import importlib
 import ipaddress
 import os
 import shutil
@@ -44,9 +45,9 @@ from hermes_agent.compat.moves import MOVES as _COMPAT_MOVES
 # In-repo code must use current module names; an old name fails here instead of being aliased.
 sys.meta_path.insert(0, _CompatFinder(_COMPAT_MOVES, strict=True))
 
-# Product modules the fixtures below patch are reached through ``when_imported``/``on_first_import``
-# (patched now if imported, else the moment they first are), so a test file that never touches one
-# does not pay for importing it in its own process.
+# Heavy product modules the fixtures below patch are reached through ``when_imported`` /
+# ``on_first_import`` (patched now if imported, else as soon as they are), so a test file that never
+# touches one does not pay for importing it in its own process.
 from tests._fixtures.import_hooks import on_first_import, when_imported
 from tests._fixtures.pooled_state_reset import register_seeded_version_info
 
@@ -327,7 +328,7 @@ def pytest_sessionfinish(session, exitstatus):
 
 
 @pytest.fixture(autouse=True)
-def _hermetic_environment(request, tmp_path, tmp_path_factory, monkeypatch):
+def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     """Blank out all credential/behavioral env vars so local and CI match.
 
     Also redirects HOME and HERMES_HOME to per-test tempdirs so code that
@@ -387,14 +388,15 @@ def _hermetic_environment(request, tmp_path, tmp_path_factory, monkeypatch):
         pass
     # The install probe looks past HERMES_HOME (other roots, gateway services, the launcher on
     # PATH) and writes a marker at a fixed per-user path: confine it to this test's directory.
-    def _confine_install_probe(install_state):
-        isolated_places = install_state.Places(markers=(tmp_path / "machine-marker",),
-                                               sources=(install_state._active_root,))
-        monkeypatch.setattr(install_state, "machine_places", lambda: isolated_places)
-        install_state.probe.cache_clear()
+    from hermes_cli import install_state
 
-    when_imported(request, "hermes_cli.install_state", _confine_install_probe)
-    when_imported(request, "hermes_cli.onboarding_due", lambda onboarding_due: onboarding_due.reset_for_tests())
+    isolated_places = install_state.Places(markers=(tmp_path / "machine-marker",),
+                                           sources=(install_state._active_root,))
+    monkeypatch.setattr(install_state, "machine_places", lambda: isolated_places)
+    install_state.probe.cache_clear()
+    from hermes_cli import onboarding_due
+
+    onboarding_due.reset_for_tests()
     # Per-TEST host-rendezvous dir (see the session-level block at the top): the
     # host gateway/serve record is shared per OS user by design, so without this
     # one test's published owner makes the next test's lifecycle code attach to it.
@@ -488,7 +490,7 @@ def _hermetic_environment(request, tmp_path, tmp_path_factory, monkeypatch):
         except Exception:
             pass
 
-    when_imported(request, "hermes_cli.plugins", _reset_plugin_managers)
+    when_imported(monkeypatch, "hermes_cli.plugins", _reset_plugin_managers)
     # Explicitly clear provider-specific base URL overrides that don't match
     # the generic credential-shaped env-var filter above.
     monkeypatch.delenv("GMI_API_KEY", raising=False)
@@ -503,11 +505,9 @@ def _standalone_serve_keeps_legacy_sessions(request, monkeypatch):
     ``real_sessions_mode`` marker, and relay tests patch ``sessions_mode`` themselves."""
     if request.node.get_closest_marker("real_sessions_mode"):
         return
+    from hermes_cli import web_server_session_relay
 
-    def _legacy(relay):
-        monkeypatch.setattr(relay, "sessions_mode", lambda load=None: relay.LEGACY)
-
-    when_imported(request, "hermes_cli.web_server_session_relay", _legacy)
+    monkeypatch.setattr(web_server_session_relay, "sessions_mode", lambda load=None: web_server_session_relay.LEGACY)
 
 
 # Backward-compat alias — old tests reference this fixture name. Keep it
@@ -554,7 +554,7 @@ def _neutralize_kanban_memory_guard(request, monkeypatch):
     """
     if request.node.get_closest_marker("real_memory_guard"):
         return
-    when_imported(request, "hermes_cli.kanban_db_dispatch",
+    when_imported(monkeypatch, "hermes_cli.kanban_db_dispatch",
                   lambda kbd: monkeypatch.setattr(kbd, "_system_memory_sample", dict, raising=False))
 
 
@@ -568,8 +568,11 @@ def _neutralize_git_safe_directory_read(request, monkeypatch):
     """
     if request.node.get_closest_marker("real_safe_directory"):
         return
-    when_imported(request, "hermes_cli._subprocess_compat",
-                  lambda compat: monkeypatch.setattr(compat, "_user_safe_directories", lambda base_env: [], raising=False))
+    try:
+        from hermes_cli import _subprocess_compat
+    except Exception:
+        return
+    monkeypatch.setattr(_subprocess_compat, "_user_safe_directories", lambda base_env: [], raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -676,25 +679,27 @@ def _neutralize_macos_keychain_creds(request, monkeypatch):
     if request.node.get_closest_marker(_ALLOW_MACOS_KEYCHAIN_MARK):
         return
 
-    def _no_keychain(_mod):
-        monkeypatch.setattr(
-            _mod,
-            "_read_claude_code_credentials_from_keychain",
-            lambda *_args, **_kwargs: None,
-            raising=False,
-        )
-        # The #98334 refresh write also mirrors into the Keychain; keep that out of
-        # the real store in any test that hasn't explicitly opted in.
-        monkeypatch.setattr(
-            _mod,
-            "_mirror_claude_code_credentials_to_keychain",
-            lambda *_args, **_kwargs: None,
-            raising=False,
-        )
-        # The refresh guard and the metadata lookup read the item directly; "no item" here too.
-        monkeypatch.setattr(_mod, "_find_claude_code_keychain_item", lambda: None, raising=False)
-
-    when_imported(request, "agent.anthropic_credentials", _no_keychain)
+    try:
+        _mod = importlib.import_module("agent.anthropic_credentials")
+    except Exception:
+        return
+    monkeypatch.setattr(
+        _mod,
+        "_read_claude_code_credentials_from_keychain",
+        lambda *_args, **_kwargs: None,
+        raising=False,
+    )
+    # The #98334 refresh write also mirrors into the Keychain; keep that out of
+    # the real store in any test that hasn't explicitly opted in.
+    monkeypatch.setattr(
+        _mod,
+        "_mirror_claude_code_credentials_to_keychain",
+        lambda *_args, **_kwargs: None,
+        raising=False,
+    )
+    # The refresh guard and the metadata lookup read the item directly; "no item" here too.
+    monkeypatch.setattr(_mod, "_find_claude_code_keychain_item", lambda: None, raising=False)
+    return
 
 
 # ── Kanban write guard (#69283) ─────────────────────────────────────────────
@@ -794,14 +799,15 @@ def _kanban_write_guard(_hermetic_environment, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def scratch_prune_spawns(request, monkeypatch):
+def scratch_prune_spawns(monkeypatch):
     """No test starts a real detached scratch prune (one would outlive the test, and get any
     Popen mock the test installed): ``spawn_prune`` only records the scratch dir it was given.
     A test that needs the real child runs a launcher in a subprocess."""
+    import hermes_constants_scratch_detach
+
     spawned: list = []
-    when_imported(request, "hermes_constants_scratch_detach",
-                  lambda detach: monkeypatch.setattr(detach, "spawn_prune",
-                                                     lambda scratch, **_who_collects: spawned.append(scratch)))
+    monkeypatch.setattr(hermes_constants_scratch_detach, "spawn_prune",
+                        lambda scratch, **_who_collects: spawned.append(scratch))
     return spawned
 
 
@@ -1007,26 +1013,22 @@ def authority_cwd_in_tmp(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _checkout_home_guard(request, monkeypatch):
+def _checkout_home_guard(monkeypatch):
     """Fail a test that seeds a Hermes home inside the repo checkout. A symbolic ``profile_id``
     ('owned', 'fixture', ...) bound as a home is a RELATIVE path: its first config load seeded
     ``<cwd>/<id>/SOUL.md`` into the checkout, and such files got committed. The seed is skipped
     (nothing lands in the tree) and the test fails at teardown, since the scoped reads that hit
     this swallow their own errors. Fix: ``usefixtures('authority_cwd_in_tmp')``."""
-    root, hits = PROJECT_ROOT.resolve(), []
+    from hermes_cli import config_home
+    original, root, hits = config_home.initialize_home, PROJECT_ROOT.resolve(), []
 
-    def _guard(config_home):
-        original = config_home.initialize_home
+    def guarded(home, *args, **kwargs):
+        if Path(home).resolve().is_relative_to(root):
+            hits.append(str(home))
+            return None
+        return original(home, *args, **kwargs)
 
-        def guarded(home, *args, **kwargs):
-            if Path(home).resolve().is_relative_to(root):
-                hits.append(str(home))
-                return None
-            return original(home, *args, **kwargs)
-
-        monkeypatch.setattr(config_home, "initialize_home", guarded)
-
-    when_imported(request, "hermes_cli.config_home", _guard)
+    monkeypatch.setattr(config_home, "initialize_home", guarded)
     yield
     if hits:
         pytest.fail(f"test seeded a Hermes home inside the repo checkout {root}: {sorted(set(hits))}; "
@@ -1598,7 +1600,7 @@ def _audio_playback_guard(request, monkeypatch):
         if hasattr(_voice, "play_audio_file"):
             monkeypatch.setattr(_voice, "play_audio_file", _blocked_play_audio_file)
 
-    when_imported(request, "hermes_cli.voice", _silence)
+    when_imported(monkeypatch, "hermes_cli.voice", _silence)
     yield
 
 
@@ -1749,15 +1751,16 @@ def _moa_caches_isolated():
     test would poison the next. Clear both around every test.
     """
     # A module first imported mid-test starts with empty caches, so only an imported one needs clearing.
-    def _clear():
-        moa = sys.modules.get("agent.moa_loop")
-        if moa is not None:
+    # The one seen at setup is kept: a test may swap a stub into sys.modules, undone only after this.
+    def _clear(moa):
+        if moa is not None and hasattr(moa, "_preset_cache"):
             moa._preset_cache.clear()
             moa._runtime_cache.clear()
+        return moa
 
-    _clear()
+    moa = _clear(sys.modules.get("agent.moa_loop"))
     yield
-    _clear()
+    _clear(moa or sys.modules.get("agent.moa_loop"))
 
 
 # ── Real-home tripwire (universal read/write guard) ──────────────────────────
@@ -1879,7 +1882,7 @@ _REAL_INSTALLED_GUI_APPS = sorted({
 
 
 @pytest.fixture(autouse=True)
-def _forbid_real_user_path_writes(request, monkeypatch):
+def _forbid_real_user_path_writes(monkeypatch):
     """Fail a test that would add an entry to the real Windows User PATH.
 
     The registry has no temporary-home equivalent: a test home that reached
@@ -1892,10 +1895,8 @@ def _forbid_real_user_path_writes(request, monkeypatch):
     def refuse(*_args, **_kwargs):
         raise AssertionError("TEST BUG: write to the real Windows User PATH (HKCU\\Environment)")
 
-    when_imported(request, "hermes_cli._launchers",
-                  lambda launchers: monkeypatch.setattr(launchers, "_register_windows_user_path", refuse))
-    when_imported(request, "hermes_cli._install_repair",
-                  lambda repair: monkeypatch.setattr(repair, "_write_user_path_raw", refuse))
+    monkeypatch.setattr("hermes_cli._launchers._register_windows_user_path", refuse)
+    monkeypatch.setattr("hermes_cli._install_repair._write_user_path_raw", refuse)
 
 
 @pytest.fixture(autouse=True)

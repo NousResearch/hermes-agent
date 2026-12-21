@@ -1,14 +1,15 @@
-"""Run a callback on a module now if it is imported, else the moment it first is.
+"""Run a callback on a module now if it is imported, else as soon as it is.
 
 Root-conftest autouse fixtures used to ``import`` every product module they patch, so each
-per-file pytest process paid for ``agent.moa_loop``, ``hermes_cli.plugins``, ``hermes_cli.voice``
-and friends even when the test file never touched them. ``when_imported`` keeps each fixture's
-reach identical without that cost: a module already in ``sys.modules`` is handed to the callback
-at once (as the eager import did), and one imported later, by the test or the code it drives, is
-handed over right after its body executes, before any importer can bind names from it.
+per-file pytest process paid for ``hermes_cli.plugins``, ``hermes_cli.voice`` and friends even
+when the test file never touched them. ``when_imported`` keeps each fixture's reach without that
+cost: a module already in ``sys.modules`` is handed to the callback at once (as the eager import
+did), and a module created later in the test, by the test or the code it drives, is handed over
+right after its body executes, before any importer can bind names from it.
 
-A pending callback fires at most once, for the first import of its name, and a per-test
-registration is withdrawn at that fixture's teardown.
+Pending callbacks are registered through the test's ``monkeypatch``, so they stay armed exactly as
+long as the patches they apply: until ``monkeypatch`` undoes them. ``importlib.reload`` does not
+re-fire them (on an eagerly imported module a reload also discarded the fixture's patch).
 """
 
 from __future__ import annotations
@@ -53,26 +54,20 @@ class _NotifyingLoader:
 
 
 class _PostImportFinder(importlib.abc.MetaPathFinder):
-    """Meta-path entry that wraps the loader of each watched name's first import."""
+    """Meta-path entry that wraps the loader of each new module created under a watched name."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._pending: dict[str, list[Callback]] = {}
+        self.lock = threading.Lock()
+        #: ``(name, token) -> (callback, once)``; per-test entries are owned by a ``monkeypatch``.
+        self.pending: dict[tuple[str, object], tuple[Callback, bool]] = {}
 
-    def add(self, name: str, callback: Callback) -> None:
-        with self._lock:
-            self._pending.setdefault(name, []).append(callback)
-
-    def discard(self, name: str, callback: Callback) -> None:
-        with self._lock:
-            callbacks = self._pending.get(name)
-            if callbacks and callback in callbacks:
-                callbacks.remove(callback)
-            if not callbacks:
-                self._pending.pop(name, None)
+    def watches(self, name: str) -> bool:
+        with self.lock:
+            return any(key[0] == name for key in self.pending)
 
     def find_spec(self, fullname, path, target=None):
-        if fullname not in self._pending:
+        # ``target`` is set only by importlib.reload: that module already got its callbacks.
+        if target is not None or not self.watches(fullname):
             return None
         for finder in sys.meta_path:
             if finder is self or not hasattr(finder, "find_spec"):
@@ -87,10 +82,14 @@ class _PostImportFinder(importlib.abc.MetaPathFinder):
         return spec
 
     def fire(self, name: str, module: ModuleType) -> None:
-        with self._lock:
-            callbacks = self._pending.pop(name, [])
-        for callback in callbacks:
-            callback(sys.modules.get(name, module))
+        with self.lock:
+            due = [(key, entry) for key, entry in self.pending.items() if key[0] == name]
+            for key, (_callback, once) in due:
+                if once:
+                    del self.pending[key]
+        module = sys.modules.get(name, module)
+        for _key, (callback, _once) in due:
+            callback(module)
 
 
 _FINDER = _PostImportFinder()
@@ -98,19 +97,21 @@ sys.meta_path.insert(0, _FINDER)
 
 
 def on_first_import(name: str, callback: Callback) -> None:
-    """Session-wide: call *callback* with module *name* now if imported, else on its first import."""
-    module = sys.modules.get(name)
-    if module is not None:
-        callback(module)
-    else:
-        _FINDER.add(name, callback)
-
-
-def when_imported(request: pytest.FixtureRequest, name: str, callback: Callback) -> None:
-    """Per-test ``on_first_import``: a callback still pending when the fixture tears down is dropped."""
+    """Session-wide, once: call *callback* with module *name* now if imported, else on its first import."""
     module = sys.modules.get(name)
     if module is not None:
         callback(module)
         return
-    _FINDER.add(name, callback)
-    request.addfinalizer(lambda: _FINDER.discard(name, callback))
+    with _FINDER.lock:
+        _FINDER.pending[(name, object())] = (callback, True)
+
+
+def when_imported(monkeypatch: pytest.MonkeyPatch, name: str, callback: Callback) -> None:
+    """Per test: patch module *name* now if imported, else each module created under that name until
+    *monkeypatch* undoes (a ``patch.dict(sys.modules)`` exit drops a module first imported inside it,
+    and the next import must be patched again). *callback* should patch through *monkeypatch*."""
+    module = sys.modules.get(name)
+    if module is not None:
+        callback(module)
+        return
+    monkeypatch.setitem(_FINDER.pending, (name, object()), (callback, False))

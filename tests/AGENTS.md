@@ -67,7 +67,7 @@ just test tests/agent/test_foo.py -k test_x             # same runner; refuses t
   env var, not `Path.home()/.hermes`.
 - **Root-conftest fixtures never import product modules.** Every test file runs in its own
   process, so an import there is paid ~9.5k times a run. Patch through
-  `when_imported(request, "<module>", fn)` (`tests/_fixtures/import_hooks.py`): it patches an
+  `when_imported(monkeypatch, "<module>", fn)` (`tests/_fixtures/import_hooks.py`): it patches an
   imported module now and an unimported one on its first import; for a pure reset use
   `sys.modules.get(...)`.
 - **Tests never reach the network.** `tests/conftest.py` refuses every lookup of a host off this

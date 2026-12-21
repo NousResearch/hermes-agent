@@ -719,9 +719,8 @@ def _emit_approval_request(sid: str, data: dict | None) -> None:
                                                     "(update the Hermes app)")
             return
         choice = str(result.get("choice") or "deny")
-        from approval.schedule_card import resolve_checked  # health: allow PLC0415 -- approval loads at first answer
         try:
-            resolve_checked(session_key, choice, resolve_all=bool(result.get("all")), request_id=request_id or None,
+            _approval_contract.resolve_checked(_approval, session_key, choice, resolve_all=bool(result.get("all")), request_id=request_id or None,
                             **_approval_contract.approval_answer(result))
         except ValueError as malformed:  # an unreadable job selection saves nothing, never "all of them"
             _approval.resolve_gateway_approval(session_key, "deny", request_id=request_id or None,

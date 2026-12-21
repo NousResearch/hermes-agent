@@ -77,7 +77,7 @@ async def test_a_batched_schedule_card_answered_canonically_saves_only_the_kept_
     import threading
     from cron import jobs as cron_jobs
     from approval import context as approval_context, gate
-    from tools.cronjob_consent import job_proposal_round
+    from tools.cronjob_turn_proposals import turn_job_proposals
     from tools.registry import registry
     import model_tools  # registers cronjob_manage
 
@@ -87,8 +87,6 @@ async def test_a_batched_schedule_card_answered_canonically_saves_only_the_kept_
     monkeypatch.setenv("HERMES_SESSION_PLATFORM", "desktop")
     first = {"action": "create", "name": "Check-in", "schedule": "in 3h", "prompt": "Remind the user to check in."}
     second = {"action": "create", "name": "Pack", "schedule": "in 5h", "prompt": "Remind the user to pack."}
-    calls = [SimpleNamespace(function=SimpleNamespace(name="cronjob_manage", arguments=json.dumps(args)))
-             for args in (first, second)]
     with storage_handle(tmp_path) as db, cron_jobs.use_cron_store(tmp_path / "cron"):
         seed_session(db, 's', 'test')
         epoch = db.runtime.begin_epoch(instance_id='current')
@@ -102,8 +100,9 @@ async def test_a_batched_schedule_card_answered_canonically_saves_only_the_kept_
         def turn():
             token = approval_context.set_current_session_key('route')
             try:
-                with job_proposal_round(calls):
+                with turn_job_proposals(SimpleNamespace(session_id='s')) as job_turn:  # one card at the turn's end
                     results.extend(json.loads(registry.dispatch("cronjob_manage", args)) for args in (first, second))
+                    job_turn.result = {"completed": True}
             finally:
                 approval_context.reset_current_session_key(token)
 
@@ -130,5 +129,5 @@ async def test_a_batched_schedule_card_answered_canonically_saves_only_the_kept_
         finally:
             gate.unregister_gateway_notify('route')
             await viewer.close()
-        assert [r.get('declined', False) for r in results] == [True, False], results
+        assert [r.get('proposed', False) for r in results] == [True, True], results
         assert [job['name'] for job in cron_jobs.load_jobs()] == ['Pack']

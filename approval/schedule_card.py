@@ -8,10 +8,7 @@ from __future__ import annotations
 
 from approval import context as approval_context
 from approval.context import _get_session_platform, _should_fall_through_to_cli_approval, get_current_session_key
-from approval.gate import (
-    _ACTION_GATE, _entry_for_request, _gateway_notify_cb, _gateway_queues, _human_decision, _lock, _presence, is_approved,
-    resolve_gateway_approval,
-)
+from approval.gate import _ACTION_GATE, _entry_for_request, _gateway_notify_cb, _human_decision, _lock, _presence, is_approved
 
 
 def pending_gateway_approvals(session_key: str, request_ids) -> list[dict]:
@@ -20,20 +17,6 @@ def pending_gateway_approvals(session_key: str, request_ids) -> list[dict]:
     with _lock:
         entries = [_entry_for_request(session_key, rid) for rid in request_ids or ()]
     return [dict(e.data) for e in entries if e is not None]
-
-
-def resolve_checked(session_key: str, choice: str, *, resolve_all: bool = False, request_id=None, **answer) -> int:
-    """``resolve_gateway_approval`` for a client's answer, refusing first (``ValueError``, nothing settled) an
-    approval whose ``include`` names a job the card does not list: never "the jobs the client never saw"."""
-    include = answer.get("include")
-    if include is not None and choice != "deny":
-        with _lock:
-            queue = _gateway_queues.get(session_key) or []
-            entry = _entry_for_request(session_key, request_id) if request_id else (queue[0] if queue else None)
-        jobs = ((entry.data or {}).get("jobs") if entry is not None else None) or ()
-        if any(not 1 <= i <= len(jobs) for i in include):
-            raise ValueError(f"this card lists jobs 1-{len(jobs)}; the answer named {sorted(include)}")
-    return resolve_gateway_approval(session_key, choice, resolve_all=resolve_all, request_id=request_id, **answer)
 
 
 SCHEDULE_PATTERN_KEY = "cron_create"

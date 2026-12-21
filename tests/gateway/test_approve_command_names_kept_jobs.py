@@ -94,10 +94,11 @@ def test_a_malformed_job_selection_from_an_app_is_refused_not_guessed(answer):
 
 
 def test_an_app_answer_naming_a_job_the_card_lacks_settles_nothing(monkeypatch):
-    from approval.schedule_card import resolve_checked
+    from approval import gate
+    from tui_gateway.contracts.approval_answer import resolve_checked
     runner, entry = _job_card(monkeypatch)
     key = runner._session_key_for_source(_event(ADMIN, "").source)
     with pytest.raises(ValueError):
-        resolve_checked(key, "once", request_id="r1", include=[1, 3])
+        resolve_checked(gate, key, "once", request_id="r1", include=[1, 3])
     assert entry.result is None
-    assert resolve_checked(key, "once", request_id="r1", include=[2]) == 1 and entry.include == [2]
+    assert resolve_checked(gate, key, "once", request_id="r1", include=[2]) == 1 and entry.include == [2]

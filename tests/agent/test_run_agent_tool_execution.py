@@ -1567,33 +1567,10 @@ class TestHandleMaxIterations:
         assert tool_ids == ["call_good", "call_bad"]
 
 
-def test_jobs_proposed_around_parallel_reads_share_one_round(agent):
-    """[create A, web_search, web_search, create B] runs as three segments (sequential, parallel,
-    sequential); both creates must see the message's one proposal round, or the user gets two cards."""
-    from tools import cronjob_consent
-
-    def create(name):
-        return _mock_tool_call(name="cronjob_manage", call_id=name, arguments=json.dumps(
-            {"action": "create", "name": name, "schedule": "in 3h", "prompt": "remind me"}))
-
-    calls = [create("A"), _mock_tool_call(name="web_search", arguments='{"q":"a"}', call_id="w1"),
-             _mock_tool_call(name="web_search", arguments='{"q":"b"}', call_id="w2"), create("B")]
-    seen = []
-
-    def dispatch(name, args, *_a, **_k):
-        if name == "cronjob_manage":
-            seen.append(cronjob_consent._round.get())
-        return "ok"
-
-    with patch("tools.calls.handle_function_call", side_effect=dispatch):
-        agent._execute_tool_calls(_mock_assistant_msg(content="", tool_calls=calls), [], "task-1")
-    assert len(seen) == 2 and seen[0] is not None and seen[0] is seen[1], seen
-
-
 def test_four_parallel_bridged_creates_share_one_card_and_an_unticked_job_never_returns(agent, tmp_path, monkeypatch):
     """Live repro (1 of 4 runs): four parallel ``tool_call`` creates in one message listed one job twice
-    on a five-row card, then each job left unticked got a card of its own. One message is one round on
-    every executor path: one card, one row per carrying call, and only the kept jobs saved."""
+    on a five-row card, then each job left unticked got a card of its own. The turn's one end card lists
+    each carrying call once, and only the kept jobs are saved."""
     from cron import jobs
     from tools import terminal_tool
     from tests.tools.test_cronjob_create_approval import _Kept
@@ -1617,8 +1594,11 @@ def test_four_parallel_bridged_creates_share_one_card_and_an_unticked_job_never_
     agent.valid_tool_names = set(agent.valid_tool_names) | {"tool_call"}
     msg = _mock_assistant_msg(content="", tool_calls=[bridged(f"c{i}", n) for i, n in enumerate(names)])
     try:
+        from tools.cronjob_turn_proposals import turn_job_proposals
         with jobs.use_cron_store(tmp_path):
-            agent._execute_tool_calls(msg, [], "task-1")
+            with turn_job_proposals(agent) as turn:
+                agent._execute_tool_calls(msg, [], "task-1")
+                turn.result = {"completed": True}
             saved = sorted(job["name"] for job in jobs.load_jobs())
     finally:
         terminal_tool.set_approval_callback(None)

@@ -5,6 +5,7 @@ The approval wait times out unanswered and the command is refused. Saving the ru
 tool result stays a refusal, a late answer to the old request is still rejected, the record cannot
 be spent twice, and the next matching command runs under the new rule without a prompt.
 """
+import sys
 import threading
 from collections import OrderedDict
 
@@ -44,6 +45,10 @@ def gateway_session(monkeypatch):
     gate._gateway_notify_cbs.clear()
     gate._permanent_approved.clear()
     gate._permanent_baseline_by_home.clear()
+    markers = sys.modules.get("approval.unverified_grants")  # absent before it existed (baseline runs)
+    if markers is not None:
+        markers.pending.clear()
+        markers.stale.clear()
 
 
 def _rpc(method, **params):
@@ -502,7 +507,7 @@ def test_unverified_write_does_not_govern_a_concurrent_check(gateway_session, mo
     status = expired_rules.save_rule(SESSION_KEY, "window")["status"]
     monkeypatch.setattr(config, "load_config", real_load)
     assert during == [(False, False)]
-    assert not any(gate._unverified_by_home.values())  # nothing stays hidden once the save settles
+    assert not any(gate.unverified.pending.values())  # nothing stays hidden once the save settles
     assert status == ("not_saved" if read_back_fails else "saved")
     with gate._lock:  # the verified save publishes the grant itself, before any later check syncs
         governing, key = gate._governing_set()
@@ -566,7 +571,7 @@ def test_overlapping_retry_keeps_its_unverified_marker(gateway_session, monkeypa
         if b_start:
             b_start[0].join(10)
     assert b_result == [True]
-    assert not any(gate._unverified_by_home.values())
+    assert not any(gate.unverified.pending.values())
     assert _keys_active(["recursive delete"]) and "recursive delete" in _saved_rules()
 
 
@@ -748,3 +753,263 @@ def test_live_always_and_expired_save_keep_both_rules(gateway_session, monkeypat
     assert results["a"]["status"] == "saved"
     assert {key_a, key_b} <= _saved_rules()
     assert gate.permanently_covers([key_a, key_b])
+
+
+def _set_rules(rules):
+    from hermes_cli import config
+    cfg = config.load_config()
+    cfg["command_allowlist"] = list(rules)
+    config.save_config(cfg)
+
+
+@pytest.mark.parametrize("confirm_read_fails", [False, True], ids=["file-readable", "file-unreadable"])
+@pytest.mark.parametrize("then", ["retry", "hand-removal"])
+def test_unconfirmed_rollback_keeps_the_rule_hidden_until_resolved(gateway_session, monkeypatch, then,
+                                                                   confirm_read_fails):
+    """The rule is written, its read-back fails and so does the rollback: the key stays on disk. Once the
+    config reads again, no check, bulk reload or coverage in this process honours that ``not_saved`` key
+    until a retry verifies it, or a read shows it removed (after which a hand-added entry counts again).
+    A grant active before, and one revoked before, keep their state."""
+    from hermes_cli import config
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    _set_rules(["kept *", "revoked *"])
+    gate.load_permanent_allowlist()
+    _set_rules(["kept *"])  # revoked by hand
+    assert gate._is_permanently_approved("kept *") and not gate._is_permanently_approved("revoked *")
+    _record(SESSION_KEY, "stuck")
+    real_load, real_save, real_readonly = config.load_config, config.save_config, config.load_config_readonly
+    loads, saves = [], []
+
+    def load_config(*args, **kwargs):
+        loads.append(1)
+        if len(loads) > 1:  # the read-back
+            raise OSError("config unreadable")
+        return real_load(*args, **kwargs)
+
+    def save_config(cfg, *args, **kwargs):
+        saves.append(1)
+        if len(saves) > 1:  # the rollback
+            raise OSError("disk full")
+        return real_save(cfg, *args, **kwargs)
+
+    def readonly(*args, **kwargs):
+        if confirm_read_fails:
+            raise OSError("config unreadable")
+        return real_readonly(*args, **kwargs)
+    monkeypatch.setattr(config, "load_config", load_config)
+    monkeypatch.setattr(config, "save_config", save_config)
+    monkeypatch.setattr(config, "load_config_readonly", readonly)
+    assert expired_rules.save_rule(SESSION_KEY, "stuck") == {"status": "not_saved"}
+    assert len(saves) == 2  # the write landed, its rollback failed
+    monkeypatch.setattr(config, "load_config", real_load)
+    monkeypatch.setattr(config, "save_config", real_save)
+    monkeypatch.setattr(config, "load_config_readonly", real_readonly)
+
+    assert "recursive delete" in _saved_rules()  # still on disk ...
+    assert _approval_check() == (False, False)  # ... and the recovered checks do not import it
+    assert _bulk_reload() == (False, False)
+    assert gate.permanently_covers(["recursive delete"]) is False
+    assert gate._is_permanently_approved("kept *") and not gate._is_permanently_approved("revoked *")
+    if then == "retry":
+        assert expired_rules.save_rule(SESSION_KEY, "stuck") == {"status": "saved", "pattern_keys": ["recursive delete"]}
+        assert _keys_active(["recursive delete"]) and gate.permanently_covers(["recursive delete"])
+        assert expired_rules.save_rule(SESSION_KEY, "stuck") == {"status": "already_saved"}
+    else:
+        _set_rules(["kept *"])  # the operator removes it: a confirmed read retires the marker
+        assert not _keys_active(["recursive delete"])
+        _set_rules(["kept *", "recursive delete"])  # a later hand edit is honoured, not poisoned
+        assert _keys_active(["recursive delete"]) and gate.permanently_covers(["recursive delete"])
+    assert not any(gate.unverified.pending.values()) and not any(gate.unverified.stale.values())
+    assert gate._is_permanently_approved("kept *") and not gate._is_permanently_approved("revoked *")
+
+
+def test_partly_saved_rule_governs_nothing_until_a_retry_saves_it(gateway_session, monkeypatch):
+    """The re-read holds only some of the keys written (``save_config`` dropped one): the save is
+    ``False`` and none of them governs, the one that did land included, until a retry writes them all."""
+    from hermes_cli import config
+    _set_rules(["kept *"])
+    gate.load_permanent_allowlist()
+    keys = ["recursive delete", "world writable"]
+    real_save = config.save_config
+
+    def drops_one(cfg, *args, **kwargs):
+        cfg = dict(cfg, command_allowlist=[k for k in cfg.get("command_allowlist") or [] if k != "world writable"])
+        return real_save(cfg, *args, **kwargs)
+    monkeypatch.setattr(config, "save_config", drops_one)
+    assert gate.save_permanent_grants(keys) is False
+    monkeypatch.setattr(config, "save_config", real_save)
+    assert "recursive delete" in _saved_rules()
+    assert _approval_check() == (False, False) and _bulk_reload() == (False, False)
+    assert gate.permanently_covers(["recursive delete"]) is False
+    assert gate._is_permanently_approved("kept *")
+    assert gate.save_permanent_grants(keys) is True
+    assert _keys_active(keys) and gate.permanently_covers(keys) and gate._is_permanently_approved("kept *")
+    assert not any(gate.unverified.stale.values())
+
+
+def _bound_to_launch_home():
+    import hermes_scope
+    from hermes_constants import get_hermes_home
+    return hermes_scope.push_state(home=str(get_hermes_home()))
+
+
+@pytest.mark.parametrize("check", [_approval_check, _bulk_reload], ids=["approval-check", "bulk-reload"])
+@pytest.mark.parametrize("writer_bound", [False, True], ids=["unscoped-writer", "explicit-writer"])
+def test_unverified_write_is_hidden_from_the_same_file_under_another_scope(gateway_session, monkeypatch,
+                                                                            writer_bound, check):
+    """The launch profile reached unscoped and the same home bound explicitly read one config file: a key
+    written but not verified under one is hidden from the other too, in both directions."""
+    from hermes_cli import config
+    real_load, real_save, loads, during = config.load_config, config.save_config, [], []
+    writer = threading.current_thread()
+
+    def load_config(*args, **kwargs):
+        if threading.current_thread() is writer:
+            loads.append(1)
+            if len(loads) > 1:
+                raise OSError("config unreadable")
+        return real_load(*args, **kwargs)
+
+    def read_in_the_other_scope():
+        if writer_bound:
+            during.append(check())
+        else:
+            with _bound_to_launch_home():
+                during.append(check())
+
+    def save_config(cfg, *args, **kwargs):
+        real_save(cfg, *args, **kwargs)
+        if not during and "recursive delete" in (cfg.get("command_allowlist") or []):
+            reader = threading.Thread(target=read_in_the_other_scope)
+            reader.start()
+            reader.join(5)
+    monkeypatch.setattr(config, "load_config", load_config)
+    monkeypatch.setattr(config, "save_config", save_config)
+    if writer_bound:
+        with _bound_to_launch_home():
+            assert gate.save_permanent_grants(["recursive delete"]) is False
+    else:
+        assert gate.save_permanent_grants(["recursive delete"]) is False
+    monkeypatch.setattr(config, "load_config", real_load)
+    assert during == [(False, False)]
+    assert "recursive delete" not in _saved_rules()
+    with _bound_to_launch_home():
+        assert not _keys_active(["recursive delete"])
+    assert not _keys_active(["recursive delete"])
+
+
+@pytest.mark.parametrize("read_back_fails", [True, False], ids=["rolled-back", "verified"])
+def test_bulk_reload_straddling_the_save_cleanup_publishes_only_its_outcome(gateway_session, monkeypatch,
+                                                                            read_back_fails):
+    """A bulk reload reads the written, unverified key and pauses; the save then fails its read-back, rolls
+    back and clears its marker; the reload resumes. It must not publish (or return) that key. Ordinary
+    checks run while it is paused. Control: after a verified save the resumed reload keeps the key."""
+    from hermes_cli import config
+    real_load, real_save, real_read = config.load_config, config.save_config, gate._read_permanent_allowlist
+    loads, read_done, release, result = [], threading.Event(), threading.Event(), []
+
+    def load_config(*args, **kwargs):
+        if threading.current_thread() is threading.main_thread():
+            loads.append(1)
+            if read_back_fails and len(loads) > 1:
+                raise OSError("config unreadable")
+        return real_load(*args, **kwargs)
+
+    def read(*args, **kwargs):
+        got = real_read(*args, **kwargs)
+        if threading.current_thread().name == "reload":
+            read_done.set()
+            assert release.wait(10)
+        return got
+
+    def save_config(cfg, *args, **kwargs):
+        real_save(cfg, *args, **kwargs)
+        if not result and "recursive delete" in (cfg.get("command_allowlist") or []):
+            result.append(threading.Thread(name="reload", target=lambda: result.append(_bulk_reload())))
+            result[0].start()
+            assert read_done.wait(10)  # the reload holds the written key, not yet published
+    monkeypatch.setattr(config, "load_config", load_config)
+    monkeypatch.setattr(config, "save_config", save_config)
+    monkeypatch.setattr(gate, "_read_permanent_allowlist", read)
+    try:
+        assert gate.save_permanent_grants(["recursive delete"]) is (not read_back_fails)
+        monkeypatch.setattr(config, "load_config", real_load)
+        assert _approval_check() == (not read_back_fails,) * 2  # not blocked behind the paused reload
+    finally:
+        release.set()
+        if result:
+            result[0].join(10)
+    assert result[1] == (not read_back_fails,) * 2
+    with gate._lock:
+        governing, key = gate._governing_set()
+        assert ("recursive delete" in governing) is (not read_back_fails)
+        assert ("recursive delete" in gate._permanent_baseline_by_home.get(key, set())) is (not read_back_fails)
+    assert ("recursive delete" in _saved_rules()) is (not read_back_fails)
+    assert _keys_active(["recursive delete"]) is (not read_back_fails)
+
+
+def _fail_read_back_and_rollback(monkeypatch):
+    """The next require_written save writes, then its read-back and its rollback both fail."""
+    from hermes_cli import config
+    real_load, real_save, loads, saves = config.load_config, config.save_config, [], []
+    writer = threading.current_thread()
+
+    def load_config(*args, **kwargs):
+        if threading.current_thread() is writer:
+            loads.append(1)
+            if len(loads) == 2:
+                raise OSError("config unreadable")
+        return real_load(*args, **kwargs)
+
+    def save_config(cfg, *args, **kwargs):
+        if threading.current_thread() is writer:
+            saves.append(1)
+            if len(saves) == 2:
+                raise OSError("disk full")
+        return real_save(cfg, *args, **kwargs)
+    monkeypatch.setattr(config, "load_config", load_config)
+    monkeypatch.setattr(config, "save_config", save_config)
+    return lambda: (monkeypatch.setattr(config, "load_config", real_load),
+                    monkeypatch.setattr(config, "save_config", real_save))
+
+
+def test_a_read_from_before_the_failed_save_does_not_confirm_its_removal(gateway_session, monkeypatch):
+    """A bulk reload reads the file before the save writes and pauses; the save then leaves its key on disk
+    unconfirmed. The reload's older read lacks the key, but it predates the write: it must not retire the
+    marker, so the next check still asks."""
+    real_read, read_done, release, result = gate._read_permanent_allowlist, threading.Event(), threading.Event(), []
+
+    def read(*args, **kwargs):
+        got = real_read(*args, **kwargs)
+        if threading.current_thread().name == "reload":
+            read_done.set()
+            assert release.wait(10)
+        return got
+    monkeypatch.setattr(gate, "_read_permanent_allowlist", read)
+    reload = threading.Thread(name="reload", target=lambda: result.append(_bulk_reload()))
+    reload.start()
+    try:
+        assert read_done.wait(10)
+        restore = _fail_read_back_and_rollback(monkeypatch)
+        assert gate.save_permanent_grants(["recursive delete"]) is False
+        restore()
+    finally:
+        release.set()
+        reload.join(10)
+    assert result == [(False, False)]
+    assert "recursive delete" in _saved_rules()
+    assert _approval_check() == (False, False) and _bulk_reload() == (False, False)
+
+
+def test_a_live_always_for_an_unconfirmed_key_saves_it_and_a_hand_removal_revokes_it(gateway_session, monkeypatch):
+    """A failed save left its key on disk, hidden. A person then answers Always for that key: that is a saved
+    rule now (already on disk), not a poisoned one, and it stays a file grant, so removing it by hand revokes it."""
+    restore = _fail_read_back_and_rollback(monkeypatch)
+    assert gate.save_permanent_grants(["recursive delete"]) is False
+    restore()
+    assert "recursive delete" in _saved_rules() and _approval_check() == (False, False)
+    gate._persist_choice("chat-b", "always", ["recursive delete"])
+    assert _keys_active(["recursive delete"]) and gate.permanently_covers(["recursive delete"])
+    assert not any(gate.unverified.stale.values())
+    _set_rules([k for k in _saved_rules() if k != "recursive delete"])
+    assert not _keys_active(["recursive delete"])

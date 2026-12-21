@@ -423,6 +423,7 @@ def _reset_approval_state() -> None:
         ("approval.clarify_gateway", ("_entries", "_session_index")),
         ("approval.slash_confirm", ("_pending",)),
         ("approval.human_wait", ("_human_wait_states",)),
+        ("approval.unverified_grants", ("pending", "stale")),
     ):
         mod = sys.modules.get(mod_name)
         if mod is None:

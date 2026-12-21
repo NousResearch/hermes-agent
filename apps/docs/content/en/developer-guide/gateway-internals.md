@@ -498,6 +498,10 @@ queries the actual task XML, principal, and installed launcher.
 - `profile_mismatch`: the installed service selects a different home or agent.
   Inspect the selected service's `HERMES_HOME` and command-line agent selector;
   use the matching agent or explicitly repair the service configuration.
+- `service_disabled`: on macOS, a launchd override can disable an installed
+  LaunchAgent even when its plist looks enabled. To restore login startup,
+  run the `launchctl enable` command in `detail` and retry. To keep login
+  startup off, run `hermes gateway run` in a terminal for the same agent.
 - `service_account_mismatch`: the service belongs to another account. Run the
   client as that account, or explicitly configure a service for the intended user.
 - `service_identity_unverified`: the manager did not expose enough identity data,

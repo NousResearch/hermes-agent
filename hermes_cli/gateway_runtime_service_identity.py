@@ -327,6 +327,15 @@ def verify_launchd_loaded(output: str, home: Path, *, uid: int, username: str) -
     _verify_launchd_argv(argv, home)
 
 
+def launchd_label_disabled(output: str, label: str) -> bool:
+    """Match the exact job in launchctl print-disabled (current and legacy output)."""
+    for line in output.splitlines():
+        name, _, state = line.partition("=>")
+        if name.strip() == f'"{label}"':
+            return state.strip() in {"disabled", "true"}
+    return False
+
+
 def verify_launchd_plist(definition: dict, label: str, home: Path) -> None:
     if definition.get("Label") != label:
         _unverified("the plist Label differs")

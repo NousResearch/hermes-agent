@@ -193,9 +193,8 @@ def _launchd_login_enabled(gw) -> bool:
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip() or f"exit status {result.returncode}"
         raise RuntimeError(f"launchctl print-disabled failed: {detail}")
-    label = f'"{gw.get_launchd_label()}"'
-    line = next((ln for ln in (result.stdout or "").splitlines() if label in ln), "")
-    return not ("=> disabled" in line or "=> true" in line)
+    from hermes_cli.gateway_runtime_service_identity import launchd_label_disabled
+    return not launchd_label_disabled(result.stdout or "", gw.get_launchd_label())
 
 
 def service_enabled(backend: str | None, *, system: bool | None = None) -> bool:

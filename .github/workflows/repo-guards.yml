@@ -183,6 +183,25 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/check_codeql_trusted_functions.py
 
+      # Test-level flake quarantine manifest (scripts/ci/quarantined_tests.json, CODEOWNERS-reviewed):
+      # validates schema, verifies every referenced test file still exists, and enforces the 14-day
+      # SLA so quarantined tests cannot silently rot. Local: `just check-quarantine`.
+      - name: Validate test quarantine manifest and SLA
+        id: quarantine-manifest
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/check_quarantine_manifest.py
+
+      - name: Upload review status artifact (quarantine manifest)
+        if: always() && steps.quarantine-manifest.outcome != 'skipped'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: review-status-quarantine-manifest
+          path: ${{ runner.temp }}/review-status/quarantine-manifest/review-status.json
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: ignore
+
       # ── Pull requests: unrelated histories ────────────────────────────────────────────────
 
       # PR #25045 was merged from a branch disconnected from main's history; GitHub's merge UI

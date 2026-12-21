@@ -186,10 +186,31 @@ jobs:
         # is a broken build, not a flake: it fails without the re-run.
         run: |
           set -uo pipefail
+          # Explicit spec reruns diagnose the requested tests, even quarantined ones.
+          quarantine_args=()
+          if [ -z "$REQUESTED_SPECS" ]; then
+            mapfile -t quarantine_args < <(python3 ../../scripts/ci/test_quarantine.py playwright-args --suite desktop-core-e2e --mode blocking)
+          fi
           run() { xvfb-run -a --server-args="-screen 0 1280x1024x24" \
-            pnpm exec playwright test -c e2e/core/playwright.config.ts "$@"; }
+            pnpm exec playwright test -c e2e/core/playwright.config.ts \
+              --reporter=list,./e2e/fail-now-reporter.ts,html,json "${quarantine_args[@]}" "$@"; }
           # shellcheck disable=SC2086  # the list is space-separated spec paths
           run $SPECS && exit 0
+          # A shard may contain only quarantined cases. Accept an empty run only
+          # when Playwright found no other errors and the inverse selection exists.
+          if [ "${#quarantine_args[@]}" -gt 0 ] && python3 -c '
+          import json, sys
+          report = json.load(open(sys.argv[1]))
+          errors = report["errors"]
+          sys.exit(not (not report["suites"] and len(errors) == 1 and
+                        errors[0]["message"].splitlines()[0] == "Error: No tests found."))
+          ' "$PLAYWRIGHT_JSON_OUTPUT_NAME"; then
+            # shellcheck disable=SC2086  # same spec paths as the blocking command
+            pnpm exec playwright test -c e2e/core/playwright.config.ts --list --reporter=list \
+              --grep "${quarantine_args[1]}" $SPECS || exit 1
+            echo "All tests in this shard are quarantined."
+            exit 0
+          fi
           failed=$(node -e 'try { console.log(require("./test-results/core/.last-run.json").failedTests.length) } catch { console.log(-1) }')
           if [ "$failed" -lt 1 ] || [ "$failed" -ge 5 ]; then
             echo "::error::first attempt failed $failed test(s) (or did not record them); no single-spec re-run"
@@ -197,7 +218,8 @@ jobs:
           fi
           cp -r test-results/core test-results/core-attempt-1
           echo "re-running the $failed failed test(s) alone"
-          run $SPECS --last-failed || exit 1
+          # The watchdog needs both attempts to distinguish a healed retry from a clean run.
+          PLAYWRIGHT_JSON_OUTPUT_NAME="${PLAYWRIGHT_JSON_OUTPUT_NAME%.json}-retry.json" run $SPECS --last-failed || exit 1
           node -e 'for (const t of require("./test-results/core-attempt-1/.last-run.json").failedTests) console.log(t)' |
             while read -r id; do
               echo "::warning title=FLAKY desktop core test::$id failed once and passed when re-run alone (first attempt under test-results/core-attempt-1)"
@@ -207,10 +229,43 @@ jobs:
           echo "flaky=true" >> "$GITHUB_OUTPUT"
         env:
           SPECS: ${{ steps.specs.outputs.list }}
+          REQUESTED_SPECS: ${{ inputs.specs }}
           CI: 'true'
           HERMES_E2E_PYTHON: ${{ steps.pm.outputs.python-path }}
           # The pack step above ran: a missing release/linux-unpacked is a failure, not a skip.
           HERMES_E2E_REQUIRE_PACKAGED: '1'
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/core
+          PLAYWRIGHT_HTML_OPEN: never
+          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ runner.temp }}/desktop-core-e2e-shard-${{ matrix.shard }}.json
+          OPENROUTER_API_KEY: ''
+          OPENAI_API_KEY: ''
+          NOUS_API_KEY: ''
+          ANTHROPIC_API_KEY: ''
+
+      - name: Run quarantined Desktop core E2E tests (non-blocking)
+        if: ${{ !cancelled() && matrix.shard == 1 && inputs.specs == '' && (steps.run.outcome == 'success' || steps.run.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 15
+        working-directory: apps/desktop
+        run: |
+          QUARANTINE_ARGS=()
+          while IFS= read -r arg; do
+            [ -n "$arg" ] && QUARANTINE_ARGS+=("$arg")
+          done < <(python3 ../../scripts/ci/test_quarantine.py playwright-args --suite desktop-core-e2e --mode quarantine)
+          if [ "${#QUARANTINE_ARGS[@]}" -eq 0 ]; then
+            echo "No quarantined desktop-core-e2e tests; skipping quarantine pass."
+            exit 0
+          fi
+          xvfb-run -a --server-args="-screen 0 1280x1024x24" \
+            pnpm exec playwright test -c e2e/core/playwright.config.ts \
+              --reporter=list,./e2e/fail-now-reporter.ts,json \
+              --output=test-results/core-quarantine \
+              "${QUARANTINE_ARGS[@]}"
+        env:
+          CI: 'true'
+          HERMES_E2E_PYTHON: ${{ steps.pm.outputs.python-path }}
+          HERMES_E2E_REQUIRE_PACKAGED: '1'
+          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ runner.temp }}/desktop-core-e2e-quarantine.json
           OPENROUTER_API_KEY: ''
           OPENAI_API_KEY: ''
           NOUS_API_KEY: ''
@@ -225,6 +280,17 @@ jobs:
             apps/desktop/test-results/core
             apps/desktop/test-results/core-attempt-1
             apps/desktop/playwright-report/core
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: ignore
+
+      - name: Upload flake telemetry reports
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flake-report-desktop-core-e2e-${{ inputs.commit || github.sha }}-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/desktop-core-e2e-*.json
           retention-days: 14
           overwrite: true
           if-no-files-found: ignore

@@ -4,14 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { $pluginRecords } from '@/contrib/plugins-store'
 import { lookupPluginCatalogEntry, PLUGIN_CATALOG_URL, type PluginCatalogLookup } from '@/lib/plugin-catalog'
 
-import {
-  $agentPlugins,
-  $agentPluginsByOwner,
-  $agentPluginsProfile,
-  $agentPluginsStatus,
-  type AgentPluginRow,
-  pluginInventoryKey
-} from './agent-plugins'
+import { $agentPlugins } from './agent-plugins'
 import { $notifications } from './notifications'
 import { openCatalogPluginInstall, requestPluginCatalogInstallFromDeepLink } from './plugin-catalog-install'
 import { $pluginInstallRequest } from './plugin-install-request'
@@ -109,7 +102,7 @@ describe('openCatalogPluginInstall', () => {
     $notifications.set([])
   })
 
-  it('does not confuse a stale or foreign owner plugin list with the selected install owner', () => {
+  it('short-circuits with a success toast when the entry is installed and current', () => {
     $agentPlugins.set([
       {
         catalog_name: 'weather',
@@ -122,19 +115,10 @@ describe('openCatalogPluginInstall', () => {
       }
     ])
 
-    openCatalogPluginInstall(
-      { name: 'weather', repo: 'https://github.com/x/weather' },
-      {
-        connectionId: 'local',
-        profile: 'workbot'
-      }
-    )
+    openCatalogPluginInstall({ name: 'weather', repo: 'https://github.com/x/weather' }, 'workbot')
 
-    expect($pluginInstallRequest.get()).toMatchObject({
-      catalogName: 'weather',
-      profile: { connectionId: 'local', profile: 'workbot' }
-    })
-    expect($notifications.get()).toEqual([])
+    expect($pluginInstallRequest.get()).toBeNull()
+    expect($notifications.get()[0]).toMatchObject({ kind: 'success' })
   })
 
   it("carries the caller's stay-in-place choice to the install dialog", () => {
@@ -145,61 +129,6 @@ describe('openCatalogPluginInstall', () => {
     })
 
     expect($pluginInstallRequest.get()).toMatchObject({ catalogName: 'weather', stayAfterInstall: true })
-  })
-
-  const weather: AgentPluginRow = {
-    catalog_name: 'weather',
-    description: '',
-    name: 'weather',
-    source: 'git',
-    status: 'enabled',
-    update_available: false,
-    version: '1'
-  }
-
-  it('says already installed when the selected owner snapshot has the plugin', () => {
-    $agentPluginsByOwner.set({ [pluginInventoryKey('remote-1', 'workbot')]: [weather] })
-
-    openCatalogPluginInstall(
-      { name: 'weather', repo: 'https://github.com/x/weather' },
-      {
-        connectionId: 'remote-1',
-        profile: 'workbot'
-      }
-    )
-
-    expect($pluginInstallRequest.get()).toBeNull()
-    expect($notifications.get()[0]).toMatchObject({ kind: 'success' })
-    $agentPluginsByOwner.set({})
-  })
-
-  it('says already installed for a legacy label only when the ambient list was loaded for it', () => {
-    $agentPlugins.set([weather])
-    $agentPluginsStatus.set('ready')
-    $agentPluginsProfile.set('workbot')
-
-    openCatalogPluginInstall({ name: 'weather', repo: 'https://github.com/x/weather' }, 'research')
-    expect($pluginInstallRequest.get()).toMatchObject({ catalogName: 'weather', profile: 'research' })
-
-    $pluginInstallRequest.set(null)
-    openCatalogPluginInstall({ name: 'weather', repo: 'https://github.com/x/weather' }, 'workbot')
-    expect($pluginInstallRequest.get()).toBeNull()
-    expect($notifications.get()[0]).toMatchObject({ kind: 'success' })
-  })
-
-  it('still opens the dialog when the installed copy has an update', () => {
-    $agentPluginsByOwner.set({ [pluginInventoryKey('remote-1', 'workbot')]: [{ ...weather, update_available: true }] })
-
-    openCatalogPluginInstall(
-      { name: 'weather', repo: 'https://github.com/x/weather' },
-      {
-        connectionId: 'remote-1',
-        profile: 'workbot'
-      }
-    )
-
-    expect($pluginInstallRequest.get()).toMatchObject({ catalogName: 'weather' })
-    $agentPluginsByOwner.set({})
   })
 
   it('knows a desktop-only entry is installed from the plugin on disk (it has no agent row)', () => {

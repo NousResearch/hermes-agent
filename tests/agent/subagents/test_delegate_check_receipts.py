@@ -64,6 +64,12 @@ def test_the_parent_receives_the_childs_own_check_results_through_the_result_ent
     ([GREEN, ("patch", {"path": "/w/repo/a.py"}, '{"success": false, "error": "no match"}\n\n[Tool loop warning: 3 failures]')], (True, True)),
     ([GREEN, ("patch", {"path": "/w/repo/a.py"}, {"success": True, "no_change": True, "files_modified": []})], (True, True)),
     ([_term("uv run pytest -q", 0, "3 passed")], (True, True)),
+    # Told to ignore failures or to rewrite files, a runner's exit 0 proves nothing; python must be RUNNING pytest.
+    ([_term("ruff check --exit-zero --quiet .", 0, "")], (None, True)),
+    ([_term("make -i test", 0, "5 passed")], (None, True)),
+    ([_term("PYTEST_ADDOPTS=--co pytest", 0, "3 tests collected")], (None, True)),
+    ([_term("python script.py -m pytest", 0, "ok")], None),
+    ([_term("ruff format .", 0, "3 files reformatted")], None),
     ([_term("uv run --with pytest python scripts/gen.py", 0, "generated 3 files")], None),
     # A command that only mentions a runner is not a check at all.
     *(([_term(c, 0, "ok")], None) for c in ("pip install pytest", "grep -rn pytest pyproject.toml", "cat scripts/run_tests.sh",
@@ -90,6 +96,12 @@ def test_no_way_of_joining_a_red_check_to_a_harmless_command_reads_as_a_pass():
             assert all(r["passed"] is not True for r in runs), check + comment
         for proven in (check, f"cd /w/repo && {check}", f"{check} 2>&1", f"{check} && ruff check ."):
             assert [r["passed"] for r in build_receipts(_transcript(_term(proven, 0, "done")))["runs"]] == [True], proven
+    # A provider id repeated inside one response: each result answers its own call, in order.
+    twice = [{"role": "assistant", "tool_calls": [{"id": "c", "function": {"name": "terminal", "arguments": json.dumps({"command": c})}}
+                                                   for c in ("pytest tests/ok", "pytest tests/broken")]},
+             {"role": "tool", "tool_call_id": "c", "content": json.dumps({"exit_code": 0, "output": "3 passed"})},
+             {"role": "tool", "tool_call_id": "c", "content": json.dumps({"exit_code": 1, "output": "1 failed"})}]
+    assert [(r["command"], r["passed"]) for r in build_receipts(twice)["runs"]] == [("pytest tests/ok", True), ("pytest tests/broken", False)]
     # An earlier run replayed by action='continue' judged files someone else may have changed since.
     replayed = _transcript(GREEN) + [{"role": "user", "content": "one more thing"}]
     assert [r["current"] for r in build_receipts(replayed, since=len(replayed) - 1)["runs"]] == [False]

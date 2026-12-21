@@ -362,8 +362,9 @@ def test_connect_phase_scopes_the_rate_limit_to_the_failing_request() -> None:
 
 
 def test_retry_after_wait_ends_when_config_points_the_server_elsewhere(monkeypatch) -> None:
-    """The Retry-After belongs to the endpoint that sent it: a reload after the URL changed reconnects
-    at once; a reload with the same definition keeps waiting."""
+    """The Retry-After belongs to the endpoint that sent it. A parked server whose URL changed revives on
+    the first reconnect (the one ``_park`` consumed), and a URL change during the wait ends it on the next
+    signal; an unchanged definition keeps waiting through a reconnect signal."""
     import asyncio
 
     from tools.mcp import transport as mcp_config
@@ -372,18 +373,42 @@ def test_retry_after_wait_ends_when_config_points_the_server_elsewhere(monkeypat
     entry = {"url": "https://old.example/mcp"}
     monkeypatch.setattr(mcp_config, "_load_mcp_config", lambda: {"throttled": dict(entry)})
 
-    async def waited(new_url: str) -> float:
+    def throttled_server(wait: float) -> MCPServerTask:
         server = MCPServerTask("throttled")
         server._config = {"url": "https://old.example/mcp"}
-        server._rate_limit = {"status": 429, "retry_at": time.monotonic() + 1.5}
-        entry["url"] = new_url
+        server._rate_limit = {"status": 429, "retry_at": time.monotonic() + wait}
+        return server
+
+    async def parked_revival() -> float:
+        server = throttled_server(60.0)
+        entry["url"] = "https://new.example/mcp"
+        asyncio.get_running_loop().call_later(0.2, server._reconnect_event.set)
+        started = time.monotonic()
+        assert not await server._park("after a rate-limited initial connection")
+        return time.monotonic() - started
+
+    async def changed_mid_wait() -> float:
+        server = throttled_server(60.0)
+        entry["url"] = "https://old.example/mcp"
+        loop = asyncio.get_running_loop()
+        loop.call_later(0.2, server._reconnect_event.set)  # same definition: keeps waiting
+        loop.call_later(0.4, lambda: entry.update(url="https://new.example/mcp"))
+        loop.call_later(0.6, server._reconnect_event.set)
+        started = time.monotonic()
+        assert await server._wait_out_rate_limit() and server._rate_limit is None
+        return time.monotonic() - started
+
+    async def unchanged() -> float:
+        server = throttled_server(2.5)
+        entry["url"] = "https://old.example/mcp"
         asyncio.get_running_loop().call_later(0.2, server._reconnect_event.set)
         started = time.monotonic()
         assert await server._wait_out_rate_limit()
         return time.monotonic() - started
 
-    assert asyncio.run(waited("https://new.example/mcp")) < 1.0
-    assert asyncio.run(waited("https://old.example/mcp")) >= 1.4
+    assert asyncio.run(parked_revival()) < 30.0
+    assert asyncio.run(changed_mid_wait()) < 30.0
+    assert asyncio.run(unchanged()) >= 2.4
 
 
 def test_http_401_parks_header_auth_server_and_reports_status(hermes_home) -> None:

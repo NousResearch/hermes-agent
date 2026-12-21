@@ -69,7 +69,11 @@ into the same queue, filter and triage as pulled ones; a message pushed and late
 once. A pushed Calendar change names only the event, so Hermes reads that event and queues the same
 revision the pull would; if the read fails, the pull picks it up. A gateway without event push answers
 404 and Hermes keeps pulling, with nothing to set up; once push becomes available, the next check
-offers it the account (at most hourly). Pulling continues either way, so push only makes changes
+offers it the account (at most hourly). If the gateway is busy clearing the account's earlier
+notifications it is asked again shortly; if it reports the connection inactive (reconnected) or a
+notification it did not create on the account, Hermes does not ask again until you turn watching on
+again. In every one of these cases the account is still pulled, and `hermes awareness status` never
+shows push for it. Pulling continues either way, so push only makes changes
 arrive sooner. A pushed change never starts a turn by itself: it waits for triage and the wake limits
 like any other.
 

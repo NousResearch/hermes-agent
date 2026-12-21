@@ -59,6 +59,7 @@ from agent.subagents.toolsets import (
 from agent.subagents.results import (
     _apply_summary_budget, _build_child_preserving_parent_tools, _run_child_lifecycle, _summarize_tool_arguments,
 )
+from awareness.outward import mark_delegate
 from tools.registry import tool_error
 
 _ROLES = frozenset({"leaf", "orchestrator"})
@@ -390,7 +391,6 @@ def _build_child_agent(
         from agent.subagents.sessions import SUBAGENT_ID_KEY
         child._session_init_model_config["_delegate_from"] = parent_sid
         child._session_init_model_config[SUBAGENT_ID_KEY] = subagent_id
-        from awareness.outward import mark_delegate
         mark_delegate(child._session_init_model_config)  # works over the parent's watched mail: asks before outward
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
     child._delegate_resume = {  # for action='continue'

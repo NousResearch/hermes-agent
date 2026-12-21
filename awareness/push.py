@@ -140,12 +140,26 @@ def _mirrored_key(key: str) -> str:
     return f"portal_watch:{key}"
 
 
+# What a PUT answered that is not a watch, and when it is worth asking again (None: not until the user
+# chooses to watch again). Polling covers the account in every case; push is never claimed.
+_NOT_WATCHED_RETRY: dict[str, Optional[timedelta]] = {
+    "watch_busy": timedelta(seconds=30),  # the Portal is clearing the account's old triggers: shortly
+    "watch_unsupported": timedelta(days=1),  # no push triggers for this app
+    "connection_inactive": None,  # retired at the Portal (a reconnect): only the user's new watch
+    "watch_conflict": None,  # a trigger the gateway did not create is on the account
+    "connector_not_allowed": None,
+}
+_OFF_RETRY = timedelta(hours=1)  # 404: event push is off on this gateway, or the route is new
+
+
 def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
     """Tell the Portal the user's watch choice for an id-keyed hosted account. Returns how the
-    gateway will push (``"webhook"``/``"poll"``) when it now watches, else None: no event push
-    there (404), no push triggers for this app (409), or not signed in. Pulling covers all of those.
-    A watch the Portal took is remembered per account key, so a key it never took (the feature was
-    off when the user chose) is offered again (:func:`ensure_mirrored`). Turning a watch off is
+    gateway will push (``"webhook"``/``"poll"``) only when it answered that it now watches, else None
+    and the account stays covered by its pull alone: push off (404, offered again hourly), the
+    Portal busy clearing old triggers (409 ``watch_busy``, offered again after its wait), no push for
+    the app, a retired connection (409 ``connection_inactive``: a reconnect needs the user's new
+    watch), a foreign trigger on the account (409 ``watch_conflict``), or not signed in. When it is
+    offered again is kept per account (:func:`ensure_mirrored`). Turning a watch off is
     :func:`withdraw_watch`, which keeps retrying until the Portal confirms."""
     from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
 
@@ -154,17 +168,24 @@ def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
         return None
     if account.app not in _SHAPES or not account.connection_id:
         return None  # the Portal pushes only these apps' changes; any other is pulled or checked in on
-
-    write_state(_tried_key(account.key), _hermes_now().isoformat())
+    now = _hermes_now()
     try:
         response = _client().watch_account(account.connection_id, on=True)
     except ToolGatewayError as exc:
-        logger.debug("awareness: gateway watch on for %s: %s", account.key, exc)
-        if not (isinstance(exc, GatewayAuthError) or (isinstance(exc, GatewayUnavailable) and exc.status in (404, 409))):
+        logger.info("awareness: the Portal does not push %s (%s); it is pulled", account.key, exc.code)
+        if exc.code in _NOT_WATCHED_RETRY:
+            wait = _NOT_WATCHED_RETRY[exc.code]
+            write_state(_tried_key(account.key), (now + wait).isoformat() if wait is not None else _NEVER)
+        elif isinstance(exc, (GatewayAuthError, GatewayUnavailable)):
+            write_state(_tried_key(account.key), (now + _OFF_RETRY).isoformat())
+        else:
             # It may have reached the gateway (a timeout, a 5xx): withdrawing must ask it later.
             write_state(_mirrored_key(account.key), _MAYBE)
+            write_state(_tried_key(account.key), (now + _OFF_RETRY).isoformat())
         return None
+    delete_state(_tried_key(account.key))
     if not response["watched"]:
+        write_state(_tried_key(account.key), (now + _OFF_RETRY).isoformat())
         return None
     mode = ",".join(sorted({str(t["type"]) for t in response["triggers"]})) or None
     if mode:
@@ -269,21 +290,21 @@ def _tried_key(key: str) -> str:
     return f"portal_watch_tried:{key}"
 
 
-# A watch the Portal has not taken is offered again at most this often (one PUT per account).
-_RETRY_MIRROR = timedelta(hours=1)
+_NEVER = "never"  # offered again only on the user's own new watch
 
 
 def ensure_mirrored(account: WatchAccount) -> Optional[str]:
-    """Offer the Portal a watch it does not hold yet: event push switched on after the user chose to
-    watch, or a reconnect that gave the same account a new connection id. Only the consented
-    account's own id is ever sent, at most once per ``_RETRY_MIRROR``; None when nothing was sent."""
+    """Offer the Portal a watch it does not hold yet, once its last answer's wait has passed (event
+    push switched on after the user chose to watch, the Portal no longer busy). Only the consented
+    account's own id is ever sent; an answer that needs the user's new choice (a retired connection, a
+    foreign trigger) is never retried here. None when nothing was sent."""
     from datetime import datetime
 
     held = read_state(_mirrored_key(account.key))
     if account.app not in _SHAPES or not account.connection_id or (held is not None and held[0] != _MAYBE):
         return None
     tried = read_state(_tried_key(account.key))
-    if tried is not None and _hermes_now() - datetime.fromisoformat(tried[0]) < _RETRY_MIRROR:
+    if tried is not None and (tried[0] == _NEVER or _hermes_now() < datetime.fromisoformat(tried[0])):
         return None
     return mirror_watch(account, True)
 

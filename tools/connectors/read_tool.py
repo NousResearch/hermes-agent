@@ -21,6 +21,7 @@ from awareness.accounts import AccountGone, readable
 from awareness.consent import WatchAccount, watched_accounts
 from awareness.pull import note_read
 from awareness.sender_checks import label_read
+from awareness.watch_jobs import running_watches
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest, error_payload, raise_failure
 from tools.connectors.reads import connector_read
 
@@ -56,8 +57,6 @@ def _watched_for(request: ReadRequest) -> tuple[Optional[WatchAccount], Optional
     asking for another server or account could move data out. A hosted account is matched by its
     connection, resolved the way every awareness read is (``awareness.accounts.readable``): the name in
     the request must be the one that connection carries now and reach only it."""
-    from awareness.watch_jobs import running_watches
-
     running = running_watches()
     watched = [a for a in watched_accounts() if a.key in running]
     if request.mcp:

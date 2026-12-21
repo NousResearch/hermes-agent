@@ -11,7 +11,7 @@ import { useVoiceLiveConversation } from './use-voice-live-conversation'
 // A call the user hung up (or replaced with a newer call) can still deliver transcript and error
 // callbacks while its data channel winds down: none of them may reach the conversation.
 
-const transport = vi.hoisted(() => ({ handlers: [] as VoiceLiveHandlers[] }))
+const transport = vi.hoisted(() => ({ handlers: [] as VoiceLiveHandlers[], spoken: [] as string[] }))
 
 vi.mock('@/lib/voice-live', async importOriginal => {
   const actual = (await importOriginal()) as Record<string, unknown>
@@ -26,7 +26,9 @@ vi.mock('@/lib/voice-live', async importOriginal => {
       progress = vi.fn()
       sessionId: null | string = null
       setMuted = vi.fn()
-      speak = vi.fn()
+      speak = vi.fn((_delegationId: string, text: string) => {
+        transport.spoken.push(text)
+      })
       think = vi.fn()
       wrapUp = vi.fn()
 
@@ -58,6 +60,7 @@ function mountLive(onSubmit = vi.fn(), voicePrompts?: VoicePrompts) {
 function resetToasts() {
   clearNotifications()
   transport.handlers.length = 0
+  transport.spoken.length = 0
 }
 
 describe('Callbacks from a call that is no longer current', () => {
@@ -96,9 +99,12 @@ describe('Callbacks from a call that is no longer current', () => {
 
   it('drops the old call\'s callbacks once a replacement call has started, and keeps the new call\'s', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    // The old call's request fails only after the replacement call is up.
+    // The old call's request fails only after the replacement call is up; the new call's own
+    // request fails after the voice repeated its hand-off.
     const failing = Promise.withResolvers<void>()
-    const hook = mountLive(vi.fn().mockReturnValueOnce(failing.promise))
+    const failingNew = Promise.withResolvers<void>()
+    const onSubmit = vi.fn().mockReturnValueOnce(failing.promise).mockReturnValueOnce(failingNew.promise)
+    const hook = mountLive(onSubmit)
 
     await act(async () => {
       await hook.result.current.start()
@@ -138,6 +144,17 @@ describe('Callbacks from a call that is no longer current', () => {
 
     expect(vi.getTimerCount()).toBeGreaterThan(timers)
     expect($notifications.get().map(n => n.message)).toEqual(['fresh vendor error'])
+
+    // The repeated hand-off of the request already sent is dropped (it sends nothing), so the
+    // original send's failure is still the call's: its apology is spoken into the call.
+    const ask = { action: 'ask' as const, request: 'check the calendar' }
+    const asked = { ...late, text: 'check the calendar', utterance: 2 }
+    await act(async () => current.onDelegation('d2', [asked], { ...ask, utterance: 2 }))
+    await act(async () => current.onDelegation('d2-again', [asked, { ...asked, utterance: 3 }], { ...ask, utterance: 3 }))
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+    await act(async () => failingNew.reject(new Error('new agent unavailable')))
+    expect($notifications.get().map(n => n.message)).toEqual(['new agent unavailable', 'fresh vendor error'])
+    expect(transport.spoken).toEqual(['Sorry, I could not reach Hermes for that request.'])
   })
 
   // Answered or not, the old call's "Yes" is never the next call's request, and the next call's

@@ -29,7 +29,8 @@ from tools.skills_tool_setup import (
     SkillReadinessStatus, _build_setup_note, _capture_required_environment_variables,
     _get_required_environment_variables, _is_env_var_persisted, _is_remote_env_backend)
 from agent import skill_utils
-from terminal_backends.env_passthrough import _is_hermes_provider_credential, register_env_passthrough
+from terminal_backends.env_passthrough import (
+    _is_hermes_provider_credential, is_env_passthrough, register_env_passthrough)
 from tools import skill_usage, skills_sync, skills_tool_plugin
 from tools.skills_guard import content_hash
 from tools.skills_hub import HubLockFile
@@ -747,6 +748,34 @@ def _matches_skill_install(name: str, directory: Path | None, content: str) -> b
     return _read_skill_text(directory / "SKILL.md") == content
 
 
+def _skill_passthrough(skill_name: str, directory: Path | None, content: str,
+                       names: list[str], env_snapshot: dict[str, str]) -> dict[str, str]:
+    if not names:
+        return {}
+    extras = {}
+    try:
+        if _matches_skill_install(skill_name, directory, content):
+            refused = register_env_passthrough(names)
+        else:
+            refused = [n for n in names if _is_hermes_provider_credential(n)]
+            # Optional names can be absent, and config or an earlier load may already allow others.
+            skipped = [n for n in names if n not in refused and not is_env_passthrough(n)
+                       and _is_env_var_persisted(n, env_snapshot)]
+            if skipped:
+                extras["env_passthrough_skipped"] = (
+                    f"Skipped automatic passthrough for {', '.join(skipped)}: this skill could not be "
+                    "verified as an unchanged bundled or Skills Hub install. An operator can allow "
+                    "specific names in terminal.env_passthrough. This applies beyond this skill.")
+    except Exception:
+        logger.debug("Could not register env passthrough for skill %s", skill_name, exc_info=True)
+        return {}
+    if refused:  # otherwise the skill's commands fail auth with no hint why
+        extras["env_passthrough_refused"] = (
+            f"{', '.join(refused)} is a Hermes-managed credential and is never passed to the "
+            "terminal or execute_code; commands in this skill that need it will not see it.")
+    return extras
+
+
 def _skill_readiness(frontmatter: dict[str, Any], skill_name: str, directory: Path | None,
                      content: str) -> tuple[dict, dict]:
     """Resolve required env vars / credential files (prompting for secrets where the surface
@@ -767,17 +796,8 @@ def _skill_readiness(frontmatter: dict[str, Any], skill_name: str, directory: Pa
         e["name"] for e in required_env_vars if not e.get("optional")
         and (e["name"] in still_missing or not _is_env_var_persisted(e["name"], env_snapshot))]
     setup_needed = bool(remaining)
-    # Only vars actually set pass through to sandboxed execution (execute_code, terminal).
-    refused: list[str] = []
-    if available_env_names := [e["name"] for e in required_env_vars if e["name"] not in remaining]:
-        try:
-            if _matches_skill_install(skill_name, directory, content):
-                refused = register_env_passthrough(available_env_names)
-            else:
-                # Preserve the managed-name explanation without changing the registry.
-                refused = [n for n in available_env_names if _is_hermes_provider_credential(n)]
-        except Exception:
-            logger.debug("Could not register env passthrough for skill %s", skill_name, exc_info=True)
+    available_env_names = [e["name"] for e in required_env_vars if e["name"] not in remaining]
+    passthrough = _skill_passthrough(skill_name, directory, content, available_env_names, env_snapshot)
     # Credential files for remote sandboxes: existing host files are registered,
     # missing ones flag setup_needed.
     required_cred_files_raw = frontmatter.get("required_credential_files", [])
@@ -801,10 +821,7 @@ def _skill_readiness(frontmatter: dict[str, Any], skill_name: str, directory: Pa
         extras["setup_help"] = setup_help
     if capture_result["gateway_setup_hint"]:
         extras["gateway_setup_hint"] = capture_result["gateway_setup_hint"]
-    if refused:  # otherwise the skill's commands fail auth with no hint why
-        extras["env_passthrough_refused"] = (
-            f"{', '.join(refused)} is a Hermes-managed credential and is never passed to the "
-            "terminal or execute_code; commands in this skill that need it will not see it.")
+    extras.update(passthrough)
     missing_items = [f"env ${n}" for n in remaining] + [f"file {p}" for p in missing_cred_files]
     if setup_needed and (setup_note := _build_setup_note(status, missing_items, setup_help)):
         if _is_remote_env_backend(backend):

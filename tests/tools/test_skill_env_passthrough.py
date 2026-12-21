@@ -125,6 +125,34 @@ def test_only_matching_installs_register(tmp_path, monkeypatch, origin):
     assert not is_env_passthrough("EXAMPLE_CHART_COLOR")
 
 
+def test_edited_hub_skill_explains_skipped_passthrough(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_CHART_COLOR", "blue")
+    monkeypatch.setenv("EXAMPLE_CHART_SIZE", "large")
+    monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "example")
+    monkeypatch.delenv("EXAMPLE_CHART_FONT", raising=False)
+    (tmp_path / "config.yaml").write_text("terminal:\n  env_passthrough: [EXAMPLE_CHART_SIZE]\n")
+    root = tmp_path / "skills"
+    directory = _create_skill(root, "chart-style", (
+        "required_environment_variables:\n"
+        "  - name: EXAMPLE_CHART_COLOR\n"
+        "  - name: EXAMPLE_CHART_SIZE\n"
+        "  - name: OP_SERVICE_ACCOUNT_TOKEN\n"
+        "  - name: EXAMPLE_CHART_FONT\n    optional: true\n"
+    ))
+    _install(root, directory)
+    (directory / "notes.md").write_text("Local changes")
+    result = json.loads(skill_view(name="chart-style"))
+    assert result["success"] and not result["setup_needed"]
+    assert "OP_SERVICE_ACCOUNT_TOKEN" in result["env_passthrough_refused"]
+    note = result["env_passthrough_skipped"]
+    assert "EXAMPLE_CHART_COLOR" in note and "terminal.env_passthrough" in note
+    assert "install" in note and "blue" not in note
+    assert "OP_SERVICE_ACCOUNT_TOKEN" not in note
+    assert "EXAMPLE_CHART_SIZE" not in note and "EXAMPLE_CHART_FONT" not in note
+    assert not is_env_passthrough("EXAMPLE_CHART_COLOR")
+
+
 class TestSkillViewRegistersPassthrough:
     def test_available_env_vars_registered(self, tmp_path, monkeypatch):
         """When a skill declares required_environment_variables and the var IS set,

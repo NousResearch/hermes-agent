@@ -1,3 +1,5 @@
+import { registry } from '../registry'
+
 import { ContribBoundary, ContribRender } from './boundary'
 import { useContributions } from './use-contributions'
 
@@ -17,7 +19,11 @@ export function Slot({ area }: SlotProps) {
   return (
     <>
       {items.map(c => (
-        <ContribBoundary id={c.id} key={`${c.source ?? 'core'}:${c.id}`} variant="chip">
+        <ContribBoundary
+          id={c.id}
+          key={`${c.source ?? 'core'}:${c.id}:${registry.registrationKey(c)}`}
+          variant="chip"
+        >
           {c.render && <ContribRender render={c.render} />}
         </ContribBoundary>
       ))}

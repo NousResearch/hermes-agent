@@ -13,6 +13,7 @@ from typing import Any, Callable
 import pytest
 
 from persistence import RetiredSessionError, SessionId
+from persistence.authority.vocabulary import RETRY_HORIZON_S
 from persistence.conversation.sessions import NewSession
 from persistence.housekeeping.maintenance import (
     GHOST_SESSION_MIN_AGE,
@@ -416,6 +417,47 @@ def test_suppressed_cron_prune_reaps_old_suppressed_cron_fires(backend, scope_a)
     # CONTRACT: a reaped suppressed fire is retired like a deleted one.
     with pytest.raises(RetiredSessionError):
         store_a.sessions.create(NewSession(SessionId("sup-old"), "cron"))
+
+
+def test_suppressed_cron_prune_reclaims_expired_tombstones(backend, scope_a, monkeypatch):
+    # CONTRACT: every suppressed-cron prune pass (including an empty pass) reclaims deletion
+    # tombstones retired more than RETRY_HORIZON_S ago (the sweep's retired-session marker and
+    # retired terminal admissions), while keeping a user delete's retirement marker permanently.
+    clock = [time.time()]
+    monkeypatch.setattr("time.time", lambda: clock[0])
+    store_a = backend.open(scope_a)
+    old = clock[0] - RETRY_HORIZON_S - _DAY
+    _seed(
+        backend, scope_a,
+        _suppressed("tomb-sup", old),
+        _payload("tomb-user", source="telegram", started_at=clock[0] - _DAY, ended_at=clock[0] - _HOUR, end_reason="user_exit"),
+    )
+    epoch = store_a.runtime.begin_epoch(instance_id="tomb-test")
+    req = dict(epoch=epoch, principal_id="cron", session_id="tomb-sup", request_id="fire-1", payload={"input": "tick"})
+    admission, _ = store_a.admissions.admit(**req)
+    store_a.admissions.cancel(epoch=epoch, admission_id=admission.admission_id)
+    assert store_a.maintenance.prune_suppressed_cron_sessions(media_root=MEDIA_ROOT) == (SessionId("tomb-sup"),)
+    assert store_a.sessions.delete(SessionId("tomb-user"), media_root=MEDIA_ROOT) == (SessionId("tomb-user"),)
+    # Inside the horizon: both ids stay fenced and the reaped admission still replays.
+    for sid in ("tomb-sup", "tomb-user"):
+        with pytest.raises(RetiredSessionError):
+            store_a.sessions.create(NewSession(SessionId(sid), "cron"))
+    replayed = store_a.admissions.retired_replay(**req)
+    assert replayed is not None and replayed.admission_id == admission.admission_id
+    assert admission.admission_id in store_a.admissions.terminal_ids([admission.admission_id])
+    clock[0] += RETRY_HORIZON_S - 60
+    assert store_a.maintenance.prune_suppressed_cron_sessions(media_root=MEDIA_ROOT) == ()
+    with pytest.raises(RetiredSessionError):
+        store_a.sessions.create(NewSession(SessionId("tomb-sup"), "cron"))
+    # Past the horizon: an empty pass reclaims the sweep marker and terminal admission, not the user delete.
+    clock[0] += 120
+    assert store_a.maintenance.prune_suppressed_cron_sessions(media_root=MEDIA_ROOT) == ()
+    store_a.sessions.create(NewSession(SessionId("tomb-sup"), "cron"))
+    assert store_a.sessions.get(SessionId("tomb-sup")) is not None
+    with pytest.raises(RetiredSessionError):
+        store_a.sessions.create(NewSession(SessionId("tomb-user"), "telegram"))
+    assert store_a.admissions.retired_replay(**req) is None
+    assert store_a.admissions.terminal_ids([admission.admission_id]) == frozenset()
 
 
 def test_prune_counts_mirror_candidates_and_open_skips(backend, scope_a):

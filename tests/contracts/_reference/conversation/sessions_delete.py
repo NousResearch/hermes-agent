@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any, Callable, Mapping, Optional, Sequence
+import time
+from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
 from persistence import (
     AuthorityRefusal,
@@ -97,13 +98,21 @@ class SessionDeleteMixin:
         return not self._live_ledger_states(authority, session_id)
 
     @staticmethod
-    def _retire_staged(staged_scope: dict[str, Any], staged_authority: dict[str, Any], doomed: Sequence[str], media_root: Optional[str]) -> None:
-        """Record the spillover archives their rows name, remove the rows, drop their routing entries, retire their admissions' media under ``media_root``, clear their queue holds and publish their permanent retirement markers on one staged view (published as one atomic swap)."""
+    def _retire_staged(
+        staged_scope: dict[str, Any],
+        staged_authority: dict[str, Any],
+        doomed: Sequence[str],
+        media_root: Optional[str],
+        *,
+        expiring: Collection[str] = (),
+    ) -> None:
+        """Record the spillover archives their rows name, remove the rows, drop their routing entries, retire their admissions' media under ``media_root``, clear their queue holds and publish their retirement markers (expiring for ids in ``expiring``, permanent otherwise) on one staged view (published as one atomic swap)."""
         from ..authority.admissions import _identity_key, _terminal_key
         from ..authority.admissions_rows import QUEUE_HOLD_PREFIX
 
         sessions: dict[str, dict[str, Any]] = staged_scope.get("sessions", {})
         doomed_set = set(doomed)
+        now = time.time()
         admissions = staged_authority["admissions"]
         meta = staged_authority["meta"]
         _retire_spillover(meta, staged_scope, doomed)
@@ -113,6 +122,7 @@ class SessionDeleteMixin:
             _retire_media(meta, row, media_root)
             row["payload"] = {}
             row["lineage"] = []
+            row["retired_at"] = now
             meta[_terminal_key(admission_id)] = row
             meta[_identity_key(row["principal_id"], row["target_session_id"], row["request_id"])] = admission_id
             del admissions[admission_id]
@@ -129,7 +139,7 @@ class SessionDeleteMixin:
             terminal_key = ("terminal_worker", execution_id)
             if terminal_key in meta:
                 raise PermanentStoreError(f"terminal worker receipt already exists: {execution_id}")
-            meta[terminal_key] = dict(row, receipts=saved)
+            meta[terminal_key] = dict(row, receipts=saved, retired_at=now)
             del workers[execution_id]
         for sid in doomed:
             sessions.pop(sid, None)
@@ -153,9 +163,22 @@ class SessionDeleteMixin:
         for entries in staged_scope.get("routing", {}).values():
             for key in [k for k, entry in entries.items() if str(entry.session_id) in doomed_set]:
                 del entries[key]
+        expiring_set = set(expiring)
+        retired = staged_authority["retired"]
         for sid in doomed:
             meta.pop(QUEUE_HOLD_PREFIX + sid, None)
-            record_retirement(staged_authority, SessionId(sid))
+            sid_key = SessionId(sid)
+            if sid in expiring_set:
+                existing = retired.get(sid_key)
+                if existing is None:
+                    record_retirement(staged_authority, sid_key, expires=True)
+                    retired[sid_key]["retired_at"] = now
+                elif existing.get("expires"):
+                    existing["retired_at"] = now
+            else:
+                record_retirement(staged_authority, sid_key)
+                retired[sid_key].pop("expires", None)
+                retired[sid_key]["retired_at"] = now
 
     def _delete_cascade(self, scope: ProfileScope, doomed: Sequence[str], media_root: str) -> None:
         """Retire ``doomed`` in one transition (refusals raise before anything changes) and orphan surviving children."""

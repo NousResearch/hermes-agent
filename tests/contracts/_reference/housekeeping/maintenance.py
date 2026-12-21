@@ -66,6 +66,45 @@ _MESSAGE_PASSTHROUGH = (
 _DAY = 86400.0
 
 
+def _is_expired_timestamp(value: Any, cutoff: float) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value < cutoff
+
+
+def _prune_retired_tombstones(
+    staged_scope: dict[str, Any],
+    staged_authority: dict[str, Any],
+    *,
+    older_than: float = RETRY_HORIZON_S,
+) -> None:
+    """Mirror SQLite's ``prune_retired_tombstones`` on one staged transaction."""
+    from ..authority.admissions_rows import _identity_key, _result_key
+    from ..gateway.routing import ROUTE_FENCE_PREFIX, _fence_expired  # routing imports sessions, which imports this module
+
+    now = time.time()
+    cutoff = now - older_than
+    meta = staged_authority["meta"]
+    for key, value in list(meta.items()):
+        if not (isinstance(key, tuple) and key and key[0] in ("terminal_admission", "terminal_worker")):
+            continue
+        if not isinstance(value, dict):
+            continue
+        if value.get("retired_at") is None:
+            value["retired_at"] = now
+        elif _is_expired_timestamp(value["retired_at"], cutoff):
+            meta.pop(key, None)
+            if key[0] == "terminal_admission":
+                meta.pop(_result_key(value["admission_id"]), None)
+                meta.pop(_identity_key(value["principal_id"], value["target_session_id"], value["request_id"]), None)
+    retired = staged_authority["retired"]
+    for sid, marker in list(retired.items()):
+        if isinstance(marker, dict) and marker.get("expires") and _is_expired_timestamp(marker.get("retired_at"), cutoff):
+            del retired[sid]
+    state_meta = staged_scope.get("state_meta", {})
+    for key, value in list(state_meta.items()):
+        if isinstance(key, str) and key.startswith(ROUTE_FENCE_PREFIX) and _fence_expired(value, cutoff):
+            del state_meta[key]
+
+
 def newest_imported_timestamp(backend: InMemoryBackend, scope: ProfileScope, session_id: str) -> Optional[datetime]:
     """The newest timestamp among rows held under the scope's ``"transcripts"`` key, or None. Imports store their rows in the messages reference, so nothing is written there; the sessions and routing references still read it."""
     rows = backend.scope_store(scope).get("transcripts", {}).get(session_id, [])
@@ -397,9 +436,10 @@ class InMemoryMaintenance:
             row["source"] == "cron" and row.get("end_reason") == CRON_SUPPRESSED_END_REASON
             and row["ended_at"] is not None and row["ended_at"].timestamp() < retry_cutoff
             and parse_model_config(row.get("model_config")).get("cron_inbox") is None
-            and sid not in parents), media_root)
+            and sid not in parents), media_root, reclaim_tombstones=True)
 
-    def _reap_empty(self, selects: Callable[[str, dict, set], bool], media_root: str) -> tuple[SessionId, ...]:
+    def _reap_empty(self, selects: Callable[[str, dict, set], bool], media_root: str, *,
+                    reclaim_tombstones: bool = False) -> tuple[SessionId, ...]:
         """Delete the message-less, unpinned, unguarded rows *selects* (id, row, parent ids) picks, as SQLite's ``_reap_empty``."""
         sessions = self._backend.sessions
         transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
@@ -421,10 +461,12 @@ class InMemoryMaintenance:
                 if chosen.issuperset(whole := sessions._local_conversation_ids(self._scope, sid))
                 and all(sessions._ledger_idle(staged.authority, x) for x in whole)
             ]
-            sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
+            sessions._retire_staged(staged.scope, staged.authority, doomed, media_root, expiring=doomed)
             for row in staged.scope.get("sessions", {}).values():
                 if row["parent_session_id"] in doomed:
                     row["parent_session_id"] = None
+            if reclaim_tombstones:
+                _prune_retired_tombstones(staged.scope, staged.authority)
         return tuple(SessionId(sid) for sid in doomed)
 
     # ── orphan sweep ──────────────────────────────────────────────────────

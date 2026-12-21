@@ -63,8 +63,10 @@ class StatusReport:
     waiting: int
     in_digest: int
     triage_model: str = ""  # the model the last triage call ran on; "" before the first
-    # Of ``triaged_today``, the items a model call sorted (the rest were sorted in code, no model).
+    # Of ``triaged_today``, the items a triage call really gave a verdict (the rest were sorted in
+    # code, no model), and the model that did it: "" until one did today.
     triaged_by_model_today: int = 0
+    sorted_by_model: str = ""
     # Read-only, for "Hermes treats these people as important" and "Quiet hours: 11pm-7am (...)".
     people: tuple[PersonStatus, ...] = ()
     quiet_hours: str = ""  # the label, e.g. "11pm-7am (from when you're usually active)"
@@ -114,6 +116,16 @@ _COUNT = {
 }
 
 
+def _sorted_by_model(day: str) -> str:
+    """The model of the last triage call that returned verdicts, when that call was today."""
+    held = queue.read_state(queue.STATE_SORTED_MODEL)
+    if held is None or not held[0]:
+        return ""
+    from datetime import datetime
+
+    return held[0] if datetime.fromisoformat(held[1]) >= datetime.fromisoformat(day) else ""
+
+
 def _triage_model() -> str:
     """The model the last triage call ran on; before the first one, the model it will run on:
     ``auxiliary.awareness.model``, or the main model when the task is on "auto" (auto means the main
@@ -139,14 +151,14 @@ def _evidence(rows: dict[str, AccountStatus], watched: dict) -> None:
     from awareness.push import mirrored_since
 
     checkin = {a.key for a in checkin_accounts()}
-    last = queue.read_state("checkin_last") if checkin else None
-    last_checkin = last[0] if last is not None else ""
     evidence = queue.latest_evidence()
     for key, row in rows.items():
         seen = evidence.get(key, {})
         if key in watched:
             row.coverage = "checkin" if key in checkin else "feed"
-        row.last_checked = last_checkin if key in checkin else seen.get("checked_at", "")
+        # Only this account's own successful read counts: the check-in's shared "last ran" stamp says
+        # nothing about whether THIS account was read, so it is never shown as a successful check.
+        row.last_checked = seen.get("checked_at", "")
         row.last_received = seen.get("received_at", "")
         row.last_received_via = seen.get("source", "")
         row.last_verdict, row.last_reason = seen.get("verdict", ""), seen.get("reason", "")
@@ -190,21 +202,23 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
     day = local_day_start(now).isoformat()
     today = queue.events_since(day)
     wakes_today = len({e["ref"] for e in today if e["kind"] == "wake"})
+    by_model = queue.count_model_verdicts_since(day)
     accounts = tuple(sorted(rows.values(), key=lambda r: r.account))
     settings = awareness_settings()
     calls = set().union(*(r.triage_calls for r in accounts))
     wakes = set().union(*(r.wakes for r in accounts))
     return StatusReport(
         accounts=accounts, triage_calls=len(calls), wakes=len(wakes), wakes_today=wakes_today,
-        # Sorted: by triage, or in code before it (clear machine mail, awareness.filters.automated_mail).
-        triaged_today=sum(int(e["items"]) for e in today if e["kind"] in ("triage", queue.EVENT_SORTED_IN_CODE)),
+        # Sorted: a real triage verdict (never a reservation or a failed call), or in code before it
+        # (clear machine mail, awareness.filters.automated_mail).
+        triaged_today=by_model + sum(int(e["items"]) for e in today if e["kind"] == queue.EVENT_SORTED_IN_CODE),
         cost_today_usd=sum(float(e["cost_usd"] or 0.0) for e in today),
         digest_cost_usd=digest_cost, comeback_cost_usd=comeback_cost,
         total_cost_usd=digest_cost + comeback_cost + sum(r.cost_usd for r in accounts),
         waiting=len(queue.list_in_states(queue.ChangeState.new, queue.ChangeState.drained, queue.ChangeState.wake)),
         in_digest=len(queue.list_in_states(queue.ChangeState.digest)),
         triage_model=_triage_model(),
-        triaged_by_model_today=sum(int(e["items"]) for e in today if e["kind"] == "triage"),
+        triaged_by_model_today=by_model, sorted_by_model=_sorted_by_model(day) if by_model else "",
         people=tuple(people_status()), quiet_hours=settings.quiet_label, quiet_start=f"{settings.quiet_start:%H:%M}",
         quiet_end=f"{settings.quiet_end:%H:%M}", quiet_source=settings.quiet_source.value,
         digest_at=settings.digest_label,

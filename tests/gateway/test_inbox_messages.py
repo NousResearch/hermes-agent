@@ -74,3 +74,35 @@ async def test_kinds_is_checked(owner):
     from persistence.core.errors import AuthorityRefusal
     with pytest.raises(AuthorityRefusal):
         await list_items(_connection(owner), None, {'kinds': ['email']})
+
+
+@pytest.mark.asyncio
+async def test_a_full_window_of_runs_and_messages_never_hides_a_counted_unread(owner, monkeypatch):
+    """Runs and messages are each read up to LIST_MAX, so together they can pass *limit*: the page keeps
+    every counted unread item (an old unread message below many newer read runs included), the badge
+    equals the unread items listed, and the read items left out are counted, not silently dropped."""
+    import time as clock
+
+    from cron import inbox_messages
+    from cron.inbox_messages import mark_read as mark_record
+    from cron.inbox_messages import record_message
+    from gateway import session_inbox
+    from gateway.session_inbox import list_items
+
+    store = owner.persistence
+    _bot_chat(owner, 'the oldest: still unread')
+    now = clock.time()
+    monkeypatch.setattr(inbox_messages.time, 'time', lambda: now)
+    for n in range(4):  # four newer messages, read
+        now += 10
+        record_id = record_message(store.scope.profile_dir, chat_title='Bot Chat', session_id='bot-chat',
+                                   anchor_text=f'newer {n}', headline=f'newer {n}', source='From Gmail')
+        mark_record(store.scope.profile_dir, record_id, True)
+    monkeypatch.setattr(session_inbox, 'LIST_MAX', 5)
+
+    listed = await list_items(_connection(owner), None, {'kinds': ['run', 'message'], 'limit': 2})
+
+    headlines = [item['headline'] for item in listed['items']]
+    assert headlines == ['newer 3', 'newer 2', 'Dana needs your signature by 5pm']
+    assert listed['unread_count'] == sum(item['unread'] for item in listed['items']) == 1
+    assert listed['older_read'] == 2

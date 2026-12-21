@@ -6990,6 +6990,11 @@
             "title": "Triaged By Model Today",
             "type": "integer"
           },
+          "sorted_by_model": {
+            "default": "",
+            "title": "Sorted By Model",
+            "type": "string"
+          },
           "people": {
             "items": {
               "$ref": "#/components/schemas/AwarenessPerson"
@@ -25112,6 +25117,11 @@
           },
           "unread_count": {
             "title": "Unread Count",
+            "type": "integer"
+          },
+          "older_read": {
+            "default": 0,
+            "title": "Older Read",
             "type": "integer"
           }
         },

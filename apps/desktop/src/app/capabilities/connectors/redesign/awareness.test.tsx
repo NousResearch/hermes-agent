@@ -543,6 +543,7 @@ describe('Awareness panel', () => {
             quiet_end: '07:00',
             quiet_source: 'activity',
             quiet_start: '23:00',
+            sorted_by_model: 'anthropic/claude-haiku-5.5',
             triage_model: 'anthropic/claude-haiku-5.5',
             triaged_by_model_today: 5
           }
@@ -877,7 +878,13 @@ describe('independent re-review (0eeef0cc)', () => {
   })
 
   it('names the sorting model only when a model call sorted something, not for items sorted in code', async () => {
-    serveAwareness([], { triage_model: 'fake-model', triaged_by_model_today: 0, triaged_today: 12 })
+    // The configured (or last tried) model is not credit: only the model of a call that gave verdicts.
+    serveAwareness([], {
+      sorted_by_model: '',
+      triage_model: 'fake-model',
+      triaged_by_model_today: 0,
+      triaged_today: 12
+    })
 
     renderWith(<AwarenessPanel cards={[]} profile={SCOPE} />)
 

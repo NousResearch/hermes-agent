@@ -125,8 +125,11 @@ class AwarenessStatusResult(Result):
     digest_label: str = ""
     digest_source: str = ""
     triage_model: str = ""  # the model the last triage call ran on; "" before the first
-    # Of triaged_today, the items a model call sorted; the rest were sorted in code (no model ran).
+    # Of triaged_today, the items a triage call really gave a verdict (failed calls, reservations and
+    # unanswered items excluded); the rest were sorted in code (no model ran).
     triaged_by_model_today: int = 0
+    # The model of today's last triage call that returned verdicts; "" until one did.
+    sorted_by_model: str = ""
     people: list[AwarenessPerson] = Field(default_factory=list)  # read-only: who Hermes treats as important, and why
     # Stopped hosted watches the Portal has not confirmed removing (never shown as watching).
     stopping: list[AwarenessStopping] = Field(default_factory=list)

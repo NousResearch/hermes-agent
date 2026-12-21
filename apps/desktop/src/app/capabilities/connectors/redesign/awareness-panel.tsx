@@ -74,8 +74,10 @@ export function AwarenessPanel({ cards, profile }: AwarenessPanelProps) {
     [
       copy.costToday,
       formatCostToday(status.cost_today_usd, copy.costUnderCent),
-      // Named only once a model call really sorted something today: items sorted in code ran no model.
-      status.triage_model && (status.triaged_by_model_today ?? 0) > 0 ? copy.sortedBy(status.triage_model) : undefined
+      // Named only from a real verdict today: never a reserved or failed call, nor the configured model.
+      status.sorted_by_model && (status.triaged_by_model_today ?? 0) > 0
+        ? copy.sortedBy(status.sorted_by_model)
+        : undefined
     ],
     [copy.savedForDigest, copy.items(status.in_digest)]
   ]

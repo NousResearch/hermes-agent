@@ -44,6 +44,7 @@ export interface AwarenessStatusResult {
   digest_source?: string
   triage_model?: string
   triaged_by_model_today?: number
+  sorted_by_model?: string
   people?: AwarenessPerson[]
   stopping?: AwarenessStopping[]
 }
@@ -5623,6 +5624,7 @@ export interface InboxListParams {
 export interface InboxListResult {
   items: InboxItem[]
   unread_count: number
+  older_read?: number
 }
 /** One Inbox row. ``run``: a scheduled job's finished (or still running) run session. ``message``: a message a profile posted into an ongoing chat (an awareness wake or digest, a bot's routine result): ``session_id`` is that chat's live tip, ``message_id`` the message's row there (None once it is gone: deleted or compressed away), ``record_id`` what ``inbox.read`` marks. */
 export interface InboxItem {

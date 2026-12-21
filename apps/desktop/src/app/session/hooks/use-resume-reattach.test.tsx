@@ -6,7 +6,10 @@ import { $resumeExhaustedSessionId, setResumeExhaustedSessionId, setResumeReatta
 
 import { useRouteResume } from './use-route-resume'
 
-vi.mock('@/store/session-states', () => ({ markSelectionRestore: vi.fn() }))
+vi.mock('@/store/session-states', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  markSelectionRestore: vi.fn()
+}))
 
 type Props = Parameters<typeof useRouteResume>[0]
 
@@ -89,6 +92,8 @@ describe('a failed resume that still painted the history', () => {
     }
 
     expect(resumeSession).toHaveBeenCalledTimes(4)
-    expect($resumeExhaustedSessionId.get()).toBeNull()
+    // Every quiet re-attach failed: the chat reports it (inline Retry) instead
+    // of staying detached with no end.
+    expect($resumeExhaustedSessionId.get()).toBe('session-1')
   })
 })

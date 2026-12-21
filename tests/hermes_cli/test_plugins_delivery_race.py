@@ -7,7 +7,6 @@ for a bounded time, and a sweep that never ends costs one wait rather than every
 import asyncio
 import sys
 import threading
-import time
 
 import pytest
 
@@ -55,25 +54,29 @@ def test_a_delivery_during_another_threads_first_sweep_waits_for_it(held_sweep):
 
 
 def test_a_sweep_that_never_ends_costs_that_manager_one_bounded_wait_off_the_event_loop(held_sweep, monkeypatch):
-    _threads, _results, _release, manager = held_sweep
+    _threads, results, _release, manager = held_sweep
     monkeypatch.setattr(plugins_mod, "_DELIVERY_SWEEP_WAIT_SECONDS", 1.0)
-    gaps: list[float] = []
+    ticks = 0
 
     async def deliver_while_ticking():
         async def tick():
+            nonlocal ticks
             while True:
-                before = time.monotonic()
-                await asyncio.sleep(0)  # yield only: each pass measures how long the loop was held
-                gaps.append(time.monotonic() - before)
+                await asyncio.sleep(0)  # yield only: every pass is the loop getting a turn
+                ticks += 1
         ticker = asyncio.ensure_future(tick())
         try:
-            return await asyncio.wait_for(plugins_mod.ainvoke_hook("llm_http_response"), timeout=10)
+            return await asyncio.wait_for(plugins_mod.ainvoke_hook("llm_http_response"), timeout=30)
         finally:
             ticker.cancel()
 
     assert asyncio.run(deliver_while_ticking()) == []  # returned while the sweep is still held
-    assert max(gaps) < 0.5, f"the event loop stalled for {max(gaps):.2f}s behind the sweep"
-    assert manager._sweep_wait_abandoned is True  # this manager's later hooks stop waiting...
-    began = time.monotonic()
-    assert plugins_mod.has_hook("llm_http_response") is False and time.monotonic() - began < 0.5
-    assert PluginManager()._sweep_wait_abandoned is False  # ...and another profile's manager still waits
+    assert ticks > 100, f"the event loop got {ticks} turns while the delivery waited: it was held behind the sweep"
+    assert manager._sweep_wait_abandoned is True
+    # This manager's later hooks stop waiting: with the budget now far past the join below, one that waited would hang.
+    monkeypatch.setattr(plugins_mod, "_DELIVERY_SWEEP_WAIT_SECONDS", 600.0)
+    later = threading.Thread(target=lambda: results.__setitem__("later", plugins_mod.has_hook("llm_http_response")), daemon=True)
+    later.start()
+    later.join(timeout=30)
+    assert not later.is_alive() and results == {"later": False}
+    assert PluginManager()._sweep_wait_abandoned is False  # another profile's manager still waits

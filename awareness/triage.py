@@ -250,8 +250,7 @@ def _objects(text: str) -> list[dict[Verdict, Any]]:
 
 
 def _repaired(text: str) -> Optional[dict[Verdict, Any]]:
-    """A cut-off or comma-damaged reply's complete entries: the longest prefix ending just before a
-    separating comma (outside any string), closed again. Only whole entries survive."""
+    """Recover through a separating comma or a closed bucket, never a partial value at EOF."""
     first = text.find("{")
     if first == -1:
         return None
@@ -261,20 +260,19 @@ def _repaired(text: str) -> Optional[dict[Verdict, Any]]:
     for pos in range(first, len(text)):
         char = text[pos]
         if in_string:
-            escaped = not escaped and char == "\\"
             if char == '"' and not escaped:
                 in_string = False
+            escaped = not escaped and char == "\\"
             continue
         if char == '"':
             in_string, escaped = True, False
         elif char in "{[":
             stack.append("}" if char == "{" else "]")
         elif char in "}]":
-            if not stack:
+            if not stack or stack.pop() != char:
                 break
-            stack.pop()
-            if not stack:
-                break
+            if len(stack) == 1:
+                cuts.append((pos + 1, "}"))
         elif char == "," and stack:
             cuts.append((pos, "".join(reversed(stack))))
     for pos, closers in reversed(cuts[-_MAX_REPAIRS:]):

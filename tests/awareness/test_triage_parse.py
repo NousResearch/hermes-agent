@@ -61,6 +61,15 @@ def test_a_cut_off_reply_keeps_only_its_complete_entries():
         {0: (N, "prod down"), 1: (D, "fyi"), 2: (I, "")}
 
 
+def test_cut_after_a_closed_bucket_or_escaped_quote_keeps_only_definite_answers():
+    assert _parse(G[:-1], 3) == ALL
+    reason = 'prod "down, now" \\ alerts'
+    bucket = json.dumps({"needs_now": {"0": reason}})[:-1]
+    assert _parse(bucket, 3) == {0: (N, reason)}
+    assert _parse(bucket[:-1] + ', "1": "unfinished', 3) == {0: (N, reason)}
+    assert not _parse('{"needs_now":[1', 30)  # could be 10, not necessarily 1
+
+
 def test_two_replies_that_disagree_leave_that_item_undecided():
     other = json.dumps({"needs_now": {"0": "prod down"}, "digest": {"2": "maybe"}, "ignore": [1]})
     assert _parse(f"{G}\n{other}", 3) == {0: (N, "prod down")}

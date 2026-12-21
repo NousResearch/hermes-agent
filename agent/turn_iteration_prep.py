@@ -291,7 +291,8 @@ def _deliver_pending_steer_at_tool_tail(agent: Any, messages: Any) -> bool:
     the turn finalizer's hand-back. Never inserts mid-list: rows before the tail belong to an
     earlier turn or were already sent and flushed append-only, so an insert would make the
     live request differ from every replay of state.db and break the prompt cache."""
-    if not (messages and isinstance(messages[-1], dict) and messages[-1].get("role") == "tool"):
+    from session_rules.recovery import trailing_tool_run_has_receipt
+    if not trailing_tool_run_has_receipt(messages):
         return False
     steer_text = agent._drain_pending_steer()
     if not steer_text:

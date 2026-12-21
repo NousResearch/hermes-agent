@@ -8,6 +8,16 @@ approval:
   prompt_smart_deny: "      Choice [o/D]: "
   smart_deny_once_inputs: "o,once"
   smart_deny_deny_inputs: "d,deny"
+  why:
+    manual: "Asked because approvals are set to Manual and no saved approval for this chat or profile covers this. A session approval covers only the chat it was given in."
+    smart_escalated: "Asked because smart review could not clear this on its own and no saved approval for this chat or profile covers it. A session approval covers only the chat it was given in."
+    smart_denied: "Asked because smart review judged this risky, so only a one-time answer is offered."
+    one_run: "Asked because this kind of command is approved one run at a time, so saved approvals never cover it."
+    partial: "A saved approval already covers {covered}, but not {pending}."
+    near_rule: "This profile's saved rule `{rule}` does not match this exact command."
+    chained: "This profile's saved rule `{rule}` cannot match it: saved command rules never apply to commands joined with shell operators."
+    scope_session: "session approval, this chat only"
+    scope_permanent: "Always approval, this profile"
   timeout: "      ⏱ No answer in {waited} — the command was not run. Ask again to retry, or raise the limit: hermes config set approvals.timeout {suggested}"
   allowed_once: "      ✓ Allowed once"
   allowed_session: "      ✓ Allowed for this session"
@@ -30,6 +40,7 @@ approval:
     notify_failed: "The approval request could not be delivered — the {noun} did not run."
     cancelled: "The approval prompt was withdrawn or never reached you — the {noun} did not run."
     blocked: "This {noun} is not allowed in an unattended session — it did not run."
+    preapproved: "This chat runs only preapproved actions — the {noun} was skipped."
     default: "This {noun} did not run."
   noun:
     command: "command"
@@ -2589,6 +2600,7 @@ cli:
     failed: "Steer failed: {error}"
     queued: "⏩ Steer queued — arrives after the next tool call: {preview}"
     rejected_empty: "Steer rejected (empty payload)."
+    unconfirmed: "Correction delivery could not be confirmed; not resent to avoid duplicates. Press Up to recall your text if needed."
     no_agent_queued: "No agent running; queued as next turn: {preview}"
   title:
     session_id: "Session ID: {session_id}"

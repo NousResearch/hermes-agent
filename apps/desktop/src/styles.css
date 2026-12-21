@@ -2367,6 +2367,19 @@ body.guest-pointer-lock :is(webview, iframe) {
   min-height: 2.375rem;
 }
 
+/* Thread parked above the bottom: ghost the composer content and the status
+   tray until the dock is hovered or holds focus. The flag is an attribute on the
+   dock (set imperatively on scroll), so scroll frames never re-render the card. */
+[data-slot='composer-dock'][data-thread-scrolled-up] [data-slot='composer-fade'],
+[data-slot='composer-dock'][data-thread-scrolled-up] [data-slot='status-stack-content'] {
+  opacity: 0.3;
+}
+
+[data-slot='composer-dock']:is(:hover, :focus-within) [data-slot='composer-fade'],
+[data-slot='composer-dock']:is(:hover, :focus-within) [data-slot='status-stack-content'] {
+  opacity: 1;
+}
+
 [data-slot='composer-rich-input'] {
   color: var(--ui-text-primary);
   font-size: var(--conversation-text-font-size);

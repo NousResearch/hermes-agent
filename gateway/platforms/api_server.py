@@ -88,16 +88,16 @@ def _approval_event_choices(*, smart_denied: bool, allow_session: bool, allow_pe
 
 
 def _approval_request_event(run_id: str, approval_data: Optional[dict[str, Any]], **fields: Any) -> dict[str, Any]:
-    """The ``approval.request`` payload every approval surface emits (runs bridge, session stream,
-    chat completions): the flagged command redacted before egress (#48456), the ``_run_event``
-    envelope, and the ``choices`` the client may send back to ``POST /v1/runs/{id}/approval``."""
+    """The ``approval.request`` every surface emits (runs bridge, session stream, chat completions): display text
+    redacted before egress (#48456), the ``_run_event`` envelope, and the ``choices`` ``POST .../approval`` accepts."""
     from gateway.platforms.api_server_runs import _run_event
     from gateway.run import _redact_approval_command
+    from tools.connectors.effects import redact_effect
     event = dict(approval_data or {})  # consent prompts (MCP, vault) carry server/model text in the description
-    event.update({k: _redact_approval_command(event[k]) for k in ("command", "description") if k in event})
+    event.update({k: (redact_effect if k == "effect" else _redact_approval_command)(event[k])
+                  for k in ("command", "description", "effect") if k in event})
     event.update(_run_event(run_id, "approval.request", **fields, choices=_approval_event_choices(
-        smart_denied=bool(event.get("smart_denied")),
-        allow_session=event.get("allow_session") is not False,
+        smart_denied=bool(event.get("smart_denied")), allow_session=event.get("allow_session") is not False,
         allow_permanent=event.get("allow_permanent") is not False)))
     return event
 
@@ -132,7 +132,7 @@ from gateway.platforms._shared import coerce_port as _coerce_port, get_scoped_se
 from gateway.platforms._shared import bearer_token, secrets_match
 from gateway.platforms.tcp_site import start_tcp_site
 from persistence import RetiredSessionError, SessionWriteGuarded
-from persistence.conversation.messages import NewMessage, ReplaceMode, TranscriptRead, TranscriptView
+from persistence.conversation.messages import ConversationRequest, NewMessage, ReplaceMode, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import CanonicalTitleLocked, NewSession, RuntimeLock, SessionExists, \
     SessionLineageKind, SessionOrder, SessionQuery, SessionWindow, TitleConflict
 
@@ -2441,12 +2441,12 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return None, _error_response(f"Session not found: {session_id}", 404, code="session_not_found")
         return _session_row(session), None
 
-    async def _conversation_history_for_session(self, session_id: str) -> list[dict[str, Any]]:
+    async def _conversation_history_for_session(self, session_id: str, *, repair_alternation: bool = True) -> list[dict[str, Any]]:
         store = self._store_beside(await self._ensure_store_async())
         if store is None:
             return []
         try:
-            return [message.as_openai_message() for message in await store.aio.messages.read_conversation(session_id)]
+            return [m.as_openai_message() for m in await store.aio.messages.read_conversation(session_id, ConversationRequest(repair_alternation=repair_alternation))]
         except Exception as exc:
             logger.warning("Failed to load session history for %s: %s", session_id, exc)
             return []
@@ -2974,7 +2974,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             # transient classes re-run the SAME session once, resuming the failed attempt's unanswered
             # tail row from a fresh store read; auth/quota/config/model never re-run.
             if result_retry_action(result) != RETRY_NONE:
-                history = await self._conversation_history_for_session(session_id)
+                history = await self._conversation_history_for_session(session_id, repair_alternation=False)
                 result, usage = await self._run_agent(
                     conversation_history=history, resume_unanswered_turn=True, **ctx["run_kwargs"])
         except AuthorityRefusal as exc:  # e.g. a chat-platform-owned session: /v1/runs' 409, not a 500
@@ -3605,13 +3605,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                         session_model=session_model, confirmed_runtime_lock=confirmed_runtime_lock)
                     if agent_ref is not None:
                         agent_ref[0] = agent
-                    if resume_unanswered_turn:
-                        # A dispatcher's re-run of a failed delivery turn: the DM's own row is already
-                        # in the store (the failed attempt persisted it at turn start), so continue THAT
-                        # row instead of appending a second copy of the same text (#115325).
-                        from agent.session_persistence import adopt_unanswered_turn
-
-                        adopt_unanswered_turn(conversation_history, user_message, agent)
+                    if resume_unanswered_turn and conversation_history:
+                        from agent.session_persistence import resume_unanswered_history
+                        resume_unanswered_history(conversation_history, user_message, agent)
                     if active_run_id:
                         self._active_run_agents[active_run_id] = agent
                     effective_task_id = session_id or str(uuid.uuid4())

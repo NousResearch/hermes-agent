@@ -148,8 +148,8 @@ class NonMcpEndpointError(ConnectionError):
 
 class McpCredentialsRejectedError(ConnectionError):
     """An HTTP MCP server answered 401/403 to a connect carrying the credentials Hermes sends as
-    configured headers (no ``auth: oauth``). Every attempt with the same headers gets the same
-    answer, so the server parks until they change."""
+    configured headers, or 401 to one carrying none (no ``auth: oauth`` either way). Every attempt
+    with the same headers gets the same answer, so the server parks until they change."""
 
     def __init__(self, message: str, status: int):
         super().__init__(message)
@@ -180,6 +180,10 @@ _HTTP_REJECTION_BODY_CHARS = 300
 # in a copy of the sending task's context, so the response hook writes into the call that sent the request.
 _TOOL_CALL_STATUSES: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
     "mcp_tool_call_statuses", default=None)
+# Same per-call scoping for the rejection detail (status/method/URL/body head) behind a non-2xx, so a
+# tools/call failure can name what the server actually said instead of only the SDK's opaque -32603.
+_TOOL_CALL_REJECTIONS: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
+    "mcp_tool_call_rejections", default=None)
 
 
 _TRACKED_RPC_METHODS = frozenset({
@@ -224,9 +228,13 @@ def _make_http_rejection_recorder(sink: dict):
 
     async def _record(response):
         statuses = _TOOL_CALL_STATUSES.get()
-        if statuses is not None and (rid := _tools_call_id(response.request)) is not None:
+        rejections = _TOOL_CALL_REJECTIONS.get()
+        rid = _tools_call_id(response.request) if (statuses is not None or rejections is not None) else None
+        if statuses is not None and rid is not None:
             statuses[rid] = response.status_code
         if response.status_code < 400:
+            if rejections is not None and rid is not None:
+                rejections.pop(rid, None)  # last leg wins, as with the status above
             return
         body = ""
         if response.headers.get("content-type", "").split(";")[0].strip().lower() != "text/event-stream":
@@ -236,40 +244,59 @@ def _make_http_rejection_recorder(sink: dict):
             except Exception:
                 body = ""
         from agent.redact import redact_sensitive_text
-        sink.update(status=response.status_code, method=response.request.method,
-                    url=_shown_url(str(response.request.url)),
-                    body=redact_sensitive_text(body[:_HTTP_REJECTION_BODY_CHARS], redact_url_credentials=True))
+        detail = dict(status=response.status_code, method=response.request.method,
+                      url=_shown_url(str(response.request.url)),
+                      # _sanitize_error too: the log lines that append this detail do not
+                      # sanitize, so a Bearer token in the body must be masked here.
+                      # Redact before truncating: cutting first can slice a secret
+                      # value in half, and the field patterns then miss the
+                      # unterminated remainder and leak its head.
+                      body=_sanitize_error(redact_sensitive_text(
+                          body, redact_url_credentials=True))[:_HTTP_REJECTION_BODY_CHARS])
+        sink.update(detail)
+        if rejections is not None and rid is not None:
+            rejections[rid] = detail
 
     return _record
 
 
-def _describe_http_failure(exc: BaseException, rejection: dict) -> str:
-    """``str(root cause)`` of a Streamable HTTP connect failure; when that root is the SDK's opaque
-    ``-32603 Server returned an error response`` and the recorder saw the rejection, the HTTP status,
-    request URL and body head are appended so the message names what the server actually said."""
+def _http_rejection_detail(exc: BaseException, rejection: Optional[dict]) -> str:
+    """`` (HTTP <status> from <method> <url>: <body head>)`` when *exc*'s root is the SDK's opaque
+    ``-32603 Server returned an error response`` and the recorder saw the rejection behind it, else
+    ``""`` — the status and the server's own words never reach that exception on their own."""
+    if not rejection:
+        return ""
     root = _unwrap_exception_group(exc)
-    text = str(root)
     opaque = (getattr(getattr(root, "error", None), "code", None) == -32603
-              and "server returned an error response" in text.lower())
-    if not (opaque and rejection):
-        return text
+              and "server returned an error response" in str(root).lower())
+    if not opaque:
+        return ""
     detail = f"HTTP {rejection['status']} from {rejection['method']} {rejection['url']}"
-    if rejection["body"]:
+    if rejection.get("body"):
         detail += f": {rejection['body']}"
-    return f"{text} ({detail})"
+    return f" ({detail})"
 
 
-def _credentials_rejected_error(server_name: str, rejection: dict) -> Optional[McpCredentialsRejectedError]:
-    """The error for a 401/403 the recorder saw on a header-authenticated connect, else None. Header
-    values never reach the text."""
+def _describe_http_failure(exc: BaseException, rejection: dict) -> str:
+    """``str(root cause)`` of a Streamable HTTP connect failure, with the recorded rejection appended
+    when the root is the SDK's opaque -32603 (see :func:`_http_rejection_detail`)."""
+    return f"{_unwrap_exception_group(exc)}{_http_rejection_detail(exc, rejection)}"
+
+
+def _credentials_rejected_error(server_name: str, rejection: dict, *,
+                                sent: bool = True) -> Optional[McpCredentialsRejectedError]:
+    """The error for a 401/403 the recorder saw on a connect, else None. ``sent`` is False when the
+    connect carried no configured credentials (the server needs some). Header values never reach the text."""
     status = rejection.get("status")
     if status not in (401, 403):
         return None
     method, url, body = rejection["method"], rejection["url"], rejection["body"]
+    what = "credentials rejected" if sent else "authentication required"
+    fix = ("update the Authorization header or token for this server in config.yaml or .env"
+           if sent else "configure OAuth (auth: oauth) or an Authorization header for this server")
     return McpCredentialsRejectedError(
-        f"MCP server '{server_name}': credentials rejected (HTTP {status} from {method} {url}"
-        f"{': ' + body if body else ''}); update the Authorization header or token for this server in "
-        "config.yaml or .env, then run /reload mcp", status=status)
+        f"MCP server '{server_name}': {what} (HTTP {status} from {method} {url}"
+        f"{': ' + body if body else ''}); {fix}, then run /reload mcp", status=status)
 
 
 def _unwrap_exception_group(exc: BaseException) -> BaseException:
@@ -306,11 +333,14 @@ def _auth_error_detail(exc: BaseException) -> str:
     return f" {_sanitize_error(text)}" if text else ""
 
 
-def _mcp_call_failed_message(exc: BaseException) -> str:
+def _mcp_call_failed_message(exc: BaseException, rejection: Optional[dict] = None) -> str:
     """Generic tool-error text naming the group root cause: the transport's TaskGroup wrapper ``str()`` is
-    "unhandled errors in a TaskGroup (1 sub-exception)", which tells the model nothing."""
+    "unhandled errors in a TaskGroup (1 sub-exception)", which tells the model nothing. When this call's
+    recorded HTTP rejection sits behind an opaque -32603, its status and body head are appended so a
+    quota/auth/outage answer is not mistaken for a connectivity failure."""
     root = _unwrap_exception_group(exc)
-    return _sanitize_error(f"MCP call failed: {type(root).__name__}: {_exc_str(root)}")
+    return _sanitize_error(
+        f"MCP call failed: {type(root).__name__}: {_exc_str(root)}{_http_rejection_detail(exc, rejection)}")
 
 
 def _classify_mcp_failure(exc: BaseException) -> str:

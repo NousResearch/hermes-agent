@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -122,6 +123,33 @@ def _direct_io_args(executable: Path) -> tuple[str, ...]:
     if "--load-mode" in help_text:
         return ("--load-mode", "dio")
     return ("-dio",) if "--direct-io" in help_text else ()
+
+
+def _memory_limited_command(cmd: list[str]) -> list[str]:
+    """Run ``cmd`` inside a transient systemd scope capped by ``local_runtime.ram_gb``.
+
+    The router and every llama-server child it spawns stay in the scope's cgroup, so the cap
+    covers the whole local-model process tree. Falls back to the bare command when no cap is
+    configured or systemd-run is unavailable (the supervisor logs the unenforced cap then).
+    """
+    if sys.platform != "linux":
+        return cmd
+    from hermes_cli.local_runtime.limits import ram_cap_bytes
+
+    cap = ram_cap_bytes()
+    if cap <= 0:
+        return cmd
+    exe = shutil.which("systemd-run")
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "")
+    bus = os.path.join(runtime_dir, "bus") if runtime_dir else ""
+    has_bus = os.environ.get("DBUS_SESSION_BUS_ADDRESS", "") != ""
+    if not has_bus and bus:
+        has_bus = os.path.exists(bus)
+    if exe is None or not has_bus:
+        logger.warning("local_runtime.ram_gb is set but systemd-run is unavailable; "
+                       "the RAM ceiling is not enforced")
+        return cmd
+    return [exe, "--user", "--scope", "--quiet", f"--property=MemoryMax={cap}", *cmd]
 
 
 def _api_key_file_supported(executable: Path) -> bool:
@@ -248,6 +276,7 @@ class LlamaServerSupervisor:
         else:
             cmd += ["--models-dir", str(self.models_dir)]
         cmd += self.extra_args
+        cmd = _memory_limited_command(cmd)
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         if self._log_handle is not None:
             # The crash-restart loop calls _spawn repeatedly; each restart would leak one fd.
@@ -285,7 +314,11 @@ class LlamaServerSupervisor:
         self._state = {"base_url": self.base_url, "api_key": self.api_key,
                        "pid": proc.pid, "create_time": proc.create_time(),
                        "start_time": get_process_start_time(proc.pid),
-                       "executable": proc.exe(), "owner_pid": os.getpid(),
+                       # The engine binary we asked for, not proc.exe(): a launcher wrapper
+                       # (systemd-run) is still the live image before it execs the server, and
+                       # recorded_process() later compares this with the live exe.
+                       "executable": str(Path(self.binary).resolve()),
+                       "owner_pid": os.getpid(),
                        "owner_create_time": psutil.Process().create_time(),
                        "owner_start_time": get_process_start_time(os.getpid())}
         path = state_path()

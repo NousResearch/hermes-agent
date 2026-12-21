@@ -1475,6 +1475,8 @@ class GatewayInboundMixin(
                 logger.debug("post-turn hook failed: %s", _goal_exc)
             return _agent_result
         finally:
+            from agent.stream_diag import turn_trace_end
+            turn_trace_end()  # every exit: no thread this turn spawned keeps foreground writes
             # One-shot restore (/moa, /model --once) must run on EVERY exit path (success,
             # exception, interrupt); the generation guard makes a displaced turn's finalizer a no-op.
             self._restore_pending_one_turn_model_override(_quick_key, _run_generation)

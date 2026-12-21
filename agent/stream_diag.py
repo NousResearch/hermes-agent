@@ -163,17 +163,20 @@ _PARKED_MAX = 512
 class TurnTrace:
     """Monotonic stamps for one turn's hops plus span notes (``*_ms``, ``rows``, ``agent``)."""
 
-    __slots__ = ("logged", "marks", "notes", "owner", "session_id", "t0")
+    __slots__ = ("ended", "logged", "marks", "notes", "owner", "session_id", "t0")
 
     def __init__(self, *, session_id: str = "", t0: Optional[float] = None) -> None:
         self.t0 = time.monotonic() if t0 is None else t0
         self.session_id, self.marks, self.notes, self.logged = session_id, {"received": self.t0}, {}, False
+        self.ended = False  # the turn is over (``turn_trace_end``), with or without output
         self.owner: Any = None  # weakref to the agent whose conversation this turn is (bind_turn_trace)
 
     @property
     def awaiting_reply(self) -> bool:
-        """True until the turn's first visible output (``note_first_output`` logs the line)."""
-        return not self.logged
+        """True until the turn's first visible output (``note_first_output`` logs the line) or its end,
+        whichever comes first. Every context that copied the trace (threads the turn spawned and starts
+        later, e.g. auto-title) shares this object, so it stops being foreground there too."""
+        return not (self.logged or self.ended)
 
     def mark(self, hop: str, **notes: Any) -> TurnTrace:
         self.marks.setdefault(hop, time.monotonic())
@@ -198,21 +201,30 @@ def turn_trace_begin(hop: str, *, session_id: str = "") -> None:
     """Stamp ``hop`` on the turn's trace, starting one now when the context has none, or only an
     earlier turn's (it already passed ``hop``): turns that skip the admission ledger get a line too."""
     trace = TURN_TRACE.get()
-    if trace is None or hop in trace.marks:
+    if trace is None or trace.ended or hop in trace.marks:
         trace = TurnTrace(session_id=session_id)
         TURN_TRACE.set(trace)
     trace.mark(hop)
 
 
+@_best_effort()
+def turn_trace_end() -> None:
+    """The turn in this context is over, however it ended: its trace stops marking writes foreground."""
+    if (trace := TURN_TRACE.get()) is not None:
+        trace.ended = True
+
+
 @contextlib.contextmanager
 def claimed_turn_trace(admission_id: Any, session_id: str) -> Any:
     """Scope of one claimed admission: its parked trace (else one starting now) is installed for the
-    whole row and restored on every exit (early returns, errors), never left in the drain task."""
+    whole row and restored on every exit (early returns, errors), never left in the drain task; the
+    row's end is the turn's end."""
     trace = _parked.pop(str(admission_id), None) or TurnTrace(session_id=session_id)
     token = TURN_TRACE.set(trace.mark("claimed"))
     try:
         yield trace
     finally:
+        trace.ended = True
         TURN_TRACE.reset(token)
 
 

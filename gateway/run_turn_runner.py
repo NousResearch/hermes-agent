@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from agent.i18n import t
 from agent.interrupt_compat import _accepts_keyword
 from agent.replay_cleanup import canonicalize_replay_history
-from agent.stream_diag import turn_trace_begin, turn_trace_mark, turn_trace_span
+from agent.stream_diag import turn_trace_begin, turn_trace_end, turn_trace_mark, turn_trace_span
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
@@ -1506,8 +1506,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.session_authorities import active_authority
         from persistence.core.errors import AuthorityRefusal
         turn_trace_begin("worker_start", session_id=str(self._ctx.session_id or ""))
-        policy = policy_for_source(self._runner, self._ctx.source)
         with ExitStack() as scope:
+            scope.callback(turn_trace_end)  # a trace this worker started ends with it, however it exits
+            policy = policy_for_source(self._runner, self._ctx.source)
             try:
                 try:
                     scope.enter_context(policy_scope(policy, authority=active_authority(self._runner)))

@@ -119,6 +119,17 @@ _read_open_denied_fd_headroom = 0
 _fd_usage_lock = threading.Lock()
 _fd_usage_cache: tuple[float, Optional[int]] = (0.0, None)
 
+
+def _reset_fd_usage_after_fork() -> None:
+    """A fork while another thread lists descriptors copies the held lock into a child that has no
+    such thread: start the child with a free lock and no count (its descriptors are not ours)."""
+    global _fd_usage_lock, _fd_usage_cache
+    _fd_usage_lock, _fd_usage_cache = threading.Lock(), (0.0, None)
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_fd_usage_after_fork)
+
 # Set once `import resource` has failed (Windows): see _fd_soft_limit.
 _resource_unavailable = False
 

@@ -222,7 +222,7 @@ class GatewayTurnHygieneMixin:
                     )
                     _needs_compress = False
 
-        if _needs_compress and await compression_active_for_decision(self, session_key):
+        if _needs_compress and await compression_active_for_decision(self, session_key) is not False:
             # A prior compression still holds the durable lock (e.g. a shielded worker left by /stop):
             # another attempt would wait up to 600s behind a commit the fence will refuse.
             logger.info(

@@ -889,8 +889,8 @@ class GatewayInboundMixin(
         # while compression rotates the id away, forking orphaned siblings.
         if self._agent_has_active_subagents(running_agent):
             _demote = "because the running agent has active subagents (#30170)"
-        elif await compression_active_for_decision(self, _quick_key):
-            _demote = "because context compression is in flight (#56391)"
+        elif await compression_active_for_decision(self, _quick_key) is not False:
+            _demote = "because context compression is active or unknown (#56391)"
         else:
             await self._hm_busy_interrupt(event, source, running_agent, _quick_key)
             return None

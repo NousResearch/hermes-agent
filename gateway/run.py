@@ -51,7 +51,7 @@ from gateway.run_common import _csv_or_list_to_set
 from gateway.response_filters import storage_failure_reply
 from gateway.run_resume_evidence import unanswered_tool_calls_record
 from hermes_cli.fallback_config import pre_agent_fallback_notice
-from gateway.turn_executor import _UnboundedThreadExecutor, drain_workers
+from gateway.turn_executor import drain_workers
 
 # Per-session AIAgent cache bounds (agents are heavy); see _enforce_agent_cache_cap/_session_housekeeping_watcher.
 _AGENT_CACHE_MAX_SIZE = 128
@@ -67,9 +67,7 @@ _TELEGRAM_CONNECT_TIMEOUT_SECS_DEFAULT = 180.0
 # offline update queue, #46621).
 _TELEGRAM_INITIAL_CONNECT_TIMEOUT_SECS_DEFAULT = 45.0
 _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT = 5.0
-# Size of the separate pool for best-effort session HOUSEKEEPING; why it is separate: _run_housekeeping_in_executor.
-_HOUSEKEEPING_MAX_WORKERS = 4
-_TURN_SETUP_MAX_WORKERS = 8
+
 
 # End reasons meaning the USER deliberately closed this thread. Shared by _classify_completion_target and
 # _resolve_async_delegation_session so they never disagree (else a "delivered" reason is acked, then lost).
@@ -1977,7 +1975,7 @@ from gateway.slash_commands import GatewaySlashCommandsMixin
 from gateway.run_voice import GatewayVoiceMixin
 from gateway.run_adapters import GatewayAdapterLifecycleMixin
 from gateway.run_topics import GatewayTopicThreadsMixin
-from gateway.turn_setup_io import GATEWAY_POOL_ATTRS, ExecutorShutdownError, compression_pool, hold_budget_pool, run_pool_io
+from gateway.turn_setup_io import GATEWAY_POOLS, ExecutorShutdownError, run_pool_io
 from gateway.run_turn import GatewayTurnMixin
 from gateway.run_turn_context_overflow import is_context_overflow_failure_result
 from gateway.run_shutdown import GatewayShutdownMixin, _resolve_gateway_exit_verdict
@@ -3710,7 +3708,7 @@ class GatewayRunner(
         """
         return await run_pool_io(self._get_housekeeping_executor(), func, *args)
 
-    def _get_or_create_pool(self, attr: str, make_pool: Callable[[], concurrent.futures.Executor]) -> concurrent.futures.Executor:
+    def _get_or_create_pool(self, attr: str) -> concurrent.futures.Executor:
         """Return (creating under ``_executor_lock``) the pool at ``attr``; one lock + closing flag fences all pools."""
         lock = getattr(self, "_executor_lock", None)
         if lock is None:
@@ -3721,7 +3719,7 @@ class GatewayRunner(
                 raise ExecutorShutdownError("Gateway is shutting down; executor unavailable")
             executor = getattr(self, attr, None)
             if executor is None or getattr(executor, "_shutdown", False):
-                executor = make_pool()
+                executor = GATEWAY_POOLS[attr]()
                 setattr(self, attr, executor)
             return executor
 
@@ -3734,28 +3732,21 @@ class GatewayRunner(
         thread runs to completion). ``max_concurrent_sessions`` is the only admission cap and is
         unset by default.
         """
-        return GatewayRunner._get_or_create_pool(
-            self, "_executor", lambda: _UnboundedThreadExecutor(thread_name_prefix="hermes-gateway"))
+        return GatewayRunner._get_or_create_pool(self, "_executor")
 
     def _get_housekeeping_executor(self) -> concurrent.futures.Executor:
         """Return the gateway-owned executor for best-effort session housekeeping."""
-        return GatewayRunner._get_or_create_pool(
-            self, "_housekeeping_executor",
-            lambda: concurrent.futures.ThreadPoolExecutor(
-                max_workers=_HOUSEKEEPING_MAX_WORKERS, thread_name_prefix="hermes-gateway-hk"))
+        return GatewayRunner._get_or_create_pool(self, "_housekeeping_executor")
 
     def _get_turn_setup_executor(self) -> concurrent.futures.Executor:
-        return GatewayRunner._get_or_create_pool(
-            self, "_turn_setup_executor",
-            lambda: concurrent.futures.ThreadPoolExecutor(
-                max_workers=_TURN_SETUP_MAX_WORKERS, thread_name_prefix="hermes-gateway-setup"))
+        return GatewayRunner._get_or_create_pool(self, "_turn_setup_executor")
 
     def _get_compression_probe_executor(self, *, decision=False) -> concurrent.futures.Executor:
         attr = "_compression_decision_executor" if decision else "_compression_probe_executor"
-        return GatewayRunner._get_or_create_pool(self, attr, lambda: compression_pool(decision))
+        return GatewayRunner._get_or_create_pool(self, attr)
 
     def _get_hold_budget_executor(self) -> concurrent.futures.Executor:
-        return GatewayRunner._get_or_create_pool(self, "_hold_budget_executor", hold_budget_pool)
+        return GatewayRunner._get_or_create_pool(self, "_hold_budget_executor")
 
     @staticmethod
     def _stop_pool(executor) -> list:
@@ -3775,7 +3766,7 @@ class GatewayRunner(
             return 0
         with lock:
             self._executor_closing = True
-            names = GATEWAY_POOL_ATTRS
+            names = GATEWAY_POOLS
             pools = [getattr(self, name, None) for name in names]
             for name in names:
                 setattr(self, name, None)

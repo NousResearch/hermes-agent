@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 
-from gateway.turn_setup_io import GATEWAY_POOL_ATTRS
+from gateway.turn_setup_io import GATEWAY_POOLS
 
 logger = logging.getLogger("gateway.run")  # log-record parity with gateway/run.py
 
@@ -75,7 +75,7 @@ class GatewayRuntimeInitMixin:
         self._stop_task: Optional[asyncio.Task] = None
         self._restart_task: Optional[asyncio.Task] = None
         self._executor_lock = threading.Lock()
-        for name in GATEWAY_POOL_ATTRS:
+        for name in GATEWAY_POOLS:
             setattr(self, name, None)
         # Set on gateway stop so the recreate-on-shutdown path can't resurrect the pool.
         self._executor_closing = False

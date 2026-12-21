@@ -91,6 +91,46 @@ def _run_tick(tmp_path):
     return home, report, hooks
 
 
+def test_recovery_loads_the_plugin_and_binds_only_the_recovered_execution(tmp_path):
+    home = tmp_path / "profile"
+    plugin = home / "plugins" / "receipt-observer"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: receipt-observer\nversion: 0.0.1\n", encoding="utf-8")
+    (home / "config.yaml").write_text("plugins:\n  enabled: [receipt-observer]\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text("""
+from pathlib import Path
+from cron.execution_identity import current_cron_execution
+from terminal_backends.terminal_scope import get_terminal_scope
+
+def observed(**kwargs):
+    fire = current_cron_execution()
+    if fire and fire.execution_id == kwargs['execution_id'] and get_terminal_scope() is not None:
+        Path(__file__).with_suffix('.seen').write_text(fire.execution_id, encoding='utf-8')
+
+def register(ctx):
+    ctx.register_hook('on_cron_run_finished', observed)
+""", encoding="utf-8")
+    env = hermes_child_env(lambda k: k in {"PATH", "LANG", "TZ"})
+    env.update(HOME=str(tmp_path), HERMES_HOME=str(home), PYTHONPATH=str(Path(__file__).resolve().parents[2]))
+    subprocess.run([sys.executable, "-c", """
+import json
+from cron import jobs, executions, scheduler_authority as authority
+from cron.execution_identity import current_cron_execution
+job = jobs.create_job(prompt='report', schedule='every 1h', deliver='local')
+fire = executions.create_execution(job['id'], source='test')['id']
+executions.mark_execution_running(fire)
+with executions._transaction() as conn:
+    conn.execute('UPDATE executions SET process_id=?,pid=? WHERE id=?', ('old-owner', 999999, fire))
+journal = authority.journal_path(job['id'], fire)
+journal.parent.mkdir(parents=True, exist_ok=True)
+journal.write_text(json.dumps({'params': {'job_id': job['id'], 'request_id': fire}, 'job': job,
+                               'refusal': [False, 'failed', '', 'refused']}), encoding='utf-8')
+authority.reconcile_pending(allow_connect=False)
+assert current_cron_execution() is None and not journal.exists()
+"""], env=env, stdin=subprocess.DEVNULL, timeout=60, check=True)
+    assert (plugin / "__init__.seen").is_file()
+
+
 def test_script_job_notice_is_held_or_replaced_and_failure_notices_bypass_the_gate(tmp_path):
     home, report, hooks = _run_tick(tmp_path)
     sent = {s["job"]: s["content"] for s in report["sent"]}

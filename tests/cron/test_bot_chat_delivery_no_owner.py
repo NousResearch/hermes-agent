@@ -16,7 +16,7 @@ def test_bot_chat_target_without_live_owner_is_parked_and_admitted_later(tmp_pat
     monkeypatch.setattr(delivery._sched, "load_config", dict)
     monkeypatch.setattr(config, "load_gateway_config", lambda: None)
     monkeypatch.setattr(jobs, "update_job", lambda key, values: None)
-    (tmp_path / "state.db").write_text("")
+    (tmp_path / "state.db").write_text("", encoding="utf-8")
     monkeypatch.setattr(mailbox, "_bot_chat_tip", lambda home: "bot")  # the bot's chat exists (made with the bot)
     monkeypatch.setattr(mailbox, "find_canonical_live_owner",
                         Mock(side_effect=ValueError("profile authority is not ready")))

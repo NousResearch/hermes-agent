@@ -6,8 +6,10 @@ at a private pool directory, so the machine's real pool is never touched.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
+import signal
 import subprocess
 import sys
 import textwrap
@@ -29,7 +31,8 @@ _RUNNER = textwrap.dedent(
     spec = importlib.util.spec_from_file_location("run_tests_parallel", sys.argv[3])
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    mod._WORKER_SLOTS = (Path(sys.argv[1]), int(sys.argv[2]))
+    from scripts.run_tests import slots
+    slots.POOL = (Path(sys.argv[1]), int(sys.argv[2]))
     """
 )
 
@@ -78,28 +81,66 @@ def test_concurrent_runners_never_exceed_the_pool_together(tmp_path):
         peak = max(peak, running)
     assert peak <= 2
 
+    # A pool that stops working mid-run (directory gone, read-only) costs the pool, not the file.
+    gone = _runner(tmp_path / "removed" / "pool", 2, f"""
+        rc = mod._run_one_file(Path({str(probe)!r}), ["-p", "no:cacheprovider"], Path({str(tmp_path)!r}), 120)[1]
+        print("rc", rc, "slots", slots.POOL)
+    """)
+    output = gone.communicate(timeout=120)[0]
+    assert gone.returncode == 0 and "rc 0 slots None" in output, output
+    assert "running without it" in output, output
+
 
 def test_killed_runner_frees_its_slot(tmp_path):
     pool = tmp_path / "pool"
     pool.mkdir(mode=0o700)
     holder = _runner(pool, 1, """
-        with mod._worker_slot("holder"):
+        with slots.worker_slot("holder"):
             print("held", flush=True)
             import time
             time.sleep(600)
     """)
     try:
         assert holder.stdout.readline().strip() == "held"
+        assert "holder" in _slots_module().describe_holders(pool, 1)
+
+        # Ctrl-C on a run whose workers wait for a slot: it exits now and starts nothing.
+        queued = _runner(pool, 1, """
+            def work(_):
+                print("waiting", flush=True)
+                with slots.worker_slot("queued"):
+                    print("started", flush=True)
+            with slots.executor(2) as ex:
+                futures = [ex.submit(work, i) for i in range(4)]
+                for future in futures:
+                    future.result()
+        """)
+        assert [queued.stdout.readline().strip() for _ in range(2)] == ["waiting", "waiting"]
+        queued.send_signal(signal.SIGINT)
+        output = queued.communicate(timeout=10)[0]
+        assert "KeyboardInterrupt" in output and "started" not in output, output
+
         waiter = _runner(pool, 1, """
-            with mod._worker_slot("waiter"):
+            with slots.worker_slot("waiter"):
                 print("got it", flush=True)
         """)
         got = threading.Event()
-        threading.Thread(target=lambda: waiter.stdout.readline() and got.set(), daemon=True).start()
+        threading.Thread(
+            target=lambda: waiter.stdout.readline().strip() == "got it" and got.set(), daemon=True,
+        ).start()
         assert not got.wait(2.0), "the waiter took a slot the holder still had"
         holder.kill()  # SIGKILL: no chance to release anything itself
         assert got.wait(15.0), "a SIGKILLed runner's slot never came back"
-        waiter.wait(timeout=15)
+        assert waiter.wait(timeout=15) == 0
+        # Slot files keep their last owner's line; only live holders are reported.
+        assert _slots_module().describe_holders(pool, 1) == ""
     finally:
         holder.kill()
         holder.wait()
+
+
+def _slots_module():
+    spec = importlib.util.spec_from_file_location("worker_slots", REPO_ROOT / "scripts" / "worker_slots.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module

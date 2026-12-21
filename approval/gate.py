@@ -32,7 +32,7 @@ from hermes_cli.config_worker_save import ABSENT as _ABSENT
 from hermes_cli.config_strict_read import require_readable_strict_config
 from approval import context as approval_context
 from approval.allowlist_file import allowlist_of, roll_back_allowlist
-from approval.boundary import boundary_facts, card_config
+from approval.boundary import FRESH_CONSENT, boundary_facts, card_config, fresh_consent_required
 from approval.context import (
     _get_session_platform, _is_cron_approval_context,
     _is_gateway_approval_context, _is_interactive_cli, _is_single_query_approval_context,
@@ -1804,11 +1804,14 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     if (floor := _floor_verdict(command, env_type, has_host_access)) is not None:
         return floor
 
+    # Asked again for a boundary other than the one just consented to: a grant that consent wrote does not answer.
+    fresh = fresh_consent_required()
     if use_prepared:
         # health: allow PLC0415 -- moved as-is from check_all_command_guards; the batch module reaches back into approval.gate
         from agent.terminal_approval_batch import consume_prepared_guard
         prepared = consume_prepared_guard(command, env_type, has_host_access)
-        if prepared is not None:
+        fresh = fresh or prepared is FRESH_CONSENT
+        if prepared is not None and prepared is not FRESH_CONSENT:
             return prepared
 
     approval_mode = approval_context._get_approval_mode()
@@ -1817,7 +1820,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     unread = hardline_scan_incomplete(command)
     if _bypass_honoured(approval_mode):
         return _scan_incomplete_block(_NO_REVIEWER_BYPASS) if unread else _approved()
-    if not unread and _command_matches_permanent_allowlist(command):
+    if not unread and not fresh and _command_matches_permanent_allowlist(command):
         return _allowlisted(command)
 
     approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
@@ -1834,7 +1837,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
 
     session_key = get_current_session_key()
     findings = _command_findings(command)
-    scopes = {key: _approval_scope(session_key, key) for key, _ in findings}
+    scopes = {key: None if fresh else _approval_scope(session_key, key) for key, _ in findings}
     pending = _pending_findings(findings, lambda key: scopes[key] is not None)
     if pending is None:
         return _approved_with_provenance(findings, scopes)

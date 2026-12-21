@@ -16,6 +16,7 @@ from typing import Any
 
 from approval.boundary import availability as boundary_availability
 from approval.boundary import card_config as boundary_card_config
+from approval.boundary import FRESH_CONSENT as BOUNDARY_FRESH_CONSENT
 from approval.boundary import consented_mounts as boundary_consented_mounts
 from approval.boundary import host_cwd as boundary_host_cwd
 from approval.boundary import mounts_key as boundary_mounts_key
@@ -282,26 +283,25 @@ def consume_prepared_guard(command, env_type, has_host_access):
     if slot is None or slot.preparing:
         return None
     slot.check_cancelled()
-    # Re-gate after an earlier slot in the same batch failed (#113158): the
-    # user approved a batch where every command was expected to run; once one
-    # failed, that informed consent is stale for the commands after it, so
-    # drop the pre-made decision and let the guard run its live flow
-    # (allowlist, human approval). Nothing is auto-denied: an explicit
-    # human answer still wins; the prepared (often auto/policy) decision is
-    # simply not consumed.
-    if slot.batch.failure_seen and slot.decision is not None:
-        slot.decision = None
-        return None
     from approval.context import _approval_tool_call_id
     if (_approval_tool_call_id.get() != slot.parsed.ref(slot.batch.task_id).call_id
             or slot.guard_key != (command, env_type, has_host_access)):
+        if slot.batch.failure_seen:  # nothing prepared outlives an earlier failure (#113158)
+            slot.decision = None
         return None
     decision, slot.decision = slot.decision, None  # single-use, even for identical calls
     # A refusal for this very call and command stands whatever changed since (the mounts, YOLO, an
-    # allowlist, a session grant): a changed boundary withdraws permission to run, never a "no"
-    # (approval.gate's explicit-deny contract).
+    # allowlist, a session grant, an earlier command's failure): a changed boundary or batch withdraws
+    # permission to run, never a "no" (approval.gate's explicit-deny contract).
     if decision is None or not decision.get("approved"):
         return decision
+    # Re-gate after an earlier slot in the same batch failed (#113158): the
+    # user approved a batch where every command was expected to run; once one
+    # failed, that informed consent is stale for the commands after it, so
+    # drop the pre-made approval and let the guard run its live flow
+    # (allowlist, human approval).
+    if slot.batch.failure_seen:
+        return None
     # Batching exists to publish the human asks together. An approval nobody answered (/yolo,
     # approvals.mode off, the allowlist, a clean command) is policy, and the policy in force NOW
     # governs: switching YOLO or "Approvals: off" off mid-batch must stop the later commands.
@@ -310,10 +310,11 @@ def consume_prepared_guard(command, env_type, has_host_access):
         if not (decision.get("smart_approved") and _get_approval_mode() == "smart"):
             return None
     # The consent was for the mounts prepared then; the run pins its own (the live sandbox's
-    # captured plan, else the cold one). Different mounts are a different boundary: ask again.
-    # Matching, the key is recorded for the run (consented_mounts) to check the acquired sandbox.
+    # captured plan, else the cold one). Different mounts are a different boundary: ask again, and
+    # a session/Always grant that consent wrote does not answer for it (FRESH_CONSENT). Matching,
+    # the key is recorded for the run (consented_mounts) to check the acquired sandbox.
     if slot.mounts_key != boundary_mounts_key(env_type, boundary_card_config(env_type)):
-        return None
+        return BOUNDARY_FRESH_CONSENT
     return decision
 
 

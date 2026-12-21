@@ -151,7 +151,7 @@ def test_prepared_consent_is_not_reused_for_different_mounts(same_mounts, tmp_pa
     finally:
         _approval_tool_call_id.reset(call_token)
         tab._slot.reset(slot_token)
-    assert consumed == (decision if same_mounts else None)
+    assert consumed == (decision if same_mounts else boundary.FRESH_CONSENT)  # changed: ask again, grants aside
     assert slot.decision is None
 
 
@@ -167,12 +167,14 @@ def _prepared_slot(tab, decision, call_id="c1", command="rm -rf ./x"):
     return slot
 
 
+@pytest.mark.parametrize("failure_seen", [False, True])
 @pytest.mark.parametrize("prepared", ["denied", "approved"])
-def test_a_prepared_denial_survives_changed_mounts_and_a_permissive_policy(prepared, tmp_path, monkeypatch):
+def test_a_prepared_denial_survives_changed_mounts_and_a_permissive_policy(prepared, failure_seen, tmp_path, monkeypatch):
     """A person refused the command while the batch prepared; by run time the mounts changed (the
-    folder is back, so the run binds it at /host-cwd) and YOLO is on. The refusal still stops this
-    call: a changed boundary withdraws permission to run, not a "no". Control: a prepared approval
-    under the same changes is not reused, and the policy in force (YOLO) decides the run instead."""
+    folder is back, so the run binds it at /host-cwd), YOLO is on and (failure_seen) an earlier
+    command in the batch failed. The refusal still stops this call: neither a changed boundary nor
+    an earlier failure (#113158) turns a "no" into a re-ask. Control: a prepared approval under the
+    same changes is not reused, and the policy in force (YOLO) decides the run instead."""
     from agent import terminal_approval_batch as tab
     from approval import boundary
     from approval.context import _approval_tool_call_id
@@ -183,6 +185,7 @@ def test_a_prepared_denial_survives_changed_mounts_and_a_permissive_policy(prepa
     denial = {"approved": False, "message": "BLOCKED: Command denied by user.", "outcome": "denied"}
     decision = denial if prepared == "denied" else {"approved": True, "user_approved": True, "message": None}
     slot = _prepared_slot(tab, decision)  # card: folder unbound
+    slot.batch.failure_seen = failure_seen
     project.mkdir()
     monkeypatch.setattr(approval, "_yolo_active", lambda: True)
     slot_token, call_token = tab._slot.set(slot), _approval_tool_call_id.set("c1")
@@ -198,6 +201,39 @@ def test_a_prepared_denial_survives_changed_mounts_and_a_permissive_policy(prepa
     else:
         assert result["approved"] and not result.get("user_approved")  # YOLO's, not the stale consent
     assert slot.decision is None
+
+
+@pytest.mark.parametrize("prepared", ["denied", "approved"])
+def test_after_an_earlier_failure_a_refusal_binds_only_its_own_call_and_command(prepared, tmp_path, monkeypatch):
+    """#113158 still holds after a failure: a prepared approval is dropped and re-decided (here by
+    YOLO) and nothing prepared is consumed by another call or command. A prepared refusal is
+    returned only to its own call and command (the identical-mounts case: the folder stays gone)."""
+    from agent import terminal_approval_batch as tab
+    from approval.context import _approval_tool_call_id
+    from terminal_backends import lifecycle
+    from tools import terminal_tool
+    config, _env, _project = _renamed_docker_task(tmp_path, monkeypatch)
+    monkeypatch.setattr(lifecycle, "get_active_env", lambda task_id: None)
+    monkeypatch.setattr(approval, "_yolo_active", lambda: True)
+    access = terminal_tool._docker_has_host_access(config)
+    denial = {"approved": False, "message": "BLOCKED: Command denied by user.", "outcome": "denied"}
+    decision = denial if prepared == "denied" else {"approved": True, "user_approved": True, "message": None}
+    outcomes = {}
+    for case, call_id, command in (("other-call", "c2", "rm -rf ./x"), ("other-command", "c1", "rm -rf ./y"),
+                                   ("own", "c1", "rm -rf ./x")):
+        slot = _prepared_slot(tab, decision)
+        slot.batch.failure_seen = True
+        slot_token, call_token = tab._slot.set(slot), _approval_tool_call_id.set(call_id)
+        try:
+            with tab.boundary_host_cwd(None):
+                outcomes[case] = (approval.check_all_command_guards(command, "docker", has_host_access=access),
+                                  slot.decision)
+        finally:
+            _approval_tool_call_id.reset(call_token)
+            tab._slot.reset(slot_token)
+    yolo = {"approved": True, "message": None}
+    assert outcomes["other-call"] == (yolo, None) and outcomes["other-command"] == (yolo, None)
+    assert outcomes["own"] == ((denial if prepared == "denied" else yolo), None)
 
 
 def test_a_discarded_policy_approval_reads_no_mounts(tmp_path, monkeypatch):
@@ -239,13 +275,18 @@ def _run_terminal_in_slot(slot, command, task_id):
         tab._slot.reset(slot_token)
 
 
+@pytest.mark.parametrize("live_at_run", [False, True])
+@pytest.mark.parametrize("choice", ["once", "session"])
 @pytest.mark.parametrize("acquired_binds_cwd", [True, False])
-def test_batch_consent_prepared_cold_is_asked_again_for_the_sandbox_acquired(acquired_binds_cwd, tmp_path, monkeypatch):
+def test_batch_consent_prepared_cold_is_asked_again_for_the_sandbox_acquired(
+        acquired_binds_cwd, choice, live_at_run, tmp_path, monkeypatch):
     """End to end through the real gate and terminal_tool's own pin: the batch prepared a person's
-    approval while the task was cold (the card listed the cold plan, the folder unbound); the run is
-    still cold when it consumes it, but acquisition returns a sandbox another caller started with the
-    folder writable at /host-cwd. The run asks again with that card, and the refusal stops it.
-    Control: a sandbox with the approved mounts runs on the prepared consent alone."""
+    approval while the task was cold (the card listed the cold plan, the folder unbound). Another
+    caller started the task's sandbox with the folder writable at /host-cwd: either acquisition
+    returns it after the run consumed the prepared consent, or (live_at_run) it is already live when
+    the run consumes. The run asks again with that card, and the refusal stops it; a session grant
+    the person gave on the cold card does not answer the new one. Control: a sandbox with the
+    approved mounts runs on the prepared consent alone."""
     from agent import terminal_approval_batch as tab
     from terminal_backends import docker as docker_backend
     from terminal_backends import lifecycle
@@ -263,8 +304,10 @@ def test_batch_consent_prepared_cold_is_asked_again_for_the_sandbox_acquired(acq
     acquired._persistent, acquired.cwd, acquired.env_type = False, "/workspace", "docker"
     DockerEnvironment._mount_args(acquired, volumes, str(project) if acquired_binds_cwd else None, True, "t")
     monkeypatch.setattr(lifecycle, "get_active_env", lambda task_id: None)
-    monkeypatch.setattr(terminal_tool, "_lookup_active_env", lambda *a: None)
+    monkeypatch.setattr(terminal_tool, "_lookup_active_env", lambda *a: acquired if live_at_run and prepared else None)
     monkeypatch.setattr(terminal_tool, "_acquire_env", lambda plan, task_id: acquired)
+    monkeypatch.setattr(approval, "_session_approved", {})
+    prepared = []
     monkeypatch.setattr(terminal_tool, "_run_foreground", lambda *a, **k: json.dumps({"output": "ran", "exit_code": 0}))
     monkeypatch.setattr(approval, "_presence", lambda cb=None: (None, False, True, False))
     cards, answers = [], [{"approved": True, "user_approved": True, "message": None},
@@ -272,6 +315,8 @@ def test_batch_consent_prepared_cold_is_asked_again_for_the_sandbox_acquired(acq
 
     def human(spec, **ask):
         cards.append([p for p in ask["boundary"]()["mounts"]["paths"] if not p.startswith("/root/.hermes/")])
+        if len(answers) == 2:
+            approval._persist_choice(ask["session_key"], choice, ask["pattern_keys"])
         return answers.pop(0)
 
     monkeypatch.setattr(approval, "_human_decision", human)
@@ -280,6 +325,7 @@ def test_batch_consent_prepared_cold_is_asked_again_for_the_sandbox_acquired(acq
     slot = tab._TerminalSlot(batch, SimpleNamespace(ref=lambda task_id: SimpleNamespace(call_id="c1")), 0)
     slot.release.set()
     slot.prepare(SimpleNamespace(call_id="c1", args={"command": "rm -rf ./x"}))
+    prepared.append(True)
     result = _run_terminal_in_slot(slot, "rm -rf ./x", "acq")
     if acquired_binds_cwd:
         assert cards == [["/workspace"], ["/host-cwd", "/workspace"]]

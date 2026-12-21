@@ -272,6 +272,19 @@ def acquired_differs(consented: list, path: str | None, live: Any, env_type: str
         return mounts_key(env_type, card_config(env_type)) != consented[-1]
 
 
+_fresh_consent: contextvars.ContextVar[bool] = contextvars.ContextVar("approval_boundary_fresh_consent", default=False)
+# What the terminal batch answers for prepared consent given for other mounts than the run's: ask again,
+# as under :func:`fresh_consent_required`.
+FRESH_CONSENT: Any = object()
+
+
+def fresh_consent_required() -> bool:
+    """True while the guards run again for a boundary other than the one a person just consented to
+    (:meth:`PinnedGuards.recheck`): a session or Always grant that consent wrote covers the boundary
+    it was given for, so the gate asks again instead of reading saved grants (``approval.gate``)."""
+    return _fresh_consent.get()
+
+
 class PinnedGuards:
     """One call's command guards (*guard*), run under its boundary pin (:func:`host_cwd`; *live* is
     the sandbox serving the call, None while cold), with their verdict and the mounts any consent in
@@ -289,9 +302,14 @@ class PinnedGuards:
     def recheck(self, live: Any) -> None:
         """Run the guards again for *live*, the sandbox acquired after a cold consent, when that
         consent was for other mounts (:func:`acquired_differs`): the card then lists the sandbox the
-        command will run in, and a refusal there stops it."""
+        command will run in, a grant written for the first card does not answer it, and a refusal
+        there stops it."""
         if acquired_differs(self.consented, self.path, live, self.env_type):
-            self.verdict = self._run(live)
+            token = _fresh_consent.set(True)
+            try:
+                self.verdict = self._run(live)
+            finally:
+                _fresh_consent.reset(token)
 
 
 def boundary_facts(env_type: str, config: dict | None = None, *, has_host_access: bool = False,

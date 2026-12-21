@@ -117,17 +117,23 @@ interface SettledTarget {
 }
 
 /** A settled operation is a scaffold row per server: its state in words, then any detail it earned. */
-function McpSetupSummary({ rows }: { rows: SettledTarget[] }) {
+function McpSetupSummary({ action, rows }: { action: SetupAction; rows: SettledTarget[] }) {
   const { t } = useI18n()
   const copy = t.assistant.mcpSetup
+  const disconnects = action === 'disable' || action === 'remove'
 
   return (
     <div className="my-2 grid min-w-0 max-w-lg gap-1" data-connector-offer>
       {rows.map(row => {
         const title = prettyName(row.name)
-        const connected = row.state === 'connected'
-        const status = connected
-          ? t.connectors.connected
+        const succeeded = row.state === 'connected'
+        const connected = succeeded && !disconnects
+        const status = succeeded
+          ? action === 'disable'
+            ? copy.disabled(title)
+            : action === 'remove'
+              ? copy.removed(title)
+              : t.connectors.connected
           : row.state === 'skipped'
             ? t.connectors.skipped
             : t.connectors.notConnected
@@ -196,10 +202,11 @@ const McpSetupLive = (props: ToolCallMessagePartProps) => {
   return <McpSetupPending {...props} />
 }
 
-function McpSetupSettled({ result }: ToolCallMessagePartProps) {
+function McpSetupSettled({ args, result }: ToolCallMessagePartProps) {
+  const action = useMemo(() => readSetupAction(args), [args])
   const rows = useMemo(() => readSetupResult(result), [result])
 
-  return <McpSetupSummary rows={rows} />
+  return <McpSetupSummary action={action} rows={rows} />
 }
 
 export function McpSetupPending(props: ToolCallMessagePartProps) {
@@ -296,7 +303,7 @@ export function McpSetupOffer({ action, owner, request }: McpSetupOfferProps) {
   }
 
   if (request.settled) {
-    return <McpSetupSummary rows={settledRows} />
+    return <McpSetupSummary action={action} rows={settledRows} />
   }
 
   return (

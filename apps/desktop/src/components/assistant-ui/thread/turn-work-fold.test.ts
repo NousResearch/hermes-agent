@@ -154,4 +154,62 @@ describe('work summary actions', () => {
     // The fold's own duration is the turn's, never passed off as one child's.
     expect(fold?.actions[0]?.durationS).toBe(60)
   })
+
+  it('reports only targets that actually connected on partial multi-app settlement', () => {
+    const partial = {
+      args: { action: 'connect', targets: ['gmail', 'googlecalendar'] },
+      completedAt: 112,
+      result: {
+        targets: [
+          { name: 'gmail', state: 'connected' },
+          { name: 'googlecalendar', state: 'not_connected' }
+        ]
+      },
+      timestamp: 100,
+      toolName: 'manage_connections',
+      type: 'tool-call'
+    }
+    const fold = turnWorkFold([turnWorkRow('a', [partial, { text: 'Done', type: 'text' }])], 100)
+
+    expect(fold?.actions[0]?.connection).toEqual({
+      action: 'connect',
+      failed: false,
+      names: ['gmail']
+    })
+  })
+
+  it('keeps sub-second child durations unrounded and does not own failed/sealed/dispatched delegations', () => {
+    const fast = {
+      args: { tasks: [{ goal: 'Quick lookup' }] },
+      completedAt: 101,
+      result: { results: [{ duration_seconds: 0.4, status: 'ok', summary: 'Checked cache' }] },
+      timestamp: 100,
+      toolCallId: 'delegate-fast',
+      toolName: 'delegate_task',
+      type: 'tool-call'
+    }
+    const failed = {
+      args: { tasks: [{ goal: 'Broken task' }] },
+      completedAt: 102,
+      isError: true,
+      result: { error: 'batch rejected' },
+      timestamp: 100,
+      toolCallId: 'delegate-err',
+      toolName: 'delegate_task',
+      type: 'tool-call'
+    }
+    const dispatched = {
+      args: { tasks: [{ goal: 'Background crawl' }] },
+      completedAt: 102,
+      result: { status: 'dispatched' },
+      timestamp: 100,
+      toolCallId: 'delegate-bg',
+      toolName: 'delegate_task',
+      type: 'tool-call'
+    }
+
+    expect(turnWorkFold([turnWorkRow('a', [fast, { text: 'Done', type: 'text' }])], 100)?.actions[0]?.tasks?.[0]?.durationSeconds).toBe(0.4)
+    expect(turnWorkFold([turnWorkRow('a', [failed, { text: 'Done', type: 'text' }])], 100)?.actions[0]?.tasks).toBeUndefined()
+    expect(turnWorkFold([turnWorkRow('a', [dispatched, { text: 'Done', type: 'text' }])], 100)?.actions[0]?.tasks).toBeUndefined()
+  })
 })

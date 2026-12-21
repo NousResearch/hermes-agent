@@ -37,7 +37,7 @@ function settled(id: string, content: unknown[]): ThreadMessage {
   } as unknown as ThreadMessage
 }
 
-const summary = (container: HTMLElement) => container.querySelector('[data-slot="aui_turn-work-summary"]')
+const summary = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-slot="aui_turn-work-summary"]')
 
 beforeEach(() => {
   $activeSessionId.set('sess-prose-fold')

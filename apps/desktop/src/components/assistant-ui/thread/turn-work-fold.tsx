@@ -2,7 +2,7 @@ import { useAuiState } from '@assistant-ui/react'
 import { createContext, type ReactNode, use } from 'react'
 
 import { delegateRowsFromCall } from '@/components/assistant-ui/tool/delegate-model'
-import { parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
+import { formatDurationSeconds, parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
 import { summarizeToolRun } from '@/components/assistant-ui/tool/run-summary'
 import { ranOnUserDevice, UserDeviceMark } from '@/components/assistant-ui/tool/user-device-badge'
 import { WorkTaskList, type WorkTaskRowModel, workTaskStatus } from '@/components/assistant-ui/tool/work-task'
@@ -249,9 +249,14 @@ function connectionAction(part: WorkPart): TurnWorkConnection | undefined {
   const result = parseMaybeObject(part.result)
   const targets = Array.isArray(result.targets) ? result.targets.map(parseMaybeObject) : []
   const states = targets.flatMap(target => (typeof target.state === 'string' ? [target.state] : []))
-  const failed = toolFailed(part) || (states.length > 0 && !states.includes('connected'))
+  const connectedNames = targets.flatMap(target =>
+    target.state === 'connected' && typeof target.name === 'string' && target.name.trim()
+      ? [target.name.trim().toLowerCase()]
+      : []
+  )
+  const failed = toolFailed(part) || (states.length > 0 && connectedNames.length === 0)
 
-  return { action, failed, names }
+  return { action, failed, names: connectedNames.length > 0 ? connectedNames : names }
 }
 
 function toolFailed(part: WorkPart): boolean {
@@ -266,24 +271,29 @@ function turnWorkAction(rowId: string, index: number, part: WorkPart): TurnWorkA
   const hasDetail = part.result !== undefined || part.completedAt !== undefined || part.isError === true
 
   if (toolName === 'delegate_task') {
-    const tasks = delegateRowsFromCall(part.args, part.result, part.toolCallId ?? '').map(row => {
-      const childDuration = finiteSeconds(row.durationSeconds)
+    const sealedWithoutResult = part.result === undefined && part.completedAt !== undefined
+    const backgroundDispatched = parseMaybeObject(part.result).status === 'dispatched'
+    const ownTasks = !toolFailed(part) && !sealedWithoutResult && !backgroundDispatched
+    const tasks = ownTasks
+      ? delegateRowsFromCall(part.args, part.result, part.toolCallId ?? '').map(row => {
+          const childDuration = finiteSeconds(row.durationSeconds)
 
-      return {
-        activity: row.activity,
-        ...(childDuration !== undefined ? { durationSeconds: Math.round(childDuration) } : {}),
-        goal: row.goal,
-        id: row.id,
-        status: workTaskStatus(row.status)
-      }
-    })
+          return {
+            activity: row.activity,
+            ...(childDuration !== undefined ? { durationSeconds: childDuration } : {}),
+            goal: row.goal,
+            id: row.id,
+            status: workTaskStatus(row.status)
+          }
+        })
+      : []
 
     return {
       ...(durationS !== undefined ? { durationS } : {}),
       hasDetail: true,
       id,
       label: tasks.length > 0 ? '' : summarizeToolRun([{ args: part.args, result: part.result, toolName }], false),
-      tasks,
+      ...(tasks.length > 0 ? { tasks } : {}),
       toolName
     }
   }
@@ -512,7 +522,7 @@ export function TurnWorkSummary({
       <ScaffoldRow onToggle={details ? onToggle : undefined} open={open}>
         <span className={SCAFFOLD_LABEL_CLASS}>{label}</span>
         {actionDuration !== undefined && (
-          <span className={SCAFFOLD_META_CLASS}> · {formatWorkDuration(actionDuration)}</span>
+          <span className={SCAFFOLD_META_CLASS}> · {formatDurationSeconds(actionDuration)}</span>
         )}
         {userDevice && <UserDeviceMark />}
       </ScaffoldRow>

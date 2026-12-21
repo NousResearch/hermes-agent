@@ -402,7 +402,11 @@ function TurnWorkSection({
     () =>
       new Set(
         folds.flatMap(fold =>
-          fold.actions.filter(action => action.toolName === 'delegate_task').map(action => action.id)
+          fold.actions.length === 1 &&
+          fold.actions[0]!.toolName === 'delegate_task' &&
+          (fold.actions[0]!.tasks?.length ?? 0) > 0
+            ? [fold.actions[0]!.id]
+            : []
         )
       ),
     [folds]

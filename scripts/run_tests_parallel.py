@@ -35,10 +35,10 @@ Usage:
 
 Environment:
     HERMES_TEST_WORKERS  Override worker count (default: every CPU under CI,
-                         elsewhere the machine-wide worker-slot pool that
-                         every local run, vitest too, shares: see
-                         _WORKER_SLOTS; an explicit count caps this run's
-                         share and is still bounded by the pool locally)
+                         at most 8 elsewhere). Locally every worker also
+                         takes a slot from the machine-wide pool that all
+                         runs, vitest too, share (see _WORKER_SLOTS), so an
+                         explicit count is still bounded by the pool.
     HERMES_TEST_PATHS    Override discovery roots (colon-sep; on Windows
                          ';' also works and drive letters are handled;
                          default: 'tests')
@@ -120,19 +120,17 @@ def _runner_scratch_root() -> str:
 
 
 def _default_workers() -> int:
-    """Every CPU on a CI runner; locally the whole worker-slot pool, which every run on the
-    machine shares; at most 8 locally without the pool (Windows, or it cannot be opened)."""
-    if _WORKER_SLOTS is not None:
-        return _WORKER_SLOTS[1]
+    """Every CPU on a CI runner; at most 8 locally, where several checkouts share one machine
+    (and each worker also waits for a slot in the shared pool: _WORKER_SLOTS)."""
     cpus = os.cpu_count() or 4
     return cpus if os.environ.get("CI") else min(cpus, 8)
 
 
 # The machine-wide worker-slot pool (scripts/worker_slots.py) that vitest runs draw from too:
 # (pool dir, size) when this run takes a slot for every pytest process it starts, else None.
-# A local run alone gets the whole pool; concurrent runs (every checkout, vitest included) split
-# it, file by file, so together they never run more test processes than the pool has slots.
-# -j / HERMES_TEST_WORKERS still cap this run's own share. No pool on CI (one run owns the
+# Each local run still starts at most its own share of workers (min(cpus, 8), or -j /
+# HERMES_TEST_WORKERS), and every one of them waits for a slot, so concurrent runs (every
+# checkout, vitest included) together never run more test processes than the pool has slots. No pool on CI (one run owns the
 # runner), on Windows (no flock), or for a runner started inside a test (its file holds a slot).
 _WORKER_SLOTS: Optional[tuple[Path, int]] = None
 _slot_wait_noted = threading.Event()
@@ -1544,7 +1542,7 @@ def main() -> int:
     )
     parser.add_argument("-j", "--jobs", type=int,
                         default=int(os.environ.get("HERMES_TEST_WORKERS") or _default_workers()),
-                        help="Parallel workers (default: $HERMES_TEST_WORKERS, all CPUs on CI, the shared worker-slot pool locally)")
+                        help="Parallel workers (default: $HERMES_TEST_WORKERS, all CPUs on CI, <=8 locally, bounded by the shared worker-slot pool)")
     parser.add_argument(
         "--paths",
         default=os.environ.get("HERMES_TEST_PATHS", ":".join(_DEFAULT_ROOTS)),

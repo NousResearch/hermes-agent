@@ -8,6 +8,8 @@ adapter's media senders and the gateway outbound result dicts must all carry
 from __future__ import annotations
 
 import asyncio
+import sys
+import types
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,6 +17,21 @@ import pytest
 
 from gateway.config import PlatformConfig
 from gateway.platforms.base import SendResult
+
+
+class _FakeInputMediaPhoto:
+    def __init__(self, media, caption=None, **kwargs):
+        self.media = media
+        self.caption = caption
+        self.kwargs = kwargs
+
+
+@pytest.fixture
+def fake_telegram_input_media(monkeypatch):
+    """Inject the SDK's InputMediaPhoto so albums run the media-group path (the test env has no PTB)."""
+    fake = types.ModuleType("telegram")
+    fake.InputMediaPhoto = _FakeInputMediaPhoto
+    monkeypatch.setitem(sys.modules, "telegram", fake)
 
 
 class _BadRequest(Exception):
@@ -271,3 +288,146 @@ async def test_album_chunk_dm_topic_inner_ladder_clears_dead_thread_for_next_chu
     assert bot.calls[0].get("reply_to_message_id") is None
     assert returned_again["thread_fallback"] is True
     assert returned_again["requested_thread_id"] == 20197
+
+
+@pytest.mark.asyncio
+async def test_album_chunk_failure_after_topic_fallback_cleans_per_photo_route(tmp_path, fake_telegram_input_media):
+    """A chunk that raises after the DM-topic ladder dropped the dead route still hands the cleaned
+    metadata and marker to the caller's per-photo fallback: no dead-route replay and cron still
+    clears the dead origin."""
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+    from plugins.platforms.telegram.telegram_album import send_photo_album
+
+    paths = [tmp_path / f"p{i}.png" for i in range(2)]
+    for path in paths:
+        path.write_bytes(b"png-data")
+
+    class _Bot:
+        def __init__(self):
+            self.group_calls = []
+            self.photo_calls = []
+
+        async def send_media_group(self, **kwargs):
+            self.group_calls.append(kwargs)
+            if kwargs.get("reply_to_message_id"):
+                raise _BadRequest("Bad Request: message to be replied not found")
+            if kwargs.get("message_thread_id") or kwargs.get("direct_messages_topic_id"):
+                raise _BadRequest("Bad Request: message thread not found")
+            raise _BadRequest("Bad Request: CHAT_WRITE_FORBIDDEN")  # the root retry fails differently
+
+        async def send_photo(self, **kwargs):
+            self.photo_calls.append(kwargs)
+            if kwargs.get("reply_to_message_id"):
+                raise _BadRequest("Bad Request: message to be replied not found")
+            if kwargs.get("message_thread_id") or kwargs.get("direct_messages_topic_id"):
+                raise _BadRequest("Bad Request: message thread not found")
+            return SimpleNamespace(message_id=1)
+
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="fake-token"))
+    bot = adapter._bot = _Bot()
+    metadata = {
+        "thread_id": "20197",
+        "direct_messages_topic_id": "20197",
+        "telegram_dm_topic_reply_fallback": True,
+        "telegram_reply_to_message_id": "462",
+    }
+
+    result = await send_photo_album(
+        adapter, "167384518", [(f"file://{path}", None) for path in paths], metadata=dict(metadata))
+
+    assert result.success is True, result.error
+    assert result.raw_response["thread_fallback"] is True
+    assert result.raw_response["requested_thread_id"] == 20197
+    # The chunk itself walked anchor -> same thread -> root once (and the root retry failed).
+    assert [(call.get("message_thread_id"), call.get("reply_to_message_id")) for call in bot.group_calls] == [
+        (20197, 462), (20197, None), (20197, None), (None, None)]
+    # The per-photo fallback went straight to the chat root: no dead-route replay, no retries.
+    assert len(bot.photo_calls) == 2
+    assert all(call.get("message_thread_id") is None and call.get("direct_messages_topic_id") is None
+               and call.get("reply_to_message_id") is None for call in bot.photo_calls)
+
+
+@pytest.mark.asyncio
+async def test_animation_batch_thread_fallback_reports_marker(fake_telegram_input_media):
+    """A GIF-only batch surfaces the dead-topic fallback marker from ``send_animation`` and the next
+    GIF goes straight to the chat root."""
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+
+    class _Bot:
+        def __init__(self):
+            self.calls = []
+
+        async def send_animation(self, **kwargs):
+            self.calls.append(kwargs)
+            if kwargs.get("message_thread_id") or kwargs.get("direct_messages_topic_id"):
+                raise _BadRequest("Bad Request: message thread not found")
+            return SimpleNamespace(message_id=5)
+
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="fake-token"))
+    bot = adapter._bot = _Bot()
+
+    result = await adapter.send_multiple_images(
+        "167384518",
+        [("https://example.com/a.gif", None), ("https://example.com/b.gif", None)],
+        metadata={"thread_id": "631677"})
+
+    assert result.success is True, result.error
+    assert result.raw_response == {"thread_fallback": True, "requested_thread_id": 631677}
+    assert [call.get("message_thread_id") for call in bot.calls] == [631677, 631677, None, None]
+
+
+@pytest.mark.asyncio
+async def test_album_chunk_anchor_only_fallback_drops_dead_anchor_without_thread_fallback():
+    """A deleted reply anchor is dropped for the next chunk while its live topic stays: no false
+    dead-topic marker and no anchor retry per chunk."""
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+    from plugins.platforms.telegram.telegram_album import _send_chunk
+
+    class _Bot:
+        def __init__(self):
+            self.calls = []
+
+        async def send_media_group(self, **kwargs):
+            self.calls.append(kwargs)
+            if kwargs.get("reply_to_message_id"):
+                raise _BadRequest("Bad Request: message to be replied not found")
+            return [SimpleNamespace(message_id=1)]
+
+        async def send_animation(self, **kwargs):
+            self.calls.append(kwargs)
+            if kwargs.get("reply_to_message_id"):
+                raise _BadRequest("Bad Request: message to be replied not found")
+            return SimpleNamespace(message_id=2)
+
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="fake-token"))
+    bot = adapter._bot = _Bot()
+    metadata = {
+        "thread_id": "20197",
+        "telegram_dm_topic_reply_fallback": True,
+        "telegram_reply_to_message_id": "462",
+    }
+
+    returned = await _send_chunk(adapter, "167384518", [], [], dict(metadata))
+
+    assert returned["thread_id"] == "20197"
+    assert "telegram_reply_to_message_id" not in returned
+    assert not returned.get("thread_fallback")
+    assert [(call.get("message_thread_id"), call.get("reply_to_message_id")) for call in bot.calls] == [
+        (20197, 462), (20197, None)]
+
+    bot.calls.clear()
+    returned_again = await _send_chunk(adapter, "167384518", [], [], returned)
+
+    assert len(bot.calls) == 1
+    assert bot.calls[0].get("message_thread_id") == 20197
+    assert bot.calls[0].get("reply_to_message_id") is None
+    assert not returned_again.get("thread_fallback")
+
+    # The single-media ladder records the anchor drop too, without a false dead-topic marker.
+    bot.calls.clear()
+    result = await adapter.send_animation(
+        "167384518", "https://example.com/a.gif", metadata=dict(metadata))
+    assert result.success is True, result.error
+    assert result.raw_response is None
+    assert [(call.get("message_thread_id"), call.get("reply_to_message_id")) for call in bot.calls] == [
+        (20197, 462), (20197, None)]

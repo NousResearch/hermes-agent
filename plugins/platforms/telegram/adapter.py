@@ -1055,11 +1055,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 except Exception as send_err:
                     gone = dead_topic_may_reroute(send_kwargs.get("chat_id"), metadata) and topic_gone(send_kwargs.get("chat_id"), send_err)
                     if self._should_retry_without_dm_topic_reply_anchor(send_err, metadata, send_kwargs.get("reply_to_message_id")):
+                        if thread_fallback is not None:
+                            thread_fallback["anchor_dropped"] = True
                         send_kwargs = {**send_kwargs, "reply_to_message_id": None}  # the topic route stays
                     elif gone and send_kwargs.get("message_thread_id") and not same_thread_retried:
                         same_thread_retried = True
                     elif gone and (send_kwargs.get("message_thread_id") or send_kwargs.get("direct_messages_topic_id")):
                         if thread_fallback is not None:
+                            thread_fallback["thread_fallback"] = True
                             thread_fallback.setdefault(
                                 "requested_thread_id",
                                 send_kwargs.get("message_thread_id") or send_kwargs.get("direct_messages_topic_id"))
@@ -4914,11 +4917,20 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         is_anim = lambda url: not url.startswith("file://") and self._is_animation_url(url)
         animations = [img for img in images if is_anim(img[0])]
         photos = [img for img in images if not is_anim(img[0])]
-        from plugins.platforms.telegram.telegram_album import send_animations, send_photo_album
-        delivered, ambiguous, linked = await send_animations(self, chat_id, animations, metadata, human_delay)  # a lost GIF receipt stays unknown
+        from plugins.platforms.telegram.telegram_album import _without_thread, send_animations, send_photo_album
+        gif_fallback: dict[str, Any] = {}
+        delivered, ambiguous, linked = await send_animations(
+            self, chat_id, animations, metadata, human_delay, thread_fallback=gif_fallback)  # a lost GIF receipt stays unknown
+        fallback_raw = thread_fallback_raw(gif_fallback)
+        if fallback_raw:
+            metadata = {**_without_thread(metadata), **fallback_raw}
         if not photos:
-            return SendResult(success=delivered, error=None if delivered else "all images failed to send", link_fallback=bool(linked) and not delivered,
-                              raw_response={"ambiguous": True} if ambiguous else None)
+            raw_response = dict(fallback_raw or {})
+            if ambiguous:
+                raw_response["ambiguous"] = True
+            return SendResult(success=delivered, error=None if delivered else "all images failed to send",
+                              link_fallback=bool(linked) and not delivered,
+                              raw_response=raw_response or None)
         return await send_photo_album(self, chat_id, photos, metadata, human_delay, delivered=delivered, ambiguous=ambiguous, linked=linked)
 
     async def send_image_file(

@@ -44,7 +44,13 @@ def dead_topic_retry_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
 
 
 def thread_fallback_raw(thread_fallback: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    """Raw-response marker for a media send that dropped a dead topic route (cron clears the origin)."""
-    if not thread_fallback:
+    """Raw-response marker for a media send that dropped a dead topic route (cron clears the origin).
+
+    A dict that only records a dropped reply anchor (``anchor_dropped``, the topic itself survives)
+    must not be reported as a dead-topic fallback.
+    """
+    if not thread_fallback or not (
+            thread_fallback.get("thread_fallback")
+            or thread_fallback.get("requested_thread_id") is not None):
         return None
     return {"thread_fallback": True, "requested_thread_id": thread_fallback.get("requested_thread_id")}

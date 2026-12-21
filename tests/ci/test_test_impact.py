@@ -1,4 +1,4 @@
-"""Per-change test selection (scripts/ci/test_impact.py)."""
+"""Per-change test selection (scripts/ci/test_impact.py) and the local worker default."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import subprocess
 import textwrap
 from pathlib import Path
 
+from scripts import run_tests_parallel
 from scripts.ci import test_impact
 
 _TREE = {
@@ -66,3 +67,10 @@ def test_selects_exactly_the_tests_that_reach_a_change(tmp_path):
     assert picked("pyproject.toml")[0] is not None
     assert picked("docs/notes.md") == (None, set())
 
+
+def test_local_runs_cap_workers_and_ci_uses_every_cpu(monkeypatch):
+    monkeypatch.setattr(run_tests_parallel.os, "cpu_count", lambda: 64)
+    monkeypatch.delenv("CI", raising=False)
+    assert run_tests_parallel._default_workers() == 8
+    monkeypatch.setenv("CI", "true")
+    assert run_tests_parallel._default_workers() == 64

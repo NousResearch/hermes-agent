@@ -9,6 +9,7 @@ import threading
 
 from tests.gateway.fixtures.local_recovery_probe import Model, daemon, rpc, websocket
 from tests.waiting import async_wait_until
+from tests.fixtures.child_env import hermes_child_env
 
 
 def probe(tmp_path):
@@ -26,7 +27,7 @@ def probe(tmp_path):
            'model': {'provider': 'custom', 'default': 'original', 'base_url': url},
            'auxiliary': {'title_generation': {'enabled': False}}, 'platform_toolsets': {'cli': []}}
     (home / 'config.yaml').write_text(json.dumps(cfg))
-    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1')
     sessions, params, targets, pids, epochs = {}, {}, {}, [], []
@@ -122,7 +123,7 @@ def probe(tmp_path):
                 (sessions['fork'], targets['safe']))
             db.execute('INSERT INTO state_meta(key,value) SELECT ?,value FROM state_meta WHERE key=?',
                        ('gateway.local_policy.v1:' + sessions['fork'], 'gateway.local_policy.v1:' + sessions['safe']))
-            from gateway.session_admission import admission_fingerprint
+            from persistence.authority.vocabulary import admission_fingerprint
             payload = {'text': 'FORK_QUEUE'}
             digest = admission_fingerprint(canonical_target=sessions['fork'], payload={'input': payload, 'intent': 'queue'})
             db.execute('''INSERT INTO session_admissions(admission_id,request_id,principal_id,target_session_id,

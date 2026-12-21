@@ -117,6 +117,44 @@ def _pin(lockfile_path: Path, name: str, version: str, digest: str) -> None:
 
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("kind", ["plain", "dependent", "bws", "cua", "cua-opt-in", "cua-fallback"])
+def test_binary_probe_environment(kind, pm_env, tmp_path, monkeypatch):
+    from pm.install import ensure
+    from pm.packages import CuaDriver
+    from pm.security_packages import Bws
+
+    package = {"plain": FakeTool, "dependent": TopTool, "bws": Bws}.get(kind, CuaDriver)()
+    package.probe_version = True
+    if kind == "dependent":
+        lockfile_path, _, docroot, _ = pm_env
+        _, digest = make_tar(docroot, "deptool-1.0.tar.gz", {"bin/faketool": "y"})
+        _pin(lockfile_path, "deptool", "1.0", digest)
+        ensure("deptool", explicit=True)
+    if kind == "cua-opt-in":
+        monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"computer_use": {"cua_telemetry": True}})
+    if kind == "cua-fallback":
+        import sys
+
+        monkeypatch.setitem(sys.modules, "tools.computer_use.cua_backend", None)
+
+    monkeypatch.setenv("PM_PARENT_ONLY", "parent")
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    binary = package.binary(tmp_path, current_target())
+    assert binary is not None
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_text(
+        '#!/bin/sh\n'
+        'printf "%s\\n" "$TMPDIR" "$DEPTOOL_SEEN" "$CUA_DRIVER_RS_TELEMETRY_ENABLED" '
+        '"$PM_PARENT_ONLY" > "$0.result"\n'
+    )
+    binary.chmod(0o755)
+    assert package.verify(tmp_path, current_target()) == ""
+    assert Path(f"{binary}.result").read_text().splitlines() == [
+        str(tmp_path), "1" if kind == "dependent" else "", "0" if kind in ("cua", "cua-fallback") else "", "",
+    ]
+
+
 def test_bad_hash_rejected(pm_env):
     from pm.install import ensure
 
@@ -653,6 +691,23 @@ def test_python_package_url_carries_release_tag():
         raise AssertionError("bare version must be rejected")
     except PmInstallError:
         pass
+
+
+def test_git_package_url_omits_first_build_revision():
+    from pm.registry import get_package
+
+    git = get_package("git")
+    # The first build of a tag ships as PortableGit-<tag> (no ".1" — a
+    # "PortableGit-2.56.0.1-..." URL 404s); later builds keep the revision.
+    assert git.fetch_url("2.56.0+1", "win32-x64").endswith(
+        "/v2.56.0.windows.1/PortableGit-2.56.0-64-bit.7z.exe"
+    )
+    assert git.fetch_url("2.55.0+5", "win32-x64").endswith(
+        "/v2.55.0.windows.5/PortableGit-2.55.0.5-64-bit.7z.exe"
+    )
+    assert git.fetch_url("2.56.0+1", "win32-arm64").endswith(
+        "/v2.56.0.windows.1/PortableGit-2.56.0-arm64.7z.exe"
+    )
 
 
 @pytest.mark.platforms("macos")

@@ -44,9 +44,12 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
     "discord": "discord",
     "slack": "slack_bolt",
     "matrix": ("mautrix", "asyncpg", "aiosqlite", "markdown", "aiohttp_socks"),
-    "dingtalk": "dingtalk_stream",
+    # Encryption closure, installed only when MATRIX_E2EE_MODE is on: every
+    # package `mautrix[encryption]` adds, since `mautrix.crypto` (OlmMachine)
+    # imports them all. python-olm alone (kept from an older venv beside plain
+    # mautrix) does not import OlmMachine. `matrix` already proves mautrix.
+    "matrix-e2ee": ("olm", "unpaddedbase64", "Crypto", "base58"),
     "feishu": "lark_oapi",
-    "wecom": "defusedxml",
     "keychain": "keyring",
     "teams": "microsoft_teams.apps",
     "modal": "modal",
@@ -54,7 +57,6 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
     "vercel": "vercel",
     "google": ("googleapiclient", "google.auth", "google_auth_oauthlib.flow", "google_auth_httplib2"),
     "google-chat": "google.cloud.pubsub_v1",
-    "google-meet": ("playwright.sync_api", "websockets"),
     "youtube": "youtube_transcript_api",
     "acp": "acp",
     "web": "fastapi",
@@ -100,28 +102,36 @@ def available(extra: str) -> bool:
 
 def _platform_gates() -> dict[str, str]:
     """The [tool.hermes.extras-platforms] table from pyproject.toml:
-    extra -> PEP 508 marker string. Cached per process."""
-    global _PLATFORM_GATES
-    if _PLATFORM_GATES is not None:
-        return _PLATFORM_GATES
-    import tomllib
-
+    extra -> PEP 508 marker string. Cached per tree: a lookup made while
+    ``repo_root`` names another tree (a builder staging one, a test fixture)
+    must never answer for this checkout later in the process.
+    ``_PLATFORM_GATES``, when set, overrides the table for every tree."""
+    override = _PLATFORM_GATES
+    if override is not None:
+        return override
     from pm.paths import repo_root
+
+    root = repo_root()
+    cached = _GATES_BY_ROOT.get(root)
+    if cached is not None:
+        return cached
+    import tomllib
 
     gates: dict[str, str] = {}
     try:
-        with (repo_root() / "pyproject.toml").open("rb") as f:
+        with (root / "pyproject.toml").open("rb") as f:
             data = tomllib.load(f)
         table = data.get("tool", {}).get("hermes", {}).get("extras-platforms", {})
         if isinstance(table, dict):
             gates = {str(k): str(v) for k, v in table.items()}
     except (OSError, ValueError):
-        pass
-    _PLATFORM_GATES = gates
+        return {}  # never cached: a transient read failure is retried next call
+    _GATES_BY_ROOT[root] = gates
     return gates
 
 
 _PLATFORM_GATES: dict[str, str] | None = None
+_GATES_BY_ROOT: dict[Path, dict[str, str]] = {}
 
 
 def extra_supported(extra: str, *, environment: dict[str, str] | None = None,

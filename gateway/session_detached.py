@@ -17,7 +17,7 @@ replies reach its viewers only, never the chat, which now gets only its new conv
   session's does: its sends publish nothing, viewers read the canonical event stream.
 
 The key carries no platform slot, so a reader that parses a chat out of a session key
-(``gateway.run._parse_session_key``) finds none and delivers nowhere. Its turns bind the session
+(``gateway.session.parse_session_key``) finds none and delivers nowhere. Its turns bind the session
 variables a Desktop session's turn binds (``session_env_source``), so a reminder, a kanban subscription
 or a ``send_message`` it starts names the app, never the chat. The chat naming the conversation again
 (``/resume``) moves it back onto the chat's route (``SessionAuthority.name_lane``).
@@ -106,11 +106,15 @@ def running_key(runner, route, session_id) -> str:
     return key if key in (getattr(runner, '_running_agents', None) or {}) else route
 
 
-def chat_running_key(runner, route, entry) -> str:
-    """``running_key`` for the conversation the chat's *route* names (*entry*, its routing entry)."""
+def chat_running_key(runner, route, entry=None) -> str:
+    """Resolve the live key without creating a session when the caller has no routing entry yet."""
     from gateway.session_authorities import active_authority
     authority = active_authority(runner)
-    return route if authority is None else running_key(runner, route, authority.logical_owner(entry.session_id))
+    if authority is None:
+        return route
+    if entry is None:
+        entry = runner.session_store.lookup_by_session_key(route)
+    return route if entry is None else running_key(runner, route, authority.logical_owner(entry.session_id))
 
 
 def session_env_source(runner, source):
@@ -182,10 +186,10 @@ def recover_detached_sessions(authority, pending):
     from gateway.session_contract import SessionRef
     from gateway.session_route_recovery import restore_routed_session
     scheduled = []
-    from hermes_state_runtime import list_session_admissions
+    from gateway.session_persistence import authority_persistence
     for session_id in sorted(pending):
         if session_id in authority.sessions or not any(  # a lost (unknown) turn waits for /discard
-                row['status'] == 'queued' for row in list_session_admissions(authority.db, session_id=session_id)):
+                row.status == 'queued' for row in authority_persistence(authority).admissions.list(session_id=session_id)):
             continue
         if restore_routed_session(authority, session_id) is None:
             continue
@@ -208,6 +212,22 @@ def detached_live(authority, route):
 def own_detached_key(key, session_id) -> bool:
     """*key* is *session_id*'s own detached key (the route it was on while its chat was elsewhere)."""
     return isinstance(key, str) and detached_session_id(key) == session_id
+
+
+async def batch_admission_route(runner, first, size: int) -> str:
+    """Route whose admissions a batch led by *first* is checked against: its pinned conversation's.
+
+    A batch key carries ``parent_session_id``, so *first*'s pin is every entry's. A single entry keeps its
+    raw key because delivery follows the pin and checks admission again; an API (``origin_session_id``)
+    group delivers each entry on its own without reading the route. Restores the shared local route first;
+    the delegation group relies on it."""
+    from gateway.session_local_recovery import restore_completion_route
+    key = str(first.get('session_key') or '')
+    restore_completion_route(runner, key)
+    if size == 1 or first.get('origin_session_id'):
+        return key
+    routed = await follow_detached_pin(runner, first)
+    return str(routed.get('session_key') or '')
 
 
 async def follow_detached_pin(runner, evt):
@@ -236,8 +256,9 @@ async def follow_detached_pin(runner, evt):
     session_id = authority.logical_owner(target) if verdict == 'deliver' else None
     if session_id is None or session_id == authority.logical_owner(entry.session_id):
         return evt
-    row = authority.db.get_session(target)
-    if row is None or row.get('ended_at'):
+    from gateway.session_persistence import authority_persistence
+    row = authority_persistence(authority).sessions.get(target)
+    if row is None or row.ended_at:
         return evt
     live = _mounted(authority, session_id)
     if live is None or live.route != detached_key(key, session_id):
@@ -261,11 +282,11 @@ def _mounted(authority, session_id):
     if session_id not in authority.sessions:
         from gateway.session_authorities import owner_scope
         from gateway.session_route_recovery import restore_routed_session
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence.core.errors import AuthorityRefusal
         try:
             with owner_scope(authority):
                 restore_routed_session(authority, session_id)
-        except RuntimeStoreError:  # draining: the drain retries it
+        except AuthorityRefusal:  # draining: the drain retries it
             return None
     return authority.sessions.get(session_id)
 
@@ -295,15 +316,15 @@ def detached_entry(store, source):
     from gateway.session import SessionEntry
     key = source.detached_route
     session_id = str(detached_session_id(key))
-    db = store._db_for_key(key)
-    row = db.get_session(session_id) if db is not None else None
-    tip = (db.get_compression_tip(session_id) if db is not None else None) or session_id
+    persistence = store._persistence_for_key(key)
+    row = persistence.sessions.get(session_id) if persistence is not None else None
+    tip = (persistence.lineage.tip(session_id) if persistence is not None else None) or session_id
     # No route names it, so its by-id reads and writes (history, transcript, compression) find their
     # profile's store through the key; ``forget_detached`` drops these.
     hints = store._lazy('_session_owner_hints', dict)
     hints[session_id] = hints[tip] = key
     now = datetime.now()
     # Never a new conversation (that would fire session:start and first-contact notes).
-    started = datetime.fromtimestamp(row['started_at']) if row and row.get('started_at') else now - timedelta(seconds=1)
+    started = datetime.fromtimestamp(row.started_at) if row and row.started_at else now - timedelta(seconds=1)
     return SessionEntry(session_key=key, session_id=tip, created_at=started, updated_at=now, origin=source,
                         platform=source.platform, chat_type=source.chat_type)

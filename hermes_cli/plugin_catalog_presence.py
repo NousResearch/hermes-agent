@@ -146,7 +146,7 @@ def _server_presence(decl: Any, liveness_raw: Any, title: str) -> Presence:
     from hermes_platform.resolver.app import AppResolver
     from hermes_platform.resolver.availability import availability
     from hermes_platform.resolver.base import Effort
-    from tools.mcp_liveness import parse_liveness
+    from tools.mcp.errors import parse_liveness
 
     try:
         available = availability(decl)
@@ -262,7 +262,7 @@ def onboarding_entries() -> list[dict[str, Any]]:
         rows.append({
             "name": entry.name,
             "title": entry.title or entry.name,
-            "description": _first_sentence(entry.description),
+            "description": first_sentence(entry.description),
             "tier": entry.tier,
             "platforms": list(entry.platforms),
             "app_state": found.state,
@@ -290,20 +290,20 @@ def presence_for(names: list[str]) -> list[dict[str, Any]]:
     with ThreadPoolExecutor(max_workers=len(entries)) as pool:
         found = list(pool.map(presence, entries))
     return [{"name": entry.name, "title": entry.title or entry.name, "state": state.state,
-             "sentence": state.sentence, "disclosure": _disclosure(entry.description),
+             "sentence": state.sentence, "disclosure": disclosure(entry.description),
              **app_guidance(entry, state.reason, required_version=state.required_version,
                             found_version=state.found_version, catalog=catalog,
                             app_title=state.app_title)}
             for entry, state in zip(entries, found)]
 
 
-def _disclosure(text: str) -> str:
+def disclosure(text: str) -> str:
     """The sentence after the description's ``Disclosure:`` (or ``Disclosure —``) marker; empty when absent."""
     match = _DISCLOSURE.search(" ".join(str(text or "").split()))
-    return _first_sentence(match.group(1)) if match else ""
+    return first_sentence(match.group(1)) if match else ""
 
 
-def _first_sentence(text: str) -> str:
+def first_sentence(text: str) -> str:
     text = " ".join(str(text or "").split())
     head, dot, _rest = text.partition(". ")
     return f"{head}." if dot else text

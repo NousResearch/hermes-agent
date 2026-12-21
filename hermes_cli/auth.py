@@ -27,17 +27,20 @@ from dataclasses import dataclass, field
 from functools import partial
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Literal, Optional, Tuple, overload
 from urllib.parse import urlparse
 
-from hermes_constants import OPENROUTER_BASE_URL, hermes_home_key, secure_parent_dir
+from agent.auxiliary_unavailable import no_provider_message_for_profile
+from hermes_cli._subprocess_compat import pid_exists_stdlib
+from hermes_constants import OPENROUTER_BASE_URL, display_hermes_home, hermes_home_key, mkdir_under_hermes_home, secure_parent_dir
 from agent.credential_persistence import sanitize_borrowed_credential_payload
+from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, same_dir, store_lock_path
+from hermes_cli.auth_store_read import read_store_text
 from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
 from hermes_cli.auth_zai_kimi import (
-    KIMI_CODE_BASE_URL, ZAI_ENDPOINTS, _normalize_lmstudio_runtime_base_url, _resolve_kimi_base_url,
-    _resolve_zai_base_url, detect_zai_endpoint)
+    ZAI_ENDPOINTS, detect_zai_endpoint)
 from hermes_cli.auth_declared_providers import (
-    default_api_key_base_url, provider_env_base_url, resolve_declared_api_key_provider)
+    provider_env_base_url, resolve_declared_api_key_provider, resolve_provider_base_url)
 from hermes_cli.auth_model_picker import (
     _prompt_model_selection, _save_model_choice)
 from hermes_cli.auth_device_flow import (
@@ -46,17 +49,19 @@ from hermes_cli.auth_device_flow import (
     _poll_device_token_generic, _poll_for_token, _print_device_code_instructions,
     _print_login_success, _print_loopback_ssh_hint, _prompt_yes_no, _request_device_code,
     _resolve_verify, _ssh_user_at_host)
+default_httpx_verify = _default_verify
 from hermes_cli.auth_oauth_grants import (
     SINGLE_USE_REFRESH_POOL_PROVIDERS, _oauth_heal_clean_marks, _oauth_heal_notices,
     consume_oauth_heal_notices, heal_forked_single_use_oauth_grants,
-    strip_cloned_single_use_oauth_grants)
+    strip_cloned_single_use_oauth_grants, uses_single_use_refresh_grants)
 from hermes_cli.auth_nous import (
     NOUS_SESSION_TERMINAL, NOUS_SESSION_UNKNOWN, NOUS_SESSION_VALID, _ALLOWED_NOUS_INFERENCE_HOSTS,
     _agent_key_is_usable, _apply_nous_refreshed_tokens, _assert_nous_inference_jwt_usable,
     _compute_nous_auth_status, _format_nous_entitlement_auth_error, _healed_nous_inference_url,
     _login_nous, _merge_shared_nous_oauth_state, _migrate_stale_nous_portal_url,
     _nous_device_code_login, _nous_inference_env_override, _nous_invoke_jwt_is_usable,
-    _nous_invoke_jwt_status, _nous_portal_base_url, _nous_portal_env_override, _nous_shared_store_lock,
+    _nous_http_client, _nous_invoke_jwt_status, _nous_portal_base_url, _nous_portal_env_override,
+    _nous_shared_store_lock,
     _nous_shared_store_path, _pool_first_oauth_status, _quarantine_nous_oauth_state,
     _quarantine_nous_pool_entries, _read_shared_nous_state, _refresh_access_token,
     _refresh_nous_or_quarantine, _select_nous_invoke_jwt, _sync_nous_pool_from_auth_store,
@@ -64,6 +69,7 @@ from hermes_cli.auth_nous import (
     _write_shared_nous_state, fetch_nous_models, get_nous_auth_status_local,
     get_nous_session_validity, persist_nous_credentials, refresh_nous_oauth_from_state,
     resolve_nous_runtime_credentials, step_up_nous_billing_scope)
+nous_portal_base_url = _nous_portal_base_url
 from hermes_cli.auth_minimax import (
     _MINIMAX_OAUTH_ERROR_BODY_LIMIT, _login_minimax_oauth, _minimax_oauth_login, _minimax_pkce_pair,
     _minimax_poll_token, _minimax_post_form, _minimax_request_user_code,
@@ -71,26 +77,26 @@ from hermes_cli.auth_minimax import (
     _refresh_minimax_oauth_state, build_minimax_oauth_token_provider,
     resolve_minimax_oauth_runtime_credentials)
 from hermes_cli.auth_xai import (
-    _login_xai_oauth, _read_xai_oauth_tokens, _refresh_xai_oauth_tokens, _save_xai_oauth_tokens,
-    _write_through_xai_oauth_to_global_root, _xai_access_token_is_expiring,
+    XAI_GROK_PROXY_REQUIRED_HEADERS, _login_xai_oauth, _read_xai_oauth_tokens, _refresh_xai_oauth_tokens,
+    _save_xai_oauth_tokens, _write_through_xai_oauth_to_global_root, _xai_access_token_is_expiring,
     _xai_oauth_device_code_login, _xai_oauth_discovery, _xai_oauth_poll_device_token,
-    _xai_oauth_request_device_code, _xai_proactive_refresh_skew_seconds,
-    _xai_validate_inference_base_url, refresh_xai_oauth_pure, resolve_xai_oauth_runtime_credentials)
+    _xai_oauth_request_device_code, _xai_proactive_refresh_skew_seconds, _xai_validate_inference_base_url,
+    apply_xai_grok_proxy_headers, refresh_xai_oauth_pure, resolve_xai_oauth_runtime_credentials, xai_grok_proxy_headers_for)
 from hermes_cli.auth_codex import (
     _codex_access_token_is_expiring, _codex_device_code_login, _codex_http_client,
     _codex_pool_rate_limit_status, _codex_quota_probe_cache, _codex_usage_probe_url,
     _import_codex_cli_tokens, _is_codex_rate_limit_shaped, _login_openai_codex,
     _probe_codex_quota_restored, _read_codex_tokens, _refresh_codex_auth_tokens,
     _refresh_expired_codex_probe_token, _save_codex_tokens, clear_codex_pool_quota_cooldowns,
-    refresh_codex_oauth_pure, resolve_codex_runtime_credentials)
-from hermes_cli.auth_openrouter import _openrouter_pkce_login
+    refresh_codex_oauth_pure, resolve_codex_catalog_credentials, resolve_codex_runtime_credentials)
+from hermes_cli.auth_openrouter import _openrouter_pkce_login, get_openrouter_auth_status
 from hermes_cli.guest_handoff import note_store_write
 from hermes_cli.auth_qwen import (
     _qwen_access_token_is_expiring, _qwen_base_url, _qwen_cli_auth_path, _read_qwen_cli_tokens,
     _refresh_qwen_cli_tokens, _save_qwen_cli_tokens, get_qwen_auth_status,
     resolve_qwen_runtime_credentials)
 from hermes_cli.auth_constants import (
-    _decode_jwt_claims, AUTH_STORE_VERSION, AUTH_LOCK_TIMEOUT_SECONDS, DEFAULT_NOUS_PORTAL_URL,
+    _decode_jwt_claims, jwt_expiring, AUTH_STORE_VERSION, CLI_LOGIN_REFUSAL_CODES, AUTH_LOCK_TIMEOUT_SECONDS, DEFAULT_NOUS_PORTAL_URL,
     DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_CLIENT_ID, NOUS_BILLING_MANAGE_SCOPE,
     DEFAULT_NOUS_SCOPE, NOUS_DEVICE_CODE_SOURCE, NOUS_AUTH_PATH_INVOKE_JWT,
     ACCESS_TOKEN_REFRESH_SKEW_SECONDS, NOUS_INVOKE_JWT_MIN_TTL_SECONDS, DEFAULT_CODEX_BASE_URL,
@@ -102,7 +108,7 @@ from hermes_cli.auth_constants import (
     CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, XAI_OAUTH_CLIENT_ID, XAI_OAUTH_SCOPE,
     XAI_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, QWEN_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
     LMSTUDIO_NOAUTH_PLACEHOLDER,
-    ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, CODEX_RATE_LIMITED_CODE, AuthError, _nous_err, httpx)
+    ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, CODEX_RATE_LIMITED_CODE, MODEL_RATE_LIMITED_CODE, AuthError, _nous_err, httpx)
 
 logger = logging.getLogger(__name__)
 
@@ -182,12 +188,8 @@ _REGISTRY_ROWS: tuple[Any, ...] = (
         inference_base_url=DEFAULT_XAI_OAUTH_BASE_URL),
     ProviderConfig("qwen-oauth", "Qwen OAuth", "oauth_external", inference_base_url=DEFAULT_QWEN_BASE_URL),
     ("lmstudio", "LM Studio", "http://127.0.0.1:1234/v1", ("LM_API_KEY",), "LM_BASE_URL"),
-    ("gemini", "Google AI Studio", "https://generativelanguage.googleapis.com/v1beta",
-     ("GOOGLE_API_KEY", "GEMINI_API_KEY"), "GEMINI_BASE_URL"),
     ("zai", "Z.AI / GLM", "https://api.z.ai/api/paas/v4",
      ("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"), "GLM_BASE_URL"),
-    # Legacy platform.moonshot.ai keys use this endpoint (OpenAI-compat); sk-kimi- (Kimi Code)
-    # keys are auto-redirected to api.kimi.com/coding by _resolve_kimi_base_url().
     ("kimi-coding", "Kimi / Moonshot", "https://api.moonshot.ai/v1",
      ("KIMI_API_KEY", "KIMI_CODING_API_KEY"), "KIMI_BASE_URL"),
     ("kimi-coding-cn", "Kimi / Moonshot (China)", "https://api.moonshot.cn/v1", ("KIMI_CN_API_KEY",)),
@@ -251,12 +253,12 @@ BUILTIN_PROVIDER_IDS = frozenset(dict.keys(PROVIDER_REGISTRY))
 # a plugin never observes a partially initialized auth module (CONTRACT: during discovery a plugin may
 # rely only on ``ProviderConfig`` and ``PROVIDER_REGISTRY`` from here — nothing defined below).
 from hermes_cli.config import (
-    atomic_config_replace, config_exists, get_hermes_home, get_config_path, read_raw_config, require_readable_config_before_write)
+    atomic_config_replace, config_exists, get_hermes_home, get_config_path, read_raw_config, require_readable_config_before_write, require_writable_config)
 
 # Plugin profiles (plugins/model-providers/<name>/) are mirrored into PROVIDER_REGISTRY with the
 # auth_type they declare; the mirror lives in the sibling so it can be re-run after discovery.
 from hermes_cli.auth_plugin_providers import (
-    canonical_registry_rows as _canonical_registry_rows, get_plugin_oauth_auth_status,
+    canonical_registry_rows as _canonical_registry_rows, get_plugin_oauth_auth_status, pool_is_per_profile,
     registry_lookup as _registry_lookup, sync_plugin_provider_registry)
 
 PROVIDER_REGISTRY.sync_before_first_read()  # not at import: listing providers reads config
@@ -430,7 +432,7 @@ def is_rate_limited_auth_error(error: Exception) -> bool:
     """True when an :class:`AuthError` is upstream rate-limiting / quota: transient, and
     re-authenticating cannot fix it, so callers should say "retry later", not ``hermes auth``."""
     return (isinstance(error, AuthError) and not error.relogin_required
-            and error.code == CODEX_RATE_LIMITED_CODE)
+            and error.code in (CODEX_RATE_LIMITED_CODE, MODEL_RATE_LIMITED_CODE))
 
 
 def primary_failure_wording(error: Exception) -> tuple[str, str]:
@@ -453,8 +455,8 @@ _ENTITLEMENT_ERROR_CODES = frozenset(_GENERIC_ENTITLEMENT_MESSAGES) | {
 
 def format_auth_error(error: Exception) -> str:
     """Map auth failures to concise user-facing guidance."""
-    if not isinstance(error, AuthError) or is_rate_limited_auth_error(error):
-        # Rate-limit / quota errors are not credential problems: never append "re-authenticate".
+    if not isinstance(error, AuthError) or is_rate_limited_auth_error(error) or error.code in CLI_LOGIN_REFUSAL_CODES:
+        # Quota is not a credential problem, and a CLI provider's refusal names its own fix: no "re-authenticate".
         return str(error)
     if error.relogin_required:
         # Profile-aware: a bare `hermes model` from a named profile re-signs the ROOT store (#114012).
@@ -500,7 +502,7 @@ def _global_auth_file_path() -> Optional[Path]:
         global_root = get_default_hermes_root()
     except Exception:
         return None
-    return None if _same_path(get_hermes_home(), global_root) else global_root / "auth.json"
+    return None if same_dir(get_hermes_home(), global_root) else global_root / "auth.json"
 
 
 def _load_global_auth_store() -> dict[str, Any]:
@@ -564,14 +566,6 @@ def _is_same_auth_store(left: Path, right: Path) -> bool:
         return False
 
 
-def _resolved_key(path: Path) -> str:
-    """Canonical string for *path* (resolved when possible) used as a cache / lock-holder key."""
-    try:
-        return str(path.resolve(strict=False))
-    except Exception:
-        return str(path)
-
-
 def _auth_lock_holder_for(target_path: Path) -> threading.local:
     """Return a reentrancy tracker keyed to one canonical auth-store path."""
     with _auth_target_lock_holders_guard:
@@ -613,13 +607,8 @@ def _lock_holder_hint(lock_path: Path) -> str:
         return ""
     if pid <= 0 or pid == os.getpid():
         return ""
-    if os.name == "posix":
-        try:
-            os.kill(pid, 0)  # windows-footgun: ok — inside `if os.name == "posix"` gate
-        except ProcessLookupError:
-            return ""
-        except OSError:
-            pass  # exists but is not signalable (e.g. EPERM): still a live holder
+    if not pid_exists_stdlib(pid):
+        return ""
     # No example holder: many stores use this lock; the caller's timeout_message names which one.
     return f"another hermes process (pid {pid}) probably still holds it"
 
@@ -647,7 +636,7 @@ def _clear_stamped_lock_holder_pid(lock_file: Any) -> None:
 @contextmanager
 def _file_lock(
     lock_path: Path, holder: threading.local, timeout_seconds: float, timeout_message: str):
-    """Cross-process advisory flock helper, reentrant per-thread via ``holder.depth``.
+    """Yield the locked file (or None), reentrant per-thread via ``holder.depth``.
 
     Falls back to a depth-only guard when neither ``fcntl`` nor ``msvcrt`` is available. Callers
     supply their own ``threading.local`` so independent locks (profile store vs global root vs the
@@ -655,12 +644,12 @@ def _file_lock(
     if getattr(holder, "depth", 0) > 0:
         holder.depth += 1
         try:
-            yield
+            yield holder.lock_file
         finally:
             holder.depth -= 1
         return
 
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    mkdir_under_hermes_home(lock_path.parent)  # a deleted/renamed profile home is never recreated
     with ExitStack() as stack:
         lock_file = None
         if fcntl is not None or msvcrt is not None:
@@ -673,8 +662,8 @@ def _file_lock(
                     lock_path.write_text(" ", encoding="utf-8")
                 except (OSError, PermissionError):
                     pass
-            lock_file = stack.enter_context(lock_path.open("r+" if msvcrt else "a+", encoding="utf-8"))
-            deadline = time.monotonic() + max(1.0, timeout_seconds)
+            lock_file = stack.enter_context(open_lock_file(lock_path, "r+" if msvcrt else "a+"))
+            deadline = time.monotonic() + (0.0 if timeout_seconds <= 0 else max(1.0, timeout_seconds))
             while True:
                 try:
                     _kernel_lock(lock_file, True)
@@ -690,13 +679,13 @@ def _file_lock(
                         raise TimeoutError(f"{timeout_message}; {hint}" if hint else timeout_message)
                     time.sleep(0.05)
 
-        holder.depth = 1
+        holder.depth, holder.lock_file = 1, lock_file
         try:
             if lock_file is not None:
                 _stamp_lock_holder_pid(lock_file)
-            yield
+            yield lock_file
         finally:
-            holder.depth = 0
+            holder.depth, holder.lock_file = 0, None
             if lock_file is not None:
                 _clear_stamped_lock_holder_pid(lock_file)
                 try:
@@ -714,7 +703,7 @@ def _auth_store_lock(
     reentrancy tracker and kernel lock. Lock ordering invariant: ``_auth_store_lock`` FIRST (outer),
     ``_nous_shared_store_lock`` SECOND (inner), else deadlock against a concurrent shared import."""
     auth_path = target_path if target_path is not None else _auth_file_path()
-    lock_path = auth_path.with_suffix(".lock")
+    lock_path = store_lock_path(auth_path)
     with _file_lock(
         lock_path, _auth_lock_holder_for(auth_path), timeout_seconds,
         f"Timed out waiting for auth store lock ({lock_path})"):
@@ -730,11 +719,10 @@ def _load_auth_store(auth_file: Optional[Path] = None) -> dict[str, Any]:
     if not auth_file.exists():
         return _empty_auth_store()
     try:
-        raw = json.loads(auth_file.read_text(encoding="utf-8-sig"))
+        raw = json.loads(read_store_text(auth_file))  # rides out a Windows reader colliding with a save
     except OSError:
-        # Exists but unreadable (EMFILE, EACCES, EIO, stalled mount): contents are not bad, and this
-        # module read-modify-writes everywhere, so an empty store here is one _save_auth_store()
-        # away from erasing every credential. Fail loudly.
+        # Still unreadable (EMFILE, EACCES, EIO, stalled mount): contents are not bad, and this module
+        # read-modify-writes everywhere, so an empty store here would erase every credential. Fail loudly.
         logger.warning(
             "auth: could not read %s, leaving the store on disk untouched "
             "rather than degrading to an empty one",
@@ -933,30 +921,28 @@ def is_runtime_provider_routable(provider_id: str) -> bool:
     return True
 
 
-def read_credential_pool(provider_id: Optional[str] = None) -> dict[str, Any]:
-    """Return the persisted credential pool, or one provider slice.
-
-    In profile mode the global-root ``auth.json`` is a read-only fallback applied per provider ONLY
-    when the profile has zero entries for it (``hermes auth add`` in the profile shadows global)."""
-    pool = _load_auth_store().get("credential_pool")
-    pool = pool if isinstance(pool, dict) else {}
-    global_pool = _load_global_auth_store().get("credential_pool")
-    global_pool = global_pool if isinstance(global_pool, dict) else {}
-
+@overload
+def read_credential_pool(provider_id: None = None) -> dict[str, Any]: ...
+@overload
+def read_credential_pool(provider_id: str) -> list[Any]: ...
+def read_credential_pool(provider_id: Optional[str] = None) -> dict[str, Any] | list[Any]:
+    """Return the persisted credential pool, or one provider slice (global auth.json fallback per provider when empty)."""
+    pool = raw if isinstance(raw := _load_auth_store().get("credential_pool"), dict) else {}
+    global_pool = graw if isinstance(graw := _load_global_auth_store().get("credential_pool"), dict) else {}
     if provider_id is None:
         merged = dict(pool)
         for gp_key, gp_entries in global_pool.items():
             existing = merged.get(gp_key)
             if not (isinstance(gp_entries, list) and gp_entries):
                 continue
-            if not (isinstance(existing, list) and existing):  # profile wins when it has ANY entries
+            if not (isinstance(existing, list) and existing) and not pool_is_per_profile(gp_key):  # profile wins
                 merged[gp_key] = list(gp_entries)
         return merged
 
     provider_entries = pool.get(provider_id)
     if isinstance(provider_entries, list) and provider_entries:
         return list(provider_entries)
-    global_entries = global_pool.get(provider_id)
+    global_entries = global_pool.get(provider_id) if not pool_is_per_profile(provider_id) else None  # agent-CLI logins
     return list(global_entries) if isinstance(global_entries, list) else []
 
 
@@ -985,7 +971,10 @@ def _token_pairs_by_id(rows: Iterable[Any]) -> dict[str, tuple[Any, Any]]:
     A blank base is a known generation ("no pair when we last looked"), so a peer that
     later lands a pair on that row is kept by ``_merge_pool_row_generation`` on every
     flush alike; dropping blank bases would make the first and later flushes disagree."""
-    return {row_id: _credential_token_pair(row) for row_id, row in _entry_ids(rows).items()}
+    from agent.credential_pool_selection import TokenBases
+    by_id = _entry_ids(rows)
+    return TokenBases({row_id: _credential_token_pair(row) for row_id, row in by_id.items()}, {
+        row_id: fp for row_id, row in by_id.items() if (fp := row.get("secret_fingerprint"))})
 
 
 def _merge_pool_row_generation(
@@ -993,7 +982,7 @@ def _merge_pool_row_generation(
     disk_entry: Optional[dict[str, Any]],
     provider_id: str,
     *,
-    base_pair: Optional[tuple[Any, Any]] = None,
+    base_pair: Optional[tuple[Any, Any]] = None, base_fingerprint: Optional[str] = None,
     status_cleared: bool = False,
 ) -> dict[str, Any]:
     """Keep a newer on-disk token generation authoritative during stale writes.
@@ -1006,28 +995,28 @@ def _merge_pool_row_generation(
 
     merge_disk = None if status_cleared else disk_entry
     disk_pair = _credential_token_pair(disk_entry)
-    if base_pair is None or not any(disk_pair) or disk_pair == base_pair:
-        return _merge_disk_cooldown_state(entry, merge_disk, provider_id)
+    if disk_entry is None or base_pair is None or not any(disk_pair) or disk_pair == base_pair:
+        return _merge_disk_cooldown_state(entry, merge_disk, provider_id, base_fingerprint=base_fingerprint)
 
     merged = dict(entry)
 
     def _take_from_disk(fields: Iterable[str]) -> None:
         # Absent-on-disk fields are popped, not set to None: a None would make the
         # UPDATE-only root merge see a changed row and force a spurious save.
-        for field in fields:
-            if field in disk_entry:
-                merged[field] = disk_entry[field]
+        for name in fields:
+            if name in disk_entry:
+                merged[name] = disk_entry[name]
             else:
-                merged.pop(field, None)
+                merged.pop(name, None)
 
     _take_from_disk(_POOL_TOKEN_GENERATION_FIELDS)
     if not status_cleared and entry.get("last_status") == STATUS_DEAD:
         _take_from_disk((*_POOL_STATUS_FIELDS, "failure_reason"))
-    return _merge_disk_cooldown_state(merged, merge_disk, provider_id)
+    return _merge_disk_cooldown_state(merged, merge_disk, provider_id, base_fingerprint=base_fingerprint)
 
 
 def _merge_disk_cooldown_state(
-    entry: dict[str, Any], disk_entry: Optional[dict[str, Any]], provider_id: str,
+    entry: dict[str, Any], disk_entry: Optional[dict[str, Any]], provider_id: str, *, base_fingerprint: Optional[str] = None,
 ) -> dict[str, Any]:
     """Keep a newer on-disk cooldown/quarantine over a stale in-memory one.
 
@@ -1036,33 +1025,30 @@ def _merge_disk_cooldown_state(
     rate-limited key as healthy and both processes resume hammering it. The mirror image is a
     ``hermes auth reset`` that postdates the snapshot's cooldown (``status_cleared_at`` newer than
     its ``last_status_at``): the disk row wins there too, or a live session's next ordinary flush
-    would write the reset cooldown straight back (#89415)."""
+    would write the reset cooldown straight back (#89415); one it never saw cleared its model cooldowns (#148937)."""
     if not isinstance(disk_entry, dict):
         return entry
     try:
         from agent.credential_pool import (
             PooledCredential, STATUS_DEAD, STATUS_EXHAUSTED, _exhausted_until, _parse_absolute_timestamp,
         )
-
-        # Model cooldowns are independent observations: keep the latest reset per model so a
-        # writer that just cooled one model cannot erase another process's cooldown for another.
-        from agent.credential_pool_model_cooldowns import merge_model_cooldowns
-        merged_cooldowns = merge_model_cooldowns(disk_entry.get("model_cooldowns"), entry.get("model_cooldowns"))
-        merged = {**entry, "model_cooldowns": merged_cooldowns} if merged_cooldowns else entry
-        disk_status_fields = {f: disk_entry.get(f) for f in _POOL_STATUS_FIELDS}
+        # Per model, the latest cooldown wins; a newer reset wins for the cooldowns (and kinds) it cleared, and a
+        # re-authed entry cleared its status on purpose: no old cooldown is resurrected onto the fresh credential.
+        from agent.credential_pool_model_cooldowns import merge_row_model_cooldowns
+        from agent.credential_pool_selection import with_disk_status
+        cleared_ts = _parse_absolute_timestamp(disk_entry.get("status_cleared_at")) or 0.0
+        if cleared_ts > (_parse_absolute_timestamp(entry.get("status_cleared_at")) or 0.0):
+            reset_fields = ("model_cooldowns", "model_cooldown_kinds", "status_cleared_at")
+            entry = {**entry, **{f: disk_entry.get(f) for f in reset_fields}}
+        merged, reauthed = merge_row_model_cooldowns(entry, disk_entry, base_fingerprint)
 
         mem_ts = _parse_absolute_timestamp(entry.get("last_status_at")) or 0.0
-        cleared_ts = _parse_absolute_timestamp(disk_entry.get("status_cleared_at")) or 0.0
         if entry.get("last_status") in (STATUS_DEAD, STATUS_EXHAUSTED) and cleared_ts > mem_ts:
-            return {**merged, **disk_status_fields}
+            return with_disk_status(merged, disk_entry)
         disk_status = disk_entry.get("last_status")
         if disk_status not in (STATUS_DEAD, STATUS_EXHAUSTED):
             return merged
-        # A token change means the caller re-authed this entry and intentionally cleared its status:
-        # never resurrect the old cooldown onto fresh credentials.
-        mem_access = entry.get("access_token") or ""
-        disk_access = disk_entry.get("access_token") or ""
-        if mem_access and disk_access and mem_access != disk_access:
+        if reauthed:
             return entry
         disk_ts = _parse_absolute_timestamp(disk_entry.get("last_status_at")) or 0.0
         if disk_ts <= mem_ts:
@@ -1071,7 +1057,7 @@ def _merge_disk_cooldown_state(
             until = _exhausted_until(PooledCredential.from_dict(provider_id, disk_entry))
             if until is None or until <= time.time():
                 return merged
-        return {**merged, **disk_status_fields}
+        return with_disk_status(merged, disk_entry)
     except Exception:  # pragma: no cover - best-effort merge
         return entry
 
@@ -1110,7 +1096,7 @@ def write_credential_pool(
         merged: list[dict[str, Any]] = [
             _merge_pool_row_generation(
                 e, existing_by_id.get(e.get("id")), provider_id,
-                base_pair=bases.get(e.get("id")),
+                base_pair=bases.get(e.get("id")), base_fingerprint=getattr(bases, "fingerprints", {}).get(e.get("id")),
                 status_cleared=e.get("id") in status_cleared,
             )
             if isinstance(e, dict) else e
@@ -1520,7 +1506,7 @@ def _logged_in_oauth_active_provider(*, skip_free_tier: bool = False) -> Optiona
             from hermes_cli.anon_auth import free_inference_active, has_guest
             if has_guest() and (skip_free_tier or not free_inference_active()):
                 return None  # this guest carries no inference here (or is being discounted): not a login
-        if _maybe and _maybe in PROVIDER_REGISTRY and get_auth_status(_maybe).get("logged_in"):
+        if _maybe and _maybe in PROVIDER_REGISTRY and ((st := get_auth_status(_maybe)).get("logged_in") or st.get("needs_refresh")):
             return _maybe
     except Exception as e:
         logger.debug("Could not pre-read active auth provider: %s", e)
@@ -1695,11 +1681,10 @@ def resolve_provider(
             return "bedrock"
     except ImportError:
         pass  # boto3 not installed
-    from hermes_constants import display_hermes_home
-    raise AuthError(
+    raise AuthError(no_provider_message_for_profile() or (
         "Hermes is not connected to any AI provider yet. Run `hermes model` to pick one, type `/login` in chat, "
         f"or add a key with `hermes auth add <provider>`. (Advanced: put an API key such as OPENROUTER_API_KEY in "
-        f"{display_hermes_home()}/.env.)",
+        f"{display_hermes_home()}/.env.)"),
         code="no_provider_configured")
 
 
@@ -1774,46 +1759,36 @@ def _optional_base_url(value: Any) -> Optional[str]:
 _NOUS_PORTAL_ALLOWED_HOSTS: frozenset[str] = frozenset({
     "portal.nousresearch.com", "localhost", "127.0.0.1"})
 
-# Per-process memo for resolve_nous_access_token: startup runs one check_fn per managed tool and
-# each would trigger its own ~15s blocking refresh of an expired token; a short-TTL memo collapses
-# the burst into one round-trip. Callers needing freshness use force_fresh/refresh_nous_oauth_pure.
-# Keyed by hermes_home_key(): the resolution itself is profile-scoped (_auth_file_path reads the
-# per-turn HERMES_HOME override a multiplex gateway sets), so a single slot would hand profile A's
-# Portal bearer to profile B for up to the TTL.
+# Collapse managed-tool startup checks into one locked resolution per profile. Requests bound
+# to a Portal origin must instead check the current sign-in, even inside the startup burst.
 _RESOLVE_TOKEN_CACHE_LOCK = threading.Lock()
 _RESOLVE_TOKEN_CACHE: dict[str, tuple[float, str]] = {}
 _RESOLVE_TOKEN_CACHE_TTL_S = 5.0
 
 
 def resolve_nous_access_token(
-    *,
-    timeout_seconds: float = 15.0,
-    insecure: Optional[bool] = None,
-    ca_bundle: Optional[str] = None,
-    refresh_skew_seconds: int = ACCESS_TOKEN_REFRESH_SKEW_SECONDS) -> str:
+    *, timeout_seconds: float = 15.0, insecure: Optional[bool] = None, ca_bundle: Optional[str] = None,
+    expected_portal_origin: tuple[str, str, int | None] | None = None,
+    refresh_skew_seconds: int = ACCESS_TOKEN_REFRESH_SKEW_SECONDS, stale_access_token: Optional[str] = None) -> str:
     """Refresh-aware Nous Portal token for managed tool gateways, connectors and account reads, never
-    the free model: a guest gets a live held token, else a connectors-only mint NAS never challenges.
-    Only a NAS from before hermes-portal#1516 challenges that mint; it is worked here as before."""
+    the free model: a guest gets a live held token, else a connectors-only mint NAS never challenges
+    (a NAS from before hermes-portal#1516 does; worked here). Never ``stale_access_token`` or a dead JWT."""
     from hermes_cli.anon_challenge import run_with_challenge
     return run_with_challenge(lambda: _resolve_nous_access_token(
-        timeout_seconds=timeout_seconds, insecure=insecure, ca_bundle=ca_bundle,
-        refresh_skew_seconds=refresh_skew_seconds))
+        timeout_seconds=timeout_seconds, insecure=insecure, ca_bundle=ca_bundle, stale_access_token=stale_access_token,
+        refresh_skew_seconds=refresh_skew_seconds, expected_portal_origin=expected_portal_origin))
 
 
 def _resolve_nous_access_token(
-    *,
-    timeout_seconds: float,
-    insecure: Optional[bool],
-    ca_bundle: Optional[str],
-    refresh_skew_seconds: int) -> str:
-    # Only a default-TLS resolution is memoised; error paths never populate the memo.
-    memoable = not insecure and ca_bundle is None
+    *, timeout_seconds: float, insecure: Optional[bool], ca_bundle: Optional[str], stale_access_token: Optional[str],
+    refresh_skew_seconds: int, expected_portal_origin: tuple[str, str, int | None] | None) -> str:
+    memoable = expected_portal_origin is None and not insecure and ca_bundle is None
     cache_key = hermes_home_key()
-    if memoable:
-        with _RESOLVE_TOKEN_CACHE_LOCK:
-            cached = _RESOLVE_TOKEN_CACHE.get(cache_key)
-        if cached is not None and (time.monotonic() - cached[0]) < _RESOLVE_TOKEN_CACHE_TTL_S:
-            return cached[1]
+    spent = lambda token: token == stale_access_token or jwt_expiring(token, refresh_skew_seconds)
+    with _RESOLVE_TOKEN_CACHE_LOCK:
+        cached = _RESOLVE_TOKEN_CACHE.get(cache_key) if memoable else None
+    if cached is not None and (time.monotonic() - cached[0]) < _RESOLVE_TOKEN_CACHE_TTL_S and not spent(cached[1]):
+        return cached[1]
 
     def _memo(token: str) -> str:
         if memoable:
@@ -1824,39 +1799,41 @@ def _resolve_nous_access_token(
     with _provider_state_transaction("nous") as (auth_store, state, state_source_path):
         if not state:
             raise _nous_err("Hermes is not logged into Nous Portal.", "nous_auth_missing", relogin=True)
-        portal_base_url = _nous_portal_base_url(state)
-        client_id = str(state.get("client_id") or DEFAULT_NOUS_CLIENT_ID)
-        verify = _resolve_verify(insecure=insecure, ca_bundle=ca_bundle, auth_state=state)
-        persist = lambda: _save_provider_state_to_source(
-            auth_store, "nous", state, state_source_path)
+        persist = lambda: _save_provider_state_to_source(auth_store, "nous", state, state_source_path)
 
         lock_timeout = max(timeout_seconds + 5.0, AUTH_LOCK_TIMEOUT_SECONDS)
         with _nous_shared_store_lock(timeout_seconds=lock_timeout):
             from hermes_cli.anon_auth import held_connectors_token, is_guest_state, refresh_guest_state
-            if is_guest_state(state):
+            guest = is_guest_state(state)
+            merged_shared = not guest and _merge_shared_nous_oauth_state(state)
+            portal_base_url = _nous_portal_base_url(state)
+            if expected_portal_origin is not None:
+                from hermes_cli.urllib_security import url_origin
+                # Check the actual issuer after shared-store adoption, before any refresh or mint.
+                stored = _optional_base_url(state.get("portal_base_url")) or portal_base_url
+                if not url_origin(stored) == url_origin(portal_base_url) == expected_portal_origin:
+                    raise _nous_err("Nous Portal sign-in changed.", "nous_portal_mismatch", relogin=True)
+            verify = _resolve_verify(insecure=insecure, ca_bundle=ca_bundle, auth_state=state)
+            if guest:
                 # A live held token serves (an inference one is a superset); else mint connectors-only.
-                if access_token := held_connectors_token(state, skew_seconds=refresh_skew_seconds):
+                if access_token := held_connectors_token(state, skew_seconds=refresh_skew_seconds, dead=spent):
                     return _memo(access_token)
-                with httpx.Client(timeout=httpx.Timeout(timeout_seconds or 15.0),
-                                  headers={"Accept": "application/json"}, verify=verify) as client:
-                    minted = refresh_guest_state(state, client, purpose="connectors")
+                with _nous_http_client(timeout_seconds or 15.0, verify) as client:
+                    minted = refresh_guest_state(state, client, purpose="connectors", portal_base_url=portal_base_url)
                 persist()
                 _write_shared_nous_state(state, renewal=True)
                 return _memo(minted)
 
-            merged_shared = _merge_shared_nous_oauth_state(state)
+            client_id = str(state.get("client_id") or DEFAULT_NOUS_CLIENT_ID)
             access_token = state.get("access_token")
             refresh_token = state.get("refresh_token")
             if not isinstance(access_token, str) or not access_token:
                 raise _nous_err(
                     "No access token found for Nous Portal login.", "nous_auth_missing_access_token", relogin=True)
 
-            if not _is_expiring(state.get("expires_at"), refresh_skew_seconds):
+            if not _is_expiring(state.get("expires_at"), refresh_skew_seconds) and not spent(access_token):
                 if merged_shared:
                     persist()
-                # Memoise the valid-token fast path too: each check_fn otherwise pays two
-                # cross-process file locks to get here. The token has >= refresh_skew_seconds (>=
-                # 120s) of life, so a 5s memo can never serve an expired token.
                 return _memo(access_token)
 
             if not isinstance(refresh_token, str) or not refresh_token:
@@ -1864,8 +1841,7 @@ def _resolve_nous_access_token(
                     "Session expired and no refresh token is available.", "nous_auth_missing_refresh_token",
                     relogin=True)
 
-            with httpx.Client(timeout=httpx.Timeout(timeout_seconds or 15.0),
-                              headers={"Accept": "application/json"}, verify=verify) as client:
+            with _nous_http_client(timeout_seconds or 15.0, verify) as client:
                 refreshed = _refresh_nous_or_quarantine(
                     client=client, auth_store=auth_store, state=state, portal_base_url=portal_base_url,
                     client_id=client_id, refresh_token=refresh_token,
@@ -2025,20 +2001,23 @@ def get_xai_oauth_auth_status() -> dict[str, Any]:
         resolve=lambda: resolve_xai_oauth_runtime_credentials(refresh_if_expiring=False))
 
 
-def get_api_key_provider_status(provider_id: str) -> dict[str, Any]:
-    """Status snapshot for API-key providers (z.ai, Kimi, MiniMax)."""
-    pconfig = _registry_lookup(provider_id)
+def get_api_key_provider_status(provider_id: str, pconfig: Optional[ProviderConfig] = None) -> dict[str, Any]:
+    """Status snapshot for API-key providers; ``pconfig`` serves one PROVIDER_REGISTRY omits."""
+    pconfig = pconfig or _registry_lookup(provider_id)
     if not pconfig or pconfig.auth_type != "api_key":
         return {"configured": False}
     api_key, key_source = _resolve_api_key_provider_secret(provider_id, pconfig)
     env_url = provider_env_base_url(pconfig)
-    if provider_id in {"kimi-coding", "kimi-coding-cn"}:
-        base_url = _resolve_kimi_base_url(api_key, pconfig.inference_base_url, env_url)
+    if provider_id in {"kimi-coding", "kimi-coding-cn", "actual"}:
+        from providers import bundled_profile
+        profile = bundled_profile(provider_id)
+        base_url = profile.runtime_base_url(api_key=api_key, default=pconfig.inference_base_url, env_url=env_url) if profile else None
+        if base_url is None:
+            base_url = env_url or pconfig.inference_base_url
     else:
         base_url = env_url or pconfig.inference_base_url
     actual_local_noauth = False
     if provider_id == "actual":
-        base_url = normalize_actual_base_url(base_url)
         actual_local_noauth = not api_key and is_actual_local_base_url(base_url)
     configured = bool(api_key) or actual_local_noauth
     return {  # logged_in mirrors configured for compat with the OAuth status shape
@@ -2047,7 +2026,7 @@ def get_api_key_provider_status(provider_id: str) -> dict[str, Any]:
         "base_url": base_url, "logged_in": configured}
 
 
-def _external_process_auth_evidence(provider_id: str, resolved_command: Optional[str]) -> tuple[bool, Optional[str]]:
+def _external_process_auth_evidence(provider_id: str, resolved_command: Optional[str], base_url: str = "") -> tuple[bool, Optional[str]]:
     """Best-effort POSITIVE evidence ``(verified, source)`` that an external-process CLI is authed.
 
     False means "not verifiable from here", NOT "signed out". Subprocess-free (spawning the CLI from
@@ -2055,12 +2034,13 @@ def _external_process_auth_evidence(provider_id: str, resolved_command: Optional
     for any external-process profile is its binary resolving: the subprocess owns real auth and Hermes
     has nothing else to inspect, so out-of-tree ACP rows pass credential-gated surfaces (Desktop
     ``explicit_only`` picker); a profile whose CLI exposes readable token stores answers
-    ``external_auth_evidence()`` instead."""
+    ``external_auth_evidence()`` instead. An ``acp+tcp://`` endpoint is the same evidence (no local binary)."""
     evidence = _credential_profile(provider_id)
     evidence = evidence.external_auth_evidence() if evidence else None
     if evidence is not None:
         return evidence
-    return (True, f"command: {resolved_command}") if resolved_command else (False, None)
+    return (True, f"command: {resolved_command}") if resolved_command else (
+        (True, f"endpoint: {base_url}") if base_url.startswith("acp+tcp://") else (False, None))
 
 
 def _external_process_spec(
@@ -2077,11 +2057,11 @@ def _external_process_spec(
         profile = None
     command_env_vars = tuple(getattr(profile, "process_command_env_vars", ()) or ())
     args_env_var = str(getattr(profile, "process_args_env_var", "") or "")
-    from hermes_cli.auth_external_process import external_process_command, resolve_external_process_command
-    command = external_process_command(profile)
+    from hermes_cli.auth_external_process import external_process_command_and_path
+    command, resolved_command = external_process_command_and_path(profile)
     raw_args = os.getenv(args_env_var, "").strip() if args_env_var else ""
     args = shlex.split(raw_args) if raw_args else list(getattr(profile, "process_args", ()) or [])
-    return command, args, base_url, resolve_external_process_command(command), command_env_vars
+    return command, args, base_url, resolved_command, command_env_vars
 
 
 def get_external_process_provider_status(provider_id: str) -> dict[str, Any]:
@@ -2094,7 +2074,7 @@ def get_external_process_provider_status(provider_id: str) -> dict[str, Any]:
         return {"configured": False}
     command, args, base_url, resolved_command, _ = _external_process_spec(pconfig)
     available = bool(resolved_command or base_url.startswith("acp+tcp://"))
-    auth_verified, auth_source = _external_process_auth_evidence(provider_id, resolved_command)
+    auth_verified, auth_source = _external_process_auth_evidence(provider_id, resolved_command, base_url)
     return {
         "configured": available, "provider": provider_id, "name": pconfig.name, "command": command,
         "args": args, "resolved_command": resolved_command, "base_url": base_url,
@@ -2131,7 +2111,7 @@ def get_auth_status(provider_id: Optional[str] = None) -> dict[str, Any]:
 # auth_type-keyed fallbacks below.
 _BESPOKE_STATUS_FUNCTIONS: dict[str, str] = {
     **{pid: flow.status_fn for pid, flow in OAUTH_PROVIDER_FLOWS.items()},
-    "azure-foundry": "_get_azure_foundry_auth_status"}
+    "azure-foundry": "_get_azure_foundry_auth_status", "openrouter": "get_openrouter_auth_status"}
 _STATUS_BY_AUTH_TYPE: dict[str, str] = {
     "external_process": "get_external_process_provider_status",
     "api_key": "get_api_key_provider_status",
@@ -2190,16 +2170,6 @@ def _get_azure_foundry_auth_status() -> dict[str, Any]:
     return info
 
 
-# Providers whose runtime base URL is not simply env-override-or-registry-default:
-# ``(api_key, registry_default, env_override) -> base_url``.
-_API_KEY_BASE_URL_RESOLVERS: dict[str, Callable[[str, str, str], str]] = {
-    "kimi-coding": _resolve_kimi_base_url,
-    "kimi-coding-cn": _resolve_kimi_base_url,
-    "zai": _resolve_zai_base_url,
-    "lmstudio": lambda *a: _normalize_lmstudio_runtime_base_url(default_api_key_base_url(*a)),
-    "actual": lambda *a: normalize_actual_base_url(default_api_key_base_url(*a))}
-
-
 def resolve_api_key_provider_credentials(provider_id: str) -> dict[str, Any]:
     """Resolve API key and base URL for an API-key provider."""
     pconfig = _registry_lookup(provider_id)
@@ -2218,11 +2188,7 @@ def resolve_api_key_provider_credentials(provider_id: str) -> dict[str, Any]:
         key_source = key_source or "default"
 
     env_url = provider_env_base_url(pconfig)
-    resolve_url = _API_KEY_BASE_URL_RESOLVERS.get(provider_id, default_api_key_base_url)
-    profile = _credential_profile(provider_id)
-    base_url = (profile.runtime_base_url(api_key=api_key, default=pconfig.inference_base_url, env_url=env_url)
-                if profile else None)
-    base_url = resolve_url(api_key, pconfig.inference_base_url, env_url) if base_url is None else base_url
+    base_url = resolve_provider_base_url(provider_id, api_key, pconfig.inference_base_url, env_url)
     # An API-key provider must never hand back an empty base URL (a set-but-empty
     # <PROVIDER>_BASE_URL env override otherwise wedges chat inference).
     if not _nonempty_str(base_url):
@@ -2236,28 +2202,27 @@ def resolve_api_key_provider_credentials(provider_id: str) -> dict[str, Any]:
         "source": key_source or "default"}
 
 
-def resolve_external_process_provider_credentials(provider_id: str) -> dict[str, Any]:
-    """Resolve runtime details for local subprocess-backed providers."""
+def resolve_external_process_provider_credentials(provider_id: str, *, login: Literal["peek", "select"] = "peek") -> dict[str, Any]:
+    """Runtime details for subprocess providers; ``login``: see ``external_process_login`` (``select`` adds its pool)."""
     pconfig = _registry_lookup(provider_id)
     if not pconfig or pconfig.auth_type != "external_process":
         raise AuthError(
             f"Provider '{provider_id}' is not an external-process provider.",
             provider=provider_id, code="invalid_provider")
 
-    command, args, base_url, resolved_command, command_env_vars = _external_process_spec(pconfig)
+    command, args, base_url, resolved_command, _ = _external_process_spec(pconfig)
     if not resolved_command and not base_url.startswith("acp+tcp://"):
-        _hint = " or set " + "/".join(command_env_vars) if command_env_vars else ""
-        raise AuthError(
-            f"Could not find the '{provider_id}' CLI command "
-            f"'{command or '(none configured)'}'. Install it{_hint}.",
-            provider=provider_id,
-            code="missing_external_process_cli")
-    # api_key is a placeholder: the subprocess owns real auth. Keyed on the provider id so each
-    # external-process provider gets a distinct value.
+        from hermes_cli.auth_external_process import missing_command_message
+        raise AuthError(missing_command_message(_credential_profile(provider_id), provider_id),
+                        provider=provider_id, code="missing_external_process_cli")
+    # api_key names the pooled login (`hermes auth add <provider>`), else it is a placeholder keyed on the provider id.
+    from agent.credential_pool_plugin import external_process_login
+    pooled = external_process_login(provider_id, mode=login)  # raises when every pooled login is out
     return {
-        "provider": provider_id, "api_key": pconfig.id or provider_id,
+        "provider": provider_id, "api_key": pooled.api_key.strip() if pooled else pconfig.id or provider_id,
         "base_url": base_url.rstrip("/"), "command": resolved_command or command, "args": args,
-        "source": "process"}
+        "source": "pool" if pooled else "process",
+        "credential_pool": pooled.pool if pooled and login == "select" else None}
 
 
 # ── CLI Commands — login / logout ───────────────────────────────────────────────────────────────────
@@ -2272,14 +2237,14 @@ def _update_config_for_provider(
     finishes and send an OpenRouter-style ``vendor/model`` name to a direct API. *clear_default*
     removes ``model.default`` in that same write, for a caller that has no model to offer and must
     not leave the previous provider's model paired with the new host."""
+    config_path = get_config_path()
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    require_writable_config(config_path)  # before auth.json, which alone switches the provider
     with _auth_store_lock():  # so auto-resolution picks this provider
         auth_store = _load_auth_store()
         auth_store["active_provider"] = provider_id
         _save_auth_store(auth_store)
 
-    config_path = get_config_path()
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    require_readable_config_before_write(config_path)
     config = read_raw_config()
     current_model = config.get("model")
     if isinstance(current_model, dict):

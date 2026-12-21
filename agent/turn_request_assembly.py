@@ -1,5 +1,5 @@
 """Per-iteration API request assembly for the conversation turn loop: build ``api_messages``
-from the transcript, append MoA context, inject prefills, run the context-engine selection
+from the transcript, inject prefills, run the context-engine selection
 hook and the send-time sanitizers, canonicalize for bit-perfect cache prefixes, build the
 request-local prompt-cache plan LAST (after every transcript mutation), prepare the
 persistent-MoA request, then measure request pressure. Nothing here imports
@@ -13,6 +13,8 @@ from dataclasses import dataclass
 import logging
 from typing import Any
 
+from agent.delegation_context import is_delegated_child_context
+from agent.image_replay import shorten_attachment_notes
 from agent.message_sanitization import _sanitize_messages_surrogates
 from agent.usage_anchor import anchored_context_tokens
 from agent.prompt_caching import build_prompt_cache_plan, effective_cache_ttl
@@ -38,52 +40,6 @@ class AssembledRequest:
     total_chars: Any
 
 
-def _append_moa_context(agent: Any, api_messages: Any, moa_config: Any, original_user_message: Any) -> None:
-    """Run the MoA reference models and append their aggregated context to the last user
-    message (as a trailing text part on multimodal turns). Fail-open."""
-    try:
-        from agent.message_content import flatten_message_text as _flatten_mt
-        from agent.moa_loop import _preset_temperature, aggregate_moa_context
-
-        _moa_context = aggregate_moa_context(
-            user_prompt=(
-                original_user_message
-                if isinstance(original_user_message, str)
-                # Multimodal content list: extract visible text rather than
-                # str()-ing parts, which would leak base64 image payloads.
-                else _flatten_mt(original_user_message)
-            ),
-            api_messages=api_messages,
-            reference_models=moa_config.get("reference_models") or [],
-            aggregator=moa_config.get("aggregator") or {},
-            temperature=_preset_temperature(moa_config, "reference_temperature"),
-            aggregator_temperature=_preset_temperature(moa_config, "aggregator_temperature"),
-
-            # None = no per-preset override; inherit auxiliary.moa_reference.timeout.
-            reference_timeout=(
-                float(moa_config["reference_timeout"])
-                if moa_config.get("reference_timeout")
-                else None
-            ),
-            degraded_reference_policy=str(
-                moa_config.get("degraded_reference_policy") or "loud"
-            ),
-            agent=agent,
-        )
-        if not _moa_context:
-            return
-        for _msg in reversed(api_messages):
-            if _msg.get("role") == "user":
-                _base = _msg.get("content", "")
-                if isinstance(_base, str):
-                    _msg["content"] = _base + "\n\n" + _moa_context
-                elif isinstance(_base, list):
-                    _msg["content"] = [*_base, {"type": "text", "text": "\n\n" + _moa_context}]
-                break
-    except Exception as _moa_exc:
-        logger.warning("MoA context aggregation failed: %s", _moa_exc)
-
-
 def _prepare_moa_request(agent: Any, api_messages: Any, pending_moa_prepared_request: Any) -> tuple:
     """Persistent-MoA request: rebase the pending prepared request onto the new messages
     when the client supports it, else prepare a fresh one. Returns
@@ -104,10 +60,36 @@ def _prepare_moa_request(agent: Any, api_messages: Any, pending_moa_prepared_req
     return prepared, api_messages, pending_moa_prepared_request
 
 
+
+def plan_request_cache(agent: Any, api_messages: Any, tools: Any) -> Any:
+    """The request-local cache sections (``PromptCachePlan``) for *agent*'s destination."""
+    from agent.prompt_caching import envelope_tool_part_cache_markers_supported
+
+    static_system_prefix = getattr(agent, "_cached_system_prompt_static", None)
+    return build_prompt_cache_plan(
+        api_messages,
+        tools,
+        # Clamp per-destination: a configured 1h regresses to 5m on
+        # Qwen/Alibaba routes, whose context cache is 5m-only.
+        cache_ttl=effective_cache_ttl(
+            agent._cache_ttl, provider=agent.provider, model=agent.model,
+            base_url=getattr(agent, "base_url", "") or "", auto=getattr(agent, "_cache_ttl_auto", False),
+        ),
+        native_anthropic=agent._use_native_cache_layout,
+        static_system_prefix=static_system_prefix if isinstance(static_system_prefix, str) else None,
+        session_system_prompt=agent._cached_system_prompt,
+        direct_native_tool_cache=agent._direct_native_anthropic_tool_cache_capability(),
+        # LiteLLM-style envelope routes forward part-level markers into
+        # tool_result.content[] → non-retryable 400.
+        tool_part_markers=envelope_tool_part_cache_markers_supported(
+            getattr(agent, "provider", ""), getattr(agent, "base_url", "")
+        ),
+    )
+
 def assemble_api_request(
     agent: Any, *, messages: Any, current_turn_user_idx: Any, _ext_prefetch_cache: Any,
-    _plugin_user_context: Any, moa_config: Any, active_system_prompt: Any,
-    original_user_message: Any, pending_moa_prepared_request: Any, request_logger: Any,
+    _plugin_user_context: Any, active_system_prompt: Any,
+    pending_moa_prepared_request: Any, request_logger: Any,
 ) -> AssembledRequest:
     """Assemble the request in the original order. ORDER IS LOAD-BEARING: cache breakpoints
     are injected only after whitespace normalization, the orphan sweep, thinking-only drop /
@@ -125,14 +107,17 @@ def assemble_api_request(
     api_messages, effective_system = build_api_messages(
         agent, messages, current_turn_user_idx=current_turn_user_idx,
         ext_prefetch_cache=_ext_prefetch_cache, plugin_user_context=_plugin_user_context,
-        moa_config=moa_config, active_system_prompt=active_system_prompt,
+        active_system_prompt=active_system_prompt,
     )
-
-    if moa_config:
-        _append_moa_context(agent, api_messages, moa_config, original_user_message)
 
     # Ephemeral prefill messages go right after the system prompt, API-call-time only.
     if agent.prefill_messages:
+        # Responses replay must distinguish the real brief from user-role examples.
+        if agent.api_mode == "codex_responses" and is_delegated_child_context():
+            for row in api_messages:
+                if row.get("role") == "user":
+                    row["_delegated_brief"] = True
+                    break
         sys_offset = 1 if (api_messages and api_messages[0].get("role") == "system") else 0
         for idx, pfm in enumerate(agent.prefill_messages):
             # Structural clone: the in-place sanitizers below must not write
@@ -149,10 +134,12 @@ def assemble_api_request(
     )
 
     # Context selection may replace the request with a fresh clone of canonical history.
-    # Re-apply durable rejection suppression after that final replacement hook.
+    # Re-apply durable rejection suppression and cached image shrinks after that final replacement hook.
     from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
+    from agent.conversation_compression_image_shrink import apply_cached_image_shrinks
 
     apply_rejected_thinking_suppression(agent, api_messages)
+    apply_cached_image_shrinks(agent, api_messages)
 
     # Runs unconditionally (not gated on context_compressor) so orphaned tool
     # results from session loading or manual message edits are always caught.
@@ -176,6 +163,9 @@ def assemble_api_request(
             agent._emit_warning(_heal_notice)
     except Exception:
         logger.debug("sanitizer heal notice delivery failed", exc_info=True)
+
+    # Pair each turn's own hints and media before merging destroys its part boundaries.
+    shorten_attachment_notes(api_messages)
 
     # Drop thinking-only assistant turns + merge adjacent users, API copy only:
     # Anthropic-style backends 400 on a trailing `thinking` block; history keeps it.
@@ -209,29 +199,7 @@ def assemble_api_request(
     # blocks the whitespace pass skips, so the same row's bytes vary across turns.
     tools_for_api = agent.tools
     if agent._use_prompt_caching and agent.provider != "moa":
-        from agent.prompt_caching import envelope_tool_part_cache_markers_supported
-
-        _static_system_prefix = getattr(agent, "_cached_system_prompt_static", None)
-        _initial_cache_plan = build_prompt_cache_plan(
-            api_messages,
-            tools_for_api,
-            # Clamp per-destination: a configured 1h regresses to 5m on
-            # Qwen/Alibaba routes, whose context cache is 5m-only.
-            cache_ttl=effective_cache_ttl(
-                agent._cache_ttl, provider=agent.provider, model=agent.model
-            ),
-            native_anthropic=agent._use_native_cache_layout,
-            static_system_prefix=(
-                _static_system_prefix if isinstance(_static_system_prefix, str) else None
-            ),
-            session_system_prompt=agent._cached_system_prompt,
-            direct_native_tool_cache=agent._direct_native_anthropic_tool_cache_capability(),
-            # LiteLLM-style envelope routes forward part-level markers into
-            # tool_result.content[] → non-retryable 400.
-            tool_part_markers=envelope_tool_part_cache_markers_supported(
-                getattr(agent, "provider", ""), getattr(agent, "base_url", "")
-            ),
-        )
+        _initial_cache_plan = plan_request_cache(agent, api_messages, tools_for_api)
         api_messages = _initial_cache_plan.messages
         tools_for_api = _initial_cache_plan.tools
 

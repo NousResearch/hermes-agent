@@ -100,6 +100,17 @@ def test_streamed_reply_reaches_stream_delta_callback(make_agent):
     assert [m["content"] for m in result["messages"]] == ["old", "hi", "Hello"]
     submit = dict(client.calls)["prompt.submit"]
     assert submit["text"] == "hi" and submit["session_id"] == SID
+    assert "surface" not in submit  # Older gateway.
+
+
+def test_cli_declares_its_reply_format_to_a_capable_gateway(make_agent):
+    agent, client = make_agent([frame("message.complete", {"text": "ok", "status": "complete"})])
+    client.reply_surface_supported = True
+    agent.run_conversation("hello")
+    assert dict(client.calls)["prompt.submit"]["surface"] == "cli"
+    agent.connection.call("prompt.replace_queued", session_id=SID, admission_id="queued",
+                          submission_id="edited", text="revised")
+    assert dict(client.calls)["prompt.replace_queued"]["surface"] == "cli"
 
 
 def test_tool_events_drive_progress_and_complete_callbacks(make_agent):
@@ -488,6 +499,17 @@ def test_gateway_sudo_request_opens_mains_sudo_panel_and_replies_with_the_value(
     assert replies == [("srq-abc", {"value": "pw-from-panel"})]
 
 
+_VAULT_PROMPTS = [
+    ("vault.code", {"site": "example.com", "hint": ""}, "set_code_prompt_callback"),
+    ("vault.unlock_prompt", {"backend": "bitwarden", "display_name": "Bitwarden"}, "set_unlock_prompt_callback"),
+    ("vault.save_login", {"origin": "https://example.com", "site": "example.com"}, "set_save_login_prompt_callback"),
+]
+
+
+def _broken_panel(*args):
+    raise RuntimeError("the panel could not open")
+
+
 @pytest.mark.parametrize(("method", "params", "setter", "callback", "expected"), [
     ("vault.code", {"site": "example.com", "hint": ""}, "set_code_prompt_callback",
      lambda site, hint: "123456", "123456"),
@@ -498,22 +520,28 @@ def test_gateway_sudo_request_opens_mains_sudo_panel_and_replies_with_the_value(
      json.dumps({"identifier": "me@example.com", "password": "pw"})),
     ("vault.save_login", {"origin": "https://example.com", "site": "example.com"}, "set_save_login_prompt_callback",
      lambda origin, site: None, ""),
+    *[(method, params, setter, callback, None) for method, params, setter in _VAULT_PROMPTS
+      for callback in (None, _broken_panel)],
 ])
 def test_gateway_vault_requests_open_mains_panels_and_reply_with_the_value(make_agent, method, params, setter,
                                                                            callback, expected):
     """The gateway's ``vault.*`` server→client requests are answered by main's vault panels (the turn's
-    registered callbacks); a classic CLI viewer no longer leaves them to time out."""
+    registered callbacks); a classic CLI viewer no longer leaves them to time out. A prompt no panel
+    answered (none registered, or the panel broke) is an error reply, never the empty value of a decline."""
     from agent.vault_backends import unlock
     request = {"jsonrpc": "2.0", "id": "srq-vault", "method": method, "params": {"session_id": SID, **params}}
     agent, _ = make_agent([request, frame("message.complete", {"text": "ok", "outcome": "completed"})])
     replies = []
-    agent.connection.reply = lambda rid, result: replies.append((rid, result)) or True
+    agent.connection.reply = lambda rid, result=None, *, error=None: replies.append((rid, result, error)) or True
     getattr(unlock, setter)(callback)
     try:
         agent.run_conversation("sign in")
     finally:
         getattr(unlock, setter)(None)
-    assert replies == [("srq-vault", {"value": expected})]
+    if expected is None:
+        assert [(rid, result, bool(error)) for rid, result, error in replies] == [("srq-vault", None, True)]
+    else:
+        assert replies == [("srq-vault", {"value": expected}, None)]
 
 
 def test_connection_reply_sends_a_jsonrpc_response_frame():
@@ -673,7 +701,7 @@ def test_after_a_redirect_the_redirect_row_is_the_turns_ask_like_main(make_agent
             return usage
         if method == "session.redirect":
             client.calls.append((method, params))
-            return {"status": "redirected"}
+            return {"status": "redirected", "execution_generation": params["execution_generation"]}
         return await original(method, _timeout=_timeout, **params)
     client.rpc = rpc
     out = {}
@@ -700,6 +728,21 @@ def test_voice_turn_flag_rides_prompt_submit(make_agent):
     agent._voice_turn_pending = False
     agent.run_conversation("typed")
     assert "voice_turn" not in dict(client.calls)["prompt.submit"]
+
+
+def test_cli_grok_voice_hand_off_rides_the_live_voice_surface(make_agent):
+    """A CLI Grok Voice hand-off is sent as prompt.submit surface=voice-live, so the gateway session
+    gives it the voice reasoning and the spoken-delegation note (gateway/session_surface.py); the
+    next typed turn carries no surface."""
+    agent, client = make_agent([frame("message.complete", {"text": "ok", "outcome": "completed"})])
+    agent._client_surface_pending = "voice-live"
+    agent.run_conversation("check the build")
+    assert dict(client.calls)["prompt.submit"]["surface"] == "voice-live"
+    client.calls.clear()
+    client.script = [frame("message.complete", {"text": "ok", "outcome": "completed"})]
+    agent._client_surface_pending = None
+    agent.run_conversation("typed")
+    assert "surface" not in dict(client.calls)["prompt.submit"]
 
 
 def test_fast_tier_reaches_the_session_on_each_rebuild_and_back_to_normal(make_agent):
@@ -776,6 +819,35 @@ def test_a_submit_that_never_left_keeps_the_turn_for_the_resend():
         assert result["failed"] is True and result["error"] == NOT_SENT
         assert result["admitted"] is False and result["messages"] == []
         assert agent._turn_route == pick  # the pick is still owed
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("error, owed", [
+    (GatewayClientError(NOT_SENT), True),         # never left this process
+    (GatewayRPCError("session_busy"), True),      # the owner answered: nothing admitted
+    (GatewayClientError(DISCONNECTED), False),    # lost mid-submit: it may have been admitted
+    (GatewayRPCError("permission_denied"), False),  # an unclassified refusal is no verdict
+])
+def test_the_opening_observation_is_owed_to_the_resend_only_when_nothing_was_admitted(error, owed):
+    """A fresh ``-t computer_use`` chat asks for its one opening observation on the first submit. A
+    resend after a confirmed non-admission asks again; after an ambiguous one it never asks twice."""
+    client = RefusingClient(error)
+    client.observe_computer_supported = True  # a local owner that offers the opening
+    conn = GatewayConnection(connect=connect_with(client))
+    conn.start(5)
+    try:
+        agent = GatewayAgent(connection=conn, session_id=SID)
+        agent._observe_computer = True
+        first = agent.run_conversation("look", conversation_history=[])
+        assert first["failed"] is True
+        assert agent._observe_computer is owed
+        if owed:
+            assert first["messages"] == [] and first["admitted"] is False
+        retry = agent.run_conversation("look", conversation_history=first["messages"])
+        assert retry["failed"] is True
+        submits = [params.get("observe_computer") for method, params in client.calls if method == "prompt.submit"]
+        assert submits == ([True, True] if owed else [True, None])
     finally:
         conn.close()
 
@@ -970,8 +1042,8 @@ def test_another_viewer_answering_a_vault_prompt_releases_mains_panel(make_agent
 def test_a_withdrawal_for_another_request_leaves_the_panel_open(make_agent):
     agent, _client = make_agent([])
     closed = []
-    agent.modal_withdraw_callback = closed.append
-    agent._open_request = ("srq-mine", "clarify")
+    agent.modal_withdraw_callback = lambda method, owner=None: closed.append(method)
+    agent._open_request = ("srq-mine", "clarify", threading.get_ident())
     agent._on_request_withdrawn({"id": "srq-other", "method": "clarify", "reason": "resolved"})
     assert closed == []
     agent._on_request_withdrawn({"id": "srq-mine", "method": "clarify", "reason": "resolved"})
@@ -1037,39 +1109,147 @@ def test_a_voice_stopped_reply_returns_without_waiting_for_a_turn():
         conn.close()
 
 
-@pytest.mark.parametrize("mode", ["steer", "interrupt"])
-def test_a_voice_stopped_correction_is_consumed_not_requeued(make_agent, mode):
-    """TUI-26 (Greptile): a bare stop typed while a turn runs reaches ``session.steer`` /
-    ``session.redirect``; the owner ends the LOCAL voice chat and answers ``{voice_stopped: true}``.
-    The classic CLI must take the text as consumed: re-queuing it would submit ``stop`` again once
-    voice is already off, and that becomes an agent turn."""
+def _busy_correction_shell(make_agent, mode, answer, *, generation=7):
+    """Build a classic CLI shell wired to ``GatewayAgent`` whose ``session.steer`` /
+    ``session.redirect`` RPC returns or raises *answer*."""
     import queue
 
     from cli import HermesCLI
 
     agent, client = make_agent([])
-    agent._generation = 7
+    agent._generation = generation
     agent._supports_active_turn_redirect = True
     original = client.rpc
 
     async def rpc(method, *, _timeout=None, **params):
         if method in {"session.steer", "session.redirect"}:
             client.calls.append((method, params))
-            return {"voice_stopped": True}
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
         return await original(method, _timeout=_timeout, **params)
+
     client.rpc = rpc
     printed = []
     agent._print_fn = printed.append
     shell = object.__new__(HermesCLI)
     shell.busy_input_mode = mode
     shell.agent = agent
+    shell._gateway_queue_store = lambda: None
     shell._pending_input, shell._interrupt_queue = queue.Queue(), queue.Queue()
+    return shell, agent, client, printed
+
+
+@pytest.mark.parametrize("mode", ["steer", "interrupt"])
+def test_a_voice_stopped_correction_is_consumed_not_requeued(make_agent, mode):
+    """TUI-26 (Greptile): a bare stop typed while a turn runs reaches ``session.steer`` /
+    ``session.redirect``; the owner ends the LOCAL voice chat and answers ``{voice_stopped: true}``.
+    The classic CLI must take the text as consumed: re-queuing it would submit ``stop`` again once
+    voice is already off, and that becomes an agent turn."""
+    shell, agent, client, _ = _busy_correction_shell(make_agent, mode, {"voice_stopped": True})
     agent._turn_ask_index = 3  # the running turn's ask; a consumed stop must leave it alone
     shell._tui_enter_while_busy("stop", [], "stop")
     assert shell._pending_input.empty() and shell._interrupt_queue.empty(), "consumed stop was re-queued"
     sent = [m for m, _ in client.calls if m.startswith("session.")]
     assert sent == [{"steer": "session.steer", "interrupt": "session.redirect"}[mode]]
     assert agent._turn_ask_index == 3, "the running turn's history changed for a consumed stop"
+
+
+@pytest.mark.parametrize("mode", ["steer", "interrupt"])
+@pytest.mark.parametrize(
+    ("generation", "answer"),
+    [
+        (7, {"status": "rejected", "execution_generation": 7}),
+        (7, {"status": "rejected", "delivered": False}),
+        (7, {"status": "rejected", "delivered": False, "execution_generation": None}),
+        (7, {"status": "rejected", "delivered": False, "execution_generation": 6}),
+        (1, {"status": "rejected", "delivered": False, "execution_generation": True}),
+        (7, {"status": "redirected"}),
+        (7, {"status": "queued", "execution_generation": None}),
+        (1, {"status": "redirected", "execution_generation": True}),
+        (7, [1]),
+        (7, {"status": []}),
+        (7, "disconnected"),
+        (7, "no_answer"),
+        (7, "storage_unavailable"),
+        (7, "conflicting_reason"),
+        (7, "conflicting_unknown_method"),
+    ],
+)
+def test_ambiguous_correction_is_not_requeued(make_agent, mode, generation, answer):
+    """Unknown dispatch on ``session.steer`` / ``session.redirect`` (bare ``rejected``, missing/null/
+    bool/mismatched generation, malformed reply, transport/timeout loss, or non-pre-delivery RPC
+    error) must never blindly re-queue or re-interrupt the text as a second turn."""
+    from agent.i18n import t
+    from hermes_cli.gateway_client import DISCONNECTED, NO_ANSWER, GatewayClientError, GatewayRPCError
+
+    errors = {
+        "disconnected": GatewayClientError(DISCONNECTED),
+        "no_answer": GatewayClientError(NO_ANSWER),
+        "storage_unavailable": GatewayRPCError("storage_unavailable"),
+        "conflicting_reason": GatewayRPCError("stale_generation", data={"reason": "storage_unavailable"}),
+        "conflicting_unknown_method": GatewayRPCError(
+            "unknown_method", code=-32603, data={"reason": "storage_unavailable"}
+        ),
+    }
+    resolved = errors[answer] if isinstance(answer, str) else answer
+    shell, agent, client, printed = _busy_correction_shell(make_agent, mode, resolved, generation=generation)
+    fifo_enqueued = []
+    shell._gateway_queue_store = lambda: object()
+    shell._queue_enqueue = fifo_enqueued.append
+    agent._turn_ask_index = 3
+    shell._tui_enter_while_busy("adjust this", [], "adjust this")
+    assert shell._pending_input.empty() and shell._interrupt_queue.empty(), "ambiguous correction was re-queued"
+    assert not fifo_enqueued, "ambiguous correction was submitted to the gateway FIFO"
+    assert agent._turn_ask_index == 3, "the running turn's ask anchor changed for an unconfirmed correction"
+    sent = [m for m, _ in client.calls if m.startswith("session.")]
+    assert sent == [{"steer": "session.steer", "interrupt": "session.redirect"}[mode]]
+    assert t("cli.steer.unconfirmed") in printed
+
+
+@pytest.mark.parametrize("mode", ["steer", "interrupt"])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"status": "rejected", "delivered": False, "execution_generation": 7},
+        "not_sent",
+        "stale_generation",
+        "execution_not_ready",
+        "unsupported_control",
+        "unknown_method",
+    ],
+)
+def test_provably_undelivered_correction_falls_back_to_queue(make_agent, mode, answer):
+    """When the owner proves the correction never reached any agent (``delivered: False`` on the
+    matching int generation, ``NOT_SENT``, ``unknown_method``, or a pre-delivery refusal), the CLI
+    still falls back to queue / interrupt as before."""
+    from hermes_cli.gateway_client import NOT_SENT, GatewayClientError, GatewayRPCError
+
+    errors = {
+        "not_sent": GatewayClientError(NOT_SENT),
+        "unknown_method": GatewayRPCError("method not found", code=-32601),
+    }
+    resolved = (errors.get(answer, GatewayRPCError(answer)) if isinstance(answer, str) else answer)
+    shell, _, _, _ = _busy_correction_shell(make_agent, mode, resolved)
+    shell._tui_enter_while_busy("adjust this", [], "adjust this")
+    expected_q = shell._pending_input if mode == "steer" else shell._interrupt_queue
+    assert not expected_q.empty(), f"provably undelivered correction was dropped in {mode} mode"
+
+
+def test_slash_steer_unconfirmed_prints_only_unconfirmed_notice(make_agent, capsys):
+    """Explicit ``/steer`` on an ambiguous reply prints the unconfirmed notice and never claims
+    success or empty-payload rejection."""
+    from agent.i18n import t
+
+    shell, _, _, printed = _busy_correction_shell(
+        make_agent, "steer", {"status": "rejected", "execution_generation": 7}
+    )
+    shell._agent_running = True
+    shell._cmd_steer("/steer adjust this")
+    out = capsys.readouterr().out
+    assert t("cli.steer.unconfirmed") in printed
+    assert t("cli.steer.rejected_empty") not in out
+    assert "Steer queued" not in out
 
 
 def test_a_session_switch_drops_the_previous_sessions_figures(make_agent):
@@ -1168,3 +1348,26 @@ def test_startup_resume_builds_the_agent_with_the_sessions_todos(make_agent):
     agent.connection.state("local-resumed").apply_event("todo.updated", {"todos": later, "revision": 3})
     resumed._todo_store = TodoStore()
     assert resumed._todo_store.snapshot() == {"todos": later, "revision": 3}
+
+
+def test_a_turn_another_surface_runs_ahead_of_this_one_is_painted_before_its_reply(make_agent):
+    """Typed while a Desktop turn runs, this terminal's prompt queues behind it: the pump reads the
+    Desktop turn's frames first and hands them to the CLI's painter, in order and before this turn's
+    reply, instead of dropping them."""
+    desk_row = {"admission_id": "adm-desk", "status": "started", "input_id": "desk-sub", "text": "DESK ASK",
+                "client": {"name": "hermes-desktop", "kind": "desktop"}}
+    agent, _client = make_agent([
+        {"jsonrpc": "2.0", "method": "event", "params": {
+            "type": "session.info", "session_id": SID, "payload": {"pending": [desk_row]}}},
+        frame("message.start", {}, admission="adm-desk"),
+        # Codex's app-server: the final answer arrives as an interim seal, the completion repeats or omits it.
+        frame("message.interim", {"text": "DESK REPLY", "already_streamed": False}, admission="adm-desk"),
+        frame("message.complete", {"text": "", "status": "complete"}, admission="adm-desk"),
+        frame("message.complete", {"text": "MINE", "outcome": "completed", "status": "complete"})],
+        result={"final_response": "MINE", "completed": True})
+    painted = []
+    agent.viewer_turn_callback = painted.append
+    assert agent.run_conversation("hi")["final_response"] == "MINE"
+    assert [(e.kind, e.text, e.relabel) for e in painted] == [("start", "DESK ASK", False),
+                                                            ("reply", "DESK REPLY", False)]
+    assert painted[0].client["kind"] == "desktop"

@@ -64,12 +64,11 @@ def test_background_notification_history_replay_is_not_new_delivery():
 
 
 def test_retained_result_lookup_does_not_initialize_session_store(tmp_path, monkeypatch):
-    import hermes_state
     from gateway.session_context import scoped_current_session_id
-    from tools import process_registry_results as receipts
+    from terminal_backends import process_registry_results as receipts
 
     db_path = tmp_path / "state.db"
-    monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", db_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(receipts, "get_hermes_home", lambda: tmp_path)
     directory = tmp_path / "logs" / "process-results"
     directory.mkdir(parents=True)
@@ -226,7 +225,8 @@ def test_headless_terminal_result_survives_cli_exit(tmp_path, request):
 
     consumer = textwrap.dedent('''
         import json, sys
-        import tools.process_registry as pr
+        import tools.process_manage_tool
+        import terminal_backends.process_registry as pr
         from tools.registry import registry
         result = registry.get_entry("process_manage").handler(
             {"action": "log", "session_id": sys.argv[1]})
@@ -256,15 +256,15 @@ def test_headless_terminal_result_survives_cli_exit(tmp_path, request):
 
 def test_receipts_are_bounded_redacted_and_session_scoped(tmp_path, monkeypatch):
     import time
-    from tools import process_registry_results as receipts
-    from tools.process_registry import MAX_OUTPUT_CHARS, ProcessRegistry, ProcessSession
+    from terminal_backends import process_registry_results as receipts
+    from terminal_backends.process_registry import MAX_OUTPUT_CHARS, ProcessRegistry, ProcessSession
 
     from agent import redact
     monkeypatch.setattr(redact, "_REDACT_ENABLED", False)
     monkeypatch.setattr(receipts, "MAX_RETAINED_RESULTS", 2)
     secret = "sk-" + "aB2cD3eF4gH5iJ6kL7mN8pQ9rS0tU1vW2xY3zA4bC5dE6fG7"
     from gateway.session_context import scoped_current_session_id
-    from tools.process_registry_results import load_completed_results
+    from terminal_backends.process_registry_results import load_completed_results
     monkeypatch.setenv("HERMES_SESSION_ID", "owner-session")
     sessions = []
     registry = ProcessRegistry()
@@ -304,15 +304,16 @@ def test_receipts_are_bounded_redacted_and_session_scoped(tmp_path, monkeypatch)
     with scoped_current_session_id("unrelated-session"):
         assert load_completed_results(recovered.id) == {}
         assert fresh.get(recovered.id) is None
-    from hermes_state import SessionDB
-    db = SessionDB()
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+    db = open_persistence(profile_scope())
     try:
-        db.create_session("owner-session", "cli")
-        db.create_session("delegated-child", "subagent", parent_session_id="owner-session")
+        seed_session(db, "owner-session", "cli")
+        seed_session(db, "delegated-child", "subagent", parent_session_id="owner-session")
         with scoped_current_session_id("delegated-child"):
             assert fresh.get(recovered.id) is None
-        db.end_session("owner-session", end_reason="compression")
-        db.create_session("owner-tip", "cli", parent_session_id="owner-session")
+        db.sessions.end("owner-session", "compression")
+        seed_session(db, "owner-tip", "cli", parent_session_id="owner-session")
         with scoped_current_session_id("owner-tip"):
             assert fresh.get(recovered.id).output_buffer == recovered.output_buffer
     finally:

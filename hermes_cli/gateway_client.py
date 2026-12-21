@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import time
+from urllib.parse import urlsplit
 
 # The owner's protocol name; session_contract is dependency-free (no config/plugins load).
 from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL as GATEWAY_WS_PROTOCOL
@@ -34,6 +35,10 @@ EVENT_STALL_TIMEOUT = 30
 # queue's only consumer). Bounded: past either cap the reader waits for the consumer again.
 EVENT_OVERFLOW_FRAMES = 16384
 EVENT_OVERFLOW_BYTES = 8 * 1024 * 1024
+# The largest frame a client socket accepts. A ``session.resume`` answer carries the whole history,
+# so this bounds long Bot Chats: any dial that can receive a resume must pass it (``connect_gateway``
+# and ``tui_gateway.owner_forward.connect_owner`` both read it, so the two paths cannot drift).
+DEFAULT_MAX_FRAME_BYTES = 8 * 1024 * 1024
 
 
 def gateway_ws_target(endpoint, ticket):
@@ -45,14 +50,28 @@ def gateway_ws_target(endpoint, ticket):
     return url, [GATEWAY_WS_PROTOCOL, GATEWAY_WS_TICKET_PREFIX + ticket]
 
 
+def gateway_owner_keepalive(url: str) -> dict[str, None]:
+    """Suppress client pings on loopback owner dials, where a busy loop can starve pongs."""
+    from agent.proxy_bypass import is_loopback_host
+
+    host = (urlsplit(url).hostname or "").removesuffix(".")
+    return {"ping_interval": None, "ping_timeout": None} if is_loopback_host(host) else {}
+
+
 class GatewayClientError(ValueError):
     pass
+
+
+class GatewayControlInterrupted(GatewayClientError):
+    """The control connection ended or timed out before a complete reply."""
 
 
 DISCONNECTED = ("Gateway disconnected; turn outcome is unknown. "
                 "Resume the printed session ID to check whether it completed or was interrupted; do not resend the work.")
 # A request refused before it reached any socket: nothing is in doubt, so never DISCONNECTED.
 NOT_SENT = "Gateway disconnected before the request was sent; nothing was sent."
+NO_ANSWER = ("Hermes is taking too long to answer; it may be busy, and it may still finish this. "
+            "Wait a moment before trying again; if it keeps happening, run `hermes gateway restart`.")
 
 
 class GatewayRPCError(GatewayClientError):
@@ -160,10 +179,17 @@ def put_behind(events, item):
         events.put_nowait(item)
 
 
+def cli_reply_surface(client):
+    """Interactive CLI only: old gateways reject ordinary surface names."""
+    return {"surface": "cli"} if getattr(client, "reply_surface_supported", False) is True else {}
+
+
 class GatewayClient:
     def __init__(self, websocket):
         self.websocket = websocket
         self.events = EventQueue(maxsize=4096)
+        self.reply_surface_supported = False
+        self.observe_computer_supported = False
         self.pending = {}
         self.sequence = 0
         self.reader = None
@@ -177,6 +203,11 @@ class GatewayClient:
             and any(not future.done() for future in self.pending.values()))
 
     async def _deliver(self, frame, size):
+        event = frame.get("params")
+        if frame.get("method") == "event" and isinstance(event, dict) and event.get("type") == "gateway.ready":
+            payload = event.get("payload")
+            self.reply_surface_supported = isinstance(payload, dict) and payload.get("reply_surface") is True
+            self.observe_computer_supported = isinstance(payload, dict) and payload.get("observe_computer") is True
         self.events.hold(frame, size)
         if self._read_on():
             return
@@ -268,10 +299,12 @@ def private_control_query(home: Path, request: bytes, timeout: float = 5) -> byt
         while b"\n" not in data:
             budget = deadline - time.monotonic()
             if budget <= 0:
-                raise GatewayClientError("Gateway bootstrap timed out")
+                raise GatewayControlInterrupted("Gateway bootstrap timed out")
             peer.settimeout(budget)
             chunk = peer.recv(4096)
-            if not chunk or len(data) + len(chunk) > 65536:
+            if not chunk:
+                raise GatewayControlInterrupted("Invalid gateway bootstrap response")
+            if len(data) + len(chunk) > 65536:
                 raise GatewayClientError("Invalid gateway bootstrap response")
             data.extend(chunk)
     return bytes(data)
@@ -279,29 +312,38 @@ def private_control_query(home: Path, request: bytes, timeout: float = 5) -> byt
 
 # An owner that predates ``restart_wait`` refuses the unknown parameter with exactly this answer.
 _UNKNOWN_TICKET_PARAMS = "PermissionError: invalid bootstrap parameters"
+# ``TicketStore.mint`` refusing a profile the owner does not serve.
+_BINDING_REJECTED = "PermissionError: bootstrap binding rejected"
 
 
 def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, subject=None,
-                    refuse_restart_wait=False) -> str:
+                    refuse_restart_wait=False, via=None) -> str:
     from hermes_cli.gateway_runtime import control_home_for
-    from hermes_cli.gateway_runtime_discovery import _identify_response
+    from hermes_cli.gateway_runtime_discovery import DiscoveryError, _identify_response
     # A served secondary's ticket is minted by the multiplexer's socket, bound to the secondary.
     home = control_home_for(home, endpoint)
     # ``subject`` names the principal a same-user caller acts for (the standalone dashboard's
     # authenticated user) instead of the socket UID; the owner's peer gate stays the boundary.
     # ``restart_wait``: the owner refuses the socket at admission if a restart wait has opened by then.
+    # ``via``: how the caller came by this dial (the dashboard relaying a signed-in client's chat).
+    newer = {**({"restart_wait": "refuse"} if refuse_restart_wait else {}), **({"via": via} if via else {})}
     params = {"profile_id": endpoint.profile_id, "instance_id": endpoint.instance_id, "purpose": purpose,
-              **({"scope": scope} if scope else {}), **({"subject": subject} if subject else {}),
-              **({"restart_wait": "refuse"} if refuse_restart_wait else {})}
+              **({"scope": scope} if scope else {}), **({"subject": subject} if subject else {}), **newer}
     request = json.dumps({"protocol": 1, "id": 1, "verb": "session-ticket", "params": params}).encode() + b"\n"
     answer = private_control_query(home, request)
-    refused = json.loads(answer.split(b"\n", 1)[0]) if refuse_restart_wait else None
+    refused = json.loads(answer.split(b"\n", 1)[0]) if newer else None
     if isinstance(refused, dict) and refused.get("error") == _UNKNOWN_TICKET_PARAMS:
         # An owner older than this client (the code on disk was updated under it) cannot hold the
         # policy; refusing it outright would strand the caller until it restarts. The pre-dial check stands.
-        del params["restart_wait"]
+        for name in newer:
+            del params[name]
         answer = private_control_query(home, json.dumps(
             {"protocol": 1, "id": 1, "verb": "session-ticket", "params": params}).encode() + b"\n")
+    reply = json.loads(answer.split(b"\n", 1)[0])
+    if isinstance(reply, dict) and reply.get("error") == _BINDING_REJECTED:
+        # The owner does not serve this profile (a parked or standalone one): its final answer,
+        # never a restarting owner's reset reply, so no caller re-ensures the owner over it.
+        raise DiscoveryError("ticket_binding_rejected")
     grant = _identify_response(answer)
     if any(grant.get(k) != v for k, v in {
         "profile_id": endpoint.profile_id, "instance_id": endpoint.instance_id, "runtime_protocol": 1,
@@ -327,9 +369,13 @@ def outside_restart_wait():
 
 
 @asynccontextmanager
-async def connect_gateway(endpoint=None, subject=None, *, max_size=8 * 1024 * 1024):
+async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_FRAME_BYTES, sessions_only=None):
     """Attach to this home's owner. ``endpoint``: an already-discovered ready owner to dial as-is
     (maintenance that must never start a gateway); default ensures one, starting it if needed.
+    ``sessions_only``: a gateway this call has to start serves sessions only (no messaging platform,
+    no cron ticker, no platform plugin recovery: ``gateway.run_sessions_only``), for a one-shot run
+    that answers one prompt and exits. A running gateway is attached to as it is. None: this process
+    is such a run (the ``-q`` path's ``HERMES_SINGLE_QUERY_SESSION`` marker).
     ``subject``: mint the ticket for this principal (the caller's authenticated dashboard user)
     rather than the socket identity; only a peer the owner already trusts may name one.
     ``max_size``: the largest frame accepted; a ``session.resume`` answer carries the whole history.
@@ -338,9 +384,9 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=8 * 1024 * 10
     owner also refuses the socket when the wait opens between discovery and the dial."""
     from websockets.asyncio.client import connect
     from hermes_constants import get_hermes_home
-    from hermes_cli.gateway_runtime import attachable, ensure_gateway_runtime, gateway_profile_home
+    from hermes_cli.gateway_runtime import (attachable, ensure_gateway_runtime, gateway_profile_home,
+                                           run_elsewhere_verdict)
     from hermes_cli.gateway_runtime_discovery import DiscoveryError
-    from urllib.parse import urlsplit
 
     remote = "" if endpoint is not None else os.environ.get("HERMES_TUI_GATEWAY_URL", "").strip()
     protocols = None
@@ -355,10 +401,14 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=8 * 1024 * 10
         url = remote
     else:
         # A per-task overlay home is served by the profile its symlinked lock names (#138949).
+        refused = run_elsewhere_verdict(get_hermes_home())  # as given: resolving may lead out of the root
         home = gateway_profile_home(get_hermes_home())
         # A client's own start: the daemon it may launch ends itself once idle (no client, adapter,
         # cron/kanban work or admission), and the next client starts a fresh one.
-        result = await asyncio.to_thread(ensure_gateway_runtime, home, idle_exit=True)
+        if sessions_only is None:
+            sessions_only = os.environ.get("HERMES_SINGLE_QUERY_SESSION") == "1"
+        result = refused or await asyncio.to_thread(ensure_gateway_runtime, home, idle_exit=True,
+                                                    sessions_only=sessions_only)
         if not attachable(result) or (_REFUSE_RESTART_WAIT.get() and result.state != "ready"):
             detail = getattr(result, "detail", None)
             if result.reason_code == "runtime_exited" and detail:
@@ -377,12 +427,14 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=8 * 1024 * 10
             raise GatewayUnavailableError(f"Gateway inaccessible: {exc.reason}" + (f" ({detail})" if detail else ""),
                                           "inaccessible", exc.reason) from exc
         url, protocols = gateway_ws_target(endpoint, ticket)
+    # Explicit URLs can be tunnel entrances even when their address is loopback.
+    keepalive = {} if remote else gateway_owner_keepalive(url)
     try:
         # The gateway is a loopback (or explicitly named) peer, never something to route through the
         # user's HTTP(S) proxy; websockets>=14 reads HTTP_PROXY/HTTPS_PROXY by default and a proxy that
         # cannot reach 127.0.0.1 turns every launch into a 10 s open timeout.
         async with connect(url, subprotocols=protocols, open_timeout=10, max_size=max_size,
-                           proxy=None) as ws:
+                           proxy=None, **keepalive) as ws:
             if protocols and ws.subprotocol != GATEWAY_WS_PROTOCOL:
                 raise GatewayClientError("Gateway protocol mismatch; update/restart required")
             async with GatewayClient(ws) as client:

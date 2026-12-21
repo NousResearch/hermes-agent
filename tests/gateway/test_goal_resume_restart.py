@@ -25,9 +25,7 @@ from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
-from hermes_cli import goals
-
-
+from hermes_cli.goals import manager as goals
 @pytest.fixture
 def hermes_home(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
@@ -63,7 +61,7 @@ def _exhaust_budget(session_id: str, goal_text: str = "ship the benchmark"):
     mgr = goals.GoalManager(session_id)
     mgr.set(goal_text, max_turns=1)
     with patch(
-        "hermes_cli.goals.judge_goal",
+        "hermes_cli.goals.manager.judge_goal",
         return_value=("continue", "needs more steps", False, None, False),
     ):
         decision = mgr.evaluate_after_turn("worked a bit")
@@ -168,6 +166,64 @@ def _resume_event() -> MessageEvent:
         ),
         message_id="msg-goal-resume",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('button,action', [(True, 'edit'), (False, 'edit'), (True, 'pause'), (False, 'clear')])
+async def test_resume_resolves_at_claim_without_rewriting_user_text(tmp_path, monkeypatch, button, action):
+    from types import SimpleNamespace
+    from gateway.session_contract import SessionRef
+    from gateway.session_controls import AuthorityConnection
+    from persistence_assembly import close_stores_under
+    from tests.gateway.test_local_source_labels import _authority, _create
+
+    owner, store = await _authority(tmp_path, monkeypatch)
+    conn = AuthorityConnection(owner, SimpleNamespace(write=lambda frame: None), {'user_id': 'owner'})
+    try:
+        sid = await _create(conn, owner, store, 'cli', 'chat')
+        ref = SessionRef(owner.profile_id, sid)
+
+        async def call(method, **params):
+            reply = await conn.dispatch({'id': 1, 'method': method, 'params': {'session_id': sid, **params}})
+            assert 'result' in reply, reply
+            return reply['result']
+
+        await call('slash.exec', command='goal original')
+        await call('session.control', action='goal.pause')
+        await call('prompt.submit', submission_id='first', text='busy')
+        running, _ = await owner._claim_next(ref, owner.sessions[sid])
+        if button:
+            reply = await call('session.control', action='goal.resume')
+            dispatch = {**reply['dispatch'], 'goal_resume': reply.get('goal_resume')}
+        else:
+            dispatch = await call('slash.exec', command='goal resume')
+        original = dispatch['message']
+        if not button:
+            await call('prompt.submit', submission_id='human', text=original)
+        params = dict(submission_id='resume', text=('@file:notes\n\n' if action == 'edit' else '') + original,
+                      goal_resume=dispatch['goal_resume'], **({'display_kind': 'hidden'} if button else {}))
+        sent = await call('prompt.submit', **params)
+        args = {'expected_title': 'original', 'text': 'updated'} if action == 'edit' else {}
+        await call('session.control', action='goal.' + action, args=args)
+        owner.persistence.admissions.settle(epoch=owner.epoch, admission_id=running['admission_id'],
+                                            generation=running['generation'], outcome='completed', result=None)
+        row, _ = await owner._claim_next(ref, owner.sessions[sid])
+        if action != 'edit':
+            assert row is False  # cancelled only the stale admission; retry the validated prefix
+            receipt = await call('prompt.submit', **params)
+            assert receipt['admission_id'] == sent['admission_id']
+            assert (receipt['status'], receipt['outcome']) == ('terminal', 'cancelled')
+            row, _ = await owner._claim_next(ref, owner.sessions[sid])
+            if button:
+                assert row is None
+            else:
+                assert row['payload']['text'] == original
+            return
+        prefix = '' if button else original + '\n\n'
+        assert row['payload']['text'] == prefix + '@file:notes\n\n' + original.replace('Goal: original', 'Goal: updated')
+    finally:
+        await conn.close()
+        close_stores_under(owner.persistence.scope.profile_dir)
 
 
 class TestGatewayResumeRestartsWork:

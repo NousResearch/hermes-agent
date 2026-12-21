@@ -40,6 +40,7 @@ class MonitorOutcome:
     first_run: bool = False
     context_block: Optional[str] = None
     error: Optional[str] = None
+    staged: Optional[dict] = None  # commit=False: the change to commit once the run is admitted
 
 
 def hash_monitor_output(output: str) -> str:
@@ -95,7 +96,7 @@ def _fetch_monitor_url(url: str) -> tuple[bool, str]:
     """
     from urllib.parse import urljoin
 
-    from tools.url_safety import create_ssrf_safe_client, is_safe_url
+    from utils.url_safety import create_ssrf_safe_client, is_safe_url
 
     current_url = str(url)
     if not current_url.lower().startswith(("http://", "https://")):
@@ -152,7 +153,7 @@ def job_has_monitor(job: dict) -> bool:
     return bool(_field(job, "monitor_script") or _field(job, "monitor_url"))
 
 
-def check_monitor(job: dict) -> MonitorOutcome:
+def check_monitor(job: dict, *, commit: bool = True) -> MonitorOutcome:
     """Run the monitor source and decide whether the agent should run.
 
     On change (or first run) the new hash + snapshot are persisted BEFORE the agent runs — detection
@@ -193,8 +194,61 @@ def check_monitor(job: dict) -> MonitorOutcome:
             f"### Diff (previous → current)\n\n```diff\n{diff}\n```\n\n" + current
         )
 
+    if not commit:  # a pure observation: the owner commits it when it accepts the run
+        return MonitorOutcome(ok=True, changed=True, first_run=first_run, context_block=context_block,
+                              staged={"hash": new_hash, "output": output, "baseline": last_hash})
     _persist_monitor_state(job_id, new_hash, output)
     return MonitorOutcome(ok=True, changed=True, first_run=first_run, context_block=context_block)
+
+
+def commit_staged_monitor_state(job_id: str, staged: dict, claim_by: Optional[str] = None) -> bool:
+    """Publish an observed change (snapshot and hash) only for the fire that still owns the job's
+    claim (``claim_by``, the firer's original ``fire_claim.by``; None: unclaimed) and only over the
+    baseline it was diffed against. False: this run is stale and must not alert.
+
+    The snapshot is written to a temp file beside its destination first; the jobs-store lock is
+    held only to validate, rename it into place and record the hash."""
+    import contextlib
+    import os
+    import uuid
+
+    from cron.jobs import _ensure_cron_dir, _hermes_now, _jobs_lock, get_job, update_job
+
+    path = _snapshot_path(job_id)
+    temp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:  # best-effort, as _write_last_output: a failed snapshot never blocks the alert
+        _ensure_cron_dir(path.parent)
+        temp.write_text(staged["output"], encoding="utf-8")
+    except OSError as exc:
+        logger.warning("Monitor: failed to persist last output for %r: %s", job_id, exc)
+        with contextlib.suppress(OSError):
+            temp.unlink(missing_ok=True)
+        temp = None
+    published = False
+    try:
+        with _jobs_lock():
+            job = get_job(job_id) or {}
+            claim = job.get("fire_claim")
+            owner = claim.get("by") if isinstance(claim, dict) else None
+            raw_state = job.get("monitor_state")
+            current = raw_state.get("last_output_hash") if isinstance(raw_state, dict) else None
+            if (claim_by is None or owner == claim_by) and current == staged["baseline"]:
+                published = True
+                if temp is not None:
+                    try:
+                        os.replace(temp, path)
+                    except OSError as exc:
+                        logger.warning("Monitor: failed to persist last output for %r: %s", job_id, exc)
+                try:  # best-effort, as _persist_monitor_state: a jobs.json write failure still alerts
+                    update_job(job_id, {"monitor_state": {"last_output_hash": staged["hash"],
+                                                          "last_changed_at": _hermes_now().isoformat()}})
+                except Exception as exc:  # same boundary as _persist_monitor_state, traceback logged
+                    logger.warning("Monitor: failed to persist state for %r: %s", job_id, exc, exc_info=True)
+    finally:  # outside the lock: a rejected (or unrenamed) temp is discarded
+        if temp is not None:
+            with contextlib.suppress(OSError):
+                temp.unlink(missing_ok=True)
+    return published
 
 
 def _persist_monitor_state(job_id: str, new_hash: str, output: str) -> None:

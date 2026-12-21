@@ -50,6 +50,15 @@ class TestPlatformTokenPlaceholderGuard:
         assert "placeholder" in caplog.text.lower()
 
 
+    @pytest.mark.parametrize("token", ["Q7z", "your_sample_token_here"])
+    def test_rejection_names_setting_without_echoing_token(self, caplog, token):
+        config = _make_gateway_config(Platform.TELEGRAM, token)
+        with caplog.at_level(logging.ERROR):
+            _validate_gateway_config(config)
+        assert config.platforms[Platform.TELEGRAM].enabled is False
+        assert "TELEGRAM_BOT_TOKEN" in caplog.text
+        assert token[:6] not in caplog.text
+
     def test_accepts_real_token(self, caplog):
         """A real-looking bot token should pass validation."""
         config = _make_gateway_config(

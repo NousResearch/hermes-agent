@@ -66,13 +66,19 @@ it('an exact retry answered `unknown` keeps the bubble, retires the retry identi
   }
 
   const { result } = renderHook(() => useSubmitPrompt(deps as never))
+  const onDeliveryUnknown = vi.fn()
+  const options = { attachments: [], onDeliveryUnknown, submission_id: 'lost-1' }
   await act(async () => {
-    expect(await result.current('lost turn', { submission_id: 'lost-1' })).toBe(false)
+    expect(await result.current('lost turn', options)).toBe(false)
   })
   await act(async () => {
-    expect(await result.current('lost turn', { submission_id: 'lost-1' })).toBe(true)
+    expect(await result.current('lost turn', options)).toBe(true)
   })
 
+  expect(onDeliveryUnknown).toHaveBeenCalledTimes(1)
+  // Explicit [] isolates the composer. The canonical gateway requires the wire
+  // field to be absent for a text-only send (an empty array is invalid).
+  expect(requestGateway.mock.calls.map(([, params]) => params?.attachments)).toEqual([undefined, undefined])
   expect(requestGateway.mock.calls.filter(([method]) => method === 'prompt.submit')).toHaveLength(2)
   expect(state.messages.filter(message => message.role === 'user')).toHaveLength(1)
   expect(state.busy).toBe(false)

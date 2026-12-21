@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import gateway.run_turn_setup_guard as setup_guard
 from tests.waiting import async_wait_until
 
 
@@ -36,8 +37,14 @@ async def test_follower_is_claimed_only_after_the_settled_turn_released_its_adop
     authority = await _authority(tmp_path, monkeypatch, answer)
     store = authority.runner.session_store
     source = authority.sessions['s'].source
+    monkeypatch.setattr(setup_guard, "DURABLE_CLEANUP_WAIT_S", 5.0)
     key = store.get_or_create_session(source).session_key
-    runner = SimpleNamespace(async_session_store=AsyncSessionStore(store))
+    runner = SimpleNamespace(
+        async_session_store=AsyncSessionStore(store),
+        _reply_is_private=lambda _event: False,
+        _background_tasks=set(),
+    )
+    runner._retain_background_task = partial(GatewayRunner._retain_background_task, runner)
     runner._clear_durable_active_turn = partial(GatewayRunner._clear_durable_active_turn, runner)
     authority.runner._clear_durable_active_turn = runner._clear_durable_active_turn
     adapter = SimpleNamespace(gateway_runner=runner)
@@ -62,8 +69,7 @@ async def test_follower_is_claimed_only_after_the_settled_turn_released_its_adop
     follower = await authority.submit(actor, Submission('two', ref, {'text': 'two'}, 'queue'))
     follower_queued.set()
     assert await asyncio.wait_for(first, 10) == 'reply to one'
-    from hermes_state_runtime import get_session_admission
     await async_wait_until(
-        lambda: get_session_admission(authority.db, admission_id=follower.admission_id)['status'] == 'terminal',
+        lambda: authority.persistence.admissions.get(admission_id=follower.admission_id).status == 'terminal',
         timeout=10, what='the follower to settle')
     assert slot_at_follower == [None], "the follower's marker overwrote turn one's before its reply was ledgered"

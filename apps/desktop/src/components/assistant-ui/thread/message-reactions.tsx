@@ -2,6 +2,7 @@ import { EmojiPicker } from 'frimousse'
 import { type FC, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { triggerHaptic } from '@/lib/haptics'
 import { Plus } from '@/lib/icons'
@@ -57,7 +58,7 @@ const FullEmojiPicker: FC<{ onSelect: (emoji: string) => void }> = ({ onSelect }
         components={{
           CategoryHeader: ({ category, ...props }) => (
             <div
-              className="bg-(--ui-bg-elevated) px-1.5 pt-2 pb-1 text-[0.6875rem] text-(--ui-text-tertiary)"
+              className="bg-(--popover-surface) px-1.5 pt-2 pb-1 text-[0.6875rem] text-(--ui-text-tertiary)"
               {...props}
             >
               {category.label}
@@ -93,10 +94,12 @@ export const ReactionPicker: FC<{
   align?: 'end' | 'start'
   children: React.ReactNode
   onOpenChange: (open: boolean) => void
+  onReply?: () => void
   onSelect: (emoji: string) => void
   open: boolean
+  replyLabel?: string
   selected?: string
-}> = ({ align = 'end', children, onOpenChange, onSelect, open, selected }) => {
+}> = ({ align = 'end', children, onOpenChange, onReply, onSelect, open, replyLabel, selected }) => {
   const [expanded, setExpanded] = useState(false)
 
   return (
@@ -125,6 +128,21 @@ export const ReactionPicker: FC<{
           <FullEmojiPicker onSelect={onSelect} />
         ) : (
           <>
+            {onReply ? (
+              <Button
+                aria-label={replyLabel}
+                className="text-(--ui-text-secondary)"
+                onClick={() => {
+                  triggerHaptic('selection')
+                  onOpenChange(false)
+                  onReply()
+                }}
+                size="icon-sm"
+                variant="ghost"
+              >
+                <Codicon name="reply" size="0.875rem" />
+              </Button>
+            ) : null}
             {QUICK_REACTIONS.map(emoji => (
               <Button
                 aria-label={emoji}

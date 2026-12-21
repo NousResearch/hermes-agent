@@ -29,6 +29,18 @@ _LINUX_SOCKET_DIR_BUDGET = 107 - len("/bu-.sock") - 64
 HARNESS_DIR_KEYS = ("BH_RUNTIME_DIR", "BH_RUNTIME_DIR_SHARED", "BH_TMP_DIR", "BH_TMP_DIR_SHARED")
 
 
+def sidecar_daemon_name(name: str) -> str:
+    """BU_NAME of the harness daemon serving the hybrid local sidecar. The daemon reads BU_CDP_* once at
+    spawn and outlives the call, so sharing the cloud route's daemon would relay a private URL to the
+    cloud browser it is already attached to. User session names cannot start with ``_``."""
+    daemon = f"_local_{name or 'default'}"
+    if len(daemon) <= 64:
+        return daemon
+    # Truncation would share a daemon (and its protected tabs) across sessions. The extra
+    # underscore keeps this 64-character form disjoint from every short sidecar name.
+    return "_local__" + hashlib.sha224(name.encode()).hexdigest()
+
+
 def daemon_identity(env: dict) -> tuple[str, ...]:
     """``(*HARNESS_DIR_KEYS values, BU_NAME)`` of the daemon a call with ``env`` drives."""
     return (*(env.get(k, "") for k in HARNESS_DIR_KEYS), env.get("BU_NAME", "default"))
@@ -58,19 +70,60 @@ def fits_socket_budget(resolved_dir: str, budget: Optional[int]) -> bool:
     return budget is None or len(resolved_dir.encode()) <= budget
 
 
-def harness_pid_file(env: dict) -> Path:
+def harness_pid_file(env: dict, suffix: str = ".pid") -> Path:
     """Where the harness publishes the pid of the daemon a call with ``env`` drives
-    (browser_harness ``_ipc``): ``<runtime dir>/bu-<BU_NAME>.pid``, or ``bu.pid`` in an isolated
-    runtime dir that is not shared between names."""
+    (browser_harness ``_ipc``): always ``<runtime dir>/bu-<BU_NAME>.pid``, even with an explicit
+    runtime dir. ``suffix`` names its sibling endpoint files
+    (``.sock`` on POSIX, ``.port`` on Windows)."""
     isolated = env.get("BH_RUNTIME_DIR") or env.get("BH_TMP_DIR")
     runtime = Path(isolated).expanduser() if isolated else Path(_harness_home(env)) / "runtime"
-    shared = not isolated or env.get("BH_RUNTIME_DIR_SHARED") == "1"
-    return runtime / (f"bu-{env.get('BU_NAME', 'default')}.pid" if shared else "bu.pid")
+    return runtime / f"bu-{env.get('BU_NAME', 'default')}{suffix}"
 
 
-def namespace_harness_dirs(env: dict, tag: str) -> None:
-    """Give profile ``tag`` (its home key) its own harness runtime and tmp dirs in the child ``env``."""
-    root = _harness_home(env)
+def harness_owner(env: dict) -> str:
+    """browser_harness._ipc.owner() for the child, not the gateway's process environment."""
+    return env.get("BH_OWNER") or env.get("CLAUDE_CODE_SESSION_ID") or env.get("CODEX_THREAD_ID") or "default"
+
+
+def harness_current_target(env: dict, timeout: float = 2.0) -> Optional[str]:
+    """Read the owner's existing target without creating one. Unlike ``current_tab``,
+    ``connection_status`` never opens a blank tab for an owner without a current page.
+    The daemon checks the target with CDP; a closed target gives an error, a blank one
+    still has a target_id even though its page summary is null."""
+    import json
+    import socket
+
+    token = None
+    try:
+        if sys.platform == "win32":  # loopback TCP + token from the port file
+            record = json.loads(harness_pid_file(env, ".port").read_text(encoding="utf-8-sig"))
+            token = record.get("token")
+            conn = socket.create_connection(("127.0.0.1", int(record["port"])), timeout=timeout)
+        else:
+            conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # windows-footgun: ok — POSIX branch
+            conn.settimeout(timeout)
+            conn.connect(str(harness_pid_file(env, ".sock").resolve()))
+        with conn:
+            conn.settimeout(timeout)
+            req = {"meta": "connection_status", "owner": harness_owner(env), **({"token": token} if token else {})}
+            conn.sendall((json.dumps(req) + "\n").encode())
+            data = b""
+            while not data.endswith(b"\n") and len(data) < 1 << 16:
+                chunk = conn.recv(1 << 12)
+                if not chunk:
+                    break
+                data += chunk
+        reply = json.loads(data or b"{}")
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    target = reply.get("target_id") if isinstance(reply, dict) and not reply.get("error") else None
+    return target if isinstance(target, str) and target else None
+
+
+def namespace_harness_dirs(env: dict, tag: str, home_env: Optional[dict] = None) -> None:
+    """Give profile ``tag`` (its home key) its own harness runtime and tmp dirs in the child ``env``, under the
+    harness home ``home_env`` (default ``env``) resolves."""
+    root = _harness_home(env if home_env is None else home_env)
     leaf = f"p-{hashlib.sha256(tag.encode()).hexdigest()[:12]}"
     base = env.get("BH_RUNTIME_DIR") or env.get("BH_TMP_DIR") or str(Path(root) / "runtime")
     runtime = str(Path(base) / leaf)

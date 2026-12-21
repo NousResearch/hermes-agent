@@ -245,7 +245,7 @@ def test_mtp_plan_matches_cost_at_initial_and_restored_windows(hermes_home, tmp_
                            moe=True, n_vocab=151936)
     priced = replace(profile, kv_scale=1.2)
     lean = RUNTIME_OVERHEAD_BYTES + ub_logits_bytes(profile.n_vocab, mtp_capable=True)
-    stacked = RUNTIME_OVERHEAD_BYTES + ub_logits_bytes(profile.n_vocab, mtp_capable=True, mtp_prefill=True)
+    stacked = RUNTIME_OVERHEAD_BYTES + ub_logits_bytes(profile.n_vocab, mtp_capable=True, prefill=True)
     mdir = tmp_path / "models"
     _stage_fake_gguf(mdir, profile.name)
     monkeypatch.setattr(presets, "read_gguf_header", lambda p: SimpleNamespace(sampling_defaults={}))

@@ -31,6 +31,9 @@ class CLITuiRuntimeMixin:
     def _tui_process_loop(self):
         """REPL worker thread: drain ``_pending_input``, run idle housekeeping, dispatch each input."""
         held = None
+        self._program_resume_interactive = True
+        self._sync_program_status()
+        self._sync_program_resume()
         while not self._should_exit:
             try:
                 if held is not None:
@@ -98,7 +101,11 @@ class CLITuiRuntimeMixin:
     def _tui_process_one_input(self, user_input):
         """Route one submitted input: file drop, /resume pick, ! shell, slash command, or a chat turn."""
         from cli import _DIM, _PASTE_REF_RE, _RST, _cprint, _detect_file_drop, _looks_like_slash_command, _strip_leaked_bracketed_paste_wrappers, _strip_leaked_terminal_responses_with_meta
-        from tools.process_registry_notifications import TimelineNotification
+        from agent.completion_notices.rendering import TimelineNotification
+        from hermes_cli.cli_loops_mixin import AutomaticPrompt, SubmittedPrompt
+        original = user_input[0] if isinstance(user_input, tuple) else user_input
+        original = getattr(original, "text", original)
+        automatic = original if isinstance(original, AutomaticPrompt) else None
         self._tui_dock_drop_dequeued()
         user_input, is_voice_input, is_seeded_query = self._tui_unwrap_input(user_input)
         if not user_input:
@@ -116,8 +123,10 @@ class CLITuiRuntimeMixin:
             if _had_mouse_reports:
                 self._recover_terminal_input_modes(reason="mouse reports leaked into submitted input")
 
-        # A typed bare stop phrase ends an active voice chat (transcripts are checked earlier).
-        if not is_voice_input and self._typed_voice_stop(user_input):
+        # A typed bare stop phrase ends an active voice chat (transcripts are checked earlier); a
+        # seeded or leftover-/steer "stop" is the user's text for the model.
+        # A realtime supervisor consult restated as "stop" is seeded too: a task for the agent.
+        if not is_voice_input and not is_seeded_query and self._typed_voice_stop(user_input):
             return
 
         # File drops are detected before any dispatch; seeded -q prompts are literal text.
@@ -129,18 +138,29 @@ class CLITuiRuntimeMixin:
                 submit_images.append(_drop_path)
                 user_input = _remainder or f"[User attached image: {_drop_path.name}]"
                 _cprint("  " + t("cli.tui.auto_attached_image", name=_drop_path.name))
+            elif _media_kind := _file_drop.get("media_kind"):
+                # Rides with the images; _chat_route_images splits audio/video out by kind.
+                from agent.media_input import media_duration_label
+                submit_images.append(_drop_path)
+                user_input = _remainder or f"[User attached {_media_kind}: {_drop_path.name}]"
+                _cprint("  " + t(f"cli.tui.auto_attached_{_media_kind}", name=_drop_path.name,
+                                 duration=media_duration_label(_drop_path)))
             else:
                 _cprint("  " + t("cli.tui.detected_file", name=_drop_path.name))
                 user_input = f"[User attached file: {_drop_path}]" + (f"\n{_remainder}" if _remainder else "")
         elif isinstance(user_input, str):
             # A bare number right after a bare `/resume` selects that session (never sent to the agent).
-            if self._pending_resume_sessions and self._consume_pending_resume_selection(user_input):
+            # Only a typed one: a seeded or leftover-/steer "1" is the user's text for the model.
+            if (not is_seeded_query and self._pending_resume_sessions
+                    and self._consume_pending_resume_selection(user_input)):
                 return
             if not is_seeded_query:
                 if self.handle_bang_shell(user_input):
                     return
                 if _looks_like_slash_command(user_input):
-                    user_input = self._tui_run_slash_input(user_input)
+                    from hermes_cli.cli_loops_mixin import queued_text
+                    user_input = self._tui_run_slash_input(queued_text(user_input, original))
+                    automatic = AutomaticPrompt(user_input or "")  # generated command seed
                     if user_input is None:
                         return
 
@@ -149,21 +169,29 @@ class CLITuiRuntimeMixin:
         _cprint("")
         self._print_user_message_preview(notification_preview or user_input)
 
-        if submit_images:
-            n = len(submit_images)
+        from pathlib import Path
+        from agent.media_input import split_media_paths
+        if _shown_images := [Path(p) for p in split_media_paths(map(str, submit_images))[0]]:
+            n = len(_shown_images)
             _attached = t("cli.tui.images_attached_one" if n == 1 else "cli.tui.images_attached_other", count=n)
             _cprint(f"  {_DIM}{_attached}{_RST}")
             from hermes_cli.cli_inline_images import print_inline_images
-            print_inline_images(self, submit_images)
+            print_inline_images(self, _shown_images)
 
+        self._program_turn_outcome = None
         self._agent_running = self._interactive_turn = True
+        self._sync_program_status()
+        self._sync_program_resume()
         self._pet_turn_error = self._pet_reasoning = False
         self._turn_summary_begin()
         self._app.invalidate()
         try:
             self.chat(notification_preview or user_input, images=submit_images or None, voice_input=is_voice_input)
         finally:
-            self._tui_after_turn()
+            reply = automatic.human_text if automatic else ("" if notification_preview else user_input)
+            if isinstance(original, SubmittedPrompt):
+                reply = SubmittedPrompt(reply, submitted_at=original.submitted_at)
+            self._tui_after_turn(user_message=reply, verify_at=automatic.verify_at if automatic else 0.0)
 
     def _tui_run_slash_input(self, user_input: str):
         """Dispatch a slash command. Returns the pending agent seed to run as a chat turn, else None."""
@@ -179,12 +207,16 @@ class CLITuiRuntimeMixin:
             _cprint(f"\n[dim]{t('cli.tui.command_interrupted')}[/dim]")
             return None
         _seed, self._pending_agent_seed = self._pending_agent_seed, None
+        if not self._should_exit:
+            self._sync_program_resume()
         return _seed or None
 
-    def _tui_after_turn(self):
+    def _tui_after_turn(self, *, user_message="", verify_at=0.0):
         """Post-turn bookkeeping after chat() returns (normal, error, or interrupt)."""
         from cli import _DIM, _RST, _cprint
         self._agent_running = self._pet_reasoning = False
+        self._sync_program_status()  # setup failures and early returns land here too
+        self._sync_program_resume()
         self._spinner_text = self._last_scrollback_tool = ""
         self._tool_start_time = 0.0
         self._pending_tool_info.clear()
@@ -207,7 +239,8 @@ class CLITuiRuntimeMixin:
 
         # /goal continuation (queued user input still preempts), then /loop tick completion.
         for hook, what in (
-            (self._maybe_continue_goal_after_turn, "goal continuation"),
+            (lambda: self._maybe_continue_goal_after_turn(user_message=user_message, verify_at=verify_at),
+             "goal continuation"),
             (self._maybe_complete_loop_tick_after_turn, "loop completion"),
         ):
             try:
@@ -275,6 +308,14 @@ class CLITuiRuntimeMixin:
         except Exception:
             pass
         raise KeyboardInterrupt()  # fallback for non-prompt_toolkit contexts
+
+    def _tui_continue_handler(self, signum, frame):
+        """SIGCONT (fg after Ctrl+Z, or an external stop): OSC 7577 reports again, since another program may
+        have replaced the pane's record meanwhile. Off the handler: the sync may read the session store."""
+        if not self._program_resume.active:
+            return
+        from agent.memory_provider import spawn_context_thread
+        spawn_context_thread(self._sync_program_resume, kwargs={"force": True}, name="program-resume-sigcont").start()
 
     def _tui_print_startup(self):
         """Startup output: light-mode probe, banner, advisories, resume/welcome lines, tips."""
@@ -474,6 +515,8 @@ class CLITuiRuntimeMixin:
             _signal.signal(_signal.SIGTERM, self._tui_signal_handler)
             if hasattr(_signal, 'SIGHUP'):
                 _signal.signal(_signal.SIGHUP, self._tui_signal_handler)
+            if hasattr(_signal, 'SIGCONT'):
+                _signal.signal(_signal.SIGCONT, self._tui_continue_handler)
 
             # Windows: absorb SIGINT. Win32 delivers spurious CTRL_C_EVENT when children spawn
             # from background threads, which would unwind app.run() mid-turn. Real Ctrl+C is
@@ -520,7 +563,23 @@ class CLITuiRuntimeMixin:
     def _tui_shutdown(self):
         """Teardown after the app exits: interrupt agent, stop voice/pet, persist + close session, cleanup, exit summary."""
         from cli import _DIM, _RST, _cprint, _invoke_interrupted_session_end, _run_cleanup, set_approval_callback, set_secret_capture_callback, set_sudo_password_callback
-        self._should_exit = True
+        user_exit, self._should_exit = self._should_exit, True
+        # First, before anything that can hang or be cut short by the exit watchdog: a pane back at its
+        # shell must not keep listing Hermes as an agent (OSC 7501 idle/done outlive the process).
+        self._clear_program_status()
+        # OSC 7577: clear only when the user ended Hermes (/quit, Ctrl+D set _should_exit before app.run()
+        # returned). Keep the record on a signal, terminal loss, the /update relaunch, and an exception that
+        # unwinds app.run() before any exit was asked for.
+        import cli as _cli_mod_resume
+        if user_exit and not (
+            _cli_mod_resume._signal_watchdog_armed
+            or self._viewer_disconnected
+            or getattr(self, "_terminal_io_broken", False)
+            or getattr(self, "_pending_relaunch", None)
+        ):
+            self._clear_program_resume()
+        else:
+            self._program_resume.keep()
         self._pet_stop_anim()
         # Without this line the terminal sits silent through the whole cleanup window.
         with suppress(Exception):
@@ -536,8 +595,16 @@ class CLITuiRuntimeMixin:
             with suppress(Exception):
                 self._voice_recorder.shutdown()
             self._voice_recorder = None
+        # Realtime voice: close the xAI socket and release the hot mic (otherwise it streams
+        # billable audio until process death). stop() is idempotent; call it inline too so the
+        # release is not left to a daemon thread the interpreter may not wait for.
         with suppress(Exception):
-            from tools.voice_mode import cleanup_temp_recordings
+            _rt_sess = getattr(self, "_voice_rt_session", None)
+            self._voice_realtime_stop()  # ty: ignore[missing-attribute]
+            if _rt_sess is not None:
+                _rt_sess.stop()
+        with suppress(Exception):
+            from speech.voice.mode import cleanup_temp_recordings
             cleanup_temp_recordings()
         from agent.vault_backends.unlock import (lock as _vault_lock, set_code_prompt_callback,
                                                  set_save_login_prompt_callback, set_unlock_prompt_callback)

@@ -5,6 +5,7 @@ Origin helpers are imported lazily per function (no cycle; test patches on the o
 """
 
 import logging
+import math
 from contextlib import contextmanager, nullcontext, redirect_stdout, suppress
 import os
 import re
@@ -14,6 +15,7 @@ import sys
 import time as _time
 from datetime import datetime, timezone, UTC
 from pathlib import Path
+from typing import Any, Callable
 
 from agent.deadline import poll_until
 from hermes_cli.update_cmd_common import _best_effort
@@ -55,15 +57,15 @@ def _planned_stop_markers(running_pids, profile_processes, service_gateway_pids)
     return markers
 
 
-def _write_update_planned_stop_marker(profile_path: Path, pid: int) -> bool:
+def _write_update_planned_stop_marker(profile_path: Path, pid: int, *, start_time: int | None = None) -> bool:
     """Write a planned-stop marker into a specific profile home."""
     try:
         from gateway.status import _get_process_start_time
         from utils import atomic_json_write
         atomic_json_write(
             _planned_stop_marker_path(profile_path),
-            {"target_pid": pid, "target_start_time": _get_process_start_time(pid), "stopper_pid": os.getpid(),
-             "written_at": datetime.now(UTC).isoformat()},
+            {"target_pid": pid, "target_start_time": start_time if start_time is not None else _get_process_start_time(pid),
+             "stopper_pid": os.getpid(), "written_at": datetime.now(UTC).isoformat()},
             indent=None, separators=(",", ":"),
         )
         return True
@@ -282,6 +284,9 @@ def _hermes_holder_subcommand(cmdline: str) -> str | None:
         elif token.startswith("-"):
             i += 1
         else:
+            # ``dashboard password`` sets the sign-in and exits: never a dashboard server to scan, stop or reap.
+            if token.lower() == "dashboard" and tokens[i + 1:i + 2] and tokens[i + 1].lower() == "password":
+                return "dashboard-password"
             return token.lower()
     return None
 
@@ -837,7 +842,7 @@ def _pause_windows_gateway_services(service_gateways, token: dict, profiles: dic
         return token
     except Exception as exc:
         restore_names = ([current_service_name] if current_service_name else []) + list(reversed(paused_services))
-        rollback: list[tuple[str, object]] = [(n, lambda n=n: _restore_windows_gateway_service(n)) for n in dict.fromkeys(restore_names)]
+        rollback: list[tuple[str, Callable[[], Any]]] = [(n, lambda n=n: _restore_windows_gateway_service(n)) for n in dict.fromkeys(restore_names)]
         if profiles or unmapped:
             rollback.append(("ordinary gateways", lambda: _resume_windows_gateways_after_update(token)))
         rollback_failures = []
@@ -878,59 +883,236 @@ def _discover_windows_gateways():
     return profile_processes, service_gateways, service_gateway_pids, running_pids
 
 
-def _request_socket_pauses(running_pids, profile_processes, service_gateway_pids, on_request=None):
-    """Marker + socket-first pause for every profile-mapped gateway; ``(profiles, mapped_pids, socket_acks)``.
+class _PauseRefused(RuntimeError):
+    """Nothing has been told to stop. The updater may release its entire new obligation."""
 
-    Socket ACK = the gateway drains and exits by its own graceful path. No answer (older
-    gateway) -> the marker poll / force-kill ladder in the caller. ``on_request(pid)`` runs once the
-    request is issued (marker on disk, else a positive socket ACK) and before the socket call: from
-    then on a crash leaves that gateway owed while it drains, never before."""
-    profiles: dict[str, int] = {}
-    mapped_pids = []
-    socket_acks: list[dict] = []
-    for pid in running_pids:
-        proc = None if pid in service_gateway_pids else profile_processes.get(pid)
-        if proc is None:
+
+class _SocketPauseFailed(RuntimeError):
+    """Committed stop failed. Some siblings may already have exited or still be draining."""
+
+
+def _windows_listeners(homes: dict[int, Path]) -> dict[int, Path]:
+    from gateway.control_socket import query_gateway_control_checked
+    from hermes_cli.update_cancel_gate import is_cancel_requested
+
+    listeners = {}
+    for pid, home in homes.items():
+        if is_cancel_requested():
+            raise _PauseRefused("Update cancelled before modifying files")
+        ident, reached = query_gateway_control_checked(home, "identify", require_absent_pipe=True)
+        if not reached:  # Only a missing listener permits the legacy marker path.
             continue
-        profiles[str(proc.profile)] = int(pid)
-        mapped_pids.append(int(pid))
-        requested = _write_update_planned_stop_marker(Path(proc.path), int(pid))
-        if requested and on_request is not None:
-            on_request(int(pid))
+        if not ident or ident.get("pid") != pid:
+            raise _PauseRefused(f"Could not identify gateway {pid}; nothing was stopped")
+        listeners[pid] = home
+    return listeners
+
+
+def _windows_gateway_busy(pid: int, home: Path) -> bool:
+    from gateway.control_socket import query_gateway_control_checked
+
+    reply, _ = query_gateway_control_checked(home, "active-work")
+    units = reply.get("active_work") if reply else None
+    count = reply.get("active_agents") if reply else None
+    if (not reply or reply.get("pid") != pid or type(count) is not int or count < 0
+            or not isinstance(units, list) or not all(isinstance(u, dict) for u in units)):
+        raise _PauseRefused(f"Could not verify active work on gateway {pid}; nothing was stopped")
+    # Delegations can be absent from the count; external restart-safe cron runs survive the stop.
+    safe = sum(1 for u in units if u.get("kind") == "cron" and u.get("restart_safe") is True)
+    return max(count, len(units)) > safe
+
+
+def _wait_before_windows_stop(listeners: dict[int, Path]) -> bool:
+    """Read-only across the whole fleet. A marker is itself a stop, not a reversible reservation."""
+    from hermes_cli import update_cancel_gate as gate
+    from hermes_cli.update_cmd_drain_report import DRAIN_REPORT_INTERVAL_S
+    from hermes_cli.update_cmd_fleet import _gateway_drain_budget
+
+    budget = _gateway_drain_budget()
+    deadline = _time.monotonic() + budget
+    next_report = None
+
+    def ready() -> bool:
+        nonlocal next_report
+        busy = []
+        for pid, home in listeners.items():
+            if gate.read_gate_state() in ("cancel", "forced"):
+                return True
+            if _windows_gateway_busy(pid, home):
+                busy.append(str(pid))
+        if not busy:
+            return True
+        now = _time.monotonic()
+        if next_report is None:
+            targets = [{"home": str(home), "pid": pid, "wait_only": True} for pid, home in listeners.items()]
+            gate.record_pause_targets(targets)
+            next_report = now + DRAIN_REPORT_INTERVAL_S
+            if gate.targets_path() is not None and gate.read_pause_targets() != targets:
+                raise _PauseRefused("Could not publish update wait controls; nothing was stopped")
+            duration = f"up to {budget:.0f}s" if math.isfinite(budget) else "without a time limit"
+            print(f"  ⏳ Waiting {duration} for in-flight turns on gateway(s) {', '.join(busy)} "
+                  "to finish before the update...", flush=True)
+        elif now >= next_report:
+            remaining = f"{max(0, deadline - now):.0f}s left" if math.isfinite(budget) else "no time limit"
+            print(f"  ⏳ still waiting for idle — {remaining} (gateway PID(s): {', '.join(busy)})", flush=True)
+            next_report = now + DRAIN_REPORT_INTERVAL_S
+        return False
+
+    try:
+        return poll_until(ready, budget, 0.5)
+    finally:
+        if next_report is not None:
+            gate.record_pause_targets([])
+
+
+def _prepare_windows_pause(homes: dict[int, Path], force: bool) -> tuple[dict[int, Path], bool]:
+    """Check every sibling before committing. No marker or queued stop can outlive a winning Cancel."""
+    from hermes_cli import update_cancel_gate as gate
+
+    try:
+        listeners = _windows_listeners(homes)
+        ready = True
+        if listeners and not force:
+            ready = _wait_before_windows_stop(listeners)
+            # Never transfer a wait to a replacement listener or downgrade a lost pipe to a marker.
+            if _windows_listeners(homes) != listeners:
+                raise _PauseRefused("Gateway listeners changed while waiting; nothing was stopped")
+        decision = gate.claim_windows_pause()
+    except OSError as exc:
+        raise _PauseRefused(f"Update aborted before modifying files: {exc}") from exc
+    if decision == "cancel":
+        raise _PauseRefused("Update cancelled before modifying files")
+    # A Force may have won inside the final, still-busy probe. Resolve it at the gate, not
+    # from the result of the poll, even when the last probe crossed the deadline.
+    if not ready and decision != "forced":
+        raise _PauseRefused("Gateway work is still active; nothing was stopped. Retry later or use --force.")
+    return listeners, force or decision == "forced"
+
+
+def _pause_peer(pid: int, intended: dict | None) -> Callable[[int], bool]:
+    """Bind this dispatch to one incarnation, even if its pipe worker outlives the caller."""
+    from hermes_cli import update_pause_record as record
+
+    birth = intended["identities"][str(pid)] if intended is not None else record.identity(pid)["ct"]
+    return lambda server: server == pid and birth is not None and record.identity(server)["ct"] == birth
+
+
+def _request_socket_pauses(running_pids, profile_processes, service_gateway_pids, on_request=None, *,
+                           force=False, intended=None, other_homes=None, dispatched=None):
+    from gateway.control_socket import query_gateway_control_checked
+    from hermes_cli import update_pause_record as record
+
+    mapped = {p: profile_processes[p] for p in running_pids if p in profile_processes and p not in service_gateway_pids}
+    homes = {**(other_homes or {}), **{p: Path(profile_processes[p].path) for p in running_pids if p in profile_processes}}
+    listeners, force = _prepare_windows_pause(homes, force)
+    socket_acks: list[dict] = []
+    params = {"force": True} if force else None
+    for pid, home in listeners.items():
+        if pid in service_gateway_pids:  # the SCM is the sole stop authority
+            continue
+        previous = (intended or {}).get("stop_prepared", [])
+        if intended is not None:
+            record.mark_stop_prepared(intended, pid)
+        ack, reached = query_gateway_control_checked(
+            home, "pause-for-update", params=params, server_matches=_pause_peer(pid, intended))
+        if not reached:
+            if intended is not None:
+                # Undo only this attempt's checkpoint before waiting for earlier siblings.
+                intended["stop_prepared"] = previous
+                record.write(intended)
+            raise _SocketPauseFailed(f"Could not deliver pause to gateway {pid}; update stopped before modifying files")
+        if dispatched is not None:
+            dispatched.add(pid)
+        if ack and ack.get("pid") == pid and (ack.get("pausing") or ack.get("already_stopping")):
+            socket_acks.append(ack)
+            if on_request is not None:
+                on_request(pid)
+        else:
+            # The callback may be queued. Wait for exit, never issue a second, unconditional stop.
+            socket_acks.append({"pid": pid})
+    legacy = [pid for pid in mapped if pid not in listeners]
+    return {str(proc.profile): pid for pid, proc in mapped.items()}, legacy, socket_acks
+
+
+def _rollback_socket_pauses(intended: dict, adopted: dict | None, dispatched: set[int]) -> None:
+    """Restart exited siblings now. Never relaunch over a live process or touch an unsent stop."""
+    from hermes_cli import update_pause_record as record
+
+    def subset(pids: set[int]) -> dict:
+        keys = sorted(map(str, pids))
+        return {"profiles": {n: p for n, p in intended["profiles"].items() if p in pids},
+                "unmapped": [u for u in intended.get("unmapped", []) if u["pid"] in pids],
+                "identities": {k: intended["identities"][k] for k in keys},
+                "stop_requested": keys, "stop_prepared": keys,
+                "stop_sent": sorted(set(keys).intersection(intended.get("stop_sent", [])))}
+
+    exited = {p for p in dispatched if not record.identity_is_live(
+        {"pid": p, "ct": intended["identities"][str(p)]})}
+    owed = dispatched - exited
+    if exited:
+        # As in startup recovery the subset must not sync over the whole record. Readiness
+        # removes each verified relaunch separately, including on a partial rollback failure.
+        ready = subset(exited)
+        ready.update(resume_needed=True, recovery=True, pause_id=intended["pause_id"],
+                     baselines=intended.get("baselines", []))
         try:
-            # Socket-first pause (#92091 step 2): ask the gateway to drain and exit itself instead of
-            # relying on the marker poll + force-kill ladder. A positive ACK means the gateway is running
-            # its own graceful restart path (same drain as SIGUSR1/service restarts) and will release its
-            # venv handles on the way out. No answer (older gateway, no socket) → the marker watcher /
-            # force-kill fallback below behaves exactly as before this verb existed.
-            from gateway.control_socket import pause_gateway_for_update
-            ack = pause_gateway_for_update(Path(proc.path))
-            if ack and (ack.get("pausing") or ack.get("already_stopping")):
-                socket_acks.append(ack)
-                if not requested and on_request is not None:
-                    on_request(int(pid))
-        except Exception as exc:
-            logger.debug("Socket pause unavailable for gateway %s: %s", pid, exc)
-    return profiles, mapped_pids, socket_acks
+            _resume_windows_gateways_after_update(ready)
+        except (OSError, RuntimeError) as exc:
+            print(f"  ⚠ Could not restart every paused gateway: {exc}")
+        owed.update(ready["profiles"].values())
+        owed.update(u["pid"] for u in ready["unmapped"])
+        if adopted:
+            adopted = record.retire_restored(adopted, intended, exited - owed)
+    if owed:
+        # As in record_pause, the current incarnation wins over an older unverified relaunch
+        # of the same profile. Otherwise recovery can mistake a draining gateway for a restart.
+        adopted = record.merge_into(subset(owed), adopted or {})
+    record.abandon_pause(intended, adopted)
+
+
+def _socket_exit_timeout(drain: float) -> float:
+    # Force skips the work drain, not interrupted-turn cleanup. Allow the gateway's
+    # shutdown watchdog plus the CLI's 15s observer margin for post-teardown exit.
+    from gateway.shutdown_watchdog import resolve_shutdown_watchdog_delay
+    return resolve_shutdown_watchdog_delay(drain) + 15.0
 
 
 def _gateway_drain_timeout(socket_acks: list[dict]) -> float:
-    """Drain budget: configured restart drain (>= 1s), raised to a socket-paused gateway's declared
-    ACTIVE-TURN budget + teardown grace so it isn't force-killed mid-turn."""
+    """Observe the gateway's actual stop budget; only legacy markers use local config."""
+    if socket_acks:
+        # A missing reply proves no work budget. Still allow time for a queued stop.
+        drain_timeout = max(_socket_exit_timeout(a.get("drain_timeout", 0.0)) for a in socket_acks)
+        duration = f"up to {drain_timeout:.0f}s" if math.isfinite(drain_timeout) else "without a time limit"
+        print(f"  → Requested {len(socket_acks)} socket pause(s); waiting {duration} for graceful exit")
+        return drain_timeout
     from hermes_cli.gateway import _get_restart_drain_timeout
     try:
-        drain_timeout = max(float(_get_restart_drain_timeout()), 1.0)
+        return max(float(_get_restart_drain_timeout()), 1.0)
     except Exception:
-        drain_timeout = 10.0
-    if socket_acks:
-        with suppress(Exception):
-            declared = max(float(a.get("drain_timeout") or 0.0) for a in socket_acks)
-            drain_timeout = max(drain_timeout, declared + 10.0)
-        print(f"  → {len(socket_acks)} gateway(s) ACKed socket pause; waiting up to {int(drain_timeout)}s for graceful exit")
-    return drain_timeout
+        return 10.0
 
 
-def _pause_windows_gateways_for_update() -> dict | None:
+def _wait_for_socket_exits(wait, socket_acks: list[dict]) -> set[int]:
+    """Wait in ascending budget order so a longer ACK never extends an unanswered pause."""
+    _gateway_drain_timeout(socket_acks)
+    budgets = {a["pid"]: _socket_exit_timeout(a.get("drain_timeout", 0.0)) for a in socket_acks}
+    pending = [a["pid"] for a in socket_acks]
+    started = _time.monotonic()
+    elapsed = 0.0
+    for limit in sorted(set(budgets.values())):
+        if not pending:
+            return set()
+        step = limit if not math.isfinite(limit) else max(0.0, limit - elapsed)
+        alive = set(wait(pending, timeout=step))
+        pending = [pid for pid in pending if pid in alive]
+        overdue = {pid for pid in pending if budgets[pid] <= limit}
+        if overdue:
+            return overdue
+        elapsed = max(limit, _time.monotonic() - started)
+    return set(pending)
+
+
+def _pause_windows_gateways_for_update(*, force: bool = False) -> dict | None:
     """Stop running Windows gateways before mutating the checkout or venv.
 
     Scheduled/startup gateways run via pythonw.exe, invisible to the hermes.exe instance guard, yet keep files
@@ -962,14 +1144,20 @@ def _pause_windows_gateways_for_update() -> dict | None:
     if None in homes.values():
         raise RuntimeError("Could not prove the Hermes home of unmapped gateway PID(s) "
                            + ", ".join(str(p) for p, h in homes.items() if h is None) + "; nothing was stopped")
-    unmapped = [
-        {"pid": int(pid), "argv": _try_call(lambda p=int(pid): _capture_gateway_argv(p),
-                                            "Could not capture argv for unmapped gateway %s: %s", int(pid)),
-         "home": homes[int(pid)], "ct": born[int(pid)]}
-        for pid in unmapped_pids
-    ]
+    # Settle host identity now too, from THIS gateway's own identity (the live host record only when it
+    # names this pid, else its proven home): a selector-less host argv is only recognisable while its
+    # record is live, and the replay runs after the kill. Without it the relaunch followed the sticky
+    # ``active_profile`` and the host stayed down (#132645).
+    from hermes_cli.gateway_restart_env import restart_argv_is_host_gateway
+    unmapped = []
+    for pid in unmapped_pids:
+        argv = _try_call(lambda p=int(pid): _capture_gateway_argv(p),
+                         "Could not capture argv for unmapped gateway %s: %s", int(pid))
+        host = _try_call(lambda a=argv, p=int(pid): restart_argv_is_host_gateway(list(a), pid=p, home=homes[p]),
+                         "Could not classify unmapped gateway %s: %s", int(pid)) if argv else None
+        unmapped.append({"pid": int(pid), "argv": argv, "home": homes[int(pid)], "ct": born[int(pid)], "host": host})
     intended = {
-        "resume_needed": True, "unmapped_pids": unmapped_pids, "unmapped": unmapped,
+        "resume_needed": True, "unmapped_pids": unmapped_pids, "unmapped": list(unmapped),
         "profiles": {str(profile_processes[pid].profile): int(pid) for pid in running_pids
                      if pid in profile_processes and pid not in service_gateway_pids},
         "identities": {str(pid): pause_record.identity(pid)["ct"] for pid in running_pids},
@@ -980,13 +1168,17 @@ def _pause_windows_gateways_for_update() -> dict | None:
                         service_profiles={str(s.name): str(s.profile) for s in service_gateways})
     with _abort_on_error("Could not record the gateways this update pauses"):
         pause_record.record_pause(intended, adopted, claims)
-        # The intent (and where each request goes), right before the first request. A live entry is owed
-        # only once its request was issued (mark_stop_sent, or this update's marker still on disk): a
-        # crash before that leaves it "never asked" (still serving, dropped), after it, draining (owed).
+        # Intent alone is not a stop. Only committed socket dispatches and issued legacy markers
+        # leave live restart debt; a crash in the read-only wait leaves every sibling serving.
         pause_record.mark_stop_requested(
             intended, running_pids, markers=_planned_stop_markers(running_pids, profile_processes, service_gateway_pids))
-    profiles = _stop_windows_gateways(running_pids, profile_processes, service_gateway_pids, unmapped_pids, unmapped,
-                                      on_request=lambda pid: pause_record.mark_stop_sent(intended, pid), born=born)
+    try:
+        profiles = _stop_windows_gateways(running_pids, profile_processes, service_gateway_pids, unmapped_pids, unmapped,
+                                          on_request=lambda pid: pause_record.mark_stop_sent(intended, pid), born=born,
+                                          force=force, intended=intended, adopted=adopted)
+    except _PauseRefused:
+        pause_record.abandon_pause(intended, adopted)
+        raise
     token = {"resume_needed": True, "profiles": profiles, "unmapped_pids": unmapped_pids, "unmapped": unmapped}
     # Every profile with ANY live gateway at discovery counts as running: service-supervised ones skip the
     # socket pause (absent from ``profiles``) but the SCM restart brings them back, not a cold-start.
@@ -1018,8 +1210,8 @@ def _cold_start_pause_token(adopted: dict | None, claims: list) -> dict | None:
 
 
 def _stop_windows_gateways(running_pids, profile_processes, service_gateway_pids, unmapped_pids, unmapped,
-                           on_request=None, born=None) -> dict:
-    """Socket-pause the mapped gateways, drain, then tree-kill survivors; the paused ``profiles``.
+                           on_request=None, born=None, *, force=False, intended=None, adopted=None) -> dict:
+    """Stop socket gateways first, then legacy gateways; only legacy survivors may be tree-killed.
     A force-killed process needs no stop record: dead, it is owed; alive, it was never stopped.
 
     The kill is authorized by each process's birth as discovered (*born*, a mapped gateway's
@@ -1028,22 +1220,49 @@ def _stop_windows_gateways(running_pids, profile_processes, service_gateway_pids
     from gateway.status import get_process_start_time, terminate_pid
     from hermes_cli.update_cmd import _m
     mapped = [int(p) for p in running_pids if int(p) not in service_gateway_pids and int(p) in profile_processes]
-    born = {**{int(k): v for k, v in (born or {}).items()},
+    if born is None:
+        born = {pid: get_process_start_time(pid) for pid in mapped}
+    born = {**{int(k): v for k, v in born.items()},
             **{p: round(float(profile_processes[p].create_time) * 100) for p in mapped
                if float(getattr(profile_processes[p], "create_time", 0) or 0) > 0}}
     # Resolve venv-side launchers before any request: the launcher keeps ``.pyd`` mapped and would trip the
     # venv-holder guard, so it is killed with the survivors, under the identity it has now.
     launcher_pids = _m()._venv_launcher_ancestors(mapped)
     born.update({int(p): get_process_start_time(int(p)) for p in launcher_pids if int(p) not in born})
-    profiles, mapped_pids, socket_acks = _request_socket_pauses(
-        running_pids, profile_processes, service_gateway_pids, on_request=on_request)
-    print("→ Stopping Windows gateway process(es) before updating Hermes...")
-    drain_timeout = _gateway_drain_timeout(socket_acks)
-    survivors = _m()._wait_for_windows_update_gateway_exit(mapped_pids, timeout=drain_timeout)
+    wait = _m()._wait_for_windows_update_gateway_exit
+    dispatched: set[int] = set()
+    socket_acks = None
+    try:
+        profiles, legacy, socket_acks = _request_socket_pauses(
+            running_pids, profile_processes, service_gateway_pids, on_request=on_request, force=force,
+            intended=intended, dispatched=dispatched,
+            other_homes={u["pid"]: Path(u["home"]) for u in unmapped if u.get("home")})
+        print("→ Stopping Windows gateway process(es) before updating Hermes...")
+        if socket_acks:
+            pending = _wait_for_socket_exits(wait, socket_acks)
+            if pending:
+                raise _SocketPauseFailed(f"Gateway(s) {sorted(pending)} did not exit; update stopped before modifying files")
+    except (_SocketPauseFailed, OSError):
+        if intended is not None:
+            if socket_acks is None and dispatched:
+                # Dispatch failed mid-fleet. Give earlier requests a bounded teardown window
+                # even if the normal drain has no deadline. A timeout above already waited.
+                wait(sorted(dispatched), timeout=_socket_exit_timeout(0.0))
+            _rollback_socket_pauses(intended, adopted, dispatched)
+        raise
+    # Only target legacy processes still present after the wait. Carry the original birth
+    # through publication too: the PID could change hands between this check and the write.
+    legacy = [pid for pid in legacy if born.get(pid) is not None and get_process_start_time(pid) == born[pid]]
+    for pid in legacy:
+        home = Path(profile_processes[pid].path)
+        if _write_update_planned_stop_marker(home, pid, start_time=born[pid]) and on_request is not None:
+            on_request(pid)
+    survivors = wait(legacy, timeout=_gateway_drain_timeout([])) if legacy else set()
     # Tree-kill survivors, unmapped gateways, and pre-request launchers; one already gone raises
     # ProcessLookupError, one whose birth differs (or was never read) is refused, and both are skipped.
     force_killed = []
-    for pid in sorted(set(survivors).union(unmapped_pids).union(launcher_pids)):
+    legacy_unmapped = set(unmapped_pids).difference(a["pid"] for a in socket_acks)
+    for pid in sorted(set(survivors).union(legacy_unmapped).union(launcher_pids)):
         with suppress(ProcessLookupError, PermissionError, OSError):
             terminate_pid(int(pid), force=True, expected_start_time=born.get(int(pid)))
             force_killed.append(int(pid))
@@ -1365,9 +1584,18 @@ def _relaunch_paused_gateways(profiles: dict, unmapped: list) -> tuple[dict, lis
     launched_unmapped = []
     for entry in unmapped:
         argv, old_pid = entry.get("argv"), entry.get("pid")
-        # On the paused runtime's home (None on a pre-home record: the updater's own home, as before).
-        if argv and old_pid and _try_call(lambda o=old_pid, a=argv, h=entry.get("home"): launch_detached_gateway_restart_by_cmdline(
-                int(o), list(a), home=h),
+        # On the paused runtime's home (None on a pre-home record: the updater's own home, as before), as the
+        # identity the entry establishes. An older entry has no verdict: settle it here, once, from its argv and
+        # recorded home, and keep it on the entry so readiness looks for the gateway this replay starts.
+        host = _paused_entry_host(entry)
+        if host is None and argv and old_pid:
+            from hermes_cli.gateway_restart_env import restart_argv_is_host_gateway
+            host = _try_call(lambda a=argv, o=old_pid, h=entry.get("home"): restart_argv_is_host_gateway(
+                list(a), pid=int(o), home=h), "Could not classify unmapped gateway %s: %s", old_pid)
+            if isinstance(host, bool):
+                entry["host"] = host
+        if argv and old_pid and _try_call(lambda o=old_pid, a=argv, h=entry.get("home"), hh=host: launch_detached_gateway_restart_by_cmdline(
+                int(o), list(a), home=h, host=hh),
                                           "Could not restart unmapped Windows gateway (pid %s) after update: %s", old_pid):
             launched_unmapped.append(entry)
     return launched, launched_unmapped
@@ -1402,6 +1630,12 @@ def _relaunch_verify_timeout_s(profiles: dict, unmapped: list, pid_exists) -> fl
     return float(GATEWAY_RESTART_WATCHER_TIMEOUT_S) + _RELAUNCH_VERIFY_TIMEOUT_S
 
 
+def _paused_entry_host(entry: dict) -> bool | None:
+    """Is a paused unmapped gateway the host, as its entry establishes it: the verdict the pause settled from
+    that gateway's own identity, or (an older entry) the one its relaunch settled. ``None`` when neither ran."""
+    return entry["host"] if isinstance(entry.get("host"), bool) else None
+
+
 def _unmapped_ready_filter(entry: dict, taken: set):
     """``pid_filter`` matching the gateway an unmapped entry's replay started: a gateway running the
     same arguments after the (normalized) interpreter on the entry's home, born after the process it
@@ -1412,17 +1646,32 @@ def _unmapped_ready_filter(entry: dict, taken: set):
     ``home`` that is empty proves no runtime and is never matched."""
     import psutil
     from gateway.status import _looks_like_gateway_process, _same_hermes_home, get_process_start_time
+    from hermes_cli.gateway_restart_env import pin_host_profile_selector
     from hermes_cli.update_fleet_scope import gateway_pid_home
-    tail, old = list(entry.get("argv") or [])[1:], int(entry.get("pid") or 0)
-    home, old_ct = entry.get("home"), entry.get("ct")
+    argv, old = list(entry.get("argv") or []), int(entry.get("pid") or 0)
+    home, old_ct, host = entry.get("home"), entry.get("ct"), _paused_entry_host(entry)
+    # A host replay runs with ``--profile default`` pinned (``settle_host_respawn``) on the default root. Only an
+    # entry whose verdict says host accepts that form, and never by argv alone (a pre-home entry's host replay
+    # must read on the root), or an unrelated default gateway passes for it. Discovery can read a root gateway's
+    # home through today's sticky ``active_profile`` (a selector-less argv; on Windows any argv), so a host's
+    # replacement may read as its recorded home or the root.
+    from hermes_constants import get_default_hermes_root
+    tail = (pin_host_profile_selector(argv) if host else argv)[1:]
+    if "home" in entry:
+        homes: list[str] | None = [str(home)] if home else []
+        if host and homes:
+            homes.append(str(get_default_hermes_root()))
+    else:
+        homes = [str(get_default_hermes_root())] if host else None  # None: the pre-home argv-only match
 
     def same_runtime(pid: int) -> bool:
-        if "home" not in entry:
+        if homes is None:
             return True
-        if not home:
+        if not homes:
             return False
         live_home, ct = gateway_pid_home(pid), get_process_start_time(pid)
-        return live_home is not None and _same_hermes_home(live_home, home) and (old_ct is None or ct is None or ct > old_ct)
+        return (live_home is not None and any(_same_hermes_home(live_home, h) for h in homes)
+                and (old_ct is None or ct is None or ct > old_ct))
 
     def matches(pid: int) -> bool:
         if pid == old or pid in taken:
@@ -1527,7 +1776,7 @@ def _verify_relaunched_gateways_alive(token: dict, profiles: dict, unmapped: lis
     deadline = _time.monotonic() + _relaunch_verify_timeout_s(profiles, unmapped, _pid_exists)
     taken: set = set()
     # Profiles first: a gateway on a profile's home is that profile's, never an unmapped entry's.
-    targets = [(("profile", name), lambda _scan, h=Path(get_profile_dir(name)), o=int(old_pid): gateway_windows._live_gateway_pids(
+    targets: list[tuple[tuple[str, Any], Callable[..., Any], bool]] = [(("profile", name), lambda _scan, h=Path(get_profile_dir(name)), o=int(old_pid): gateway_windows._live_gateway_pids(
         home=h, pid_filter=lambda ps: [p for p in ps if int(p) != o]), True) for name, old_pid in sorted(profiles.items())]
     targets += [(("unmapped", i), lambda scan, f=_unmapped_ready_filter(entry, taken): f(scan()), False)
                 for i, entry in enumerate(unmapped)]
@@ -1585,15 +1834,21 @@ def _resume_unless_torn(token: dict) -> None:
     if token.get("pause_id"):
         whole, why = pause_record.tree_is_whole(token)
         if not whole:
-            # Starting gateways now would boot them on a half-written tree or the pre-sync
-            # dependencies. The durable record keeps the obligation for the next launch, which
-            # runs after the interrupted-pull restore and the dependency sync.
+            # Starting gateways now would boot them on a half-written tree, or on the previous
+            # dependencies while a sync that has not failed yet is still owed (once it failed they
+            # start on that generation, see _deps_hold_resume). The durable record keeps the
+            # obligation for the next launch, which runs after the interrupted-pull restore and
+            # the dependency sync.
             print(f"  ⚠ Paused gateway(s) left stopped: {why}.\n"
                   "    The next `hermes` command (or `hermes update`) restarts them.")
             token["resume_needed"] = False
             token["resume_deferred"] = why
             pause_record.sync(token)
             return
+    if pause_record.runs_on_previous_dependencies():
+        # Before the resume: a partial failure raises, and the gateways it did start still need this.
+        print("  ⚠ The dependency sync for this code failed: a paused gateway that starts now may run on the previous dependencies.\n"
+              "    Run `hermes update` again to finish it, then `hermes gateway restart` to load them.")
     try:
         _resume_paused_set(token)
     finally:

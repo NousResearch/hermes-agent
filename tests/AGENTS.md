@@ -38,10 +38,14 @@ just test tests/agent/test_foo.py -k test_x             # same runner; refuses t
   wall-clock bounds ≥ 2s, event-based sync, no `assert not _wait_until(...)` races. A new
   non-zero `time.sleep`/`asyncio.sleep` in a test fails the ratchet (HX013): wait on an Event or
   poll with `tests.waiting.wait_until` / `async_wait_until`.
+- **No lazy installs, children included.** `HERMES_DISABLE_LAZY_INSTALLS=1` reaches every child,
+  even one whose `env=` was rebuilt or `HERMES_*`-scrubbed (`tests/_fixtures/child_lazy_install_fence.py`):
+  a real gateway/CLI in a fresh home otherwise spawns the detached default-plugins installer. A child
+  that must install for real passes `HERMES_DISABLE_LAZY_INSTALLS="0"`.
 - **Placement mirrors the source tree.** A test lives in `tests/<top-level source dir>/` (`tests/hermes_cli/`,
-  `tests/agent/`, `tests/hermes_state/`, `tests/gateway/relay/`, ...); installer/updater script tests
+  `tests/agent/`, `tests/cron/`, `tests/gateway/relay/`, ...); installer/updater script tests
   under `tests/scripts/{install,desktop_update}/`. Only tests of root-level modules (`batch_runner`,
-  `utils`, `hermes_constants`, packaging) sit directly in `tests/`. No issue numbers in filenames —
+  `hermes_constants`, packaging) sit directly in `tests/`. No issue numbers in filenames —
   cite the issue in the module docstring (`test_89315_x.py` → `test_x.py`, "Regression for #89315").
 - **Placement (CI lanes):** `scripts/ci/classify_changes.py` picks jobs by changed files. A Python test
   asserting about `package.json`, `pnpm-lock.yaml`, `tsconfig.json`, or `.ts/.tsx/.js/
@@ -67,6 +71,32 @@ just test tests/agent/test_foo.py -k test_x             # same runner; refuses t
   model catalog), or `public_dns` for SSRF-guard lookups. Only secrets-gated canaries
   (`@pytest.mark.live`) and PM toolchain/wheel downloads (`@pytest.mark.allow_network`) open it.
   Child processes a test spawns are outside the fence: give them a seeded home.
+
+## Property-based and stateful tests (Hypothesis)
+
+`hypothesis` is installed in the `dev` dependency group (`pyproject.toml`). `tests/conftest.py`
+registers and loads the `hermes` profile (`database=None`, `deadline=None`) and redirects
+Hypothesis storage into `basetemp / "hypothesis"` (honoring `HYPOTHESIS_STORAGE_DIRECTORY`), so
+tests never create `.hypothesis/` in the checkout. Reference guides:
+`https://hypothesis.readthedocs.io/en/latest/how-to/index.html`.
+
+- **Where Hypothesis earns its keep:** round-trips (parse/format, encode/decode, patch
+  generate/apply), differential oracles (fast path vs simple reference), invariants (idempotency,
+  bounds, normalization), and `RuleBasedStateMachine` for stateful protocols (ledgers, caches,
+  locks, guards). Keep single concrete cases and `@pytest.mark.platforms(...)` OS wiring as plain
+  pytest tests.
+- **Isolate filesystem state per example:** create a fresh `tempfile.TemporaryDirectory()` inside
+  `@given`, or create/clean directories in `RuleBasedStateMachine.__init__` / `teardown()`. Never
+  share mutable `tmp_path` state across generated draws. Suppress only the specific `HealthCheck`
+  you understand (e.g., `HealthCheck.function_scoped_fixture` for a read-only fixture); never
+  suppress `list(HealthCheck)`.
+- **Construct valid inputs structurally:** prefer `@st.composite`, `st.builds`, `st.sampled_from`,
+  and `@precondition` over discarding draws with `assume()` (avoids `HealthCheck.filter_too_much`).
+  Type strategy factories as `-> SearchStrategy[T]` and `@st.composite` functions as `-> T`.
+- **Pin regressions and verify fresh draws:** replace temporary `@reproduce_failure` blobs with
+  permanent `@example(...)` decorators before committing. Before shipping a new property or state
+  machine, exercise it with fresh randomness (`scripts/run_tests.sh <file> --hypothesis-seed=<N>
+  --hypothesis-show-statistics`) so oracle bugs are not masked by fixed seeds.
 
 ## Don't fake the host OS
 

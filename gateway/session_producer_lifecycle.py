@@ -83,6 +83,7 @@ async def _open(authority, row, event):
     if row['admission_id'] not in turns:
         return None
     from gateway.platforms.base import BasePlatformAdapter
+    from gateway.profile_scope_prefetch import prefetched_delivery_scopes
     from gateway.run_turn_followup_ack import _followup_processing_hooks_apply
     adapter = authority.runner._adapter_for_source(event.source)
     typing = adapter is not None and type(adapter).send_typing is not BasePlatformAdapter.send_typing
@@ -90,20 +91,23 @@ async def _open(authority, row, event):
     if not (typing or hooks):
         turns.pop(row['admission_id'], None)
         return None
-    bracket = turns[row['admission_id']] = _Bracket(adapter, event, hooks)
-    if typing:
-        # None for a heartbeat or ``typing_indicator: false``, as on the adapter path.
-        bracket.typing = adapter._start_typing_refresh(event, bracket.stop, bracket.metadata)
-    if hooks:
-        try:
-            await adapter._run_processing_hook('on_processing_start', event)
-        except BaseException:
-            # Cancelled before ``producer_turn``'s finally exists: release what was opened here.
+    bracket = None
+    try:
+        async with prefetched_delivery_scopes(adapter, event):  # the activity probe reads no file on the loop
+            bracket = turns[row['admission_id']] = _Bracket(adapter, event, hooks)
+            if typing:
+                # None for a heartbeat or ``typing_indicator: false``, as on the adapter path.
+                bracket.typing = adapter._start_typing_refresh(event, bracket.stop, bracket.metadata)
+            if hooks:
+                await adapter._run_processing_hook('on_processing_start', event)
+    except BaseException:
+        # Cancelled before ``producer_turn``'s finally exists: release what was opened here.
+        if bracket is not None:
             bracket.stop.set()
             if bracket.typing is not None:
                 bracket.typing.cancel()
-            turns.pop(row['admission_id'], None)
-            raise
+        turns.pop(row['admission_id'], None)
+        raise
     return bracket
 
 

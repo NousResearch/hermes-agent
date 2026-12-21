@@ -132,7 +132,10 @@ function noticeOf(text: string): InternalNotice {
   }
 
   if (text.startsWith(DELEGATION_ENVELOPE)) {
-    return { title: headAndBody(text).title.replace(/^\[|\]$/g, ''), body: asyncResultBody(text) ?? '' }
+    const body = asyncResultBody(text)
+
+    // A shape the parser does not know renders whole: words it cannot place are never dropped.
+    return body === undefined ? headAndBody(text) : { title: headAndBody(text).title.replace(/^\[|\]$/g, ''), body }
   }
 
   if (text.startsWith(PROCESS_ENVELOPE)) {

@@ -10,7 +10,6 @@ import asyncio
 import json
 import logging
 import queue
-import time
 from collections import OrderedDict
 from threading import Event, Thread
 from types import SimpleNamespace
@@ -115,34 +114,25 @@ def _stop_after_sleeps(monkeypatch, runner, count, *, minutes_apart=False):
     monkeypatch.setattr(asyncio, "sleep", _bounded_sleep)
 
 
-def _stop_when_delivered(monkeypatch, runner, *, attempts, deadline_s=30.0):
-    """Wait for ``attempts`` settled injections, advancing backoff once per failed attempt.
+async def _watch_through_retry(monkeypatch, runner):
+    """Wait for each batch to settle; advance only the failed attempt's backoff."""
+    from tests.waiting import async_wait_until
 
-    Each tick waits only ``WATCHER_WAIT_S`` of real time for the orphan sweep and the delivery task,
-    so under host load a fixed count of ticks can end before the retry ever runs. Stop once the
-    adapter saw ``attempts`` injections and the batch task that made the last one (settles and acks
-    included) is done, or at a real-time deadline so a broken retry still fails the assertions.
-    """
     clock = install_module_clock(monkeypatch, run_notifications)
-    real_sleep = asyncio.sleep
-    deadline = time.monotonic() + deadline_s
+    handler = runner.adapters[Platform.TELEGRAM].handle_message
 
-    advanced = 0
-
-    async def _tick_sleep(_delay):
-        nonlocal advanced
+    def settled(attempts):
         delivery = getattr(runner, "_async_delivery_task", None)
-        settled = delivery is None or delivery.done()
-        count = runner.adapters[Platform.TELEGRAM].handle_message.await_count
-        if (count >= attempts and settled) or time.monotonic() >= deadline:
-            runner._running = False
-            return
-        if settled and count > advanced:
-            clock.now += 60
-            advanced = count
-        await real_sleep(0.05)
+        return handler.await_count >= attempts and (delivery is None or delivery.done())
 
-    monkeypatch.setattr(asyncio, "sleep", _tick_sleep)
+    watcher = asyncio.create_task(runner._async_delegation_watcher(interval=0.05))
+    try:
+        await async_wait_until(lambda: settled(1), timeout=30, what="failed delivery settled")
+        clock.now += 60
+        await async_wait_until(lambda: settled(2), timeout=30, what="retry settled")
+    finally:
+        runner._running = False
+        await watcher
 
 
 def test_restart_counts_completion_during_watcher_handoff(monkeypatch, isolated_registry):
@@ -605,7 +595,6 @@ def test_failed_async_injection_is_retried_and_only_success_is_acked(
         handle_message=AdmittingHandler(side_effect=[RuntimeError("temporary"), None])
     )
     runner = _runner(adapter)
-    _stop_when_delivered(monkeypatch, runner, attempts=2)
 
     from agent.subagents import background as async_delegation
 
@@ -617,7 +606,7 @@ def test_failed_async_injection_is_retried_and_only_success_is_acked(
         raising=False,
     )
 
-    asyncio.run(runner._async_delegation_watcher(interval=0))
+    asyncio.run(_watch_through_retry(monkeypatch, runner))
 
     assert adapter.handle_message.await_count == 2
     assert acknowledgements == ["deleg_duplicate"]
@@ -1280,11 +1269,10 @@ def test_failed_coalesced_async_batch_releases_claims_and_retries(
         handle_message=AdmittingHandler(side_effect=[RuntimeError("temporary"), None])
     )
     runner = _runner(adapter)
-    _stop_when_delivered(monkeypatch, runner, attempts=2)
 
-    asyncio.run(runner._async_delegation_watcher(interval=0))
+    asyncio.run(_watch_through_retry(monkeypatch, runner))
 
-    # First tick fails as one batch, second tick delivers the same batch.
+    # The failed batch is retried as a unit.
     assert adapter.handle_message.await_count == 2
     for event in events:
         row = async_delegation.get_durable_delegation(event["delegation_id"])

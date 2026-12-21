@@ -241,6 +241,11 @@ interface ModelCatalogMenuProps {
   ownerConnectionId?: string
   profile?: string
   setupProfile?: string
+  /** `false` turns off React Query's retries for the catalog read. For a
+   *  caller whose `request` already bounds each attempt: with the default
+   *  retries, a backend that never answers takes every attempt plus backoff
+   *  to surface its error. Other callers keep the client default. */
+  retry?: false
   /** Session whose catalog to fetch. A live session's catalog can differ from
    *  the profile-global one, and the app invalidates the SESSION-scoped query
    *  key on model changes — a surface bound to a session must pass it or its
@@ -343,6 +348,10 @@ function CatalogGroupHeading({
   )
 }
 
+// Spread, not `retry: retry`: an explicit `undefined` would mask the client's
+// own default instead of inheriting it.
+const retryOverride = (retry: false | undefined) => (retry === false ? { retry } : {})
+
 export function ModelCatalogMenu({
   controller,
   footer,
@@ -353,6 +362,7 @@ export function ModelCatalogMenu({
   profile = 'default',
   request,
   setupProfile,
+  retry,
   sessionId = null
 }: ModelCatalogMenuProps): ReactElement {
   const { t } = useI18n()
@@ -382,7 +392,8 @@ export function ModelCatalogMenu({
     queryFn: (catalog): Promise<ModelOptionsResult> =>
       requestModelOptions({ catalog, gateway, profile, request, sessionId }),
     refetchOnMount: query => nousRefetchOnMount(query.state.data),
-    refetchInterval: query => nousPricingPoll(query.state.data, query.state.dataUpdateCount)
+    refetchInterval: query => nousPricingPoll(query.state.data, query.state.dataUpdateCount),
+    ...retryOverride(retry)
   })
 
   const loading = modelOptions.isPending && !modelOptions.data

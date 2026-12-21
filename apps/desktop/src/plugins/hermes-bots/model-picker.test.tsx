@@ -46,9 +46,11 @@ const remoteBot = {
 
 const onChange = vi.fn()
 
-function mount(bot: RosterRow, initial = { model: '', provider: '' }) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-
+function mount(
+  bot: RosterRow,
+  initial = { model: '', provider: '' },
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
   function Form() {
     const [value, setValue] = useState(initial)
 
@@ -172,11 +174,14 @@ describe('the catalog read', () => {
   it('reports a gateway that never answers', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     hostMock.requestProfile.mockReturnValue(new Promise(() => undefined))
-    mount(remoteBot)
+    // The app's client keeps React Query's default retries: the picker must
+    // turn them off itself, or the error waits for every attempt.
+    mount(remoteBot, undefined, new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } }))
     openMenu()
-    await vi.advanceTimersByTimeAsync(30_000)
+    await vi.advanceTimersByTimeAsync(25_000)
 
     expect(await screen.findByText(/did not answer/i)).toBeTruthy()
+    expect(hostMock.requestProfile).toHaveBeenCalledTimes(1)
   })
 })
 

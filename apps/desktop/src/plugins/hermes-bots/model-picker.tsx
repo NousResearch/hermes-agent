@@ -175,6 +175,9 @@ export function ModelPicker({ bot, value, onChange }: ModelPickerProps) {
             request={<T,>(method: string, params?: Record<string, unknown>) =>
               boundedModelOptionsFetch(requestForBot<T>(bot, method, params))
             }
+            // Each attempt is already bounded at 20s: retrying would hold the
+            // error back for every attempt plus backoff (#95279).
+            retry={false}
           />
         </ModelMenuCloseContext.Provider>
       </DropdownMenuContent>

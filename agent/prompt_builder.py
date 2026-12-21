@@ -5,6 +5,7 @@ with memory and ephemeral prompts.
 """
 
 import contextvars
+import hashlib
 import json
 import logging
 import os
@@ -86,6 +87,12 @@ def _read_text_with_timeout(
     return None
 
 
+# Context rules are fixed at import. Remember only clean digests, never file text,
+# and always reapply the file's warn/block policy on a finding.
+_CLEAN_CONTEXT_DIGESTS: OrderedDict[bytes, None] = OrderedDict()
+_CLEAN_CONTEXT_LOCK = threading.Lock()
+
+
 def _scan_context_content(content: str, filename: str, *, user_authored: bool = False) -> str:
     """Scan a context file (AGENTS.md, .cursorrules, SOUL.md) for injection; matches are BLOCKED.
 
@@ -103,8 +110,20 @@ def _scan_context_content(content: str, filename: str, *, user_authored: bool = 
     """
     # A leading UTF-8 BOM is a Windows-editor artifact, not an injection.
     content = content.removeprefix("\ufeff")
+    digest = None
+    if len(content) <= 256 * 1024:
+        digest = hashlib.sha256(content.encode("utf-8", "surrogatepass")).digest()
+        with _CLEAN_CONTEXT_LOCK:
+            if digest in _CLEAN_CONTEXT_DIGESTS:
+                _CLEAN_CONTEXT_DIGESTS.move_to_end(digest)
+                return content
     findings = _scan_for_threats(content, scope="context")
     if not findings:
+        if digest is not None:
+            with _CLEAN_CONTEXT_LOCK:
+                _CLEAN_CONTEXT_DIGESTS[digest] = None
+                if len(_CLEAN_CONTEXT_DIGESTS) > 128:
+                    _CLEAN_CONTEXT_DIGESTS.popitem(last=False)
         return content
     if user_authored:
         logger.warning("Context file %s matched injection pattern(s) %s; loaded anyway because it is the "

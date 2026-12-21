@@ -115,10 +115,14 @@ def _network_error(log: str, start: str, end: str, *, previous: str, shared_end:
     """Compare whole UTC seconds, the precision of the Actions jobs API."""
     pending = earlier_error = False
     for second, body in _work_lines(log):
-        # A recovered warning in the previous step's last second can fit both steps.
-        if second <= previous or not start <= second <= end:
+        if not start <= second <= end:
             continue
         error = body.startswith("##[error]")
+        # A recovered warning in the previous step's last second can fit both steps,
+        # while an error there can still be the failed step's own.
+        if second <= previous:
+            earlier_error |= error
+            continue
         if shared_end and second == end:
             # The timeout can precede the runner exit by milliseconds, then cleanup
             # starts in that same second. Without an error to bound it, trust none of it.

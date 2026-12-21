@@ -88,6 +88,44 @@ def test_only_network_errors_in_the_failed_build_step_can_trigger_a_rerun():
     assert not reruns("2026-12-08T09:41:01Z Operation timed out\n")
 
 
+def test_shared_start_error_blocks_shared_end_rerun(monkeypatch):
+    def bounded_row(prev_end="2026-12-08T09:40:00Z", end="2026-12-08T09:41:02Z",
+                    next_start="2026-12-08T09:41:02Z"):
+        row = _row(BUILD, "Build and package")
+        row["steps"][0]["completed_at"] = prev_end
+        row["steps"][1]["completed_at"] = end
+        row["steps"].append({"name": "Post Restore cache", "conclusion": "success",
+                             "started_at": next_start, "completed_at": "2026-12-08T09:41:05Z"})
+        return row
+
+    row = bounded_row()
+    shared_end = ("2026-12-08T09:41:02.300Z Warning: 503 Service Unavailable\n"
+                  "2026-12-08T09:41:02.800Z ##[error]Process completed with exit code 1.\n")
+    # Any ##[error] in the shared start second (including a process-exit marker or network error)
+    # never triggers a rerun itself and suppresses trusting a shared-end warning + exit.
+    assert not infra_red([row], lambda _: "2026-12-08T09:40:00.800Z ##[error]Invalid configuration\n" + shared_end)
+    assert not infra_red([row], lambda _: "2026-12-08T09:40:00.800Z ##[error]Invalid configuration\n"
+                                          "2026-12-08T09:41:02.100Z ##[error]502 Bad Gateway\n")
+    assert not infra_red([row], lambda _: "2026-12-08T09:40:00.800Z ##[error]Process completed with exit code 1.\n"
+                                          + shared_end)
+    assert not infra_red([row], lambda _: "2026-12-08T09:40:00.800Z ##[error]502 Bad Gateway\n" + shared_end)
+    # ANSI-coloured shared-start ##[error] is stripped by fetch_log before classification.
+    coloured = "2026-12-08T09:40:00.800Z \x1b[31m##[error]Invalid configuration\x1b[0m\n" + shared_end
+    monkeypatch.setattr(failure_report.subprocess, "run",
+                        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, coloured, ""))
+    assert not infra_red([row], lambda job_id: failure_report.fetch_log("example/project", job_id, sleep=lambda _: None))
+    # Strictly earlier (second < start) ##[error] belongs to the preceding step, not this one.
+    unshared_prev = bounded_row(prev_end="2026-12-08T09:39:59Z")
+    assert infra_red([unshared_prev], lambda _: "2026-12-08T09:39:59.900Z ##[error]Invalid configuration\n" + shared_end)
+    # A non-error warning in the shared start second leaves later network evidence intact.
+    start_warn = "2026-12-08T09:40:00.050Z Warning: 502 Bad Gateway while restoring cache\n"
+    assert infra_red([row], lambda _: start_warn + "2026-12-08T09:41:01Z TimeoutError: Operation timed out\n")
+    assert infra_red([row], lambda _: start_warn + shared_end)
+    # A failed step sharing the same single second with both neighbours stays conservative.
+    same_second = bounded_row(end="2026-12-08T09:40:00Z", next_start="2026-12-08T09:40:00Z")
+    assert not infra_red([same_second], lambda _: "2026-12-08T09:40:00.100Z ##[error]502 Bad Gateway\n")
+
+
 def test_passing_check_output_that_spans_the_setup_boundary_is_not_infra():
     row = _row(BUILD, "Build and package")
     log = ("2026-12-08T09:40:00.500Z ##[group]PASS tests-js :: check (1.0s)\n"

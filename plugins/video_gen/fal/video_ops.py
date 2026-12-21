@@ -22,7 +22,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from agent.video_gen_provider import SEED_RANGE, prepare_media_batch
+from agent.video_gen_provider import SEED_RANGE, media_audio, prepare_media_batch
 
 from . import media_ops
 
@@ -411,7 +411,9 @@ def check_request(op: VideoOp, raw: dict[str, Any]) -> dict[str, Any]:
     if isinstance(raw.get("negative_prompt"), str) and raw["negative_prompt"].strip() and op.negative:
         out["negative_prompt"] = raw["negative_prompt"].strip()
     if raw.get("audio") is not None and op.audio_key:
-        out["audio"] = bool(raw["audio"])
+        out["audio"] = media_audio(raw["audio"])
+        if out["audio"] is None:
+            raise VideoOpError("audio must be true or false with video_url.")
     refs = _check_references(op, raw)
     if op.operation == "motion" and not refs.get("image"):
         raise VideoOpError("Motion transfer requires one subject in reference_image_urls.")

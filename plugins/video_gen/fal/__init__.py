@@ -680,6 +680,8 @@ class FALVideoGenProvider(VideoGenProvider):
             extras = {**ops.get("model_options", {}), **media.get("model_options", {}), **kling.option_schemas(family_id, managed=managed)}
             for name, prop in creative.properties(family_id).items():
                 prop.pop("x-modalities", None)
+                if note := extras.get(name, {}).get("description"):
+                    prop["description"] = f"{prop.get('description', '')} {note}".strip()
                 extras[name] = prop
             if "audio_input" in media and extras:
                 media["audio_input"]["accepts_model_options"] = True
@@ -736,7 +738,7 @@ class FALVideoGenProvider(VideoGenProvider):
                    "reference_audio_urls": reference_audio_urls, "end_image_url": end_image_url, "camera_motion": camera_motion,
                    "duration": duration, "aspect_ratio": aspect_ratio, "resolution": resolution, "negative_prompt": negative_prompt,
                    "audio": audio, "seed": seed, "upscale": upscale, "model_options": model_options}
-            if family_id in video_ops.VIDEO_OPS and audio_url is None:
+            if (family_id in video_ops.VIDEO_OPS or "operation" in (model_options or {})) and audio_url is None:
                 return self._generate_video_op(family_id, raw, prompt=prompt, model_options=model_options, task_id=kwargs.get("task_id"))
             return self._generate_media(family_id, family, raw, prompt=prompt, task_id=kwargs.get("task_id"))
         try:  # validated before any normalization: a blank or malformed entry is refused, never dropped into a text job
@@ -756,6 +758,7 @@ class FALVideoGenProvider(VideoGenProvider):
 
     def _generate_visual(self, family_id, family, prompt, image_url_norm, end_image_norm, camera_norm, refs, managed,
                          duration, aspect_ratio, resolution, negative_prompt, audio, seed, upscale, model_options, task_id):
+        requested_resolution, requested_aspect = resolution, aspect_ratio
         resolution = resolution or "720p"
         aspect_ratio = aspect_ratio or "16:9"
         base_modality = "reference" if refs else "image" if image_url_norm else "text"
@@ -767,7 +770,7 @@ class FALVideoGenProvider(VideoGenProvider):
             return _fal_error(krefusal[0], krefusal[1], prompt, model=family_id)
         try:
             remaining = {k: v for k, v in supplied.items() if k not in kling.OPTION_KEYS and k not in creative.owns(family_id)}
-            options = controls.validate(family_id, remaining, refs, duration)
+            options = controls.validate(family_id, remaining, refs, duration, requested_resolution, requested_aspect)
             options.update(creative.visual_options(family_id, supplied, kplan.modality if kplan else base_modality,
                                                    duration, resolution, end_image_norm))
         except ValueError as exc:

@@ -53,3 +53,24 @@ def test_schema_is_scalar_bounded_disjoint_and_on_real_families():
         assert set(merged) == creative.owns(family)
     assert creative.properties("ltx-2.3")["image_strength"]["x-modalities"] == ["image"]
     assert creative.properties("not-a-family") == {}
+
+
+@pytest.mark.parametrize("family, options, mode, seconds, resolution, end_frame, valid", [
+    ("luma-ray-3.2", {"loop": True}, "text", 5, "720p", None, True),
+    ("luma-ray-3.2", {"loop": True}, "image", 5, "720p", "end.png", False),
+    ("luma-ray-3.2", {"loop": True, "hdr": True}, "text", 5, "720p", None, False),
+    ("luma-ray-3.2", {"hdr": True}, "text", 10, "1080p", None, False),
+    ("luma-ray-3.2", {"hdr": True}, "image", 10, "1080p", None, True),
+    ("happy-wan-prime", {"hdr": True}, "text", 5, "1080p", None, False),
+    ("happy-wan-prime", {"hdr": True}, "text", 5, "4k", None, True),
+    ("happy-wan-prime", {"hdr": True}, "text", 5, "2160p", None, True),
+    ("ltx-2.3", {"end_image_strength": 0.5}, "image", 5, "720p", None, False),
+    ("ltx-2.3", {"end_image_strength": 0.5}, "image", 5, "720p", "end.png", True),
+])
+def test_visual_option_combinations(family, options, mode, seconds, resolution, end_frame, valid):
+    args = family, options, mode, seconds, resolution, end_frame
+    if valid:
+        assert creative.visual_options(*args) == options
+    else:
+        with pytest.raises(ValueError):
+            creative.visual_options(*args)

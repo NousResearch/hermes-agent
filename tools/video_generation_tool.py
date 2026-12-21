@@ -314,6 +314,10 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
         "audio": _coerce_bool(args.get("audio")),
         "seed": _coerce_int(args.get("seed")),
         "upscale": _coerce_bool(args.get("upscale"))}
+    if model_options and not source_media:
+        for key in ("resolution", "aspect_ratio"):
+            if not args.get(key):
+                optional.pop(key, None)  # let the provider distinguish omissions from conflicting explicit options
     if source_media:  # the validated values only: text/image-path defaults would change price or be refused
         optional = {}
 

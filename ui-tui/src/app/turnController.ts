@@ -376,7 +376,7 @@ class TurnController {
   // while `interrupted`) instead of racing the still-unwinding turn — the race
   // duplicated the user bubble, leaked a "queued: …" note, and surfaced the
   // cancelled turn's "[interrupted]" reply.
-  async interruptTurn({ appendMessage, gw, sid, sys }: InterruptDeps, opts: { keepBusy?: boolean } = {}) {
+  async interruptTurn({ appendMessage, gw, sid, sys }: InterruptDeps, opts: { keepBusy?: boolean; userStop?: boolean } = {}) {
     if (gw.isCanonical) {
       const destination = captureDestination()
       const info = getUiState().info
@@ -391,7 +391,9 @@ class TurnController {
 
       try {
         const response = await gw.request<SessionInterruptResponse>('session.interrupt', {
-          session_id: sid, execution_generation: info?.execution_generation
+          session_id: sid, execution_generation: info?.execution_generation,
+          // Ink stops the goal, not the FIFO. Older owners reject even an explicit false.
+          ...(opts.userStop && typeof info?.queue_held === 'boolean' ? { hold_queue: false } : {})
         })
 
         // An already-settled handle is a successful no-op, not a cancelled turn.

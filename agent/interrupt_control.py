@@ -26,9 +26,13 @@ USER_INTERRUPT_REASONS = frozenset({_REASON_HARD_STOP, _REASON_NEW_MESSAGE, _REA
 _REASON_GATEWAY_SHUTDOWN = "gateway shutdown"
 
 
+def _interrupt_reason(agent) -> Optional[str]:
+    return getattr(agent, "_tool_interrupt_reason", None)
+
+
 def interrupt_issuer(agent) -> Optional[str]:
     """Slug of the system producer behind the pending interrupt, or ``None`` for a human stop."""
-    reason = getattr(agent, "_tool_interrupt_reason", None)
+    reason = _interrupt_reason(agent)
     if not reason or reason in USER_INTERRUPT_REASONS:
         return None
     return str(reason).strip().replace(" ", "_")
@@ -42,7 +46,7 @@ def is_user_stop(agent) -> bool:
     is_set = getattr(hard, "is_set", None)
     return (
         callable(is_set) and bool(is_set())
-        and getattr(agent, "_tool_interrupt_reason", None) == _REASON_HARD_STOP
+        and _interrupt_reason(agent) == _REASON_HARD_STOP
     )
 
 
@@ -76,12 +80,39 @@ def interrupt_skip_wording(agent) -> str:
 
     Derived from the RECORDED reason rather than the call site, so a system-initiated
     abort reads as one instead of asserting a user message that never existed (#130207)."""
-    reason = getattr(agent, "_tool_interrupt_reason", None)
+    reason = _interrupt_reason(agent)
     if not reason:
         return "Turn interrupted"
     if reason in USER_INTERRUPT_REASONS:
         return reason.capitalize()
     return f"Turn aborted — {str(reason).replace('_', ' ')}"
+
+
+def cancellation_cause(agent, *, started: bool, issuer: Optional[str] = None) -> dict[str, str]:
+    """``{issuer, phase}`` for a call cut short. ``issuer`` is the given cause (``timeout`` for a deadline), else the
+    pending interrupt's system producer slug, else ``user``; ``phase`` is ``not_started`` (the call never reached
+    its executor) or ``in_flight`` (it may have acted)."""
+    return {"issuer": issuer or interrupt_issuer(agent) or "user", "phase": "in_flight" if started else "not_started"}
+
+
+def cancellation_metadata(agent, *, started: bool) -> dict[str, Any]:
+    """Who cut a tool call short and when, for its terminal ``post_tool_call``: ``{error_type, error_message,
+    cancellation}`` (``cancellation_cause``). Only the plain user interrupt (Ctrl+C, a bare ``interrupt()``) keeps
+    the legacy ``keyboard_interrupt`` code; another human stop is ``user_interrupt`` and a system producer is never
+    booked as a user action (``tool_interrupted``)."""
+    issuer = interrupt_issuer(agent)
+    if issuer is not None:
+        error_type = "tool_interrupted"
+    elif _interrupt_reason(agent) == _REASON_USER_INTERRUPT:
+        error_type = "keyboard_interrupt"
+    else:
+        error_type = "user_interrupt"
+    what = "interrupted while running; its effects are unknown" if started else "cancelled"
+    return {
+        "error_type": error_type,
+        "error_message": f"Tool execution {what}. {interrupt_skip_wording(agent)}",
+        "cancellation": cancellation_cause(agent, started=started),
+    }
 
 
 def interrupted_during_api_call_reason(agent) -> str:
@@ -156,9 +187,13 @@ def last_drained_steer_parts(agent, steer_text: str) -> list:
     return [(part.text, part.voice) for part in parts]
 
 
+def _redirect_text(parts: list[SteerPart]) -> Optional[str]:
+    return "\n\n[Additional user correction]\n".join(part.text for part in parts) or None
+
+
 def _steer_fates(agent) -> dict:
-    """``{ticket: consumed}`` for ticketed steers that left the buffer: True when a drain handed the text
-    to the turn, False when it was dropped unread. ``withdraw_steer`` reads each one once."""
+    """``{ticket: consumed}`` for steers outside the steer buffer. False while a redirect is pending
+    or dropped unread, True once a drain took it. ``withdraw_steer`` reads each one once."""
     return vars(agent).setdefault("_steer_ticket_fates", {})
 
 
@@ -218,6 +253,7 @@ def _reset_interrupt_flags(agent, *, preserve_redirect: bool) -> None:
     getattr(agent, "_hard_interrupt_requested", threading.Event()).clear()
     if not preserve_redirect:
         agent._pending_redirect = None
+        vars(agent).pop("_pending_redirect_parts", None)
 
 
 def _clear_interrupt_signals(agent) -> None:
@@ -314,6 +350,7 @@ class InterruptControlMixin:
                 _fence(), when_in_flight=False, failure_log="Compression hard-cancel fence admission failed"
             )
             self._pending_redirect = None
+            vars(self).pop("_pending_redirect_parts", None)
 
         # Codex watches a private interrupt event rather than Hermes' per-thread flag.
         _request_interrupt = _ic_codex_method(self, "request_interrupt")
@@ -407,7 +444,7 @@ class InterruptControlMixin:
         self._turn_user_intervened = True
         return True
 
-    def redirect(self, text: str, *, voice: Optional[str] = None) -> bool:
+    def redirect(self, text: str, *, ticket=None, voice: Optional[str] = None) -> bool:
         """Redirect the active turn without converting it into a new task: during a model request only that
         request is cancelled (completed messages kept, partial reasoning becomes assistant context, the
         correction is appended as a real user message, the loop retries); during tool execution it degrades
@@ -435,7 +472,7 @@ class InterruptControlMixin:
         # `sleep` poller, a build), so ask the tool workers to YIELD: terminal hands the live
         # process to the background registry and returns; tools that don't yield are unaffected.
         if getattr(self, "_executing_tools", False):
-            accepted = self.steer(cleaned, voice=voice)
+            accepted = self.steer(cleaned, voice=voice, **({"ticket": ticket} if ticket is not None else {}))
             if accepted:
                 tracker = getattr(self, "_tool_worker_threads", None)
                 tracker_lock = getattr(self, "_tool_worker_threads_lock", None)
@@ -453,12 +490,14 @@ class InterruptControlMixin:
             existing = _ic_slot(self, "_pending_redirect_lock", "_pending_redirect")
             if self._interrupt_requested and not existing:
                 return False
-            self._pending_redirect = (
-                f"{existing}\n\n[Additional user correction]\n{cleaned}" if existing else cleaned
-            )
-            # How each joined correction was given (voice_turn_route.spoken_mode reads them at apply).
-            earlier = (vars(self).get("_pending_redirect_voices") or []) if existing else []
-            self._pending_redirect_voices = [*earlier, voice]
+            # Until the next iteration takes this correction, Stop may still erase the draft.
+            # Leave its admission withdrawable even if the redirect is cleared without a drain.
+            earlier = vars(self).get("_pending_redirect_parts") or ([SteerPart(None, existing)] if existing else [])
+            self._pending_redirect_parts = [*earlier, SteerPart(ticket, cleaned, voice)]
+            self._pending_redirect = _redirect_text(self._pending_redirect_parts)
+            if ticket is not None:
+                with _ic_lock(self, "_pending_steer_lock"):
+                    _steer_fates(self)[ticket] = False
             self._interrupt_requested = True
             self._interrupt_message = None
             self._turn_user_intervened = True
@@ -478,13 +517,22 @@ class InterruptControlMixin:
         with _ic_lock(self, "_pending_redirect_lock"):
             return bool(_ic_slot(self, "_pending_redirect_lock", "_pending_redirect"))
 
-    def _drain_pending_redirect(self) -> Optional[str]:
-        """Return and clear pending active-turn correction text."""
+    def _drain_pending_redirect(self, *, unapplied: bool = False) -> Optional[str]:
+        """Take a correction for this iteration. At the restart cap only ticketless parts
+        become follow-ups: unread transfers return to their original FIFO positions."""
         with _ic_lock(self, "_pending_redirect_lock"):
             text = _ic_slot(self, "_pending_redirect_lock", "_pending_redirect")
             self._pending_redirect = None
-            # Read by voice_turn_route (the correction row's voice flag, an unapplied one's re-steer).
-            self._redirect_last_drain_voices = vars(self).pop("_pending_redirect_voices", None) or []
+            parts = vars(self).pop("_pending_redirect_parts", []) if text else []
+            if unapplied and parts:
+                parts = [part for part in parts if part.ticket is None]
+                text = _redirect_text(parts)
+            elif parts:
+                with _ic_lock(self, "_pending_steer_lock"):
+                    for part in parts:
+                        if part.ticket is not None:
+                            _steer_fates(self)[part.ticket] = True
+            self._redirect_last_drain_voices = [part.voice for part in parts]
         return text
 
     def _drain_pending_steer(self) -> Optional[str]:
@@ -516,6 +564,18 @@ class InterruptControlMixin:
         stays, whatever its text) or dropped unread; False once a drain consumed it, or for an unknown one."""
         if ticket is None:
             return False
+        # An abandoned claim may never have run its finalizer. Do not leave a withdrawn
+        # correction on the cached agent, or remove an identical correction with another ticket.
+        with _ic_lock(self, "_pending_redirect_lock"):
+            redirects = vars(self).get("_pending_redirect_parts") or []
+            if any(part.ticket == ticket for part in redirects):
+                self._pending_redirect_parts = [part for part in redirects if part.ticket != ticket]
+                self._pending_redirect = _redirect_text(self._pending_redirect_parts)
+                # A real Stop clears the parts under this same lock, so only the abandoned
+                # redirect's own interrupt can still be set here.
+                if not self._pending_redirect and self._interrupt_requested:
+                    _reset_interrupt_flags(self, preserve_redirect=False)
+                    _clear_interrupt_signals(self)
         with _ic_lock(self, "_pending_steer_lock"):
             parts = _steer_parts(self)
             kept = [part for part in parts if part.ticket != ticket]

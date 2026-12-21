@@ -451,3 +451,22 @@ def test_delegation_ledger_two_profile_isolation(backend, scope_a, scope_b, cloc
     assert coord_a.claim_delivery(delegation_id=did, claim_id="a") is True
     assert (coord_a.get_delegation(delegation_id=did).state, coord_b.get_delegation(delegation_id=did).state) == ("completed", "error")
     assert coord_a.complete_delivery(delegation_id=did, claim_id="b") is False
+
+
+def test_live_delegation_owners_are_the_active_rows_stamps(backend, scope_a, scope_b, clock):
+    coord = backend.open(scope_a).coordination
+    assert coord.list_active_delegation_owners() == ()
+    dispatch(coord, "d-running")
+    coord.record_delegation_dispatch(delegation_id=DelegationId("d-legacy"), origin_session="route-1", origin_ui_session_id="ui-1",
+                                     parent_session_id=None, dispatched_at=NOW, owner=OwnerStamp(pid=0, started_at=None), task={"goal": "g"})
+    # Each state's row carries its own owner stamp, so the answer shows which states were read.
+    states = ("stalling", "finalizing", "completed", "error", "unknown")
+    for started_at, state in enumerate(states, start=1):
+        row = DelegationId(f"d-{state}")
+        coord.record_delegation_dispatch(delegation_id=row, origin_session="route-1", origin_ui_session_id="ui-1", parent_session_id=None,
+                                         dispatched_at=NOW, owner=OwnerStamp(pid=4242, started_at=started_at), task={"goal": "g"})
+        coord.record_delegation_completion(delegation_id=row, state=state, completed_at=NOW, event={"type": state}, result={})
+    # CONTRACT: the stored owner stamp of every running, stalling or finalizing row, unset values kept, finished rows left out; the caller probes liveness.
+    assert sorted(coord.list_active_delegation_owners(), key=repr) == sorted(
+        [RecordedOwner(4242, 777), RecordedOwner(4242, 1), RecordedOwner(4242, 2), RecordedOwner(0, None)], key=repr)
+    assert backend.open(scope_b).coordination.list_active_delegation_owners() == ()

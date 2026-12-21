@@ -77,6 +77,36 @@ async def test_an_interrupt_without_hold_keeps_the_queue_flowing(tmp_path, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('params', 'expected'), [({}, 'active'), ({'hold_queue': False}, 'paused'),
+                                                ({'hold_queue': True}, 'paused')])
+async def test_only_a_persons_stop_of_a_running_generation_pauses_the_goal(tmp_path, monkeypatch, params, expected):
+    from hermes_cli.goals import GoalState
+
+    db, authority = _authority(tmp_path, monkeypatch)
+    with db:
+        interactive(authority.persistence)
+        meta = authority.persistence.state_meta
+        active = GoalState('finish the work').to_json()
+        meta.set('goal:s', active)
+        conn = _connection(authority)
+        turn = StoppableTurn(monkeypatch)
+        await _submit(authority, 'running')
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        generation = authority._handle(REF).execution_generation
+        stale = await _call(conn, 'session.interrupt', execution_generation=generation + 1, hold_queue=True)
+        assert 'error' in stale and meta.get('goal:s') == active
+        running = authority.sessions['s'].task
+        reply = await _call(conn, 'session.interrupt', execution_generation=generation, **params)
+        assert 'error' not in reply, reply
+        await asyncio.wait_for(running, 30)
+        assert GoalState.from_json(meta.get('goal:s')).status == expected
+        # An idle replay can have a matching execution generation; it must not pause a fresh goal.
+        meta.set('goal:s', active)
+        await _call(conn, 'session.interrupt', execution_generation=generation, hold_queue=True)
+        assert meta.get('goal:s') == active
+
+
+@pytest.mark.asyncio
 async def test_a_stop_while_the_next_claim_is_in_flight_still_holds_it(tmp_path, monkeypatch):
     db, authority = _authority(tmp_path, monkeypatch)
     interactive(authority.persistence)
@@ -1008,3 +1038,168 @@ async def test_new_input_behind_an_unknown_turn_keeps_an_unstored_stop_until_res
         assert 'error' not in resumed, resumed
         await _settled(authority)
     assert turn.ran == ['running', 'follow-up', 'fresh']
+
+
+@pytest.mark.asyncio
+async def test_hold_queue_arms_before_wait_for_hold_stop_yield(monkeypatch, tmp_path):
+    """Stop with ``hold_queue=True`` must arm the queue hold in the same loop step Stop is accepted,
+    strictly before ``wait_for_hold_stop`` yields, so a finishing turn's drain cannot claim the next
+    queued row during that await."""
+    import gateway.session_managed_worker as managed_worker
+
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn, conn = StoppableTurn(monkeypatch), _connection(authority)
+    await _submit(authority, 'running')
+    await asyncio.wait_for(turn.claimed.wait(), 30)
+    await _submit(authority, 'follow-up')
+    yield_hit = asyncio.Event()
+
+    async def slow_wait_for_hold_stop(auth, sid, gen):
+        yield_hit.set()
+        turn.release.set()
+        await _settled(auth)
+
+    monkeypatch.setattr(managed_worker, 'wait_for_hold_stop', slow_wait_for_hold_stop)
+    with db:
+        stopped = await _call(conn, 'session.interrupt', hold_queue=True,
+                              execution_generation=authority._handle(REF).execution_generation)
+        assert 'error' not in stopped, stopped
+        assert yield_hit.is_set()
+        await _settled(authority)
+        assert turn.ran == ['running'], f'drain claimed held row during wait_for_hold_stop yield: {turn.ran}'
+        assert authority.sessions['s'].held_requests == {'follow-up'}
+        assert await authority.persistence.aio.admissions.queue_hold(session_id='s') == {'follow-up'}
+        resumed = await _call(conn, 'prompt.resume_queue')
+        assert 'error' not in resumed, resumed
+        await _settled(authority)
+    assert turn.ran == ['running', 'follow-up']
+
+
+@pytest.mark.asyncio
+async def test_hold_error_still_latches_and_delivers_stop(monkeypatch, tmp_path):
+    """A failure inside ``hold()`` must not prevent Stop from latching and interrupting the running agent."""
+    from gateway import session_queue_hold
+
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn, conn = StoppableTurn(monkeypatch), _connection(authority)
+    await _submit(authority, 'running')
+    await asyncio.wait_for(turn.claimed.wait(), 30)
+    await _submit(authority, 'follow-up')
+    gen = authority._handle(REF).execution_generation
+    monkeypatch.setattr(session_queue_hold, 'hold', lambda *a, **kw: (_ for _ in ()).throw(RuntimeError('boom')))
+    with db:
+        with pytest.raises(RuntimeError, match='boom'):
+            await conn.interrupt(REF, {'execution_generation': gen, 'hold_queue': True})
+        assert authority.pending_stops.get('s') == gen or authority.delivered_stops.get('s') == gen
+        turn.release.set()
+        await _settled(authority)
+
+
+@pytest.mark.asyncio
+async def test_resume_during_wait_for_hold_stop_is_not_reheld(monkeypatch, tmp_path):
+    """If Resume lands while Stop awaits ``wait_for_hold_stop``, the queue stays resumed both in memory
+    and in the store."""
+    import gateway.session_managed_worker as managed_worker
+
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn, conn = StoppableTurn(monkeypatch), _connection(authority)
+    await _submit(authority, 'running')
+    await asyncio.wait_for(turn.claimed.wait(), 30)
+    await _submit(authority, 'follow-up')
+
+    async def resume_during_wait(auth, sid, gen):
+        resumed = await _call(conn, 'prompt.resume_queue')
+        assert 'error' not in resumed, resumed
+        turn.release.set()
+        await _settled(auth)
+
+    monkeypatch.setattr(managed_worker, 'wait_for_hold_stop', resume_during_wait)
+    with db:
+        stopped = await _call(conn, 'session.interrupt', hold_queue=True,
+                              execution_generation=authority._handle(REF).execution_generation)
+        assert 'error' not in stopped, stopped
+        await _settled(authority)
+        assert not authority.sessions['s'].held_requests
+        assert not await authority.persistence.aio.admissions.queue_hold(session_id='s')
+    assert turn.ran == ['running', 'follow-up']
+
+
+@pytest.mark.asyncio
+async def test_wait_for_hold_stop_error_still_persists_durable_hold(monkeypatch, tmp_path):
+    """If ``wait_for_hold_stop`` raises after Stop armed the hold, the durable hold write still
+    completes so SQLite and memory do not diverge."""
+    import gateway.session_managed_worker as managed_worker
+
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn, conn = StoppableTurn(monkeypatch), _connection(authority)
+    await _submit(authority, 'running')
+    await asyncio.wait_for(turn.claimed.wait(), 30)
+    await _submit(authority, 'follow-up')
+
+    async def fail_wait(auth, sid, gen):
+        raise RuntimeError('hold-stop failed')
+
+    monkeypatch.setattr(managed_worker, 'wait_for_hold_stop', fail_wait)
+    with db:
+        with pytest.raises(RuntimeError, match='hold-stop failed'):
+            await conn.interrupt(REF, {'execution_generation': authority._handle(REF).execution_generation,
+                                       'hold_queue': True})
+        assert authority.sessions['s'].held_requests == {'follow-up'}
+        assert await authority.persistence.aio.admissions.queue_hold(session_id='s') == {'follow-up'}
+        turn.release.set()
+        await _settled(authority)
+        assert turn.ran == ['running']
+
+
+@pytest.mark.asyncio
+async def test_caller_cancellation_still_persists_durable_hold(monkeypatch, tmp_path):
+    """Cancelling the Stop caller must not cancel the tracked durable hold write."""
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn, conn = StoppableTurn(monkeypatch), _connection(authority)
+    with db:
+        await _submit(authority, 'running')
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        await _submit(authority, 'follow-up')
+        task = asyncio.create_task(conn.interrupt(REF, {
+            'execution_generation': authority._handle(REF).execution_generation,
+            'hold_queue': True,
+        }))
+        asyncio.get_running_loop().call_soon(task.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await _settled(authority)
+        assert turn.ran == ['running']
+        assert authority.sessions['s'].held_requests == {'follow-up'}
+        assert await authority.persistence.aio.admissions.queue_hold(session_id='s') == {'follow-up'}
+
+
+@pytest.mark.asyncio
+async def test_restore_during_store_hold_does_not_skip_durable_hold(monkeypatch, tmp_path):
+    """A concurrent ``restore()`` bumping ``hold_version`` must not cause ``store_hold`` to skip SQLite persistence."""
+    from gateway import session_queue_hold
+
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn, conn = StoppableTurn(monkeypatch), _connection(authority)
+    await _submit(authority, 'running')
+    await asyncio.wait_for(turn.claimed.wait(), 30)
+    await _submit(authority, 'follow-up')
+    import gateway.session_managed_worker as managed_worker
+
+    async def restore_during_wait(auth, sid, gen):
+        await session_queue_hold.restore(auth, REF, auth.sessions[sid])
+
+    monkeypatch.setattr(managed_worker, 'wait_for_hold_stop', restore_during_wait)
+    with db:
+        stopped = await _call(conn, 'session.interrupt', hold_queue=True,
+                              execution_generation=authority._handle(REF).execution_generation)
+        assert 'error' not in stopped, stopped
+        assert await authority.persistence.aio.admissions.queue_hold(session_id='s') == {'follow-up'}
+        turn.release.set()
+        await _settled(authority)
+        assert turn.ran == ['running']

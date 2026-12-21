@@ -1335,4 +1335,40 @@ describe('failed-turn notice retry payload', () => {
     })
     expect(next.messages.some(message => message.role === 'system')).toBe(false)
   })
+
+  it('refuses to plan a reload when any assistant reply in the turn carries toolsMayHaveRun', () => {
+    const failedPartial: ChatMessage[] = [
+      row('u1', 'user', 'deploy the service', { rowId: 1 }),
+      row('a1', 'assistant', 'Starting deploy...', {
+        errorSurface: { code: 'stream_drop', layer: 'streaming', retryable: false, toolsMayHaveRun: true },
+        rowId: 2
+      })
+    ]
+
+    expect(planReload(failedPartial, 'a1')).toBeNull()
+    expect(planReload(failedPartial, null)).toBeNull()
+
+    // Multi-message response: earlier assistant message targeted while sibling carries toolsMayHaveRun.
+    const multiMessage: ChatMessage[] = [
+      row('u1', 'user', 'deploy the service', { rowId: 1 }),
+      row('a1', 'assistant', 'Ran step 1', { rowId: 2 }),
+      row('a2', 'assistant', 'Partial step 2', {
+        errorSurface: { code: 'rate_limit', layer: 'provider', retryable: false, toolsMayHaveRun: true },
+        rowId: 3
+      })
+    ]
+
+    expect(planReload(multiMessage, 'a1')).toBeNull()
+
+    // Negative control: unflagged failure remains reloadable.
+    const cleanFailure: ChatMessage[] = [
+      row('u1', 'user', 'deploy the service', { rowId: 1 }),
+      row('a1', 'assistant', 'Partial...', {
+        errorSurface: { code: 'stream_drop', layer: 'streaming', retryable: true },
+        rowId: 2
+      })
+    ]
+
+    expect(planReload(cleanFailure, 'a1')?.text).toBe('deploy the service')
+  })
 })

@@ -5,7 +5,7 @@ import copy
 import pytest
 
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite.conversation._store.coverage import _replays_as
+from persistence.sqlite.conversation._store.coverage import _same_version
 from persistence.sqlite.conversation._store.messages import append_message, get_messages_as_conversation
 from persistence.sqlite.conversation._store.prune_rewrite import rewrite_pruned_rows, rewritten_held_row_ids
 from persistence.sqlite.conversation._store.sessions import create_session
@@ -29,9 +29,18 @@ def test_coverage_compares_the_replayed_pair_not_a_folded_null(db):
     db._execute_write(lambda conn: conn.execute("UPDATE messages SET reasoning = ? WHERE role = 'assistant'", (NEW,)))
     with db._read_ctx() as conn:
         row = conn.execute("SELECT * FROM messages WHERE role = 'assistant'").fetchone()
-        assert not _replays_as(db, row, held, True)
+        assert not _same_version(db, row, held)
         held["reasoning"] = NEW
-        assert _replays_as(db, row, held, True)
+        assert _same_version(db, row, held)
+
+
+def test_coverage_reads_an_older_build_pair_as_the_same_version(db):
+    held = get_messages_as_conversation(db, "s")[-1]
+    db._execute_write(lambda conn: conn.execute("UPDATE messages SET reasoning = reasoning_content WHERE role = 'assistant'"))
+    with db._read_ctx() as conn:
+        row = conn.execute("SELECT * FROM messages WHERE role = 'assistant'").fetchone()
+        assert (row["reasoning"], row["reasoning_content"]) == (TEXT, TEXT)
+        assert _same_version(db, row, held)
 
 
 @pytest.mark.parametrize("old_pair", [False, True])

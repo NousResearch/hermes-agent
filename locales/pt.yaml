@@ -8,6 +8,16 @@ approval:
   prompt_smart_deny: "      Escolha [o/D]: "
   smart_deny_once_inputs: "o,once,vez"
   smart_deny_deny_inputs: "d,deny,n,negar"
+  why:
+    manual: "Perguntado porque as aprovações estão em Manual e nenhuma aprovação salva para este chat ou perfil cobre isto. Uma aprovação de sessão cobre só o chat em que foi dada."
+    smart_escalated: "Perguntado porque a revisão inteligente não conseguiu aprovar isto sozinha e nenhuma aprovação salva para este chat ou perfil o cobre. Uma aprovação de sessão cobre só o chat em que foi dada."
+    smart_denied: "Perguntado porque a revisão inteligente considerou isto arriscado, então só uma resposta única é oferecida."
+    one_run: "Perguntado porque este tipo de comando é aprovado uma execução por vez, então aprovações salvas nunca o cobrem."
+    partial: "Uma aprovação salva já cobre {covered}, mas não {pending}."
+    near_rule: "A regra salva `{rule}` deste perfil não corresponde exatamente a este comando."
+    chained: "A regra salva `{rule}` deste perfil não pode corresponder: regras de comando salvas nunca se aplicam a comandos unidos por operadores de shell."
+    scope_session: "aprovação de sessão, só este chat"
+    scope_permanent: "aprovação Sempre, este perfil"
   timeout: "      ⏱ Sem resposta em {waited} — o comando não foi executado. Peça novamente para tentar de novo, ou aumente o limite: hermes config set approvals.timeout {suggested}"
   allowed_once: "      ✓ Permitido uma vez"
   allowed_session: "      ✓ Permitido nesta sessão"
@@ -29,6 +39,7 @@ approval:
     notify_failed: "Não foi possível entregar o pedido de aprovação — {noun} não rodou."
     cancelled: "O pedido de aprovação foi retirado ou nunca chegou até você — {noun} não rodou."
     blocked: "Em uma sessão sem supervisão, {noun} não tem permissão — nada foi executado."
+    preapproved: "Este chat executa apenas ações pré-aprovadas — o {noun} foi ignorado."
     default: "Sem execução: {noun} não rodou."
   noun:
     command: "este comando"
@@ -479,6 +490,8 @@ gateway:
     state_yes: "Sim ⚡"
     state_no: "Não"
     queued: "**Seguimentos em fila:** {count}"
+    network_wait: "**Espera de rede registrada:** {since}; prazo original: {deadline}."
+    network_wait_interrupted: "**Turno não resolvido:** espera de rede registrada em {since}."
     platforms: "**Plataformas ligadas:** {platforms}"
   discard:
     nothing: "Nada para descartar: este chat não tem nenhum turno perdido em uma reinicialização."
@@ -589,6 +602,8 @@ gateway:
     no_data: "Não há dados de utilização disponíveis para esta sessão."
     unknown_subcommand: "Subcomando /usage desconhecido: `{args}`. Tente `/usage` ou `/usage reset [--force]`."
     reset_wrong_provider: "Os resets de limite acumulados só estão disponíveis no provedor openai-codex. Troque primeiro com `/model`."
+    private_only: "🔒 O uso da conta (plano, gastos e redefinições) só é mostrado ao proprietário em um chat privado. Envie {command} para mim em uma mensagem direta para vê-lo."
+    account_unknown: "📈 Uso da conta: desconhecido ({provider} não informou plano, gastos nem horários de redefinição)."
   credits:
     not_logged_in: "Você não está conectado ao Nous Portal. Faça login para ver seu saldo de créditos e recarregar."
   verbose:
@@ -664,6 +679,9 @@ gateway:
     deadline: "Se não responder em {window}, ele NÃO será executado."
     not_requester: "Apenas {requester} pode responder a esta aprovação."
     not_requester_admins_only: "Apenas um administrador ou um aprovador listado pode responder a esta aprovação."
+    audience_requester: "Podem responder: {requester}, um aprovador listado ou um administrador."
+    audience_listed: "Podem responder: um aprovador listado ou um administrador."
+    audience_reviewer: "Podem aprovar: um aprovador listado ou um administrador. Qualquer pessoa aqui pode negar."
     text_choice_once: "Responda `{prefix}approve` para executar uma vez"
     text_choice_session: "`{prefix}approve session` para permitir este padrão pelo restante desta sessão"
     text_choice_always: "`{prefix}approve always` para permitir permanentemente"
@@ -2486,6 +2504,7 @@ cli:
     failed: "Falha no redirecionamento: {error}"
     queued: "⏩ Redirecionamento enfileirado — chega após a próxima chamada de ferramenta: {preview}"
     rejected_empty: "Redirecionamento rejeitado (conteúdo vazio)."
+    unconfirmed: "Não foi possível confirmar a entrega da correção; ela não foi reenviada para evitar duplicatas. Pressione Seta para cima para recuperar seu texto, se necessário."
     no_agent_queued: "Nenhum agente em execução; enfileirado como próximo turno: {preview}"
   title:
     session_id: "ID da sessão: {session_id}"

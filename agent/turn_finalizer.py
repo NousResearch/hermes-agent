@@ -17,6 +17,7 @@ from agent.delegation_context import is_dispatcher_owned_worker_context
 from agent.interrupt_control import interrupted_during_api_call_reason
 from agent.turn_failure_copy import exit_reason_failure, stamp_failure
 from agent.context_compressor import _DB_PERSISTED_MARKER
+from session_rules.recovery import trailing_tool_run_has_receipt
 from session_rules.turns import flatten_message_text
 from agent.message_metadata import append_message, stamp_message_timestamp
 from agent.message_sanitization import _sanitize_surrogates
@@ -731,9 +732,7 @@ def finalize_turn(
         and not interrupted
         # A known storage failure keeps its cause and warning; a synthetic tail result must not relabel it.
         and _turn_exit_reason != "session_persistence_failed"
-        and messages
-        and isinstance(messages[-1], dict)
-        and messages[-1].get("role") == "tool"
+        and trailing_tool_run_has_receipt(messages)
         and not (getattr(agent, "_current_streamed_assistant_text", "") or "").strip()
     ):
         _turn_exit_reason = "pending_tool_result"
@@ -818,6 +817,8 @@ def finalize_turn(
         # A closing save that fails for another reason (a full disk after a lock) must show that cause's steps.
         explained = _turn_exit_reason == "session_persistence_failed" and bool(final_response)
         cause = agent._last_persistence_error_cause if explained else None
+        from agent.turn_usage import flush_pending_moa_usage
+        flush_pending_moa_usage(agent)
         saved = agent._persist_session(messages, conversation_history)
         if explained and saved is False and agent._last_persistence_error_cause != cause:
             # The tail close already stored the old cause's text; a reopened chat must match the reply.

@@ -39,7 +39,7 @@ from __future__ import annotations
 import ast
 import subprocess
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path, PurePosixPath
 
 _STUB_MODULE = "tools.lazy_deps"
@@ -103,10 +103,22 @@ def _relative_target(relpath: str, node: ast.ImportFrom) -> str | None:
     return ".".join([*base, *mod])
 
 
+def _import_nodes(tree: ast.AST) -> Iterator[ast.Import | ast.ImportFrom]:
+    """Imports are statements. Follow suites, exception handlers and match cases only."""
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            yield node
+        else:
+            for field in ("body", "orelse", "finalbody", "handlers", "cases"):
+                pending.extend(getattr(node, field, ()))
+
+
 def _import_sites(tree: ast.AST, relpath: str) -> list[str]:
     """``relpath:line: <description>`` for every tools.lazy_deps import, under its old or new name."""
     sites: list[str] = []
-    for node in ast.walk(tree):
+    for node in _import_nodes(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if _old_name(alias.name) == _STUB_MODULE or _old_name(alias.name).startswith(
@@ -116,7 +128,7 @@ def _import_sites(tree: ast.AST, relpath: str) -> list[str]:
                         f"{relpath}:{node.lineno}: import of stub module "
                         f"'{alias.name}'"
                     )
-        elif isinstance(node, ast.ImportFrom):
+        else:
             names = ", ".join(a.name for a in node.names)
             kind: str | None = None
             if node.level == 0:

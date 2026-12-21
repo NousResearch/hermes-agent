@@ -8,6 +8,16 @@ approval:
   prompt_smart_deny: "      Auswahl [o/D]: "
   smart_deny_once_inputs: "o,once,e,einmal"
   smart_deny_deny_inputs: "d,deny,ablehnen,nein"
+  why:
+    manual: "Nachgefragt, weil Freigaben auf Manuell stehen und keine gespeicherte Freigabe für diesen Chat oder dieses Profil das abdeckt. Eine Sitzungsfreigabe gilt nur für den Chat, in dem sie erteilt wurde."
+    smart_escalated: "Nachgefragt, weil die intelligente Prüfung das nicht selbst freigeben konnte und keine gespeicherte Freigabe für diesen Chat oder dieses Profil es abdeckt. Eine Sitzungsfreigabe gilt nur für den Chat, in dem sie erteilt wurde."
+    smart_denied: "Nachgefragt, weil die intelligente Prüfung dies als riskant eingestuft hat; daher ist nur eine einmalige Antwort möglich."
+    one_run: "Nachgefragt, weil diese Art von Befehl nur für jeweils einen Lauf freigegeben wird; gespeicherte Freigaben decken sie nie ab."
+    partial: "Eine gespeicherte Freigabe deckt bereits {covered} ab, aber nicht {pending}."
+    near_rule: "Die gespeicherte Regel `{rule}` dieses Profils passt nicht auf genau diesen Befehl."
+    chained: "Die gespeicherte Regel `{rule}` dieses Profils kann nicht passen: gespeicherte Befehlsregeln gelten nie für Befehle, die mit Shell-Operatoren verkettet sind."
+    scope_session: "Sitzungsfreigabe, nur dieser Chat"
+    scope_permanent: "Immer-Freigabe, dieses Profil"
   timeout: "      ⏱ Keine Antwort innerhalb von {waited} — der Befehl wurde nicht ausgeführt. Erneut anfragen, um es noch einmal zu versuchen, oder das Limit erhöhen: hermes config set approvals.timeout {suggested}"
   allowed_once: "      ✓ Einmalig erlaubt"
   allowed_session: "      ✓ Für diese Sitzung erlaubt"
@@ -29,6 +39,7 @@ approval:
     notify_failed: "Die Genehmigungsanfrage konnte nicht zugestellt werden — {noun} wurde nicht ausgeführt."
     cancelled: "Die Genehmigungsabfrage wurde zurückgezogen oder hat Sie nie erreicht — {noun} wurde nicht ausgeführt."
     blocked: "{noun} ist in einer unbeaufsichtigten Sitzung nicht erlaubt — nicht ausgeführt."
+    preapproved: "Dieser Chat führt nur vorab genehmigte Aktionen aus — {noun} wurde übersprungen."
     default: "{noun} wurde nicht ausgeführt."
   noun:
     command: "Befehl"
@@ -479,6 +490,8 @@ gateway:
     state_yes: "Ja ⚡"
     state_no: "Nein"
     queued: "**Wartende Folgenachrichten:** {count}"
+    network_wait: "**Netzwerkwartezeit erfasst:** {since}; ursprüngliche Frist: {deadline}."
+    network_wait_interrupted: "**Ungeklärter Durchlauf:** Netzwerkwartezeit um {since} erfasst."
     platforms: "**Verbundene Plattformen:** {platforms}"
   discard:
     nothing: "Nichts zu verwerfen: In diesem Chat ging bei einem Neustart kein Turn verloren."
@@ -589,6 +602,8 @@ gateway:
     no_data: "Keine Nutzungsdaten für diese Sitzung verfügbar."
     unknown_subcommand: "Unbekannter /usage-Unterbefehl: `{args}`. Versuche `/usage` oder `/usage reset [--force]`."
     reset_wrong_provider: "Gespeicherte Limit-Resets sind nur mit dem openai-codex-Anbieter verfügbar. Wechsle zuerst mit `/model`."
+    private_only: "🔒 Kontonutzung (Tarif, Ausgaben und Zurücksetzungen) wird nur dem Eigentümer in einem privaten Chat angezeigt. Sende mir {command} als Direktnachricht, um sie zu sehen."
+    account_unknown: "📈 Kontonutzung: unbekannt ({provider} hat Tarif, Ausgaben oder Rücksetzzeiten nicht gemeldet)."
   credits:
     not_logged_in: "Nicht bei Nous Portal angemeldet. Melde dich an, um dein Guthaben zu sehen und aufzuladen."
   verbose:
@@ -664,6 +679,9 @@ gateway:
     deadline: "Wenn Sie nicht innerhalb von {window} antworten, wird er NICHT ausgeführt."
     not_requester: "Nur {requester} kann diese Freigabe beantworten."
     not_requester_admins_only: "Nur ein Admin oder eine gelistete freigebende Person kann diese Freigabe beantworten."
+    audience_requester: "Antworten können: {requester}, eine gelistete freigebende Person oder ein Admin."
+    audience_listed: "Antworten können: eine gelistete freigebende Person oder ein Admin."
+    audience_reviewer: "Freigeben können: eine gelistete freigebende Person oder ein Admin. Ablehnen kann hier jede Person."
     text_choice_once: "Antworten Sie mit `{prefix}approve`, um ihn einmalig auszuführen"
     text_choice_session: "`{prefix}approve session`, um dieses Muster für den Rest dieser Sitzung zu erlauben"
     text_choice_always: "`{prefix}approve always`, um ihn dauerhaft zu erlauben"
@@ -2486,6 +2504,7 @@ cli:
     failed: "Steer fehlgeschlagen: {error}"
     queued: "⏩ Steer eingereiht — kommt nach dem nächsten Tool-Aufruf an: {preview}"
     rejected_empty: "Steer abgelehnt (leere Nutzlast)."
+    unconfirmed: "Die Zustellung der Korrektur konnte nicht bestätigt werden; zur Vermeidung von Duplikaten nicht erneut gesendet. Drücke Pfeil nach oben, um deinen Text bei Bedarf abzurufen."
     no_agent_queued: "Kein Agent läuft; als nächster Zug eingereiht: {preview}"
   title:
     session_id: "Sitzungs-ID: {session_id}"

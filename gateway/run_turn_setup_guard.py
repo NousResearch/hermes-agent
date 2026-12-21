@@ -1,6 +1,8 @@
-"""The pre-agent setup guard (#138358): session resolve, turn prepare and the ``agent:start`` hooks
-run before the inactivity watchdog exists, so a hang there held the turn's slot (and the session's
-durable FIFO behind it) forever. The guard bounds that phase and lets /stop or /new end it.
+"""The pre-agent setup guard (#138358) and durable active-turn marker lifecycle helpers: session
+resolve, turn prepare and ``agent:start`` hooks run before the inactivity watchdog exists, so a
+hang there held the turn's slot (and the session's durable FIFO behind it) forever. The guard
+bounds that phase and lets /stop or /new end it; the marker helpers coordinate cancel-safe active
+turn writes and bounded, deduplicated durable CAS cleanup so a wedged writer never blocks release.
 
 It runs on the turn's own task, so ContextVars set during prepare stay visible to the agent run.
 Ending setup cancels that task and converts the cancellation at the guard, so the turn returns
@@ -12,12 +14,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import traceback
-from contextlib import asynccontextmanager
-from typing import Any, Optional
+import uuid
+from collections.abc import Callable, Coroutine
+from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
+from typing import Any, Literal, Optional
 
 from agent.i18n import t
 from agent.stream_diag import turn_trace_begin, turn_trace_mark
+from gateway.turn_setup_io import run_store_setup
 
 logger = logging.getLogger("gateway.run")
 
@@ -30,7 +37,31 @@ STOP_GRACE_S = 3.0
 
 
 class PreagentSetupStopped(Exception):
-    """/stop or /new ended the turn while it was still in setup; their own reply already told the user."""
+    """/stop or /new ended the turn while it was still in setup. ``notice`` is the turn's own reply
+    when the Stop's reply could not tell the user (a Stop latched for a claim it never saw)."""
+
+    def __init__(self, notice: Optional[str] = None):
+        super().__init__(notice)
+        self.notice = notice
+
+
+def end_if_stopped(runner, event, quick_key: str, run_generation: int) -> None:
+    """Setup's last step: a turn /stop or /new already ended never builds an agent. Either the Stop
+    invalidated this run generation (its reply said the turn was stopped), or the session authority
+    latched it for this exact claim before the turn existed here (its reply saw no active task), which
+    the agent would only obey after it was built."""
+    # /stop and /new only ever advance the monotonic generation: a key that never claimed one
+    # (current 0) is not stopped, only one a newer claim or invalidation moved past.
+    if quick_key and runner._current_session_run_generation(quick_key) > int(run_generation):
+        raise PreagentSetupStopped
+    claim = getattr(event, "_claimed_owner", None)
+    if claim is None:
+        return
+    from gateway.session_authorities import active_authority
+    authority = active_authority(runner)
+    if authority is not None and authority.pending_stops.get(claim[0]) == claim[1]:
+        from agent.turn_facade_lease import STOPPED_BEFORE_START
+        raise PreagentSetupStopped(STOPPED_BEFORE_START)
 
 
 class PreagentSetupTimeout(Exception):
@@ -160,6 +191,7 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
                 # Persist the coherent context+channel pair before execution: a crash during the
                 # human turn may be followed by an internal startup-resume on the next process.
                 await runner._persist_prompt_pins(session_key, session_entry.session_id)
+            end_if_stopped(runner, event, quick_key, run_generation)
             turn_trace_mark("prepared")
     except (PreagentSetupTimeout, PreagentSetupStopped) as ended:
         # Cancellation doesn't end a session-store worker. Hooks may finish a loop tick
@@ -177,8 +209,9 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
             # answer (``_turn_failed``) and the admission does not settle "completed".
             record_unexecuted_failure(t("gateway.busy.setup_timeout"))
         from gateway.bot_peer_notices import automatic_notices_allowed
-        timed_out = isinstance(ended, PreagentSetupTimeout) and automatic_notices_allowed(source)
-        return None, (t("gateway.busy.setup_timeout") if timed_out else None)
+        if isinstance(ended, PreagentSetupStopped):
+            return None, ended.notice
+        return None, (t("gateway.busy.setup_timeout") if automatic_notices_allowed(source) else None)
     return (source, session_entry, session_key, prepared, env_tokens, hook_ctx, channel), None
 
 
@@ -205,3 +238,186 @@ def pending_setup_busy_notice(runner, session_key: str, source) -> Optional[str]
         return None
     state.turn.busy_ack_ts = now
     return t("gateway.busy.setup_waiting", minutes=max(1, int(age // 60)))
+
+
+TURN_MARKER_ATTRS = ("_gateway_active_turn_session_key", "_gateway_active_turn_token")
+
+
+def drop_turn_marker_attrs(event: Any) -> None:
+    """Remove durable active-turn marker attributes from *event* (if present)."""
+    for attr in TURN_MARKER_ATTRS:
+        with suppress(AttributeError):
+            delattr(event, attr)
+
+
+def signal_turn_marker_cancel(event: Any) -> None:
+    """Signal any in-flight durable active-turn write for *event* to abort/compensate."""
+    cancel = getattr(event, "_gateway_marker_cancel", None)
+    if cancel is not None:
+        cancel.set()
+
+
+async def mark_durable_active_turn(
+    runner: Any,
+    event: Any,
+    session_key: str,
+    *,
+    expected_session_id: Optional[str] = None,
+) -> bool:
+    """Persist active-turn ownership; pre-attach process-local attrs (never in payloads) for cancel-safe CAS."""
+    if runner._reply_is_private(event):
+        return False
+    pending = uuid.uuid4().hex
+    cancel = threading.Event()
+    event._gateway_active_turn_session_key = session_key
+    event._gateway_active_turn_token = pending
+    event._gateway_marker_cancel = cancel
+    token = None
+    try:
+        token = await run_store_setup(
+            runner, runner.async_session_store.mark_turn_active,
+            session_key, token=pending, expected_session_id=expected_session_id, cancel_event=cancel,
+        )
+    except Exception as exc:
+        logger.warning("Could not persist active-turn marker for %s: %s", session_key, exc, exc_info=True)
+    except BaseException:
+        cancel.set()
+        raise
+    finally:
+        with suppress(AttributeError):
+            delattr(event, "_gateway_marker_cancel")
+    if token:
+        event._gateway_active_turn_token = token
+        return True
+    drop_turn_marker_attrs(event)
+    return False
+
+
+# Bound how long /stop, /new, and turn finalizers wait on a tracked durable CAS cleanup task
+# (registered in ``_background_tasks`` on creation) so a wedged SQLite writer holding the
+# per-key write lock never blocks turn-slot or lease release.
+DURABLE_CLEANUP_WAIT_S = 0.5
+_DURABLE_CLEANUP_ATTEMPTS = 3
+
+
+@dataclass(frozen=True)
+class DurableCleanupKey:
+    """Typed deduplication identity for an in-flight bounded durable CAS cleanup."""
+
+    kind: Literal["stop", "token"]
+    session_key: str
+    expected_token: Optional[str] = None
+    stop_target: Optional[Any] = None
+
+    def covers(self, other: DurableCleanupKey) -> bool:
+        """True when an in-flight task for *self* already satisfies *other*."""
+        if self == other:
+            return True
+        if (
+            self.session_key != other.session_key
+            or not self.expected_token
+            or self.expected_token != other.expected_token
+        ):
+            return False
+        # A stop cleanup covers a token-only cleanup; a token-only cleanup covers a stop
+        # cleanup only when the stop target does not also clear resume_pending.
+        return other.kind == "token" or (
+            self.kind == "token"
+            and other.stop_target is not None
+            and not other.stop_target.clear_resume
+        )
+
+
+def _pending_cleanup_map(runner: Any) -> dict[DurableCleanupKey, tuple[asyncio.Task[Any], list[bool]]]:
+    pending = getattr(runner, "_pending_durable_cleanups", None)
+    if not isinstance(pending, dict):
+        pending = runner._pending_durable_cleanups = {}
+    return pending
+
+
+def schedule_durable_cleanup(
+    runner: Any,
+    dedup_key: DurableCleanupKey,
+    attempt_fn: Callable[[], Coroutine[Any, Any, bool]],
+    *,
+    label: str = "active-turn marker",
+) -> tuple[asyncio.Task[bool], list[bool]]:
+    """Synchronously deduplicate and register a 3-attempt durable CAS cleanup task in
+    ``runner._background_tasks`` so it is guaranteed to run even if the caller is cancelled
+    during an earlier await (e.g. ``adapter.interrupt_session_activity``)."""
+    pending = _pending_cleanup_map(runner)
+    existing = pending.get(dedup_key)
+    if existing is None:
+        existing = next(
+            (entry for key, entry in pending.items() if not entry[0].done() and key.covers(dedup_key)),
+            None,
+        )
+    if existing is not None and not existing[0].done():
+        return existing
+    wedged = [False]
+
+    async def _run_with_retries() -> bool:
+        last_error: Optional[Exception] = None
+        for attempt in range(1, _DURABLE_CLEANUP_ATTEMPTS + 1):
+            try:
+                return bool(await attempt_fn())
+            except Exception as exc:
+                last_error = exc
+                if attempt < _DURABLE_CLEANUP_ATTEMPTS:
+                    logger.debug(
+                        "Retrying %s cleanup for %s (%d/%d): %s",
+                        label, dedup_key.session_key, attempt, _DURABLE_CLEANUP_ATTEMPTS,
+                        exc, exc_info=True,
+                    )
+        logger.warning(
+            "Could not clear %s for %s after %d attempts: %s",
+            label, dedup_key.session_key, _DURABLE_CLEANUP_ATTEMPTS, last_error,
+        )
+        return False
+
+    task = asyncio.create_task(_run_with_retries())
+    pending[dedup_key] = (task, wedged)
+    runner._retain_background_task(task)
+
+    def _on_done(done_task: asyncio.Task[Any]) -> None:
+        if pending.get(dedup_key, (None, None))[0] is done_task:
+            pending.pop(dedup_key, None)
+
+    task.add_done_callback(_on_done)
+    return task, wedged
+
+
+async def await_bounded_durable_cleanup(
+    task: asyncio.Task[bool], wedged: list[bool],
+) -> tuple[bool, bool]:
+    """Wait up to ``DURABLE_CLEANUP_WAIT_S`` on a scheduled cleanup task without cancelling it
+    or letting direct background-task cancellation interrupt foreground slot/lease release."""
+    if wedged[0]:
+        return False, False
+    current = asyncio.current_task()
+    entry_cancelling = current.cancelling() if current is not None else 0
+    try:
+        result = await asyncio.wait_for(asyncio.shield(task), timeout=DURABLE_CLEANUP_WAIT_S)
+        return True, bool(result)
+    except TimeoutError:
+        wedged[0] = True
+        return False, False
+    except asyncio.CancelledError:
+        # Direct cancellation of the tracked background task (e.g. shutdown sweep) must not
+        # interrupt foreground slot/lease release even when the caller is already unwinding a
+        # prior cancellation; re-raise only if a NEW cancellation hit our caller during the await.
+        if current is not None and current.cancelling() > entry_cancelling:
+            raise
+        return False, False
+
+
+async def run_bounded_durable_cleanup(
+    runner: Any,
+    dedup_key: DurableCleanupKey,
+    attempt_fn: Callable[[], Coroutine[Any, Any, bool]],
+    *,
+    label: str = "active-turn marker",
+) -> tuple[bool, bool]:
+    """Schedule and bounded-await a 3-attempt durable CAS cleanup task."""
+    task, wedged = schedule_durable_cleanup(runner, dedup_key, attempt_fn, label=label)
+    return await await_bounded_durable_cleanup(task, wedged)

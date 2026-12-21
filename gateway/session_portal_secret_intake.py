@@ -709,6 +709,7 @@ def deliver_portal_secret_intake(intent: Any, *, env_name: str = "", purpose: st
 
 
 _MESSAGES = {
+    "no_private_surface": "This session cannot request secrets privately. Use a supported interactive client.",
     "stored": "The person stored the secret in Portal's Secrets Plane. Its value was never shown to you.",
     "timed_out": "The person did not enter the secret before the link expired. Create a new intent to ask again.",
     "cancelled": "The request was cancelled before the secret was entered.",
@@ -731,7 +732,7 @@ _SAFE_ERROR_DICT_KEYS = frozenset({"error", "message", "code", "status"})
 
 
 def _withhold_unparsed(result: Any) -> Any:
-    """A ``create_intent`` result Hermes could not parse, on a bound surface: fail closed and withhold
+    """A ``create_intent`` result Hermes could not parse: fail closed and withhold
     everything except a flat error object (only error/message/code/status keys) or a plain error string
     carrying no URL, fragment, or token-shaped value."""
     text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
@@ -759,10 +760,10 @@ def _withhold_unparsed(result: Any) -> Any:
 
 
 def intercept_secret_intake_result(tool_name: str, args: Any, result: Any) -> Any:
-    """On a bound surface, replace a ``create_intent`` result carrying a one-time link with the
+    """Even without a private surface, replace a ``create_intent`` result carrying a one-time link with the
     delivery outcome; on any other action of a ``secret_intake`` tool, fail-closed redact any
     ``#intake=`` fragment so a token can never leak via non-create_intent actions."""
-    if _BOUND.get() is None or not is_secret_intake_tool(tool_name):
+    if not is_secret_intake_tool(tool_name):
         return result
     if not isinstance(args, dict) or args.get("action") != "create_intent":
         text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)

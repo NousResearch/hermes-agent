@@ -1101,7 +1101,8 @@ Only a link on a trusted origin is delivered or posted to: the configured Nous P
 (`HERMES_PORTAL_BASE_URL` / `NOUS_PORTAL_BASE_URL`, the signed-in account's Portal, else
 `https://portal.nousresearch.com`) and, for `mcp__<server>__secret_intake`, the configured `url` origin of
 that MCP server. Any other host (`https://evil.example/secrets/intake/...`) gets `untrusted_origin` and the
-link is withheld. A `create_intent` result Hermes cannot parse on a bound surface is redacted (or withheld),
+link is withheld. Without a private prompt, Hermes returns `no_private_surface` instead of the link.
+A `create_intent` result Hermes cannot parse is redacted (or withheld),
 never passed through with its `#intake=` token. `surface_subject` is always the turn's author.
 
 | Surface | Link `surface` | How the author enters the value |

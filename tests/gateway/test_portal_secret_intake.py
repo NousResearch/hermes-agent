@@ -172,10 +172,12 @@ def _surface(deliver, portal_surface="browser", subject=""):
     return intake.IntakeSurface(name="test", portal_surface=portal_surface, deliver=deliver, subject=subject)
 
 
-def test_no_bound_surface_leaves_the_tool_result_untouched(portal):
+def test_no_bound_surface_withholds_the_link(portal):
     _, payload = portal.mint()
     raw = mcp_result(payload)
-    assert intake.intercept_secret_intake_result("mcp__portal__secret_intake", {"action": "create_intent"}, raw) is raw
+    result = intake.intercept_secret_intake_result("mcp__portal__secret_intake", {"action": "create_intent"}, raw)
+    assert json.loads(result)["status"] == "no_private_surface"
+    assert "#intake=" not in result and payload["url"] not in result
     assert intake.deliver_portal_secret_intake(payload)["status"] == "no_private_surface"
 
 

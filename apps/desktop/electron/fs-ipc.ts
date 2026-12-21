@@ -121,7 +121,13 @@ export function registerFsIpc({
         return null
       }
 
-      const resolved = resolveRequestedPathForIpc(expanded, { baseDir: base || undefined, purpose: 'Path check' })
+      let resolved = resolveRequestedPathForIpc(expanded, { baseDir: base || undefined, purpose: 'Path check' })
+
+      // `link/..` is the parent of the link's target, not the link's own folder:
+      // let the filesystem walk `..` segments instead of path.resolve.
+      if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(expanded)) {
+        resolved = await fs.promises.realpath(path.isAbsolute(expanded) ? expanded : `${base}${path.sep}${expanded}`)
+      }
 
       const stat = await fs.promises.stat(resolved)
 

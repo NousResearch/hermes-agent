@@ -333,11 +333,12 @@ export function useTerminalSession({
         selectionRef.current = initial
         selectionLabelRef.current = initial ? terminalSelectionLabel(term, shellNameRef.current, initial) : ''
 
-        // A fresh shell starts in the cwd it was given, so its output links
-        // relative paths from the first prompt on. The empty write waits for
+        // A fresh shell's output links relative paths from its first prompt,
+        // once the shell's own cwd is read back (a platform that can't tell,
+        // like Windows without OSC 9;9, gets none). The empty write waits for
         // restored history to land first: those rows came from an older shell.
-        if (!started.persistent && started.cwd) {
-          term.write('', () => fileLinks.noteCwd(started.cwd))
+        if (!started.persistent) {
+          term.write('', () => void cwdTracker.current())
         }
       },
       resolveCwd: () => lastObservedCwdRef.current || initialRestoreCwdRef.current || cwd,

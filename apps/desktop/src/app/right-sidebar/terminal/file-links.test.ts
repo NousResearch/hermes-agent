@@ -7,7 +7,7 @@ import { $previewTabs, closeRightRail } from '@/store/preview'
 
 import { clearTerminalFileLinkCache, pathCandidates, registerTerminalFileLinks } from './file-links'
 
-const FILES = new Set(['/repo/src/app.ts', '/repo/README.md', '/repo/Notes.md', '/tmp/hello world.ts', '/other/a.ts'])
+const FILES = new Set(['/repo/界.md', '/repo/src/app.ts', '/repo/README.md', '/repo/Notes.md', '/tmp/hello world.ts', '/other/a.ts'])
 const DIRS = new Set(['/repo/src'])
 
 beforeEach(() => {
@@ -86,6 +86,7 @@ describe('terminal file links', () => {
     expect(paths(`"docs/Bob's Notes.md" "docs/a,b.md"`)).toEqual(["docs/Bob's Notes.md", 'docs/a,b.md'])
     expect(paths('cp "src/" "./dst/Release Notes.md"')).toEqual(['src/', './dst/Release Notes.md'])
     expect(paths('cd ./dir/.. && cat my\\ notes.md')).toEqual(['./dir/..', 'my notes.md'])
+    expect(paths("open docs/Bob's.md, don't")).toEqual(["docs/Bob's.md"])
   })
 
   it('links a path the terminal soft-wrapped across rows, from either row', async () => {
@@ -98,6 +99,10 @@ describe('terminal file links', () => {
       expect(link?.text).toBe('./README.md')
       expect(link?.range).toEqual({ end: { x: 6, y: 2 }, start: { x: 16, y: 1 } })
     }
+
+    // `界` does not fit in column 20, so xterm wraps it and leaves that cell unwritten.
+    const [wide] = await linksIn('aaaaaaaaaaaaaaaa ./界.md', 1, { cols: 20 })
+    expect(wide?.text).toBe('./界.md')
   })
 
   it('resolves relative paths only on rows printed since the cwd last changed', async () => {
@@ -128,6 +133,14 @@ describe('terminal file links', () => {
     file.activate(new MouseEvent('click'), file.text)
     await Promise.resolve()
     expect($previewTabs.get()).toHaveLength(0)
+
+    // Deleted since the hover: the click opens nothing rather than a near-name.
+    FILES.delete('/repo/src/app.ts')
+    file.activate(new MouseEvent('click', { metaKey: true }), file.text)
+    await vi.waitFor(() => expect(window.hermesDesktop.pathKind).toHaveBeenLastCalledWith('/repo/src/app.ts'))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect($previewTabs.get()).toHaveLength(0)
+    FILES.add('/repo/src/app.ts')
 
     file.activate(new MouseEvent('click', { metaKey: true }), file.text)
     await vi.waitFor(() => expect($previewTabs.get().at(-1)?.target.path).toBe('/repo/src/app.ts'))

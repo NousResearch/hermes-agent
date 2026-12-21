@@ -99,6 +99,20 @@ describe('hermes:fs:pathKind', () => {
     await expect(pathKind('b.md', dir)).resolves.toBeNull()
     await expect(pathKind('package.json')).resolves.toBeNull()
   })
+
+  it('walks `..` after a symlink the way the shell does', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(scratch, 'dots-')))
+    fs.mkdirSync(path.join(root, 'cwd'))
+    fs.mkdirSync(path.join(root, 'far', 'target'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'cwd', 'README.md'), 'near')
+    fs.writeFileSync(path.join(root, 'far', 'README.md'), 'far')
+    fs.symlinkSync(path.join(root, 'far', 'target'), path.join(root, 'cwd', 'link'))
+
+    await expect(pathKind('./link/../README.md', path.join(root, 'cwd'))).resolves.toEqual({
+      kind: 'file',
+      path: path.join(root, 'far', 'README.md')
+    })
+  })
 })
 
 // A pooled backend serves several profile homes; the active Desktop profile

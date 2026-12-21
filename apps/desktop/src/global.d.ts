@@ -86,7 +86,7 @@ declare global {
         profile?: null | string
       }) => Promise<string>
       // Union agent roster across every registered connection.
-      getAgentRoster?: () => Promise<DesktopAgentRoster>
+      getAgentRoster?: (options?: { force?: boolean }) => Promise<DesktopAgentRoster>
       // A source the last roster enumeration deferred became enumerable (a cold-start Hermes
       // Cloud listing confirmed its machine awake after the wait timed out). Consumers re-pull
       // `getAgentRoster` now; absent on hosts that never defer.

@@ -73,7 +73,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   // { connectionId, profile, pluginId, path } → one-use local plugin socket URL, null, or { refused: 'permission' }.
   getPluginWsUrl: payload => ipcRenderer.invoke('hermes:plugin:ws-url', payload),
   // Union agent roster across every registered connection.
-  getAgentRoster: () => ipcRenderer.invoke('hermes:agents:roster'),
+  getAgentRoster: (options?: { force?: boolean }) => ipcRenderer.invoke('hermes:agents:roster', options),
   // Main → renderer: a source the last enumeration deferred can now be enumerated (a cold-start
   // Hermes Cloud listing resolved and named the machine awake), so a mounted roster re-pulls now
   // instead of waiting for a window focus. Carries no payload: nothing in the registry changed.

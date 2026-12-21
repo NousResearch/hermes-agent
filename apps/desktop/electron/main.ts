@@ -224,7 +224,6 @@ import {
   upsertConnection
 } from './connection-registry'
 import type { RegistryConnection } from './connection-registry'
-import { profileMetadataFromApiProfiles } from './connection-registry-profile-metadata'
 import type { RosterProfileMetadata } from './connection-registry-profile-metadata'
 import { forgetRemovedGlobalRoute, registerGlobalRoute, removeSavedConnection } from './connection-registry-remove'
 import { buildRemoteBlock } from './connection-remote-block'
@@ -288,6 +287,7 @@ import {
   stopFind
 } from './find-in-page'
 import { createFirstRunSetupGate, type LocalSetupKind } from './first-run-setup-gate'
+import { enumerateHttpRosterSource } from './fleet-roster-policy'
 import { registerFsIpc } from './fs-ipc'
 import { directoryExists, fileExists, isGitCheckout } from './fs-probes'
 import { createDesktopGatewayConnectionsStore } from './gateway-connections-store'
@@ -13979,17 +13979,21 @@ const rosterSourceDeferred = async connection =>
     cloud: () => hermesCloud.machines.shouldDeferRoster(connection)
   })[rosterSourceKind(connection)]?.() ?? false
 
-async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRegistry()) {
+async function enumerateRegistryAgentSources(
+  registry = readDesktopConnectionsRegistry(),
+  options?: { force?: boolean }
+) {
   // One dead source must not wedge the whole roster: ensureRegistryBackend on
   // an unreachable remote can block up to the 45s readiness timeout, and the
   // Bot Mode poll runs every 5s — each poll queued behind the dead dial, so
   // the renderer painted stale rows for the entire outage (and the roster IPC
-  // hung >30s in live repro). Bound each source's enumeration; a timeout is
-  // reported like any other unreachable source and retried on the next poll.
+  // hung >30s in live repro). Bound each source's enumeration; overload
+  // failures on remote sources enter per-source cooldown (bypassed by force).
 
   return withoutInteractiveOauthLogin(() =>
     Promise.all(
       registry.connections.map(async connection => {
+        const sourceKind = rosterSourceKind(connection)
         let sourceFailureDetail = ''
 
         let raw: {
@@ -14001,88 +14005,58 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
           profileMetadata?: Record<string, RosterProfileMetadata>
         }
 
-        try {
-          // SSH roster listing must never spawn a dashboard. A stale
-          // sshConnections key used to fall into ensureRegistryBackend and
-          // respawn Spark/Mini every Bot Mode poll (~5s), then the mux died
-          // (ECONNRESET / liveness probe drop).
-          if (connection.kind === 'ssh') {
+        if (connection.kind === 'ssh') {
+          try {
+            // SSH roster listing must never spawn a dashboard.
             await probeSshProfileInventory(connection)
-            // The inventory probe learns the backend's install id on its own session; carrying it
-            // here is what lets two ssh addresses for one machine collapse to one row.
             raw = {
               connection,
               profiles: null,
               error: 'connect-on-demand',
               installId: connectionInstallIds.get(connection.id)?.id
             }
-          } else {
-            // Same connect-on-demand courtesy for the forced-local path: when
-            // the primary route is remote, enumerating "This device" would
-            // SPAWN a local backend this user has never asked for — a phantom
-            // `default` agent that also forces -device handle disambiguation
-            // onto the real one (remote-gateway-only desktops showed their main
-            // agent twice, Aug 17 2026). Enumerate the local source only when
-            // it is the delegate route (local-primary desktops, unchanged
-            // behavior) or a forced-local child is ALREADY pooled (the user
-            // opened one).
-            // A sleeping (or not running) Hermes Cloud machine keeps its last-known agents:
-            // /api/profiles would wake a scale-to-zero machine just to list them.
-            if (await rosterSourceDeferred(connection)) {
-              const deferred = { profiles: null, error: 'connect-on-demand' }
-
-              return { connection, ...rememberSshEnumeration(deferred, sshRosterCache.get(connection.id), rosterSourceKind(connection)) }
-            }
-
-            // Claim-guarded (#90812): this ~5s roster poll can race a renderer's
-            // own reconnect dial for the same connection; coalescing avoids
-            // bootstrapping a second SSH tunnel / remote dashboard.
-            const descriptor: any = await withRosterEnumerationDeadline(
-              Promise.resolve(
-                backendDialClaims.run(backendScopeKey(connection.id, null), () =>
-                  launchedProfiles.rosterBackend(connection.kind, () => ensureRegistryBackend(connection.id, null))
-                )
-              ),
-              rosterSourceEnumerationTimeoutMs(connection)
-            )
-
-            const { body, installId } = await fetchRosterSourceData(
-              () => fetchJsonForBackend(descriptor, '/api/profiles', { timeoutMs: 8_000 }),
-              () => probeConnectionInstallId(connection.id, descriptor)
-            )
-
-            // The install-id probe is TTL-cached, so the 5s roster poll usually
-            // pays zero extra requests; on a miss it runs beside /api/profiles.
-
-            const profiles = Array.isArray(body?.profiles)
-              ? body.profiles.map(p => String(p?.name || '').trim()).filter(Boolean)
-              : []
-
-            const profileMetadata = Array.isArray(body?.profiles)
-              ? profileMetadataFromApiProfiles(body.profiles)
-              : undefined
-
-            // The root HERMES_HOME is an agent too; enumerations that omit it
-            // (older backends list only named profiles) still get a default row.
-            if (!profiles.includes('default')) {
-              profiles.unshift('default')
-            }
-
+          } catch (error: any) {
+            sourceFailureDetail = [error?.statusCode, error?.cause?.message].filter(Boolean).join(' | ')
             raw = {
               connection,
-              profiles,
-              ...(installId ? { installId } : {}),
-              ...(profileMetadata ? { profileMetadata } : {})
+              profiles: null,
+              error: redactSecrets(String(error?.message || error)),
+              needsSignIn: rosterSourceNeedsSignIn(connection, error)
             }
           }
-        } catch (error: any) {
-          sourceFailureDetail = [error?.statusCode, error?.cause?.message].filter(Boolean).join(' | ')
-          raw = {
-            connection,
-            profiles: null,
-            error: redactSecrets(String(error?.message || error)),
-            needsSignIn: rosterSourceNeedsSignIn(connection, error)
+        } else {
+          if (await rosterSourceDeferred(connection)) {
+            const deferred = { profiles: null, error: 'connect-on-demand' }
+
+            return { connection, ...rememberSshEnumeration(deferred, sshRosterCache.get(connection.id), sourceKind) }
           }
+
+          const httpResult = await enumerateHttpRosterSource({
+            connection,
+            force: options?.force,
+            needsSignIn: error => rosterSourceNeedsSignIn(connection, error),
+            redact: redactSecrets,
+            sourceKind,
+            dialAndFetch: async () => {
+              // Claim-guarded (#90812): coalesce with renderer reconnect dials.
+              const descriptor: any = await withRosterEnumerationDeadline(
+                Promise.resolve(
+                  backendDialClaims.run(backendScopeKey(connection.id, null), () =>
+                    launchedProfiles.rosterBackend(connection.kind, () => ensureRegistryBackend(connection.id, null))
+                  )
+                ),
+                rosterSourceEnumerationTimeoutMs(connection)
+              )
+
+              return fetchRosterSourceData(
+                () => fetchJsonForBackend(descriptor, '/api/profiles', { timeoutMs: 8_000 }),
+                () => probeConnectionInstallId(connection.id, descriptor)
+              )
+            }
+          })
+
+          sourceFailureDetail = httpResult.sourceFailureDetail
+          raw = httpResult
         }
 
         if (raw.error && raw.error !== 'connect-on-demand') {
@@ -14102,7 +14076,7 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
           sshRosterCache.set(connection.id, raw.profiles)
         }
 
-        const remembered = rememberSshEnumeration(raw, sshRosterCache.get(connection.id), rosterSourceKind(connection))
+        const remembered = rememberSshEnumeration(raw, sshRosterCache.get(connection.id), sourceKind)
 
         return {
           connection,
@@ -14116,9 +14090,9 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
   )
 }
 
-ipcMain.handle('hermes:agents:roster', async () => {
+ipcMain.handle('hermes:agents:roster', async (_event, options?: { force?: boolean }) => {
   const registry = readDesktopConnectionsRegistry()
-  const enumerations = await enumerateRegistryAgentSources(registry)
+  const enumerations = await enumerateRegistryAgentSources(registry, { force: Boolean(options?.force) })
 
   return {
     agents: buildAgentRoster(enumerations, { primaryConnectionId: registry.primary }),

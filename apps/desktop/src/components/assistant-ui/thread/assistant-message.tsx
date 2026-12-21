@@ -1523,7 +1523,9 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
   // at all (an empty/tool-only reply has no quotable line).
   const canReply = !readOnly && Boolean(scope.sessionKey) && Boolean(replyExcerpt(getMessageText()))
   const replyRowId = useAuiState(state => state.message.metadata?.custom?.rowId as number | undefined)
-  const { reload: reloadMessage, disabled: reloadDisabled } = useActionBarReload()
+  const surface = useErrorSurface()
+  const { reload: reloadMessage, disabled: actionBarReloadDisabled } = useActionBarReload()
+  const reloadDisabled = actionBarReloadDisabled || surface?.toolsMayHaveRun === true
   const touch = useStore($touchPointer)
 
   const startReply = () => {

@@ -821,24 +821,44 @@ SPOKEN_CONVERSATION_OPEN = "\n[Recent spoken conversation, newest last:\n"
 SPOKEN_CONVERSATION_CLOSE = "\n(end of spoken conversation)]"
 
 
+def _delimited_spans(text: str, part: str) -> list[tuple[int, int]]:
+    """Every ``(start, end)`` where ``part`` sits in ``text`` as a whole paragraph: bounded on each
+    side by the text's edge or a blank line, the way composers join a prompt and its notes."""
+    spans, start = [], text.find(part)
+    while start >= 0:
+        end = start + len(part)
+        if (start == 0 or text.startswith("\n\n", start - 2)) and (end == len(text) or text.startswith("\n\n", end)):
+            spans.append((start, end))
+        start = text.find(part, start + 1)
+    return spans
+
+
 def voice_live_transcript(content: Any, api_content: Any) -> str:
-    """The spoken exchange a user row's voice note carries, else ``""``. Only the exact block from
-    VOICE_NOTE_OPEN to SPOKEN_CONVERSATION_CLOSE counts, searched only in the notes injected beside
-    the row's own ``content`` (after it on managed turns, before it on notes-first ones), so typed
-    words and other notes can never pose as speech. Rows written before the close marker existed
-    have no such block and stay content-only."""
+    """The spoken exchange a user row's voice note carries, else ``""``.
+
+    Only a complete block counts: a paragraph that opens with VOICE_NOTE_OPEN, reaches
+    SPOKEN_CONVERSATION_OPEN within the note's own paragraph and ends with SPOKEN_CONVERSATION_CLOSE
+    (written by ``voice_live_turn_note``). Notes may sit on both sides of the prompt (a quote or
+    model-switch note before it, memory and per-turn notes after; the TUI puts the voice note first),
+    so the row's own ``content`` is located as a paragraph and a block may not overlap ANY such
+    occurrence: typed words can never pose as speech. Rows written before the close marker existed
+    stay content-only."""
     if not isinstance(content, str) or not isinstance(api_content, str):
         return ""
-    if api_content.startswith(content + "\n\n"):
-        injected = api_content[len(content) + 2:]
-    elif api_content.endswith("\n\n" + content):
-        injected = api_content[:-len(content) - 2]
-    else:
-        return ""
-    _, found, note = injected.partition(VOICE_NOTE_OPEN)
-    _, opened, spoken = note.partition("]" + SPOKEN_CONVERSATION_OPEN)
-    body, closed, _ = spoken.partition(SPOKEN_CONVERSATION_CLOSE)
-    return body.strip() if found and opened and closed else ""
+    own = _delimited_spans(api_content, content) if content else [(0, 0)]
+    found = ""
+    start = api_content.find(VOICE_NOTE_OPEN)
+    while own and start >= 0:
+        opened = api_content.find("]" + SPOKEN_CONVERSATION_OPEN, start)
+        closed = api_content.find(SPOKEN_CONVERSATION_CLOSE, opened) if opened >= 0 else -1
+        end = closed + len(SPOKEN_CONVERSATION_CLOSE)
+        if (closed >= 0 and (start == 0 or api_content.startswith("\n\n", start - 2))
+                and "\n\n" not in api_content[start:opened]
+                and (end == len(api_content) or api_content.startswith("\n\n", end))
+                and not any(a < end and start < b for a, b in own)):
+            found = api_content[opened + 1 + len(SPOKEN_CONVERSATION_OPEN):closed].strip()
+        start = api_content.find(VOICE_NOTE_OPEN, start + 1)
+    return found
 
 
 def user_row_content(msg: Mapping[str, Any], text: Any = None, *, quoted_lines: Optional[set[str]] = None) -> Any:

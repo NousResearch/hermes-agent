@@ -130,7 +130,8 @@ def _dispose(path: Path, record: dict) -> bool:
     from cron.scheduler_delivery import BOT_CHAT_POLICY_PLATFORM, bot_chat_message
     from gateway.warning_notifications import warning_notifications_enabled
     from hermes_cli.config_effective import load_user_config_effective
-    from bots.live_delivery import deliver_to_live_owner, find_canonical_live_owner
+    from bots.live_delivery import find_canonical_live_owner
+    from cron.inbox_messages import deliver_routine_result
 
     if reason := _malformed(record):
         job = record.get("job")
@@ -154,9 +155,11 @@ def _dispose(path: Path, record: dict) -> bool:
         if owner is None:
             return False
         try:
-            receipt = deliver_to_live_owner(
-                home, owner, bot_chat_message(record.get("job") or {}, record["content"]),
-                delivery_id=record["id"], notification_category="diagnostic" if for_failure else "result")
+            # The same door as the first attempt (``scheduler_delivery``), so a recovered result is
+            # indexed for the Inbox exactly as an immediate one: once, under its delivery id.
+            receipt = deliver_routine_result(
+                home, owner, bot_chat_message(record.get("job") or {}, record["content"]), record.get("job") or {},
+                delivery_id=record["id"], **({"notification_category": "diagnostic"} if for_failure else {}))
         except Exception as exc:
             # The door is idempotent per id (a replay returns the existing receipt), so the
             # record stays queued for the next tick; log loudly once, quietly after.

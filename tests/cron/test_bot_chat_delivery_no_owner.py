@@ -36,3 +36,6 @@ def test_bot_chat_target_without_live_owner_is_parked_and_admitted_later(tmp_pat
     drain_legacy_pending()
     key = job["_bot_chat_delivery_receipts"]["bot-chat:(own)"]["delivery_id"]
     assert [(k, "the report" in m) for k, m in admitted] == [(key, True)]
+    # Recovered the same way as an immediate delivery: one Inbox entry, headlined by the routine.
+    from cron.inbox_messages import list_messages
+    assert [(m.headline, m.source) for m in list_messages(tmp_path)] == [("Digest", "Routine")]

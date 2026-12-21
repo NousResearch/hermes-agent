@@ -10,18 +10,20 @@ import { useComposerVoice } from './use-composer-voice'
 const mocks = vi.hoisted(() => ({
   conversationEnabled: [] as boolean[],
   dictate: vi.fn(),
+  voiceStatus: 'idle',
   endConversation: vi.fn(async () => undefined)
 }))
 
 vi.mock('./use-voice-recorder', () => ({
   useVoiceRecorder: () => ({
     dictate: mocks.dictate,
+    hasDictation: () => false,
     voiceActivityState: {
       elapsedSeconds: 0,
       levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
       status: 'idle'
     },
-    voiceStatus: 'idle'
+    voiceStatus: mocks.voiceStatus
   })
 }))
 
@@ -69,11 +71,15 @@ vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() 
 vi.mock('@/store/voice-live', async () => {
   const { atom } = await import('nanostores')
 
+  const $voiceLiveStatus = atom(null)
+
   return {
-    $voiceLiveStatus: atom(null),
+    $voiceLiveStatus,
     engineStatusFor: () => null,
+    liveEngineToStart: () => null,
     refreshVoiceLiveStatus: vi.fn(async () => undefined),
-    selectedVoiceChatMode: vi.fn(() => 'chained')
+    selectedVoiceChatMode: vi.fn(() => 'chained'),
+    voiceLiveStatusFor: () => $voiceLiveStatus.get()
   }
 })
 vi.mock('@/store/voice-prefs', async () => {
@@ -105,7 +111,6 @@ function Composer({ disabled, target }: { disabled: boolean; target: string }) {
     disabled,
     focusInput: vi.fn(),
     insertText: vi.fn(),
-    maxRecordingSeconds: 60,
     onSubmit: vi.fn(async () => true),
     onTranscribeAudio: vi.fn(async () => 'spoken text'),
     sessionId: null,
@@ -137,6 +142,7 @@ function renderComposers(children: ReactNode) {
 afterEach(() => {
   cleanup()
   document.body.innerHTML = ''
+  mocks.voiceStatus = 'idle'
   mocks.dictate.mockClear()
   mocks.endConversation.mockClear()
   mocks.conversationEnabled.length = 0
@@ -159,6 +165,24 @@ describe('composer voice shortcuts', () => {
     })
     expect(mocks.dictate).toHaveBeenCalledTimes(1)
 
+    await act(async () => {
+      requestComposerDictation('main')
+      await new Promise(resolve => window.setTimeout(resolve, 0))
+    })
+    expect(mocks.dictate).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets the shortcut stop a disconnected recording but not start another', async () => {
+    mocks.voiceStatus = 'recording'
+    const view = renderComposers(mountComposer('main', true))
+    await act(async () => {
+      requestComposerDictation('main')
+      await new Promise(resolve => window.setTimeout(resolve, 0))
+    })
+    expect(mocks.dictate).toHaveBeenCalledTimes(1)
+
+    mocks.voiceStatus = 'idle'
+    view.rerender(mountComposer('main', true))
     await act(async () => {
       requestComposerDictation('main')
       await new Promise(resolve => window.setTimeout(resolve, 0))

@@ -45,6 +45,9 @@ class SessionEvents:
         # seals share its ``turn_id`` (tui_gateway/stream_segments.py). Read and advanced only under
         # ``lock``, by ``SessionAuthority._stamp_claim`` and ``SessionAuthority.publish_execution``.
         self.turn_segments = None
+        # The last SETTLED turn's ``turn_segments`` (set by its settlement, voided by the next claim):
+        # what an idle session's next-prompt suggestion is anchored on (gateway/session_prompt_suggestion.py).
+        self.settled_turn = None
         # Synchronous same-thread recipients (API run projections): unlike fanout peers they
         # cannot lose a frame to a detach that races the writer thread.
         self.observers = set()
@@ -161,17 +164,15 @@ class SessionEvents:
         with self.lock:
             self.watermark()
             frame_params: dict[str, Any] = {
-                **(self.execution if execution is None else execution), 'type': event_type, 'session_id': self._key,
-                'payload': deepcopy(payload), 'replay_epoch': self.epoch}
+                **(self.execution if execution is None else execution), 'type': event_type, 'session_id': session_id,
+                'payload': deepcopy(payload) if self.observers else payload, 'replay_epoch': self.epoch}
             frame: dict[str, Any] = {'jsonrpc': '2.0', 'method': 'event', 'params': frame_params}
-            event_replay._stamp_event(frame)
+            line = event_replay._stamp_event(frame, replay_key=self._key)
             if frame['params']['seq'] <= self.sequence:
                 # Another publisher may evict us after watermark's lookup.
                 self.epoch = uuid.uuid4().hex
                 frame['params']['replay_epoch'] = self.epoch
-            # The ring froze the frame under its private lookup key; live recipients see the
-            # canonical ID here and ``since`` restores it on the thawed replay copies.
-            frame['params']['session_id'] = session_id
+                line = None  # the envelope changed after stamping
             self._public_id = session_id
             self.sequence = frame['params']['seq']
             if event_type not in event_replay.STREAMING_EVENT_TYPES:
@@ -185,7 +186,7 @@ class SessionEvents:
                 return {'jsonrpc': '2.0', 'method': 'event', 'params': {
                     'type': 'session.replay_gap', 'session_id': session_id,
                     'payload': {'replay_epoch': self.epoch, 'latest_seq': self.sequence}}}
-            delivered = self.fanout.write(frame, overflow=overflow)
+            delivered = self.fanout.write(frame, overflow=overflow, encoded=line)
             for observer in tuple(self.observers):
                 try:
                     observer(frame)
@@ -218,7 +219,7 @@ class SessionEvents:
                        or event_replay.is_truncated(self._key, sequence)
                        or event_replay.latest_seq(self._key) != latest)
             events = [] if missing else [
-                {**frame, 'session_id': self._public_id} if frame.get('session_id') == self._key else frame
+                {**frame, 'session_id': self._public_id} if frame.get('session_id') != self._public_id else frame
                 for frame in frames]
             return {'events': events, 'latest_seq': latest, 'last_sequence': latest,
                     'epoch': current_epoch, 'replay_epoch': current_epoch,

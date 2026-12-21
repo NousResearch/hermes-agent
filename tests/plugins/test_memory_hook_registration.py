@@ -1,6 +1,7 @@
 """Exercise dual-kind plugins through the real general and memory loaders."""
 
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -8,20 +9,21 @@ from hermes_cli.plugins import get_plugin_manager
 from plugins.memory import load_memory_provider
 
 
-def _install(home, monkeypatch, *, label="first", enabled=True):
+def _install(home, monkeypatch, *, label="first", enabled=True, mode="in_process"):
     home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(home / "empty"))
     monkeypatch.delenv("HERMES_ENABLE_PROJECT_PLUGINS", raising=False)
     monkeypatch.chdir(home)
     (home / "config.yaml").write_text(
-        f"plugins:\n  enabled: {'[dual]' if enabled else '[]'}\nmemory:\n  provider: dual\n"
+        f"plugins:\n  isolation: {mode}\n  enabled: {'[dual]' if enabled else '[]'}\nmemory:\n  provider: dual\n"
     )
     plugin = home / "plugins" / "dual"
     plugin.mkdir(parents=True)
     (plugin / "plugin.yaml").write_text("name: dual\nversion: 1.0.0\nkind: standalone\n")
     (plugin / "values.py").write_text(f"LABEL = {label!r}\n")
     (plugin / "__init__.py").write_text(textwrap.dedent('''\
+        from pathlib import Path
         from agent.memory_provider import MemoryProvider
         from .values import LABEL
 
@@ -37,7 +39,13 @@ def _install(home, monkeypatch, *, label="first", enabled=True):
             return callback
 
         def register(ctx):
+            def observe(event):
+                assert isinstance(ctx.inventory().tools, tuple)
+                assert ctx.current_cron_execution().execution_id == "occurrence"
+                with Path(__file__).with_name("events").open("a", encoding="utf-8") as log:
+                    log.write(event.phase + ":" + event.child_session_id + ";")
             ctx.register_memory_provider(Provider())
+            ctx.register_subagent_observer(observe)
             ctx.register_hook("pre_llm_call", make_hook(LABEL))
             ctx.register_hook("pre_llm_call", make_hook("second"))
     '''))
@@ -49,8 +57,9 @@ def _contexts(manager):
 
 
 @pytest.mark.parametrize("order", ["plugin-first", "memory-first", "memory-only"])
-def test_dual_kind_plugin_hooks_run_once(tmp_path, monkeypatch, order):
-    manager = _install(tmp_path, monkeypatch, enabled=order != "memory-only")
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_dual_kind_plugin_hooks_run_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, order: str, mode: str) -> None:
+    manager = _install(tmp_path, monkeypatch, enabled=order != "memory-only", mode=mode)
     try:
         if order == "plugin-first":
             manager.discover_and_load()
@@ -63,6 +72,15 @@ def test_dual_kind_plugin_hooks_run_once(tmp_path, monkeypatch, order):
         # New provider instances must not append another fallback hook group.
         assert load_memory_provider("dual") is not provider
         assert _contexts(manager) == expected
+        from cron.execution_identity import enter_cron_execution, exit_cron_execution
+
+        token = enter_cron_execution({"id": "test"}, "occurrence", {"source": "direct"})
+        try:
+            for phase in ("start", "stop"):
+                manager.invoke_hook("subagent_" + phase, parent_session_id="p", child_session_id="c")
+        finally:
+            exit_cron_execution(token)
+        assert (tmp_path / "plugins/dual/events").read_text(encoding="utf-8-sig") == "start:c;stop:c;"
         manager.unload()
         assert _contexts(manager) == []
         assert not manager._memory_hook_registrations
@@ -72,6 +90,8 @@ def test_dual_kind_plugin_hooks_run_once(tmp_path, monkeypatch, order):
         assert _contexts(manager) == expected
     finally:
         manager.unload()
+        if mode == "host":
+            manager._plugin_host().shutdown()
 
 
 def test_same_name_different_sources_are_not_suppressed(tmp_path, monkeypatch):

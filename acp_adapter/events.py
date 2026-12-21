@@ -78,12 +78,22 @@ def _upgrade_queue(tool_call_ids: dict[str, deque[str]], name: str) -> deque[str
 def close_tool_call(
     conn: acp.Client, session_id: str, loop: asyncio.AbstractEventLoop, tool_call_ids: dict[str, deque[str]],
     tool_call_meta: dict[str, dict[str, Any]], name: str, result: Any = None, is_error: bool = False,
+    call_id: str | None = None,
 ) -> str | None:
-    """Close the oldest open ACP tool call for ``name``; returns its id, or None when none is open."""
+    """Close the open ACP tool call ``tool.started`` opened for Hermes ``call_id``, else the oldest open
+    one for ``name`` that carries no call id (a runtime that projects none); returns its id, or None when
+    none matches. Parallel same-name calls need not complete oldest first, and a completion whose start
+    was never projected must not close another call's card."""
     queue = _upgrade_queue(tool_call_ids, name)
     if not queue:
         return None
-    tc_id = queue.popleft()
+    tc_id = next((open_id for open_id in queue if not call_id or tool_call_meta.get(open_id, {}).get("call_id") == call_id),
+                 None)
+    if tc_id is None:
+        tc_id = next((open_id for open_id in queue if not tool_call_meta.get(open_id, {}).get("call_id")), None)
+    if tc_id is None:
+        return None
+    queue.remove(tc_id)
     meta = tool_call_meta.pop(tc_id, {})
     _send_update(conn, session_id, loop, build_tool_complete(
         tc_id, name, result=str(result) if result is not None else None,
@@ -125,10 +135,10 @@ def make_tool_progress_cb(
     """Create a ``tool_progress_callback`` for AIAgent.
 
     Signature: ``tool_progress_callback(event_type, name, preview, args, **kwargs)``.
-    Emits ``ToolCallStart`` for ``tool.started`` and tracks IDs in a FIFO per tool
-    name so parallel same-name calls complete against the right ACP tool call.
-    ``tool.completed`` closes that call with its own result — the step callback
-    only fires on the *next* step, which leaves a turn's last tools open."""
+    Emits ``ToolCallStart`` for ``tool.started`` and tracks IDs per tool name, each with the
+    Hermes call id it carries, so parallel same-name calls complete against the right ACP tool
+    call whatever order they finish in. ``tool.completed`` closes that call with its own
+    result — the step callback only fires on the *next* step, which leaves a turn's last tools open."""
 
     def _tool_progress(event_type: str, name: str | None = None, preview: str | None = None, args: Any = None, **kwargs) -> None:
         if event_type == "tool.completed" and name:
@@ -137,7 +147,7 @@ def make_tool_progress_cb(
             # The executor's verdict: a cancelled/errored tool may return plain text the heuristic misses.
             close_tool_call(
                 conn, session_id, loop, tool_call_ids, tool_call_meta, name, kwargs.get("result"),
-                is_error=bool(kwargs.get("is_error")),
+                is_error=bool(kwargs.get("is_error")), call_id=kwargs.get("tool_call_id"),
             )
             return
         if event_type != "tool.started" or not name:
@@ -158,7 +168,7 @@ def make_tool_progress_cb(
                 snapshot = capture_local_edit_snapshot(name, args, task_id=session_id)
             except Exception:
                 logger.debug("Failed to capture ACP edit snapshot for %s", name, exc_info=True)
-        tool_call_meta[tc_id] = {"args": args, "snapshot": snapshot}
+        tool_call_meta[tc_id] = {"args": args, "snapshot": snapshot, "call_id": kwargs.get("tool_call_id")}
 
         edit_diff = None
         if name in {"write_file", "patch"} and edit_approval_policy_getter is not None:

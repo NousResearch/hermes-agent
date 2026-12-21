@@ -10,6 +10,7 @@ import { $currentCwd, $selectedStoredSessionId, $sessions, applyConfiguredDefaul
 import { deferred } from '@/test/deferred'
 import type { ProjectInfo, SessionInfo } from '@/types/hermes'
 
+import { $confirmRequest, runConfirm, settleConfirm } from './confirm'
 import { $projectScope, ALL_PROJECTS, exitProjectScope } from './project-scope'
 import {
   $activeProjectId,
@@ -413,6 +414,167 @@ describe('projectNameForCwd', () => {
   })
 })
 
+// Filing a chat into a project is metadata-only: its cwd stays where it was, and
+// the tree still lists that cwd as one of the project's repo lanes. The matchers
+// must not turn such a lane into a folder the project owns (#164194). The tree
+// node's own `folders` is the only input: `$projects` stays empty here, as it does
+// in the default sidebar at startup.
+describe('project ownership of a cwd (#164194)', () => {
+  const lane = (path: string, groups: SidebarProjectTree['repos'][number]['groups'] = []) => ({
+    groups,
+    id: path,
+    label: path.split('/').pop() ?? path,
+    path,
+    sessionCount: 1
+  })
+
+  const treeNode = (
+    over: Partial<SidebarProjectTree> & Pick<SidebarProjectTree, 'id' | 'label'>
+  ): SidebarProjectTree => ({
+    path: null,
+    repos: [],
+    sessionCount: 0,
+    ...over
+  })
+
+  beforeEach(() => {
+    $projects.set([])
+    $projectTree.set([])
+  })
+
+  afterEach(() => {
+    $projectTree.set([])
+  })
+
+  it('does not claim the cwd of a chat filed into the project from outside its folders', () => {
+    $projectTree.set([
+      treeNode({
+        folders: ['/repos/shop'],
+        id: 'p_shop',
+        label: 'Shop',
+        path: '/repos/shop',
+        repos: [lane('/home/me'), lane('/repos/shop')]
+      })
+    ])
+
+    expect(projectNameForCwd('/home/me')).toBeNull()
+    expect(projectIdForCwd('/home/me')).toBeNull()
+    expect(projectNameForCwd('/home/me/notes')).toBeNull()
+    expect(projectIdForCwd('/home/me/notes')).toBeNull()
+    // The project's own folder still resolves.
+    expect(projectNameForCwd('/repos/shop/src')).toBe('Shop')
+    expect(projectIdForCwd('/repos/shop/src')).toBe('p_shop')
+  })
+
+  it('leaves a folder shared by filed chats of several projects unowned instead of naming the first one scanned', () => {
+    $projectTree.set(
+      ['Alpha', 'Beta', 'Gamma'].map(label =>
+        treeNode({
+          folders: [`/repos/${label.toLowerCase()}`],
+          id: `p_${label.toLowerCase()}`,
+          label,
+          path: `/repos/${label.toLowerCase()}`,
+          repos: [lane('/home/me/workspace')]
+        })
+      )
+    )
+
+    expect(projectNameForCwd('/home/me/workspace')).toBeNull()
+    expect(projectIdForCwd('/home/me/workspace')).toBeNull()
+  })
+
+  it('still owns secondary declared folders and the linked worktrees of repos inside its folders', () => {
+    $projectTree.set([
+      treeNode({
+        folders: ['/repos/mono', '/repos/mono-docs'],
+        id: 'p_mono',
+        label: 'Monorepo',
+        path: '/repos/mono',
+        repos: [
+          lane('/repos/mono', [
+            { id: 'main', isMain: true, label: 'main', path: '/repos/mono', sessions: [] },
+            { id: 'feature', label: 'feature', path: '/elsewhere/mono-feature', sessions: [] }
+          ]),
+          lane('/repos/mono-docs')
+        ]
+      })
+    ])
+
+    expect(projectNameForCwd('/repos/mono-docs/guide')).toBe('Monorepo')
+    expect(projectIdForCwd('/repos/mono-docs/guide')).toBe('p_mono')
+    expect(projectNameForCwd('/elsewhere/mono-feature/src')).toBe('Monorepo')
+    expect(projectIdForCwd('/elsewhere/mono-feature/src')).toBe('p_mono')
+  })
+
+  it('owns only the declared folder when it sits inside a larger repo, like the backend', () => {
+    // The tree seeds the repo root above a declared folder as a lane; its sibling
+    // folders belong to no project (projects_db.project_for_path agrees).
+    $projectTree.set([
+      treeNode({
+        folders: ['/repos/mono/packages/app'],
+        id: 'p_app',
+        label: 'App',
+        path: '/repos/mono/packages/app',
+        repos: [lane('/repos/mono')]
+      })
+    ])
+
+    expect(projectIdForCwd('/repos/mono/packages/app/src')).toBe('p_app')
+    expect(projectNameForCwd('/repos/mono/packages/tools')).toBeNull()
+    expect(projectIdForCwd('/repos/mono/packages/tools')).toBeNull()
+  })
+
+  it('owns nothing when the project declares no folders but has chats filed from outside', () => {
+    // An empty `folders` list is not a missing one: the backend sends `[]` for a
+    // project with no folders, so its filed lanes must not count.
+    $projectTree.set([treeNode({ folders: [], id: 'p_notes', label: 'Notes', repos: [lane('/home/me')] })])
+
+    expect(projectNameForCwd('/home/me')).toBeNull()
+    expect(projectIdForCwd('/home/me')).toBeNull()
+  })
+
+  it('keeps every tree path for a node that carries no folders (auto project or older backend)', () => {
+    $projectTree.set([
+      treeNode({ id: 'p_old', label: 'Older backend', path: '/repos/old', repos: [lane('/srv/shared')] }),
+      treeNode({ id: '/srv/auto', isAuto: true, label: 'auto', path: '/srv/auto', repos: [lane('/srv/auto')] })
+    ])
+
+    expect(projectNameForCwd('/srv/shared')).toBe('Older backend')
+    expect(projectIdForCwd('/srv/shared')).toBe('p_old')
+    expect(projectIdForCwd('/srv/auto/src')).toBe('/srv/auto')
+  })
+
+  it('matches an NFD spelling of an NFC-declared folder, and its lanes, like the sidebar', () => {
+    const nfc = '/work/caf\u00e9'
+    const nfd = '/work/cafe\u0301'
+    $projectTree.set([
+      treeNode({ folders: [nfc], id: 'p_cafe', label: 'Cafe', path: nfc, repos: [lane(`${nfd}/app`)] })
+    ])
+
+    for (const cwd of [nfd, `${nfd}/src`, `${nfd}/app/lib`]) {
+      expect(projectIdForCwd(cwd)).toBe('p_cafe')
+      expect(projectNameForCwd(cwd)).toBe('Cafe')
+    }
+  })
+
+  it('lets a nested project folder beat a parent project lane filed from inside it', () => {
+    $projectTree.set([
+      treeNode({
+        folders: ['/root'],
+        id: 'p_parent',
+        label: 'Parent',
+        path: '/root',
+        repos: [lane('/root/child/deep')]
+      }),
+      treeNode({ folders: ['/root/child'], id: 'p_child', label: 'Child', path: '/root/child' })
+    ])
+
+    expect(projectIdForCwd('/root/child/deep')).toBe('p_child')
+    expect(projectNameForCwd('/root/child/deep/x')).toBe('Child')
+    expect(projectNameForCwd('/root/other')).toBe('Parent')
+  })
+})
+
 describe('startWorkInRepo remote capability gate (#81724)', () => {
   it('names the stale-backend remedy when a remote gateway lacks the worktree route', async () => {
     isDesktopFsRemoteMode.mockReturnValue(true)
@@ -440,6 +602,38 @@ describe('startWorkInRepo remote capability gate (#81724)', () => {
   })
 })
 
+describe('startWorkInRepo on a nearly full disk', () => {
+  it('asks the same question for the Electron and REST refusals and "Create anyway" retries with ignoreDiskSpace', async () => {
+    const detail = { code: 'worktree_low_disk', path: '/srv/repo', free_bytes: 1024 ** 3, need_bytes: 3 * 1024 ** 3 }
+
+    const refusals = [
+      `Error invoking remote method 'hermes:git:worktreeAdd': Error: worktree_low_disk: ${JSON.stringify(detail)}`,
+      `Error invoking remote method 'hermes:api': Error: 507: ${JSON.stringify({ detail: { ...detail, message: 'low' } })}`
+    ]
+
+    for (const refusal of refusals) {
+      const worktreeAdd = vi.fn(async (_repo: string, options?: { ignoreDiskSpace?: boolean }) => {
+        if (!options?.ignoreDiskSpace) {
+          throw new Error(refusal)
+        }
+
+        return { branch: 'x', path: '/srv/repo/.worktrees/x', repoRoot: '/srv/repo' }
+      })
+
+      desktopGit.mockReturnValue({ worktreeAdd } as never)
+      const pending = startWorkInRepo('/srv/repo', { branch: 'x', name: 'x' })
+      await waitFor(() => expect($confirmRequest.get()?.title).toBe('sidebar.projects.lowDiskTitle'))
+      const request = $confirmRequest.get()!
+      expect(request.details?.map(row => row.value)).toEqual(['1.0 GB', '3.0 GB', '/srv/repo'])
+      await runConfirm(request)
+      settleConfirm(true, request)
+
+      await expect(pending).resolves.toEqual({ branch: 'x', path: '/srv/repo/.worktrees/x' })
+      expect(worktreeAdd).toHaveBeenLastCalledWith('/srv/repo', { branch: 'x', ignoreDiskSpace: true, name: 'x' })
+    }
+  })
+})
+
 describe('pickProjectFolder', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -463,6 +657,32 @@ describe('pickProjectFolder', () => {
     selectDesktopPaths.mockResolvedValue([])
 
     await expect(pickProjectFolder()).resolves.toBeNull()
+  })
+
+  it("a superseded pick's late starting folder settles it empty instead of opening over the newer pick", async () => {
+    const slow = deferred<{ branch: string; cwd: string }>()
+    const b = { connectionId: 'box-b', profile: 'default' }
+    const c = { connectionId: 'box-c', profile: 'default' }
+    desktopDefaultCwd.mockImplementation(async scope =>
+      scope?.owner?.connectionId === 'box-b' ? slow.promise : { branch: 'main', cwd: '/c/home' }
+    )
+    const pickC = deferred<string[]>()
+    selectDesktopPaths.mockImplementation(() => pickC.promise)
+
+    const first = pickProjectFolder(b)
+    const second = pickProjectFolder(c)
+    await waitFor(() => expect(selectDesktopPaths).toHaveBeenCalledTimes(1))
+
+    slow.resolve({ branch: 'main', cwd: '/b/home' })
+    await expect(first).resolves.toBeNull()
+    expect(selectDesktopPaths).toHaveBeenCalledTimes(1)
+    expect(selectDesktopPaths).toHaveBeenCalledWith(
+      { defaultPath: '/c/home', directories: true, multiple: false },
+      { owner: { connectionId: 'box-c', profile: 'default' } }
+    )
+
+    pickC.resolve(['/c/home/repo'])
+    await expect(second).resolves.toBe('/c/home/repo')
   })
 })
 

@@ -6,11 +6,15 @@ VOICE_DEFAULTS = {
     #                 (gpt-live, then grok-live, then gemini-live), else chained
     #   chained     — STT → Hermes turn → TTS (the stt.* / tts.* providers below)
     #   gpt-live    — OpenAI GPT-Live speech-to-speech over WebRTC; a ChatGPT sign-in (the plan's
-    #                 voice allowance) or an OpenAI API key ($0.05/min voice layer billing)
+    #                 voice allowance), an OpenAI API key ($0.05/min voice layer billing), or a
+    #                 Nous account with paid access (its credits, per second; signing in to Nous
+    #                 makes auto pick it)
     #   grok-live   — xAI Grok Voice speech-to-speech over WebSocket; a SuperGrok / X Premium+
     #                 sign-in or an xAI API key
     #   gemini-live — Google Gemini Live speech-to-speech over WebSocket; needs a Gemini API key
     #                 (no Google plan covers Live)
+    #   elevenlabs-live — ElevenLabs Realtime speech-to-speech over WebSocket; needs an ElevenLabs
+    #                 API key ($0.08/min + model tokens, from the plan's credits); never picked by auto
     # A live engine answers small talk, general knowledge and arithmetic itself and hands real
     # work (tools, files, accounts, current information) to Hermes, which answers with the model
     # and tools you have selected. Existing configs keep "chained" (config migration v58).
@@ -19,12 +23,16 @@ VOICE_DEFAULTS = {
     "greeting": True,
     "gpt_live": {
         # Which credential GPT-Live runs on (speech/voice/live_auth.py):
-        #   auto         — your ChatGPT sign-in first, then the OpenAI API key when the plan
-        #                  refuses the call or its voice allowance is used up
+        #   auto         — your ChatGPT sign-in first, then the OpenAI API key, then your Nous
+        #                  account with paid access last (its credits, through the Nous tool
+        #                  gateway); a credential that cannot take the call moves it to the next
         #   subscription — the ChatGPT sign-in only (hermes auth add openai-codex)
         #   api_key      — the OpenAI API key only
+        #   nous         — the Nous credits only (billed per second)
         "auth": "auto",
-        "model": "gpt-live-1",
+        # Unset: gpt-live-1.2 on Nous credits, gpt-live-1.1 on an OpenAI key (the ChatGPT sign-in
+        # always runs gpt-live-1.1-codex). gpt-live-1.2 | gpt-live-1.1 | gpt-live-1 (deprecated)
+        "model": "",
         "voice": "cedar",  # cedar | marin | quartz | ripple | vesper | willow | stone | gleam | meridian | ...
         # Extra sentences appended to the live model's conversation persona (tone, pacing, language).
         "instructions": "",
@@ -39,6 +47,26 @@ VOICE_DEFAULTS = {
         # Extra sentences appended to the Grok Voice persona (tone, pacing, language).
         "instructions": "",
         # optional "api_key" overrides XAI_API_KEY / the xAI OAuth login for this mode only
+        # The CLI (/voice on) runs Grok Voice when voice_chat_mode is "grok-live" (auto stays
+        # chained in the CLI, so an upgrade never starts a metered live call). The keys below
+        # are for the CLI and Discord; the Desktop renderer ignores them.
+        # Mic policy while the voice speaks: false mutes the mic so open speakers cannot feed
+        # it its own words; true keeps it hot for barge-in (wear headphones).
+        "full_duplex": False,
+        # CLI: pause listening after this many silent seconds (a hot mic streams metered
+        # audio). 0 disables.
+        "idle_pause_seconds": 120,
+        # Also run Grok Voice in Discord voice channels (/voice join): it converses in the
+        # channel and hands real work to Hermes.
+        "discord": False,
+        # Discord crowded rooms: an utterance must start or end with a wake name (the bot's
+        # name, "Hermes", or wake_names) or it is ignored. "auto" = only while 2+ humans
+        # are in the channel; true/false force it.
+        "require_wake_name": "auto",
+        "wake_names": [],  # extra 1-2 word names (max 16)
+        # Also post hand-off replies to the bound Discord text channel (default voice-only;
+        # the session history keeps the text either way).
+        "discord_text_mirror": False,
     },
     "gemini_live": {
         "model": "gemini-3.8-live",
@@ -50,9 +78,20 @@ VOICE_DEFAULTS = {
         "turn_detection": "balanced",  # patient | balanced | snappy
         # optional "api_key" key overrides GEMINI_API_KEY / GOOGLE_API_KEY
     },
+    "elevenlabs_live": {
+        "model": "eleven_realtime_v1_mini",  # eleven_realtime_v1_mini | eleven_realtime_v1_max
+        "voice": "brian",  # an ElevenLabs Realtime voice name
+        # Extra sentences appended to the ElevenLabs voice persona (tone, pacing, language).
+        "instructions": "",
+        # optional "api_key" overrides ELEVENLABS_API_KEY for this mode only
+    },
     "record_key": "ctrl+b",
     "submit_mode": "direct",  # TUI: direct submits immediately; draft = editable transcript
     "max_recording_seconds": 120,
+    # PortAudio device for CLI/TUI voice: an index or a name substring from `/voice devices`;
+    # null = system default. Wake word has its own wake_word.input_device.
+    "input_device": None,
+    "output_device": None,
     "auto_tts": False,
     "auto_tts_mode": "all",  # all (legacy) | voice_only (audio only after voice input)
     # Desktop remote clients call STT/TTS providers DIRECTLY (config + key fetched over

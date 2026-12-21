@@ -122,7 +122,7 @@ VALID_HOOKS: set[str] = {
     # pre_verify: once per turn when the agent edited code and is about to verify/finish. Return
     # {"action": "continue", "message"} (or Claude-Code Stop {"decision": "block", "reason"}) to keep
     # going; anything else finishes. Bounded by agent.max_verify_nudges.
-    "pre_verify", "pre_api_request", "post_api_request", "api_request_error",
+    "pre_verify", "pre_api_request", "post_api_request", "api_request_error", "llm_http_response",
     # pre/post_auxiliary_call: once per physical provider attempt of an auxiliary LLM call
     # (agent/auxiliary_hooks.py — titling, compression, MoA, vision, approval, ...). Same payload
     # shape as pre/post_api_request plus ``aux_task``; distinct events so turn-scoped
@@ -217,11 +217,17 @@ VALID_HOOKS: set[str] = {
     # post_curator_run: after a curator pass wrote logs/curator/<run>/ (run.json + REPORT.md). Kwargs:
     # run_dir, run_json_path, report_md_path, dry_run. Observer; returns ignored.
     "post_curator_run",
+    # pre_background_review: once per AUTOMATIC memory/skill review (never /refine), after the fork is
+    # built and before its first request. Kwargs: model, provider (the fork's resolved runtime; no
+    # fallback chain), routed, parent_model, parent_provider, review_memory, session_id, platform.
+    # Return {"action": "skip_skills"} to skip a skill-only review or run a memory/combined one
+    # memory-only (skill_manage undispatchable). Fail-open.
+    "pre_background_review",
 }
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification"}
+SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "pre_background_review", "llm_http_response"}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 
@@ -1380,6 +1386,54 @@ def resolve_pre_tool_block(
     """Resolve the pre_tool_call directive to a final block message (or ``None`` to proceed),
     running the human-approval gates. See :func:`tools.approval_gate.gate.resolve_pre_tool_block`."""
     return _dispatch_pre_tool_call_hooks(tool_name, args, **hook_kwargs)[0]
+
+
+def _connector_effect(tool_name: str, details: _PreToolCallDirective, args: Optional[dict[str, Any]]):
+    """The effect summary of a connector call, read from the arguments that will run (a hook's
+    ``modify`` included), or None for any other tool."""
+    from tools.connectors.gateway.names import is_connector_name
+    if not is_connector_name(tool_name):
+        return None
+    from tools.connectors.effects import effect_summary
+    return effect_summary(tool_name, details.modified_args if details.modified_args is not None else args)
+
+
+def _resolve_block_from_details(
+    details: _PreToolCallDirective, tool_name: str, *, turn_id: str = "", tool_call_id: str = "",
+    session_id: str = "", args: Optional[dict[str, Any]] = None,
+) -> Optional[str]:
+    """The ONE place for the fail-closed approval logic: ``block`` blocks with its message; an
+    ``approve`` whose gate errors, denies, or times out is blocked; anything else proceeds."""
+    if details.action == "block":
+        return details.message
+    if details.action != "approve":
+        return None
+    try:
+        from approval.gate import request_tool_approval
+        from approval.context import reset_current_observability_context, set_current_observability_context
+        approval_tokens = None
+        with suppress(Exception):
+            approval_tokens = set_current_observability_context(
+                turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id)
+        effect = _connector_effect(tool_name, details, args)
+        try:
+            result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
+                                           effect=effect)
+        finally:
+            if approval_tokens is not None:
+                with suppress(Exception):
+                    reset_current_observability_context(approval_tokens)
+    except Exception:
+        # Fail-closed: if the gate itself errors, block rather than silently execute an action a
+        # plugin flagged for approval.
+        return f"BLOCKED: plugin approval gate failed for {tool_name}"
+    if not result.get("approved"):
+        return str(result.get("message") or f"BLOCKED: plugin approval required for {tool_name}")
+    if effect is not None:
+        # The caller freezes this before execution middleware runs (tools/calls.py).
+        from tools.connectors.effects import note_approved
+        note_approved(effect)
+    return None
 
 
 def _dispatch_pre_tool_call_hooks(

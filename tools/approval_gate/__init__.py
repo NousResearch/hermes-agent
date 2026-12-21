@@ -28,12 +28,4 @@ def __getattr__(name: str):
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     return getattr(importlib.import_module(module), name)
 
-__all__ = [
-    "apply_approved",
-    "asks_every_call",
-    "patch_preview",
-    "pop_record",
-    "resolve_pre_tool_block",
-    "take_planned_sha256",
-    "write_file_preview",
-]
+__all__ = sorted({"patch_preview", "take_planned_sha256", "write_file_preview", *_LAZY})

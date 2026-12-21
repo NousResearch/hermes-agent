@@ -60,6 +60,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   getConnectionFor: payload => ipcRenderer.invoke('hermes:connection:for', payload).then(unwrapCloudSignInIpc),
   getProfileRoutes: (profiles, connectionId) =>
     ipcRenderer.invoke('hermes:plugin-profile-routes', profiles, connectionId),
+  relayOwnerId: () => ipcRenderer.invoke('hermes:relay-owner-id'),
   revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) =>
     ipcRenderer.invoke('hermes:connection:revalidate', opts),
   getGatewayWsUrl: (profile, options) =>
@@ -73,6 +74,15 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   getPluginWsUrl: payload => ipcRenderer.invoke('hermes:plugin:ws-url', payload),
   // Union agent roster across every registered connection.
   getAgentRoster: () => ipcRenderer.invoke('hermes:agents:roster'),
+  // Main → renderer: a source the last enumeration deferred can now be enumerated (a cold-start
+  // Hermes Cloud listing resolved and named the machine awake), so a mounted roster re-pulls now
+  // instead of waiting for a window focus. Carries no payload: nothing in the registry changed.
+  onAgentRosterChanged: callback => {
+    const listener = () => callback()
+    ipcRenderer.on('hermes:agents:roster-changed', listener)
+
+    return () => ipcRenderer.removeListener('hermes:agents:roster-changed', listener)
+  },
   openSessionWindow: (sessionId, opts) => ipcRenderer.invoke('hermes:window:openSession', sessionId, opts),
   openSessionInTerminal: (sessionId, opts) => ipcRenderer.invoke('hermes:window:openInTerminal', sessionId, opts),
   openWindow: (options?: DesktopProfileRoute) => ipcRenderer.invoke('hermes:window:openInstance', options),
@@ -257,6 +267,11 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     // Main cannot invoke the primary renderer, so it receives this ack (#85590).
     ackSubmit: (correlationId, result) => ipcRenderer.send('hermes:quick-entry:ack', { correlationId, result }),
     dismiss: () => ipcRenderer.send('hermes:quick-entry:dismiss'),
+    // Quick window only: other apps' windows by name, capture of the one picked,
+    // and dropping a captured image the user removed before sending.
+    listWindows: () => ipcRenderer.invoke('hermes:quick-entry:windows'),
+    captureWindow: choiceId => ipcRenderer.invoke('hermes:quick-entry:capture-window', choiceId),
+    releaseWindow: attachmentId => ipcRenderer.invoke('hermes:quick-entry:release-window', attachmentId),
     // Primary renderer → main → quick window: gateway connection state + the
     // recent-session options the target picker offers. Main caches the latest
     // payload so a freshly spawned quick window starts from truth.
@@ -294,6 +309,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   getBootProgress: () => ipcRenderer.invoke('hermes:boot-progress:get'),
   getConnectionConfig: profile => ipcRenderer.invoke('hermes:connection-config:get', profile),
+  transferSource: profile => ipcRenderer.invoke('hermes:transfer-source', profile),
   saveConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:save', payload),
   applyConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:apply', payload),
   testConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:test', payload),
@@ -381,13 +397,13 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   claimStartupLatency: () => ipcRenderer.invoke('hermes:startup-latency:claim'),
   requestMicrophoneAccess: () => ipcRenderer.invoke('hermes:requestMicrophoneAccess'),
   readWindowBelow: () => ipcRenderer.invoke('hermes:window:readBelow'),
-  readFileDataUrl: filePath => ipcRenderer.invoke('hermes:readFileDataUrl', filePath),
+  readFileDataUrl: (filePath, mode) => ipcRenderer.invoke('hermes:readFileDataUrl', filePath, mode),
   readFileDataUrlForAttach: filePath => ipcRenderer.invoke('hermes:readFileDataUrlForAttach', filePath),
   dataUrlReadMax: {
     get: () => ipcRenderer.invoke('hermes:data-url-read-max:get'),
     set: maxMb => ipcRenderer.invoke('hermes:data-url-read-max:set', maxMb)
   },
-  readFileText: filePath => ipcRenderer.invoke('hermes:readFileText', filePath),
+  readFileText: (filePath, options) => ipcRenderer.invoke('hermes:readFileText', filePath, options),
   readPluginSource: (filePath: string) => ipcRenderer.invoke('hermes:readPluginSource', filePath),
   selectPaths: options => ipcRenderer.invoke('hermes:selectPaths', options),
   selectSavePath: options => ipcRenderer.invoke('hermes:selectSavePath', options),
@@ -418,7 +434,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       return ''
     }
   },
-  normalizePreviewTarget: (target, baseDir) => ipcRenderer.invoke('hermes:normalizePreviewTarget', target, baseDir),
+  normalizePreviewTarget: (target, baseDir, mode) =>
+    ipcRenderer.invoke('hermes:normalizePreviewTarget', target, baseDir, mode),
   watchPreviewFile: url => ipcRenderer.invoke('hermes:watchPreviewFile', url),
   watchDirectory: dir => ipcRenderer.invoke('hermes:watchDirectory', dir),
   stopPreviewFileWatch: id => ipcRenderer.invoke('hermes:stopPreviewFileWatch', id),
@@ -468,6 +485,13 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     ipcRenderer.on('hermes:f12-shortcut', listener)
 
     return () => ipcRenderer.removeListener('hermes:f12-shortcut', listener)
+  },
+  setArchiveUndoShortcutActive: active => ipcRenderer.send('hermes:archiveUndoShortcutActive', Boolean(active)),
+  onUndoShortcut: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, source?: 'menu') => callback(source)
+    ipcRenderer.on('hermes:undo-shortcut', listener)
+
+    return () => ipcRenderer.removeListener('hermes:undo-shortcut', listener)
   },
   setPreviewShortcutActive: active => ipcRenderer.send('hermes:previewShortcutActive', Boolean(active)),
   setPreviewGuestHidden: (webContentsId, hidden) =>
@@ -528,6 +552,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     }
   },
   revealLogs: () => ipcRenderer.invoke('hermes:logs:reveal'),
+  takeCrashRecoveryNotices: () => ipcRenderer.invoke('hermes:crash-notice:take'),
   getRecentLogs: () => ipcRenderer.invoke('hermes:logs:recent'),
   // Fire-and-forget: persists a renderer error-boundary catch (with component
   // stack) to desktop.log so crashes survive the window (#79428).
@@ -611,8 +636,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     state: () => ipcRenderer.invoke('hermes:user-device:state'),
     setMode: (agent, mode) => ipcRenderer.invoke('hermes:user-device:set-mode', agent, mode),
     forgetAgent: (agent, renamedTo) => ipcRenderer.invoke('hermes:user-device:forget-agent', agent, renamedTo),
-    authorize: (params, agent) => ipcRenderer.invoke('hermes:user-device:authorize', params, agent),
-    grant: (agent, sessionId, scope) => ipcRenderer.invoke('hermes:user-device:grant', agent, sessionId, scope),
+    authorize: (params, agent, consented) =>
+      ipcRenderer.invoke('hermes:user-device:authorize', params, agent, consented === true),
     exec: (params, agent) => ipcRenderer.invoke('hermes:user-device:exec', params, agent),
     cancel: (params, agent) => ipcRenderer.invoke('hermes:user-device:cancel', params, agent),
     release: (params, agent) => ipcRenderer.invoke('hermes:user-device:release', params, agent),
@@ -630,7 +655,14 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     return () => ipcRenderer.removeListener('hermes:close-preview-requested', listener)
   },
   onPreviewNav: callback => {
-    const listener = (_event, command) => callback(command)
+    const listener = (_event, command, requestId?: unknown) => {
+      const claimed = callback(command) === true
+
+      if (typeof requestId === 'number') {
+        ipcRenderer.send('hermes:preview-nav-result', requestId, claimed)
+      }
+    }
+
     ipcRenderer.on('hermes:preview-nav', listener)
 
     return () => ipcRenderer.removeListener('hermes:preview-nav', listener)

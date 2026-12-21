@@ -95,6 +95,71 @@ def test_resumed_api_run_keeps_access_after_compression(monkeypatch):
     assert _call(monkeypatch, "poll", "other-conv", "run-3") == pr._not_found("proc_owned1")
 
 
+def _install(monkeypatch, registry):
+    monkeypatch.setattr(pr, "process_registry", registry)
+    monkeypatch.setattr(pm, "process_registry", registry)
+
+
+def _saved_before_compression(by_task):
+    """A receipt saved by conversation ``root``, which compression continued as ``tip``."""
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    with open_persistence(profile_scope()) as store:
+        seed_session(store, "root", "cli", end_reason="compression")
+        seed_session(store, "tip", "cli", parent_session_id="root")
+        seed_session(store, "child", "subagent", parent_session_id="root")
+    saved = _session(owner_task_id="root" if by_task else "task-a", session_key="run-1" if by_task else "root")
+    saved.parent_session_id = "root"
+    results.save_completed_result(saved)
+    return saved, (("tip", "run-2") if by_task else ("task-b", "tip"))
+
+
+@pytest.mark.parametrize("by_task", [True, False])
+def test_continuation_lists_its_saved_process_after_restart(monkeypatch, by_task):
+    from gateway.session_context import scoped_current_session_id
+
+    saved, (task, key) = _saved_before_compression(by_task)
+    unrelated = _session()
+    unrelated.id = "proc_other"
+    unrelated.parent_session_id = "root"
+    results.save_completed_result(unrelated)
+    live = ProcessRegistry()
+    live._finished[saved.id] = saved
+    for registry in (live, ProcessRegistry()):
+        _install(monkeypatch, registry)
+        with scoped_current_session_id("tip"):
+            assert _call(monkeypatch, "poll", task, key)["status"] == "exited"
+            listed = _call(monkeypatch, "list", task, key)["processes"]
+            assert [p["session_id"] for p in listed] == [saved.id]
+            assert not _call(monkeypatch, "list", "container-a", "run-2")["processes"]
+        with scoped_current_session_id("child"):
+            assert not _call(monkeypatch, "list", "child", "child")["processes"]
+        assert registry.completion_queue.empty()
+
+
+@pytest.mark.parametrize("by_task", [True, False])
+@pytest.mark.parametrize(("exited", "start_shift", "parent"), [
+    (True, 1.0, "root"),
+    (False, 0.0, "root"),
+    (True, 0.0, "other-conv"),
+], ids=["restarted", "still-running", "other-parent"])
+def test_same_id_from_another_run_is_not_a_continuation(monkeypatch, by_task, exited, start_shift, parent):
+    """Process ids are process-global; only the run the receipt recorded lists by continuation."""
+    from gateway.session_context import scoped_current_session_id
+
+    saved, (task, key) = _saved_before_compression(by_task)
+    other = _session(owner_task_id=saved.owner_task_id, session_key=saved.session_key, exited=exited)
+    other.started_at = saved.started_at + start_shift
+    other.parent_session_id = parent
+    fresh = ProcessRegistry()
+    _install(monkeypatch, fresh)
+    with scoped_current_session_id("tip"):
+        assert [p["session_id"] for p in _call(monkeypatch, "list", task, key)["processes"]] == [saved.id]
+        (fresh._finished if exited else fresh._running)[other.id] = other
+        assert not _call(monkeypatch, "list", task, key)["processes"]
+
+
 def test_shared_container_key_is_not_process_owner(reg, monkeypatch):
     """A default-profile container is shared; its key is not a conversation's raw owner."""
     _finished(reg, task_id="default")

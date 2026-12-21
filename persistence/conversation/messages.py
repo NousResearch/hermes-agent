@@ -201,7 +201,7 @@ class NewMessage:
 
     ``timestamp`` ``None`` takes the store's clock; ``message_uid`` ``None`` is minted at insert. ``repair_target`` and ``db_row_snapshot`` name the stored row a batch row already has and its ownership version, so ``append_batch`` repairs or adopts that row instead of inserting a duplicate; ``compact`` reads them too, to tell a replacement message that carries a row newer than its watermark (see ``MessageRepository.compact``). ``append_batch`` folds ``data_use`` into ``display_metadata`` as the store keeps it; a single ``append`` drops it. String ``content`` reads back as written (lone surrogates replaced), including a string that starts with the store's reserved ``\\x00json:`` prefix, which the store escapes on write; structured content reads back as its JSON round trip.
 
-    ``restored_from_store`` marks a row the writer already saw durable in this session (its uid came from a stored row). ``append_batch`` does not insert such a row when it has no ``repair_target`` and no ``db_row_snapshot``, its uid names an active row of the session, and it replays exactly like that row: the same owned payload, ``api_content`` and ``codex_reasoning_items``, the stored content compared as a load returns it, and the stored token count, summary flag and uid maps standing in where the row lacks them. Its outcome is then ``REPAIRED`` with the stamp of the newest active row of its role carrying that uid. An edited copy, one with a new replay sidecar, or one whose uid names no active row is inserted as usual; nothing stores the mark.
+    ``restored_from_store`` marks a row the writer saw durable in this session or a retry of a row whose uid it reserved in this session for a tool batch or an input-only write. ``append_batch`` does not insert such a row when it has no ``repair_target`` and no ``db_row_snapshot``, its uid names an active row of the session, and it replays exactly like that row: the same owned payload, ``api_content`` and ``codex_reasoning_items``, the stored content compared as a load returns it, and the stored token count, summary flag and uid maps standing in where the row lacks them. Its outcome is then ``REPAIRED`` with the stamp of the newest active row of its role carrying that uid. An edited copy, one with a new replay sidecar, or one whose uid names no active row is inserted as usual; nothing stores the mark. ``tool_write_retry`` marks a ``restored_from_store`` row that retries the writer's own tool-batch write still awaiting acknowledgement: that write may have committed and lost the row's compaction checkpoint to a newer one, so such a row also replays like its stored row without its checkpoint items, but only when a later ``tool_write_retry`` row of the batch still carries the checkpoint its own stored row holds. An exact replay is always tried first; nothing stores this mark either.
 
     ``merged_durable_rows``, ``unnamed_durable_rows`` and ``absorbed_row_ids`` are the alternation repair's markers, named as on ``HeldMessage``; they name no column and no read returns them: the user rows merged into the message (two or more; 0 for none), the further durable rows it stands for on a reload without row ids (rows the repair dropped behind it or folded into it), and the row ids merged into it. A ``compact`` without a holding coverage proof widens the carried tail's rewind by them for each carried row without a ``repair_target``.
     """
@@ -237,6 +237,7 @@ class NewMessage:
     unnamed_durable_rows: int = 0
     absorbed_row_ids: tuple[MessageId, ...] = ()
     restored_from_store: bool = False
+    tool_write_retry: bool = False
 
     def __post_init__(self) -> None:
         if not self.role:
@@ -248,7 +249,7 @@ class NewMessage:
 
     @classmethod
     def from_live(cls, message: Mapping[str, Any]) -> NewMessage:
-        """One live message dict as the row a transcript write takes: every key the store reads off a message dict. A missing role is ``unknown``; ``platform_message_id`` falls back to ``message_id``; the uid keys read the live key (``_tool_call_uids``, ``_tool_call_uid``, ``_absorbed_message_uids``) when the dict has it, else the column name; ``tool_calls`` and the uid keys given as JSON text are decoded. ``_row_id`` and ``_db_row_snapshot`` become ``repair_target`` and ``db_row_snapshot``, which ``append_batch`` and ``compact`` read. The repair's markers read ``_merged_durable_rows``, ``_unnamed_durable_rows`` and ``_absorbed_row_ids``; a marker of the wrong type is left unset. ``restored_from_store`` is set only by ``_restored_from_store`` holding ``True``."""
+        """One live message dict as the row a transcript write takes: every key the store reads off a message dict. A missing role is ``unknown``; ``platform_message_id`` falls back to ``message_id``; the uid keys read the live key (``_tool_call_uids``, ``_tool_call_uid``, ``_absorbed_message_uids``) when the dict has it, else the column name; ``tool_calls`` and the uid keys given as JSON text are decoded. ``_row_id`` and ``_db_row_snapshot`` become ``repair_target`` and ``db_row_snapshot``, which ``append_batch`` and ``compact`` read. The repair's markers read ``_merged_durable_rows``, ``_unnamed_durable_rows`` and ``_absorbed_row_ids``; a marker of the wrong type is left unset. ``restored_from_store`` and ``tool_write_retry`` are set only by ``_restored_from_store`` and ``_tool_write_retry`` holding ``True``."""
         get = message.get
         tool_calls = _json_text(get("tool_calls"), [])
         tool_call_uids = _json_text(_live_or_column(message, "_tool_call_uids", "tool_call_uids"), {})
@@ -274,7 +275,7 @@ class NewMessage:
             token_count=get("token_count"), data_use=tuple(get("data_use") or ()),
             merged_durable_rows=_count(get("_merged_durable_rows")), unnamed_durable_rows=_count(get("_unnamed_durable_rows")),
             absorbed_row_ids=tuple(MessageId(i) for i in absorbed_ids if _count(i)) if isinstance(absorbed_ids, (list, tuple)) else (),
-            restored_from_store=get("_restored_from_store") is True)
+            restored_from_store=get("_restored_from_store") is True, tool_write_retry=get("_tool_write_retry") is True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -604,6 +605,7 @@ class ConversationRequest:
 # Replay dict keys after role, content and the born-durable marker, in emission order, with the record field each maps to.
 # The dict is serialised into provider requests, so the order is part of the contract; ``_tool_call_uid`` follows the per-row columns, where a result row's uid resolved at read time goes.
 _CONVERSATION_KEYS: tuple[tuple[str, str], ...] = (
+    ("_projected_orphan", "projected_orphan"),
     ("_db_row_snapshot", "db_row_snapshot"),
     ("_row_id", "row_id"),
     ("message_uid", "message_uid"),
@@ -703,6 +705,7 @@ class ConversationMessage:
     unnamed_durable_rows: Optional[int] = None
     retired_durable_rows: Optional[JsonValue] = None
     db_persisted: bool = True
+    projected_orphan: bool = False
     _tool_call_uid_stored: bool = field(default=False, repr=False, compare=False)
 
     def as_openai_message(self) -> dict[str, JsonValue]:
@@ -746,10 +749,11 @@ class ConversationMessage:
 
 @dataclass(frozen=True, slots=True)
 class ResumeConversations:
-    """The two projections a resume loads from one read: ``model``, the tip's active rows alternation-repaired with row ids, and ``display``, the lineage's deduped display history with row ids."""
+    """Resume projections from one lineage read: ``model`` (tip's active rows, alternation-repaired with row ids), ``display`` (lineage's deduped display history with row ids), and optional ``ancestor_prefix`` (``ancestor_display_prefix`` from the same read; ``None`` unless requested via ``read_resume_with_prefix``)."""
 
     model: tuple[ConversationMessage, ...]
     display: tuple[ConversationMessage, ...]
+    ancestor_prefix: Optional[tuple[ConversationMessage, ...]] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1184,6 +1188,15 @@ class MessageRepository(Protocol):
         On a failure the error raised carries a :class:`BatchAppendProgress` (:func:`batch_progress`): the outcomes of the chunks that committed before it and every row's uids, so a caller stamps the committed rows and a retry of the batch repairs them instead of appending them again."""
         ...
 
+    def record_tool_attempt(self, session_id: SessionId, *, message_uid: str, call_id: str, call_uid: str,
+                            attempt_uid: str, turn_lease_holder: str) -> bool:
+        """Record possible dispatch under the turn lease. False for a duplicate attempt or no matching active request."""
+        ...
+
+    def tool_attempt_counts(self, session_id: SessionId, message_uid: str) -> dict[str, int]:
+        """Attempts per call uid on the active request. Neither absence nor presence proves an outcome."""
+        ...
+
     def append_delegation_delivery(self, session_id: SessionId, delivery: DelegationDelivery) -> MessageId:
         """Record a detached delegation result once as a ``user`` row (display kind ``hidden`` when ``presentation_suppressed`` is set, else ``async_delegation_complete``): a row with the same identity in the session or its compression ancestors is returned instead. A new insert refuses under a live turn lease (``TurnLeaseLost``) or on a session ended by compression (``CompressionClosed``)."""
         ...
@@ -1235,8 +1248,24 @@ class MessageRepository(Protocol):
         """Mark every active row of the session with ``display_kind`` rewound; returns the rows changed."""
         ...
 
-    def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str, display_kind: str, display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
-        """Stamp ``display_kind`` and replace ``display_metadata`` on the newest active row with this role and content; False when none matches or an argument is empty."""
+    def pending_reply_holds(self, session_id: SessionId) -> tuple[tuple[str, str], ...]:
+        """Distinct (turn_id, admission_id) addresses of silence-owned pending rows, without bodies."""
+        ...
+
+    def settle_reply_visibility(self, session_id: SessionId, message_id: MessageId | None, *, turn_id: str, hidden: bool) -> bool:
+        """Settle hold-owned assistant rows of this exact turn (all when message_id is None).
+
+        Preserve content, model sidecars and unrelated metadata. False on a stale
+        turn, inactive row or different session; never search by reply text.
+        """
+        ...
+
+    def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str, display_kind: Optional[str], display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
+        """Stamp ``display_kind`` when given and replace ``display_metadata`` on the newest active row with this role and content; False when none matches or both arguments are empty."""
+        ...
+
+    def merge_message_display_metadata(self, session_id: SessionId, message_id: MessageId, *, display_kind: Optional[str], display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
+        """Merge one row's committed presentation into the row itself: ``display_kind`` when given, and ``display_metadata`` as a merge patch (its keys win, keys another writer added such as reactions stay). Addressed by id, so a second row with the same content is never touched; False when the row is not an active row of the session or both arguments are empty."""
         ...
 
     def set_latest_user_api_content(self, session_id: SessionId, content: JsonValue, api_content: str) -> bool:
@@ -1301,6 +1330,10 @@ class MessageRepository(Protocol):
 
     def read_resume_conversations(self, session_id: SessionId) -> ResumeConversations:
         """Both resume projections from one read, each equal to its separate ``read_conversation``."""
+        ...
+
+    def read_resume_with_prefix(self, session_id: SessionId) -> ResumeConversations:
+        """``read_resume_conversations`` plus ``ancestor_prefix`` (equal to ``lineage.ancestor_display_prefix``) from the same lineage read, decoded independently of ``display``."""
         ...
 
     def assert_resume_safe(self, session_id: SessionId, *, max_messages: int, tip_only: bool = False) -> int:

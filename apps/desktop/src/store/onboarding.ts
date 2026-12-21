@@ -17,10 +17,20 @@ import {
 } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
+import { isLoopbackPreviewUrl } from '@/lib/local-preview'
 import { restOfLongPollGap } from '@/lib/long-poll'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { evaluateRuntimeReadiness, type RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { readKey, writeKey } from '@/lib/storage'
+import {
+  $cliSignInAttempt,
+  attachCliSession,
+  beginCliAttempt,
+  type CliSignInAttempt,
+  endCliAttempt,
+  isCurrentCliAttempt
+} from '@/store/cli-sign-in-attempt'
 import {
   $freeTierStatus,
   ackFreeTierNotice,
@@ -29,6 +39,7 @@ import {
   setFreeTierRoute
 } from '@/store/free-tier'
 import { followHandoff, handoffStillMoving } from '@/store/free-tier-sign-in'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $gatewayBootGeneration } from '@/store/live-sync'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { setMainModelAssignment } from '@/store/model-assignment'
@@ -43,6 +54,18 @@ import type { AppHandoffStatus, OAuthPollResponse, OAuthProvider, OAuthStartResp
 
 type PkceStart = Extract<OAuthStartResponse, { flow: 'pkce' }>
 type DeviceStart = Extract<OAuthStartResponse, { flow: 'device_code' }>
+
+/** Hermes runs the provider CLI's own sign-in: the page it opened, a code the user pastes back, and what the
+ *  CLI said to the last code. `opened` is the page the app opened (null until the CLI printed one). Which account
+ *  and which backend session it is live only in `$cliSignInAttempt`. */
+export interface CliLoginFlow {
+  code: string
+  message: null | string
+  opened: null | string
+  provider: OAuthProvider
+  status: 'cli_login'
+  submitting: boolean
+}
 
 export type OnboardingMode = 'apikey' | 'oauth'
 
@@ -67,6 +90,9 @@ export type OnboardingFlow =
   | { copied: boolean; provider: OAuthProvider; start: DeviceStart; status: 'polling' }
   | { provider: OAuthProvider; start: OAuthStartResponse; status: 'submitting' }
   | { copied: boolean; provider: OAuthProvider; status: 'external_pending' }
+  | CliLoginFlow
+  // Another account (or one signed in again) joined the provider's pool; no model step follows.
+  | { account: string; provider: OAuthProvider; status: 'cli_account_done' }
   | { provider: OAuthProvider; status: 'success' }
   | {
       // After successful credential acquisition, before completing
@@ -343,11 +369,11 @@ export function settleLocalRuntimeNotice(runtime: RuntimeReadinessResult) {
 // The Webapp has no Local models pane (the flag is Electron-only), so there the way forward it can
 // offer is another model, and the sentence must not send the user to a pane they cannot open.
 const WEBAPP_LOCAL_RUNTIME_DOWN =
-  "The local model server isn't serving. Start it from the Hermes desktop app or `hermes model` in a terminal, or choose another model."
+  "The local model server isn't running. Install or start the runtime in the Hermes desktop app or run `hermes model` in a terminal, or choose another model."
 
 // Desktop has the pane, so its notice names it next to the button that opens it.
 const DESKTOP_LOCAL_RUNTIME_DOWN =
-  "The local model server isn't serving. It may still be starting, or it was turned off: check Settings → Providers → Local models, or choose another model."
+  "The local model server isn't running. Check Settings → Providers → Local models. If the runtime is missing, choose Install runtime."
 
 function keepConfiguredWithLocalRuntimeDown(reason: string) {
   const pane = $localModelsEnabled.get()
@@ -802,9 +828,20 @@ export function startManualLocalEndpoint(reason: null | string = null, profile?:
 // overlay render and never needs to persist or re-render anything itself.
 let pendingProviderOAuthId: null | string = null
 
-export function startManualProviderOAuth(providerId: string, profile?: ProfileScope) {
+/** `cliAccount`: the pool account a Settings action signs in (`new`, or a row id); it becomes the attempt the
+ *  overlay starts, and closing or replacing setup ends it like any other. */
+export function startManualProviderOAuth(providerId: string, profile?: ProfileScope, cliAccount?: string) {
   pendingProviderOAuthId = providerId
   startManualOnboarding(null, profile)
+
+  if (cliAccount) {
+    beginCliAttempt({
+      account: cliAccount,
+      phase: 'requested',
+      provider: providerId,
+      scope: $desktopOnboarding.get().targetScope
+    })
+  }
 }
 
 /** Where a Hermes Cloud sign-in lands: the Nous login is the install's (one grant every profile
@@ -1057,7 +1094,25 @@ export async function startProviderOAuth(provider: OAuthProvider, ctx: Onboardin
   flowScope = ctx.scope
   clearPoll()
 
+  // The account Settings asked this provider's sign-in for; any other attempt is replaced by this pick.
+  const attempt = $cliSignInAttempt.get()
+  const account = attempt?.phase === 'requested' && attempt.provider === provider.id ? attempt.account : null
+  endCliAttempt()
+
   if (provider.flow === 'external') {
+    // Its CLI is not installed where Hermes runs: stop at the pick with the install sentence, nothing saved.
+    if (provider.cli_missing) {
+      setFlow({ status: 'error', provider, message: provider.cli_missing })
+
+      return
+    }
+
+    if (account && provider.cli_login) {
+      await startCliSignIn(provider, ctx, account)
+
+      return
+    }
+
     setFlow({ status: 'external_pending', provider, copied: false })
 
     return
@@ -1071,6 +1126,10 @@ export async function startProviderOAuth(provider: OAuthProvider, ctx: Onboardin
     if (generation !== flowGeneration) {
       void cancelOAuthSession(start.session_id, ctx.scope).catch(() => undefined)
 
+      return
+    }
+
+    if (start.flow === 'cli_login') {
       return
     }
 
@@ -1255,6 +1314,7 @@ export async function submitOnboardingCode(ctx: OnboardingContext) {
 export function cancelOnboardingFlow() {
   flowGeneration++
   clearPoll()
+  endCliAttempt()
   const sessionId = sessionIdFor($desktopOnboarding.get().flow)
 
   if (sessionId) {
@@ -1299,6 +1359,231 @@ export async function copyDeviceCode() {
   await copyAndFlash(flow.start.user_code, f => f.status === 'polling' && f.start.session_id === sid)
 }
 
+// The CLI runs on the gateway's machine. Its own page (`callback_url`) finishes by itself but only opens from that
+// machine; the printed one (`auth_url`) works anywhere and may show a code to paste back.
+function cliGatewayIsLocal(scope: OnboardingScope | undefined): boolean {
+  // The Webapp names the gateway serving it `local` wherever the browser is: it shares that machine only when it
+  // reached the gateway over loopback.
+  if (isBrowserHostedDesktop() && !isLoopbackPreviewUrl(window.location.href)) {
+    return false
+  }
+
+  const connectionId = scope?.connectionId
+
+  return connectionId ? connectionId === LOCAL_CONNECTION_ID : $primaryGatewayRoute.get().mode === 'local'
+}
+
+// How long a local sign-in waits for the CLI to name its own page before opening the printed one.
+const CLI_CALLBACK_GRACE_MS = 2000
+
+function cliPageToOpen(result: OAuthPollResponse, local: boolean, printedAt: number): null | string {
+  if (local && result.callback_url) {
+    return result.callback_url
+  }
+
+  if (!result.auth_url || (local && Date.now() - printedAt < CLI_CALLBACK_GRACE_MS)) {
+    return null
+  }
+
+  return result.auth_url
+}
+
+/** Run the provider CLI's own sign-in: `account` is `primary` (this profile's login), `new` (another account for
+ *  the pool) or a pool row id (sign that account in again). */
+export async function startCliSignIn(provider: OAuthProvider, ctx: OnboardingContext, account = 'primary') {
+  ctx = captureContext(ctx)
+  const generation = ++flowGeneration
+  flowScope = ctx.scope
+  clearPoll()
+  let attempt = beginCliAttempt({ account, phase: 'starting', provider: provider.id, scope: ctx.scope })
+  setFlow({ status: 'starting', provider })
+
+  try {
+    const start = await startOAuthLogin(provider.id, ctx.scope, account)
+
+    if (generation !== flowGeneration && isCurrentCliAttempt(attempt)) {
+      endCliAttempt()
+    }
+
+    // An attempt that ended while the CLI was starting gets that CLI cancelled here.
+    const running = attachCliSession(attempt, start.session_id, ctx.scope)
+
+    if (!running) {
+      return
+    }
+
+    attempt = running
+
+    if (start.flow !== 'cli_login') {
+      throw new Error(`Unexpected sign-in flow ${start.flow}`)
+    }
+
+    setFlow({ status: 'cli_login', provider, code: '', message: null, opened: null, submitting: false })
+    void pollCliSignIn(provider, running, ctx)
+  } catch (error) {
+    failCliAttempt(generation === flowGeneration ? attempt : null, provider, error)
+  }
+}
+
+// A CLI sign-in that stopped: its CLI is cancelled, its account kept for Try again.
+function failCliAttempt(attempt: CliSignInAttempt | null, provider: OAuthProvider, raw: unknown) {
+  if (!attempt || !isCurrentCliAttempt(attempt)) {
+    return
+  }
+
+  endCliAttempt('failed')
+  setFlow({ status: 'error', provider, ...signInDidNotFinish(provider, raw) })
+}
+
+/** Try again after a failed sign-in: a CLI sign-in repeats for the account it was for, anything else restarts. */
+export async function retryFailedSignIn(provider: OAuthProvider, ctx: OnboardingContext) {
+  // The card said its CLI is missing: read it again first, since the user may have just installed it.
+  if (provider.cli_missing) {
+    const generation = flowGeneration
+    await refreshProviders()
+
+    if (generation !== flowGeneration) {
+      return
+    }
+
+    provider = $desktopOnboarding.get().providers?.find(fresh => fresh.id === provider.id) ?? provider
+  }
+
+  const attempt = $cliSignInAttempt.get()
+
+  if (attempt?.phase === 'failed' && attempt.provider === provider.id) {
+    await startCliSignIn(provider, ctx, attempt.account)
+
+    return
+  }
+
+  await startProviderOAuth(provider, ctx)
+}
+
+function liveCliFlow(attempt: CliSignInAttempt): CliLoginFlow | null {
+  const { flow } = $desktopOnboarding.get()
+
+  return isCurrentCliAttempt(attempt) && flow.status === 'cli_login' ? flow : null
+}
+
+async function pollCliSignIn(provider: OAuthProvider, attempt: CliSignInAttempt, ctx: OnboardingContext) {
+  const local = cliGatewayIsLocal(ctx.scope)
+  const sessionId = attempt.sessionId!
+  let printedAt = 0
+
+  try {
+    for (;;) {
+      const askedAt = Date.now()
+      // Short holds until a page is open, so the local grace for the CLI's own page is honoured.
+      const opened = liveCliFlow(attempt)?.opened
+      const result = await pollOAuthSession(provider.id, sessionId, ctx.scope, opened ? OAUTH_LONG_POLL_SECONDS : 1)
+      const flow = liveCliFlow(attempt)
+
+      if (!flow) {
+        return
+      }
+
+      if (result.status === 'approved') {
+        endCliAttempt('finished')
+        await finishCliSignIn(provider, attempt.account, ctx)
+
+        return
+      }
+
+      if (result.status !== 'pending') {
+        failCliAttempt(attempt, provider, result.error_message || result.status)
+
+        return
+      }
+
+      printedAt = printedAt || (result.auth_url ? Date.now() : 0)
+      const page = flow.opened ? null : cliPageToOpen(result, local, printedAt)
+
+      if (page) {
+        await openSignInUrl(page)
+      }
+
+      const message = result.cli_message ?? null
+
+      if (page || message !== flow.message) {
+        const current = liveCliFlow(attempt)
+
+        // Cancelled (or replaced) while the page was opening: never restore the stale flow.
+        if (!current) {
+          return
+        }
+
+        setFlow({
+          ...current,
+          opened: current.opened ?? page,
+          message,
+          submitting: message ? false : current.submitting
+        })
+      }
+
+      await restOfLongPollGap(askedAt)
+    }
+  } catch (error) {
+    failCliAttempt(liveCliFlow(attempt) ? attempt : null, provider, error)
+  }
+}
+
+async function finishCliSignIn(provider: OAuthProvider, account: string, ctx: OnboardingContext) {
+  if (account !== 'primary') {
+    setFlow({ status: 'cli_account_done', provider, account })
+
+    return
+  }
+
+  setFlow({ status: 'success', provider })
+  await completeWithModelConfirm(ctx, provider.name, [provider.id], reason =>
+    setFlow({
+      status: 'error',
+      provider,
+      message: providerResolutionFailure(reason)
+    })
+  )
+}
+
+export function setCliSignInCode(code: string) {
+  const { flow } = $desktopOnboarding.get()
+
+  if (flow.status === 'cli_login') {
+    setFlow({ ...flow, code })
+  }
+}
+
+/** Type the code the sign-in page showed into the CLI; its answer comes back on the next poll. */
+export async function submitCliSignInCode(ctx: OnboardingContext) {
+  ctx = captureContext(ctx)
+  const { flow } = $desktopOnboarding.get()
+  const attempt = $cliSignInAttempt.get()
+
+  if (flow.status !== 'cli_login' || !attempt?.sessionId || !flow.code.trim() || flow.submitting) {
+    return
+  }
+
+  setFlow({ ...flow, message: null, submitting: true })
+
+  try {
+    await submitOAuthCode(flow.provider.id, attempt.sessionId, flow.code.trim(), ctx.scope)
+  } catch (error) {
+    const current = liveCliFlow(attempt)
+
+    if (current) {
+      setFlow({ ...current, message: errMessage(error), submitting: false })
+    }
+  }
+}
+
+export async function reopenCliSignInPage() {
+  const { flow } = $desktopOnboarding.get()
+
+  if (flow.status === 'cli_login' && flow.opened) {
+    await openSignInUrl(flow.opened)
+  }
+}
+
 export async function copyExternalCommand() {
   const { flow } = $desktopOnboarding.get()
 
@@ -1320,6 +1605,13 @@ export async function recheckExternalSignin(ctx: OnboardingContext) {
   }
 
   const { provider } = flow
+
+  if (provider.cli_missing) {
+    setFlow({ status: 'error', provider, message: provider.cli_missing })
+
+    return
+  }
+
   // A `saved_model` card's command saved its own pick (for a discontinued login, another provider):
   // confirm that choice instead of writing this card's provider back as the default (#161244).
   const target: DefaultsSource = provider.completion === 'saved_model' ? SAVED_MODEL : [provider.id]

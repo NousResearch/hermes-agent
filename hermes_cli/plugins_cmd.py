@@ -13,7 +13,10 @@ import shutil
 import sys
 import threading
 from pathlib import Path
-from typing import Any, NoReturn, Optional
+from typing import TYPE_CHECKING, Any, NoReturn, Optional
+
+if TYPE_CHECKING:
+    from rich.text import Text
 
 from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_hermes_home
 from plugins.context_engine import normalize_engine_name
@@ -42,7 +45,7 @@ from hermes_cli.plugins_cmd_install import (
     _read_manifest_for_install, cmd_install, dashboard_install_plugin,
 )
 from hermes_cli.plugins_cmd_listing import (
-    _filter_plugin_entries, cmd_list, cmd_show,
+    _filter_plugin_entries, _literal, cmd_list, cmd_show,
 )
 from hermes_cli.plugins_cmd_remove import (
     _remove_plugin_core, cmd_remove, dashboard_remove_user_plugin,
@@ -102,6 +105,11 @@ class PluginOperationError(Exception):
         if failure_class is not None:
             self.failure_class = failure_class
 
+    def as_markup(self) -> str:
+        # The report already escaped its raw fields. Rich consumes a backslash
+        # even before non-tags like [1], so quote every opening bracket only.
+        return str(self).replace("[", r"\[[none][/]")
+
 
 class PluginSourceMoved(PluginOperationError):
     """The source is no longer at the commit the install dialog reviewed. Clients answer it by reading
@@ -139,9 +147,9 @@ def _is_tty() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
-def _fail(console, message: str) -> NoReturn:
+def _fail(console, message: str | Text, *, emoji: Optional[bool] = None) -> NoReturn:
     """Print *message* and exit 1."""
-    console.print(message)
+    console.print(message, emoji=emoji)
     sys.exit(1)
 
 
@@ -188,11 +196,14 @@ def _config_str(*keys: str, default: str) -> str:
 
 
 def _write_config_value(section: str, key: str, value: Any) -> None:
-    """Persist ``config[section][key] = value`` to config.yaml (creating the section)."""
-    from hermes_cli.config import load_config, save_config
-    config = load_config()
-    config.setdefault(section, {})[key] = value
-    save_config(config)
+    """Persist ``config[section][key] = value`` to config.yaml via key-level write."""
+    from hermes_cli.config import is_managed, managed_error
+    from hermes_cli.config_store import ConfigStore
+
+    if is_managed():
+        managed_error("save configuration")
+        return
+    ConfigStore.active().set_key(f"{section}.{key}", value)
 
 
 def _scan_on_install_enabled() -> bool:
@@ -246,7 +257,7 @@ def _scan_plugin_tree(plugin_dir: Path, identifier: str, *, force: bool, scan_de
         notes.extend(f"Security scan: {line}" for line in reviewed_finding_lines(result))
     elif reviewed_note:
         # The reason is catalog text: printed literally, never as Rich markup.
-        _console().print(f"Security scan:{reviewed_note}", highlight=False, markup=False)
+        _console().print(f"Security scan:{reviewed_note}", highlight=False, markup=False, emoji=False)
     return result
 
 
@@ -256,8 +267,10 @@ def _preserved_files_note(exc: PluginScanBlocked, merged: list[str]) -> str:
     findings = exc.scan_result.findings if exc.scan_result is not None else ()
     hits = sorted({f.file for f in findings if f.file in preserved})
     if hits:
+        from tools.skills_guard import _one_line
+
         note = ("These findings come from user files preserved from the installed copy: "
-                f"{', '.join(hits)}. Move or remove them and retry the update.")
+                f"{', '.join(map(_one_line, hits))}. Move or remove them and retry the update.")
     else:
         note = "The scanned tree included user files preserved from the installed copy."
     return f"{exc}\n\n{note}"
@@ -495,23 +508,25 @@ def _require_installed_plugin(name: str, plugins_dir: Path, console) -> Path:
     return target
 
 
-def _unknown_plugin_message(name: str, *, downloaded_only: bool = False) -> str:
+def _unknown_plugin_message(name: str, *, downloaded_only: bool = False, entries=None) -> Text:
     """``No plugin named ...`` (or an ambiguity error naming every match) with the exact-name rule."""
-    entries = _discover_all_plugins()
+    if entries is None:
+        entries = _discover_all_plugins(for_maintenance=True) if downloaded_only else _discover_all_plugins()
     from hermes_cli.left_core_migration import legacy_plugin_alias, moved_plugin_hint
     target = legacy_plugin_alias(name) or name
     ambiguous = [entry for entry in entries if target == entry[0]]
     if len(ambiguous) <= 1:
-        ambiguous = [entry for entry in entries if name == entry[5].split("/")[-1]]
+        ambiguous = _leaf_matches(entries, name, for_maintenance=downloaded_only)
     if len(ambiguous) > 1:
         listing = ", ".join(f"{e[5]} ({e[4]})" for e in ambiguous)
-        return (f"[red]Ambiguous plugin name '{name}'.[/red] Matches multiple plugins: {listing}. "
-                f"Use the full key (e.g. `{ambiguous[0][5]}`).")
+        message = _literal(f"Ambiguous plugin name '{name}'.", "red")
+        return message.append(f" Matches multiple plugins: {listing}. Use the full key (e.g. `{ambiguous[0][5]}`).")
     scope = (" This command only works on downloaded plugins; bundled ones can only be enabled or disabled."
              if downloaded_only else " Bundled plugins can only be enabled or disabled.")
+    message = _literal(f"No plugin named '{name}'.", "red")
     if moved := moved_plugin_hint(name):
-        return f"[red]No plugin named '{name}'.[/red] {moved}"
-    return (f"[red]No plugin named '{name}'.[/red] Run `hermes plugins list` to see the exact names "
+        return message.append(f" {moved}")
+    return message.append(" Run `hermes plugins list` to see the exact names "
             f"(nested plugins use their full key, e.g. web/firecrawl).{scope} "
             "To add one: `hermes plugins install <owner/repo>`.")
 
@@ -544,8 +559,6 @@ def _admit_and_save_plugin_sets(
     stay exactly in place. Raises :class:`AdmissionRefused` (UI callers
     catch and surface it — admission never auto-disables to fit); a resolver
     conflict raises its :class:`DependencyConflict` subclass naming *plugin*."""
-    from rich.markup import escape
-
     from hermes_cli.plugins_admission import AdmissionRefused, DependencyConflict, admit_plugin_set_change
 
     try:
@@ -556,14 +569,14 @@ def _admit_and_save_plugin_sets(
     except DependencyConflict as exc:
         # `hermes pm install` cannot fix a conflict, so the retry hint below would mislead here.
         if console is not None:
-            console.print(f"[red]✗[/red] {escape(str(exc))}")
+            console.print("[red]✗[/red]", _literal(exc))
             console.print("[dim]config.yaml and the active environment are unchanged.[/dim]")
         raise
     except AdmissionRefused as exc:
         if console is not None:
             from pm.nix_admission import nix_package
 
-            console.print(f"[red]✗[/red] {action} refused: {exc}")
+            console.print("[red]✗[/red]", _literal(f"{action} refused: {exc}"))
             # A Nix refusal names its own remedy; `hermes pm install` cannot add to the package.
             retry = "" if nix_package() is not None else " Run `hermes pm install` to resolve dependencies, then retry."
             console.print(f"[dim]config.yaml and the active environment are unchanged.{retry}[/dim]")
@@ -761,13 +774,29 @@ def _catalog_installed_dir(name: str) -> Optional[Path]:
     return hits[0] if len(hits) == 1 else None
 
 
-def _find_plugin_entry(name: str) -> Optional[tuple]:
+class _PluginInventory(list):
+    """Six-field plugin rows plus the diagnostics from the same directory scan."""
+
+    def __init__(self, rows=()):
+        super().__init__(rows)
+        self.errors: dict[Path, str] = {}
+
+
+def _leaf_matches(entries: _PluginInventory, name: str, *, for_maintenance: bool = False) -> list:
+    matches = [row for row in entries if isinstance(row[5], str) and row[5].rsplit("/", 1)[-1] == name]
+    if for_maintenance or len(matches) < 2:
+        return matches
+    return [row for row in matches if row[3] == "entrypoint" or row[4] not in entries.errors] or matches
+
+
+def _find_plugin_entry(name: str, *, for_maintenance: bool = False, entries=None) -> Optional[tuple]:
     """THE plugin name resolver for every verb (enable/disable/show/capabilities/remove/update, the
     dashboard and the Desktop hub): the discovered ``(name, version, description, source, dir_path, key)``
     entry for an exact canonical key first; else a unique manifest name; else a bare leaf (``exa`` ->
     ``web/exa``) only when unique; else the catalog name the plugin was installed under.
     Never guesses between two candidates."""
-    entries = _discover_all_plugins()
+    if entries is None:
+        entries = _discover_all_plugins(for_maintenance=True) if for_maintenance else _discover_all_plugins()
     from hermes_cli.left_core_migration import legacy_plugin_alias
     target = legacy_plugin_alias(name) or name  # ``observability/langfuse`` -> its catalog plugin
     name_matches = [entry for entry in entries if target == entry[0]]
@@ -787,10 +816,15 @@ def _find_plugin_entry(name: str) -> Optional[tuple]:
             )
             return None
         return name_matches[0]
-    leaf_matches = [entry for entry in entries if name == entry[5].split("/")[-1]]
+    leaf_matches = _leaf_matches(entries, name, for_maintenance=for_maintenance)
     if leaf_matches:
         return leaf_matches[0] if len(leaf_matches) == 1 else None
     target = _catalog_installed_dir(name)
+    if for_maintenance and target is not None and not any(row[4] == target for row in entries):
+        # An activation winner can hide a repairable install. Match only scanned user trees.
+        hidden = {}
+        _scan_level(_plugins_dir(), "user", set(), "", 0, {}, hidden, {})
+        entries = list(hidden.values())
     return next((entry for entry in entries if target is not None and entry[4] and Path(str(entry[4])) == target),
                 None)
 
@@ -829,15 +863,15 @@ def cmd_enable(name: str, allow_tool_override: Optional[bool] = None) -> None:
         try:
             _refuse_recalled_entry(_find_plugin_entry(key))
         except PluginOperationError as exc:
-            _fail(console, f"[red]Error:[/red] {exc}")
+            _fail(console, _literal("Error:", "red").append(f" {exc}"))
 
     changed = _activate_key(key, enable=True, console=console)
     if changed:
         from hermes_cli.plugins_activation import report_activation
-        console.print(f"[green]✓[/green] Plugin [bold]{key}[/bold] enabled.")  # the hint says when it applies
+        console.print("[green]✓[/green] Plugin", _literal(key, "bold"), "enabled.")
         report_activation(console, key)
     else:
-        console.print(f"[dim]Plugin '{key}' is already enabled.[/dim]")
+        console.print(_literal(f"Plugin '{key}' is already enabled.", "dim"))
     if source != "bundled":
         _enable_consent(console, key, allow_tool_override)
     if changed:  # after consent: register() sees the grants; same saved-list edit as the Desktop toggle
@@ -866,12 +900,12 @@ def cmd_disable(name: str) -> None:
         _fail(console, _unknown_plugin_message(name))
     toolset_key = _saved_list_toolset_key(key)  # resolve while the plugin still loads
     if not _activate_key(key, enable=False, console=console):
-        console.print(f"[dim]Plugin '{key}' is already disabled.[/dim]")
+        console.print(_literal(f"Plugin '{key}' is already disabled.", "dim"))
         return
     _toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)
     from hermes_cli.plugins_activation import gateway_reload_hint, reload_running_gateway
-    console.print(f"[yellow]⊘[/yellow] Plugin [bold]{key}[/bold] disabled.")
-    console.print(f"[dim]{gateway_reload_hint(reload_running_gateway(), key)}[/dim]")
+    console.print("[yellow]⊘[/yellow] Plugin", _literal(key, "bold"), "disabled.")
+    console.print(_literal(gateway_reload_hint(reload_running_gateway(), key), "dim"))
 
 
 def _read_manifest_info(d: Path, prefix: str):
@@ -898,6 +932,24 @@ def _read_manifest_info(d: Path, prefix: str):
     key = f"{prefix}/{d.name}" if prefix else name
     # The declared text (``1.10``, not the float ``1.1``), read as the app's desktop-half marker reads it.
     return name, package_manifest_version(d), manifest.get("description", ""), key
+
+
+def _manifest_parse_error(dir_path) -> str:
+    """Why *dir_path*'s ``plugin.yaml`` does not parse to a mapping, else "". The loader skips such a
+    plugin (``parse_manifest_file``), while :func:`_read_manifest_info` still lists it under its directory
+    name, so the listing says why it does not load."""
+    from hermes_cli.plugins_manifest import parse_manifest_file
+    if dir_path is None:
+        return ""
+    plugin_dir = Path(dir_path)
+    try:
+        manifest_file = _native_manifest_file(plugin_dir)
+        if manifest_file is None or parse_manifest_file(manifest_file, plugin_dir, "user", "") is not None:
+            return ""
+        _load_yaml_manifest(manifest_file)  # the loader's parse failed: this one names the reason
+    except (ValueError, PluginOperationError) as exc:
+        return str(exc)
+    return f"Could not parse plugin manifest {manifest_file}"
 
 
 def _is_portable_plugin_dir(dir_path) -> bool:
@@ -945,7 +997,8 @@ def _default_on(dir_path, source: str) -> bool:
     return kind == "model-provider" or (source == "bundled" and kind in _BUNDLED_DEFAULT_ON_KINDS)
 
 
-def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: int, seen: dict) -> None:
+def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: int, seen: dict, broken: dict,
+                errors: dict) -> None:
     """Recursive directory scan matching PluginManager._scan_directory_level."""
     if not base.is_dir():
         return
@@ -966,20 +1019,53 @@ def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: in
             continue
         if info is None:
             if depth == 0:
-                _scan_level(d, source, set(), f"{prefix}/{d.name}" if prefix else d.name, 1, seen)
+                _scan_level(d, source, set(), f"{prefix}/{d.name}" if prefix else d.name, 1, seen, broken, errors)
             continue
         name, version, description, key = info
-        if key in seen and source == "bundled":
-            continue
         src_label = "git" if source == "user" and (d / ".git").exists() else source
-        seen[key] = (name, version, description, src_label, d, key)
+        row = (name, version, description, src_label, d, key)
+        if error := _manifest_parse_error(d):
+            errors[d] = error
+            if key not in broken or source != "bundled":
+                broken[key] = row
+        elif key not in seen or source != "bundled":
+            seen[key] = row
 
 
-def _discover_all_plugins() -> list:
+def _with_diagnostics(seen: dict, broken: dict, *, for_maintenance: bool) -> list:
+    """Keep a broken nested row addressable by key without borrowing a working plugin's name."""
+    if broken:
+        from hermes_cli.plugin_identity import plugin_identity
+
+        aliases = {alias for name, *_, key in seen.values() for alias in plugin_identity(key, name)}
+        # A leaf is a lookup shortcut, not an activation identity. It cannot claim a flat key.
+        leaves = {key.rsplit("/", 1)[-1] for key in seen if isinstance(key, str)}
+        masked = {
+            key for key, row in broken.items()
+            if row[3] in ("user", "git") and isinstance(key, str) and "/" in key
+        } if for_maintenance else set()
+        for key in masked:
+            if key in seen and seen[key][3] not in ("user", "git"):
+                del seen[key]
+        declared = {row[0] for row in seen.values() if isinstance(row[0], str)} if masked else set()
+        installed = []
+        for key, row in broken.items():
+            if key in masked:
+                # Keep both installed paths when a flat manifest also declares the nested key.
+                installed.append(row if row[0] in declared else (key, *row[1:]))
+            elif key not in aliases:
+                seen.setdefault(key, (key, *row[1:]) if row[0] in aliases or row[0] in leaves else row)
+        return [*seen.values(), *installed]
+    return list(seen.values())
+
+
+def _discover_all_plugins(*, for_maintenance: bool = False) -> _PluginInventory:
     """``(name, version, description, source, dir_path, key)`` for every plugin the loader sees,
     in ``PluginManager.discover_and_load`` order: bundled, user, then entry points — which never
     displace a directory plugin of the same key (see ``PluginManager._discover_and_load_inner``)."""
     seen: dict = {}
+    broken: dict = {}
+    inventory = _PluginInventory()
     # memory/, context_engine/, computer_use/, model-providers/ and config_backends/ load through dedicated
     # paths, not the PluginManager opt-in surface, so listing them as toggleable plugins would mislead.
     from hermes_cli.plugins import discover_entrypoint_manifests, get_bundled_plugins_dir
@@ -987,11 +1073,12 @@ def _discover_all_plugins() -> list:
         (get_bundled_plugins_dir(), "bundled", {"memory", "context_engine", "computer_use", "model-providers", "config_backends"}),
         (_plugins_dir(), "user", set()),
     ):
-        _scan_level(base, source, skip, "", 0, seen)
+        _scan_level(base, source, skip, "", 0, seen, broken, inventory.errors)
     # Entry-point plugins are installed as Python packages, so they have no plugin directory.
     for m in discover_entrypoint_manifests():
         seen.setdefault(m.name, (m.name, m.version, m.description, "entrypoint", m.path, m.name))
-    return list(seen.values())
+    inventory.extend(_with_diagnostics(seen, broken, for_maintenance=for_maintenance))
+    return inventory
 
 
 def _category_active_names() -> set:
@@ -1157,7 +1244,7 @@ def _user_installed_plugin_dir(name: str) -> Optional[Path]:
 
 def _resolved_user_plugin_dir(name: str) -> Optional[Path]:
     """Dir of the user install :func:`_find_plugin_entry` resolves *name* to (manifest or catalog name)."""
-    entry = _find_plugin_entry(name)
+    entry = _find_plugin_entry(name, for_maintenance=True)
     found = Path(str(entry[4])) if entry and entry[3] in ("user", "git") and entry[4] else None
     return found if found is not None and found.is_dir() else None
 

@@ -38,6 +38,7 @@ import uuid
 from approval.context import _approval_tool_call_id, get_current_session_key
 from gateway.status import _pid_exists, get_process_start_time
 from hermes_constants import get_hermes_home
+from tools.context import run_async
 from tools.registry import _kwargs_accepted_by, tool_error
 
 logger = logging.getLogger(__name__)
@@ -210,8 +211,7 @@ def apply_approved(entry, args: dict, kwargs: dict, normalize: Callable[[Any], s
 
     def apply():
         if entry.is_async:
-            from model_tools import _run_async  # health: allow PLC0415 -- model_tools imports every tool module, this one included
-            return _run_async(entry.apply(args, **call_kwargs))
+            return run_async(entry.apply(args, **call_kwargs))
         return entry.apply(args, **call_kwargs)
 
     return run_once(entry.name, args, decision_id, apply, normalize)

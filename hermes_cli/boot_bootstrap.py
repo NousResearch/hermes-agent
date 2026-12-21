@@ -273,6 +273,7 @@ def run_boot_bootstrap(project_root: Path) -> dict:
     plugin runs elsewhere, or whose config.yaml this run ignores, gets none and no record: it stays owed."""
     from hermes_cli import post_update
     from hermes_cli.config_backend import user_config_ignored
+    from hermes_cli.venv_sync import forget_launch_currency
 
     # Its config writes are refused, so a migration here would be recorded as spent.
     if user_config_ignored() or _argv_ignores_config(sys.argv[1:]):
@@ -289,6 +290,9 @@ def run_boot_bootstrap(project_root: Path) -> dict:
         return {"home": outcome}
     if _home_runs_elsewhere():
         return {"home": "runs-elsewhere"}
+    # This revision's maintenance is not on record yet: whoever runs it (here, or a launch that wins
+    # the lock) can change a selection after this launch's currency verdict.
+    forget_launch_currency()
     lock = _RecordLock(record)
     if not lock.acquire():
         return {"home": "lost-race"}
@@ -332,11 +336,15 @@ def _retry_owed_migration(record: Path, identity: str, known: dict):
     step backs off itself, on one failure stamp for every home and plugin. The other steps stay bounded
     to one attempt per revision."""
     from hermes_cli import post_update
+    from hermes_cli.venv_sync import forget_launch_currency
 
     if not _owed_steps(known):
         return "skipped"
     if _home_runs_elsewhere():
         return "runs-elsewhere"
+    # Whoever retries the owed steps (here, or a launch that wins the lock) can change a selection
+    # after this launch's currency verdict.
+    forget_launch_currency()
     lock = _RecordLock(record)
     if not lock.acquire():
         return "lost-race"

@@ -41,6 +41,7 @@ from approval.context import (
     set_current_observability_context,
 )
 from terminal_backends import workspace_paths
+from hermes_cli.plugins import _resolve_block_from_details
 from tools.approval_gate import decisions as approval_decisions
 from tools.approval_gate.preview import forget_plan
 from tools.arg_coercion import coerce_tool_args
@@ -415,21 +416,12 @@ def evaluate_tool_gate(tool_name: str, args: Any, task_id: str = "", tool_call_i
         return f"BLOCKED: the approval gate failed for {tool_name}; the call was not run."
 
 
-def _resolve_directive(details, tool_name: str) -> tuple[Optional[str], bool]:
-    """``(block_message, human_approved)`` for a plugin directive: ``block`` blocks with its
-    message; an ``approve`` whose gate errors, denies, or times out is blocked."""
-    if details.action == "block":
-        return details.message, False
-    if details.action != "approve":
-        return None, False
-    try:
-        result = approval.request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name)
-    except Exception:  # health: allow BLE001 -- fail-closed: never run a plugin-flagged action ungated
-        logger.exception("plugin approval gate failed for %s", tool_name)
-        return f"BLOCKED: plugin approval gate failed for {tool_name}", False
-    if not result.get("approved"):
-        return str(result.get("message") or f"BLOCKED: plugin approval required for {tool_name}"), False
-    return None, True
+def _resolve_directive(details, tool_name: str, args: Any, **ids: str) -> tuple[Optional[str], bool]:
+    """``(block_message, human_approved)`` for a plugin directive, decided by the plugin layer's
+    fail-closed resolver (``block`` blocks; an ``approve`` the gate errors on, denies or times out is
+    blocked; a granted connector effect is recorded there)."""
+    block = _resolve_block_from_details(details, tool_name, args=args, **ids)
+    return block, details.action == "approve" and block is None
 
 
 def _dispatch_args(tool_name: str, args: Any) -> dict:
@@ -456,7 +448,8 @@ def resolve_pre_tool_block(details, tool_name: str, args: Any, *, task_id: str =
         final_args = _dispatch_args(tool_name, details.modified_args if details.modified_args is not None else args)
         if details.action == "approve" and _reuse_replayed(tool_name, final_args, tool_call_id):
             return None
-        block, human_approved = _resolve_directive(details, tool_name)
+        block, human_approved = _resolve_directive(details, tool_name, args, turn_id=turn_id,
+                                                   tool_call_id=tool_call_id, session_id=session_id)
         if block is None and human_approved and (entry := _declared(tool_name)) is not None and entry.apply:
             _queue_decision(tool_name, final_args, tool_call_id, "plugin_approve")
         if block is not None or human_approved:

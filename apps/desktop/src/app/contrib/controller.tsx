@@ -6,6 +6,7 @@ import type { CSSProperties, ReactElement, PointerEvent as ReactPointerEvent } f
 
 import { SessionDraftTitle } from '@/app/chat/session-draft-title'
 import { SessionStatusDot } from '@/app/chat/session-status-dot'
+import { PortalChatTabMark, PortalChatTabStatus } from '@/app/chat/sidebar/portal/portal-live-mark'
 import { PALETTE_AREA, type PaletteContribution, paletteToggle } from '@/app/command-palette/contrib'
 import { closeFilesPane } from '@/app/contrib/close-files-pane'
 import { bindChatToolPanels, bindChatToolRouteCollapse } from '@/app/redesign/chat-tool-panel'
@@ -84,14 +85,7 @@ import { $portalStatusBarOpen, setPortalStatusBarOpen } from '@/store/portal-sta
 import { $profiles } from '@/store/profile'
 import { $profileRailVisible } from '@/store/profile-rail-prefs'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
-import {
-  $reviewOpen,
-  $reviewScopeCwd,
-  $reviewScopeTarget,
-  closeReview,
-  openReview,
-  REVIEW_PANE_ID
-} from '@/store/review'
+import { $reviewOpen, closeReview, openReviewFor, REVIEW_PANE_ID } from '@/store/review'
 import {
   $cronSessions,
   $currentCwd,
@@ -104,7 +98,6 @@ import {
 } from '@/store/session'
 import { watchSessionPins } from '@/store/session-pin-sync'
 import { $botChatScopes } from '@/store/session-states'
-import { watchUnreadWriteGuard } from '@/store/session-unread-remote'
 import { $portalShell } from '@/store/shell-variant'
 import { $statusbarShown, $statusbarVisible } from '@/store/statusbar-prefs'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow, isMainWindow } from '@/store/windows'
@@ -263,6 +256,17 @@ registry.registerMany([
 // tool panel has one shared width (redesign/developer-tool-panel.ts), classic sizes each pane on its
 // own. A shell flip re-registers them in place; the render functions are shared constants, so the
 // panes keep their mounted bodies.
+//
+// The right panel folds on a deep sash drag exactly like the chat sidebar (mirror of the left, which
+// the redesign folds via --sessions-pane-collapse-width): dragging its seam well under the minimum
+// hides the tool through its OWN store, so a later Show reopens the panel at the width it had — the
+// fold writes no size. The fold width var is defined only under the portal shell; in classic it
+// resolves to nothing and the sash stops at the minimum instead.
+const toolFoldChrome = (hide: () => void) => ({
+  dragCollapseBelow: 'var(--developer-tool-panel-collapse-width, 0px)',
+  onDragCollapse: hide
+})
+
 const renderOverviewPane = () => idle(<OverviewPane />)
 const renderTerminalPane = () => <WiredPane part="terminal" />
 const renderFilesPane = () => idle(<FilesPane />)
@@ -283,6 +287,7 @@ const toolPanes = (portal: boolean) => [
       ...(portal
         ? developerToolSizing('17.5rem')
         : { width: FILE_BROWSER_DEFAULT_WIDTH, minWidth: FILE_BROWSER_MIN_WIDTH, maxWidth: FILE_BROWSER_MAX_WIDTH }),
+      ...toolFoldChrome(closeOverviewPane),
       tabLead: portal ? () => <Codicon name="dashboard" size="0.8125rem" /> : undefined,
       tabTitle: () => 'Overview',
       tabTitleText: () => 'Overview'
@@ -299,6 +304,7 @@ const toolPanes = (portal: boolean) => [
       ...(portal
         ? developerToolSizing('var(--terminal-panel-min-width, 0px)')
         : { minWidth: 'var(--terminal-panel-min-width, 0px)' }),
+      ...toolFoldChrome(() => setTerminalTakeover(false)),
       height: '20vh',
       maxHeight: '80vh',
       lifecycleKeepAlive: true,
@@ -321,6 +327,7 @@ const toolPanes = (portal: boolean) => [
       ...(portal
         ? developerToolSizing(FILE_BROWSER_MIN_WIDTH)
         : { width: FILE_BROWSER_DEFAULT_WIDTH, minWidth: FILE_BROWSER_MIN_WIDTH, maxWidth: FILE_BROWSER_MAX_WIDTH }),
+      ...toolFoldChrome(() => setFileBrowserOpen(false)),
       tabLead: portal ? () => <Codicon name="files" size="0.8125rem" /> : undefined,
       tabTitle: () => <LocalizedTabTitle select={t => t.sidebar.files} />,
       tabTitleText: () => translateNow('sidebar.files')
@@ -340,6 +347,7 @@ const toolPanes = (portal: boolean) => [
       ...(portal
         ? developerToolSizing(FILE_BROWSER_MIN_WIDTH)
         : { width: FILE_BROWSER_DEFAULT_WIDTH, minWidth: FILE_BROWSER_MIN_WIDTH, maxWidth: FILE_BROWSER_MAX_WIDTH }),
+      ...toolFoldChrome(() => $reviewOpen.set(false)),
       tabLead: portal ? () => <Codicon name="git-compare" size="0.8125rem" /> : undefined,
       tabTitle: () => <LocalizedTabTitle select={t => t.sidebar.review} />,
       tabTitleText: () => translateNow('sidebar.review')
@@ -533,9 +541,6 @@ if (!isBrowserWindow() && !isHudWindow()) {
 // never hides a pinned chat (and pre-existing pins migrate transparently).
 watchSessionPins()
 
-// Release unread-write guards once a list page confirms the value we wrote.
-watchUnreadWriteGuard()
-
 // Scheduled-job results (sidebar Inbox row + new-result alerts). Session
 // windows/HUD/Browser render no sidebar; only the main window raises alerts.
 if (!isAuxiliaryWindow()) {
@@ -574,9 +579,11 @@ const syncWorkspaceTitle = () => {
       selected ? $botChatScopes.get()[selected] : undefined
     ),
     data: {
-      // Per Figma 00 · Global: Portal chat tabs carry no leading icon/dot; classic keeps the status dot.
-      // A bot-mode agent chat's tab is the one exception: its face replaces
-      // the floating identity pill so Advanced mode names the agent once.
+      // Per Figma 00 · Global: Portal chat tabs stay quiet unless the chat has
+      // something to say — the sidebar row's working/needs-input/unread mark
+      // leads the tab then, and idle tabs keep their icon-less width. A
+      // bot-mode agent chat's tab is the exception: its face replaces the
+      // floating identity pill so Advanced mode names the agent once.
       tabLead: $portalShell.get()
         ? botChatTab && selected
           ? () => (
@@ -589,8 +596,16 @@ const syncWorkspaceTitle = () => {
                 }
               />
             )
-          : undefined
-        : () => <SessionStatusDot session={stored} storedSessionId={selected} />,
+          : selected
+            ? () => <PortalChatTabMark storedSessionId={selected} />
+            : undefined
+        : () => <SessionStatusDot botChatTab={botChatTab} session={stored} storedSessionId={selected} />,
+      // The spoken twin of that mark: a screen reader hears working /
+      // needs-input / unread from the tab itself, not just the sidebar row.
+      tabDescription:
+        $portalShell.get() && !botChatTab && selected
+          ? () => <PortalChatTabStatus storedSessionId={selected} />
+          : undefined,
       // A draft's name lives in its composer, not in any session row, so the
       tabTitle: stored ? undefined : () => <SessionDraftTitle scope={selected} />,
       // Pages aren't tab-able: the main zone's bar stands down while one shows.
@@ -677,7 +692,8 @@ bindPaneVisibility(
   'review',
   computed([$reviewOpen, $hasWorkspace], (open, workspace) => open && workspace),
   closeReview,
-  () => openReview($reviewScopeCwd.get(), $reviewScopeTarget.get())
+  // A pane already pinned to a tile keeps that tile; otherwise it opens for the focused chat.
+  () => openReviewFor(null)
 )
 // Overview is the pinned default view of the consolidated right side panel in Portal (hidden in classic).
 bindPaneVisibility(

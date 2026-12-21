@@ -2,14 +2,14 @@ import type { QueueItem } from '../hooks/useQueue.js'
 import { t } from '../i18n/runtime.js'
 import {
   isPendingInputUnsaved,
-  directory as journalDirectory,
   pendingInputMatches,
   pendingInputPublished,
   pendingInputRecord,
   removePendingInput,
   savedPendingInput,
   savePendingInput,
-  withPendingInputLock
+  withPendingInputLock,
+  withPendingInputLocks
 } from '../lib/pendingInputs.js'
 
 const LIST_VERBS = new Set(['list', 'ls', 'show'])
@@ -329,33 +329,11 @@ const rollBack = (rewrites: Rewrite[]) => {
   return restored
 }
 
-// The profile homes whose journals `items` are saved in, one per journal directory (the path that
-// names the lock, after path.join normalises it), in that directory's order for every client, so
-// two clients taking their locks cannot each wait on the other. A symlinked or case-variant
-// spelling of one home would still take two locks, which can only fail a move, never lose a row;
-// a row's profileHome comes from captureDestination's canonicalHome(resolve(...)), so it is
-// always spelled one way.
-export const journalHomes = (items: QueueItem[]) => {
-  const homes = new Map<string, string | undefined>()
-
-  for (const item of items) {
-    if (item.submissionId && item.destination?.sid) {
-      const dir = journalDirectory(item.destination.profileHome)
-
-      if (!homes.has(dir)) {
-        homes.set(dir, item.destination.profileHome)
-      }
-    }
-  }
-
-  return [...homes.keys()].sort().map(dir => homes.get(dir))
-}
-
-const withJournalLocks = <T>(homes: (string | undefined)[], run: () => T): T => {
-  const [home, ...rest] = homes
-
-  return homes.length ? withPendingInputLock(home, () => withJournalLocks(rest, run)) : run()
-}
+// The profile homes whose journals `items` are saved in: the rows savePendingInput writes. A row's
+// profileHome comes from captureDestination's canonicalHome(resolve(...)), so one home is always
+// spelled one way and withPendingInputLocks takes one lock for it.
+const journalHomes = (items: QueueItem[]) =>
+  items.filter(item => item.submissionId && item.destination?.sid).map(item => item.destination?.profileHome)
 
 const moveItem = (from: number, to: number, surface: QueueSurface) => {
   const size = shownRows(surface).length
@@ -387,7 +365,7 @@ const moveItem = (from: number, to: number, surface: QueueSurface) => {
     try {
       // The restamp and its rollback under one hold: another client's move cannot save a row
       // between them, and then roll that row back to the stamp of this move after it failed.
-      withJournalLocks(journalHomes(surface.items), () => {
+      withPendingInputLocks(journalHomes(surface.items), () => {
         try {
           restamp(surface.items, rewrites)
         } catch (error) {

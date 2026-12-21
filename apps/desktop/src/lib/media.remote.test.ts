@@ -224,7 +224,7 @@ describe('resolveMediaDisplaySrc', () => {
     await expect(resolveMediaDisplaySrc('file:///Users/me/project/a%20b.png')).resolves.toBe(
       'data:image/png;base64,bG9jYWw='
     )
-    expect(readFileDataUrl).toHaveBeenCalledWith('/Users/me/project/a b.png')
+    expect(readFileDataUrl).toHaveBeenCalledWith('/Users/me/project/a b.png', 'automatic')
   })
 
   it('reads Windows file URLs from the local desktop shell by their native path', async () => {
@@ -234,8 +234,8 @@ describe('resolveMediaDisplaySrc', () => {
     $connection.set({ mode: 'local' } as never)
 
     await resolveMediaDisplaySrc('file:///C:/Users/me/a%20b.png')
-    await resolveMediaDisplaySrc('file://nas/share/a.png')
-    expect(readFileDataUrl.mock.calls).toEqual([['C:\\Users\\me\\a b.png'], ['\\\\nas\\share\\a.png']])
+    await expect(resolveMediaDisplaySrc('file://nas/share/a.png')).resolves.toBe('')
+    expect(readFileDataUrl.mock.calls).toEqual([['C:\\Users\\me\\a b.png', 'automatic']])
   })
 
   it('reads an owner-pinned Windows file URL through the gateway by its native path', async () => {
@@ -308,6 +308,16 @@ describe('resolveMediaPlaybackSrc', () => {
     $connection.set({ connectionId: 'vps', mode: 'remote', profile: 'default' } as never)
     await expect(resolveMediaPlaybackSrc('/tmp/local.mp4', { connectionId: 'local', profile: 'work' })).resolves.toBe(
       'hermes-media://remote/%2Ftmp%2Flocal.mp4?connectionId=local&profile=work'
+    )
+  })
+
+  it('names the owning session on Electron playback of a session-relative clip (#167008)', async () => {
+    vi.stubGlobal('window', { hermesDesktop: {} })
+    $connection.set({ connectionId: 'vps', mode: 'remote', profile: 'default' } as never)
+    setSessionOwnerResolver(id => (id === 'sess-phone' ? { connectionId: 'vps', profile: 'work' } : null))
+
+    await expect(resolveMediaPlaybackSrc('attachments/voice.m4a', undefined, 'sess-phone')).resolves.toBe(
+      'hermes-media://remote/attachments%2Fvoice.m4a?connectionId=vps&profile=work&sessionId=sess-phone'
     )
   })
 

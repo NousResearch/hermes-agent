@@ -24,8 +24,12 @@ from agent.turn_truncation import boosted_output_cap
 logger = logging.getLogger("agent.conversation_loop")
 
 
-def _anchors_current_turn(messages: Any, idx: Any, user_message: Any) -> bool:
-    """True when ``messages[idx]`` is this turn's user row (verbatim, or its user-originated view)."""
+def _anchors_current_turn(messages: Any, idx: Any, user_message: Any, turn_uid: Any = None) -> bool:
+    """True when ``messages[idx]`` is this turn's user row: with a staged ``turn_uid`` the row holding it (-1 once
+    no row does: fails closed), else verbatim, or its user-originated view."""
+    if isinstance(turn_uid, str) and turn_uid:
+        from session_rules.turns import turn_row_index
+        return isinstance(idx, int) and turn_row_index(messages, turn_uid) == idx
     if not isinstance(idx, int) or not 0 <= idx < len(messages):
         return False
     msg = messages[idx]
@@ -243,7 +247,8 @@ def prepare_iteration(
     # tool rows: prefix canonicalization then drops the assistant tool_call whose result fell past the
     # split, the orphaned result is sanitized away, and the model silently loses tool output that
     # state.db still holds. A valid index always lands on this turn's user row; re-anchor otherwise.
-    if user_message is not None and not _anchors_current_turn(messages, current_turn_user_idx, user_message):
+    if user_message is not None and not _anchors_current_turn(
+            messages, current_turn_user_idx, user_message, agent._current_turn_message_uid):
         _reanchored_idx = _reanchor(agent, messages, user_message)
         request_logger.info(
             "Re-anchored stale current_turn_user_idx %s -> %s (session=%s)",
@@ -286,13 +291,14 @@ def _deliver_pending_steer_at_tool_tail(agent: Any, messages: Any) -> bool:
     the turn finalizer's hand-back. Never inserts mid-list: rows before the tail belong to an
     earlier turn or were already sent and flushed append-only, so an insert would make the
     live request differ from every replay of state.db and break the prompt cache."""
-    if not (messages and isinstance(messages[-1], dict) and messages[-1].get("role") == "tool"):
+    from session_rules.recovery import trailing_tool_run_has_receipt
+    if not trailing_tool_run_has_receipt(messages):
         return False
     steer_text = agent._drain_pending_steer()
     if not steer_text:
         return False
-    from agent.prompt_builder import steer_user_row
-    messages.append(steer_user_row(steer_text))
+    from agent.voice_turn_route import spoken_steer_row
+    messages.append(spoken_steer_row(agent, steer_text))
     logger.debug("Pre-API-call steer drain: appended user row after the tool-result tail")
     return True
 
@@ -483,9 +489,11 @@ def apply_retry_restarts(
             )
             # The correction that tripped the cap was never applied; hand it back as the
             # next user turn (result["pending_steer"]) instead of losing it to clear_interrupt().
-            _unapplied = agent._drain_pending_redirect()
+            _unapplied = agent._drain_pending_redirect(unapplied=True)
             if _unapplied:
-                agent.steer(_unapplied)
+                from agent.voice_turn_route import spoken_mode
+                _voice = spoken_mode(vars(agent).get("_redirect_last_drain_voices") or [None])
+                agent.steer(_unapplied, **({"voice": _voice} if _voice else {}))
             return _verdict("break")
         # Cancelled request produced no valid assistant item: reuse the same logical
         # iteration after the outer loop appends partial context + correction.

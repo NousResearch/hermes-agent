@@ -228,7 +228,11 @@ def test_elevated_update_step_makes_a_stranded_home_usable(reporters_parent, mon
         print(json.dumps({"nested": usable(sys.argv[1]), "locks": usable(sys.argv[2]),
                           "home": usable(sys.argv[3])}))
     """, str(nested), str(old), str(reporters_parent))
-    assert after == {"nested": True, "locks": True, "home": True}, after
+    from hermes_dir_acl import TOKEN_ELEVATION_TYPE_DEFAULT, process_elevation_type
+    # Ruling on #143124: a Default token (UAC off / built-in Administrator) has no filtered twin, so
+    # the step skips the repair there and the stand-in filtered child stays refused.
+    repaired = process_elevation_type() != TOKEN_ELEVATION_TYPE_DEFAULT
+    assert after == {"nested": repaired, "locks": repaired, "home": repaired}, after
 
 
 def test_token_lock_on_an_unusable_lock_dir_parks_with_one_named_warning(tmp_path):

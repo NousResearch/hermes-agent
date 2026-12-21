@@ -7,7 +7,7 @@ per plugin-catalog/README.md; never ``removed.yaml``, which is the security bloc
 
 Only a definitive answer counts. GitHub repos are looked up in GraphQL batches, and a miss is
 confirmed over REST, which follows rename and transfer redirects, so a moved repo is never listed.
-Other hosts are probed with ``git ls-remote`` and only a clean "not found" counts; their pins are
+Other hosts are probed with ``git ls-remote`` for missing or non-public repos; their pins are
 not checked. Any lookup that does not answer cleanly (timeout, 5xx, rate limit) aborts the run with
 nothing delisted, and so does a run that finds more than ``--max-dead`` entries: that shape is an
 outage or a token problem, not one week of deleted repos.
@@ -58,7 +58,7 @@ class Dead:
     reason: str
 
 
-REPO_GONE = "repository deleted"
+REPO_GONE = "repository deleted or no longer public"
 PIN_GONE = "pinned commit no longer exists"
 
 
@@ -132,7 +132,12 @@ def check_other_host(entry: Entry) -> Dead | None:
                        env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true"})
     if p.returncode == 0:
         return None
-    if any(w in p.stderr.lower() for w in _GONE_WORDS):
+    # GitLab.com challenges anonymous git for both missing and private projects.
+    # Neither is publicly installable. Other hosts may require login even for reads.
+    err = p.stderr.lower()
+    if any(w in err for w in _GONE_WORDS) or (
+        entry.repo.startswith("https://gitlab.com/") and "fatal: authentication failed for" in err
+    ):
         return Dead(entry, REPO_GONE)
     raise LookupFailed(f"{entry.repo}: {p.stderr.strip()[-200:]}")
 
@@ -150,7 +155,7 @@ def find_dead(entries: list[Entry], fetch: Fetch,
 def report(dead: list[Dead]) -> str:
     rows = "\n".join(f"| `{d.entry.path.stem}` | {d.entry.repo} | `{d.entry.sha[:12]}` | {d.reason} |"
                      for d in dead)
-    return ("These catalog entries can no longer be installed: their repository was deleted, or the commit "
+    return ("These catalog entries can no longer be installed: their repository is no longer public, or the commit "
             "they pin was removed from it. Delisting deletes the entry file only. Anyone who already "
             "installed one keeps it, and the author can resubmit with a live repository and pin.\n\n"
             "| Entry | Repository | Pin | Why |\n|---|---|---|---|\n" + rows + "\n\n"

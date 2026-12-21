@@ -377,6 +377,9 @@ class ClientLifecycleMixin:
                 )
                 return False
             self.client = new_client
+        # Drain and retire any replaced MoA facade before retiring its sockets.
+        from agent.turn_usage import retire_moa_facade
+        retire_moa_facade(self, old_client, new_client)
         # Never hard-close the replaced shared client (another thread may still be unwinding on the old pool).
         # #70773: never hard-close the replaced shared client from here — the caller may not be the thread
         # whose request is still unwinding on the old pool (credential rotation and dead-connection cleanup
@@ -660,52 +663,79 @@ class ClientLifecycleMixin:
             self._reapply_route_client_config(route_changed=True)
         return self._replace_primary_openai_client(reason=reason)
 
+    @_credential_locked
     def _try_refresh_codex_client_credentials(self, *, force: bool = True) -> bool:
         if self.api_mode != "codex_responses" or self.provider not in {"openai-codex", "xai-oauth"}:
             return False
-        # No silent account swap: a non-singleton credential (manual pool entry, explicit api_key=) must not be
-        # replaced by the device_code singleton's tokens — the pool's reactive recovery owns that case.
+        # No silent account/workspace swap: a non-singleton credential (manual pool entry, explicit api_key=)
+        # must not be replaced by a different account/workspace's tokens.
+        provider_name = str(getattr(self, "provider", "") or "")
+
+        def _same_principal(new_tok: str, cur_tok: str) -> bool:
+            if provider_name == "openai-codex":
+                from agent.credential_pool.entries import _codex_principal_identity
+                id_new = _codex_principal_identity(new_tok)
+                id_cur = _codex_principal_identity(cur_tok)
+                return id_new is not None and id_new == id_cur
+            return provider_name == "xai-oauth" and _same_jwt_subject(new_tok, cur_tok)
+
         try:
             from hermes_cli import auth as _auth
             resolve = (
-                _auth.resolve_codex_runtime_credentials if self.provider == "openai-codex"
+                _auth.resolve_codex_runtime_credentials if provider_name == "openai-codex"
                 else _auth.resolve_xai_oauth_runtime_credentials
             )
             singleton_now = resolve(refresh_if_expiring=False)
         except Exception as exc:
-            logger.debug("%s singleton read failed: %s", self.provider, exc)
+            logger.debug("%s singleton read failed: %s", provider_name, exc)
             return False
         singleton_key = str(singleton_now.get("api_key") or "").strip()
         old_key = str(self.api_key or "").strip()
         if singleton_key and old_key and singleton_key != old_key:
-            if self.provider == "xai-oauth" and _same_jwt_subject(singleton_key, old_key):
-                # Same account, newer token: a sibling process rotated the shared grant while this
-                # cached agent kept the old bearer. Adopting it is rotation catch-up, not a swap.
-                # An already-expired singleton falls through to the forced refresh below.
+            if _same_principal(singleton_key, old_key):
                 if not _jwt_expired(singleton_key):
                     return self._adopt_openai_credentials(
                         singleton_key, str(singleton_now.get("base_url") or self.base_url or ""),
-                        reason="xai-oauth_same_account_adoption",
+                        reason=f"{provider_name}_same_account_adoption",
                     )
             else:
                 logger.debug(
                     "%s singleton tokens differ from the active api_key; skipping singleton force-refresh to avoid "
-                    "silent account swap. Reactive credential rotation should go through the pool.", self.provider,
+                    "silent account swap. Reactive credential rotation should go through the pool.", provider_name,
                 )
                 return False
+        if not force:
+            return False
         try:
-            creds = resolve(force_refresh=force)
+            expected_tok = singleton_key or old_key
+            if expected_tok:
+                creds = resolve(force_refresh=True, expected_access_token=expected_tok)
+            else:
+                creds = resolve(force_refresh=True)
         except Exception as exc:
-            logger.debug("%s credential refresh failed: %s", self.provider, exc)
+            logger.debug("%s credential refresh failed: %s", provider_name, exc)
             return False
         api_key, base_url = creds.get("api_key"), creds.get("base_url")
         if not _valid_credential_pair(api_key, base_url):
             return False
-        # No NEW token minted (the resolver returns the same stale token when refresh fails) → False.
-        if old_key and api_key.strip() == old_key:
-            logger.debug("%s credential refresh returned the same token; refresh likely failed silently", self.provider)
+        new_key = str(api_key).strip()
+        if old_key and new_key == old_key:
+            logger.debug("%s credential refresh returned the same token; refresh likely failed silently", provider_name)
             return False
-        return self._adopt_openai_credentials(api_key, base_url, reason=f"{self.provider}_credential_refresh")
+        if old_key and not _same_principal(new_key, old_key):
+            # Opaque non-JWT xAI OAuth tokens carry no subject claim to compare;
+            # on an explicit forced refresh whose pre-read already matched old_key,
+            # allow adoption when neither token is a JWT with a subject claim.
+            opaque_xai_force = (
+                force
+                and provider_name == "xai-oauth"
+                and not _decode_jwt_claims(new_key).get("sub")
+                and not _decode_jwt_claims(old_key).get("sub")
+            )
+            if not opaque_xai_force:
+                logger.debug("%s refreshed token belongs to a different principal; keeping current credential", provider_name)
+                return False
+        return self._adopt_openai_credentials(new_key, str(base_url), reason=f"{provider_name}_credential_refresh")
 
     @_credential_locked
     def _try_refresh_nous_client_credentials(self, *, force: bool = True, require_account: str | None = None) -> bool:

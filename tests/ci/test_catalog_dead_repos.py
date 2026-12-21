@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -51,3 +52,19 @@ def test_only_deleted_repos_and_vanished_pins_are_delisted(tmp_path):
 def test_an_unclear_lookup_delists_nothing(tmp_path):
     with pytest.raises(dead_repos.LookupFailed):
         dead_repos.find_dead(dead_repos.load_entries(_catalog(tmp_path)), _fetch([{"type": "RATE_LIMITED"}]))
+
+
+@pytest.mark.parametrize(("host", "error", "gone"), [
+    ("gitlab.com", "fatal: Authentication failed for 'https://gitlab.com/o/p.git/'", True),
+    ("gitlab.com.example.org", "fatal: Authentication failed for 'https://gitlab.com.example.org/o/p'", False),
+    ("gitlab.com", "fatal: The requested URL returned error: 503", False),
+    ("codeberg.org", "remote: repository not found", True),
+])
+def test_anonymous_remote_failures(monkeypatch, tmp_path, host, error, gone):
+    entry = dead_repos.Entry(tmp_path / "p.yaml", f"https://{host}/o/p", "a" * 40)
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: subprocess.CompletedProcess(args, 128, stderr=error))
+    if gone:
+        assert dead_repos.check_other_host(entry) == dead_repos.Dead(entry, dead_repos.REPO_GONE)
+    else:
+        with pytest.raises(dead_repos.LookupFailed):
+            dead_repos.check_other_host(entry)

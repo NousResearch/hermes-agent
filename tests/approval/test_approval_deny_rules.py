@@ -424,6 +424,22 @@ class TestDenyRulesSurviveUnreadableConfig:
         for result in self._verdict("ls -la"):
             assert result["approved"] is True
 
+    @pytest.mark.parametrize("text", (
+        "tools:\n  tool_search:\n    enabled: auto\n",                                  # Tool Search
+        "mcp_servers:\n  gh:\n    command: gh-mcp\n    tools:\n      include: [list_issues]\n",  # an MCP filter
+        "approvals:\n  mode: manual\ntools:\n  tool_search: {}\n",
+    ))
+    def test_unparseable_config_with_only_stock_tools_keys_stays_usable(self, config_file, text):
+        """#173731: a ``tools`` key outside ``approvals`` declares no rule, so it never blocks every command."""
+        config_file.write_text(text + self.TYPO, encoding="utf-8")
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is True
+
+    def test_unparseable_config_declaring_tool_rules_still_blocks(self, config_file):
+        config_file.write_text("approvals:\n  tools:\n    terminal: deny\n" + self.TYPO, encoding="utf-8")
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is False and result["user_deny"] is True
+
     def test_non_file_backend_cannot_rule_out_rules(self, config_file, monkeypatch):
         """A local file is not the user layer of a non-file backend, so its text proves nothing."""
         config_file.write_text("display:\n  skin: default\n" + self.TYPO, encoding="utf-8")

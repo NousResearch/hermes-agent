@@ -391,11 +391,42 @@ def _get_approval_config() -> dict:
         return FailedConfigRead(error=e)
 
 
-# A ``deny`` (``approvals.deny``) or ``tools`` (``approvals.tools``) mapping key in the usual YAML spellings
-# (block, flow, quoted), comments included: a parse failure leaves only the raw text, and a false hit costs a
-# block until the file is fixed. Escaped double-quoted keys (``"d\x65ny"``) and an explicit ``? deny`` key
-# followed by a comment are missed.
-_DENY_KEY_RE = re.compile(r"""(?<![\w-])["']?(?:deny|tools)["']?\s*:""")
+# A ``deny`` mapping key in the usual YAML spellings (block, flow, quoted), comments included: a parse
+# failure leaves only the raw text, and a false hit costs a block until the file is fixed. Escaped
+# double-quoted keys (``"d\x65ny"``) and an explicit ``? deny`` key followed by a comment are missed.
+_DENY_KEY_RE = re.compile(r"""(?<![\w-])["']?deny["']?\s*:""")
+# The same for ``tools``, also a stock top-level key (Tool Search) and an MCP server's include list: it
+# counts only where it could sit in the ``approvals`` mapping (:func:`_may_declare_tool_rules`).
+_TOOLS_KEY_RE = re.compile(r"""(?<![\w-])["']?tools["']?\s*:""")
+# A plain block-mapping ``approvals:`` key line: its value is exactly the more-indented lines below it.
+_APPROVALS_BLOCK_KEY_RE = re.compile(r"""( *)["']?approvals["']?[ \t]*:[ \t]*(?:#.*)?""")
+# An alias or merge key, which pulls in content from elsewhere in the file.
+_ALIAS_RE = re.compile(r"""(?:^|[\s\[{,:-])\*[^\s\[\]{},]|<<\s*:""")
+
+
+def _may_declare_tool_rules(text: str) -> bool:
+    """Whether raw config text could declare ``approvals.tools``: a ``tools`` key, alias or merge key
+    inside a block ``approvals:`` mapping (blank, comment and tab-indented lines included), or a ``tools``
+    key anywhere once ``approvals`` appears in any other shape (flow, anchor, inline value, dotted key,
+    comment). A ``tools`` key in a file that never names ``approvals`` cannot be one. One pass over the
+    lines, and never true without a ``tools`` key, so it only narrows what that key alone would block."""
+    if "approvals" not in text or _TOOLS_KEY_RE.search(text) is None:
+        return False
+    block_indent: int | None = None
+    for line in text.splitlines():
+        body = line.lstrip(" ")
+        if block_indent is not None:
+            if not body or body[0] == "#" or body[0].isspace() or len(line) - len(body) > block_indent:
+                if _TOOLS_KEY_RE.search(line) or _ALIAS_RE.search(line):
+                    return True
+                continue
+            block_indent = None
+        if "approvals" in line:
+            key = _APPROVALS_BLOCK_KEY_RE.fullmatch(line)
+            if key is None:
+                return True
+            block_indent = len(key.group(1))
+    return False
 
 
 def _deny_rules_unverifiable(config) -> bool:
@@ -413,8 +444,8 @@ def _deny_rules_unverifiable(config) -> bool:
     except OSError:
         return True
     # NULs: UTF-16/32 (Windows PowerShell 5.1 ``>`` / ``Out-File`` writes UTF-16) or binary bytes, which the
-    # loader cannot decode either and whose text hides a ``deny`` key from the regex.
-    return "\x00" in text or _DENY_KEY_RE.search(text) is not None
+    # loader cannot decode either and whose text hides a key from the checks.
+    return "\x00" in text or _DENY_KEY_RE.search(text) is not None or _may_declare_tool_rules(text)
 
 
 def _get_approval_mode() -> str:

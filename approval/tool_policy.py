@@ -23,7 +23,7 @@ Three invariants:
   arguments and the prompt shows the redacted arguments plus the rule that asked, so a session/always
   answer for ``send_message(to=alice)`` never covers ``send_message(to=bob)``.
 - A policy that cannot be established blocks. A config.yaml that cannot be read, or that fails to parse with
-  no last-known-good copy while its text could declare ``tools:``, an evaluator
+  no last-known-good copy while its text could declare ``approvals.tools`` or ``approvals.deny``, an evaluator
   error, a non-mapping ``approvals`` / ``approvals.tools``, a blank or non-string key, a malformed rule or an
   unknown verb refuses the call; only an absent or empty map means "no policy".
 """
@@ -288,8 +288,9 @@ def _parse_rule(key: Any, value: Any) -> ToolRule:
 
 def _policy_rules() -> list[ToolRule]:
     # The deny floor's read: a broken config.yaml keeps its last-known-good policy, and with none it fails
-    # closed only when its text could declare ``tools:`` (or cannot be read), so an unrelated typo leaves
-    # users without a policy working instead of blocking every tool.
+    # closed only when its text could declare ``approvals.tools`` or ``approvals.deny`` (or cannot be read), so
+    # an unrelated typo, or a stock ``tools:`` key outside ``approvals``, leaves users without a policy working
+    # instead of blocking every tool.
     approvals = approval_context._get_approval_config()
     if isinstance(approvals, FailedConfigRead):
         error = approvals.read_error

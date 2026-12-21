@@ -236,11 +236,31 @@ def test_policy_judges_the_coerced_args_the_handler_receives(list_probe, monkeyp
     assert len(prompts) == 1 and json.dumps(coerced) in prompts[0]
 
 
+_TYPO = "model: [unterminated\n"
+_MCP_TOOLS = "mcp_servers:\n  gh:\n    command: gh-mcp\n    tools:\n      include: [list_issues]\n"
+
+
 @pytest.mark.parametrize(("config_text", "allowed"), [
     ("model:\n  default: [unterminated\n", True),  # unrelated typo, no approvals.tools anywhere
     (f"approvals:\n  tools:\n    {_TOOL}: ask\nmodel: [unterminated\n", False),  # may declare tools, no backup
+    # A stock ``tools:`` key outside ``approvals`` cannot be a tool policy (#173731 W1/H1).
+    ("tools:\n  tool_search:\n    enabled: auto\n" + _TYPO, True),
+    (_MCP_TOOLS + _TYPO, True),
+    ("approvals:\n  mode: manual\n" + _MCP_TOOLS + "tools:\n  tool_search: {}\n" + _TYPO, True),
+    # Every shape that could still be ``approvals.tools`` keeps failing closed, as does ``approvals.deny``.
+    (f"approvals:\n  mode: manual\n\n# per-tool rules\n  tools:\n    {_TOOL}: ask\n" + _TYPO, False),  # blank, comment
+    (f"approvals:\n\ttools:\n\t  {_TOOL}: deny\n", False),                        # tabs: the parse fails
+    (f"approvals: {{tools: {{{_TOOL}: deny}}, mode: [unterminated\n", False),     # flow
+    (f"policy: &p\n  tools:\n    {_TOOL}: deny\napprovals: *p\n" + _TYPO, False),  # alias
+    (f"policy: &p {{tools: {{{_TOOL}: deny}}}}\napprovals:\n  <<: *p\n" + _TYPO, False),  # merge key
+    (f"\"approvals.tools\": {{{_TOOL}: deny}}\n" + _TYPO, False),                  # dotted
+    ("approvals:\n  deny: ['rm *']\n" + _MCP_TOOLS + _TYPO, False),               # deny rules
 ])
 def test_broken_config_fails_closed_only_when_it_could_declare_a_tool_policy(probe, monkeypatch, config_text, allowed):
+    import hermes_yaml
+
+    with pytest.raises(hermes_yaml.YAMLError):  # every row is a file the loader cannot parse
+        hermes_yaml.safe_load(config_text)
     assert not Path(os.environ["HERMES_HOME"], "backups").exists()  # no last-known-good copy
     Path(os.environ["HERMES_HOME"], "config.yaml").write_text(config_text, encoding="utf-8")
     _human(monkeypatch, [])

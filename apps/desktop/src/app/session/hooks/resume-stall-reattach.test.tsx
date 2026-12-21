@@ -6,10 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useChatConnectionStatus } from '@/app/chat/connection-status'
 import {
   $resumeExhaustedSessionId,
+  $sessionResumeRequest,
+  requestSessionResume,
   setGatewayState,
   setResumeExhaustedSessionId,
   setResumeReattachSessionId
 } from '@/store/session'
+import { $resumeVisit } from '@/store/session-resume-visit'
 
 import { _supersedeSignalCountForTests, singleFlightSessionResume } from './use-prompt-actions/single-flight-resume'
 import { MAX_RESUME_STALL_ATTEMPTS, resumeStallDelayMs } from './use-resume-reattach'
@@ -181,6 +184,61 @@ describe('a chat whose resume stalls on a healthy connection', () => {
     })
     rerender(<Harness {...props} activeSessionId="runtime-1" activeSessionIdRef={{ current: 'runtime-1' }} />)
     expect($resumeExhaustedSessionId.get()).toBeNull()
+  })
+
+  it('keeps the selected pop-out profile across retries but not a later visit to the same URL', () => {
+    vi.useFakeTimers()
+    const previous = window.location.href
+    const dataset = window.document.documentElement.dataset
+    const host = dataset.hermesDesktopHost
+    const pin = { connectionId: 'mini', profile: 'dev' }
+    const owner = { ...pin, profile: 'research' }
+    const search = '?connection=mini&profile=research'
+    const resumeSession = vi.fn<Props['resumeSession']>(async () => undefined)
+    machineOverride.set('mini', 'open')
+    try {
+      dataset.hermesDesktopHost = 'browser'
+      window.history.replaceState(null, '', `/?win=secondary&connectionId=mini&profile=dev#/session-1${search}`)
+      requestSessionResume('session-1', owner)
+      const props = strandedProps(resumeSession, {
+        locationSearch: search,
+        sessionResumeRequest: $sessionResumeRequest.get()
+      })
+      const { rerender } = render(<Harness {...props} />)
+      expect(resumeSession).toHaveBeenCalledWith('session-1', true, owner)
+      act(() => requestSessionResume('other-tile', pin))
+      props.sessionResumeRequest = $sessionResumeRequest.get()
+      rerender(<Harness {...props} />)
+      advance(resumeStallDelayMs(0))
+      act(() => retryManualRouteResume(resumeSession, 'session-1'))
+      act(() => setResumeReattachSessionId('session-1'))
+      advance(resumeRetryDelayMs(0))
+      act(() => setResumeReattachSessionId(null))
+      rerender(<Harness {...props} resumeFailedSessionId="session-1" />)
+      advance(resumeRetryDelayMs(0))
+      rerender(<Harness {...props} gatewayState="closed" />)
+      advance(resumeRetryDelayMs(1))
+      expect(resumeSession).toHaveBeenCalledTimes(5)
+      rerender(<Harness {...props} />)
+      expect(resumeSession.mock.calls.map(call => call[2])).toEqual([owner, owner, owner, owner, owner, owner])
+
+      // Leaving while disconnected must also retire the visit before the socket reopens.
+      rerender(<Harness {...props} gatewayState="closed" locationPathname="/another" routedSessionId="another" />)
+      rerender(<Harness {...props} gatewayState="closed" />)
+      rerender(<Harness {...props} />)
+      advance(resumeStallDelayMs(0))
+      expect(resumeSession).toHaveBeenLastCalledWith('session-1', true, pin, { fresh: true, reattach: true })
+    } finally {
+      cleanup()
+      $resumeVisit.set({ expiredSequence: 0 })
+      $sessionResumeRequest.set(null)
+      window.history.replaceState(null, '', previous)
+      if (host === undefined) {
+        delete dataset.hermesDesktopHost
+      } else {
+        dataset.hermesDesktopHost = host
+      }
+    }
   })
 
   it('follows the chat owner machine, not the window socket', () => {

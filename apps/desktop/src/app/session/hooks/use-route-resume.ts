@@ -26,9 +26,8 @@ import { $preservedDraftReconcile, clearPendingDraftPick } from '@/store/draft-u
 import { currentNewChatIntent, invalidateNewChatIntent, pinNewChatRoute } from '@/store/profile'
 import { type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
-import { beginResumeVisit, expireResumeVisit, rememberResumeRuntime } from '@/store/session-resume-visit'
+import { beginResumeVisit, expireResumeVisit, rememberResumeRuntime, resumeRetryOwner } from '@/store/session-resume-visit'
 import { markSelectionRestore } from '@/store/session-states'
-import { relayedWindowOwnerRoute, secondaryWindowOwnerRoute } from '@/store/windows'
 
 import { useResumeReattach, useResumeStallReattach } from './use-resume-reattach'
 import {
@@ -145,19 +144,30 @@ function routeTransition(
   }
 }
 
-function isRoutedSessionAlreadyActive(
+function reconcileResumeVisit(
+  pathnameChanged: boolean,
+  locationPathname: string,
+  handledSequence: number,
   ownerChangedOnSamePath: boolean,
-  routedSessionId: string,
+  routedSessionId: string | null,
   selectedStoredSessionId: string | null,
-  cachedRuntime: string | undefined,
+  runtimes: Map<string, string>,
   activeSessionId: string | null
-): boolean {
-  return (
+) {
+  const cachedRuntime = routedSessionId ? runtimes.get(routedSessionId) : undefined
+  const alreadyActive =
     !ownerChangedOnSamePath &&
     routedSessionId === selectedStoredSessionId &&
     Boolean(cachedRuntime) &&
     cachedRuntime === activeSessionId
-  )
+
+  // Retire the previous visit on navigation even offline, not on a retry
+  // or a same-runtime compression that advances the URL.
+  if (pathnameChanged && !alreadyActive && (routedSessionId || isNewChatRoute(locationPathname))) {
+    expireResumeVisit(handledSequence)
+  }
+
+  return { alreadyActive, cachedRuntime }
 }
 
 function isPendingResumeRequest(
@@ -207,10 +217,7 @@ function dispatchRouteResume(
 ): void {
   const ownerRoute =
     (explicitlyRequested ? sessionResumeRequest?.ownerRoute : undefined) ??
-    secondaryWindowOwnerRoute() ??
-    routeOwner ??
-    relayedWindowOwnerRoute() ??
-    undefined
+    resumeRetryOwner(routedSessionId, routeOwner)
 
   if (explicitlyRequested && sessionResumeRequest?.authoritativeSnapshot) {
     void resumeSession(routedSessionId, true, ownerRoute, { authoritativeSnapshot: true })
@@ -234,7 +241,7 @@ export function retryManualRouteResume(
       ? routeSessionOwnerFromHash()
       : null
   const browserWindowOwner = isBrowserHostedDesktop()
-    ? (secondaryWindowOwnerRoute() ?? hashOwner ?? relayedWindowOwnerRoute() ?? undefined)
+    ? resumeRetryOwner(sessionId, hashOwner)
     : (hashOwner ?? undefined)
 
   // A manual Retry never waits behind the request it is retrying, and restarts
@@ -512,6 +519,17 @@ export function useRouteResume({
       return
     }
 
+    const { alreadyActive, cachedRuntime } = reconcileResumeVisit(
+      pathnameChanged,
+      locationPathname,
+      handledResumeRequestRef.current,
+      ownerChangedOnSamePath,
+      routedSessionId,
+      selectedStoredSessionIdRef.current,
+      runtimeIdByStoredSessionIdRef.current,
+      activeSessionIdRef.current
+    )
+
     if (!gatewayOpen) {
       return
     }
@@ -521,16 +539,6 @@ export function useRouteResume({
     popstateTargetRef.current = null
 
     if (routedSessionId) {
-      const cachedRuntime = runtimeIdByStoredSessionIdRef.current.get(routedSessionId)
-
-      const alreadyActive = isRoutedSessionAlreadyActive(
-        ownerChangedOnSamePath,
-        routedSessionId,
-        selectedStoredSessionIdRef.current,
-        cachedRuntime,
-        activeSessionIdRef.current
-      )
-
       // Self-heal a desynced view: the route points at a session that isn't the
       // loaded one. A create/stream race can leave selected/active null while
       // the route stays on /:sid (symptom: brand-new chat shows "Thinking" then
@@ -580,8 +588,6 @@ export function useRouteResume({
         if (explicitlyRequested && sessionResumeRequest) {
           handledResumeRequestRef.current = sessionResumeRequest.sequence
           beginResumeVisit(sessionResumeRequest)
-        } else {
-          expireResumeVisit(handledResumeRequestRef.current)
         }
 
         // The window's FIRST resume re-attaches the pre-reload route rather
@@ -739,11 +745,7 @@ export function useRouteResume({
       // having fired. A flapping backend could then hit MAX in a couple of
       // re-renders with far fewer than MAX real attempts. (Point 3)
       retryAttemptRef.current += 1
-      expireResumeVisit(handledResumeRequestRef.current)
-      const windowOwner =
-        secondaryWindowOwnerRoute() ??
-        routeOwnerForSession(sessionId, locationSearch) ??
-        relayedWindowOwnerRoute()
+      const windowOwner = resumeRetryOwner(sessionId, routeOwnerForSession(sessionId, locationSearch))
 
       if (windowOwner) {
         void resumeSession(sessionId, true, windowOwner)

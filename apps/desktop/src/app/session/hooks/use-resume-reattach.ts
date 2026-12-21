@@ -10,6 +10,7 @@ import {
   setResumeReattachSessionId
 } from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
+import { resumeRetryOwner } from '@/store/session-resume-visit'
 import { relayedWindowOwnerRoute, secondaryWindowOwnerRoute } from '@/store/windows'
 
 import {
@@ -121,7 +122,7 @@ export function useResumeReattach({
       }
 
       attempts.count += 1
-      const owner = secondaryWindowOwnerRoute() ?? routeOwnerRef.current ?? relayedWindowOwnerRoute() ?? undefined
+      const owner = resumeRetryOwner(sessionId, routeOwnerRef.current)
       void resumeSession(sessionId, true, owner, { reattach: true })
     }, resumeRetryDelayMs(attempts.count))
 
@@ -226,7 +227,7 @@ export function useResumeStallReattach({
       }
 
       attempts.count += 1
-      const owner = secondaryWindowOwnerRoute() ?? routeOwnerRef.current ?? relayedWindowOwnerRoute() ?? undefined
+      const owner = resumeRetryOwner(sessionId, routeOwnerRef.current)
       void resumeSession(sessionId, true, owner, { fresh: true, reattach: true })
       setTick(value => value + 1)
     }, resumeStallDelayMs(attempts.count))

@@ -1494,23 +1494,29 @@ def _live_send_media(
                 routed_media_metadata["user_id"] = logical_home.user_id
             if logical_home.scope_id:
                 routed_media_metadata["scope_id"] = logical_home.scope_id
-    _media_errors = _send_media_via_adapter(
-        t.runtime_adapter, t.chat_id, media_files, routed_media_metadata or None, t.loop, t.job,
-        platform=t.platform, force_document=t.force_document,
-    )
-    if (topic_name and len(media_files) == sum("thread not found" in e.lower() for e in _media_errors)
-            and _resolve_named_dm_topic(t, topic_name, routed_media_metadata, delivery_errors,
-                                        len(media_files), refresh=True)):
-        # The named topic vanished (a media-only job never runs the router's text refresh): recreate once.
+    _media_errors: list = []
+    try:
         _media_errors = _send_media_via_adapter(
-            t.runtime_adapter, t.chat_id, media_files, routed_media_metadata, t.loop, t.job,
-            platform=t.platform, force_document=t.force_document)
-    if "_media_thread_fallback" in t.job:
-        requested = t.job.pop("_media_thread_fallback")
-        _note_thread_fallback(
-            t, {"thread_fallback": True, "requested_thread_id": requested}, delivery_errors)
-    if t.job.pop("_media_ack_lost", False) and t.where not in unverified_targets:
-        unverified_targets.append(t.where)
+            t.runtime_adapter, t.chat_id, media_files, routed_media_metadata or None, t.loop, t.job,
+            platform=t.platform, force_document=t.force_document,
+        )
+        if (topic_name and len(media_files) == sum("thread not found" in e.lower() for e in _media_errors)
+                and _resolve_named_dm_topic(t, topic_name, routed_media_metadata, delivery_errors,
+                                            len(media_files), refresh=True)):
+            # The named topic vanished (a media-only job never runs the router's text refresh): recreate once.
+            _media_errors = _send_media_via_adapter(
+                t.runtime_adapter, t.chat_id, media_files, routed_media_metadata, t.loop, t.job,
+                platform=t.platform, force_document=t.force_document)
+    finally:
+        # The marker keys live on the job dict shared by every target in this fire: consume them
+        # on every exit path so a raising media send cannot attribute the dead topic to the next
+        # target (or leak a stale marker into its send).
+        if "_media_thread_fallback" in t.job:
+            requested = t.job.pop("_media_thread_fallback")
+            _note_thread_fallback(
+                t, {"thread_fallback": True, "requested_thread_id": requested}, delivery_errors)
+        if t.job.pop("_media_ack_lost", False) and t.where not in unverified_targets:
+            unverified_targets.append(t.where)
     # Surface per-file failures into run status: text delivered but attachment lost is not ok.
     for _me in _media_errors:
         delivery_errors.append(f"{_me} (target {t.where})")

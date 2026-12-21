@@ -1307,11 +1307,14 @@ def reply_document_sender(adapter: Any) -> Any:
 
 
 async def send_reply_as_file(adapter: Any, chat_id: str, text: str, *, reply_to: Optional[str] = None,
-                             metadata: Optional[dict] = None) -> Optional[list[str]]:
+                             metadata: Optional[dict] = None,
+                             route_markers: Optional[dict] = None) -> Optional[list[str]]:
     """Upload ``text`` whole as ``reply-<id>.md`` (numbered files when it is over the adapter's
     ``REPLY_FILE_MAX_BYTES``), the localized caption on the first. Returns the files' message ids, or
     ``None`` when the adapter cannot upload or an upload was not confirmed: the caller then delivers
-    the text as messages and deletes nothing, so no text is lost."""
+    the text as messages and deletes nothing, so no text is lost. ``route_markers`` (optional out
+    dict) collects the uploads' ``thread_fallback``/``anchor_dropped`` markers so the caller can
+    report a dead topic route the file upload fell back from."""
     import shutil
     import tempfile
     from agent.i18n import t
@@ -1333,6 +1336,12 @@ async def send_reply_as_file(adapter: Any, chat_id: str, text: str, *, reply_to:
             if not getattr(result, "success", False) or (isinstance(raw, dict) and raw.get("ambiguous")):
                 logger.warning("Long reply file %s was not confirmed delivered: %s", name, getattr(result, "error", None))
                 return None
+            if route_markers is not None and isinstance(raw, dict):
+                if raw.get("thread_fallback"):
+                    route_markers["thread_fallback"] = True
+                    route_markers.setdefault("requested_thread_id", raw.get("requested_thread_id"))
+                if raw.get("anchor_dropped"):
+                    route_markers["anchor_dropped"] = True
             if getattr(result, "message_id", None):
                 ids.append(str(result.message_id))
     finally:
@@ -1381,13 +1390,15 @@ async def try_reply_file(adapter: Any, chat_id: str, content: str, *, reply_to: 
 
 async def _file_result(adapter: Any, chat_id: str, content: str, reply_to: Optional[str],
                        metadata: Optional[dict]) -> Any:
-    ids = await send_reply_as_file(adapter, chat_id, content, reply_to=reply_to, metadata=metadata)
+    markers: dict = {}
+    ids = await send_reply_as_file(adapter, chat_id, content, reply_to=reply_to, metadata=metadata,
+                                   route_markers=markers)
     if ids is None:
         logger.warning("Long reply could not be sent as a file; sending it as messages")
         return None
     from gateway.platforms.base import SendResult
     return SendResult(success=True, message_id=ids[0] if ids else None,
-                      raw_response={"message_ids": ids, "sent_as_file": True})
+                      raw_response={"message_ids": ids, "sent_as_file": True, **markers})
 
 
 # Sends that must not become a reply file: the stream consumer sends one reply as many pieces

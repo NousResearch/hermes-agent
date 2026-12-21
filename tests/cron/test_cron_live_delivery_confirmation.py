@@ -523,3 +523,49 @@ class TestDeadOriginThreadForgotten:
         assert error is not None and "was not found" in error
         assert "thread_id" not in job["origin"]
         update_job.assert_called_once_with(job["id"], {"origin": job["origin"]})
+
+    @staticmethod
+    def _target(job, chat_id, thread_id, origin_target=False):
+        from cron.scheduler_delivery import _TargetDelivery
+        return _TargetDelivery(
+            job=job, platform=Platform.TELEGRAM, platform_name="telegram", chat_id=chat_id,
+            thread_id=thread_id, transport=None, pconfig=None, runtime_adapter=MagicMock(),
+            target_adapters={}, config=MagicMock(), loop=MagicMock(), notify_delivery=False,
+            origin=job.get("origin", {}), origin_target=origin_target, origin_user_id=None,
+            is_dm_target=True, mirror_text="", mirror_this_target=False, in_channel_surface=False,
+            inchannel_continuable=False, opened_thread_id=None)
+
+    def test_media_thread_fallback_does_not_leak_to_the_next_target_when_a_send_raises(self, tmp_path):
+        """F3: a media send that raises after recording a dead topic must not hand the stale marker
+        to the next broadcast target (which would record/clear a dead thread it never hit)."""
+        from cron.scheduler_delivery import _live_send_media
+
+        media = tmp_path / "a.pdf"
+        media.write_bytes(b"%PDF-1.4")
+        job = {"id": "j1", "origin": {"platform": "telegram", "chat_id": "111", "thread_id": "631677"}}
+        first = self._target(job, "111", "631677", origin_target=True)
+        second = self._target(job, "222", "17")
+        calls = []
+
+        def fake_send_media(adapter, chat_id, media_files, metadata, loop, job_arg, platform=None,
+                            force_document=False):
+            calls.append(chat_id)
+            if len(calls) == 1:
+                job_arg["_media_thread_fallback"] = "631677"
+                raise TimeoutError("upload hung")
+            return []
+
+        first_errors, second_errors, unverified = [], [], []
+        with patch("cron.scheduler_delivery._send_media_via_adapter", side_effect=fake_send_media), \
+                patch("cron.jobs.get_job", return_value={"id": "j1", "origin": dict(job["origin"])}), \
+                patch("cron.jobs.update_job") as update_job:
+            with pytest.raises(TimeoutError):
+                _live_send_media(first, {}, [(str(media), False)], first_errors, unverified)
+            _live_send_media(second, {}, [(str(media), False)], second_errors, unverified)
+
+        assert calls == ["111", "222"]
+        assert "_media_thread_fallback" not in job
+        assert any("631677" in e and "was not found" in e for e in first_errors)
+        assert not any("was not found" in e for e in second_errors)
+        assert "thread_id" not in job["origin"]
+        update_job.assert_called_once_with("j1", {"origin": job["origin"]})

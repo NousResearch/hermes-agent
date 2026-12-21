@@ -453,16 +453,18 @@ async def _send_live_adapter_media(adapter, chat_id, message, media_files, *, th
     for index, descriptor in enumerate(media_files):
         media_path = descriptor[0] if isinstance(descriptor, (list, tuple)) and descriptor else None
         if not isinstance(media_path, str) or not media_path:
-            return {"error": f"Adapter media send failed: invalid media descriptor {index + 1}/{total}"}
+            return {"error": f"Adapter media send failed: invalid media descriptor {index + 1}/{total}",
+                    **fallback_fields}
         is_voice = len(descriptor) > 1 and bool(descriptor[1])
         if not os.path.exists(media_path):
-            return {"error": f"Adapter media send failed: media file {index + 1}/{total} was not found"}
+            return {"error": f"Adapter media send failed: media file {index + 1}/{total} was not found",
+                    **fallback_fields}
         ext = os.path.splitext(media_path)[1].lower()
         method_name, media_kind = _adapter_media_method(ext, is_voice or ext in _AUDIO_EXTS, force_document)
         adapter_method = getattr(type(adapter), method_name, None)
         if adapter_method is None or adapter_method is getattr(BasePlatformAdapter, method_name):
             return {"error": (f"Live adapter does not implement native {media_kind} delivery; "
-                              f"media file {index + 1}/{total} was not sent")}
+                              f"media file {index + 1}/{total} was not sent"), **fallback_fields}
         try:
             last_result = await getattr(adapter, method_name)(
                 chat_id, media_path, caption=caption if index == 0 else None, reply_to=thread_id, metadata=metadata)
@@ -471,15 +473,15 @@ async def _send_live_adapter_media(adapter, chat_id, message, media_files, *, th
         except Exception as exc:
             detail = _bounded_send_error(exc)
         else:
+            raw = getattr(last_result, "raw_response", None)
+            if isinstance(raw, dict) and raw.get("thread_fallback"):
+                fallback_fields = _thread_fallback_fields(raw)
             if last_result.success:
-                raw = last_result.raw_response
                 if isinstance(raw, dict) and raw.get("ambiguous"):
                     unconfirmed.append(index + 1)
-                if isinstance(raw, dict) and raw.get("thread_fallback"):
-                    fallback_fields = _thread_fallback_fields(raw)
                 continue
             detail = _bounded_send_error(last_result.error or "media send failed")
-        return {"error": f"Adapter media send failed after {index}/{total} files: {detail}"}
+        return {"error": f"Adapter media send failed after {index}/{total} files: {detail}", **fallback_fields}
     if last_result is None:
         return {"error": _NO_DELIVERABLE}
     result = {"success": True, "message_id": last_result.message_id, "media_delivered": True, **fallback_fields}

@@ -66,15 +66,16 @@ def _send_media_via_adapter(
                 future.cancel()
                 raise
             raw = getattr(result, "raw_response", None)
+            if result is not None and isinstance(raw, dict) and raw.get("thread_fallback"):
+                # The dead origin topic fell back to the chat root: surface it so cron clears
+                # the origin thread (the media twin of the text lane's thread_fallback). A
+                # confirmed dead route is true even when the chat-root retry itself failed.
+                job["_media_thread_fallback"] = raw.get("requested_thread_id")
             if result and getattr(result, "success", False) and isinstance(raw, dict):
                 if raw.get("ambiguous"):
                     # Sent but the ack was lost: possibly delivered, so never an error (a re-run
                     # would duplicate it); _live_send_media records the target as unverified.
                     job["_media_ack_lost"] = True
-                if raw.get("thread_fallback"):
-                    # The dead origin topic fell back to the chat root: surface it so cron clears
-                    # the origin thread (the media twin of the text lane's thread_fallback).
-                    job["_media_thread_fallback"] = raw.get("requested_thread_id")
             elif result and not getattr(result, "success", True):
                 _note_target_error(
                     job_ref,

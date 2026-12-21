@@ -151,6 +151,160 @@ def test_send_media_via_adapter_surfaces_thread_fallback(tmp_path, monkeypatch):
     assert job["_media_thread_fallback"] == 631677
 
 
+def test_send_media_via_adapter_surfaces_thread_fallback_on_failed_result(tmp_path, monkeypatch):
+    """F1: a failure result that still proves the topic gone keeps the dead-topic marker."""
+    from concurrent.futures import Future
+
+    from cron.scheduler_delivery_media import _send_media_via_adapter
+    from gateway.platforms.base import BasePlatformAdapter
+
+    media = tmp_path / "report.pdf"
+    media.write_bytes(b"%PDF-1.4")
+    adapter = MagicMock()
+    adapter.platform = None
+    adapter.send_document = AsyncMock()
+
+    def fake_run_coro(coro, _loop):
+        coro.close()
+        completed = Future()
+        completed.set_result(SendResult(
+            success=False, error="flood control", retryable=True,
+            raw_response={"thread_fallback": True, "requested_thread_id": 631677}))
+        return completed
+
+    monkeypatch.setattr("asyncio.run_coroutine_threadsafe", fake_run_coro)
+    monkeypatch.setattr(BasePlatformAdapter, "filter_media_delivery_paths",
+                        staticmethod(lambda files, **_kw: files))
+    monkeypatch.setattr("gateway.platforms.base.validate_media_delivery_path", lambda path: path)
+    job = {"id": "j1"}
+
+    errors = _send_media_via_adapter(
+        adapter, "167384518", [(str(media), False)], {"thread_id": "631677"}, MagicMock(), job)
+
+    assert job["_media_thread_fallback"] == 631677
+    assert any("media send failed" in error and "flood control" in error for error in errors)
+
+
+@pytest.mark.asyncio
+async def test_outbound_media_send_keeps_thread_fallback_marker_on_later_failure(tmp_path):
+    """F1: a later media upload failing after a dead-topic fallback keeps the marker on the error."""
+    from gateway.outbound import send as outbound_send
+
+    first, second = tmp_path / "a.pdf", tmp_path / "b.pdf"
+    for path in (first, second):
+        path.write_bytes(b"%PDF-1.4")
+
+    class _Adapter:
+        def __init__(self):
+            self.calls = 0
+
+        async def send_document(self, chat_id, path, caption=None, reply_to=None, metadata=None):
+            self.calls += 1
+            if self.calls == 1:
+                return SendResult(success=True, message_id="7", raw_response={
+                    "thread_fallback": True, "requested_thread_id": 631677})
+            return SendResult(success=False, error="flood control")
+
+    result = await outbound_send._send_live_adapter_media(
+        _Adapter(), "167384518", "", [(str(first), False), (str(second), False)], thread_id="631677")
+
+    assert "error" in result and "flood control" in result["error"]
+    assert result["thread_fallback"] is True
+    assert result["requested_thread_id"] == 631677
+
+
+@pytest.mark.asyncio
+async def test_outbound_media_send_surfaces_marker_from_failed_upload(tmp_path):
+    """F1: the failing upload itself can prove the dead topic (e.g. flood after root fallback)."""
+    from gateway.outbound import send as outbound_send
+
+    media = tmp_path / "report.pdf"
+    media.write_bytes(b"%PDF-1.4")
+
+    class _Adapter:
+        async def send_document(self, chat_id, path, caption=None, reply_to=None, metadata=None):
+            return SendResult(success=False, error="flood control", raw_response={
+                "thread_fallback": True, "requested_thread_id": 631677})
+
+    result = await outbound_send._send_live_adapter_media(
+        _Adapter(), "167384518", "", [(str(media), False)], thread_id="631677")
+
+    assert "error" in result and "flood control" in result["error"]
+    assert result["thread_fallback"] is True
+    assert result["requested_thread_id"] == 631677
+
+
+@pytest.mark.asyncio
+async def test_outbound_media_send_keeps_marker_on_descriptor_error():
+    """F1: any error return after a text fallback keeps the already-collected marker."""
+    from gateway.outbound import send as outbound_send
+
+    class _Adapter:
+        async def send(self, chat_id, content, metadata=None):
+            return SendResult(success=True, message_id="9", raw_response={
+                "thread_fallback": True, "requested_thread_id": 631677})
+
+        async def send_document(self, *args, **kwargs):
+            raise AssertionError("invalid descriptor never reaches an upload")
+
+    result = await outbound_send._send_live_adapter_media(
+        _Adapter(), "167384518", "caption", [("", False)], thread_id="631677")
+
+    assert "invalid media descriptor" in result["error"]
+    assert result["thread_fallback"] is True
+    assert result["requested_thread_id"] == 631677
+
+
+def test_standalone_long_reply_thread_fallback_reports_marker(monkeypatch):
+    """F2: a long reply delivered as a file keeps the upload's dead-topic marker."""
+    from plugins.platforms.telegram.standalone import _send_telegram
+    from tests.tools.test_telegram_send_message_chunk_mdv2 import _install_telegram_mock, _no_proxy
+
+    _no_proxy(monkeypatch)
+    delivered = []
+
+    async def send_document(**kwargs):
+        if kwargs.get("message_thread_id") is not None:
+            raise _BadRequest("Bad Request: message thread not found")
+        delivered.append(kwargs)
+        return SimpleNamespace(message_id=44)
+
+    bot = MagicMock()
+    bot.send_document = AsyncMock(side_effect=send_document)
+    _install_telegram_mock(monkeypatch, MagicMock(return_value=bot))
+
+    result = asyncio.run(_send_telegram("tok", "167384518", "word " * 8000, thread_id="631677"))
+
+    assert result["success"] is True, result
+    assert result["thread_fallback"] is True
+    assert result["requested_thread_id"] == 631677
+    assert len(delivered) == 1 and "message_thread_id" not in delivered[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw", [
+    {"thread_fallback": True, "requested_thread_id": 631677},
+    {"anchor_dropped": True},
+], ids=["thread-fallback", "anchor-dropped"])
+async def test_long_reply_file_preserves_route_markers(raw):
+    """F2: the reply-file upload's route markers survive into the file SendResult."""
+    from gateway.platforms.helpers import _file_result
+
+    class _Adapter:
+        REPLY_FILE_MAX_BYTES = 8 * 1024 * 1024
+
+        async def send_reply_document(self, chat_id, path, caption=None, file_name=None,
+                                      reply_to=None, metadata=None):
+            return SendResult(success=True, message_id="42", raw_response=dict(raw))
+
+    result = await _file_result(_Adapter(), "167384518", "hello", None, {"thread_id": "631677"})
+
+    assert result is not None and result.success is True
+    assert result.raw_response["sent_as_file"] is True
+    for key, value in raw.items():
+        assert result.raw_response.get(key) == value
+
+
 @pytest.mark.asyncio
 async def test_outbound_send_preserves_thread_fallback_marker():
     from gateway.outbound import send as outbound_send

@@ -407,3 +407,39 @@ def test_a_watch_the_portal_did_not_take_is_never_shown_as_push_and_the_pull_goe
     assert (portal.fake.watched == {"conn_1"}) is again_by_itself
     start_watching(account)  # the user's own new watch always offers it again
     assert portal.fake.watched == {"conn_1"}
+
+
+def test_watch_answers_are_told_apart_and_busy_waits_only_for_its_retry_after(portal, monkeypatch):
+    """Every 409 the watch route gives is told apart by its code, and ``watch_busy``'s Retry-After sets
+    when the next watcher tick (never a wake) offers the watch again; a retired connection and a
+    foreign trigger wait for the user. The pull goes on throughout."""
+    from datetime import datetime
+
+    from awareness.queue import read_state
+    from tools.connectors.gateway.errors import IdempotencyConflict, parse_gateway_error
+
+    busy = parse_gateway_error(409, {"error": "watch_busy"}, {"retry-after": "45"})
+    assert isinstance(busy, IdempotencyConflict) and busy.code == "watch_busy" and busy.retry_after == 45.0
+    assert parse_gateway_error(409, {"error": "connection_inactive"}, {}).code == "connection_inactive"
+    assert parse_gateway_error(409, {"error": "watch_conflict"}, None).retry_after is None
+
+    answers = {"code": "watch_busy"}
+    real = portal.fake.request
+
+    def put(method, url, **kw):
+        if method == "PUT" and answers["code"]:
+            response = _Response(409, {"error": answers["code"], "connector": "gmail"})
+            response.headers = {"retry-after": "45"} if answers["code"] == "watch_busy" else {}
+            return response
+        return real(method, url, **kw)
+
+    portal.fake.request = put
+    account = WatchAccount.parse("gmail/work@conn_1")
+    before = push._hermes_now()
+    start_watching(account)
+    again = datetime.fromisoformat(read_state("portal_watch_tried:gmail@conn_1")[0])
+    assert 44 <= (again - before).total_seconds() <= 60  # its Retry-After, not an hour
+    for code in ("connection_inactive", "watch_conflict"):
+        answers["code"] = code
+        push.mirror_watch(account, True)
+        assert read_state("portal_watch_tried:gmail@conn_1")[0] == "never"

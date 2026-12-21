@@ -48,7 +48,12 @@ class GatewayUnavailable(ToolGatewayError):
 
 
 class IdempotencyConflict(ToolGatewayError):
-    """Never retry a reused idempotency key with a different body."""
+    """409. On most routes: never retry a reused idempotency key with a different body. Its ``code``
+    tells the account watch route's answers apart (``watch_busy``, ``connection_inactive``,
+    ``watch_conflict``, ``watch_unsupported``); ``retry_after`` is the seconds its ``Retry-After``
+    header named, else None."""
+
+    retry_after: Optional[float] = None
 
 
 class RateLimited(ToolGatewayError):
@@ -57,6 +62,17 @@ class RateLimited(ToolGatewayError):
     def __init__(self, message: str, *, retry_after: float, **kwargs: Any) -> None:
         super().__init__(message, **kwargs)
         self.retry_after = retry_after
+
+
+def _retry_after_header(headers: Optional[Mapping[str, Any]]) -> Optional[float]:
+    if not headers:
+        return None
+    raw = next((value for key, value in headers.items() if str(key).lower() == "retry-after"), None)
+    try:
+        wait = float(raw) if raw not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+    return wait if wait is not None and wait >= 0 else None
 
 
 def parse_gateway_error(status: int, body: Any, headers: Optional[Mapping[str, Any]] = None) -> ToolGatewayError:
@@ -93,7 +109,10 @@ def parse_gateway_error(status: int, body: Any, headers: Optional[Mapping[str, A
     if status == 404:
         return GatewayUnavailable(message, code=code, status=status, request_id=request_id)
     if status == 409:
-        return IdempotencyConflict(message, code=code, status=status, request_id=request_id)
+        conflict = IdempotencyConflict(message, code=code, status=status, request_id=request_id)
+        # A 409 may name when to ask again (the account watch route's ``watch_busy``).
+        conflict.retry_after = _retry_after_header(headers)
+        return conflict
     if status == 429:
         header = (headers or {}).get("Retry-After") if headers else None
         retry_after = float(header) if header not in (None, "") else (retry_after_ms or 1000.0) / 1000.0

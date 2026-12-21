@@ -143,7 +143,7 @@ def _mirrored_key(key: str) -> str:
 # What a PUT answered that is not a watch, and when it is worth asking again (None: not until the user
 # chooses to watch again). Polling covers the account in every case; push is never claimed.
 _NOT_WATCHED_RETRY: dict[str, Optional[timedelta]] = {
-    "watch_busy": timedelta(seconds=30),  # the Portal is clearing the account's old triggers: shortly
+    "watch_busy": timedelta(seconds=30),  # clearing the account's old triggers: its Retry-After, else 30 s
     "watch_unsupported": timedelta(days=1),  # no push triggers for this app
     "connection_inactive": None,  # retired at the Portal (a reconnect): only the user's new watch
     "watch_conflict": None,  # a trigger the gateway did not create is on the account
@@ -175,6 +175,9 @@ def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
         logger.info("awareness: the Portal does not push %s (%s); it is pulled", account.key, exc.code)
         if exc.code in _NOT_WATCHED_RETRY:
             wait = _NOT_WATCHED_RETRY[exc.code]
+            named = getattr(exc, "retry_after", None)
+            if exc.code == "watch_busy" and named is not None:
+                wait = timedelta(seconds=named)  # the Portal's own Retry-After: the first watcher tick after it
             write_state(_tried_key(account.key), (now + wait).isoformat() if wait is not None else _NEVER)
         elif isinstance(exc, (GatewayAuthError, GatewayUnavailable)):
             write_state(_tried_key(account.key), (now + _OFF_RETRY).isoformat())

@@ -123,3 +123,30 @@ def test_an_agenda_saved_with_ids_but_no_account_still_dedups_its_own_revisions(
         {"start": TWO.isoformat(), "title": "Design review", "id": "evt1", "updated": "2026-12-06T09:00:00.000Z"},
         {"start": TWO.isoformat(), "title": "Design review"}]))
     assert _agenda(NOW) == {"today": ["14:00 Design review"]}
+
+
+def test_a_rekeyed_account_keeps_its_agenda_entries_matchable(monkeypatch):
+    """The account moves to its connection-id key: its stored entries move with its queue rows, so a
+    cancellation queued under the new key removes the rebuild's entry; another calendar's entry with
+    the same id, and entries without an account, stay as they were."""
+    moved = "googlecalendar@conn_home"
+    _rebuild_agenda(monkeypatch, by_account={
+        CAL: [_event("evt1", TEN, "2026-12-06T08:00:00.000Z")],
+        WORK: [_event("evt1", TWO, "2026-12-06T08:00:00.000Z", "Board sync (work)")]})
+    stored = json.loads(queue.read_state(queue.STATE_AGENDA)[0])
+    legacy = {"start": FOUR.isoformat(), "title": "Legacy"}
+    queue.write_state(queue.STATE_AGENDA, json.dumps([*stored, legacy, "not an entry"]))
+    queue.rekey_account(CAL, moved)
+    after = json.loads(queue.read_state(queue.STATE_AGENDA)[0])
+    assert after[-2:] == [legacy, "not an entry"]
+    assert [e for e in after[:-2] if e["account"] == WORK] == [e for e in stored if e["account"] == WORK]
+    assert {e["account"] for e in after[:-2]} == {moved, WORK}
+    _queue("evt1", TEN, "2026-12-07T08:30:00.000Z", status="cancelled", account=moved)
+    assert _agenda(NOW) == {"today": ["14:00 Board sync (work)", "16:00 Legacy"]}
+
+
+def test_a_rekey_leaves_a_malformed_agenda_alone():
+    for raw in ("not json", json.dumps({"not": "a list"})):
+        queue.write_state(queue.STATE_AGENDA, raw)
+        queue.rekey_account(CAL, "googlecalendar@conn_home")
+        assert queue.read_state(queue.STATE_AGENDA)[0] == raw

@@ -29,7 +29,10 @@ impl PinnedCwd {
         Self { fd: Arc::new(fd) }
     }
 
-    /// Borrow the underlying open directory descriptor.
+    /// Borrow the underlying open directory descriptor for the Linux
+    /// `/proc/self/fd` pinning path; platforms without it refuse pinned
+    /// execution in [`crate::local`] instead.
+    #[cfg(target_os = "linux")]
     pub(crate) fn fd(&self) -> &OwnedFd {
         self.fd.as_ref()
     }

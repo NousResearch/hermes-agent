@@ -400,6 +400,11 @@ impl SpawnCwd {
 /// `/proc/self/fd/<fd>` magic link jumps directly to the open directory's kernel
 /// dentry before `execve` closes it, eliminating check-to-use symlink swaps and
 /// FD leaks without requiring `unsafe` `pre_exec`.
+///
+/// When a descriptor is pinned on any other platform this fails closed: the
+/// child working directory could only come from an unpinned (TOCTOU-vulnerable)
+/// path or, when `cwd` is `None`, silently inherit the parent process's working
+/// directory, so the spawn is refused instead of falling back.
 pub(crate) fn resolve_spawn_cwd(
     cwd: Option<&Path>,
     cwd_fd: Option<&PinnedCwd>,
@@ -436,24 +441,25 @@ pub(crate) fn resolve_spawn_cwd(
             _guard: Some(cloned_fd),
         }))
     }
-    #[cfg(all(unix, not(target_os = "linux")))]
-    {
-        let cloned = pinned.fd().try_clone().map_err(TerminalErr::Io)?;
-        let fd_meta = std::fs::File::from(cloned)
-            .metadata()
-            .map_err(TerminalErr::Io)?;
-        if !fd_meta.is_dir() {
-            return Err(hermes_core::HermesError::Security(
-                "pinned working directory descriptor is not a directory".to_owned(),
-            ));
-        }
-        Ok(cwd.map(|path| SpawnCwd::from_path(path.to_path_buf())))
-    }
-    #[cfg(not(unix))]
+    #[cfg(not(target_os = "linux"))]
     {
         let _ = pinned;
-        Ok(cwd.map(|path| SpawnCwd::from_path(path.to_path_buf())))
+        Err(pinned_cwd_unsupported_platform_error())
     }
+}
+
+/// Fail-closed refusal for pinned working directories on platforms that cannot
+/// pin `spawn()` to the opened descriptor without `/proc/self/fd` magic links.
+///
+/// Mirrors the descriptor-pinned execution contract already enforced by the
+/// exec harness in `hermes-browser`: never silently fall back to an unpinned
+/// path or the parent process's working directory.
+#[cfg(any(not(target_os = "linux"), test))]
+pub(crate) fn pinned_cwd_unsupported_platform_error() -> hermes_core::HermesError {
+    hermes_core::HermesError::Security(
+        "pinned working directory execution is unsupported on this platform without /proc/self/fd"
+            .to_owned(),
+    )
 }
 
 /// Which child pipe produced an incoming chunk of bytes.
@@ -1125,17 +1131,21 @@ pub(crate) fn duration_millis(duration: Duration) -> u64 {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use std::path::Path;
     use std::sync::Arc;
 
-    use hermes_core::SecretScope;
+    use hermes_core::{HermesError, SecretScope};
     use hermes_security::boundary::{Knowledge, NetworkPolicy};
     use tempfile::tempdir;
 
     use super::{
         DEFAULT_REDACT_OVERLAP, LocalTerminal, OutputStream, RedactScopes, RedactingStream,
-        SharedOutput, ends_with_pending_secret_prefix,
+        SharedOutput, ends_with_pending_secret_prefix, pinned_cwd_unsupported_platform_error,
+        resolve_spawn_cwd,
     };
     use crate::bounded::TRUNCATION_MARKER;
+    #[cfg(unix)]
+    use crate::types::PinnedCwd;
     use crate::types::{ExecRequest, TerminalBackend};
 
     fn scope_with(key: &str, value: &str) -> RedactScopes {
@@ -1461,5 +1471,79 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("grandchild process {pid} survived leader exit");
+    }
+
+    #[test]
+    fn resolve_spawn_cwd_without_descriptor_keeps_unpinned_path_fallback() {
+        let path = Path::new("/resolve-spawn-cwd-unpinned-probe");
+        let Some(resolved) =
+            resolve_spawn_cwd(Some(path), None).expect("unpinned resolution must not fail")
+        else {
+            panic!("unpinned resolution must keep the explicit path");
+        };
+        assert_eq!(resolved.path(), path);
+    }
+
+    #[test]
+    fn pinned_cwd_unsupported_platform_error_is_a_security_refusal() {
+        let HermesError::Security(message) = pinned_cwd_unsupported_platform_error() else {
+            panic!("pinned working directories must refuse with a security error");
+        };
+        assert_eq!(
+            message,
+            "pinned working directory execution is unsupported on this platform without /proc/self/fd"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[allow(clippy::used_underscore_binding)]
+    fn resolve_spawn_cwd_pins_descriptor_even_without_explicit_path() {
+        use std::os::fd::{AsRawFd, OwnedFd};
+        use std::os::unix::fs::MetadataExt;
+
+        let directory = tempdir().unwrap();
+        let descriptor = OwnedFd::from(std::fs::File::open(directory.path()).unwrap());
+        let pinned = PinnedCwd::from_fd(descriptor);
+
+        let Some(resolved) = resolve_spawn_cwd(None, Some(&pinned))
+            .expect("Linux must resolve pinned descriptors via /proc/self/fd")
+        else {
+            panic!("pinned descriptor must not fall back to the parent working directory");
+        };
+
+        let Some(guard) = resolved._guard.as_ref() else {
+            panic!("cloned descriptor guard must stay alive across spawn()");
+        };
+        let proc_path = resolved.path();
+        assert_eq!(
+            proc_path,
+            Path::new(&format!("/proc/self/fd/{}", guard.as_raw_fd()))
+        );
+
+        let proc_meta = std::fs::metadata(proc_path).unwrap();
+        let dir_meta = std::fs::metadata(directory.path()).unwrap();
+        assert_eq!(proc_meta.dev(), dir_meta.dev());
+        assert_eq!(proc_meta.ino(), dir_meta.ino());
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[test]
+    fn resolve_spawn_cwd_fails_closed_when_pinning_is_unsupported() {
+        use std::os::fd::OwnedFd;
+
+        let directory = tempdir().unwrap();
+        let descriptor = OwnedFd::from(std::fs::File::open(directory.path()).unwrap());
+        let pinned = PinnedCwd::from_fd(descriptor);
+
+        for cwd in [None, Some(directory.path())] {
+            let Err(HermesError::Security(message)) = resolve_spawn_cwd(cwd, Some(&pinned)) else {
+                panic!("pinned descriptor must fail closed instead of spawning unpinned");
+            };
+            assert_eq!(
+                message,
+                "pinned working directory execution is unsupported on this platform without /proc/self/fd"
+            );
+        }
     }
 }

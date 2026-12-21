@@ -109,10 +109,10 @@ class _InputMixin:
         """Foreground pointer input lands where the capture saw the element, so a control that moved since then
         sends the click to whatever now sits there. Re-read each addressed element and refuse unless it is still
         the same control at the same bounds; on a match, the fresh read's tokens replace the superseded ones."""
-        captured = [self._snapshot_elements.get(args[k]) for k in ("element_index", "from_element", "to_element")
-                    if isinstance(args.get(k), int)]
+        indices = [args[k] for k in ("element_index", "from_element", "to_element") if isinstance(args.get(k), int)]
+        captured = [e for i in indices if (e := self._snapshot_elements.get(i)) is not None]
         # A capture without real frames (markdown fallback) has nothing to compare against.
-        if not captured or not all(e is not None and e.bounds[2] > 0 and e.bounds[3] > 0 for e in captured):
+        if not indices or len(captured) != len(indices) or not all(e.bounds[2] > 0 and e.bounds[3] > 0 for e in captured):
             return None
         # One read covers every addressed element (each read supersedes the previous snapshot's tokens). Same
         # walk as the capture, so an index the capture returned is inside this read's bound too.

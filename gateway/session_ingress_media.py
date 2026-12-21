@@ -394,12 +394,19 @@ def _reserved(slot, identity):
     try:
         with slot.open('xb') as target:
             target.write(identity)
-        return True
+            target.flush()
+            os.fsync(target.fileno())
     except FileExistsError:
         if slot.is_symlink() or not slot.is_file():
             return False
         with _open_regular(slot) as source:
-            return source.read(len(identity) + 1) == identity
+            if source.read(len(identity) + 1) != identity:
+                return False
+            if os.name != 'nt':  # a concurrent publisher may not have synced the reservation yet
+                os.fsync(source.fileno())
+    fsync_directory(slot.parent)
+    fsync_directory(slot.parent.parent)
+    return True
 
 
 def _short_path(path, *, publish=False):
@@ -414,6 +421,8 @@ def _short_path(path, *, publish=False):
     root = path.parent.parent
     files = root.parent / 'files'
     if files.resolve() != files or path.resolve() != path:
+        return None
+    if publish and not hasattr(os, 'link'):
         return None
     if publish and path.stat().st_nlink > 1 and (existing := _short_path(path)):
         return existing  # a shorter, formerly occupied name may have become free

@@ -457,6 +457,15 @@ const writeBackground = (sid: string, items: ComposerStatusItem[], snapshotAt: n
   $backgroundStatusBySession.set(next)
 }
 
+// Filtering a snapshot changes its rows, not when or where it was read.
+function writeFilteredBackground(sid: string, items: ComposerStatusItem[], previous: readonly ComposerStatusItem[]) {
+  const origin = ambientSnapshots.get(previous)
+  if (origin) {
+    ambientSnapshots.set(items, origin)
+  }
+  writeBackground(sid, items, backgroundWrittenAt.get(previous))
+}
+
 // `tui_gateway` process.list entry (terminal_backends/process_registry.list_sessions + output_tail).
 interface GatewayProcessEntry {
   command?: string
@@ -489,7 +498,9 @@ function backgroundOwner(runtimeId: string) {
 
 function ownedCompressionTip(stored: string, owner: ReturnType<typeof knownOwnerForSession>) {
   return ownerLookupSessionRows().find(row => {
-    if (row.id !== stored) {return false}
+    if (row.id !== stored) {
+      return false
+    }
     const route = sessionOwnerRouteFromRow(row)
     return route && sessionOwnerMatchesRoute(owner, route)
   })
@@ -592,10 +603,7 @@ function retireSupersededRows(sid: string, running: ReadonlySet<string>, issued:
     })
 
     if (kept.length !== items.length) {
-      if (sameSocket) {
-        ambientSnapshots.set(kept, new WeakRef(socket))
-      }
-      writeBackground(other, kept, backgroundWrittenAt.get(items))
+      writeFilteredBackground(other, kept, items)
       noteBackgroundSettled(other, kept, items)
     }
   }
@@ -809,7 +817,7 @@ export function dismissBackgroundProcess(sid: string, id: string) {
 
   const remaining = list.filter(item => item.id !== id)
 
-  writeBackground(sid, remaining, backgroundWrittenAt.get(list))
+  writeFilteredBackground(sid, remaining, list)
   noteBackgroundSettled(sid, remaining, list)
 }
 

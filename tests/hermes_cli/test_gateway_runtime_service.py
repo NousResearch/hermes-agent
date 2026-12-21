@@ -447,13 +447,18 @@ def test_launchd_domain_absence_preserves_installed_service(tmp_path, monkeypatc
 
 
 @pytest.mark.platforms("macos")
-@pytest.mark.parametrize("scope,disabled", [("gui", "disabled"), ("user", "true")])
-def test_ensure_names_disabled_launchagent_without_bootstrapping(tmp_path, monkeypatch, scope, disabled):
-    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
+@pytest.mark.parametrize("scope,override,probe_rc", [
+    ("gui", "disabled", 0), ("user", "true", 0), ("gui", "enabled", 0), ("gui", "disabled", 1),
+])
+def test_ensure_starts_on_demand_only_for_a_confirmed_disabled_launchagent(
+        tmp_path, monkeypatch, scope, override, probe_rc):
+    from types import SimpleNamespace
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service, gateway_runtime_start as start
 
     home, label, plist, original = _launchd_home(tmp_path, monkeypatch, installed=True)
     domain = f"{scope}/{os.getuid()}"
     calls = []
+    spawned = []
 
     def launchctl(argv, deadline, **kwargs):
         assert argv[0] == "launchctl"
@@ -463,16 +468,29 @@ def test_ensure_names_disabled_launchagent_without_bootstrapping(tmp_path, monke
             return subprocess.CompletedProcess(argv, 125 if unsupported else 113, "", "")
         if argv[1] == "print-disabled":
             assert argv[2] == domain
-            return subprocess.CompletedProcess(argv, 0, f'\t"{label}" => {disabled}\n', "")
+            return subprocess.CompletedProcess(argv, probe_rc, f'\t"{label}" => {override}\n', "")
         return subprocess.CompletedProcess(argv, 5, b"", b"Bootstrap failed: 5: Input/output error")
 
+    def spawn(target, **kwargs):
+        spawned.append(target)
+        return SimpleNamespace(poll=lambda: None, pid=123)
+
+    def discover(target, **kwargs):
+        return runtime.GatewayDiscovery("ready" if target in spawned else "absent")
+
     monkeypatch.setattr(service, "_run", launchctl)
+    monkeypatch.setattr(start, "spawn_unmanaged_gateway", spawn)
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint", discover)
     result = runtime.ensure_gateway_runtime(home, timeout=5)
-    assert result.state == "inaccessible"
-    assert result.reason_code == "service_disabled"
-    assert result.detail and "hermes gateway run" in result.detail
-    assert f"launchctl enable {domain}/{label}" in result.detail
-    assert calls == ["print", "print", "print-disabled"]
+    if probe_rc or override == "enabled":
+        assert result.reason_code == "service_start_failed"
+        assert calls[-1] == "bootstrap"
+        assert not spawned
+    else:
+        assert result.state == "ready"
+        assert runtime.ensure_gateway_runtime(home, timeout=5).state == "ready"
+        assert spawned == [home]
+        assert calls == ["print", "print", "print-disabled"]
     assert plist.read_bytes() == original
 
 

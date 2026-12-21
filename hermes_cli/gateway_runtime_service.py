@@ -245,10 +245,9 @@ def _launchd(home: Path, deadline: float) -> ExistingService | None:
         # launchctl disable persists outside the plist. Bootstrap alone reports only EIO.
         overrides = _run(["launchctl", "print-disabled", domain], deadline)
         if overrides.returncode == 0 and launchd_label_disabled(overrides.stdout, label):
-            raise RuntimeStartError("service_disabled", detail=(
-                f"The {label} LaunchAgent is disabled. Run `hermes gateway run` in a terminal for this "
-                "agent to keep login startup off. To restore login startup, run "
-                f"`launchctl enable {domain}/{label}` and retry"))
+            # Use the same on-demand startup as Desktop's login switch being off.
+            # Leave the verified plist and its persistent disable override alone.
+            return None
         return ExistingService("launchd", ("launchctl", "bootstrap", domain, str(plist)))
     return None
 

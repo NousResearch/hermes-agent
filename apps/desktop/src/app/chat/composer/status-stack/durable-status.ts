@@ -1,16 +1,30 @@
+import { useStore } from '@nanostores/react'
 import { useMemo } from 'react'
+import { useLocation } from 'react-router'
 
-import { isNewChatRoute, routeSessionId } from '@/app/routes'
+import { useSessionView } from '@/app/chat/session-view'
+import { isNewChatRoute, routeSessionId, sessionRouteOwner } from '@/app/routes'
 import { useSessionSlice, useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
-import {
-  $backgroundSettledAtByRuntime,
-  $statusItemsBySession,
-  type ComposerStatusItem,
-  type StatusGroup
-} from '@/store/composer-status'
+import { $backgroundSettledAtByRuntime, $statusItemsBySession, type StatusGroup } from '@/store/composer-status'
 import { $durableStatusItemsByStoredSession, mergeStatusItems } from '@/store/composer-status-durable'
-import { $sessions, lineageAliases } from '@/store/session'
+import { $goalsBySession } from '@/store/goals'
+import { $liveWorkRosterRoutes, hasAmbiguousRosterRoute } from '@/store/live-work-roster'
+import {
+  $sessionOwnerHintsVersion,
+  $sessionResumeRequest,
+  $sessions,
+  knownSessionOwner,
+  lineageAliases
+} from '@/store/session'
+import { $sessionControlBySession } from '@/store/session-control'
+import { isSessionOwnerRoute, sessionOwnerMatchesRoute } from '@/store/session-request-router'
+import { $resumeVisit } from '@/store/session-resume-visit'
+import { $runtimeSessionOwnersVersion, runtimeSessionOwner } from '@/store/session-runtime-owners'
 import { $sessionStates } from '@/store/session-states'
+import { sameSessionOwner } from '@/store/session-tile-identity'
+import { $storedIdByRuntime } from '@/store/stored-id-by-runtime'
+import { $todosBySession, todoListActive } from '@/store/todos'
+import { relayedWindowOwnerRoute, secondaryWindowOwnerRoute } from '@/store/windows'
 
 export interface DurableStatusTarget {
   durableId: null | string
@@ -38,27 +52,119 @@ export function durableStatusTarget(
   }
 }
 
-interface DurableStatusSlice {
-  /** Null while the runtime belongs to another chat: no RPC-bearing action
-   *  (Stop/Dismiss/terminal/subagent open) may fire with a stale id. */
+interface StatusBinding {
   actionSessionId: null | string
-  items: ComposerStatusItem[]
-  seededSubagents: boolean
+  displaySessionId: null | string
+  durableId: null | string
+  previewTodos: boolean
+  storedBound: boolean
+  storedSessionId: null | string
 }
 
-/** Merge the live runtime slice with the stored-id durable projection.
- *  While the route's chat does not own the runtime yet, the previous chat's
- *  slice is ignored instead of painting under the new route. */
-export function useDurableStatusItems(sessionId: null | string, target: DurableStatusTarget): DurableStatusSlice {
-  const { durableId, runtimeBelongsToRoute } = target
-  const runtimeItems = useSessionSlice($statusItemsBySession, sessionId)
-  const durableItems = useSessionSlice($durableStatusItemsByStoredSession, durableId)
-  const boundStoredId = useStoreSelector($sessionStates, states =>
-    sessionId ? (states[sessionId]?.storedSessionId ?? null) : null
+/** Only borrow a unique binding, never an arbitrary runtime with the same id. */
+function cachedRuntime(durableId: string): null | string {
+  const aliases = lineageAliases(durableId, $sessions.get())
+
+  if (hasAmbiguousRosterRoute(aliases, $liveWorkRosterRoutes.get())) {
+    return null
+  }
+
+  let match: null | string = null
+  for (const [id, stored] of Object.entries($storedIdByRuntime.get())) {
+    if (!stored || !aliases.includes(stored)) {
+      continue
+    }
+
+    if (match) {
+      return null
+    }
+
+    match = id
+  }
+
+  return match
+}
+
+function hasActiveGoal(id: string) {
+  const control = $sessionControlBySession.get()[id]
+  const goal = control?.capability === 'supported' ? control.snapshot?.goal : $goalsBySession.get()[id]
+
+  return Boolean(goal && goal.status !== 'done')
+}
+
+function activePopoutVisit(routedId: string, search: string, runtimeId: null | string) {
+  const pin = secondaryWindowOwnerRoute()
+  const route = sessionRouteOwner(search)
+  if (!pin || !route || route.connectionId !== pin.connectionId) {
+    return null
+  }
+
+  const pending = $sessionResumeRequest.get()
+  const visit = $resumeVisit.get()
+  const aliases = lineageAliases(routedId, $sessions.get())
+  const request = pending && aliases.includes(pending.sessionId) ? pending : visit.request
+  const sameRuntime = Boolean(request && request === visit.request && visit.runtimeId === runtimeId)
+  const inLineage = Boolean(request && aliases.includes(request.sessionId))
+
+  if (
+    request &&
+    request.sequence > visit.expiredSequence &&
+    (sameRuntime || inLineage) &&
+    sessionOwnerMatchesRoute(request.ownerRoute, route)
+  ) {
+    return { inLineage, route, sameRuntime }
+  }
+
+  return null
+}
+
+function statusRouteOwner(routedId: string, search: string, boundId: null | string) {
+  const pin = secondaryWindowOwnerRoute()
+  const route = sessionRouteOwner(search)
+  if (!pin || route?.connectionId !== pin.connectionId) {
+    return pin ?? route ?? relayedWindowOwnerRoute()
+  }
+
+  return activePopoutVisit(routedId, search, boundId)?.route ?? pin
+}
+
+/** Keep the binding scan off the streaming path. An owner's profile can
+ * change even when the stored id and runtime id stay the same. */
+function useStatusRuntime(boundId: null | string, routedId: null | string, search: string) {
+  const id = useStoresSelector([$storedIdByRuntime, $sessions, $liveWorkRosterRoutes], () =>
+    !boundId && routedId ? cachedRuntime(routedId) : boundId
   )
-  const runtimeSettled = useStoreSelector($backgroundSettledAtByRuntime, map =>
-    Boolean(sessionId && map[sessionId] !== undefined)
+  const owner = useStoresSelector([$sessionStates, $runtimeSessionOwnersVersion], () =>
+    id ? ($sessionStates.get()[id]?.owner ?? runtimeSessionOwner(id)) : undefined
   )
+
+  return useStoresSelector([$sessions, $sessionOwnerHintsVersion, $sessionResumeRequest, $resumeVisit], () => {
+    if (!id || !routedId) {
+      return id
+    }
+
+    const target = statusRouteOwner(routedId, search, boundId)
+    if (!target && boundId) {
+      return boundId
+    }
+
+    const expected = target ?? knownSessionOwner($sessions.get(), routedId)
+    const matches = isSessionOwnerRoute(expected)
+      ? sessionOwnerMatchesRoute(owner, expected)
+      : sameSessionOwner(owner, expected)
+
+    return matches ? id : null
+  })
+}
+
+/** Shared by the tray and its presence edge. A preview id is display-only:
+ * it must never become the target of a control action or a refresh. */
+export function useStatusBinding(sessionId: null | string): StatusBinding {
+  const view = useSessionView()
+  const { pathname, search } = useLocation()
+  const storedSessionId = useStore(view.$storedId)
+  const { durableId, runtimeBelongsToRoute } = durableStatusTarget(view.kind, pathname, storedSessionId, sessionId)
+  const boundStoredId = useStoreSelector($storedIdByRuntime, map => (sessionId ? (map[sessionId] ?? null) : null))
   // Compression rotation moves the runtime's storedSessionId to `A-next`
   // while the route can still name `A` (another tile may own focus). Same
   // lineage is the same conversation: keeping the runtime authoritative here
@@ -71,20 +177,66 @@ export function useDurableStatusItems(sessionId: null | string, target: DurableS
       (boundStoredId === durableId || lineageAliases(durableId, $sessions.get()).includes(boundStoredId))
     )
   )
-  const ownsRuntime = runtimeBelongsToRoute && (boundStoredId === null || sameStoredConversation)
-  const items = useMemo(
-    () =>
-      mergeStatusItems(ownsRuntime ? runtimeItems : [], durableItems, {
-        runtimeReconciled: ownsRuntime && runtimeSettled,
-        storedBound: Boolean(durableId && sameStoredConversation)
-      }),
-    [durableId, durableItems, ownsRuntime, runtimeItems, runtimeSettled, sameStoredConversation]
+  const routedId = view.kind === 'primary' ? routeSessionId(pathname) : null
+  const selectedContinuation = useStoreSelector($sessions, sessions =>
+    Boolean(
+      !runtimeBelongsToRoute &&
+      sameStoredConversation &&
+      routedId &&
+      storedSessionId &&
+      lineageAliases(routedId, sessions).includes(storedSessionId)
+    )
   )
+  const sameVisitRuntime = useStoresSelector([$sessions, $sessionResumeRequest, $resumeVisit], () => {
+    if (!runtimeBelongsToRoute || !boundStoredId || sameStoredConversation || !routedId) {
+      return false
+    }
+
+    const active = activePopoutVisit(routedId, search, sessionId)
+
+    return Boolean(active?.sameRuntime && active.inLineage)
+  })
+  const bound =
+    selectedContinuation || (runtimeBelongsToRoute && (!boundStoredId || sameStoredConversation || sameVisitRuntime))
+  const id = useStatusRuntime(bound ? sessionId : null, routedId, search)
+  const actionSessionId = bound ? id : null
+  const previewTodos = useStoreSelector($todosBySession, map => Boolean(!bound && id && todoListActive(map[id] ?? [])))
+  const previewGoal = useStoresSelector([$sessionControlBySession, $goalsBySession], () =>
+    Boolean(!bound && id && hasActiveGoal(id))
+  )
+  const displaySessionId = previewTodos || previewGoal ? id : actionSessionId
 
   return {
-    actionSessionId: ownsRuntime ? sessionId : null,
+    actionSessionId,
+    displaySessionId,
+    durableId,
+    previewTodos,
+    storedBound: sameStoredConversation,
+    storedSessionId
+  }
+}
+
+/** Live rows take over wholesale on bind, even if the new slice is empty. */
+export function useDurableStatusItems(binding: StatusBinding) {
+  const { actionSessionId, displaySessionId, durableId, previewTodos, storedBound } = binding
+  const runtimeItems = useSessionSlice($statusItemsBySession, displaySessionId)
+  const durableItems = useSessionSlice($durableStatusItemsByStoredSession, durableId)
+  const runtimeSettled = useStoreSelector($backgroundSettledAtByRuntime, map =>
+    Boolean(actionSessionId && map[actionSessionId] !== undefined)
+  )
+  const items = useMemo(() => {
+    const rows = actionSessionId
+      ? runtimeItems
+      : runtimeItems.filter(
+          item => (item.type === 'goal' && item.goalStatus !== 'done') || (item.type === 'todo' && previewTodos)
+        )
+
+    return mergeStatusItems(rows, durableItems, { runtimeReconciled: runtimeSettled, storedBound })
+  }, [actionSessionId, durableItems, previewTodos, runtimeItems, runtimeSettled, storedBound])
+
+  return {
     items,
-    seededSubagents: !ownsRuntime || !runtimeItems.some(item => item.type === 'subagent')
+    seededSubagents: !actionSessionId || !runtimeItems.some(item => item.type === 'subagent')
   }
 }
 

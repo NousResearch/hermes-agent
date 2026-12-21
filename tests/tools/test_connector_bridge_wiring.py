@@ -546,7 +546,7 @@ def test_execute_falls_back_once_for_literal_slug_without_touching_siblings(monk
         def __init__(self):
             self.calls = []
 
-        def execute(self, planned):
+        def execute(self, planned, *, before_send=None, traces=None):
             self.calls.append([plan.tool for plan in planned])
             (plan,) = planned
             if plan.tool == "GRANOLA_FETCH_NOTES":
@@ -578,7 +578,7 @@ def test_execute_falls_back_once_for_literal_slug_without_touching_siblings(monk
 @pytest.mark.parametrize("fail_at", ["GRANOLA_FETCH_NOTES", "FETCH_NOTES"])
 def test_execute_transport_failure_degrades_only_the_failing_entry(monkeypatch, fail_at):
     class FakeClient:
-        def execute(self, planned):
+        def execute(self, planned, *, before_send=None, traces=None):
             (plan,) = planned
             if plan.tool == fail_at:
                 raise RuntimeError("transport failed")

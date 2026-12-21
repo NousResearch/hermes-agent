@@ -20,6 +20,7 @@ from urllib3.exceptions import MaxRetryError, NewConnectionError, ProxyError as 
 from pydantic import ValidationError
 
 from agent.redact import redact_sensitive_text
+from agent.retry_utils import parse_retry_after_seconds
 from utils.url_safety import SSRFConnectionBlocked, create_ssrf_safe_client
 from tools.connectors.gateway import wire
 from tools.connectors.gateway.config import load_config, session_platform
@@ -29,6 +30,7 @@ from tools.connectors.gateway.errors import (
     GatewayUnavailable,
     SendRefused,
     ToolGatewayError,
+    mark_after_gateway_answer,
     parse_gateway_error,
     refuse_fresh_request,
 )
@@ -190,7 +192,11 @@ class _Attempts:
         fill with that one failure. A :class:`ToolGatewayError` happens at a known point of the
         lifecycle: the transmissions before it, plus the last one when no answer to it could be read.
         Any other exception (a guard or header provider that broke) may come from any point, so every
-        transmission sent counts."""
+        transmission sent counts. A request any transmission of which was answered (a rejected
+        single-call form before the legacy request) keeps that answer, however the rest failed (no
+        origin left for the legacy request): :func:`mark_after_gateway_answer`."""
+        if self.statuses:
+            mark_after_gateway_answer(exc)
         typed = isinstance(exc, ToolGatewayError)
         for trace in traces:
             trace.earlier_may_have_run = self.uncertain_before_last if typed else self.maybe_ran
@@ -570,10 +576,10 @@ class ConnectorClient:
                 parsed = self._checked(wire.ConnectorExecuteSingleResponse, reply, "connector execute result", attempts)
                 return _result_dict(parsed.result)
             headers = getattr(response, "headers", None)
-            failure = _call_failure(payload)
-            code = failure.code if failure else parse_gateway_error(status, payload, headers).code
-            log_connector_outcome(_EXECUTE_ROUTE, status, code=code,
-                                  request_id=(failure.request_id if failure else None) or request_id, call=self._call)
+            # The call's own failure entry, else the route's error: parsed once, for the log and the raise.
+            reason = _call_failure(payload) or parse_gateway_error(status, payload, headers)
+            log_connector_outcome(_EXECUTE_ROUTE, status, code=reason.code,
+                                  request_id=reason.request_id or request_id, call=self._call)
             if status == 400 and _rejects_single_call_form(payload):
                 return None
             wait = _retry_wait(status, headers) if attempt < _MAX_RETRIES else None
@@ -582,11 +588,10 @@ class ConnectorClient:
                 if wait:
                     self._sleep(wait)
                 continue
-            if failure is None:
-                error = parse_gateway_error(status, payload, headers)
-                attempts.concluded(wire.failure_settles_call(error.code, None, status))
-                raise error
-            return {"data": None, "error": _error_dict(failure, status=status, request_id=request_id)}
+            if isinstance(reason, ToolGatewayError):
+                attempts.concluded(wire.failure_settles_call(reason.code, None, status))
+                raise reason
+            return {"data": None, "error": _error_dict(reason, status=status, request_id=request_id)}
         raise attempts.failure("connector execute retries exhausted")
 
     def _execute_legacy(
@@ -897,20 +902,29 @@ def _rejects_single_call_form(payload: Any) -> bool:
 def _retry_wait(status: int, headers: Optional[Mapping[str, Any]]) -> Optional[float]:
     """Seconds to wait before the one retry, or ``None`` when this status is not retried.
 
-    A 429 is retried only when the gateway names a wait, and only a short one; a longer wait goes back
-    to the model as the call's error instead of holding the turn."""
+    A 429 is retried only when the gateway names a wait (seconds or an HTTP date, in either header
+    casing: :func:`~agent.retry_utils.parse_retry_after_seconds`), and only a short one; a longer,
+    negative or unreadable wait goes back to the model as the call's error instead of holding the turn."""
     if status in _RETRY_ONCE_STATUSES:
         return 0.0
     if status != 429:
         return None
-    raw = (headers or {}).get("Retry-After")
-    if raw is None:
+    wait = parse_retry_after_seconds(headers)
+    if wait is None or wait > _MAX_RETRY_AFTER_SECONDS or _negative_delay(headers):
         return None
+    return wait
+
+
+def _negative_delay(headers: Optional[Mapping[str, Any]]) -> bool:
+    """A numeric ``Retry-After`` below zero, which the shared parser clamps to an immediate retry."""
+    raw = next((value for key in ("Retry-After", "retry-after") if (value := (headers or {}).get(key)) is not None),
+               None)
+    if not isinstance(raw, (str, int, float)):
+        return False
     try:
-        wait = float(raw)
-    except (TypeError, ValueError):
-        return None
-    return wait if 0 <= wait <= _MAX_RETRY_AFTER_SECONDS else None
+        return float(raw) < 0
+    except (ValueError, OverflowError):
+        return False
 
 
 def _safe_json(response: Any) -> Any:

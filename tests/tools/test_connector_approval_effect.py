@@ -165,7 +165,6 @@ def test_chat_sends_a_scheduled_or_edited_message_and_reads_nothing_it_lists(too
     assert (effect.action if effect else None) == action
 
 
-
 def test_a_grant_as_one_account_does_not_cover_the_next_account():
     cards = []
     _remember(_SEND, {}, "a@example.com")
@@ -524,7 +523,6 @@ def test_an_account_change_from_any_surface_forgets_the_last_account(change, mon
     assert effects.effect_summary(_SEND, _ANA).account is None
 
 
-
 @pytest.mark.parametrize(("tool", "args"), [
     (_OUTLOOK_SEND, {"to_email": "ana@example.com", "cc_emails": ["ben@example.com"],
                      "bcc_emails": ["cy@example.com"], "subject": "Q3", "body": "hi"}),
@@ -565,7 +563,6 @@ def test_a_reviewed_draft_write_is_undoable_with_or_without_its_vendor_prefix(to
     _remember(tool, {}, "me@example.com")
     effect = effects.effect_summary(tool, {"to": "ana@example.com", "to_recipients": ["ana@example.com"]})
     assert (effect.action, effect.reversible, effect.reusable) == ("draft", True, True)
-
 
 
 @pytest.mark.parametrize(("tool", "args", "key", "value"), [
@@ -659,13 +656,18 @@ def test_a_call_nobody_approved_is_not_refused_as_changed_after_approval(monkeyp
     assert result == '{"response": "ok"}' and ran == [{"thread_id": "t2"}]
 
 
-def test_a_call_started_before_an_account_change_cannot_restore_the_old_account():
+@pytest.mark.parametrize(("forgotten", "tool", "args"), [
+    ("gmail", _SEND, _ANA),
+    ("OUTLOOK", _OUTLOOK_SEND, {}),  # the forget names the connector in another case
+], ids=["same-case", "uppercase-forget"])
+def test_a_call_started_before_a_forget_cannot_restore_the_old_account(forgotten, tool, args):
+    """A report from a call started before the forget of its record is discarded; a newer report stands."""
     started = effects.account_report_order()
-    effects.forget_accounts(["gmail"])
-    effects.remember_account(_SEND, {}, "old@example.com", started)
-    assert effects.effect_summary(_SEND, _ANA).account is None
-    _remember(_SEND, {}, "new@example.com")
-    assert effects.effect_summary(_SEND, _ANA).account == "new@example.com"
+    effects.forget_accounts([forgotten])
+    effects.remember_account(tool, {}, "old@example.com", started)
+    assert effects.effect_summary(tool, args).account is None
+    _remember(tool, {}, "new@example.com")
+    assert effects.effect_summary(tool, args).account == "new@example.com"
 
 
 def test_an_account_change_forgets_again_when_it_settles(monkeypatch):
@@ -916,12 +918,3 @@ def test_an_older_dispatch_answering_last_keeps_the_newer_dispatchs_account(monk
     older = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, {"to_email": "ana@example.com"}, "older"))
     assert older == {"response": {"id": "m1"}, "account": _C} and not wire.outcomes
     assert _recorded() == kept and seen["card"].account_current() is card_holds
-
-
-def test_a_forget_of_the_same_record_discards_a_report_from_before_it():
-    started = effects.account_report_order()
-    effects.forget_accounts(["OUTLOOK"])
-    effects.remember_account(_OUTLOOK_SEND, {}, "old@example.com", started)
-    assert _recorded() is None
-    _remember(_OUTLOOK_SEND, {}, "new@example.com")
-    assert _recorded() == "new@example.com"

@@ -32,7 +32,7 @@ from hermes_cli.config_worker_save import ABSENT as _ABSENT
 from hermes_cli.config_strict_read import require_readable_strict_config
 from approval import context as approval_context
 from approval.allowlist_file import allowlist_of, roll_back_allowlist
-from approval.boundary import boundary_facts, host_cwd as boundary_host_cwd  # the latter re-exported for terminal_tool
+from approval.boundary import boundary_facts
 from approval.context import (
     _get_session_platform, _is_cron_approval_context,
     _is_gateway_approval_context, _is_interactive_cli, _is_single_query_approval_context,

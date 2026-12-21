@@ -22,6 +22,7 @@ def _plan(timeout: float = 0.05) -> SimpleNamespace:
         env_type="local",
         effective_task_id="pre-guard-deadline-test",
         cwd="/tmp",
+        host_cwd=None,  # _ExecutionPlan always carries it; the guards run with it pinned for the card
         effective_timeout=timeout,
         promoted_from_foreground_timeout=None,
     )

@@ -142,12 +142,13 @@ def _container_profile() -> str:
     return session or home_profile_name()
 
 
+from approval.boundary import host_cwd as boundary_host_cwd
 from approval.context import get_current_session_key
 from gateway.session_context import get_session_env
 from utils import is_truthy_value
 from approval.gate import (
     check_all_command_guards as _check_all_guards_impl,
-    check_preconfirmed_command_guards as _check_preconfirmed_guards, boundary_host_cwd,
+    check_preconfirmed_command_guards as _check_preconfirmed_guards,
 )
 
 
@@ -1773,8 +1774,7 @@ def terminal_tool(
             session_key = get_current_session_key(default="") or (task_id or "")
             cwd_key = session_cwd_key(task_id)
             _bounded_pre_exec_block(command, env=env, plan=plan, workdir=workdir, session_key=cwd_key)
-            # Pre-exec checks (floors + dangerous commands; force skips approval, never the floor); the card's cwd bind is this task's.
-            with boundary_host_cwd(plan.host_cwd):
+            with boundary_host_cwd(plan.host_cwd):  # pre-exec floors + dangerous commands; force skips approval only
                 verdict = _run_approval_guards(command, env_type, plan.config, force=force)
             if env is None:  # the stand-in had no backend to read a script the command names from; read it now
                 env = _acquire_env(plan, task_id)

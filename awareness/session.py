@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import uuid
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterator, Optional
@@ -235,8 +236,10 @@ def post_to_main_chat(store: Any, text: str, *, headline: str, source: str, reas
     # retry goes there while it exists, so a title moved in between never doubles the post.
     binding = {}
     if post_id:
-        binding = {"target": bound or None, "pin": lambda chat: queue.pin_post_target(post_id, chat, expected=bound),
-                   "unpin": lambda chat: queue.unpin_post_target(post_id, chat)}
+        attempt = uuid.uuid4().hex  # only this attempt may release a binding it acquires
+        binding = {"target": bound or None,
+                   "pin": lambda chat: queue.bind_post_target(post_id, chat, expected=bound, attempt=attempt),
+                   "unpin": lambda chat: queue.unbind_post_target(post_id, chat, attempt)}
     error, chat_id = post_to_bot_chat(home, text, request_id=f"awareness-post:{post_id}" if post_id else None,
                                       before_post=lambda chat: mark_awareness_chat(store, chat), **binding)
     if error is not None:

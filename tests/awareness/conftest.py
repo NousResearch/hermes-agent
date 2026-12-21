@@ -50,7 +50,7 @@ class MainChat:
             chat_id = str(store.lineage.tip(row.session_id) or row.session_id)
             if before_post is not None:
                 before_post(chat_id)
-            if not sticky and pin is not None and not pin(row.session_id):
+            if pin is not None and not pin(row.session_id):
                 return "the post is bound to another chat by a concurrent attempt", chat_id
             # The admission identity is the chat's route plus the id: only the same chat replays it.
             identity = (row.session_id, request_id)

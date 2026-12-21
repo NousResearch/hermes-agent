@@ -296,17 +296,22 @@ def _waiting_post(text):
         return conn.execute('SELECT post_id FROM awareness_posts WHERE text = ?', (text,)).fetchone()[0]
 
 
-def _admitting(authority, monkeypatch, gate=None):
+def _admitting(authority, monkeypatch, gate=None, refuse=()):
     """The owner's admission (``route_wake_identity`` replay dedupe) on the fixture runner, which has no
-    delivery route: ``created`` gets ``(chat, created)`` per commit. The first one waits for *gate*."""
+    delivery route: ``created`` gets ``(chat, created)`` per commit. The first one waits for *gate*;
+    the calls numbered in *refuse* (from 1) are refused, admitting nothing."""
     import json
 
     from gateway import session_automation
+    from persistence.core.errors import AuthorityRefusal
 
-    store, created, first = authority.persistence, [], [gate]
+    store, created, calls = authority.persistence, [], []
 
     async def admit_route_wake(runner, adapter, source, text, kind, metadata, request_id=None):
-        if first and first.pop() is not None:
+        calls.append(source.chat_id)
+        if len(calls) in refuse:
+            raise AuthorityRefusal('admission_conflict')
+        if len(calls) == 1 and gate is not None:
             await gate.wait()
         _row, fresh = store.admissions.admit(epoch=authority.epoch, principal_id='cron', session_id=source.chat_id,
                                              request_id=json.dumps([kind, 'route', request_id]), payload={'text': text})
@@ -318,11 +323,14 @@ def _admitting(authority, monkeypatch, gate=None):
 
 
 @pytest.mark.asyncio
-async def test_a_late_admission_and_its_retry_stay_on_one_chat_when_the_title_moves(authority, monkeypatch):
+@pytest.mark.parametrize('refused_between', [False, True], ids=['retry', 'refused-retry-then-retry'])
+async def test_a_late_admission_and_its_retry_stay_on_one_chat_when_the_title_moves(authority, monkeypatch,
+                                                                                     refused_between):
     """The owner's answer times out while the post's admission is still pending (not cancelled, nothing
     visible yet), then the canonical title moves off that chat. The retry goes to the chat the post was
     bound to just before submitting; the late commit there replays it: one message, no new Bot Chat,
-    one Inbox row on the original chat."""
+    one Inbox row on the original chat. A retry refused in between (before the title moved) inherited
+    that binding, so its refusal never releases it: the earlier attempt's outcome is still unknown."""
     import asyncio
 
     from cron.inbox_messages import list_messages
@@ -334,7 +342,7 @@ async def test_a_late_admission_and_its_retry_stay_on_one_chat_when_the_title_mo
     from awareness.session import post_to_main_chat
 
     gate = asyncio.Event()
-    created = _admitting(authority, monkeypatch, gate)
+    created = _admitting(authority, monkeypatch, gate, refuse={2} if refused_between else ())
     monkeypatch.setattr(session_cron, 'DELIVERY_ANSWER_SECONDS', 0.5, raising=False)
     store = authority.persistence
     home = authority_persistence(authority).scope.profile_dir
@@ -348,6 +356,9 @@ async def test_a_late_admission_and_its_retry_stay_on_one_chat_when_the_title_mo
         error = await asyncio.to_thread(post)
         chat = queue.post_target(pid)
         assert error and 'not confirmed' in error and chat and created == []  # pending, not visible
+        if refused_between:
+            assert 'not confirmed' in await asyncio.to_thread(post)
+            assert queue.post_target(pid) == chat and created == []  # inherited: still bound
         assert store.sessions.retitle_canonical_bot_chat(chat, f'Bot Chat (telegram {chat})')
         assert await asyncio.to_thread(post) is None
         gate.set()
@@ -362,19 +373,111 @@ async def test_a_late_admission_and_its_retry_stay_on_one_chat_when_the_title_mo
         unbind_owner(authority)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize('case', ['refused', 'deleted', 'before-submit', 'concurrent'])
-async def test_only_a_known_outcome_lets_a_post_leave_its_bound_chat(authority, monkeypatch, case):
-    """A definitive refusal unbinds the post, so after the title moved its retry lands in the Bot Chat
-    as it is now; a bound chat that was deleted is resolved afresh and the post bound again; a failure
-    before submitting never binds; another attempt's binding is never overwritten (nothing is posted)."""
+async def _refusing(*args, **kw):
+    from persistence.core.errors import AuthorityRefusal
+
+    raise AuthorityRefusal('admission_conflict')
+
+
+def _bound(pid):
+    from awareness import queue
+
+    with queue.transaction() as conn:
+        return conn.execute('SELECT chat_id FROM awareness_posts WHERE post_id = ?', (pid,)).fetchone()[0]
+
+
+# Each case sets the post up and returns True when its retry must then land in the Bot Chat as it is now
+# (bound to it afresh); False when the case already asserted its outcome.
+
+async def _refused_first_attempt(authority, monkeypatch, pid, post, created):
+    """The first attempt (which acquired the binding) refused outright: it releases it."""
     import asyncio
 
     from gateway import session_automation
-    from gateway.session_cron import bind_owner, unbind_owner
-    from persistence.core.errors import AuthorityRefusal
+    from awareness import queue
+
+    real = session_automation.admit_route_wake
+
+    async def refuse_once(*args, **kw):
+        monkeypatch.setattr(session_automation, 'admit_route_wake', real)
+        await _refusing()
+
+    monkeypatch.setattr(session_automation, 'admit_route_wake', refuse_once)
+    assert await asyncio.to_thread(post)
+    old = authority.persistence.sessions.get_by_title('Bot Chat').session_id
+    assert queue.post_target(pid) == '' and created == []
+    assert authority.persistence.sessions.retitle_canonical_bot_chat(old, f'Bot Chat (telegram {old})')
+    return True
+
+
+async def _deleted_chat(authority, monkeypatch, pid, post, created):
+    from awareness import queue
+
+    assert queue.bind_post_target(pid, 'a-deleted-chat', expected='', attempt='earlier') == 'acquired'
+    return True
+
+
+async def _failed_before_submit(authority, monkeypatch, pid, post, created):
+    import asyncio
 
     from awareness import queue, session
+
+    def refuse_mark(store, chat):
+        raise OSError('disk full')
+
+    monkeypatch.setattr(session, 'mark_awareness_chat', refuse_mark)
+    assert 'could not be prepared' in await asyncio.to_thread(post)
+    assert queue.post_target(pid) == '' and created == []
+    return False
+
+
+async def _bound_elsewhere_concurrently(authority, monkeypatch, pid, post, created):
+    import asyncio
+
+    from awareness import queue
+
+    monkeypatch.setattr(queue, 'post_target', lambda post_id: '')  # read before the other's binding
+    assert queue.bind_post_target(pid, 'another-attempts-chat', expected='', attempt='other') == 'acquired'
+    assert 'bound to another chat' in await asyncio.to_thread(post)
+    assert _bound(pid) == 'another-attempts-chat' and created == []
+    return False
+
+
+async def _bound_to_the_same_chat_concurrently(authority, monkeypatch, pid, post, created):
+    """Found already bound to its own chat by a concurrent attempt: shared, not owned. Its refusal
+    releases nothing, and the other attempt can no longer release it either."""
+    import asyncio
+
+    from gateway import session_automation
+    from gateway.session_cron import _canonical_bot_chat_tip
+    from awareness import queue
+
+    chat = await _canonical_bot_chat_tip(authority)
+    assert queue.bind_post_target(pid, chat, expected='', attempt='other') == 'acquired'
+    monkeypatch.setattr(queue, 'post_target', lambda post_id: '')  # read before the other's binding
+    monkeypatch.setattr(session_automation, 'admit_route_wake', _refusing)
+    assert 'not confirmed' in await asyncio.to_thread(post)
+    queue.unbind_post_target(pid, chat, 'other')  # the other attempt's own refusal, afterwards
+    assert _bound(pid) == chat and created == []
+    return False
+
+
+_BINDING_CASES = {'refused': _refused_first_attempt, 'deleted': _deleted_chat, 'before-submit': _failed_before_submit,
+                  'concurrent': _bound_elsewhere_concurrently, 'same-target': _bound_to_the_same_chat_concurrently}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', list(_BINDING_CASES))
+async def test_only_a_known_outcome_lets_a_post_leave_its_bound_chat(authority, monkeypatch, case):
+    """A definitive refusal of the attempt that bound the post unbinds it, so after the title moved its
+    retry lands in the Bot Chat as it is now; a bound chat that was deleted is resolved afresh and the
+    post bound again; a failure before submitting never binds; another attempt's binding is never
+    overwritten (nothing is posted), and one found on the same chat is shared, never released."""
+    import asyncio
+
+    from gateway.session_cron import bind_owner, unbind_owner
+
+    from awareness import queue
     from awareness.session import post_to_main_chat
 
     created = _admitting(authority, monkeypatch)
@@ -386,38 +489,9 @@ async def test_only_a_known_outcome_lets_a_post_leave_its_bound_chat(authority, 
 
     bind_owner(authority)
     try:
-        if case == 'refused':
-            real = session_automation.admit_route_wake
-
-            async def refuse_once(*args, **kw):
-                monkeypatch.setattr(session_automation, 'admit_route_wake', real)
-                raise AuthorityRefusal('admission_conflict')
-
-            monkeypatch.setattr(session_automation, 'admit_route_wake', refuse_once)
-            assert await asyncio.to_thread(post)
-            old = (await asyncio.to_thread(store.sessions.get_by_title, 'Bot Chat')).session_id
-            assert queue.post_target(pid) == '' and created == []
-            assert store.sessions.retitle_canonical_bot_chat(old, f'Bot Chat (telegram {old})')
-        elif case == 'deleted':
-            assert queue.pin_post_target(pid, 'a-deleted-chat')
-        elif case == 'before-submit':
-            def refuse_mark(store, chat):
-                raise OSError('disk full')
-
-            monkeypatch.setattr(session, 'mark_awareness_chat', refuse_mark)
-            assert 'could not be prepared' in await asyncio.to_thread(post)
-            assert queue.post_target(pid) == '' and created == []
-            return
-        else:
-            monkeypatch.setattr(queue, 'post_target', lambda post_id: '')  # read before the other's binding
-            assert queue.pin_post_target(pid, 'another-attempts-chat')
-            assert 'bound to another chat' in await asyncio.to_thread(post)
-            with queue.transaction() as conn:
-                bound = conn.execute('SELECT chat_id FROM awareness_posts WHERE post_id = ?', (pid,)).fetchone()[0]
-            assert bound == 'another-attempts-chat' and created == []
-            return
-        assert await asyncio.to_thread(post) is None
-        fresh = store.sessions.get_by_title('Bot Chat').session_id
-        assert queue.post_target(pid) == fresh and created == [(fresh, True)]
+        if await _BINDING_CASES[case](authority, monkeypatch, pid, post, created):
+            assert await asyncio.to_thread(post) is None
+            fresh = store.sessions.get_by_title('Bot Chat').session_id
+            assert queue.post_target(pid) == fresh and created == [(fresh, True)]
     finally:
         unbind_owner(authority)

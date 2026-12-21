@@ -1,7 +1,7 @@
 """GPT-Live voice chat mode: the full-duplex voice frontend that delegates to Hermes.
 
 ``voice.voice_chat_mode: gpt-live`` replaces the chained STT → turn → TTS loop with ONE
-full-duplex voice model (OpenAI ``gpt-live-1.1``) that owns the microphone and the speaker and
+full-duplex voice model (OpenAI GPT-Live) that owns the microphone and the speaker and
 delegates every real request to Hermes as its *client-delegation* backend. Hermes stays the
 agent: whatever model/provider the session has selected answers, with the full toolset.
 
@@ -66,7 +66,13 @@ from tools import managed_tool_gateway, tool_backend_helpers
 
 logger = logging.getLogger(__name__)
 
+# The model a call runs when ``voice.gpt_live.model`` is unset, per credential: an OpenAI key keeps
+# gpt-live-1.1, Nous credits run gpt-live-1.2 (same audio price; the gateway refuses its video), and
+# the ChatGPT sign-in always sends ``CHATGPT_LIVE_MODEL``. A set model wins on the key and on Nous.
 DEFAULT_LIVE_MODEL = "gpt-live-1.1"
+NOUS_LIVE_MODEL = "gpt-live-1.2"
+# Suggestions for the model field (free text stays allowed): newest first, gpt-live-1 is deprecated.
+GPT_LIVE_MODELS = ("gpt-live-1.2", "gpt-live-1.1", "gpt-live-1")
 DEFAULT_LIVE_VOICE = "cedar"
 DEFAULT_LIVE_BASE_URL = "https://api.openai.com/v1"
 # Voices the vendor lists for GPT-Live (live-conversations guide) plus the realtime defaults it
@@ -212,6 +218,14 @@ def _resolve_credentials(live: dict[str, Any], *, read_only: bool = False) -> _C
     return _Credentials(preference, live_auth.ordered(preference, sign_in, key, nous.credential), sign_in, key, nous)
 
 
+def live_model(live: dict[str, Any], kind: Optional[str]) -> str:
+    """The model a call on a credential of *kind* sends (``live_auth.KIND_*``; None = the key's)."""
+    if kind == live_auth.KIND_SUBSCRIPTION:
+        return CHATGPT_LIVE_MODEL
+    return str(live.get("model") or "").strip() or (NOUS_LIVE_MODEL if kind == live_auth.KIND_NOUS
+                                                      else DEFAULT_LIVE_MODEL)
+
+
 def _chatgpt_voice(live: dict[str, Any]) -> str:
     """The configured voice when the ChatGPT catalog has it, else ``""`` (the vendor default)."""
     voice = str(live.get("voice") or "").strip().lower()
@@ -238,18 +252,18 @@ def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
                                   creds.nous.credential),
         # "refresh": an expired Nous login the next call refreshes; "ready": a verified one.
         "nous_login": ("refresh" if creds.nous.refresh else "ready") if creds.nous.credential else None,
-        "model": CHATGPT_LIVE_MODEL if subscription else str(live.get("model") or DEFAULT_LIVE_MODEL),
+        "model": live_model(live, first),
         "voice": _chatgpt_voice(live) if subscription else str(live.get("voice") or DEFAULT_LIVE_VOICE),
     }
 
 
-def build_session_config(history: Optional[list] = None) -> dict[str, Any]:
-    """The ``session`` object for ``POST /v1/live/sessions`` (client delegation, WebRTC — the
-    transport negotiates the audio format, so none is set)."""
+def build_session_config(history: Optional[list] = None, kind: Optional[str] = None) -> dict[str, Any]:
+    """The ``session`` object for ``POST /v1/live/sessions`` on a credential of *kind* (client
+    delegation, WebRTC — the transport negotiates the audio format, so none is set)."""
     voice = voice_section()
     live = _live_section(voice)
     config: dict[str, Any] = {
-        "model": str(live.get("model") or DEFAULT_LIVE_MODEL),
+        "model": live_model(live, kind),
         "instructions": live_instructions(live, voice),
         "audio": {"output": {"voice": str(live.get("voice") or DEFAULT_LIVE_VOICE)}},
         "delegation": {"type": "client"},
@@ -262,8 +276,7 @@ def build_session_config(history: Optional[list] = None) -> dict[str, Any]:
 def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list], timeout_s: float) -> dict[str, Any]:
     """The subscription call: a JSON offer in, the SDP answer as the body, the call id in
     ``Location`` (``/v1/live/rtc_…``). Returned in the API's ``/live/sessions`` shape."""
-    session = build_session_config(history)
-    session["model"] = CHATGPT_LIVE_MODEL
+    session = build_session_config(history, cred.kind)
     voice = _chatgpt_voice(_live_section())
     if voice:
         session["audio"]["output"]["voice"] = voice
@@ -290,7 +303,7 @@ def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list],
 
 def _api_session(cred: LiveCredential, sdp_offer: str, history: Optional[list], timeout_s: float) -> dict[str, Any]:
     body = json.dumps({
-        "session": build_session_config(history),
+        "session": build_session_config(history, cred.kind),
         "transport": {"type": "webrtc", "sdp": sdp_offer},
     }).encode("utf-8")
     req = urllib.request.Request(

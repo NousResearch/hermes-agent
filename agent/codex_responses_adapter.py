@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Ty
 from agent.message_sanitization import coerce_tool_name, deterministic_call_id
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
 from hermes_cli.route_identity import normalize_route_base_url
+from session_rules.checkpoints import has_compaction_checkpoint, is_usable_checkpoint
 from session_rules.turns import _SUMMARY_END_MARKER, is_compaction_summary_message
 
 logger = logging.getLogger(__name__)
@@ -649,7 +650,9 @@ def _replay_reasoning_items(
         if not (isinstance(ri, dict) and ri.get("encrypted_content")):
             continue
         item_id = ri.get("id")
-        if (item_id and item_id in seen_item_ids) or (ri.get("type") == "compaction" and not native_compaction_eligible):
+        if (item_id and item_id in seen_item_ids) or (
+            ri.get("type") == "compaction" and (not native_compaction_eligible or not is_usable_checkpoint(ri))
+        ):
             continue
         item_issuer = _canonical_issuer_kind(ri.get("_issuer_kind"))
         item_model = ri.get("_issuer_model")
@@ -1067,7 +1070,6 @@ def has_replayable_native_compaction_checkpoint(
     items = native_responses_replay_items(native_replay_route(agent), messages)
     if items is None:
         return False
-    from agent.native_compaction import has_compaction_checkpoint
     return has_compaction_checkpoint(items)
 
 
@@ -1145,7 +1147,7 @@ def _preflight_encrypted(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> 
     if not _nonempty_str(encrypted):
         return None
     if item["type"] == "compaction":
-        return {"type": "compaction", "encrypted_content": encrypted}
+        return {"type": "compaction", "encrypted_content": encrypted} if is_usable_checkpoint(item) else None
     # ``id`` is used only for local dedup and NOT forwarded (store=False → server-side 404).
     item_id = item.get("id")
     if _nonempty_str(item_id):
@@ -1528,6 +1530,8 @@ def _capture_encrypted_item(
     if not _nonempty_str(encrypted):
         return None
     raw_item: dict[str, Any] = {"type": item_type, "encrypted_content": encrypted}
+    if item_type == "compaction" and not is_usable_checkpoint(raw_item):
+        return None
     if issuer_kind:
         raw_item["_issuer_kind"] = issuer_kind
     if issuer_model:

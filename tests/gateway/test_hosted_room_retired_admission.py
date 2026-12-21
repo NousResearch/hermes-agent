@@ -86,6 +86,33 @@ def test_a_deferred_turn_s_queued_input_is_refused_and_the_next_turn_runs(hosted
     assert claimed and claimed[-1] == 'second ask'
 
 
+def test_an_indeterminate_attempt_s_queued_input_is_refused_and_the_room_can_retry(hosted_owner, monkeypatch):
+    """#150885: a new driver lease marked the attempt lost (``indeterminate``) while its input still sat
+    queued here. It can never run at that generation (execute needs ``running``; a Retry starts a new
+    generation), so pausing behind it stranded the member and kept the room's Retry refusing for good."""
+    from gateway import hosted_room_driver as tasks
+    authority, loop, _, _ = hosted_owner
+    service, rpc, stale, lease = _queued_member_turn(hosted_owner, monkeypatch, 'stale', 'first ask')
+    later, store = time.time() + 121, authority_persistence(authority)
+    recovered = tasks.acquire_lease(store, placement='profile', room_id='room', gateway_id=lease.gateway_id,
+        authority_epoch=1, process_generation='after', ttl_seconds=120, clock=lambda: later)
+    tasks.recover_room(store, recovered, placement='profile', clock=lambda: later)
+    assert tasks.get_task(store, stale, placement='profile')['status'] == 'indeterminate'
+    tasks.release_lease(store, recovered, placement='profile', clock=lambda: later)
+
+    async def drain():
+        await authority._claim_with_retry(rpc.ref, authority.sessions[rpc.ref.session_id])
+    asyncio.run_coroutine_threadsafe(drain(), loop).result(10)
+
+    rows = {r['payload']['text']: (r['status'], r['outcome'])
+            for r in _admissions(store, session_id=rpc.ref.session_id, pending_only=False)}
+    assert rows['first ask'] == ('terminal', 'cancelled')
+    # Nothing holds the attempt open any more: the room's Retry requeues it (a new generation)
+    # instead of refusing "the original task attempt is still active".
+    service.runtime.retry_indeterminate(stale)
+    assert tasks.get_task(store, stale, placement='profile')['status'] == 'queued'
+
+
 def test_a_running_turn_s_changed_input_is_still_a_hard_denial(hosted_owner, monkeypatch):
     """Only a retired attempt is refused as moved-on: a live one with altered input stays denied."""
     import pytest
@@ -246,3 +273,24 @@ def test_a_source_s_stale_verdict_crosses_the_owner_socket_and_settles_the_head(
     finally:
         for s in servers:
             asyncio.run_coroutine_threadsafe(s.stop(), loop).result()
+
+
+def test_a_room_cancel_withdraws_the_member_s_queued_input_at_once(hosted_owner, monkeypatch):
+    """#150885: Stop on a deferred turn cancelled the room's task but left its input queued in the
+    member's session until a drain happened to reach it. The cancel now withdraws it there too."""
+    from gateway import hosted_room_driver as tasks
+    authority, _, _, _ = hosted_owner
+    service, rpc, stale, lease = _queued_member_turn(hosted_owner, monkeypatch, 'stale', 'first ask')
+    later, store = time.time() + 121, authority_persistence(authority)
+    recovered = tasks.acquire_lease(store, placement='profile', room_id='room', gateway_id=lease.gateway_id,
+        authority_epoch=1, process_generation='after', ttl_seconds=120, clock=lambda: later)
+    tasks.recover_room(store, recovered, placement='profile', clock=lambda: later)
+    tasks.defer_indeterminate_task(store, stale, recovered, placement='profile', expected_execution_generation=1,
+        expected_cancel_generation=0, reason='member_unavailable', clock=lambda: later)
+    tasks.release_lease(store, recovered, placement='profile', clock=lambda: later)
+    monkeypatch.setattr(service, 'confirm_deferred_stop', lambda room_id, task: True, raising=False)
+    monkeypatch.setattr(service.runtime, 'confirm_deferred_stop', lambda room_id, task: True)
+    assert service.runtime.cancel(stale, cancel_id='stop-1')['status'] == 'cancelled'
+    rows = {r['payload']['text']: (r['status'], r['outcome'])
+            for r in _admissions(store, session_id=rpc.ref.session_id, pending_only=False)}
+    assert rows['first ask'] == ('terminal', 'cancelled'), rows

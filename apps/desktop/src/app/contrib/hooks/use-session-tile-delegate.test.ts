@@ -104,6 +104,51 @@ describe('useSessionTileDelegate resumeTile', () => {
     setSessions([])
   })
 
+  it('keeps a shared runtime another resume already populated when the pane read times out', async () => {
+    const stored = 'shared-painted'
+    const runtime = 'shared-runtime'
+    setSessions([row({ id: stored, profile: 'default' })])
+    const first = Promise.withResolvers<Awaited<ReturnType<typeof getLatestSessionMessages>>>()
+    const late = Promise.withResolvers<Awaited<ReturnType<typeof getLatestSessionMessages>>>()
+    const rpc = Promise.withResolvers<{ session_id: string }>()
+    vi.mocked(getLatestSessionMessages).mockReturnValueOnce(first.promise).mockReturnValueOnce(late.promise)
+    vi.mocked(requestGatewayForProfile).mockClear().mockReturnValueOnce(rpc.promise)
+    const bindings = new Map<string, string>()
+    const states = new Map<string, ClientSessionState>()
+    const updateSessionState = vi.fn((id: string, update: (state: ClientSessionState) => ClientSessionState) => {
+      const state = update(createClientSessionState())
+      states.set(id, { ...state, storedSessionId: stored })
+      bindings.set(stored, id)
+
+      return state
+    })
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef: { current: bindings }, sessionStateByRuntimeIdRef: { current: states }, updateSessionState
+    })
+    const sdk = sessionTileDelegate()!.resumeTile(stored)
+    const pane = sessionTileDelegate()!.resumeTile(stored, { requireTranscript: true })
+    await vi.waitFor(() => expect(getLatestSessionMessages).toHaveBeenCalledTimes(2))
+    rpc.resolve({ session_id: runtime })
+    first.resolve({ session_id: stored, messages: [{ id: 1, role: 'user', content: 'Keep me', timestamp: 1 }] })
+    expect(await sdk).toBe(runtime)
+    late.reject(new Error('timeout after 30000ms'))
+    await expect(pane).resolves.toBe(runtime)
+    expect(requestGatewayForProfile).toHaveBeenCalledTimes(1)
+    expect(updateSessionState).toHaveBeenCalledTimes(1)
+    expect(states.get(runtime)?.messages).toHaveLength(1)
+  })
+
+  it('keeps a painted tile detached when timed-out history would bind an empty runtime', async () => {
+    setSessions([row({ id: 'painted', profile: 'default' })])
+    vi.mocked(getLatestSessionMessages).mockRejectedValueOnce(new Error('timeout after 30000ms'))
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({ session_id: 'empty-runtime' } as never)
+    const updateSessionState = vi.fn()
+
+    renderTile(vi.fn(), { updateSessionState })
+    await expect(sessionTileDelegate()!.resumeTile('painted', { requireTranscript: true })).rejects.toThrow()
+    expect(updateSessionState).not.toHaveBeenCalled()
+  })
+
   it('carries the owning profile into a cold tile resume so it cannot fork profiles', async () => {
     // A tile opens a session owned by another profile. Resuming without the
     // profile lets the gateway fall back to the launch-profile DB and clone the
@@ -182,6 +227,29 @@ describe('useSessionTileDelegate resumeTile', () => {
       profile: 'default'
     })
     expect(ambientRequest).not.toHaveBeenCalled()
+  })
+
+  it('does not paint a previous owner’s warm same-id chat into a new sidebar tile', async () => {
+    const ownerRoute = { connectionId: 'second', profile: 'default' }
+    const cached = {
+      busy: false,
+      messages: [{ id: 'private' }],
+      owner: { connectionId: 'first', profile: 'default' },
+      storedSessionId: 'twin'
+    }
+    $sessionTiles.set([{ ownerRoute, storedSessionId: 'twin' }])
+    vi.mocked(requestGatewayForAgent).mockResolvedValueOnce({ session_id: 'second-runtime' } as never)
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef: { current: new Map([['twin', 'first-runtime']]) },
+      sessionStateByRuntimeIdRef: { current: new Map([['first-runtime', cached]]) }
+    })
+
+    try {
+      expect(await sessionTileDelegate()!.resumeTile('twin')).toBe('second-runtime')
+      expect(getLatestSessionMessages).toHaveBeenCalledWith('twin', ownerRoute)
+    } finally {
+      $sessionTiles.set([])
+    }
   })
 
   it('routes a Bot tile prefetch and resume through its exact connection owner', async () => {

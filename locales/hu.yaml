@@ -8,6 +8,16 @@ approval:
   prompt_smart_deny: "      Választás [o/D]: "
   smart_deny_once_inputs: "o,once,egyszer"
   smart_deny_deny_inputs: "d,deny,elutasít"
+  why:
+    manual: "Azért kérdezzük, mert a jóváhagyás Kézi módban van, és egyetlen mentett jóváhagyás sem fedi ezt ebben a csevegésben vagy profilban. A munkamenet-jóváhagyás csak arra a csevegésre érvényes, ahol megadták."
+    smart_escalated: "Azért kérdezzük, mert az intelligens ellenőrzés önállóan nem tudta jóváhagyni, és egyetlen mentett jóváhagyás sem fedi ebben a csevegésben vagy profilban. A munkamenet-jóváhagyás csak arra a csevegésre érvényes, ahol megadták."
+    smart_denied: "Azért kérdezzük, mert az intelligens ellenőrzés kockázatosnak ítélte, ezért csak egyszeri válasz lehetséges."
+    one_run: "Azért kérdezzük, mert ezt a parancstípust futtatásonként kell jóváhagyni, így mentett jóváhagyás soha nem fedi."
+    partial: "Egy mentett jóváhagyás már fedi ezt: {covered}, de ezt nem: {pending}."
+    near_rule: "A profil mentett `{rule}` szabálya nem illeszkedik pontosan erre a parancsra."
+    chained: "A profil mentett `{rule}` szabálya nem illeszkedhet rá: a mentett parancsszabályok soha nem vonatkoznak shell-operátorokkal összefűzött parancsokra."
+    scope_session: "munkamenet-jóváhagyás, csak ez a csevegés"
+    scope_permanent: "Mindig-jóváhagyás, ez a profil"
   timeout: "      ⏱ Nem érkezett válasz {waited} alatt — a parancs nem futott le. Kérd újra a megismétléshez, vagy növeld a határt: hermes config set approvals.timeout {suggested}"
   allowed_once: "      ✓ Egyszer engedélyezve"
   allowed_session: "      ✓ Engedélyezve ehhez a munkamenethez"
@@ -29,6 +39,7 @@ approval:
     notify_failed: "A jóváhagyási kérést nem sikerült kézbesíteni — a {noun} nem futott le."
     cancelled: "A jóváhagyási kérést visszavonták, vagy el sem jutott hozzád — a {noun} nem futott le."
     blocked: "Felügyelet nélküli munkamenetben ez a {noun} nem engedélyezett — nem futott le."
+    preapproved: "Ez a csevegés csak előre jóváhagyott műveleteket futtat — a(z) {noun} kimaradt."
     default: "Ez a {noun} nem futott le."
   noun:
     command: "parancs"
@@ -594,6 +605,8 @@ gateway:
     no_data: "Ehhez a munkamenethez nincsenek elérhető használati adatok."
     unknown_subcommand: "Ismeretlen /usage alparancs: `{args}`. Próbáld: `/usage` vagy `/usage reset [--force]`."
     reset_wrong_provider: "A félretett limit-visszaállítások csak az openai-codex szolgáltatónál érhetők el. Válts először a `/model` paranccsal."
+    private_only: "🔒 A fiókhasználat (csomag, költés és visszaállítások) csak a tulajdonosnak jelenik meg privát csevegésben. Küldd el nekem a {command} parancsot közvetlen üzenetben a megtekintéséhez."
+    account_unknown: "📈 Fiókhasználat: ismeretlen (a(z) {provider} nem jelentett csomagot, költést vagy visszaállítási időt)."
   credits:
     not_logged_in: "Nincs bejelentkezve a Nous Portalra. Jelentkezz be a kreditegyenleg megtekintéséhez és feltöltéséhez."
   verbose:
@@ -669,6 +682,9 @@ gateway:
     deadline: "Ha {window} alatt nem válaszolsz, NEM fut le."
     not_requester: "Csak {requester} válaszolhat erre a jóváhagyásra."
     not_requester_admins_only: "Erre a jóváhagyásra csak adminisztrátor vagy listázott jóváhagyó válaszolhat."
+    audience_requester: "Válaszolhat: {requester}, egy listázott jóváhagyó vagy egy adminisztrátor."
+    audience_listed: "Válaszolhat: egy listázott jóváhagyó vagy egy adminisztrátor."
+    audience_reviewer: "Jóváhagyhat: egy listázott jóváhagyó vagy egy adminisztrátor. Elutasítani itt bárki tudja."
     text_choice_once: "Válaszolj `{prefix}approve` az egyszeri futtatáshoz"
     text_choice_session: "`{prefix}approve session` a minta engedélyezéséhez a munkamenet hátralévő részére"
     text_choice_always: "`{prefix}approve always` a végleges engedélyezéshez"

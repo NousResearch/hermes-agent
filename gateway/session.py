@@ -17,7 +17,7 @@ from typing import Dict, List, Optional, Any
 from .config import Platform, GatewayConfig, HomeChannel
 from .whatsapp_identity import canonical_whatsapp_identifier
 from gateway.session_detached import detached_route_of
-from gateway.session_identity import receiving_bridge_home, transport_profile_of
+from gateway.session_identity import BROADCAST_DM_PLATFORMS, receiving_bridge_home, transport_profile_of
 from gateway.session_persistence import SessionPersistenceMixin, _DB_UNPINNED
 from gateway.session_prompt_pin import SessionPromptPinMixin, sanitize_prompt_pin
 from gateway.session_recovery import SessionRecoveryMixin
@@ -724,9 +724,6 @@ def _canonical_participant(source: SessionSource) -> Optional[str]:
     return participant_id
 
 
-# Sources keyed "dm" whose chat is not one person's: an ntfy topic, a Raft channel, an A2A context
-# anyone holding the peer token can join.
-_BROADCAST_DM_PLATFORMS = frozenset({"ntfy", "raft", "a2a"})
 # Automation routes (generic and Microsoft Graph webhooks): one fixed sender id for every caller.
 _NON_PERSONAL_CHAT_TYPES = frozenset({"webhook"})
 
@@ -743,7 +740,7 @@ def is_single_principal_session(
     participant = _canonical_participant(source)
     if source.chat_type == "dm":
         # No chat id and no sender: build_session_key's bare per-platform sink, one for everyone.
-        return source.platform.value not in _BROADCAST_DM_PLATFORMS and bool(source.chat_id or participant)
+        return source.platform.value not in BROADCAST_DM_PLATFORMS and bool(source.chat_id or participant)
     if not participant:
         return False  # a participant-less group key is the whole chat's
     thread_id = source.thread_id or source.prospective_thread_id
@@ -1401,7 +1398,7 @@ class SessionStore(
         old, new = (old_name or "").strip(), (new_name or "").strip()
         if not old or not new or old == new:
             return 0
-        old_ns, new_ns = f"agent:{old}:", f"agent:{new}:"
+        old_ns, new_ns = _session_key_namespace(old) + ":", _session_key_namespace(new) + ":"
         self._ensure_loaded()
         with self._lock:
             held = self._state.unparsed_routes
@@ -1444,7 +1441,7 @@ class SessionStore(
         name = (profile or "").strip()
         if not name:
             return 0
-        ns = f"agent:{name}:"
+        ns = _session_key_namespace(name) + ":"
         self._ensure_loaded()
         with self._lock:
             held = self._state.unparsed_routes

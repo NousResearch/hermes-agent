@@ -39,7 +39,7 @@ from ._store.messages import (
     _row_to_message_dict, _stamp_tool_call_uids, append_message, append_messages_batch, archive_and_compact, assert_resume_safe,
     clear_messages, conversation_revision, deactivate_message, deactivate_messages_by_display_kind, display_message_count,
     find_pr_url_messages, get_active_message_ids, get_active_message_watermark, get_message_role, get_messages,
-    get_messages_around, get_messages_as_conversation, get_resume_conversations, gateway_input_owner_row, has_gateway_input_owner,
+    get_messages_around, get_messages_as_conversation, resume_projections, gateway_input_owner_row, has_gateway_input_owner,
     has_platform_message_id, latest_conversation_boundary, latest_conversation_role, latest_message_row_id,
     message_count, purge_stale_tool_call_markers, replace_messages, resolve_active_row_id,
     set_latest_matching_message_display_kind, set_message_reaction, set_user_message_content, take_unseen_reactions,
@@ -642,10 +642,17 @@ class SQLiteMessageRepository:
         return _conversation(messages)
 
     def read_resume_conversations(self, session_id: SessionId) -> ResumeConversations:
+        return self._read_resume(session_id, with_ancestor_prefix=False)
+
+    def read_resume_with_prefix(self, session_id: SessionId) -> ResumeConversations:
+        return self._read_resume(session_id, with_ancestor_prefix=True)
+
+    def _read_resume(self, session_id: SessionId, *, with_ancestor_prefix: bool) -> ResumeConversations:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            model, display = get_resume_conversations(holder, session_id)
-        return ResumeConversations(model=_conversation(model), display=_conversation(display))
+            model, display, prefix = resume_projections(holder, session_id, with_ancestor_prefix=with_ancestor_prefix)
+        return ResumeConversations(model=_conversation(model), display=_conversation(display),
+                                   ancestor_prefix=_conversation(prefix) if prefix is not None else None)
 
     def assert_resume_safe(self, session_id: SessionId, *, max_messages: int, tip_only: bool = False) -> int:
         holder = self._store.holder()

@@ -8,6 +8,16 @@ approval:
   prompt_smart_deny: "      選択 [o/D]: "
   smart_deny_once_inputs: "o,once,今回,今回のみ"
   smart_deny_deny_inputs: "d,deny,拒否"
+  why:
+    manual: "承認が手動に設定されていて、このチャットまたはプロファイルの保存済み承認がこれを対象にしていないため確認しています。セッション承認は、それを与えたチャットにのみ適用されます。"
+    smart_escalated: "スマートレビューが単独で許可できず、このチャットまたはプロファイルの保存済み承認が対象にしていないため確認しています。セッション承認は、それを与えたチャットにのみ適用されます。"
+    smart_denied: "スマートレビューが危険と判断したため確認しています。1回限りの回答のみ選べます。"
+    one_run: "この種類のコマンドは1回の実行ごとに承認するため確認しています。保存済み承認の対象にはなりません。"
+    partial: "保存済みの承認は {covered} をすでに対象にしていますが、{pending} は対象外です。"
+    near_rule: "このプロファイルの保存済みルール `{rule}` はこのコマンドと完全には一致しません。"
+    chained: "このプロファイルの保存済みルール `{rule}` は一致できません：保存済みのコマンドルールはシェル演算子で連結されたコマンドには適用されません。"
+    scope_session: "セッション承認（このチャットのみ）"
+    scope_permanent: "常に許可（このプロファイル）"
   timeout: "      ⏱ {waited} 以内に応答がなかったため、コマンドは実行されませんでした。もう一度依頼して再試行するか、制限を引き上げてください: hermes config set approvals.timeout {suggested}"
   allowed_once: "      ✓ 今回のみ許可"
   allowed_session: "      ✓ このセッション中は許可"
@@ -29,6 +39,7 @@ approval:
     notify_failed: "承認リクエストを届けられなかったため、{noun}は実行されていません。"
     cancelled: "承認プロンプトが取り下げられたか届かなかったため、{noun}は実行されていません。"
     blocked: "この{noun}は無人セッションでは許可されていません — 実行されていません。"
+    preapproved: "このチャットは事前承認済みの操作のみ実行します — この{noun}はスキップされました。"
     default: "この{noun}は実行されていません。"
   noun:
     command: "コマンド"
@@ -591,6 +602,8 @@ gateway:
     no_data: "このセッションの使用データはありません。"
     unknown_subcommand: "不明な /usage サブコマンド: `{args}`。`/usage` または `/usage reset [--force]` をお試しください。"
     reset_wrong_provider: "バンクされた使用制限リセットは openai-codex プロバイダーでのみ利用できます。まず `/model` で切り替えてください。"
+    private_only: "🔒 アカウントの利用状況（プラン、支出、リセット）はプライベートチャットのオーナーにのみ表示されます。確認するにはダイレクトメッセージで {command} を送信してください。"
+    account_unknown: "📈 アカウントの利用状況: 不明（{provider} がプラン、支出、リセット時刻を報告しませんでした）。"
   credits:
     not_logged_in: "Nous Portal にログインしていません。ログインすると残高の確認とチャージができます。"
   verbose:
@@ -666,6 +679,9 @@ gateway:
     deadline: "{window} 以内に回答がない場合、実行されません。"
     not_requester: "この承認に応答できるのは {requester} だけです。"
     not_requester_admins_only: "この承認に応答できるのは管理者または登録済みの承認者だけです。"
+    audience_requester: "応答できる人: {requester}、登録済みの承認者、または管理者。"
+    audience_listed: "応答できる人: 登録済みの承認者または管理者。"
+    audience_reviewer: "承認できる人: 登録済みの承認者または管理者。拒否はここにいる誰でもできます。"
     text_choice_once: "1 回だけ実行するには `{prefix}approve`"
     text_choice_session: "このセッション中このパターンを許可するには `{prefix}approve session`"
     text_choice_always: "永続的に許可するには `{prefix}approve always`"

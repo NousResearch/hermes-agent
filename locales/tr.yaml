@@ -8,6 +8,16 @@ approval:
   prompt_smart_deny: "      Seçim [b/R]: "
   smart_deny_once_inputs: "o,once,b,bir kez"
   smart_deny_deny_inputs: "d,deny,r,reddet"
+  why:
+    manual: "Onaylar Manuel olarak ayarlı olduğu ve bu sohbet ya da profil için kaydedilmiş hiçbir onay bunu kapsamadığı için soruldu. Oturum onayı yalnızca verildiği sohbeti kapsar."
+    smart_escalated: "Akıllı inceleme bunu kendi başına onaylayamadığı ve bu sohbet ya da profil için kaydedilmiş hiçbir onay bunu kapsamadığı için soruldu. Oturum onayı yalnızca verildiği sohbeti kapsar."
+    smart_denied: "Akıllı inceleme bunu riskli bulduğu için soruldu; yalnızca tek seferlik yanıt sunulur."
+    one_run: "Bu tür komutlar her çalıştırmada ayrı onaylandığı için soruldu; kaydedilmiş onaylar bunu hiçbir zaman kapsamaz."
+    partial: "Kaydedilmiş bir onay {covered} öğesini zaten kapsıyor, ancak {pending} öğesini kapsamıyor."
+    near_rule: "Bu profilin kaydedilmiş `{rule}` kuralı bu komutla tam olarak eşleşmiyor."
+    chained: "Bu profilin kaydedilmiş `{rule}` kuralı eşleşemez: kaydedilmiş komut kuralları kabuk operatörleriyle birleştirilmiş komutlara asla uygulanmaz."
+    scope_session: "oturum onayı, yalnızca bu sohbet"
+    scope_permanent: "Her zaman onayı, bu profil"
   timeout: "      ⏱ {waited} içinde yanıt gelmedi — komut çalıştırılmadı. Yeniden denemek için tekrar isteyin veya sınırı yükseltin: hermes config set approvals.timeout {suggested}"
   allowed_once: "      ✓ Bir kez izin verildi"
   allowed_session: "      ✓ Bu oturum için izin verildi"
@@ -29,6 +39,7 @@ approval:
     notify_failed: "Onay isteği iletilemedi — {noun} çalıştırılmadı."
     cancelled: "Onay istemi geri çekildi veya size hiç ulaşmadı — {noun} çalıştırılmadı."
     blocked: "Bu {noun} gözetimsiz bir oturumda izinli değil — çalıştırılmadı."
+    preapproved: "Bu sohbet yalnızca önceden onaylanmış işlemleri çalıştırır — {noun} atlandı."
     default: "Bu {noun} çalıştırılmadı."
   noun:
     command: "komut"
@@ -591,6 +602,8 @@ gateway:
     no_data: "Bu oturum için kullanım verisi yok."
     unknown_subcommand: "Bilinmeyen /usage alt komutu: `{args}`. `/usage` veya `/usage reset [--force]` deneyin."
     reset_wrong_provider: "Biriktirilen limit sıfırlamaları yalnızca openai-codex sağlayıcısında kullanılabilir. Önce `/model` ile geçiş yapın."
+    private_only: "🔒 Hesap kullanımı (plan, harcama ve sıfırlamalar) yalnızca özel sohbette sahibine gösterilir. Görmek için bana doğrudan mesajla {command} gönder."
+    account_unknown: "📈 Hesap kullanımı: bilinmiyor ({provider} plan, harcama veya sıfırlama zamanlarını bildirmedi)."
   credits:
     not_logged_in: "Nous Portal'a giriş yapılmadı. Bakiyenizi görmek ve yükleme yapmak için giriş yapın."
   verbose:
@@ -666,6 +679,9 @@ gateway:
     deadline: "{window} içinde yanıt vermezseniz komut çalıştırılMAYACAK."
     not_requester: "Bu onayı yalnızca {requester} yanıtlayabilir."
     not_requester_admins_only: "Bu onayı yalnızca bir yönetici veya listelenmiş bir onaylayıcı yanıtlayabilir."
+    audience_requester: "Yanıtlayabilecekler: {requester}, listelenmiş bir onaylayıcı veya bir yönetici."
+    audience_listed: "Yanıtlayabilecekler: listelenmiş bir onaylayıcı veya bir yönetici."
+    audience_reviewer: "Onaylayabilecekler: listelenmiş bir onaylayıcı veya bir yönetici. Buradaki herkes reddedebilir."
     text_choice_once: "Bir kez çalıştırmak için `{prefix}approve` yazın"
     text_choice_session: "bu deseni oturumun geri kalanında izin vermek için `{prefix}approve session`"
     text_choice_always: "kalıcı olarak izin vermek için `{prefix}approve always`"

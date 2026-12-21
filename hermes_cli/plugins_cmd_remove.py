@@ -13,6 +13,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from hermes_cli.plugins_cmd_listing import _literal
+
 logger = logging.getLogger(__name__)
 
 
@@ -112,9 +114,9 @@ def cmd_remove(name: str) -> None:
     try:
         result = _remove_user_plugin(plugins_dir, name, target)
     except (OSError, _pc().PluginOperationError) as exc:
-        _pc()._fail(console, f"[red]Error:[/red] Could not remove plugin '{name}': {exc}")
+        _pc()._fail(console, _literal("Error:", "red").append(f" Could not remove plugin '{name}': {exc}"))
     console.print()
-    console.print(f"[red]✗[/red] Plugin [bold]{name}[/bold] removed from {plugins_dir}")
+    console.print("[red]✗[/red] Plugin", _literal(name, "bold"), "removed from", _literal(plugins_dir))
     if result.get("cleared_memory_provider"):
         console.print("[yellow]memory.provider pointed at this plugin and was reset; "
                       "run `hermes memory setup` to pick another.[/yellow]")
@@ -133,9 +135,10 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path) -> dict[str,
     if link.is_symlink():
         link.unlink()
         return {"ok": True, "name": name, **_pc()._forget_plugin_config({link.name})}
-    entry = next((e for e in _pc()._discover_all_plugins() if Path(str(e[4])) == target), None)
+    entries = _pc()._discover_all_plugins(for_maintenance=True)
+    entry = next((e for e in entries if Path(str(e[4])) == target), None)
     key = entry[5] if entry else target.name
-    aliases = _pc()._plugin_aliases(key) | {target.name}
+    aliases = _pc()._plugin_aliases(key, entries) | {target.name}
     from hermes_cli.agent_plugins import load_agent_plugin
     from hermes_cli.plugin_oauth import forget_plugin_grants, plugin_key
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
@@ -164,9 +167,16 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path) -> dict[str,
 def dashboard_remove_user_plugin(name: str) -> dict[str, Any]:
     """Delete a plugin tree under ``~/.hermes/plugins/`` only."""
     plugins_dir = _pc()._plugins_dir()
-    if any(n == name and src == "bundled" for n, _ver, _d, src, _path, _key in _pc()._discover_all_plugins()):
-        return {"ok": False, "error": "Bundled plugins cannot be removed from the dashboard."}
+    entries = _pc()._discover_all_plugins()
     target = _pc()._user_installed_plugin_dir(name)
+    # A broken install can leave its bundled namesake in the display inventory.
+    leaf = plugins_dir / name
+    # For a validated alias the removal tail unlinks the leaf, not its target.
+    exact_broken = leaf in entries.errors and target is not None and (
+        leaf.is_symlink() or target == plugins_dir.resolve() / name
+    )
+    if not exact_broken and any(n == name and src == "bundled" for n, _ver, _d, src, _path, _key in entries):
+        return {"ok": False, "error": "Bundled plugins cannot be removed from the dashboard."}
     if target is None:
         return {"ok": False, "error": f"Plugin '{name}' was not found under {plugins_dir}."}
     try:

@@ -7,14 +7,20 @@ parents cannot overwrite each other's results in the running-PID checkpoint.
 
 import json
 import logging
+import math
 import re
 import time
 from hermes_dir_acl import make_user_dir
 
+from gateway.session_detached import detached_key
 from hermes_constants import assert_named_profile_home_live, get_hermes_home
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from persistence import STORE_FAILURES
+from gateway.session_context import get_session_env
 from utils import atomic_json_write
 from utils.text import strip_ansi
+from persistence_assembly import open_persistence_reader, profile_scope
+from session_rules.automation import admits_identity, encode_completion_identity, process_completion_identity
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
@@ -31,6 +37,47 @@ def output_tail(session, n: int) -> str:
     """Last *n* chars of a session's output with ANSI sequences stripped. The buffer is masked as it
     fills (``ProcessSession._append_locked``), so this cut cannot split a registered secret."""
     return strip_ansi(session.output_buffer[-n:])
+
+
+def _completion_routes(db, owner: str, route: str):
+    """A job can start on the chat and finish detached after /new, or the reverse after /resume."""
+    yield route
+    conversation = db.sessions.get(owner)
+    if conversation and conversation.session_key:
+        chat = conversation.session_key
+        detached = detached_key(chat, owner)
+        if route == chat:
+            yield detached
+        elif route == detached:
+            yield chat
+
+
+def completion_handoff(session) -> dict:
+    """Admission is evidence of a handoff, not of delivery. A missing row never authorizes replay."""
+    started = session.started_at
+    known_start = type(started) in (int, float) and started > 0 and math.isfinite(started)
+    identity = process_completion_identity(session.id, started) if known_start else None
+    result = {"parent_session_id": session.parent_session_id, "producer_identity": identity, "admission": "unknown"}
+    if not identity or not isinstance(session.session_key, str) or not session.session_key:
+        return result
+    encoded = encode_completion_identity(identity)
+    try:
+        with open_persistence_reader(profile_scope().profile_dir, patience_s=0.1, record_init_error=False) as db:
+            lineage = db.lineage.lineage(session.parent_session_id)
+            if not lineage:
+                return result
+            owner = db.bindings.lineage_owner(lineage[0])
+            for route in _completion_routes(db, owner, session.session_key):
+                principal = "automation:" + route
+                row = db.admissions.find(session_id=owner, principal_id=principal, request_id=encoded)
+                # A batch's row is keyed by its primary alone; a sibling is found only in the row's identities.
+                rows = [row] if row else db.admissions.match(session_id=owner, principal_id=principal)
+                if any(admits_identity(item.payload, encoded) for item in rows):
+                    result["admission"] = "recorded"
+                    break
+    except (ConfigBackendUnavailable, OSError, ValueError, TypeError, *STORE_FAILURES):
+        logger.debug("Could not inspect completion admission for %s", session.id, exc_info=True)
+    return result
 
 
 def _result_paths():
@@ -84,19 +131,37 @@ def _owns_result(owner: str, parent: str | None) -> bool:
         return False
     if owner == parent:
         return True
-    from persistence_assembly import open_persistence_reader, profile_scope
-
     # Pure lineage read on the hot path of every retained-result load; a writable open here
     # was one more writer handle per call inside the gateway (#100896).
     with open_persistence_reader(profile_scope().profile_dir) as persistence:
         return persistence.lineage.tip(parent) == owner
 
 
+def continued_result(receipt, session, task_id, session_key) -> bool:
+    """Whether ``session`` lists as the compression continuation of its receipt.
+
+    ``receipt`` must come from load_completed_results, which already proved the
+    current session is the receipt's parent or its compression tip. A process id
+    can be reused, so the entry must also be that exited run (same start and
+    parent), and the caller's task or session key must be the current session
+    where the run's own key named the parent.
+    """
+    if (receipt is None or not session.exited or receipt.started_at != session.started_at
+            or receipt.parent_session_id != session.parent_session_id):
+        return False
+
+    owner = get_session_env("HERMES_SESSION_ID", "")
+    parent = receipt.parent_session_id
+    return bool(owner and (
+        (task_id == owner and session.owner_task_id == receipt.owner_task_id == parent)
+        or (session_key == owner and session.session_key == receipt.session_key == parent)
+    ))
+
+
 def load_completed_results(prefix: str = "") -> dict:
     """Restore read-only snapshots; no process handles, watchers, or queue events."""
     from terminal_backends.process_registry import ProcessSession
 
-    from gateway.session_context import get_session_env
     from terminal_backends.hosted_scope import hosted_scope
 
     owner = get_session_env("HERMES_SESSION_ID", "")
@@ -109,6 +174,7 @@ def load_completed_results(prefix: str = "") -> dict:
     except OSError:
         logger.warning("Could not read retained process results", exc_info=True)
         return results
+    withheld, failure = [], None
     for path in paths:
         if not path.stem.startswith(prefix):
             continue
@@ -116,15 +182,33 @@ def load_completed_results(prefix: str = "") -> dict:
             record = json.loads(path.read_text(encoding="utf-8-sig"))
             if record["id"] != path.stem or not re.fullmatch(r"proc_[\w]+", record["id"]):
                 continue
-            if not _owns_result(owner, record.get("parent_session_id")):
+            parent = record.get("parent_session_id")
+            # Stop proving after one failure: this profile's config or store is not answering, so later proofs
+            # would wait and likely fail; the withheld receipts are proved again on the next read.
+            if failure is not None and parent and parent != owner:
+                withheld.append(path.stem)
+                continue
+            try:
+                owned = _owns_result(owner, parent)
+            except (ConfigBackendUnavailable, OSError, ValueError, *STORE_FAILURES) as exc:
+                # A failed proof (an unsupported persistence.provider raises ValueError) withholds, not skips.
+                failure = exc
+                withheld.append(path.stem)
+                continue
+            if not owned:
                 continue
             session = ProcessSession(
-                **{key: record[key] for key in _RESULT_FIELDS},
+                **{key: record[key] for key in _RESULT_FIELDS}, _retained_result=True,
                 # Receipts written before processes carried a sandbox are a local activity's.
                 sandbox_key=record.get("sandbox_key", ""), exited=True, output_buffer=record["output"],
             )
             session._completion_event.set()
             results[session.id] = session
-        except (OSError, ValueError, KeyError, TypeError, *STORE_FAILURES):
+        except (OSError, ValueError, KeyError, TypeError):
             logger.debug("Skipping unreadable process result %s", path.name, exc_info=True)
+    if withheld:
+        # Withheld, not dropped: without proof of the parent the receipts stay on disk for the next read.
+        logger.warning("Could not verify access to %d retained process result(s) (%s): %s. Retry once the config "
+                       "backend and session store answer; if state.db is missing or corrupt, run `hermes doctor`.",
+                       len(withheld), failure, ", ".join(withheld))
     return results

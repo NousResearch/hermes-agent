@@ -1,9 +1,17 @@
+import { useStore } from '@nanostores/react'
 import { replaceEqualDeep } from '@tanstack/react-query'
 import { useCallback, useEffect, useState } from 'react'
 
 import { fetchProjectSessions } from '@/store/projects'
+import {
+  $removedSessionIds,
+  captureSessionTombstoneGenerations,
+  removedFromProjectSnapshot,
+  type SessionTombstoneGenerationSnapshot
+} from '@/store/session-removal'
 
 import {
+  excludeProjectSessions,
   mergePagedProjectHead,
   mergePagedProjectTreePage,
   type SidebarProjectTree
@@ -17,6 +25,21 @@ export interface EnteredProjectPaging {
 
 const inFlightLoadOlder = new Map<string, Promise<SidebarProjectTree | null>>()
 
+type ProjectSnapshot = { project: SidebarProjectTree | null; removals: SessionTombstoneGenerationSnapshot }
+
+const NO_REMOVED: ReadonlySet<string> = new Set()
+
+// Rows fetched before an archive/delete must stay hidden even after the tree
+// refresh prunes the tombstone: this drill-in is fetched separately and can
+// still hold the pre-archive page until its own refetch lands.
+function excludeStaleRows(
+  project: SidebarProjectTree,
+  removals: SessionTombstoneGenerationSnapshot,
+  removed: ReadonlySet<string>
+) {
+  return excludeProjectSessions(project, row => removedFromProjectSnapshot(row, removals, removed))
+}
+
 // The mounted drill-in owns its outcome. A global error flag lets a departed
 // project's slow failure overwrite the next project's successful load.
 export function useEnteredProjectSessions(
@@ -25,7 +48,11 @@ export function useEnteredProjectSessions(
   treeRevision: readonly SidebarProjectTree[],
   scope: string
 ) {
-  const [project, setProject] = useState<SidebarProjectTree | null>(null)
+  const [snapshot, setSnapshot] = useState<ProjectSnapshot | null>(null)
+  // Subscribing also makes tombstone changes a render dependency, so the
+  // compiler-memoized view below is recomputed when one is added or pruned.
+  const removed = useStore($removedSessionIds)
+  const project = snapshot?.project ? excludeStaleRows(snapshot.project, snapshot.removals, removed) : null
   const [failed, setFailed] = useState(false)
   const [loading, setLoading] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -38,7 +65,7 @@ export function useEnteredProjectSessions(
   const enteredNode = projectId ? treeRevision.find(node => node.id === projectId) : undefined
 
   useEffect(() => {
-    setProject(null)
+    setSnapshot(null)
     setLoadingMore(false)
   }, [projectId, scope])
 
@@ -47,7 +74,7 @@ export function useEnteredProjectSessions(
     setFailed(false)
 
     if (!projectId || !ready) {
-      setProject(null)
+      setSnapshot(null)
       setLoading(false)
       setLoadingMore(false)
 
@@ -55,18 +82,22 @@ export function useEnteredProjectSessions(
     }
 
     setLoading(true)
+    const removals = captureSessionTombstoneGenerations()
     void fetchProjectSessions(projectId)
       .then(next => {
         if (!cancelled) {
           // An unchanged answer keeps its reference, so the lanes don't rebuild.
           // If the user already paged past page 1, keep their loaded older rows
           // and tail cursor while folding fresh page-1 updates on top.
-          setProject(current => {
-            if (current && next && current.id === next.id && typeof next.hasMore === 'boolean') {
-              return replaceEqualDeep(current, mergePagedProjectHead(current, next))
-            }
+          setSnapshot(previous => {
+            const current = previous?.project && excludeStaleRows(previous.project, previous.removals, NO_REMOVED)
+            const fresh = next && excludeStaleRows(next, removals, NO_REMOVED)
+            const merged =
+              current && fresh && current.id === fresh.id && typeof fresh.hasMore === 'boolean'
+                ? mergePagedProjectHead(current, fresh)
+                : fresh
 
-            return replaceEqualDeep(current, next)
+            return { project: replaceEqualDeep(previous?.project, merged), removals }
           })
         }
       })
@@ -103,11 +134,15 @@ export function useEnteredProjectSessions(
     const job = fetchProjectSessions(projectId, { cursor, supersedable: false })
       .then(page => {
         if (page) {
-          setProject(current =>
-            current && current.id === page.id && current.nextCursor === cursor
-              ? mergePagedProjectTreePage(current, page)
-              : current
-          )
+          setSnapshot(previous => {
+            if (!previous?.project || previous.project.id !== page.id || previous.project.nextCursor !== cursor) {
+              return previous
+            }
+
+            const current = excludeStaleRows(previous.project, previous.removals, NO_REMOVED)
+
+            return { ...previous, project: mergePagedProjectTreePage(current, page) }
+          })
         }
 
         return page

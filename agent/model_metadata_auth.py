@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import sys
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from agent.cache_bounds import evict_oldest
@@ -116,10 +117,21 @@ def probe_api_key(api_key: object, base_url: str) -> object:
     return _resolve(base_url)[0]
 
 
+@dataclass(frozen=True, repr=False)
+class ProbeAuth:
+    """Complete selection from one config entry, including an explicit keyless choice."""
+
+    api_key: str
+    headers: dict[str, str]
+
+
 def probe_headers(api_key: object, base_url: str) -> dict[str, str]:
     """Headers for a metadata probe of *base_url*: the bearer of :func:`probe_api_key` plus configured headers."""
-    token = materialize_probe_api_key(probe_api_key(api_key, base_url))
-    headers = _resolve(base_url)[1] if base_url else {}
+    if isinstance(api_key, ProbeAuth):
+        token, headers = api_key.api_key, api_key.headers
+    else:
+        token = materialize_probe_api_key(probe_api_key(api_key, base_url))
+        headers = _resolve(base_url)[1] if base_url else {}
     return {**({"Authorization": f"Bearer {token}"} if token else {}), **headers}
 
 

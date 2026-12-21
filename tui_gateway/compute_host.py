@@ -270,8 +270,14 @@ class ComputeHost:
                 hermes_undo.on_user_message_appended(session["session_key"])
             with contextlib.suppress(Exception):
                 server._persist_branch_seed(session)
+            # JSON turns the queue's (submission time, text) tuples into lists. Only
+            # queue frames carry this projection; ordinary rich input stays ordinary input.
+            reply = frame.get("goal_reply", "" if frame.get("display_kind") else text)
+            if queued_gen is not None:
+                reply = tuple(reply) if isinstance(reply, list) and "goal_reply" in frame else ()
             server._run_prompt_submit(
                 request_id, sid, session, text, display_kind=frame.get("display_kind") or None,
+                goal_reply=reply,
                 display_metadata=(frame.get("display_metadata")
                                   if isinstance(frame.get("display_metadata"), dict) else None))
             run_thread = session.get("_run_thread")

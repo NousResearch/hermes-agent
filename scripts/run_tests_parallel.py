@@ -1451,8 +1451,30 @@ def _apply_slice_if_requested(files: list[Path], slice_index: int | None, slice_
     return files, test_counts, sum(test_counts.values())
 
 
-def main() -> int:
+_TEST_ENV_LEASE = None
+
+
+def _prepare_process() -> None:
+    """Make stdio glyph-safe and lease this run's shared test environment.
+
+    Test environments are shared across checkouts and reclaimed when unused, so the
+    run holds a lease on its own for its whole lifetime. A runner copied outside a
+    checkout (its own tests) has no pm to lease with.
+    """
+    global _TEST_ENV_LEASE
     _make_stdio_glyph_safe()
+    try:
+        from pm.operations import hold_generation
+        _TEST_ENV_LEASE = hold_generation(Path(sys.prefix))
+    except ImportError:
+        pass
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+
+
+def main() -> int:
+    _prepare_process()
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,

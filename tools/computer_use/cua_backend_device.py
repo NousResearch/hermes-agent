@@ -208,6 +208,7 @@ class DeviceCuaBackend(CuaDriverBackend):
         self._session.start()
 
     def stop(self) -> None:
+        self.notebook.close()
         if self._session._started:
             self._best_effort("end_session failed (continuing teardown)",
                               self._session.call_tool, "end_session", {"session": self._session_id})

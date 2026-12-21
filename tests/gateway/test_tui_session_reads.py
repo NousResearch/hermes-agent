@@ -91,7 +91,7 @@ async def test_tui_context_with_a_live_agent_renders_the_category_table(owner, m
     from agent import context_breakdown
     agent = SimpleNamespace(model='fake-model', provider='custom')
     owner.authority.runner._cached_agent_for = lambda route: agent
-    monkeypatch.setattr(context_breakdown, 'compute_session_context_breakdown', lambda a, m: {
+    monkeypatch.setattr(context_breakdown, 'live_context_breakdown', lambda a, m, *, replay: {
         'categories': [{'id': 'system', 'label': 'System prompt', 'tokens': 3000, 'color': '#fff'}],
         'context_max': 128000, 'context_used': 120, 'context_percent': 0, 'estimated_total': 3000,
         'context_estimated': False, 'context_source': 'provider_usage', 'model': 'fake-model'})
@@ -233,7 +233,7 @@ async def test_context_breakdown_verb_serves_the_owner_agents_categories(owner, 
     from agent import context_breakdown, context_file_sources
     agent = SimpleNamespace(model='fake-model', provider='custom')
     owner.authority.runner._cached_agent_for = lambda route: agent
-    monkeypatch.setattr(context_breakdown, 'compute_session_context_breakdown', lambda a, m: {
+    monkeypatch.setattr(context_breakdown, 'live_context_breakdown', lambda a, m, *, replay: {
         'categories': [{'id': 'system', 'label': 'System prompt', 'tokens': 3000, 'color': '#fff'}],
         'context_max': 128000, 'context_used': 120, 'context_percent': 0, 'estimated_total': 3000,
         'context_estimated': False, 'context_source': 'provider_usage', 'model': 'fake-model'} if a is agent else {})
@@ -254,13 +254,13 @@ async def test_context_breakdown_is_reused_until_the_transcript_moves(owner, mon
     owner.authority.runner._cached_agent_for = lambda route: agent
     computed = []
 
-    def compute(a, messages):
+    def compute(a, messages, *, replay):
         computed.append(len(messages))
         return {'categories': [{'id': 'conversation', 'label': 'Conversation', 'tokens': len(messages),
                                 'color': '#fff'}], 'context_max': 128000, 'context_used': 1,
                 'context_percent': 0, 'estimated_total': len(messages), 'context_estimated': True,
                 'context_source': 'local_estimate', 'model': 'fake-model'}
-    monkeypatch.setattr(context_breakdown, 'compute_session_context_breakdown', compute)
+    monkeypatch.setattr(context_breakdown, 'live_context_breakdown', compute)
     monkeypatch.setattr(context_file_sources, 'context_file_sources_for_agent', lambda a: [])
     first = await owner.call('session.context_breakdown', session_id=sid)
     again = await owner.call('session.context_breakdown', session_id=sid)
@@ -284,12 +284,12 @@ async def test_context_breakdown_follows_an_in_place_row_rewrite(owner, monkeypa
     agent = SimpleNamespace(model='fake-model', provider='custom')
     owner.authority.runner._cached_agent_for = lambda route: agent
 
-    def compute(a, messages):
+    def compute(a, messages, *, replay):
         chars = sum(len(str(m.get('content') or '')) for m in messages)
         return {'categories': [], 'context_max': 128000, 'context_used': chars, 'context_percent': 0,
                 'estimated_total': chars, 'context_estimated': True, 'context_source': 'local_estimate',
                 'model': 'fake-model'}
-    monkeypatch.setattr(context_breakdown, 'compute_session_context_breakdown', compute)
+    monkeypatch.setattr(context_breakdown, 'live_context_breakdown', compute)
     monkeypatch.setattr(context_file_sources, 'context_file_sources_for_agent', lambda a: [])
     from gateway.session_tui_reads import _stored_id
     stored = _stored_id(owner.authority, SimpleNamespace(session_id=sid))

@@ -7,10 +7,13 @@ import cycle between the recovery and overflow modules.
 from __future__ import annotations
 
 import time
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from agent.message_sanitization import close_interrupted_tool_sequence
 from agent.turn_retry_state import TurnRetryState
+
+if TYPE_CHECKING:
+    from agent.interrupt_control import TurnEndSettlement
 
 COMPRESSION_RETRY_PAUSE_S = 2.0
 _SLEEP_SLICE_S = 0.2
@@ -36,6 +39,8 @@ def abort_turn_on_interrupt(
     # closing, so this exit owner can persist its specific interrupt reason.
     agent._drop_trailing_empty_response_scaffolding(messages)
     close_interrupted_tool_sequence(messages, interrupt_text, stopped=True)
+    from agent.turn_usage import flush_pending_moa_usage
+    flush_pending_moa_usage(agent, interrupt=True)
     agent._persist_session(messages, conversation_history)
     result = {
         "final_response": interrupt_text, "messages": messages, "api_calls": api_call_count,
@@ -45,11 +50,21 @@ def abort_turn_on_interrupt(
     # (an incoming message, a watchdog) ends the turn the way the finalizer does: a ticketless
     # steer is handed back as the next user turn and a ticketed transfer stays buffered for its
     # owner to withdraw. This exit never reaches the finalizer, so the hand-back happens here.
-    from agent.interrupt_control import settle_turn_end_steer
-    _leftover_steer = settle_turn_end_steer(agent).leftover
+    _leftover_steer = settle_turn_end(agent).leftover
     if _leftover_steer:
         result["pending_steer"] = _leftover_steer
     return result
+
+
+def settle_turn_end(agent: Any) -> TurnEndSettlement:
+    """Settle a turn's interrupt and leftover steer (``settle_turn_end_steer``) at either turn-end exit (this
+    module's interrupt exit, the finalizer). The person's Stop also ends the route's open provider outage."""
+    from agent.interrupt_control import settle_turn_end_steer
+    settlement = settle_turn_end_steer(agent)
+    if settlement.user_stop:
+        from agent.provider_outage_budget import close_on_user_stop
+        close_on_user_stop(agent)
+    return settlement
 
 
 def end_turn_on_interrupt(
@@ -59,6 +74,8 @@ def end_turn_on_interrupt(
     """A pending interrupt's exit: ``None`` with ``_retry.restart_with_redirected_messages`` armed
     when it carries a redirect, else the ``interrupted`` result dict."""
     if _retry is not None and agent.clear_interrupt(preserve_redirect=True):
+        from agent.turn_usage import flush_pending_moa_usage
+        flush_pending_moa_usage(agent, interrupt=True)
         _retry.restart_with_redirected_messages = True
         return None
     return abort_turn_on_interrupt(

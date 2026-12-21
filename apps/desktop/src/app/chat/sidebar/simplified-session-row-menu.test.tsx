@@ -17,7 +17,12 @@ import { SimplifiedSessionList } from './simplified-session-list'
 const noop = () => {}
 
 function mountTrigger(dir: 'ltr' | 'rtl' = 'ltr') {
-  const session = makeCwdSession('/www/app', { connection_id: 'local', id: 'beside', profile: 'default', title: 'Beside' })
+  const session = makeCwdSession('/www/app', {
+    connection_id: 'local',
+    id: 'beside',
+    profile: 'default',
+    title: 'Beside'
+  })
 
   $sessions.set([session])
 
@@ -80,7 +85,8 @@ describe("a chat's … menu", () => {
 
     Object.defineProperty(trigger, 'getBoundingClientRect', {
       configurable: true,
-      value: () => ({ bottom: 40, height: 28, left: 0, right: window.innerWidth - 40, top: 12, width: 28, x: 0, y: 12 }) as DOMRect
+      value: () =>
+        ({ bottom: 40, height: 28, left: 0, right: window.innerWidth - 40, top: 12, width: 28, x: 0, y: 12 }) as DOMRect
     })
 
     expect(openRowMenu(trigger, 'pointer')).toEqual(['bottom', 'end'])

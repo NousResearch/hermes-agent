@@ -28,24 +28,28 @@ CHUNK = 2000
 MAX_SQLITE_INT = 2**63 - 1
 
 
+# The tags start from an absent cursor at the implicit 0 and save it only after a processed window
+# (v0.22.3:hermes_state_schema.py:1152-1168; v1.0.2:persistence/sqlite/_schema.py:1364-1380), so an
+# absent cursor stays absent until a window ran: a stored '0' is a state no tag passes through.
 # Original: jump empty windows without changing the tagged range or binding an overflowing endpoint.
 def bound(db: Connection, low: int, first: int) -> int | None:
     upper = low + CHUNK * ((first - low - 1) // CHUNK + 1)
     if upper > MAX_SQLITE_INT:
-        if not present(db, CURSOR) or cursor_value(db, CURSOR) != low:
+        if cursor_value(db, CURSOR) != low if present(db, CURSOR) else low != 0:
             put(db, CURSOR, str(low))
         return None
     return upper
 
 
+# An absent cursor is the tags' implicit 0.
 # Original: a checkpoint with only unbindable populated windows has no remaining offline work.
 def pending(db: Connection, state: State, *, key: str = "rowid") -> bool:
     if not has_meta(db) or present(db, DONE) or not sqlitex.has_column(db, "messages", "message_uid"):
         return False
     try:
-        low = cursor_value(db, CURSOR)
+        low = cursor_value(db, CURSOR) if present(db, CURSOR) else 0
     except (ValueError, TypeError):
-        return True  # A malformed or absent cursor is handled by the writer.
+        return True  # A malformed cursor is handled by the writer.
     high = db.execute(f"SELECT MAX({key}) FROM messages").fetchone()[0]
     if type(high) is not int or high <= low:
         return True

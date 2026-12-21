@@ -3,7 +3,7 @@
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import Mock, call
+from unittest.mock import Mock
 
 import harness
 import pytest
@@ -106,7 +106,8 @@ def test_one_inspection(tmp_path: Path, bad: str, target: str) -> None:
         # v0.23.1:hermes_state_dbfile.py:619-631,636-652 probes 100 bytes, not just the
         # magic or the journal-mode bytes. One read supplies all three checks.
         home.read_prefix.assert_called_once_with("state.db", 100)
-        assert home.info.call_args_list == [
-            call("state.db" + s, follow_symlinks=False)
-            for s in ("", "-wal", "-shm") * (1 if target == "0.23.1" else 2)
-        ]
+        # Each family member is inspected without following its leaf link; order and repetition
+        # of these metadata reads are not part of the contract.
+        family = [c for c in home.info.call_args_list if c.args[0].startswith("state.db")]
+        assert {c.args[0] for c in family} == {"state.db" + s for s in ("", "-wal", "-shm")}
+        assert all(c.kwargs == {"follow_symlinks": False} for c in family)

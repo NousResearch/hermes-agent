@@ -28,8 +28,16 @@ _QUARANTINE = Deviation(
 )
 _CACHE_ACCESS = Deviation(
     "Q08", "Create no schema cache directory that would lack owner read or write (umask leaving 0500, 0400,"
-    " 000 or 0300), and write no cache file into an existing directory without owner read.",
-    "The engine cannot publish or fingerprint such a directory; the cache is derived again on use.",
+    " 000 or 0300), write no cache file into an existing directory without owner read, and write no cache"
+    " file whose creation mode would lack owner read.",
+    "The engine cannot publish such a directory or read such a file back; Hermes re-derives the reference"
+    " in memory and persists it only when permissions allow.",
+    "state-schema.md §3 state-declared-schema",
+)
+_FRESH_MODE = Deviation(
+    "Q09", "Publish a fresh floor state.db whose SQLite creation mode (0644 under the umask) lacks owner"
+    " read with owner read added.",
+    "The engine reads every stage back while settling, verifying and fingerprinting it.",
     "state-schema.md §3 state-declared-schema",
 )
 
@@ -133,5 +141,5 @@ _EARLY_DECLARATIONS = (
 )
 VARIANTS = tuple(
     replace(v, deviations=(*v.deviations, _QUARANTINE, _CACHE_ACCESS))
-    for v in (*_EARLY_DECLARATIONS, *VARIANTS)
+    for v in (*(replace(v, deviations=(*v.deviations, _FRESH_MODE)) for v in _EARLY_DECLARATIONS), *VARIANTS)
 )

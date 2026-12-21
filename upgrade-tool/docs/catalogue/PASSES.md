@@ -1697,7 +1697,9 @@ The following are input errors, not additional user-facing notices. Apply the ow
 |K12|`kanban-declared-schema`|Hash and copy the post-probe image from a private recovered family, never probe the original read/write.|
 |J22|`executions-widen-status`, `deliveries-declared-schema`|Reject whole release pair on newly introduced FK violation; retain preimage.|
 |J23|`executions-declared-schema`, `deliveries-declared-schema`|Stage authorized work on a readable read-only original; keep original mode at publish.|
-|Q08|`state-declared-schema`|Create no schema cache directory lacking owner read or write (umask leaving 0500/0400/000/0300); write no cache file into an existing directory without owner read. Hermes recreates the cache on use.|
+|Q08|`state-declared-schema`|Create no schema cache directory lacking owner read or write (umask leaving 0500/0400/000/0300); write no cache file into an existing directory without owner read, nor a leaf whose mkstemp mode would lack owner read. Hermes re-derives the reference in memory and persists it only when permissions allow.|
+|Q09|`state-declared-schema`|At 0.20.1–0.21.2 publish a fresh `state.db` whose SQLite creation mode (0644 under the umask) lacks owner read with owner read added.|
+|Q10|`state-declared-schema`|Hold (Q01) a healthy owned `state.db` without owner read unchanged, naming `chmod u+rw`; the release repairs the mode before connecting.|
 
 ### CATALOGUE ISSUES
 

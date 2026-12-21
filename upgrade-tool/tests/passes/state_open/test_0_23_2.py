@@ -283,7 +283,8 @@ def test_cache_dir_without_owner_read_or_write_is_not_published(
     # Declared deviation Q08 (state-schema.md §3 state-declared-schema). The release's mkdir would
     # leave a 0500/0400/000 directory, or a 0300 one holding the file; mkstemp writes only with
     # owner write and search. The tool creates no such directory, writes no file into an existing
-    # unlistable one, commits the open and never needs recovery; Hermes derives the cache on use
+    # unlistable one (pending S7R-04, see below), commits the open and never needs recovery; Hermes
+    # re-derives the reference in memory and persists it only when permissions allow
     # (LEFT-TO-HERMES Q03). A rerun is skipped and changes nothing.
     cache = tmp_path / "cache"
     if existing is not None:
@@ -298,6 +299,41 @@ def test_cache_dir_without_owner_read_or_write_is_not_published(
     finally:
         if cache.is_dir():
             cache.chmod(0o700)
+
+
+@pytest.mark.skipif(not harness.compare_modes(), reason="requires POSIX modes")
+@pytest.mark.xfail(
+    strict=True,
+    reason="owner ruling S7R-04 = A: the engine's durable rename fsyncs the destination directory, "
+    "which needs owner read (lib/fsx.py fsync_dir); the write is declined until the engine can publish there",
+)
+@pytest.mark.parametrize(("source", "target"), (("0.20.0", "0.20.1"), *PAIRS))
+@pytest.mark.parametrize(("mask", "leaf"), ((0o022, 0o600), (0o200, 0o400)), ids=("mask-022", "mask-200"))
+def test_existing_unlistable_cache_dir_receives_the_leaf(
+    tmp_path: Path, source: str, target: str, mask: int, leaf: int
+) -> None:
+    # Owner ruling S7R-04 = A. In an EXISTING writable and searchable directory without owner read
+    # (0300) the release's mkstemp and replace succeed: the 0600 leaf under the umask is written and
+    # the directory keeps its mode. Only a NEW such directory stays omitted (Q08).
+    reference = tmp_path / "reference"
+    (reference / "cache").mkdir(parents=True)
+    assert execute(reference, _only(source, target, mask)) == [False]
+    root = tmp_path / "home"
+    cache = root / "cache"
+    cache.mkdir(parents=True)
+    cache.chmod(0o300)
+    try:
+        assert execute(root, _only(source, target, mask)) == [False]
+        assert _cache_state(cache) == (0o300, ["schema_columns.json"])
+        written = root / CACHE
+        assert written.stat().st_mode & 0o777 == leaf
+        assert written.read_bytes() == (reference / CACHE).read_bytes()
+        before = written.stat().st_ino, written.stat().st_mtime_ns
+        assert execute(root, _only(source, target, mask)) == [True]
+        assert (written.stat().st_ino, written.stat().st_mtime_ns) == before
+        assert _cache_state(cache) == (0o300, ["schema_columns.json"])
+    finally:
+        cache.chmod(0o700)
 
 
 @pytest.mark.parametrize("case", ["waiting", "preindexed", "no-tokenizer", "inline", "update-error"])

@@ -376,6 +376,22 @@ def _unreadable_store(home: HomeView) -> bool:
 
 
 _UNREADABLE_STATE = "Cannot establish a readable state.db schema; original family retained."
+# Declared deviation (Q10): every target adds owner read and write to its own regular state.db before
+# connecting (v2026.8.13:hermes_state.py:1763-1781,1796-1805; v2026.9.14:hermes_state.py:218-274;
+# v0.23.2:hermes_state.py:291-315,834-842; v1.0.2:persistence/sqlite/_holder.py:187-202,571-579).
+# The engine reads only through a private preimage and never changes an original to probe it, so a
+# healthy store it cannot read is held like unreadable damage (S7-4), with the repair named.
+_UNREADABLE_OWNED = (
+    _UNREADABLE_STATE
+    + " The release first restores owner read and write on its own state.db; the upgrade does not change"
+    " a store it cannot read. Restore owner read (chmod u+rw state.db) and rerun."
+)
+
+
+def _unreadable(home: HomeView) -> str:
+    info = home.info("state.db", follow_symlinks=False)
+    owned = info is not None and info.kind == "file" and info.owned_by_effective_user is True
+    return _UNREADABLE_OWNED if owned else _UNREADABLE_STATE
 
 
 def _unrecoverable(home: HomeView, *, checked_header: bool = False) -> str | None:
@@ -385,7 +401,7 @@ def _unrecoverable(home: HomeView, *, checked_header: bool = False) -> str | Non
         if not home.store_exists("state.db"):
             return "state.db is not a regular store."
         if _unreadable_store(home):
-            return _UNREADABLE_STATE
+            return _unreadable(home)
         if not checked_header and _invalid(home):
             return None
         db = home.store_reader("state.db")
@@ -400,8 +416,10 @@ def _unrecoverable(home: HomeView, *, checked_header: bool = False) -> str | Non
         return "Cannot establish a readable state.db schema; original family retained."
     except InvalidVersion as error:
         return f"{error} Nothing was changed."
+    except PermissionError:
+        return _unreadable(home)
     except OSError, UpgradeError:
-        return "Cannot establish a readable state.db schema; original family retained."
+        return _UNREADABLE_STATE
     return None
 
 
@@ -445,11 +463,11 @@ def _quarantine_kind(target: str, header: bytes) -> str | None:
 def _floor_hold(home: HomeView, *, target: str) -> str | None:
     if home.store_exists("state.db"):
         if _unreadable_store(home):
-            return _UNREADABLE_STATE
+            return _unreadable(home)
         try:
             header = home.read_prefix("state.db", 100)
         except PermissionError:
-            return _UNREADABLE_STATE
+            return _unreadable(home)
         if _quarantine_kind(target, header):
             return None
         if not header.startswith(b"SQLite format 3"):
@@ -529,6 +547,10 @@ def _cached_tables(home: HomeView, target: str) -> dict[str, dict[str, str]] | N
 def _cache_outcome(home: HomeView, machine: Machine) -> tuple[str | None, int | None]:
     if not machine.platform.posix_modes:
         return "write", None
+    if not _leaf_mode(machine) & 0o400:
+        # mkstemp would leave a file its owner cannot read (umask with 0o400); the engine reads
+        # every stage back before publishing it, so no such file is written (Q08).
+        return None, None
     if home.info("cache", follow_symlinks=False) is None:
         mode = machine.created_mode(0o777)
         access = mode >> 6 & 0o7  # The release's own mkdir: owned by the release's process.
@@ -545,11 +567,18 @@ def _cache_outcome(home: HomeView, machine: Machine) -> tuple[str | None, int | 
         # only such a directory is published; 000, 0400 and 0500 are not created (Q08).
         return ("mkdir" if mode is not None and access & 0o6 == 0o6 else None), mode
     if not access & 0o4:
-        # Writable but unlistable (owner 0o300): the release writes the file, but the engine
-        # cannot fingerprint the directory. Omit the best-effort cache rather than risk recovery
-        # (Q08): a new 0300 directory is not created, an existing one is left as found.
+        # Writable but unlistable (owner 0o300): a new such directory is not created (Q08). In an
+        # existing one the release writes the file (owner ruling S7R-04 = A), but the engine's
+        # durable rename opens the destination directory to fsync it, which needs owner read
+        # (lib/fsx.py fsync_dir). Until the engine can publish there, it is left as found (Q08).
         return None, mode
     return "write", mode
+
+
+# Copied from hermes-agent v0.23.0 hermes_state_schema.py:763-769; changes: no I/O. mkstemp creates
+# 0600 under the process umask and the release never chmods the result.
+def _leaf_mode(machine: Machine) -> int:
+    return machine.created_mode(0o600)
 
 
 # Copied from hermes-agent v0.23.0 hermes_state_schema.py:763-769; changes: staged leaf replacement,
@@ -561,6 +590,7 @@ def _save_cache(home: HomeView, machine: Machine, image: Image) -> bool:
             home.mkdir("cache")
             home.chmod("cache", mode)
         return False
+    leaf = _leaf_mode(machine) if machine.platform.posix_modes else image.mode
     stage = CACHE
     entry = home.info(CACHE, follow_symlinks=False)
     if entry and entry.kind == "symlink":
@@ -573,8 +603,8 @@ def _save_cache(home: HomeView, machine: Machine, image: Image) -> bool:
             stage = f"{CACHE}.upgrade-{suffix}.json"
     try:
         home.write_bytes(stage, image.data)
-        if image.mode is not None:
-            home.chmod(stage, image.mode)
+        if leaf is not None:
+            home.chmod(stage, leaf)
     except Exception:  # The tagged writer leaves the database open on cache faults.
         home.discard(stage)
         return False
@@ -691,6 +721,14 @@ def open_work(
     yield db, memory
 
 
+# Copied from hermes-agent v2026.8.13 hermes_state.py:2983-3003; changes: no I/O. The holder lets
+# sqlite3.connect create the main (SQLite's default 0644 under the umask) and never chmods it.
+# Declared deviation (Q09): the engine reads every stage back while settling, verifying and
+# fingerprinting it, so a creation mode without owner read (umask with 0o400) gains owner read.
+def _fresh_floor_mode(machine: Machine) -> int:
+    return machine.created_mode(0o644) | 0o400
+
+
 # Copied from hermes-agent v2026.8.13 hermes_state.py:2988-3001; changes: staged SQLite connection.
 @contextmanager
 def _floor_work(
@@ -738,7 +776,7 @@ def _floor_work(
     eligible = _cache_eligible(ctx, home)
     tables = _cached_tables(home, ctx.target) if eligible else None
     if write and not exists and machine.platform.posix_modes:
-        home.chmod(key, machine.created_mode())
+        home.chmod(key, _fresh_floor_mode(machine))
     save_cache = partial(_save_cache, home, machine) if write and eligible else None
     main = home.info(key, follow_symlinks=False) if private else None
     yield db, Memory(

@@ -260,6 +260,25 @@ describe('voice status per chat owner (#137801)', () => {
       await ambientPick
       await vi.waitFor(() => expect(voiceLiveStatusFor(workPane)?.mode).toBe('chained'))
 
+      // The destination is captured before a write or sign-in starts: when the route switches to
+      // another agent meanwhile, the ambient slot (now that other agent) is not re-read for it.
+      const ambientCount = ambientReads().length
+      const racedWrite = setVoiceChatMode('auto')
+      route.profile = 'home'
+      await Promise.race([racedWrite, new Promise(resolve => setTimeout(resolve, 50))])
+      const raced = ambientReads().slice(ambientCount)
+      raced.forEach(request => request.resolve(answer('auto')))
+      expect(raced).toHaveLength(0)
+      route.profile = 'work'
+      signInForLiveEngine('xai-oauth')
+      route.profile = 'home'
+      $desktopOnboarding.set({ ...$desktopOnboarding.get(), requested: false })
+      await new Promise(resolve => setTimeout(resolve, 0))
+      const signedIn = ambientReads().slice(ambientCount)
+      signedIn.forEach(request => request.resolve(answer('auto')))
+      expect(signedIn).toHaveLength(0)
+      route.profile = 'work'
+
       // A grant warmed by an ambient composer is the one its call takes (the call's session uses
       // the owner resolved at start): no second mint.
       $apiRequestScope.set({ connectionId: 'conn-a', profile: 'alpha' })

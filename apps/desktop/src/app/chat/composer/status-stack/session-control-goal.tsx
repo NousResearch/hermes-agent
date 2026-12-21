@@ -21,7 +21,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useViewedInterval } from '@/hooks/use-viewed-interval'
 import { useI18n } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
-import { setGoalCriterionDraft, setGoalEditDraft } from '@/store/goal-editor-drafts'
+import { newGoalDraftId, setGoalCriterionDraft, setGoalEditDraft } from '@/store/goal-editor-drafts'
 import {
   runSessionControlAction,
   type SessionControlAction,
@@ -263,11 +263,13 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
   }
 
   // The dialogs render in GoalDialogsHost (status-stack/goal-dialogs.tsx), which outlives this card.
-  const openAddCriterion = () => setGoalCriterionDraft(ownerKey, { goalTitle: goal.title, text: '' })
+  const round = () => ({ createdAt: goal.created_at ?? null, title: goal.title })
+  const openAddCriterion = () => setGoalCriterionDraft(ownerKey, { id: newGoalDraftId(), round: round(), text: '' })
 
   const startEditing = () =>
     setGoalEditDraft(ownerKey, {
-      originalTitle: goal.title,
+      id: newGoalDraftId(),
+      round: round(),
       text: goal.title,
       selectionStart: goal.title.length,
       selectionEnd: goal.title.length

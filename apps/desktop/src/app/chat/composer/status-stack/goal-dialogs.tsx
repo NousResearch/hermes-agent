@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { sessionOwnerKey } from '@/app/chat/sidebar/simplified-session-identity'
@@ -14,20 +14,32 @@ import {
 } from '@/components/ui/dialog'
 import { useI18n } from '@/i18n'
 import { useStoreSelector } from '@/lib/use-session-slice'
+import { $activeConnectionId } from '@/store/connections'
 import {
   $goalDialogDrafts,
-  clearGoalDialogDrafts,
+  $goalDialogPresenters,
+  claimGoalDialogPresenter,
+  finishGoalDialogDraft,
   type GoalCriterionDraft,
+  goalDialogDraftById,
   type GoalDialogDrafts,
+  type GoalDialogSlot,
   type GoalEditDraft,
+  type GoalRound,
   moveGoalDialogDrafts,
+  releaseGoalDialogPresenter,
   setGoalCriterionDraft,
   setGoalEditDraft
 } from '@/store/goal-editor-drafts'
-import { type MachineState, useMachineState } from '@/store/machine-status'
+import { useMachineLinkOpen } from '@/store/machine-status'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $sessions, idsShareLineage, resolveComposerSessionKey } from '@/store/session'
-import { $sessionControlBySession, runSessionControlAction, type SessionControlEntry } from '@/store/session-control'
+import {
+  $sessionControlBySession,
+  readFreshSessionControl,
+  runSessionControlAction,
+  type SessionControlGoal
+} from '@/store/session-control'
 
 import { useSessionValue } from './session-control-utils'
 
@@ -42,191 +54,326 @@ interface GoalDialogsHostProps {
 
 interface GoalDialogOwner {
   connectionId: null | string
-  /** The conversation's durable id (lineage root once the sessions list knows it). */
+  /** The conversation's durable id (lineage root once known for THIS machine and profile). */
   id: null | string
   ownerKey: null | string
   profile: string
 }
 
+/** Lineage roots learned per (machine, profile, stored id): an evicted sessions row keeps its root. */
+const learnedRoots = new Map<string, string>()
+
 /**
  * Who owns the goal dialogs of this surface's chat: `sessionOwnerKey` of (machine, profile, durable
  * conversation id), read from the surface's own composer scope (a tile names its owner; the main pane
  * is the window's machine and profile). It never waits on a runtime, so it holds still through a
- * reconnect; the id is the composer's lineage key, so compression keeps it; and a same-id chat on
- * another machine or profile gets a different key.
+ * reconnect. The window's sessions list resolves the lineage root only for chats of the window's own
+ * machine and profile, and a root once learned stays, so a row leaving the list moves nothing.
  */
 export function useGoalDialogOwner(storedSessionId: null | string, runtimeId: null | string): GoalDialogOwner {
   const scope = useComposerScope()
   const activeProfile = useStore($activeGatewayProfile)
-  const durable = useStoreSelector($sessions, sessions => resolveComposerSessionKey(storedSessionId, sessions))
-  const id = durable ?? runtimeId
+  const activeConnection = useStore($activeConnectionId)
   const connectionId = scope.connectionId ?? null
   const profile = scope.profile ?? activeProfile
-  const ownerKey = id ? sessionOwnerKey({ connection_id: connectionId ?? undefined, id, profile }) : null
+  const listed = (connectionId === null || connectionId === activeConnection) && profile === activeProfile
+
+  const resolved = useStoreSelector($sessions, sessions =>
+    listed ? resolveComposerSessionKey(storedSessionId, sessions) : storedSessionId
+  )
+
+  const memo = `${connectionId ?? activeConnection ?? ''}\u0000${profile}\u0000${storedSessionId ?? ''}`
+
+  if (storedSessionId && resolved && resolved !== storedSessionId) {
+    learnedRoots.set(memo, resolved)
+  }
+
+  const id = (storedSessionId && learnedRoots.get(memo)) || resolved || runtimeId
+  // The main pane's chats belong to whichever machine the window is on: after a switch to another
+  // backend, a chat there with the same stored id and profile is still another owner.
+  const machine = connectionId ?? activeConnection ?? undefined
+  const ownerKey = id ? sessionOwnerKey({ connection_id: machine, id, profile }) : null
 
   return { connectionId, id, ownerKey, profile }
 }
 
 /**
- * This chat's open dialogs, narrowly subscribed. When the owner key moves to another id of the SAME
- * conversation (the sessions list learned a compression tip's lineage root), the dialogs keep rendering
- * from the old key for that one render and move to the new key before paint, so nothing remounts.
+ * This chat's open dialogs, narrowly subscribed, and whether THIS host presents them: one owner may be
+ * shown by several hosts (the same chat in two panes); only the first mounted one portals the dialog.
+ * When the owner key moves to another id of the SAME conversation (a compression tip's lineage root),
+ * the dialogs keep rendering from the old key for that one render and move before paint.
  */
-function useOwnedDrafts(owner: GoalDialogOwner): GoalDialogDrafts | undefined {
-  const own = useStoreSelector($goalDialogDrafts, drafts => (owner.ownerKey ? drafts[owner.ownerKey] : undefined))
+function useOwnedDrafts(owner: GoalDialogOwner): { drafts?: GoalDialogDrafts; presenting: boolean } {
+  const host = useId()
+  const { ownerKey } = owner
+  const own = useStoreSelector($goalDialogDrafts, drafts => (ownerKey ? drafts[ownerKey] : undefined))
+  const holder = useStoreSelector($goalDialogPresenters, presenters => (ownerKey ? presenters[ownerKey] : undefined))
   const previous = useRef(owner)
   const prev = previous.current
+  const rekeyed = Boolean(prev.ownerKey && ownerKey && prev.ownerKey !== ownerKey)
 
-  const carried =
-    !own &&
-    prev.ownerKey &&
-    owner.ownerKey &&
-    prev.ownerKey !== owner.ownerKey &&
+  const sameConversation =
+    rekeyed &&
     prev.connectionId === owner.connectionId &&
     prev.profile === owner.profile &&
-    prev.id &&
-    owner.id &&
-    idsShareLineage(prev.id, owner.id, $sessions.get())
-      ? $goalDialogDrafts.get()[prev.ownerKey]
-      : undefined
+    Boolean(prev.id && owner.id && idsShareLineage(prev.id, owner.id, $sessions.get()))
+
+  const heldBefore = Boolean(prev.ownerKey && $goalDialogPresenters.get()[prev.ownerKey] === host)
+  const carried = !own && sameConversation && prev.ownerKey ? $goalDialogDrafts.get()[prev.ownerKey] : undefined
 
   useLayoutEffect(() => {
-    if (carried && prev.ownerKey && owner.ownerKey) {
-      moveGoalDialogDrafts(prev.ownerKey, owner.ownerKey)
+    if (sameConversation && carried && prev.ownerKey && ownerKey) {
+      moveGoalDialogDrafts(prev.ownerKey, ownerKey)
+    }
+
+    if (rekeyed && prev.ownerKey) {
+      releaseGoalDialogPresenter(prev.ownerKey, host)
     }
 
     previous.current = owner
   })
 
-  return own ?? carried
+  // Claim whenever nobody presents this owner (first mount, or the presenter went away); let go
+  // only when this host stops showing the owner.
+  useLayoutEffect(() => {
+    if (ownerKey && !holder) {
+      claimGoalDialogPresenter(ownerKey, host)
+    }
+  }, [holder, host, ownerKey])
+
+  useLayoutEffect(() => (ownerKey ? () => releaseGoalDialogPresenter(ownerKey, host) : undefined), [host, ownerKey])
+
+  return { drafts: own ?? carried, presenting: holder === host || (!holder && heldBefore) }
 }
 
-/** The owning machine answered for this runtime and it holds no editable goal: the dialogs are moot. */
-function goalEnded(machine: MachineState, runtimeId: null | string, entry: SessionControlEntry | undefined): boolean {
-  const goal = entry?.snapshot?.goal
-
-  return Boolean(
-    machine === 'open' && runtimeId && entry?.snapshot && !entry.loading && (!goal || goal.status === 'done')
-  )
-}
-
-/** Why Save waits, or null when the owning machine holds the very goal this dialog was opened against. */
-function saveBlocker(
-  machine: MachineState,
-  runtimeId: null | string,
-  entry: SessionControlEntry | undefined,
-  title: string,
-  paused: string,
-  changed: string
-): null | string {
-  const goal = entry?.snapshot?.goal
-
-  if (machine !== 'open' || !runtimeId || !entry?.snapshot || entry.loading) {
-    return paused
-  }
-
-  return !goal || goal.status === 'done' || goal.title !== title ? changed : null
+/** What the owner said when this host last read it, fresh, over the live link. */
+interface OwnerRead {
+  runtimeId: string
+  goal: null | SessionControlGoal
+  failed: boolean
 }
 
 /**
- * Sends a dialog's text with the goal title it was opened against. A gateway from before
- * `subgoal.add` took `expected_title` refuses the key itself (a bare `invalid_params`, no detail; a
- * replaced goal always carries one), so Add criterion retries once without it: the dialog already
- * checked that the owner's loaded goal is still this one, only the server-side race check is lost.
+ * A fresh, successful read of the owner, redone every time the link to the owning machine (re)opens
+ * or the runtime changes, even for an unchanged runtime id (a warm reconnect). A cached snapshot is
+ * never trusted to enable Save; a failed read keeps Save waiting.
  */
-async function sendGoalDialog(runtimeId: string, action: 'goal.edit' | 'subgoal.add', text: string, expected: string) {
-  try {
-    return await runSessionControlAction(runtimeId, action, { text, expected_title: expected })
-  } catch (error) {
-    if (action === 'subgoal.add' && error instanceof Error && error.message === 'invalid_params') {
-      return runSessionControlAction(runtimeId, action, { text })
+function useFreshOwnerRead(linkOpen: boolean, runtimeId: null | string, active: boolean): null | OwnerRead {
+  const [read, setRead] = useState<null | OwnerRead>(null)
+
+  useEffect(() => {
+    setRead(null)
+
+    if (!linkOpen || !runtimeId || !active) {
+      return
     }
 
-    throw error
+    let live = true
+
+    readFreshSessionControl(runtimeId).then(
+      snapshot => live && setRead({ failed: false, goal: snapshot.goal ?? null, runtimeId }),
+      () => live && setRead({ failed: true, goal: null, runtimeId })
+    )
+
+    return () => {
+      live = false
+    }
+  }, [active, linkOpen, runtimeId])
+
+  return read
+}
+
+/** A goal is the round a dialog was opened against: same text AND same creation (a same-text
+ *  replacement is another round). An old gateway without `created_at` falls back to the text. */
+export function isSameGoalRound(goal: null | SessionControlGoal | undefined, round: GoalRound): boolean {
+  if (!goal || goal.status === 'done' || goal.title !== round.title) {
+    return false
   }
+
+  return round.createdAt === null || goal.created_at === undefined || goal.created_at === round.createdAt
+}
+
+interface Readiness {
+  linkOpen: boolean
+  read: null | OwnerRead
+  runtimeId: null | string
+  live: null | SessionControlGoal | undefined
+}
+
+/** Why Save waits, or null when a fresh read of the live owner holds this very goal round. */
+function saveBlocker({ linkOpen, live, read, runtimeId }: Readiness, round: GoalRound, ctrl: Ctrl, paused: string) {
+  if (!linkOpen || !runtimeId) {
+    return paused
+  }
+
+  // The live entry tracks events after the read: a goal replaced since then is caught here too.
+  if (live !== undefined && !isSameGoalRound(live, round)) {
+    return ctrl.goalChangedReopen
+  }
+
+  if (!read || read.failed || read.runtimeId !== runtimeId) {
+    return paused
+  }
+
+  return isSameGoalRound(read.goal, round) ? null : ctrl.goalChangedReopen
+}
+
+/** A bare `invalid_params` (no detail) is how a gateway predating `expected_title` on `subgoal.add`
+ *  refuses the key; a replaced goal on a current gateway always carries a detail. */
+function refusedUnknownParam(error: unknown): boolean {
+  if (!(error instanceof Error) || error.cause) {
+    return false
+  }
+
+  const reason = (error as { data?: { reason?: unknown } }).data?.reason
+
+  return reason === 'invalid_params' || error.message === 'invalid_params'
+}
+
+interface Commit {
+  action: 'goal.edit' | 'subgoal.add'
+  draftId: string
+  round: GoalRound
+  slot: GoalDialogSlot
+  text: string
+}
+
+/**
+ * Explicit save: re-read the owner (must succeed), check the goal round and that the draft is still
+ * the one being sent, then send with `expected_title`. Only when an older gateway refuses that one
+ * parameter is Add criterion re-validated the same way and sent once without it. Finishing removes
+ * exactly this draft, never a newer one.
+ */
+async function commitGoalDialog(runtimeId: string, owner: () => null | string, ownerAtClick: null | string, c: Commit) {
+  const validate = async () => {
+    const snapshot = await readFreshSessionControl(runtimeId)
+    const draft = goalDialogDraftById(c.slot, c.draftId)
+
+    if (owner() !== ownerAtClick || draft?.text.trim() !== c.text) {
+      throw new Error('This dialog changed while saving. Review it and save again.')
+    }
+
+    if (!isSameGoalRound(snapshot.goal, c.round)) {
+      throw new Error('Goal changed. Reopen the editor to see the current goal.')
+    }
+  }
+
+  await validate()
+
+  try {
+    await runSessionControlAction(runtimeId, c.action, { text: c.text, expected_title: c.round.title })
+  } catch (error) {
+    if (c.action !== 'subgoal.add' || !refusedUnknownParam(error)) {
+      throw error
+    }
+
+    await validate()
+    await runSessionControlAction(runtimeId, c.action, { text: c.text })
+  }
+
+  finishGoalDialogDraft(c.slot, c.draftId)
 }
 
 /**
  * The goal card's Edit goal and Add criterion dialogs, mounted above the transient goal card. The
  * card disappears whenever the chat's runtime is unbound (a dropped connection, a cold resume) and
  * returns under a new runtime id; these dialogs stay mounted, focused and editable the whole time,
- * and only an explicit Save on the reconnected owner, against the same goal, writes anything. A goal
- * that the owner reports cleared or finished takes its dialogs with it.
+ * and only an explicit Save, after a fresh read of the reconnected owner shows the same goal round,
+ * writes anything. A fresh read showing the goal cleared or finished takes its dialogs with it.
  */
 export function GoalDialogsHost({ runtimeId, storedSessionId }: GoalDialogsHostProps) {
   const { t } = useI18n()
   const owner = useGoalDialogOwner(storedSessionId, runtimeId)
+  const ownerRef = useRef(owner.ownerKey)
+  ownerRef.current = owner.ownerKey
   const { ownerKey } = owner
   const ctrl = t.statusStack.control
-  const drafts = useOwnedDrafts(owner)
+  const { drafts, presenting } = useOwnedDrafts(owner)
   const entry = useSessionValue($sessionControlBySession, runtimeId)
-  const machine = useMachineState(owner.connectionId)
+  const linkOpen = useMachineLinkOpen(owner.connectionId)
+  const read = useFreshOwnerRead(linkOpen, runtimeId, presenting && Boolean(drafts))
   const pending = Boolean(entry?.pendingAction)
-  const ended = Boolean(drafts) && goalEnded(machine, runtimeId, entry)
+  const edit = drafts?.edit
+  const criterion = drafts?.criterion
+  const ended = presenting && read !== null && !read.failed && (!read.goal || read.goal.status === 'done')
 
   useEffect(() => {
     if (ended) {
-      clearGoalDialogDrafts(ownerKey)
+      edit && finishGoalDialogDraft('edit', edit.id)
+      criterion && finishGoalDialogDraft('criterion', criterion.id)
     }
-  }, [ended, ownerKey])
+  }, [criterion, edit, ended])
 
-  const blocker = (title: string) =>
-    saveBlocker(machine, runtimeId, entry, title, t.desktop.chatUpdatesPaused, ctrl.goalChangedReopen)
+  if (!presenting) {
+    return null
+  }
 
-  const run = (action: 'goal.edit' | 'subgoal.add', text: string, expected: string) =>
-    sendGoalDialog(runtimeId ?? '', action, text, expected)
+  const readiness: Readiness = { linkOpen, live: entry?.snapshot?.goal, read, runtimeId }
+  const blocker = (round: GoalRound) => saveBlocker(readiness, round, ctrl, t.desktop.chatUpdatesPaused)
 
-  const edit = drafts?.edit
-  const criterion = drafts?.criterion
+  const save =
+    (slot: GoalDialogSlot, action: Commit['action'], draft: { id: string; round: GoalRound }) => (text: string) =>
+      commitGoalDialog(runtimeId ?? '', () => ownerRef.current, ownerKey, {
+        action,
+        draftId: draft.id,
+        round: draft.round,
+        slot,
+        text
+      })
 
   return (
     <>
       {edit && (
         <GoalEditor
-          blocker={blocker(edit.originalTitle)}
+          blocker={blocker(edit.round)}
           busy={pending}
           ctrl={ctrl}
           draft={edit}
+          onCancel={() => finishGoalDialogDraft('edit', edit.id)}
           onChange={next => setGoalEditDraft(ownerKey, next)}
-          onSave={text => run('goal.edit', text, edit.originalTitle)}
+          onSave={save('edit', 'goal.edit', edit)}
         />
       )}
       {criterion && (
         <CriterionDialog
-          blocker={blocker(criterion.goalTitle)}
+          blocker={blocker(criterion.round)}
           busy={pending}
           ctrl={ctrl}
           draft={criterion}
+          onCancel={() => finishGoalDialogDraft('criterion', criterion.id)}
           onChange={next => setGoalCriterionDraft(ownerKey, next)}
-          onSave={text => run('subgoal.add', text, criterion.goalTitle)}
+          onSave={save('criterion', 'subgoal.add', criterion)}
         />
       )}
     </>
   )
 }
 
-/** Shared submit: an explicit click only, and a failure keeps the dialog and its text. */
-function useSubmit(ctrl: Ctrl, onSave: (text: string) => Promise<unknown>, onDone: () => void) {
+/** Shared submit: an explicit click only; a failure keeps the dialog and its text. */
+function useSubmit(ctrl: Ctrl, onSave: (text: string) => Promise<unknown>) {
   const [error, setError] = useState<null | string>(null)
+  const [saving, setSaving] = useState(false)
 
   const submit = async (event: FormEvent, text: string, allowed: boolean) => {
     event.preventDefault()
 
-    if (!allowed) {
+    if (!allowed || saving) {
       return
     }
 
     setError(null)
+    setSaving(true)
 
     try {
       await onSave(text)
-      onDone()
     } catch (err) {
       setError(ctrl.actionFailed(err instanceof Error ? err.message : String(err)))
+    } finally {
+      setSaving(false)
     }
   }
 
-  return { error, submit }
+  return { error, saving, submit }
 }
 
 function DialogNotes({ blocker, error }: { blocker: null | string; error: null | string }) {
@@ -252,22 +399,24 @@ interface DialogProps<D> {
   busy: boolean
   ctrl: Ctrl
   draft: D
-  onChange: (draft: D | null) => void
+  onCancel: () => void
+  onChange: (draft: D) => void
   onSave: (text: string) => Promise<unknown>
 }
 
-function GoalEditor({ blocker, busy, ctrl, draft, onChange, onSave }: DialogProps<GoalEditDraft>) {
+function GoalEditor({ blocker, busy: pending, ctrl, draft, onCancel, onChange, onSave }: DialogProps<GoalEditDraft>) {
   const { t } = useI18n()
   const textarea = useRef<HTMLTextAreaElement | null>(null)
-  const { error, submit } = useSubmit(ctrl, onSave, () => onChange(null))
+  const { error, saving, submit } = useSubmit(ctrl, onSave)
+  const busy = pending || saving
   const text = draft.text.trim()
-  const canSave = !busy && !blocker && text !== '' && text !== draft.originalTitle.trim()
+  const canSave = !busy && !blocker && text !== '' && text !== draft.round.title.trim()
 
   const track = (node: HTMLTextAreaElement) =>
     onChange({ ...draft, text: node.value, selectionStart: node.selectionStart, selectionEnd: node.selectionEnd })
 
   return (
-    <Dialog onOpenChange={open => !open && !busy && onChange(null)} open>
+    <Dialog onOpenChange={open => !open && !busy && onCancel()} open>
       <DialogContent
         aria-describedby={undefined}
         className="max-w-lg"
@@ -300,7 +449,7 @@ function GoalEditor({ blocker, busy, ctrl, draft, onChange, onSave }: DialogProp
           />
           <DialogNotes blocker={blocker} error={error} />
           <DialogFooter>
-            <Button disabled={busy} onClick={() => onChange(null)} type="button" variant="ghost">
+            <Button disabled={busy} onClick={onCancel} type="button" variant="ghost">
               {t.common.cancel}
             </Button>
             <Button disabled={!canSave} type="submit">
@@ -313,14 +462,23 @@ function GoalEditor({ blocker, busy, ctrl, draft, onChange, onSave }: DialogProp
   )
 }
 
-function CriterionDialog({ blocker, busy, ctrl, draft, onChange, onSave }: DialogProps<GoalCriterionDraft>) {
+function CriterionDialog({
+  blocker,
+  busy: pending,
+  ctrl,
+  draft,
+  onCancel,
+  onChange,
+  onSave
+}: DialogProps<GoalCriterionDraft>) {
   const { t } = useI18n()
-  const { error, submit } = useSubmit(ctrl, onSave, () => onChange(null))
+  const { error, saving, submit } = useSubmit(ctrl, onSave)
+  const busy = pending || saving
   const text = draft.text.trim()
   const canSave = !busy && !blocker && text !== ''
 
   return (
-    <Dialog onOpenChange={open => !open && onChange(null)} open>
+    <Dialog onOpenChange={open => !open && !busy && onCancel()} open>
       <DialogContent className="max-w-md" data-slot="goal-criterion-dialog">
         <form onSubmit={event => void submit(event, text, canSave)}>
           <DialogHeader>
@@ -341,7 +499,7 @@ function CriterionDialog({ blocker, busy, ctrl, draft, onChange, onSave }: Dialo
           </div>
           <DialogNotes blocker={blocker} error={error} />
           <DialogFooter>
-            <Button disabled={busy} onClick={() => onChange(null)} type="button" variant="ghost">
+            <Button disabled={busy} onClick={onCancel} type="button" variant="ghost">
               {t.common.cancel}
             </Button>
             <Button disabled={!canSave} type="submit">

@@ -6,7 +6,8 @@ import type { GatewayRequester } from '@/app/contrib/types'
 import type { ClientSessionState } from '@/app/types'
 import { type ChatMessage, chatMessageText, collectUnspokenTurnSpeech, lastTextPartText } from '@/lib/chat-messages'
 import { assistantTurnKey, markAssistantIdSpoken, resolveSpokenReply } from '@/lib/spoken-reply'
-import { $sessionStates } from '@/store/session-states'
+import { requestForSessionProfile, type SessionOwnerScope } from '@/store/session-request-router'
+import { $sessionStates, knownOwnerForSession } from '@/store/session-states'
 
 /** Where a turn begins: the last message on screen when its `message.start` arrived. `rowId` is that
  *  message's durable row, learned as soon as it is bound, so the boundary survives the chat being
@@ -168,15 +169,24 @@ export async function sendForAdmission(send: (submissionId: string) => Promise<b
   return accepted === true ? { admissionId } : false
 }
 
-/** A live call's owner-admission plumbing for chat `sessionId`: the turn starts it records while the
- *  call is up (`active`), and each request's receipt read (`prompt.receipt`) and cancel
- *  (`prompt.cancel`; a started admission is interrupted in the same call). */
+/** Where a live request's admission lives: the chat it was sent in and that chat's owner route as the
+ *  send resolved it (a split tile's chat may be on another connection than the focused one). */
+interface AdmissionRoute {
+  owner: SessionOwnerScope
+  sessionId: string
+}
+
+/** A live call's owner-admission plumbing for chat `sessionId`: each request's send (`send`, which
+ *  keeps the route its admission went out on), the turn starts the call records while it is up
+ *  (`active`), and each request's receipt read (`prompt.receipt`) and cancel (`prompt.cancel`; a
+ *  started admission is interrupted in the same call), both on that same route, retries included. */
 export function useLiveVoiceAdmissions(
   sessionId: null | string | undefined,
   requestGateway: GatewayRequester | undefined,
   active: boolean
 ) {
   const turnStartsRef = useRef<TurnStart[]>([])
+  const routesRef = useRef(new Map<string, AdmissionRoute>())
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- a log of turn starts the listener fills, not an atom mirror
   useEffect(() => {
@@ -186,27 +196,44 @@ export function useLiveVoiceAdmissions(
     return active && sessionId ? watchTurnStarts(sessionId, starts) : undefined
   }, [active, sessionId])
 
-  const cancelAdmission = (admissionId: string) =>
-    requestGateway && sessionId
-      ? requestGateway('prompt.cancel', { admission_id: admissionId, session_id: sessionId })
+  const routeNow = (): AdmissionRoute | null => (sessionId ? { owner: knownOwnerForSession(sessionId), sessionId } : null)
+
+  /** Send under a fresh `submission_id`; the admission it got keeps the route it was sent on. */
+  const send = async (deliver: (submissionId: string) => Promise<boolean | void>): Promise<LiveAdmission> => {
+    const route = routeNow()
+    const admitted = await sendForAdmission(deliver)
+
+    if (route && admitted && admitted.admissionId) {
+      routesRef.current.set(admitted.admissionId, route)
+    }
+
+    return admitted
+  }
+
+  const requestFor = (admissionId: string, method: 'prompt.cancel' | 'prompt.receipt') => {
+    const route = routesRef.current.get(admissionId) ?? routeNow()
+
+    return requestGateway && route
+      ? requestForSessionProfile<unknown>(
+          route.owner,
+          (rpc, params) => requestGateway(rpc, params),
+          method,
+          { admission_id: admissionId, session_id: route.sessionId }
+        )
       : undefined
+  }
+
+  const cancelAdmission = (admissionId: string) => requestFor(admissionId, 'prompt.cancel')
 
   /** The owner's receipt status of `admissionId`, null when it cannot be read. */
   const admissionStatus = async (admissionId: string): Promise<null | string> => {
-    if (!requestGateway || !sessionId) {
-      return null
-    }
-
-    const receipt = await requestGateway('prompt.receipt', { admission_id: admissionId, session_id: sessionId }).catch(
-      () => null
-    )
-
+    const receipt = await (requestFor(admissionId, 'prompt.receipt') ?? Promise.resolve(null)).catch(() => null)
     const status = (receipt as null | { status?: unknown })?.status
 
     return typeof status === 'string' ? status : null
   }
 
-  return { admissionStatus, cancelAdmission, turnStarts: () => turnStartsRef.current }
+  return { admissionStatus, cancelAdmission, send, turnStarts: () => turnStartsRef.current }
 }
 
 // A voice aside or steer row joins the running turn; any other user row starts a turn.

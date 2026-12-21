@@ -21,6 +21,7 @@ pub mod slash_access;
 pub mod stream;
 pub mod telegram_media;
 pub mod telegram_poller;
+pub(crate) mod ws_rpc;
 
 pub use a2a::{
     A2AAgentCard, A2AAuthConfig, A2AAuthScheme, A2AExecutionBackend, A2ARuntimeConfig, A2ASkill,

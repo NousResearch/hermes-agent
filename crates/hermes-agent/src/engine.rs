@@ -955,6 +955,47 @@ impl AIAgent {
             .collect())
     }
 
+    /// Return enabled tool `(name, description, parameters)` definitions.
+    #[must_use]
+    pub fn tool_definition_summaries(&self) -> Vec<(String, String, serde_json::Value)> {
+        self.tools
+            .filtered(&self.config.config.toolsets)
+            .definitions()
+    }
+
+    /// Invalidate the shared skill cache and return the rediscovered catalog size.
+    ///
+    /// # Errors
+    /// Returns any error encountered while rediscovering skills.
+    pub fn reload_skills(&self) -> HermesResult<usize> {
+        self.skills.reload();
+        self.skills_catalog().map(|items| items.len())
+    }
+
+    /// Return non-sensitive lifecycle snapshots for managed background processes.
+    #[must_use]
+    pub fn process_status_snapshots(&self) -> Vec<serde_json::Value> {
+        self.bg_processes
+            .list()
+            .into_iter()
+            .map(|process| {
+                serde_json::json!({
+                    "id": process.id,
+                    "session_id": process.session_id,
+                    "state": process.state,
+                    "started_at": process.started_at,
+                    "finished_at": process.finished_at,
+                })
+            })
+            .collect()
+    }
+
+    /// Return a deterministic snapshot of live delegation capacity and lineage.
+    #[must_use]
+    pub fn delegation_status_snapshot(&self) -> serde_json::Value {
+        self.delegations.status_snapshot()
+    }
+
     /// Compact `session_id`'s transcript on demand, bypassing automatic token
     /// thresholds while preserving index-0 system prompts and active-turn
     /// exclusivity.

@@ -1,0 +1,118 @@
+{
+  "family": "gateway_ws_rpc_contract",
+  "description": "Deterministic live WS JSON-RPC method, lane, exclusion, and response-envelope contract. The method table is complete and lexicographically sorted; read/write labels identify the real dispatcher lane.",
+  "jsonrpc": "2.0",
+  "protocol": "hermes-gateway-v1",
+  "zero_telemetry": true,
+  "excluded_surfaces": [
+    "shared_metrics",
+    "billing",
+    "free_tier",
+    "shell.exec"
+  ],
+  "exclusions": [
+    {
+      "surface": "shared_metrics.*",
+      "reason": "zero telemetry"
+    },
+    {
+      "surface": "billing.*",
+      "reason": "hosted billing is not exposed"
+    },
+    {
+      "surface": "free_tier.*",
+      "reason": "hosted free-tier portal is not exposed"
+    },
+    {
+      "surface": "diagnostics.share_nous",
+      "reason": "diagnostic sharing is disabled"
+    },
+    {
+      "surface": "subscription.*",
+      "reason": "hosted subscriptions are not exposed"
+    },
+    {
+      "surface": "shell.exec",
+      "reason": "raw shell execution is not exposed over WS RPC"
+    },
+    {
+      "surface": "cli.exec",
+      "reason": "raw CLI execution is not exposed over WS RPC"
+    }
+  ],
+  "expected_envelope": {
+    "required": [
+      "jsonrpc",
+      "id",
+      "protocol"
+    ],
+    "exactly_one_of": [
+      "result",
+      "error"
+    ],
+    "error_required": [
+      "code",
+      "message"
+    ]
+  },
+  "method_table": [
+    { "name": "agents.list", "lane": "read" },
+    { "name": "approval.pending", "lane": "read" },
+    { "name": "approval.respond", "lane": "write" },
+    { "name": "auth", "lane": "write" },
+    { "name": "client.capabilities", "lane": "read" },
+    { "name": "commands.catalog", "lane": "read" },
+    { "name": "complete.slash", "lane": "read" },
+    { "name": "config.get", "lane": "read" },
+    { "name": "config.show", "lane": "read" },
+    { "name": "cron.list", "lane": "read" },
+    { "name": "cron.manage", "lane": "write" },
+    { "name": "delegation.status", "lane": "read" },
+    { "name": "detached.deliver", "lane": "write" },
+    { "name": "gateway.capabilities", "lane": "read" },
+    { "name": "health", "lane": "read" },
+    { "name": "i18n.catalog", "lane": "read" },
+    { "name": "i18n.languages", "lane": "read" },
+    { "name": "insights.get", "lane": "read" },
+    { "name": "mcp.servers.list", "lane": "read" },
+    { "name": "mcp.servers.status", "lane": "read" },
+    { "name": "model.options", "lane": "read" },
+    { "name": "ping", "lane": "read" },
+    { "name": "plugins.list", "lane": "read" },
+    { "name": "process.list", "lane": "read" },
+    { "name": "profiles.describe", "lane": "read" },
+    { "name": "profiles.list", "lane": "read" },
+    { "name": "prompt.submit", "lane": "write" },
+    { "name": "session.active_list", "lane": "read" },
+    { "name": "session.close", "lane": "write" },
+    { "name": "session.context_breakdown", "lane": "read" },
+    { "name": "session.control.read", "lane": "read" },
+    { "name": "session.create", "lane": "write" },
+    { "name": "session.delete", "lane": "write" },
+    { "name": "session.events.since", "lane": "read" },
+    { "name": "session.events.stats", "lane": "read" },
+    { "name": "session.history", "lane": "read" },
+    { "name": "session.interrupt", "lane": "write" },
+    { "name": "session.list", "lane": "read" },
+    { "name": "session.most_recent", "lane": "read" },
+    { "name": "session.resume", "lane": "write" },
+    { "name": "session.status", "lane": "read" },
+    { "name": "session.steer", "lane": "write" },
+    { "name": "session.title", "lane": "write" },
+    { "name": "session.usage", "lane": "read" },
+    { "name": "setup.runtime_check", "lane": "read" },
+    { "name": "setup.status", "lane": "read" },
+    { "name": "skills.manage", "lane": "write" },
+    { "name": "skills.reload", "lane": "write" },
+    { "name": "subagent.list", "lane": "read" },
+    { "name": "subagent.roster", "lane": "read" },
+    { "name": "tools.list", "lane": "read" },
+    { "name": "tools.show", "lane": "read" },
+    { "name": "toolsets.list", "lane": "read" },
+    { "name": "turn.cancel", "lane": "write" },
+    { "name": "turn.send", "lane": "write" },
+    { "name": "turn.steer", "lane": "write" },
+    { "name": "usage.bars", "lane": "read" },
+    { "name": "verification.status", "lane": "read" }
+  ]
+}

@@ -101,6 +101,11 @@ impl I18nCatalog {
         self.entries.get(key).map(String::as_str)
     }
 
+    /// Borrow the flattened catalog in deterministic key order.
+    pub fn entries(&self) -> &BTreeMap<String, String> {
+        &self.entries
+    }
+
     /// Look up `key`, falling back to `key` verbatim if absent.
     pub fn translate<'a>(&'a self, key: &'a str) -> &'a str {
         self.entries.get(key).map_or(key, String::as_str)

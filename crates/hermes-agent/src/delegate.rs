@@ -613,6 +613,45 @@ impl DelegateRegistry {
             .filter(|token| token.cancel(reason.to_owned()))
             .count()
     }
+
+    pub(crate) fn status_snapshot(&self) -> Value {
+        let running = lock_unpoisoned(&self.running);
+        let mut delegations = Vec::new();
+        for (parent_session_id, children) in running.iter() {
+            for (generation, active) in children {
+                delegations.push((
+                    parent_session_id.as_str(),
+                    *generation,
+                    active.child_session_id.as_str(),
+                    active.token.is_cancelled(),
+                ));
+            }
+        }
+        delegations.sort_by(|left, right| {
+            left.0
+                .cmp(right.0)
+                .then_with(|| left.1.cmp(&right.1))
+                .then_with(|| left.2.cmp(right.2))
+        });
+        let active = delegations.len();
+        let delegations: Vec<Value> = delegations
+            .into_iter()
+            .map(|(parent, generation, child, cancelled)| {
+                serde_json::json!({
+                    "generation": generation,
+                    "parent_session_id": parent,
+                    "child_session_id": child,
+                    "cancelled": cancelled,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "active": active,
+            "max_concurrent_global": self.max_concurrent_global,
+            "max_concurrent_per_parent": self.max_concurrent_per_parent,
+            "delegations": delegations,
+        })
+    }
 }
 
 /// Generation-owned live registration removed on every return and future drop.

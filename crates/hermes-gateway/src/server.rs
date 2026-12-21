@@ -26,8 +26,9 @@ use hermes_agent::{
     AIAgent, ApprovalHandler, ApprovalRequest, TurnTraceGuard, current_turn_trace, scope_turn_trace,
 };
 use hermes_core::{
-    AgentEvent, ApprovalAudience, ApprovalChoice, ApprovalMode, GatewayConfig, HermesError,
-    HermesHome, HermesResult, Message, SecretScope, SessionId, SessionMetadata, TokenUsage,
+    AgentEvent, ApprovalAudience, ApprovalChoice, ApprovalMode, GatewayConfig, HermesConfig,
+    HermesError, HermesHome, HermesResult, Message, SecretScope, SessionId, SessionMetadata,
+    TokenUsage,
 };
 use hermes_cron::CronScheduler;
 use hermes_security::approval::{PreapprovedEnableOutcome, PreapprovedRegistry, SkippedReport};
@@ -1480,7 +1481,7 @@ pub(crate) struct RuntimeState {
     ws_outgoing_capacity: usize,
     sse_output_capacity: usize,
     stream_send_timeout: Duration,
-    strict_session_create: bool,
+    pub(crate) strict_session_create: bool,
     /// WebSocket-transport session ownership, bounded per connection by [`MAX_OWNED_SESSIONS_PER_CONN`].
     /// Single-bearer HTTP/dashboard routes do not carry a WebSocket connection ID.
     active_ws_session_owners: Arc<Mutex<HashMap<String, u64>>>,
@@ -1488,7 +1489,7 @@ pub(crate) struct RuntimeState {
     ws_read_hook: Option<Arc<WsReadHook>>,
 }
 
-fn ensure_ws_session_access(
+pub(crate) fn ensure_ws_session_access(
     state: &RuntimeState,
     conn_id: u64,
     session_id: &str,
@@ -1507,8 +1508,8 @@ fn ensure_ws_session_access(
     }
 }
 
-struct WsConnectionState {
-    conn_id: u64,
+pub(crate) struct WsConnectionState {
+    pub(crate) conn_id: u64,
     owned_sessions: HashSet<String>,
     owners: Arc<Mutex<HashMap<String, u64>>>,
 }
@@ -1522,7 +1523,7 @@ impl WsConnectionState {
         }
     }
 
-    fn claim(&mut self, session_id: &SessionId) -> Result<bool, (i64, String)> {
+    pub(crate) fn claim(&mut self, session_id: &SessionId) -> Result<bool, (i64, String)> {
         let key = session_id.as_str();
         if self.owned_sessions.contains(key) {
             return Ok(false);
@@ -1774,6 +1775,33 @@ pub(crate) trait GatewayAgent: Send + Sync {
     /// Implementations must omit filesystem paths and skill bodies.
     fn skills_catalog(&self) -> HermesResult<Vec<(String, String, Option<String>)>> {
         Ok(Vec::new())
+    }
+
+    /// Borrow the active typed configuration when this backend exposes one.
+    fn hermes_config(&self) -> Option<&HermesConfig> {
+        None
+    }
+
+    /// Return enabled tool definitions without executing any tool.
+    fn tool_definitions(&self) -> Vec<(String, String, Value)> {
+        Vec::new()
+    }
+
+    /// Invalidate cached skills and return the rediscovered catalog size.
+    fn reload_skills(&self) -> HermesResult<usize> {
+        Err(HermesError::Validation(
+            "skill reload is not supported by this backend".to_owned(),
+        ))
+    }
+
+    /// Return non-sensitive managed-process lifecycle snapshots.
+    fn process_status_snapshots(&self) -> Vec<Value> {
+        Vec::new()
+    }
+
+    /// Return the live delegation registry snapshot when supported.
+    fn delegation_status_snapshot(&self) -> Option<Value> {
+        None
     }
 
     /// Compact one session's transcript on demand.
@@ -2035,6 +2063,26 @@ impl GatewayAgent for AIAgent {
 
     fn skills_catalog(&self) -> HermesResult<Vec<(String, String, Option<String>)>> {
         AIAgent::skills_catalog(self)
+    }
+
+    fn hermes_config(&self) -> Option<&HermesConfig> {
+        Some(AIAgent::config(self))
+    }
+
+    fn tool_definitions(&self) -> Vec<(String, String, Value)> {
+        AIAgent::tool_definition_summaries(self)
+    }
+
+    fn reload_skills(&self) -> HermesResult<usize> {
+        AIAgent::reload_skills(self)
+    }
+
+    fn process_status_snapshots(&self) -> Vec<Value> {
+        AIAgent::process_status_snapshots(self)
+    }
+
+    fn delegation_status_snapshot(&self) -> Option<Value> {
+        Some(AIAgent::delegation_status_snapshot(self))
     }
 
     async fn compact_session(
@@ -2372,6 +2420,18 @@ impl TurnControls {
         self.active
             .lock()
             .map_or(true, |active| active.contains_key(session_id))
+    }
+
+    pub(crate) fn ws_control_status(&self, session_id: &SessionId) -> (bool, bool, bool) {
+        let shutting_down = self.shutting_down.load(Ordering::Acquire);
+        match self.active.lock() {
+            Ok(active) => active
+                .get(session_id)
+                .map_or((false, false, shutting_down), |slot| {
+                    (true, *slot.cancel.borrow(), shutting_down)
+                }),
+            Err(_) => (true, true, shutting_down),
+        }
     }
 
     /// Reserve an active-turn slot for a detached delivery.
@@ -4146,10 +4206,15 @@ async fn serve_websocket(
 }
 
 fn is_concurrent_ws_read(value: &Value) -> bool {
-    value.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
-        && matches!(
-            value.get("method").and_then(Value::as_str),
-            Some(
+    if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return false;
+    }
+    value
+        .get("method")
+        .and_then(Value::as_str)
+        .is_some_and(|method| {
+            matches!(
+                method,
                 "health"
                     | "session.list"
                     | "session.history"
@@ -4158,8 +4223,8 @@ fn is_concurrent_ws_read(value: &Value) -> bool {
                     | "session.active_list"
                     | "approval.pending"
                     | "cron.list"
-            )
-        )
+            ) || crate::ws_rpc::is_ws_rpc_read_method(method)
+        })
 }
 
 fn dispatch_ws_read(
@@ -4229,6 +4294,9 @@ fn handle_ws_read_request(value: &Value, state: &Arc<RuntimeState>, conn_id: u64
     #[cfg(test)]
     if let Some(hook) = state.ws_read_hook.as_ref() {
         hook(method);
+    }
+    if crate::ws_rpc::is_ws_rpc_read_method(method) {
+        return crate::ws_rpc::handle_ws_rpc_read(value, state, conn_id);
     }
     if let Some(result) = handle_ws_session_read_request(method, &params, state, conn_id) {
         return Some(match result {
@@ -4557,7 +4625,7 @@ async fn cancel_ws_turn(
     .map_err(|error| (-32603, sanitize_hermes_error_message(&error)))
 }
 
-fn ensure_ws_request_ownership(
+pub(crate) fn ensure_ws_request_ownership(
     method: &str,
     params: &Value,
     state: &RuntimeState,
@@ -4570,6 +4638,16 @@ fn ensure_ws_request_ownership(
             | "session.title"
             | "session.close"
             | "session.delete"
+            | "session.resume"
+            | "session.usage"
+            | "session.context_breakdown"
+            | "session.events.since"
+            | "session.events.stats"
+            | "session.control.read"
+            | "process.list"
+            | "delegation.status"
+            | "subagent.list"
+            | "subagent.roster"
             | "turn.send"
             | "turn.steer"
             | "turn.cancel"
@@ -4649,6 +4727,9 @@ async fn handle_ws_request(
             None,
             state.secrets(),
         ));
+    }
+    if crate::ws_rpc::is_ws_rpc_write_method(method) {
+        return crate::ws_rpc::handle_ws_rpc_write(value, state, connection).await;
     }
     let result = match method {
         "auth" => {
@@ -6044,7 +6125,7 @@ fn ws_text(value: &Value) -> WsMessage {
     WsMessage::Text(value.to_string().into())
 }
 
-fn ws_rpc_result(id: Value, result: Value) -> Value {
+pub(crate) fn ws_rpc_result(id: Value, result: Value) -> Value {
     let id = if is_valid_json_rpc_id(&id) {
         id
     } else {
@@ -6089,7 +6170,7 @@ pub(crate) fn redact_json_value_with_secrets(value: Value, secrets: Option<&Secr
     }
 }
 
-fn ws_rpc_error(
+pub(crate) fn ws_rpc_error(
     id: Value,
     code: i64,
     message: &str,
@@ -8118,7 +8199,7 @@ fn ensure_session(
         .map(|(metadata, _)| metadata)
 }
 
-fn sanitize_hermes_error_message(error: &HermesError) -> String {
+pub(crate) fn sanitize_hermes_error_message(error: &HermesError) -> String {
     match error {
         HermesError::Storage(_) => "Internal storage error".to_owned(),
         HermesError::Io(_) => "Internal I/O error".to_owned(),

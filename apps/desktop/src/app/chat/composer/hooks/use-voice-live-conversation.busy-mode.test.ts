@@ -7,7 +7,13 @@ import { $notifications } from '@/store/notifications'
 
 import type { LiveAdmission } from './live-voice-admissions'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
-import { admissionChat, transport, useAdmissionChatSetup, useTransportReset } from './use-voice-live-conversation.busy-mode.fixture'
+import {
+  admissionChat,
+  gptLive,
+  transport,
+  useAdmissionChatSetup,
+  useTransportReset
+} from './use-voice-live-conversation.busy-mode.fixture'
 
 // #142410: under display.busy_input_mode steer/queue a newer spoken request never kills the
 // running turn (and its tool call): steer joins it, queue waits behind it for its own owner
@@ -15,6 +21,9 @@ import { admissionChat, transport, useAdmissionChatSetup, useTransportReset } fr
 // explicit request).
 
 vi.mock('@/lib/gemini-live', async () => (await import('./use-voice-live-conversation.busy-mode.fixture')).geminiLiveMock())
+vi.mock('@/lib/voice-live', async importOriginal =>
+  (await import('./use-voice-live-conversation.busy-mode.fixture')).voiceLiveMock(importOriginal)
+)
 
 describe('Live voice: busy_input_mode keeps a running turn for a newer request', () => {
   useTransportReset()
@@ -163,6 +172,52 @@ describe('Live voice: each queued request is its own owner admission', () => {
     expect(said('del-2')).toContain('The linter is clean.')
     expect(said('del-2')).not.toContain('build passed')
     expect(transport.dropped).toBe(0)
+  })
+
+  // Final review on #173912 (GPT-Live, queue mode): A finished while the voice read its first
+  // sentence, so its second waits in the transport's queue; B started and streamed, then the user
+  // stopped B. Only B's own hand-offs are dropped: A's queued sentence is still said, as on main.
+  it("stopping a reply never drops a finished earlier reply's queued speech", async () => {
+    const { chat, idle, push, say, start, wait } = await runningA({ mode: 'gpt-live' })
+    // The voice keeps producing output (it is reading), every 200 ms for `ms`.
+    const reading = async (ms: number) => {
+      for (let at = 0; at < ms; at += 200) {
+        gptLive.voice()
+        await wait(200)
+      }
+    }
+
+    await say('del-2', 'Check the tests')
+    push('a-1', 'assistant', 'The build passed. The release')
+    await wait(2_000)
+
+    expect(gptLive.sent).toEqual([['del-1', 'The build passed.']])
+
+    await reading(400)
+    ;(chat.messages.at(-1)!.parts[0] as { text: string }).text = 'The build passed. The release is ready.'
+    idle()
+    await reading(3_000)
+    start('adm-check', 'u-b', 'Check the tests')
+    push('b-1', 'assistant', 'Tests found failures. More details soon. And')
+    await reading(1_000)
+
+    // Still reading A's first sentence: A's second and B's first wait in the queue.
+    expect(gptLive.sent).toEqual([['del-1', 'The build passed.']])
+    expect(transport.speak.map(([, text]) => text)).toEqual([
+      'The build passed.',
+      'The release is ready.',
+      'Tests found failures. More details soon.'
+    ])
+
+    // The user stops B; the voice then finishes A's first sentence.
+    Object.assign(chat.messages.at(-1)!, { interrupted: true })
+    idle()
+    await wait(5_000)
+
+    expect(gptLive.sent).toEqual([
+      ['del-1', 'The build passed.'],
+      ['del-1', 'The release is ready.']
+    ])
   })
 
   // C queued after B's row showed, while A still holds the call (its answer waits for quiet).

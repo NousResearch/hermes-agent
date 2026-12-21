@@ -129,11 +129,11 @@ export class LiveHandOffs {
   }
 
   /** A stopped reply: its hand-offs not heard yet go, and nothing of it is retried; the heard ones
-   *  stay, so what was heard is never "not heard yet". True when one was dropped. */
-  dropUnheard(): boolean {
-    const kept = this.records.filter(record => record.state === 'heard')
-    const dropped = kept.length < this.records.length
-    this.records = kept
+   *  stay, so what was heard is never "not heard yet". The transport ids of those dropped (only
+   *  this reply's own hand-offs: what the transport queued for any other reply is not touched). */
+  dropUnheard(): number[] {
+    const dropped = this.records.flatMap(record => (record.state !== 'heard' && record.id !== null ? [record.id] : []))
+    this.records = this.records.filter(record => record.state === 'heard')
     this.stopRetry()
 
     return dropped

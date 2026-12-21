@@ -371,6 +371,26 @@ def _matched_regions(content: str, matches: list[Span]) -> str:
     return "".join(content[start:end] for start, end in matches)
 
 
+def _drop_overlapping(matches: list[Span]) -> list[Span]:
+    """Collapse overlapping spans to ``str.replace``-style non-overlapping ones.
+
+    The sliding-window strategies stride by one line and return a match for
+    every offset whose window compares equal after normalization — consecutive
+    windows can share lines, so their spans overlap. ``_apply_replacements``
+    substitutes back-to-front assuming disjoint spans; with overlapping ones
+    the second replacement slices at stale offsets into already-rewritten text
+    and silently deletes content. Greedy left-to-right: keep a span only when
+    it starts at or after the previously kept span's end.
+    """
+    kept: list[Span] = []
+    last_end = -1
+    for start, end in sorted(matches):
+        if start >= last_end:
+            kept.append((start, end))
+            last_end = end
+    return kept
+
+
 def _format_match_locations(content: str, matches: list[Span], cap: int = 5) -> str:
     """Render up to ``cap`` match positions as 'L<line>: <snippet>' rows."""
     rows = []
@@ -456,7 +476,11 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
                         keep_line_endings: KeepEndings = False) -> Optional[tuple]:
     """Apply the first strategy in ``strategies`` that matches; None when none does."""
     for strategy_name, strategy_fn in strategies:
-        matches = strategy_fn(content, old_string)
+        # Normalization strategies stride by one line, so their windows can
+        # overlap when the pattern's normalized lines repeat. De-overlap before
+        # counting/applying so replace_all semantics (and the descending
+        # substitution in _apply_replacements) stay correct for every strategy.
+        matches = _drop_overlapping(strategy_fn(content, old_string))
         if not matches:
             continue
 

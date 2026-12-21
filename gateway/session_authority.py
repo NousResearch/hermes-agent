@@ -1346,7 +1346,7 @@ class SessionAuthority:
             row = admission_row(await authority_persistence(self).aio.admissions.get(admission_id=requested))
         return self._receipt(row)
 
-    async def interrupt(self, actor, ref, generation):
+    async def interrupt(self, actor, ref, generation, *, tool_reason=None):
         self.authorize(actor, ref, 'session:control')
         handle = self._handle(ref)
         if handle.execution_generation != generation:
@@ -1379,7 +1379,7 @@ class SessionAuthority:
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a Stop never sits out a plugin turn's grace
         if agent is not None:
-            request_hard_interrupt(agent)
+            request_hard_interrupt(agent, tool_reason=tool_reason)  # None = the person's own Stop
         return self._handle(ref)
 
     async def _classic_turn_holds(self, route):

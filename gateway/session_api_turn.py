@@ -388,10 +388,12 @@ async def run_api_turn(adapter, *, approval_notify_callback=None, approval_sessi
             return await observe_api_turn(admitted, **kwargs)
     except asyncio.CancelledError:
         if stop_on_cancel and not getattr(admitted[0], 'api_observers', {}).get(admitted[2]['admission_id']):
-            # The same generation-fenced Stop as POST /v1/runs/{id}/stop, on this exact admission.
+            # The same generation-fenced Stop as POST /v1/runs/{id}/stop, on this exact admission —
+            # labelled with its real issuer: the client left the stream, the person pressed no Stop.
             from gateway.platforms.api_server_authority_runs import stop_run
             try:
-                await stop_run(adapter, approval_session_key)
+                await stop_run(adapter, approval_session_key,
+                               tool_reason='api stream client disconnected')
             except AuthorityRefusal:
                 pass  # already settled, or its execution is unknown: nothing to stop
             adapter._stopping_run_ids.discard(approval_session_key)  # no run outlives this stream

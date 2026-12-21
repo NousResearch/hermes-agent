@@ -136,7 +136,9 @@ async def respond_run(adapter, run_id, body, *, kind):
         await authority.detach(actor, snapshot.subscription_id)
 
 
-async def stop_run(adapter, run_id):
+async def stop_run(adapter, run_id, *, tool_reason=None):
+    """Stop an owned API run. ``tool_reason`` labels a stop a system producer asked for
+    (e.g. a streaming client that left); the default None is the person's own Stop."""
     owned = run_admission(adapter, run_id)
     if owned is None:
         raise AuthorityRefusal('not_found')
@@ -160,7 +162,7 @@ async def stop_run(adapter, run_id):
                 waiter.set_result(None)
             return run_projection(adapter, run_id)
     if row['status'] == 'started':
-        await authority.interrupt(actor, ref, row['generation'])
+        await authority.interrupt(actor, ref, row['generation'], tool_reason=tool_reason)
         adapter._stopping_run_ids.add(run_id)
         return {'run_id': run_id, 'status': 'stopping', 'admission_id': row['admission_id']}
     elif row['status'] == 'unknown':

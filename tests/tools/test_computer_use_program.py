@@ -133,8 +133,10 @@ def test_wait_label_belongs_only_to_its_yield(notebook):
     notebook.resume(rows, {}, windows=[], target=None)
     assert notebook.pending and notebook.wait_label is None
     assert notebook.resume([], {}, windows=[], target=None)[2] == ["- [3] button Ready"]
-    with pytest.raises(ValueError, match="label"):
-        notebook.evaluate('live(function*(){click(1,2); yield refresh(" ")})', [], {}, windows=[], target=None)
+    for call, message in [('yield refresh(" ")', 'label'), ('refresh("Ready")', 'use yield'),
+                          ('yield refresh("x".repeat(121))', '120 characters')]:
+        with pytest.raises(ValueError, match=message):
+            notebook.evaluate('live(function*(){click(1,2);' + call + '})', [], {}, windows=[], target=None)
 
 
 @pytest.mark.parametrize("label", ["North", "South", "Unknown"])

@@ -129,6 +129,7 @@ _BOOTSTRAP = r"""
                 check();
                 if (!iterator || typeof label !== 'string' || !label.trim())
                     throw Error('use yield refresh("label") inside live()');
+                if ([...label].length > 120) throw Error('refresh label exceeds 120 characters');
                 waitLabel = label;
                 return waitCheckpoint;
             },
@@ -172,6 +173,7 @@ _BOOTSTRAP = r"""
             waitLabel = null;
             if (iterator) {
                 const part = next.call(iterator, rows);
+                if (part.done && waitLabel !== null) throw Error('use yield refresh("label") inside live()');
                 if (!part.done) {
                     if (part.value !== (waitLabel === null ? checkpoint : waitCheckpoint)) throw Error('expected yield refresh()');
                     pending = advance;

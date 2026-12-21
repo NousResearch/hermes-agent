@@ -224,12 +224,18 @@ export function deferNetworkPreview(target: string): boolean {
 
 type NativeReadFileDataUrl = NonNullable<NonNullable<typeof window.hermesDesktop>['readFileDataUrl']>
 
-async function readNativeHostMediaDataUrl(readFileDataUrl: NativeReadFileDataUrl, path: string): Promise<string> {
-  if (deferNetworkPreview(path)) {
+export type MediaReadIntent = 'automatic' | 'open'
+
+async function readNativeHostMediaDataUrl(
+  readFileDataUrl: NativeReadFileDataUrl,
+  path: string,
+  intent: MediaReadIntent
+): Promise<string> {
+  if (intent === 'automatic' && deferNetworkPreview(path)) {
     return ''
   }
 
-  const dataUrl = await readFileDataUrl(filePathFromMediaPath(path), 'automatic')
+  const dataUrl = await readFileDataUrl(filePathFromMediaPath(path), intent === 'open' ? undefined : 'automatic')
 
   if (isReadFileErrorResult(dataUrl)) {
     throw new Error(dataUrl.message || `Media file read failed: ${dataUrl.error}`)
@@ -252,7 +258,12 @@ async function readOwnerMediaDataUrl(path: string, via: OwnerScope, sessionId?: 
   return typeof result === 'string' ? result : result.dataUrl || ''
 }
 
-export async function resolveMediaDisplaySrc(path: string, owner?: OwnerScope, sessionId?: string): Promise<string> {
+export async function resolveMediaDisplaySrc(
+  path: string,
+  owner?: OwnerScope,
+  sessionId?: string,
+  intent: MediaReadIntent = 'automatic'
+): Promise<string> {
   if (isInlineMediaSrc(path) || !isFileMediaPath(path)) {
     return path
   }
@@ -279,7 +290,7 @@ export async function resolveMediaDisplaySrc(path: string, owner?: OwnerScope, s
   // the serving backend instead, whose bridge reads follow the foreground
   // profile; it takes the owner-pinned read below.
   if (via?.connectionId === LOCAL_CONNECTION_ID && hostHas('nativeHostFiles') && nativeReader) {
-    return readNativeHostMediaDataUrl(nativeReader, path)
+    return readNativeHostMediaDataUrl(nativeReader, path, intent)
   }
 
   // A tile can belong to a different gateway than the foreground. Pin both
@@ -296,7 +307,7 @@ export async function resolveMediaDisplaySrc(path: string, owner?: OwnerScope, s
     return mediaExternalUrl(path)
   }
 
-  return readNativeHostMediaDataUrl(nativeReader, path)
+  return readNativeHostMediaDataUrl(nativeReader, path, intent)
 }
 
 export interface MediaImageDimensions {

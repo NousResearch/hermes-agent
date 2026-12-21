@@ -127,6 +127,9 @@ _PREPARATIONS = {
                      "TRANSPORT_ERROR"),
     # Staging answered: an answered gateway failure keeps invalidating, as an answered send does.
     "stage-answered": (lambda pdf: {"attachment": str(pdf)}, (_STAGE_REJECTED,), False, "FILE_TYPE_NOT_ALLOWED"),
+    "stage-malformed": (lambda pdf: {"attachment": str(pdf)}, (_Response(200, {}),), False, "INVALID_RESPONSE"),
+    "stage-mismatched": (lambda pdf: {"attachment": str(pdf)},
+                         (_Response(200, {**_STAGED, "manifestSha256": "0" * 64}),), False, "FILE_CHECKSUM_MISMATCH"),
     # The schema lookup answered that this account does not list the tool, or did not say: also answers.
     "schema-not-listed": (lambda pdf: {"pull_to": str(pdf.parent)}, (), False, "TOOL_NOT_ALLOWED", (_NOT_LISTED,)),
     "schema-unsaid": (lambda pdf: {"attachment": str(pdf)}, (), False, "POLICY_UNAVAILABLE", (_UNSAID,)),

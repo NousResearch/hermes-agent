@@ -74,14 +74,16 @@ export function deriveProfilesTruncated(
   return flags
 }
 
+/** The flags a sidebar slice carries for its profiles: "another page exists?" per profile. */
+export type ProfilesTruncated = Record<string, boolean>
+
 /** Stamp a single-profile slice's "there is another page" flag from its own rows and declared
  *  total, for the sidebar's Load more. An answer that already carries the flags (the batched
  *  backend computes them from its unpaged count) is left alone. */
-export function withProfileTruncatedFlag<T>(data: T, profile: string): T {
-  if (!data || typeof data !== 'object') {
-    return data
-  }
-
+export function withProfileTruncatedFlag<T extends object>(
+  data: T,
+  profile: string
+): T & { profiles_truncated?: ProfilesTruncated } {
   const flags = fieldOf(data, 'profiles_truncated')
 
   if (flags && typeof flags === 'object') {
@@ -95,7 +97,7 @@ export function withProfileTruncatedFlag<T>(data: T, profile: string): T {
     return data
   }
 
-  return { ...(data as object), profiles_truncated: { [profile]: rowsOf(data).length < total } } as T
+  return { ...data, profiles_truncated: { [profile]: rowsOf(data).length < total } }
 }
 
 /** Reassemble the batched sidebar response from its three per-slice reads,
@@ -116,10 +118,13 @@ export function assembleSidebarSessionSlices(recents: unknown, cron: unknown, me
     }
   }
 
-  const explicit = recordOf(fieldOf(recents, 'profiles_truncated'))
-  const truncated = Object.keys(explicit).length
-    ? explicit
-    : deriveProfilesTruncated(rowsOf(recents), recordOf(fieldOf(recents, 'profile_totals')))
+  const explicit = fieldOf(recents, 'profiles_truncated')
+  // An explicit map — `{}` included — is the answer's own statement about its profiles;
+  // deriving from post-splice totals would leak another connection's counts (HADESK-1174).
+  const truncated =
+    explicit && typeof explicit === 'object' && !Array.isArray(explicit)
+      ? recordOf(explicit)
+      : deriveProfilesTruncated(rowsOf(recents), recordOf(fieldOf(recents, 'profile_totals')))
   const usage = recordOf(fieldOf(recents, 'profiles_usage'))
   const failed = recordOf(fieldOf(recents, 'profiles_failed'))
   const storage = {
@@ -133,7 +138,7 @@ export function assembleSidebarSessionSlices(recents: unknown, cron: unknown, me
       ...slice(recents),
       total: Number(fieldOf(recents, 'total')) || 0,
       profile_totals: recordOf(fieldOf(recents, 'profile_totals')),
-      ...(Object.keys(truncated).length ? { profiles_truncated: truncated } : {}),
+      profiles_truncated: truncated,
       ...(Object.keys(usage).length ? { profiles_usage: usage } : {}),
       ...(Object.keys(failed).length ? { profiles_failed: failed } : {})
     },

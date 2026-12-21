@@ -3,12 +3,15 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 
 import {
+  applyRemoteProfileSessionOutcomes,
   composeUnifiedSessionResponse,
   fetchPrimaryProfileSessions,
   mergeRegistrySessionRows,
-  withOwnerProfileTotals
+  ownerSessionScope
 } from './profile-session-routing'
 import { assembleSidebarSessionSlices, deriveProfilesTruncated, withProfileTruncatedFlag } from './session-slice-assembly'
+
+const flagsOf = (result: object): unknown => ('profiles_truncated' in result ? result.profiles_truncated : undefined)
 
 // HADESK-1174: the batched sidebar's Load more reads recents.profiles_truncated, so a
 // splice that dropped it left every owner profile with no Load more at all.
@@ -120,8 +123,6 @@ test('sidebar Load more flags count only the owner scope once a registry gateway
     })
   }
 
-  const flagsOf = (result: object): unknown => ('profiles_truncated' in result ? result.profiles_truncated : undefined)
-
   // The owner's own store has more rows than this window: Load more is needed.
   const deep = await composeWith(50, 400)
   assert.deepEqual(flagsOf(deep), { default: true })
@@ -150,19 +151,150 @@ test('owner truncation derivation ignores rows stamped by another registry conne
 })
 
 test('only the window owner scope contributes Load more totals', () => {
-  const totals = { default: 400 }
+  const primary = { default: 5 }
+  const aliased = [
+    { profile: 'work-box', list: { sessions: [{ id: 'w1', profile: 'prod' }], total: 3 }, error: null }
+  ]
 
   // Unpinned, or pinned to the gateway the primary aggregate read: the primary scope owns it.
-  assert.deepEqual(withOwnerProfileTotals(totals, null, 'local'), totals)
-  assert.deepEqual(withOwnerProfileTotals(totals, 'local', 'local'), totals)
+  assert.deepEqual(ownerSessionScope(primary, [], null, 'local'), {
+    ownerConnectionId: 'local',
+    profileTotals: primary
+  })
+  assert.deepEqual(ownerSessionScope(primary, [], 'local', 'local'), {
+    ownerConnectionId: 'local',
+    profileTotals: primary
+  })
 
-  // Pinned to another gateway: its rows are that window's owner agent, not this primary scope.
-  assert.equal(withOwnerProfileTotals(totals, 'ssh-box', 'local'), undefined)
+  // An SSH override served under an alias is keyed by the profile its rows carry.
+  assert.deepEqual(ownerSessionScope({ 'work-box': 3 }, aliased, null, 'local').profileTotals, { prod: 3 })
+
+  // Pinned to another gateway: its own reported totals and connection id own the window.
+  assert.deepEqual(
+    ownerSessionScope(primary, [], 'ssh-box', 'local', new Map([['ssh-box', { default: 200 }]])),
+    { ownerConnectionId: 'ssh-box', profileTotals: { default: 200 } }
+  )
+  assert.deepEqual(ownerSessionScope(primary, [], 'ssh-box', 'local', new Map()), {
+    ownerConnectionId: 'ssh-box',
+    profileTotals: {}
+  })
+})
+
+test('an empty primary scope never leaks a spliced gateway’s truncation', async () => {
+  const merged: unknown[] = []
+  const profileTotals: Record<string, number> = {}
+  const registryTotals = new Map<string, Record<string, number>>()
+  const sshRows = Array.from({ length: 50 }, (_, index) => ({ id: `ssh-${index}`, profile: 'default' }))
+
+  await mergeRegistrySessionRows(
+    [{ connectionId: 'ssh-box', kind: 'remote', backends: [{ descriptor: 'ssh-box', profileLabel: null }] }],
+    new URLSearchParams('limit=50'),
+    async () => ({ sessions: sshRows, total: 200, profile_totals: { default: 200 } }),
+    merged,
+    profileTotals,
+    {},
+    new Set(),
+    registryTotals
+  )
+
+  const owner = ownerSessionScope({}, [], undefined, undefined, registryTotals)
+  assert.deepEqual(owner, { ownerConnectionId: null, profileTotals: {} })
+
+  const result = composeUnifiedSessionResponse({}, merged, 0, 50, profileTotals.default, profileTotals, [], {
+    perConnectionWindow: true,
+    ownerProfileTotals: owner.profileTotals,
+    ownerConnectionId: owner.ownerConnectionId
+  })
+
+  // Evaluated but empty: `{}` is an answer, not a reason to derive from spliced totals.
+  assert.deepEqual(flagsOf(result), {})
+  assert.equal(result.sessions.length, 50)
+  assert.deepEqual(
+    assembleSidebarSessionSlices(result, { sessions: [] }, { sessions: [] }).recents.profiles_truncated,
+    {}
+  )
+  // Even an explicit `{}` stays authoritative next to a 200-chat gateway's profile totals.
+  assert.deepEqual(
+    assembleSidebarSessionSlices(
+      { sessions: [], total: 0, profile_totals: { default: 200 }, profiles_truncated: {} },
+      { sessions: [] },
+      { sessions: [] }
+    ).recents.profiles_truncated,
+    {}
+  )
+})
+
+test('a window pinned to a registry gateway paginates on that gateway’s own totals', async () => {
+  const localRows = Array.from({ length: 50 }, (_, index) => ({
+    id: `local-${index}`,
+    profile: 'default',
+    connection_id: 'local',
+    last_active: 1000 - index
+  }))
+
+  const composePinned = async (sshCount: number, sshTotal: number) => {
+    const merged = [...localRows]
+    const profileTotals = { default: 400 }
+    const registryTotals = new Map<string, Record<string, number>>()
+    const sshRows = Array.from({ length: sshCount }, (_, index) => ({
+      id: `ssh-${index}`,
+      profile: 'default',
+      last_active: 900 - index
+    }))
+
+    await mergeRegistrySessionRows(
+      [{ connectionId: 'ssh-box', kind: 'remote', backends: [{ descriptor: 'ssh-box', profileLabel: null }] }],
+      new URLSearchParams('limit=50'),
+      async () => ({ sessions: sshRows, total: sshTotal, profile_totals: { default: sshTotal } }),
+      merged,
+      profileTotals,
+      {},
+      new Set(),
+      registryTotals
+    )
+
+    const owner = ownerSessionScope({ default: 400 }, [], 'ssh-box', 'local', registryTotals)
+
+    assert.deepEqual(owner.profileTotals, { default: sshTotal })
+
+    return composeUnifiedSessionResponse({}, merged, 0, 50, profileTotals.default, profileTotals, [], {
+      perConnectionWindow: true,
+      ownerProfileTotals: owner.profileTotals,
+      ownerConnectionId: owner.ownerConnectionId
+    })
+  }
+
+  const deep = await composePinned(50, 200)
+  assert.deepEqual(flagsOf(deep), { default: true })
+
+  // ssh-box's own store is complete even though local/default has 400 chats.
+  const whole = await composePinned(3, 3)
+  assert.deepEqual(flagsOf(whole), { default: false })
+})
+
+test('an aliased remote override keys its Load more total by the profile its rows carry', () => {
+  const rows = Array.from({ length: 50 }, (_, index) => ({ id: `p${index}`, profile: 'prod' }))
+  const outcomes = [{ profile: 'work-box', list: { sessions: rows, total: 50 }, error: null }]
+  const merged: unknown[] = []
+  const profileTotals: Record<string, number> = {}
+
+  applyRemoteProfileSessionOutcomes(outcomes, merged, profileTotals, 0)
+  assert.deepEqual(profileTotals, { 'work-box': 50 })
+
+  const owner = ownerSessionScope(profileTotals, outcomes, null, 'local')
+  assert.deepEqual(owner.profileTotals, { prod: 50 })
+
+  const result = composeUnifiedSessionResponse({}, merged, 0, 50, 50, profileTotals, [], {
+    perConnectionWindow: true,
+    ownerProfileTotals: owner.profileTotals,
+    ownerConnectionId: owner.ownerConnectionId
+  })
+  assert.deepEqual(flagsOf(result), { prod: false })
 })
 
 test('a single-profile sidebar read past the backend cap pages instead of sending an invalid limit', async () => {
   const calls: Array<[number, number]> = []
-  const rows = Array.from({ length: 600 }, (_, index) => ({ id: `s${index}`, profile: 'default', last_active: 1000 - index }))
+  const rows = Array.from({ length: 700 }, (_, index) => ({ id: `s${index}`, profile: 'default', last_active: 1000 - index }))
 
   const result = await fetchPrimaryProfileSessions(
     new URLSearchParams({ profile: 'default', limit: '550', offset: '0' }),
@@ -193,7 +325,7 @@ test('a single-profile sidebar read past the backend cap pages instead of sendin
   assert.equal(result.sessions.length, 550)
   assert.equal(result.limit, 550)
   assert.equal(result.offset, 0)
-  assert.equal(result.profile_totals.default, 600)
+  assert.equal(result.profile_totals.default, 700)
 
   // A read within the cap keeps its single request — the 99% case pays nothing.
   const single: string[] = []
@@ -203,4 +335,40 @@ test('a single-profile sidebar read past the backend cap pages instead of sendin
     return { sessions: rows.slice(0, 500), total: rows.length, profile_totals: { default: rows.length } }
   })
   assert.deepEqual(single, ['/api/profiles/sessions?profile=default&limit=500&offset=0'])
+
+  // The backend caps only `limit`: a shallow page keeps its own offset in one request.
+  const shallow: Array<[number, number]> = []
+  await fetchPrimaryProfileSessions(new URLSearchParams({ profile: 'default', limit: '50', offset: '500' }), async (_p, path) => {
+    const params = new URL(path, 'http://x').searchParams
+    const limit = Number(params.get('limit'))
+    const offset = Number(params.get('offset'))
+    shallow.push([limit, offset])
+
+    return { sessions: rows.slice(offset, offset + limit), total: rows.length, profile_totals: { default: rows.length } }
+  })
+  assert.deepEqual(shallow, [[50, 500]])
+
+  // A deep page reads from its requested offset, not from 0.
+  const offsetCalls: Array<[number, number]> = []
+  const offsetResult = await fetchPrimaryProfileSessions(
+    new URLSearchParams({ profile: 'default', limit: '600', offset: '50' }),
+    async (_p, path) => {
+      const params = new URL(path, 'http://x').searchParams
+      const limit = Number(params.get('limit'))
+      const offset = Number(params.get('offset'))
+      offsetCalls.push([limit, offset])
+
+      return { sessions: rows.slice(offset, offset + limit), total: rows.length, profile_totals: { default: rows.length } }
+    }
+  )
+  assert.deepEqual(offsetCalls, [
+    [500, 50],
+    [100, 50 + 500]
+  ])
+  assert.equal(offsetCalls.length, 2)
+  assert.equal(offsetResult.sessions.length, 600)
+  assert.equal(offsetResult.offset, 50)
+  const firstOffsetRow = offsetResult.sessions[0]
+  assert.ok(firstOffsetRow && typeof firstOffsetRow === 'object' && 'id' in firstOffsetRow)
+  assert.equal(firstOffsetRow.id, 's50')
 })

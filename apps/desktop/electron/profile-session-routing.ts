@@ -384,16 +384,19 @@ export async function fetchPrimaryProfileSessions(
     const limit = Math.max(1, Number(searchParams.get('limit')) || 20)
     const offset = Math.max(0, Number(searchParams.get('offset')) || 0)
 
-    // A sidebar page deeper than the backend's cap cannot ride one request: FastAPI
-    // bounds `limit` to `le=500`, so a growing recents_limit past 500 sent the whole
-    // read to a 422 and the Load more that asked for it failed (#HADESK-1174). Read
-    // it as the same prefix pages the unified merge already uses; a request within
-    // the cap still makes exactly one call.
-    if (options.prefixForMerge || offset + limit > PROFILE_SESSION_PAGE_CAP) {
+    // FastAPI bounds `limit` to `le=500`, so a deep sidebar page was a 422 (HADESK-1174).
+    // Read it in backend-sized chunks: the merge prefix starts at 0, a single page at its
+    // own offset; a page within the cap still makes exactly one call.
+    if (options.prefixForMerge || limit > PROFILE_SESSION_PAGE_CAP) {
       const url = new URL(`/api/profiles/sessions?${searchParams}`, 'http://desktop.local')
       const profile = (searchParams.get('profile') || 'all').trim() || 'all'
-      const page = (await readProfileSessionRows(url, profile, limit + offset, (_profile, path) =>
-        fetchJson(null, path)
+      const start = options.prefixForMerge ? 0 : offset
+      const page = (await readProfileSessionRows(
+        url,
+        profile,
+        options.prefixForMerge ? limit + offset : limit,
+        (_profile, path) => fetchJson(null, path),
+        start
       )) as ProfileSessionsResponse
 
       return { ...page, limit, offset }
@@ -948,8 +951,13 @@ export function applyRegistrySessionTotals(
   return contribution
 }
 
+/** Per-profile totals each registry connection reported, keyed by connection id. A pinned
+ *  window's own agents paginate on these (HADESK-1174). */
+export type RegistrySessionTotals = Map<string, Record<string, number>>
+
 /** Fetch and merge one registry scan, retaining its backend totals for deep pages. Each source's
- *  `backendId` and `identity.primaryBackendId` decide which totals are the same backend. */
+ *  `backendId` and `identity.primaryBackendId` decide which totals are the same backend.
+ *  `connectionTotals` receives every connection's reported per-profile totals. */
 export async function mergeRegistrySessionRows(
   sources: RegistrySessionSource[],
   searchParams: URLSearchParams,
@@ -957,10 +965,20 @@ export async function mergeRegistrySessionRows(
   merged: unknown[],
   profileTotals: Record<string, number>,
   identity: Omit<RegistryBackendIdentity, 'backendIds'> = {},
-  answered?: Set<string>
+  answered?: Set<string>,
+  connectionTotals?: RegistrySessionTotals
 ): Promise<number> {
   const reportedTotals = new Map<string, number>()
   const registryRows = await fetchRegistrySessionRows(sources, searchParams, getJson, reportedTotals, answered)
+
+  if (connectionTotals) {
+    for (const [scope, value] of reportedTotals) {
+      const separator = scope.indexOf('\0')
+      const connection = scope.slice(0, separator)
+      connectionTotals.set(connection, { ...(connectionTotals.get(connection) ?? {}), [scope.slice(separator + 1)]: value })
+    }
+  }
+
   const before = merged.length
   spliceRegistrySessionRows(merged, registryRows, profileTotals)
 
@@ -1326,23 +1344,53 @@ function archivedOnlyWindow(merged: unknown[], offset: number, limit: number): u
   return window
 }
 
-/** The primary/override slice of `profileTotals` that the sidebar's Load more flags
- *  describe — an owned copy taken before registry rows are merged in. A window pinned to
- *  another registry gateway is owned by that gateway, whose agent paginates on its own
- *  connection window, so the aggregate's flags must not claim its profile counts.
- */
-export function withOwnerProfileTotals(
-  profileTotals: Record<string, number>,
-  pinnedConnectionId: null | string | undefined,
-  primaryConnectionId: null | string | undefined
-): Record<string, number> | undefined {
-  const pinned = String(pinnedConnectionId ?? '').trim()
+/** The profile a remote override's rows are stamped with: an SSH override may serve its
+ *  Desktop profile under another name (`remoteProfile: 'prod'`), and the remote's own stamp is
+ *  authoritative. A list without one consistent profile keeps the requested key. */
+function remoteOwnerProfileKey(profile: string, rows: unknown[]): string {
+  const keys = new Set(
+    rows.map(row =>
+      row && typeof row === 'object' && 'profile' in row && typeof row.profile === 'string' ? row.profile.trim() : ''
+    )
+  )
+  const [only] = [...keys]
 
-  if (pinned && pinned !== String(primaryConnectionId ?? '').trim()) {
-    return undefined
+  return keys.size === 1 && only ? only : profile
+}
+
+/** The owner scope the sidebar's Load more flags describe, with its per-profile totals
+ *  (HADESK-1174): the primary/override snapshot taken before registry rows extend it and
+ *  re-keyed to each remote override's row profile, or a pinned gateway's own totals. */
+export function ownerSessionScope(
+  primaryProfileTotals: Record<string, number>,
+  outcomes: readonly RemoteProfileSessionsOutcome[],
+  pinnedConnectionId: null | string | undefined,
+  primaryConnectionId: null | string | undefined,
+  registryTotals?: RegistrySessionTotals
+): { ownerConnectionId: null | string; profileTotals: Record<string, number> } {
+  const pinned = String(pinnedConnectionId ?? '').trim()
+  const primary = String(primaryConnectionId ?? '').trim() || null
+
+  if (pinned && pinned !== primary) {
+    return { ownerConnectionId: pinned, profileTotals: { ...(registryTotals?.get(pinned) ?? {}) } }
   }
 
-  return { ...profileTotals }
+  const profileTotals = { ...primaryProfileTotals }
+
+  for (const { profile, list } of outcomes) {
+    if (!list || !(profile in profileTotals)) {
+      continue
+    }
+
+    const key = remoteOwnerProfileKey(profile, rowsOf(list))
+
+    if (key !== profile) {
+      profileTotals[key] = profileTotals[profile]
+      delete profileTotals[profile]
+    }
+  }
+
+  return { ownerConnectionId: primary, profileTotals }
 }
 
 /** Compose the unified aggregate's response (#75712): failures ride the
@@ -1391,7 +1439,7 @@ export function composeUnifiedSessionResponse(
     profile_totals: profileTotals,
     limit,
     offset,
-    ...(Object.keys(truncated).length ? { profiles_truncated: truncated } : {}),
+    ...(options.ownerProfileTotals === undefined ? {} : { profiles_truncated: truncated }),
     ...(scanErrors.length ? { errors: scanErrors } : {})
   }
 }
@@ -1470,12 +1518,18 @@ async function readEachProfile(
   })
 }
 
-/** One scope's rows from offset 0 through `want`, in backend-sized pages.
- *  Pinned backfill repeats across pages; keep one row per profile/session before
- *  the merged list is sorted and windowed. The first page carries totals; scan
- *  `errors` and `storage` accumulate across pages, so a profile that fails on a
- *  later page is not reported as a complete read. */
-async function readProfileSessionRows(url: URL, profile: string, want: number, fetchPage: FetchProfilePage) {
+/** One scope's rows from `start` through `start + want`, in backend-sized pages. Pinned
+ *  backfill repeats across pages; keep one row per profile/session before the merged list
+ *  is sorted and windowed. The first page carries totals; errors and storage accumulate
+ *  across pages, so a later failed page is not reported as a complete read. */
+async function readProfileSessionRows(
+  url: URL,
+  profile: string,
+  want: number,
+  fetchPage: FetchProfilePage,
+  start = 0
+) {
+  const end = start + want
   let first: any
   const rows: unknown[] = []
   const seen = new Set<string>()
@@ -1487,9 +1541,9 @@ async function readProfileSessionRows(url: URL, profile: string, want: number, f
   const archivedOnly = url.searchParams.get('archived') === 'only'
   let archivedRows = 0
 
-  for (let offset = 0; ; ) {
+  for (let offset = start; ; ) {
     const params = new URLSearchParams(url.searchParams)
-    const remaining = archivedOnly ? want - archivedRows : want - offset
+    const remaining = archivedOnly ? want - archivedRows : end - offset
     const limit = Math.min(PROFILE_SESSION_PAGE_CAP, Math.max(0, remaining))
     params.set('limit', String(limit))
     params.set('offset', String(offset))
@@ -1533,7 +1587,7 @@ async function readProfileSessionRows(url: URL, profile: string, want: number, f
 
     const done = archivedOnly
       ? newRows === 0 || archivedRows >= Math.min(want, total ?? want)
-      : offset >= want || pageRows.length < limit
+      : offset >= end || pageRows.length < limit
 
     if (done) {
       return { ...first, sessions: rows, errors, ...(first?.storage || Object.keys(storage).length ? { storage } : {}) }

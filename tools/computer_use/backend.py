@@ -5,10 +5,13 @@ registers (see :mod:`plugins.computer_use`); ``computer_use.backend`` selects ex
 
 from __future__ import annotations
 
+import base64
 import time
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from agent.provider_base import ProviderBase
 
@@ -17,6 +20,40 @@ from agent.provider_base import ProviderBase
 MAC_EMPTY_CAPTURE_HINT = ("macOS returned no pixels or elements for this window; CuaDriver may be missing Accessibility "
                           "or Screen Recording permission. Check CuaDriver under System Settings > Privacy & Security "
                           "> Accessibility and Screen Recording, then run `hermes computer-use doctor`")
+
+
+@dataclass(repr=False)
+class _Frame:
+    decoded: tuple[str, bytes] | None = None
+    closed: bool = False
+
+
+_frame: ContextVar[_Frame | None] = ContextVar("computer_use_frame", default=None)
+
+
+@contextmanager
+def capture_frame() -> Iterator[None]:
+    """Share a decode only while one capture travels from the driver to the tool response."""
+    frame = _Frame()
+    token = _frame.set(frame)
+    try:
+        yield
+    finally:
+        # A copied context (e.g. an auxiliary vision task) can outlive this call.
+        frame.closed = True
+        frame.decoded = None
+        _frame.reset(token)
+
+
+def decode_screenshot(encoded: str) -> bytes:
+    frame = _frame.get()
+    cached = frame.decoded if frame is not None else None
+    if cached is not None and cached[0] is encoded:
+        return cached[1]
+    raw = base64.b64decode(encoded, validate=False)
+    if frame is not None and not frame.closed:
+        frame.decoded = (encoded, raw)
+    return raw
 
 
 @dataclass

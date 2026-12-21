@@ -4,7 +4,6 @@ log-based tests and operators see one backend logger."""
 
 from __future__ import annotations
 
-import base64
 import logging
 import re
 import subprocess
@@ -12,7 +11,7 @@ import sys
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 
-from tools.computer_use.backend import MAC_EMPTY_CAPTURE_HINT, ActionResult, CaptureResult, UIElement
+from tools.computer_use.backend import MAC_EMPTY_CAPTURE_HINT, ActionResult, CaptureResult, UIElement, decode_screenshot
 from tools.computer_use.cua_backend_parse import (
     _apps_from_windows, _image_dimensions_from_bytes, _image_from_tool_result, _ingest_windows, _is_placeholder_id,
     _is_real_app_window, _parse_elements_from_structured, _parse_elements_from_tree, _parse_xprop_net_active_window,
@@ -135,7 +134,7 @@ def _gws_is_empty(out: dict[str, Any]) -> bool:
 def _png_metrics(png_b64: str, width: int, height: int) -> tuple[int, int, int]:
     """``(png_bytes_len, width, height)``; the sniffed size wins when the bytes carry a readable PNG/JPEG header."""
     try:
-        raw = base64.b64decode(png_b64, validate=False)
+        raw = decode_screenshot(png_b64)
     except Exception:
         return len(png_b64) * 3 // 4, width, height
     detected_width, detected_height = _image_dimensions_from_bytes(raw)

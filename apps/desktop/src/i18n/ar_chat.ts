@@ -293,6 +293,7 @@ export const arChat = {
       noCriteria: 'لا توجد معايير',
       goalDetailsTitle: 'تفاصيل الهدف',
       objectiveLabel: 'الهدف',
+      goalChangedReopen: 'تغيّر هذا الهدف منذ أن فتحت هذه النافذة. ألغِ وأعد فتحها لتعديل الهدف الحالي.',
       contractOutcome: 'النتيجة',
       contractVerification: 'التحقق',
       contractConstraints: 'القيود',

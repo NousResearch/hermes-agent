@@ -150,7 +150,7 @@ class MCPServerTask:
         self._http_rejection: dict = {}
         # The 429 that failed the last connect attempt (a copy of ``_http_rejection``), kept until a connect
         # succeeds or fails for another reason. Every Retry-After wait reads this, never ``_http_rejection``,
-        # which also records 429s a live session's tool calls get.
+        # which also records 429s a live session's tool calls get. Only latched while ``_in_connect_attempt``.
         self._rate_limit: Optional[dict] = None
         self._was_parked: bool = False
         self._park_reason: Optional[str] = None
@@ -1122,12 +1122,15 @@ class MCPServerTask:
         # serve the result's content, not raise a RuntimeError that strikes the breaker (#101330).
         install_lenient_output_validation(session, self.name)
         self.initialize_result = await self._negotiate_session(session, connect_timeout)
+        # The handshake phase succeeded: what a request before it was refused with caused nothing after it.
+        self._http_rejection.clear()
         self._reconnecting = False
         self.session = session
         if mark_lifecycle:
             self._mark_lifecycle_started()
         await self._discover_tools()
         self._in_connect_attempt = False
+        self._http_rejection.clear()  # discovery succeeded too: the connect phase is over
         self._reconnect_event.clear()
         self._ready.set()
         self._ever_connected = True
@@ -1262,11 +1265,12 @@ class MCPServerTask:
             return None
         return _errors._rate_limited_error(self.name, self._rate_limit, self._rate_limit_wait())
 
-    def _rate_limit_failure(self, handshake_before) -> Optional[Exception]:
-        """The connect error for a 429 that failed this attempt: during the first connect any 429 (the
-        handshake or the initial ``tools/list``); on a live session only a failed re-handshake, so an old
-        429 on a tool call cannot relabel a later network drop. Latches it for the reconnect waits."""
-        if not self._rate_limited() or (self._ever_connected and self.initialize_result is not handshake_before):
+    def _rate_limit_failure(self) -> Optional[Exception]:
+        """The connect error for a 429 that failed this attempt's connect phase (handshake through
+        ``tools/list``, first connect and every reconnect alike); latches it for the reconnect waits. The
+        recorder is cleared when each phase succeeds and the phase ends once discovery finishes, so a 429 a
+        live session's tool call got, or one an earlier request recovered from, never labels a later failure."""
+        if not self._in_connect_attempt or not self._rate_limited():
             return None
         self._rate_limit = dict(self._http_rejection)
         return self._rate_limit_error()
@@ -1280,7 +1284,7 @@ class MCPServerTask:
         try:
             return await self._serve_transport(self._sse_transport(*common, read_timeout=read_timeout), "SSE", connect_timeout)
         except Exception as exc:
-            rejected = self._credentials_rejection(handshake_before) or self._rate_limit_failure(handshake_before)
+            rejected = self._credentials_rejection(handshake_before) or self._rate_limit_failure()
             if rejected is not None:
                 raise rejected from exc
             raise
@@ -1378,7 +1382,7 @@ class MCPServerTask:
             if rejected is not None:
                 raise rejected from exc
             http_detail = _describe_http_failure(exc, self._http_rejection)
-            rate_limited = self._rate_limit_failure(handshake_before)
+            rate_limited = self._rate_limit_failure()
             if rate_limited is not None:
                 raise rate_limited from exc
             if self._ever_connected or common[-1] or not _is_streamable_http_rejection(exc):
@@ -1392,8 +1396,11 @@ class MCPServerTask:
             except Exception as sse_exc:
                 if self._ever_connected:
                     raise
-                self._sse_fallback = False
-                rejected = self._credentials_rejection(handshake_before) or self._rate_limit_failure(handshake_before)
+                rejected = self._credentials_rejection(handshake_before) or self._rate_limit_failure()
+                # A throttled SSE leg still proved Streamable HTTP is refused: keep the latch, so the
+                # retry after the wait does not send the rate-limited host another doomed POST.
+                if not isinstance(rejected, _errors.McpRateLimitedError):
+                    self._sse_fallback = False
                 if rejected is not None:
                     raise rejected from sse_exc
                 raise ConnectionError(

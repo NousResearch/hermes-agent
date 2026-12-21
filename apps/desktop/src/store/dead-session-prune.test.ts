@@ -554,11 +554,14 @@ describe('__runDeadSessionPrunePass', () => {
 
     const pass = __runDeadSessionPrunePass()
     setConnection({ connectionId: 'remote-race', mode: 'remote', baseUrl: 'https://race.example' } as never)
+    // The same id is pinned on the new connection: the local 404 must not unpin it there.
+    $pinnedSessionIds.set(['route-race'])
     rejectProbe(notFound())
     getSessionMock.mockRejectedValue(notFound())
     await pass
 
     expect(getSessionMock).toHaveBeenCalledWith('route-race', { connectionId: 'local', profile: 'default' })
+    expect($pinnedSessionIds.get()).toEqual(['route-race'])
     expect(getQueuedPrompts('route-race').map(entry => entry.text)).toEqual(['pending'])
   })
 
@@ -752,13 +755,19 @@ describe('watchDeadSessionPrune', () => {
       $pinnedSessionIds.set(['local-session'])
 
       wipeSessionListsForGatewaySwitch()
+      setApiRequestConnection('remote-a')
       setConnection({ connectionId: 'remote-a', mode: 'remote', baseUrl: 'https://remote.example' } as never)
-      $profiles.set([profile('default'), profile('work')])
+      // A fresh roster from the new gateway, so the pass really probes there.
+      await refreshProfiles()
+      // A pin of the new gateway that is gone there: proves the pass ran.
+      $pinnedSessionIds.set(['remote-gone'])
       getSessionMock.mockRejectedValue(notFound())
       $sessions.set([row('remote-session')])
 
       await vi.advanceTimersByTimeAsync(2_000)
 
+      expect(getSessionMock).toHaveBeenCalledWith('remote-gone', { connectionId: 'remote-a', profile: 'default' })
+      expect($pinnedSessionIds.get()).toEqual([])
       expect(getQueuedPrompts('local-session').map(entry => entry.text)).toEqual(['unsent follow-up'])
       expect(takeSessionDraft('local-session').text).toBe('unsent draft')
       expect(getSessionMock).not.toHaveBeenCalledWith('local-session', expect.anything())

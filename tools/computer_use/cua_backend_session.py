@@ -447,9 +447,21 @@ class _CuaDriverSession:
     def _is_closed_session_error(exc: Exception) -> bool:
         """True for MCP/stdio failures that are recoverable by reconnecting."""
         name, module = exc.__class__.__name__, getattr(exc.__class__, "__module__", "")
-        return (name in {"ClosedResourceError", "BrokenResourceError", "EndOfStream"}
+        if (name in {"ClosedResourceError", "BrokenResourceError", "EndOfStream"}
                 or (module.startswith("anyio") and "Resource" in name)
-                or isinstance(exc, (BrokenPipeError, EOFError)))
+                or isinstance(exc, (BrokenPipeError, EOFError))):
+            return True
+        if name == "MCPError":
+            from mcp.shared.exceptions import MCPError  # health: allow PLC0415 -- keep the optional MCP SDK lazy
+            from mcp_types import CONNECTION_CLOSED  # health: allow PLC0415 -- only needed for MCP exceptions
+
+            # Servers can also use -32000, so require the SDK's exact transport error.
+            return (
+                isinstance(exc, MCPError)
+                and exc.error.code == CONNECTION_CLOSED
+                and exc.error.message == "Connection closed"
+            )
+        return False
 
     @staticmethod
     def _is_transient_daemon_error(exc: Exception) -> bool:

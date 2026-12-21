@@ -31,7 +31,7 @@ function flightConnectionId(scope?: ProfileScope): string {
 interface SessionResumeFlight {
   includesMessages: boolean
   promise: Promise<unknown>
-  /** The flight a queued follow-up waits behind, until it is sent. */
+  /** A pending lightweight answer remains eligible for retries, never for history. */
   predecessor?: SessionResumeFlight
   /** False while a queued follow-up still waits for the flight before it. */
   started: boolean
@@ -94,6 +94,15 @@ export function _supersedeSignalCountForTests(): number {
   return _supersededByKey.size
 }
 
+function retryAnswer<T>(flight: SessionResumeFlight | undefined, needsHistory = false): Promise<T> | undefined {
+  if (!flight || (needsHistory && !flight.includesMessages)) {
+    return undefined
+  }
+
+  const answer = flight.promise as Promise<T>
+  return flight.predecessor && !needsHistory ? firstAnswer(flight.predecessor.promise as Promise<T>, answer) : answer
+}
+
 export function singleFlightSessionResume<T>(
   storedSessionId: string,
   run: () => Promise<T>,
@@ -119,13 +128,10 @@ export function singleFlightSessionResume<T>(
   // second request. The request it was queued behind is still in flight and
   // may yet answer validly: take whichever of the two succeeds first, so a
   // failing follow-up cannot cost this caller the original answer.
-  if (replaced && !replaced.started && (!options?.requiresMessages || replaced.includesMessages)) {
-    const original = replaced.predecessor
-    const usable = original && (!options?.requiresMessages || original.includesMessages)
+  const prior = retryAnswer<T>(replaced, options?.requiresMessages)
 
-    return usable
-      ? firstAnswer(original.promise as Promise<T>, replaced.promise as Promise<T>)
-      : (replaced.promise as Promise<T>)
+  if (prior && !replaced?.started) {
+    return prior
   }
 
   const existing = options?.fresh ? undefined : _inFlightResumeByStoredSessionId.get(flightKey)
@@ -141,23 +147,36 @@ export function singleFlightSessionResume<T>(
   // follow-up behind it instead: this preserves same-session ordering while
   // still letting all later callers join the stronger queued snapshot.
   const ready = existing
-    ? Promise.race([existing.promise.then(() => undefined, () => undefined), supersededSignal(flightKey)])
+    ? Promise.race([
+        existing.promise.then(
+          () => undefined,
+          () => undefined
+        ),
+        supersededSignal(flightKey)
+      ])
     : Promise.resolve()
 
   const attempt = ready.then(() => {
     flight.started = true
-    flight.predecessor = undefined
 
     return run()
   })
-  const answered =
-    replaced && (!options?.requiresMessages || replaced.includesMessages)
-      ? firstAnswer(replaced.promise as Promise<T>, attempt)
-      : attempt
+  const answered = prior ? firstAnswer(prior, attempt) : attempt
 
   const promise = answered
+    .catch(error => {
+      // A failed history read does not retire a still-pending lightweight request.
+      if (flight.predecessor && _inFlightResumeByStoredSessionId.get(flightKey) === flight) {
+        _inFlightResumeByStoredSessionId.set(flightKey, flight.predecessor)
+      }
+      throw error
+    })
     .finally(() => {
-      if (_inFlightResumeByStoredSessionId.get(flightKey) === flight) {
+      const current = _inFlightResumeByStoredSessionId.get(flightKey)
+      if (current?.predecessor === flight) {
+        current.predecessor = undefined
+      }
+      if (current === flight) {
         _inFlightResumeByStoredSessionId.delete(flightKey)
         // Nothing is queued behind a settled current flight: drop its signal
         // so per-session entries do not accumulate.
@@ -216,6 +235,7 @@ export function takeRecoveredRuntime(storedSessionId: string, deadRuntimeId?: nu
 
 /** Test seam: reset all module-level single-flight/recovery state. */
 export function clearSingleFlightSessionResumeState(): void {
+  _supersededByKey.clear()
   _inFlightResumeByStoredSessionId.clear()
   _recoveredRuntimeByStoredSessionId.clear()
 }

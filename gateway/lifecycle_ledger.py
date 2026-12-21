@@ -596,7 +596,10 @@ def _rebuild_damaged_search_index(verdict: str, *, home: Optional[Path], deadlin
                 return
         resuming = first is None
         record["indexes"] = [first] if first else []
+        identity = (path.stat().st_dev, path.stat().st_ino)
         refusal, indexes = _search_index_rebuild_refusal(reader, path, deadline_s, resuming=resuming)
+        if refusal is None and (path.stat().st_dev, path.stat().st_ino) != identity:
+            refusal = "the file was replaced while it was checked"
         if refusal is not None:
             record["result"] = f"not rebuilt: {refusal}"
             logger.warning("state.db search index %s not rebuilt: %s", first or "rebuild", refusal)
@@ -608,7 +611,7 @@ def _rebuild_damaged_search_index(verdict: str, *, home: Optional[Path], deadlin
             logger.warning("state.db search index %s is damaged and nothing else is; rebuilding the search indexes "
                            "from the messages in short steps", ", ".join(indexes))
         started = time.monotonic()
-        result = admin.rebuild_fts_indexes(restart=bool(indexes))
+        result = admin.rebuild_fts_indexes(restart=bool(indexes), expected_identity=identity)
         record["seconds"] = round(time.monotonic() - started, 1)
         if not result.get("ok"):
             record["result"] = f"not rebuilt: {result.get('reason')}"

@@ -14,7 +14,7 @@ import pytest
 import persistence.sqlite._holder as holder_module
 import persistence.sqlite._registry as registry
 import persistence.sqlite.admin._maintenance as maintenance
-from persistence import StoreContention
+from persistence import StoreContention, StoreReplaced
 from persistence.core.errors import PersistenceError
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema import _FTS_TRIGGERS
@@ -285,6 +285,16 @@ def test_only_the_search_indexes_own_tables_are_moved_aside(tmp_path):
     with connect(path) as conn:
         assert conn.execute("SELECT note FROM messages_fts_backup").fetchall() == [("kept",)]
     assert quick_check(path) == ["ok"]
+
+
+def test_a_file_other_than_the_checked_one_is_refused(tmp_path):
+    path = legacy_store(tmp_path / "state.db")
+    damage_legacy_trigram(path)
+
+    with pytest.raises(StoreReplaced):
+        SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes(expected_identity=(0, 0))
+
+    assert quick_check(path) == [LEGACY_FINDING]
 
 
 def test_a_resume_with_nothing_left_only_clears_the_mark(tmp_path):

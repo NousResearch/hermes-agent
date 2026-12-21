@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import logging
+import os
 import sqlite3
 import threading
 import time
@@ -14,7 +15,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Callable, Optional
 
-from persistence import StoreContention
+from persistence import StoreContention, StoreReplaced
 from persistence.sqlite._state.common import fts_rebuild_admission
 from persistence.sqlite._state.holders import foreign_state_db_holders, in_process_state_db_holders
 from persistence.sqlite._state.repair import _release_auto_maintenance_lock, _try_acquire_auto_maintenance_lock
@@ -761,15 +762,19 @@ class MaintenanceAdmin(AdminFile):
                 return False
             return _meta_row(conn, FTS_SELF_REPAIR_KEY) is not None
 
-    def rebuild_fts_indexes(self, *, restart: bool = True,
+    def rebuild_fts_indexes(self, *, restart: bool = True, expected_identity: Optional[tuple[int, int]] = None,
                             progress_cb: Optional[Callable[[dict[str, Any]], None]] = None) -> dict[str, Any]:
         """Rebuild every search index from the messages, so the store stays in use and the write lock is only held a
         chunk at a time: one schema-only transaction demotes the indexes (either layout) to trash and creates empty
         current ones, then the storage optimizer fills them in chunks and deletes the trash in chunks.
-        ``restart=False`` resumes an unfinished run from its saved progress. Holds the rebuild authority throughout.
-        Returns :meth:`optimize_fts_storage`'s answer; an unfinished run stays marked for the next call."""
+        ``restart=False`` resumes an unfinished run from its saved progress. Holds the rebuild authority throughout
+        and refuses a file whose (device, inode) is not ``expected_identity``. Returns
+        :meth:`optimize_fts_storage`'s answer; an unfinished run stays marked for the next call."""
         with self._writer("rebuild_fts_indexes") as holder:
             holder._raise_if_db_corrupt(storage=True)
+            stat = os.stat(holder.db_path)
+            if expected_identity is not None and (stat.st_dev, stat.st_ino) != tuple(expected_identity):
+                raise StoreReplaced(f"{holder.db_path} is not the file that was checked")
             with fts_rebuild_admission(holder.db_path) as admitted:
                 if not admitted:
                     raise StoreContention(

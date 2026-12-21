@@ -2504,6 +2504,7 @@ cli:
     failed: "Yönlendirme başarısız oldu: {error}"
     queued: "⏩ Yönlendirme sıraya alındı — sonraki araç çağrısından sonra ulaşır: {preview}"
     rejected_empty: "Yönlendirme reddedildi (boş içerik)."
+    unconfirmed: "Düzeltmenin iletildiği doğrulanamadı; yinelemeyi önlemek için tekrar gönderilmedi. Gerekirse metninizi geri çağırmak için Yukarı ok tuşuna basın."
     no_agent_queued: "Çalışan ajan yok; sonraki tur olarak sıraya alındı: {preview}"
   title:
     session_id: "Oturum kimliği: {session_id}"

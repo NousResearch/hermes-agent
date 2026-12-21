@@ -18,7 +18,7 @@ from session_rules.turns import (
     tool_call_id_variants,
     tool_result_id_variants,
 )
-from agent.model_metadata import estimate_messages_tokens_rough
+from agent.model_metadata import estimate_messages_tokens_rough, message_token_weights
 
 logger = logging.getLogger(__name__)
 
@@ -250,6 +250,27 @@ def _insert_missing_reply_slice(
     return []
 
 
+def _reply_replay_floor(
+    messages: list, compressed: list, missing_runs: list[tuple[int, int]], span_end: int, rough_in: int,
+) -> int:
+    """Keep at least half the engine's savings when a newer tool loop is in flight (#173645).
+
+    Charge only missing rows, newest first, across all gaps in the previous reply. Its final
+    answer still gets the ordinary shrink guard even if it alone exceeds this budget. The slice
+    validator picks the next complete assistant/tool group at or beyond the floor.
+    """
+    if not any(isinstance(m, dict) and m.get("tool_calls") for m in messages[span_end + 1:]):
+        return 0
+    remaining = (rough_in - estimate_messages_tokens_rough(compressed)) // 2
+    for start, end in reversed(missing_runs):
+        weights = list(message_token_weights(messages[start:end]))
+        for index in range(end - 1, start - 1, -1):
+            remaining -= weights[index - start]
+            if remaining < 0:
+                return min(index + 1, span_end)
+    return 0
+
+
 def _ensure_compressed_keeps_last_assistant_reply(
     original_messages: list, compressed: list, *, session_id: Optional[str] = None,
 ) -> Optional[list[dict]]:
@@ -311,10 +332,13 @@ def _ensure_compressed_keeps_last_assistant_reply(
         return None
 
     rough_in = estimate_messages_tokens_rough(original_messages)
+    floor = _reply_replay_floor(original_messages, compressed, missing_runs, span_end, rough_in)
     reinserted: list[dict] = []
     for run_start, run_end in reversed(missing_runs):
+        if run_end <= floor:
+            break
         added = _insert_missing_reply_slice(
-            original_messages, compressed, run_start, run_end,
+            original_messages, compressed, max(run_start, floor), run_end,
             reused_ids=reused_ids, rough_in=rough_in, session_id=session_id, min_pos=region_start,
         )
         if added:

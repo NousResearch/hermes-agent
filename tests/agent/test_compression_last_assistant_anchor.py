@@ -347,6 +347,68 @@ def test_multi_row_reply_respects_shrink_budget():
     assert _ensure_compressed_keeps_last_assistant_reply(original, compressed_with_final) is None
 
 
+@pytest.mark.parametrize("kept_final", [False, True])
+def test_mid_turn_replay_leaves_room_for_the_active_tool_loop(kept_final):
+    """#173645: restoring a previous reply can undo almost all of a successful compaction."""
+    from agent.model_metadata import estimate_messages_tokens_rough as cost
+
+    large, dump, small, result = _tool_chain("bulk", "check")
+    large["content"] = "Reading the full report."
+    dump["content"] = "data " * 24000
+    small["content"] = "Checking the totals."
+    final = {"role": "assistant", "content": REPLY}
+    active = [{"role": "user", "content": FOLLOWER}, *_tool_chain("current")]
+    original = [
+        {"role": "user", "content": "Review this report. " + "x" * 2000},
+        large, dump, small, result, final, *active,
+    ]
+    compressed = [{"role": "user", "content": SUMMARY}]
+    if kept_final:
+        compressed.append(dict(final))
+    compressed.extend(active)
+    reclaimed = cost(original) - cost(compressed)
+
+    _ensure_compressed_keeps_last_assistant_reply(original, compressed)
+
+    assert cost(original) - cost(compressed) >= reclaimed // 2
+    assert [row["content"] for row in compressed[1:4]] == [small["content"], "ok", REPLY]
+    assert compressed[4:] == active
+    _assert_no_same_role_adjacency(compressed)
+
+
+def test_mid_turn_replay_shares_one_budget_across_missing_groups():
+    first, earlier, kept, middle, last, later = _tool_chain("first", "kept", "last")
+    first["content"], last["content"] = "First check.", "Last check."
+    earlier["content"] = later["content"] = "x" * 8000
+    middle["content"] = "y" * 20000
+    final = {"role": "assistant", "content": REPLY}
+    active = [{"role": "user", "content": FOLLOWER}, *_tool_chain("current")]
+    original = [
+        {"role": "user", "content": "q" * 2000},
+        first, earlier, kept, middle, last, later, final, *active,
+    ]
+    compressed = [{"role": "user", "content": SUMMARY}, kept, middle, *active]
+
+    _ensure_compressed_keeps_last_assistant_reply(original, compressed)
+
+    # Either missing group fits by itself. The retained middle costs nothing to restore.
+    assert [m["tool_call_id"] for m in compressed if m["role"] == "tool"] == ["kept", "last", "current"]
+    assert _count_reply(compressed) == 1
+    _assert_no_same_role_adjacency(compressed)
+
+
+def test_mid_turn_replay_keeps_a_large_final_answer():
+    final = {"role": "assistant", "content": "verdict " * 3000}
+    active = [{"role": "user", "content": FOLLOWER}, *_tool_chain("current")]
+    original = [{"role": "user", "content": "x" * 2000}, final, *active]
+    compressed = [{"role": "user", "content": SUMMARY}, *active]
+
+    _ensure_compressed_keeps_last_assistant_reply(original, compressed)
+
+    assert compressed[1]["content"] == final["content"]
+    assert compressed[2:] == active
+
+
 def test_merged_summary_tail_reply_counts_as_present(caplog):
     """A reply row carrying ContextCompressor's merged-summary wrapper is still present and must
     not trigger a false strict-alternation warning."""

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import logging
 import asyncio
-import enum
 import hashlib
 import os
 import re
@@ -14,9 +13,9 @@ from typing import TYPE_CHECKING, Any
 
 from agent.account_usage import fetch_account_usage, render_account_usage_lines
 from agent.i18n import t
+from gateway.account_visibility import AccountView as _AccountView, account_view
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
-from gateway.slash_access import is_private_chat, policy_for_runner_source
 from gateway.session_transcript import TranscriptReadError
 from hermes_cli.status_report import STATUS_STAMP, build_status_fields
 from persistence.core.errors import FenceStale
@@ -113,14 +112,6 @@ def _quiet_sync(call, default=None):
         return call()
     except Exception:
         return default
-
-
-class _AccountView(enum.Enum):
-    """How much account detail a reply may carry under ``privacy.private_account_usage``."""
-
-    OPEN = "open"            # setting off: everything, as before
-    OWNER = "owner"          # setting on, owner's private chat: everything, missing data said so
-    WITHHELD = "withheld"    # setting on, anywhere else: session stats only plus a DM invite
 
 
 # The session-row fields /status reads: the route fallback, the token total and the title.
@@ -908,51 +899,7 @@ class GatewayStatusCommandsMixin:
 
     def _account_usage_view(self, source) -> _AccountView:
         """How much account detail (plan, spend, resets, rate limits) a reply to *source* may carry."""
-        if not self._private_account_usage_on(source):
-            return _AccountView.OPEN
-        return _AccountView.OWNER if self._is_private_owner_chat(source) else _AccountView.WITHHELD
-
-    def _private_account_usage_on(self, source) -> bool:
-        """``privacy.private_account_usage`` of the profile that owns *source*. An absent file, section
-        or key is off; a config that cannot be read (user file, managed overlay or config backend), a
-        ``privacy`` section that is present but not a mapping (``null`` included) or a present
-        non-boolean value (``null`` included) fails closed (on), so a broken config never exposes
-        account detail in a shared chat."""
-        from gateway.run import _gateway_config_home
-        from hermes_cli import managed_scope
-        from hermes_cli.config_backend import ConfigBackendUnavailable
-        from hermes_cli.config_effective import load_user_config_effective
-
-        try:
-            with self._profile_scope_for_source(source):
-                # The effective loader drops a malformed managed overlay silently; an administrator's
-                # pinned setting must not vanish with it, so the managed file is read strictly first.
-                managed_scope.load_managed_config(strict=True)
-                config = load_user_config_effective(_gateway_config_home() / "config.yaml",
-                                                    fail_closed=True, backup=False)
-            if "privacy" not in config:
-                return False
-            privacy = config["privacy"]
-            if not isinstance(privacy, dict):
-                logger.warning("privacy section is not a mapping (%s); withholding account usage",
-                               type(privacy).__name__)
-                return True
-            if "private_account_usage" not in privacy:
-                return False
-            value = privacy["private_account_usage"]
-        # ConfigBackendUnavailable is a SystemExit, which ``except Exception`` would let escape.
-        except (ConfigBackendUnavailable, Exception):  # health: allow BLE001 -- any unreadable config withholds
-            logger.warning("privacy.private_account_usage unreadable; withholding account usage", exc_info=True)
-            return True
-        if isinstance(value, bool):
-            return value
-        logger.warning("privacy.private_account_usage is not a boolean (%r); withholding account usage", value)
-        return True
-
-    def _is_private_owner_chat(self, source) -> bool:
-        """A one-to-one chat with the bot's owner: admin when slash gating is on, any allowed user otherwise."""
-        return is_private_chat(source) and policy_for_runner_source(self, source).is_admin(
-            getattr(source, "user_id", None))
+        return account_view(self, source)
 
     async def _persisted_billing_route(self, source):
         """``(provider, base_url)`` from the SessionDB row / most recent route when no agent is resident."""

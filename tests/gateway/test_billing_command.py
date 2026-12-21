@@ -85,7 +85,7 @@ def _private_billing_stub(monkeypatch, tmp_path, chat_type, *, admin=True, share
     monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
     if platform_extra is None:
         policy = SimpleNamespace(enabled=not admin, is_admin=lambda uid: admin)
-        monkeypatch.setattr("gateway.slash_commands_status.policy_for_runner_source", lambda r, s: policy)
+        monkeypatch.setattr("gateway.account_visibility.policy_for_runner_source", lambda r, s: policy)
     else:
         stub.config = GatewayConfig(platforms={
             Platform.TELEGRAM: PlatformConfig(enabled=True, token="***", extra=platform_extra)})

@@ -384,7 +384,7 @@ def _private_usage_runner(monkeypatch, tmp_path, chat_type, *, admin=True, snaps
     monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
     if platform_extra is None:
         policy = SimpleNamespace(enabled=not admin, is_admin=lambda uid: admin)
-        monkeypatch.setattr("gateway.slash_commands_status.policy_for_runner_source", lambda r, s: policy,
+        monkeypatch.setattr("gateway.account_visibility.policy_for_runner_source", lambda r, s: policy,
                             raising=False)
     else:
         runner.config = GatewayConfig(platforms={

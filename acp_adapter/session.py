@@ -184,6 +184,12 @@ def _stamp_rows(history: list[dict[str, Any]], rows: Any) -> None:
             msg["_db_row_snapshot"] = row.db_row_snapshot
 
 
+def _new_idle_event() -> threading.Event:
+    ev = threading.Event()
+    ev.set()
+    return ev
+
+
 @dataclass
 class SessionState:
     """Tracks per-session state for an ACP-managed Hermes agent."""
@@ -195,6 +201,34 @@ class SessionState:
     history: list[dict[str, Any]] = field(default_factory=list)
     cancel_event: Any = None  # threading.Event
     is_running: bool = False
+    turn_idle: threading.Event = field(default_factory=_new_idle_event)
+    closed: bool = False
+    deferred_memory_shutdown: bool = False
+
+    def release(self, *, clear_running: bool = False, clear_command: bool = False) -> bool:
+        """Clear busy flag(s) under ``runtime_lock`` and return True if deferred memory shutdown must run."""
+        if clear_running:
+            self.is_running = False
+        if clear_command:
+            self.command_op = False
+        if self.is_running or self.command_op:
+            return False
+        self.turn_idle.set()
+        if not self.deferred_memory_shutdown:
+            return False
+        self.deferred_memory_shutdown = False
+        return True
+
+    def shutdown_memory(self) -> None:
+        """Commit memory providers with the live transcript so on_session_end sees real messages."""
+        shutdown = getattr(self.agent, "shutdown_memory_provider", None)
+        if not callable(shutdown):
+            return
+        session_msgs = getattr(self.agent, "_session_messages", None)
+        if isinstance(session_msgs, list):
+            shutdown(session_msgs)
+        else:
+            shutdown()
     # A state-mutating slash command (/reset, /compress, /model) is in flight. Turn claims
     # must queue behind it: /compress's LLM call and /model's agent rebuild take seconds, so
     # a bare is_running check in the slash thread would leave a check-then-act window where
@@ -338,6 +372,11 @@ class SessionManager:
         # previous workspace cannot overwrite a newer claim (A -> B -> A).
         self._schedule_git_metadata(state, self._claim_cwd_generation(state))
         return state
+
+    def remove_session(self, session_id: str) -> Optional[SessionState]:
+        """Drop a session from memory (its stored transcript stays loadable); the dropped state, or None."""
+        with self._lock:
+            return self._sessions.pop(session_id, None)
 
     def save_session(self, session_id: str) -> None:
         """Persist a session; called by the server after prompt completion,
@@ -596,7 +635,7 @@ class SessionManager:
         from agent.skill_utils import parse_config_string_list
         from hermes_cli.config import load_config
         from hermes_cli.runtime_provider import resolve_runtime_provider
-        from hermes_cli.tools_config import _get_platform_tools, enabled_mcp_server_names
+        from tools.toolsets import _get_platform_tools, enabled_mcp_server_names
         from hermes_constants import resolve_reasoning_config
 
         config = load_config()
@@ -635,9 +674,14 @@ class SessionManager:
         # those rows then restore onto the endpoint they used instead of failing closed.
         requested = requested_provider or config_provider
         if requested == "custom" and base_url:
-            from hermes_cli.runtime_provider_custom import find_custom_provider_identity
+            from agent.custom_entry_pool import bare_custom_withheld
+            from hermes_cli.runtime_provider_custom import find_custom_provider_identity, routed_custom_identity
             try:
-                requested = find_custom_provider_identity(base_url) or requested
+                # Entries sharing one relay URL differ by key and model: the one serving the row's
+                # model owns it, not the first on the URL (#143568). A bare block with its own key
+                # beside another account's entry stays bare.
+                if not bare_custom_withheld(base_url) and (owner := find_custom_provider_identity(base_url)):
+                    requested = routed_custom_identity(base_url, model or default_model) or owner
             except Exception:
                 logger.debug("ACP session could not map its recorded base_url back to a "
                              "named custom provider", exc_info=True)
@@ -651,7 +695,9 @@ class SessionManager:
                                "endpoint %s; using the resolved one", session_id, base_url, runtime["base_url"])
                 base_url, api_mode = None, None
             kwargs.update({
-                "provider": runtime.get("provider"), "api_mode": api_mode or runtime.get("api_mode"),
+                # The healed entry, so construction gates its pool and headers by it, not the URL's first entry.
+                "provider": runtime.get("provider"), "requested_provider": runtime.get("requested_provider"),
+                "api_mode": api_mode or runtime.get("api_mode"),
                 "base_url": base_url or runtime.get("base_url"), "api_key": runtime.get("api_key"),
                 "credential_pool": runtime.get("credential_pool"),
                 "command": runtime.get("command"), "args": list(runtime.get("args") or []),

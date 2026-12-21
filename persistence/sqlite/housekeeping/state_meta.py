@@ -3,7 +3,7 @@ own ``get_meta``, ``set_meta`` and ``list_meta_prefix``."""
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Callable, Optional
 
 from persistence.housekeeping.state_meta import StateMetaEntry
 
@@ -30,12 +30,35 @@ class SQLiteStateMetaRepository:
         with translated():
             self._store.holder().set_meta(key, value)
 
+    def replace(self, key: str, expected: str, value: str) -> bool:
+        if not key:
+            raise ValueError("state_meta key must be non-empty")
+        with translated():
+            return self._store.holder().replace_meta(key, expected, value)
+
+    def set_at_admission_boundary(self, key: str, encode: Callable[[int], str], *, expected: str | None = None) -> bool:
+        if not key:
+            raise ValueError("state_meta key must be non-empty")
+        with translated():
+            holder = self._store.holder()
+
+            def write(conn):
+                # BEGIN IMMEDIATE orders the marker and the pause together with every admit.
+                seq = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM session_admissions").fetchone()[0]
+                if expected is None:
+                    holder.set_meta(key, encode(seq), cursor=conn.cursor())
+                    return True
+                return conn.execute("UPDATE state_meta SET value = ? WHERE key = ? AND value = ?",
+                                    (encode(seq), key, expected)).rowcount == 1
+
+            return holder._execute_write(write)
+
     def list_prefix(self, prefix: str) -> tuple[StateMetaEntry, ...]:
         if not prefix:
             raise ValueError("state_meta prefix must be non-empty")
         with translated():
             rows = self._store.holder().list_meta_prefix(prefix)
-        # The store's LIKE folds ASCII case and reads in table order.
+        # The store's LIKE folds ASCII case and returns stored (rowid) order.
         return tuple(StateMetaEntry(key, value) for key, value in rows)
 
 

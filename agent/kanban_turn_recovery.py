@@ -20,7 +20,7 @@ Retry authority is POSITIVE and TYPED — never inferred from an outcome shape:
   cooldown/breaker accounting (``KANBAN_RATE_LIMIT_EXIT_CODE``, see
   ``hermes_cli/cli_single_query.py::_single_query_exit_code``);
 * ``interrupted=True`` is never retried (the interrupt was persisted and
-  cleared by ``agent/turn_recovery.py::abort_turn_on_interrupt`` — re-entering
+  cleared by ``agent/turn_interrupt_exit.py::abort_turn_on_interrupt`` — re-entering
   the model would resurrect explicitly cancelled work);
 * a turn that ended through the bounded terminal settlement is never retried
   (``agent/turn_finalizer.py::_record_kanban_budget_exhausted`` already recorded

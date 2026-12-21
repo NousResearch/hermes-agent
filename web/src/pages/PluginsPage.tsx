@@ -402,7 +402,8 @@ export default function PluginsPage() {
         identifier: "",
         catalog_name: entry.name,
         force: entry.installed,
-        enable: false,
+        // A fresh catalog install turns on right away (as on Desktop); a reinstall keeps the state.
+        enable: !entry.installed,
       });
       showToast(`${r.plugin_name ?? entry.name} installed`, "success");
       if ((r.missing_env?.length ?? 0) > 0)
@@ -965,8 +966,6 @@ export default function PluginsPage() {
         </div>
 
         {(hub?.orphan_dashboard_plugins?.length ?? 0) > 0 ? (
-
-
           <div className="flex flex-col gap-3 opacity-95">
 
             <h3 className="font-mondwest text-display text-xs tracking-[0.12em] text-text-secondary">
@@ -1019,7 +1018,7 @@ export default function PluginsPage() {
                   ? `${t.pluginsPage.catalogRequiresEnv ?? "Requires env"}: ${catalogConfirm.capabilities.requires_env.join(", ")}`
                   : "",
                 t.pluginsPage.catalogConfirmInstallNote ??
-                  "Plugins install disabled; enable it after install to activate.",
+                  "The plugin turns on right away after install.",
               ]
                 .filter(Boolean)
                 .join("\n\n")

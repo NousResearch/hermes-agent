@@ -18,7 +18,8 @@ import sys
 import pytest
 
 import pm
-from hermes_cli import venv_sync
+from hermes_cli import config_backend, venv_sync
+from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
 from pm.environments import install_state_dir, runtime_facts_path, selected_venv, site_packages
 from pm import paths
 from pm.lock import Facts
@@ -270,6 +271,177 @@ def test_launch_without_marker_publishes_then_skips_and_rebuilds_on_lock_change(
 
 
 @pytest.mark.platforms("posix")
+def test_launch_checks_the_same_selection_as_the_worker_on_remote_deployments(source_launch, monkeypatch):
+    """A non-file config backend serves a selection PM never installs from: the launch takes the
+    worker's verdict (the one repair acts on) and reads nothing from the served document."""
+    root, store_python, command = source_launch
+    assert venv_sync.prepare_launch(root, []) == store_python
+    home = Path(os.environ["HERMES_HOME"])
+    plugin = home / "plugins" / "served"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: served\n", encoding="utf-8")
+    (plugin / "pyproject.toml").write_text(
+        '[project]\nname = "served"\nversion = "1"\ndependencies = ["served-dep==1"]\n', encoding="utf-8")
+    fetched = []
+
+    class Served(config_backend.FileBackend):
+        name = "served"
+
+        def version(self, home):
+            fetched.append(home)
+            return (1,)
+
+        def read_user_doc(self, home):
+            fetched.append(home)
+            return {"plugins": {"enabled": ["served"]}}
+
+    monkeypatch.setenv(config_backend.BACKEND_ENV, "served")
+    monkeypatch.setattr(config_backend, "_backend_for", lambda kind: Served())
+    monkeypatch.setattr(venv_sync, "_LAUNCH_CURRENCY", {})
+    # stage_runtime leaves the worker marker to its publisher.
+    marker = Path(command[0]).parent.parent / "pm-runtime.json"
+    marker.touch(exist_ok=False)
+    try:
+        assert pm.venv_is_current(project_root=root) is True
+        assert venv_sync._launch_venv_is_current(root) is True
+    finally:
+        marker.unlink()
+    assert fetched == []
+    assert venv_sync._LAUNCH_CURRENCY == {}
+
+
+@pytest.mark.platforms("posix")
+def test_current_launch_answers_without_a_worker_and_startup_reuses_its_verdict(source_launch, monkeypatch):
+    """A current launch answers currency without a PM worker, and ``check_runtime`` reuses that verdict."""
+    root, store_python, _ = source_launch
+    assert venv_sync.prepare_launch(root, []) == store_python  # the first launch syncs
+    client = importlib.import_module("pm.client")
+    engine = importlib.import_module("pm.install")
+    monkeypatch.setattr(venv_sync, "_LAUNCH_CURRENCY", {})
+    monkeypatch.setattr(client, "_request", lambda *a, **k: pytest.fail("a current launch started a PM worker"))
+
+    assert venv_sync.prepare_launch(root, []) == store_python
+    monkeypatch.setattr(paths, "repo_root", lambda: root)  # check_runtime judges the executing checkout
+    monkeypatch.setattr(engine, "venv_is_current", lambda **k: pytest.fail("startup recomputed the launch's verdict"))
+    assert venv_sync.check_runtime(root) is None
+
+
+@pytest.mark.platforms("posix")
+def test_a_current_launch_keeps_the_plugin_selection_for_the_next_one(source_launch, monkeypatch):
+    """The launch's currency check keeps what it parsed of every config.yaml; a member list read
+    outside it (a shipped caller's admission adapter) leaves the home untouched."""
+    from hermes_cli.plugins_admission import candidate_member_dirs
+    from pm import plugins_state
+
+    root, store_python, _ = source_launch
+    home = Path(os.environ["HERMES_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text("model: big\n", encoding="utf-8")
+    assert venv_sync.prepare_launch(root, []) == store_python  # the first launch syncs
+    cache = plugins_state._selection_cache_path()
+    cache.unlink(missing_ok=True)
+
+    assert candidate_member_dirs(()) == []
+    assert not cache.exists()
+    monkeypatch.setattr(venv_sync, "_LAUNCH_CURRENCY", {})
+    assert venv_sync.prepare_launch(root, []) == store_python
+    homes = json.loads(cache.read_text(encoding="utf-8"))["homes"]
+    assert homes[str(plugins_state.dependency_homes()[0])]["selection"] == {}
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("reread", ["moved", "unreadable"])
+def test_a_generation_unselected_while_the_launch_leased_it_is_not_imported_from(source_launch, monkeypatch, reread):
+    """The launch leases the committed generation without ``runtime_lock``; an installer that commits
+    another one in between leaves the leased one to the collector, so the worker answers instead.
+    A selection it cannot read again is treated the same, and the lease is released either way."""
+    from hermes_cli import runtime_state
+
+    root, store_python, _ = source_launch
+    assert venv_sync.prepare_launch(root, []) == store_python  # the first launch syncs
+    environments = importlib.import_module("pm.environments")
+    committed = environments.committed_venv(root)
+    assert committed is not None
+    reads, released = [], []
+
+    def moving(project_root):
+        reads.append(project_root)
+        if len(reads) == 1:
+            return committed
+        if reread == "unreadable":
+            raise OSError("selection unreadable")
+        return committed.with_name("installed-meanwhile")
+
+    lease = runtime_state.lease_generation
+
+    def tracked_lease(environment):
+        release = lease(environment)
+        return lambda: released.append(environment) or release()
+
+    asked = []
+    monkeypatch.setattr(environments, "committed_venv", moving)
+    monkeypatch.setattr(runtime_state, "lease_generation", tracked_lease)
+    monkeypatch.setattr(importlib.import_module("pm.install"), "venv_is_current",
+                        lambda **k: pytest.fail("imported the checker from an unselected generation"))
+    monkeypatch.setattr(pm, "venv_is_current", lambda **k: asked.append(k) or True)
+    assert venv_sync._launch_venv_is_current(root) is True
+    assert asked == [{"project_root": root}]
+    assert released == [committed]
+
+
+@pytest.mark.platforms("posix")
+def test_a_launch_that_ran_the_update_tail_leaves_startup_to_judge_currency_again(source_launch, monkeypatch):
+    """The owed tail (products, post-build maintenance) runs after the launch's verdict and can
+    change what the environment must hold, so ``check_runtime`` must not reuse that verdict."""
+    root, store_python, _ = source_launch
+    pm.sync_venv(["all"], explicit=True, project_root=root)
+    venv_sync.arm_completion(root)
+    monkeypatch.setattr(venv_sync, "_LAUNCH_CURRENCY", {})
+
+    assert venv_sync.prepare_launch(root, []) == store_python
+    assert not venv_sync.completion_pending_path(root).exists(), "the tail ran in this process"
+    monkeypatch.setattr(paths, "repo_root", lambda: root)  # check_runtime judges the executing checkout
+    monkeypatch.setattr(importlib.import_module("pm.install"), "venv_is_current", lambda **k: False)
+    assert "out of sync" in (venv_sync.check_runtime(root) or "")
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("case", ["new-revision", "owed-step-retry", "lost-race", "done-by-other",
+                                  "owed-step-lost-race", "owed-step-done-by-other"])
+def test_boot_maintenance_after_a_current_launch_leaves_startup_to_judge_currency_again(
+        source_launch, monkeypatch, case):
+    """The CLI runs boot maintenance (config migration, default plugins) between the launch's
+    verdict and ``check_runtime``; a step that changes a selection must still get its warning, also
+    when another launch runs this revision's steps or the steps it still owes."""
+    from hermes_cli import boot_bootstrap, post_update
+
+    root, store_python, _ = source_launch
+    assert venv_sync.prepare_launch(root, []) == store_python  # the first launch syncs
+    monkeypatch.setattr(venv_sync, "_LAUNCH_CURRENCY", {})
+    assert venv_sync.prepare_launch(root, []) == store_python  # current: its verdict is kept
+    ran = []  # maintenance this launch runs; the default-plugin recheck calls its step directly
+    monkeypatch.setattr(post_update, "BOOT_HOME_STEPS", (("install_default_plugins", lambda: {"ok": True}),))
+    monkeypatch.setattr(post_update, "run_steps", lambda steps: ran.append(1) or {"install_default_plugins": {"ok": True}})
+    monkeypatch.setattr(boot_bootstrap, "current_install_identity", lambda _root: "revision-2")
+    monkeypatch.setattr(sys, "argv", ["hermes"])
+    record = boot_bootstrap.record_path(root)
+    if case.startswith("owed-step"):  # this revision's maintenance is on record, one step still owed
+        boot_bootstrap._write_record(record, "revision-2", {"install_default_plugins": {"ok": False, "owed": True}})
+    if case.endswith("lost-race"):  # another launch holds the record lock and runs the steps
+        monkeypatch.setattr(boot_bootstrap._RecordLock, "acquire", lambda self: False)
+    elif case.endswith("done-by-other"):  # another launch finished the steps before this one took the lock
+        acquire = boot_bootstrap._RecordLock.acquire
+        monkeypatch.setattr(boot_bootstrap._RecordLock, "acquire", lambda self: (
+            acquire(self) and (boot_bootstrap._write_record(record, "revision-2", {}) or True)))
+
+    boot_bootstrap.maybe_run_boot_bootstrap(root)
+    assert bool(ran) == (case in ("new-revision", "owed-step-retry"))
+    monkeypatch.setattr(paths, "repo_root", lambda: root)  # check_runtime judges the executing checkout
+    monkeypatch.setattr(importlib.import_module("pm.install"), "venv_is_current", lambda **k: False)
+    assert "out of sync" in (venv_sync.check_runtime(root) or "")
+
+
+@pytest.mark.platforms("posix")
 def test_process_spawned_by_the_update_commits_dependencies_but_not_the_tail(source_launch, tmp_path):
     """A process an update spawns before its dependencies are current (its restarted gateway)
     must not boot on a tree built for another interpreter; it syncs, but leaves the tail alone."""
@@ -453,12 +625,8 @@ def test_real_bootstrap_reexecs_before_app_imports(source_launch, tmp_path, isol
     assert not (root / ".lazy-refresh-incomplete").exists()
 
 
-@pytest.mark.platforms("posix")
-@pytest.mark.parametrize("argv", [[], ["--version"]])
-def test_failed_launch_completion_degrades_to_a_warning(source_launch, tmp_path, isolated_python, argv):
-    """An update whose dependency sync cannot finish (offline, bad lock) must leave a usable
-    CLI on the previous generation with a warning — and a metadata query must not even try."""
-    root, _store_python, worker_command = source_launch
+def _bootstrap_entry(root, tmp_path, worker_command, setup=""):
+    """A script that boots the real hermes_bootstrap in *root*, after *setup* runs."""
     repository = Path(__file__).resolve().parents[2]
     shutil.copy2(repository / "hermes_bootstrap.py", root / "hermes_bootstrap.py")
     (root / "launch_test_tools.py").write_text(
@@ -468,7 +636,7 @@ def test_failed_launch_completion_degrades_to_a_warning(source_launch, tmp_path,
         "import pm.client\n"
         "from pm import paths\n"
         f"paths.lockfile_path = lambda: Path({str(tmp_path / 'tool-lock.json')!r})\n"
-        f"pm.client.runtime_command = lambda *args, **kwargs: {worker_command!r}\n",
+        f"pm.client.runtime_command = lambda *args, **kwargs: {worker_command!r}\n" + setup,
         encoding="utf-8",
     )
     entry = root / "launch_probe.py"
@@ -479,6 +647,17 @@ def test_failed_launch_completion_degrades_to_a_warning(source_launch, tmp_path,
         "print(json.dumps({'executable': sys.executable, 'args': sys.argv[1:]}))\n",
         encoding="utf-8",
     )
+    return entry
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("argv", [[], ["--version"]])
+def test_failed_launch_completion_degrades_to_a_warning(source_launch, tmp_path, argv):
+    """An update whose dependency sync cannot finish (offline, bad lock) must leave a usable
+    CLI on the previous generation with a warning — and a metadata query must not even try."""
+    root, _store_python, worker_command = source_launch
+    python = worker_command[0]
+    entry = _bootstrap_entry(root, tmp_path, worker_command)
     pm.sync_venv(["all"], explicit=True, project_root=root)
     previous = _fact(root)
     lock = root / "uv.lock"
@@ -487,13 +666,13 @@ def test_failed_launch_completion_degrades_to_a_warning(source_launch, tmp_path,
     before_receipts = _receipts(tmp_path)
 
     result = subprocess.run(
-        [str(isolated_python), str(entry), *argv], cwd=root,
+        [python, str(entry), *argv], cwd=root,
         env=dict(os.environ), capture_output=True, text=True, timeout=60,
         check=False,
     )
 
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == {"executable": str(isolated_python), "args": argv}
+    assert json.loads(result.stdout) == {"executable": python, "args": argv}
     assert _fact(root) == previous
     if argv:
         assert "source-update completion failed" not in result.stderr
@@ -595,3 +774,91 @@ def test_failed_tail_attempt_is_counted_and_success_clears_it(source_launch, tmp
     assert not completion_pending_path(root).exists()
     assert not _completion_attempts_path(root).exists(), "success cleared the attempt record"
 
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("state_dir", ["present", "missing"])
+def test_failed_sync_of_a_completed_tree_counts_toward_the_cap(source_launch, monkeypatch, state_dir):
+    """A tree the last update finished still owes its sync when its environment is gone; a failure
+    must count, or a supervised gateway re-runs the doomed sync on every restart (#163855)."""
+    root, _store_python, _ = source_launch
+    monkeypatch.setattr(venv_sync, "_tree_matches_completed_stamp", lambda root: True)
+    (root / "uv.lock").write_text("version = 1\nnot valid TOML\n", encoding="utf-8")
+    if state_dir == "missing":  # the sync fails before anything created the install-state dir
+        def fail(*_args, **_kwargs):
+            raise InstallError("venv", "uv sync exited 2")
+
+        shutil.rmtree(install_state_dir(root), ignore_errors=True)
+        monkeypatch.setattr(pm, "sync_venv", fail)
+    for attempt in (1, 2):
+        with pytest.raises(InstallError, match="uv sync exited"):
+            venv_sync.prepare_launch(root, [])
+        assert venv_sync.completion_retry_state(root)[1] == attempt
+
+
+@pytest.mark.platforms("posix")
+def test_successful_sync_of_the_same_inputs_retires_their_failed_sync_record(source_launch, capsys):
+    """Once a sync (a repair, an update) commits an environment for the inputs that failed, the
+    failure record must stop making every launch announce an unfinished repair."""
+    root, _store_python, _ = source_launch
+    for _ in range(venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS):
+        venv_sync.record_failed_sync(root)
+    venv_sync._sync_source_dependencies(root, arm=False)
+    assert not venv_sync._completion_attempts_path(root).exists()
+    capsys.readouterr()
+    venv_sync.prepare_launch(root, [])
+    assert "could not be finished automatically" not in capsys.readouterr().err
+
+
+@pytest.mark.platforms("posix")
+def test_a_borrowing_roots_failing_sync_stops_at_the_retry_cap(source_launch, tmp_path, monkeypatch):
+    """A borrowing root's sync that keeps raising is counted, and past the cap a launch neither
+    syncs again nor takes the update lock (#140902)."""
+    from hermes_cli import update_lock
+    from pm import environments
+
+    root, _store_python, _ = source_launch
+    monkeypatch.setattr(environments, "owning_home_root", lambda _root: tmp_path / "owner")
+    syncs, locks, acquire = [], [], update_lock.UpdateLock.acquire
+
+    def failing_sync(*_args, **_kwargs):
+        syncs.append(1)
+        raise InstallError("venv", "uv sync exited 2")
+
+    monkeypatch.setattr(venv_sync, "_sync_source_dependencies", failing_sync)
+    monkeypatch.setattr(update_lock.UpdateLock, "acquire", lambda self: locks.append(1) or acquire(self))
+    record = venv_sync._completion_attempts_path(root)
+    for _ in range(venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS + 2):
+        with pytest.raises((InstallError, RuntimeError)) as refused:
+            venv_sync.prepare_launch(root, [])
+        assert record.is_file(), "a failed borrowed sync was not counted"
+        os.utime(record, (1.0, 1.0))  # past any backoff window
+    assert len(syncs) == len(locks) == venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS
+    assert "hermes pm install" in str(refused.value)  # the owner's `hermes update` cannot reach this home
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("supervised", "attempts", "code"), [
+    ("1", venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS, GATEWAY_FATAL_CONFIG_EXIT_CODE), ("1", 1, 1), ("", venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS, 1),
+])
+def test_unbootable_supervised_launch_parks_once_retries_are_spent(
+        source_launch, tmp_path, supervised, attempts, code):
+    """With nothing committed to boot, a supervised launch exits 1 (retry) while the repair may
+    still heal itself, and EX_CONFIG (park) once it is out of automatic retries (#163855)."""
+    root, _store_python, worker_command = source_launch
+    entry = _bootstrap_entry(root, tmp_path, worker_command, setup=(
+        # The fixture's interpreter is a venv; PM's bare store Python refuses to boot without one.
+        "import pm.environments as environments\n"
+        "def refuse(root, reason='no dependency environment is committed for this install'):\n"
+        "    raise environments.NoCommittedEnvironment(reason)\n"
+        "environments._require_own_dependencies = refuse\n"))
+    (root / "uv.lock").write_text("version = 1\nnot valid TOML\n", encoding="utf-8")
+    venv_sync.arm_completion(root)
+    for _ in range(attempts):
+        venv_sync.record_failed_sync(root)
+    result = subprocess.run(
+        [worker_command[0], str(entry), "gateway", "run"], cwd=root, capture_output=True, text=True,
+        env={**os.environ, "HERMES_SUPERVISED_CHILD": supervised}, timeout=60, check=False,
+    )
+    assert result.returncode == code, result.stderr
+    assert "no dependency environment is committed" in result.stderr
+    assert ("hermes update" in result.stderr.rsplit("committed", 1)[1]) is (code != 1)

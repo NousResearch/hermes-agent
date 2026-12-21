@@ -1,6 +1,6 @@
 """Contract cases for what a session delete leaves readable.
 
-Seeding uses public protocol operations only (``sessions.create``, ``messages.append``, ``usage.queue_usage``), and assertions read back through ``messages.read_transcript`` and ``usage.usage_totals`` after ``persistence.conversation.sessions.SessionRepository.delete``.
+Seeding uses public protocol operations only (``sessions.create``, ``messages.append``, ``usage.queue_usage``, ``state_meta.set``), and assertions read back through ``messages.read_transcript``, ``usage.usage_totals`` and ``state_meta.get`` after ``persistence.conversation.sessions.SessionRepository.delete``.
 """
 
 from __future__ import annotations
@@ -28,3 +28,21 @@ def test_a_deleted_sessions_transcript_and_usage_are_gone(backend, scope_a):
     # CONTRACT: usage totals read only stored sessions, so the deleted session's tokens leave them; the kept session's stay.
     assert store_a.usage.usage_totals().tokens == before - 100
     assert [row.content for row in store_a.messages.read_transcript(kept)] == ["text of sess-del-keep"]
+
+
+
+def test_a_deleted_sessions_provider_outage_records_are_gone(backend, scope_a):
+    store_a = backend.open(scope_a)
+    gone, kept, sibling, nested = "sess-del-outage", "sess-del-outage-kept", "sess-del-outage-2", "sess-del-outage:2"
+    # One outage record per chat and route: ``provider_outage:<session_id>:<route digest>``.
+    keys = {sid: [f"provider_outage:{sid}:{digest}" for digest in ("0123456789abcdef", "fedcba9876543210")]
+            for sid in (gone, kept, sibling, nested)}
+    for sid, chat_keys in keys.items():
+        store_a.sessions.create(NewSession(session_id=SessionId(sid), source="telegram"))
+        for key in chat_keys:
+            store_a.state_meta.set(key, "{}")
+    store_a.sessions.delete(SessionId(gone), media_root=MEDIA_ROOT)
+    # CONTRACT: a delete removes the session's outage records on every route; another chat's stay, even one whose id
+    # starts with the deleted id and a ':'.
+    assert [store_a.state_meta.get(key) for key in keys[gone]] == [None, None]
+    assert [store_a.state_meta.get(key) for sid in (kept, sibling, nested) for key in keys[sid]] == ["{}"] * 6

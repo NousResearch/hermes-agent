@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from hermes_cli.dashboard_auth.base import DashboardAuthProvider, RefreshExpiredError, Session
-from hermes_cli.dashboard_auth.request_utils import scan_session_providers
+from hermes_cli.dashboard_auth.request_utils import keyed_identity, scan_session_providers
 
 # The success TTL covers the window between the winning response and the siblings' arrival
 # (a laptop waking from sleep can deliver its burst over many seconds); the failure TTL only
@@ -114,23 +114,25 @@ def _refresh_provider(provider: DashboardAuthProvider, token: str) -> Session | 
 
 def refresh_session_coalesced(
     token: str, provider_hint: str, *, phase: str, log: logging.Logger,
-    on_rejected: Optional[Callable[[DashboardAuthProvider], None]] = None,
-    on_unreachable: Optional[Callable[[DashboardAuthProvider], None]] = None,
+    on_rejected: Optional[Callable[[str], None]] = None,
+    on_unreachable: Optional[Callable[[str], None]] = None,
 ) -> Optional[tuple[Session, str]]:
     """Rotate ``token`` through the provider stack with per-provider single-flight.
 
-    ``(Session, provider_name)`` or ``None`` when every provider rejects the token; a
+    ``(Session, provider_name)`` or ``None`` when every provider rejects the token; the name, the
+    session's ``provider`` and the callbacks' argument are the provider's registry key. A
     ``ProviderError`` propagates when nothing rotated and one provider was unreachable
     (``scan_session_providers`` semantics, so callers keep their 503-not-relogin handling).
     Synchronous and network-bound: async callers run it in a threadpool.
     """
-    def _call(provider: DashboardAuthProvider):
-        session = _refresh_provider(provider, token)
+    def _call(entry):
+        session = _refresh_provider(entry.provider, token)
         if session is None:
             if on_rejected is not None:
-                on_rejected(provider)
+                on_rejected(entry.name)
             return None
-        return session, provider.name
+        # The registry key, which later requests hint and dispatch on.
+        return keyed_identity(session, entry.name), entry.name
 
     return scan_session_providers(
         provider_hint, _call, phase=phase, log=log, on_unreachable=on_unreachable)

@@ -86,7 +86,7 @@ Off-turn paths bind the same way: `session_lifecycle.py::_finalize_session` / `_
 enter `_session_profile_runtime_scope(session)` around `on_session_end`, the memory commit and
 `agent.close()` (their callers are unscoped reapers, Timers, atexit and pool threads); background
 threads start via `agent.memory_provider.spawn_context_thread`, never bare `threading.Thread`;
-children act for the served profile through `tools/environments/local.py::served_profile_child_env`
+children act for the served profile through `terminal_backends/local.py::served_profile_child_env`
 (`hermes -p X` workers, `key_cmd` helpers, browser drivers), never `dict(os.environ)`. Find
 unscoped handlers before adding one: `search_files` for `^(async )?def ` with
 `file_glob="methods_*.py"` in `tui_gateway/`, `context=1`, and check each for `_profile_scoped`. Probe with two on-disk homes and a `.env` name present only in the secondary:
@@ -186,7 +186,10 @@ run through the messaging gateway's own dispatch (`gateway/run_inbound_hooks.py`
 access policy, 30 s sanitized-env exec with redacted output, plugin session env).
 All other commands return `unsupported_command`, including bundles, runtime/config
 mutation, approval/secret slash shortcuts, and lifecycle commands. Use the existing generation-bound control RPCs where
-available. Catalog presence alone does not imply execution support. No legacy
+available. Catalog presence alone does not imply execution support: each registry command's catalog
+meta carries `slash_exec` (this owner's `command_verdict` for the bare command), and Ink offers a
+registry command in completion and `/help` only when it handles it itself or `slash_exec` is true
+(`ui-tui/src/app/slashOffer.ts`). No legacy
 fallback is installed on the canonical transport.
 
 ## Canonical native projections
@@ -199,6 +202,16 @@ retained agent or frozen launch policy. `mtime.mcp_rev` is pinned to that policy
 cosmetic edits do not request a cache-breaking live MCP reload. Busy overrides
 remain session-scoped; composer model changes use `session.mutate`, never global
 `config.set`. Discovery can refresh provider metadata, but never starts inference.
+
+## Legacy session boundaries
+
+Agent construction and same-ID resume do not emit `on_session_reset`. Legacy UI `/new`
+first creates the replacement, then calls `session.close` on the predecessor with
+`reset_to_session_id` set to the replacement's live runtime ID. The close owner validates
+the same client/profile, finalizes the predecessor, then emits exactly one reset with both
+actual stored IDs. Plain create/close and keep-current opens have no reset semantics.
+Canonical transports keep their existing authority-owned lifecycle; this optional close
+parameter is a legacy wire extension, not a new canonical control.
 
 ## Dev commands
 

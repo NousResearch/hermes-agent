@@ -26,6 +26,10 @@ export const zhNotifications = {
       label: '后台任务完成',
       description: '后台终端命令已完成。'
     },
+    inbox: {
+      label: '定时任务结果',
+      description: '定时任务已完成，结果已送达收件箱。'
+    },
     credits: {
       label: '额度提醒',
       description: '额度访问被暂停或恢复。'
@@ -64,5 +68,7 @@ export const zhNotifications = {
   muteSoundsDesc: '关闭自动完成、唤醒词和思考提示音、触感反馈以及系统通知声音。声音预览和语音回复仍会播放。',
   completionSoundTitle: '完成提示音',
   completionSoundDesc: '智能体回合结束时播放。可在此选择预设并预览。',
-  completionSoundPreview: '预览'
+  completionSoundPreview: '预览',
+  completionSoundVolumeTitle: '完成提示音音量',
+  completionSoundVolumeDesc: '调整智能体回合结束时提示音的播放音量。'
 }

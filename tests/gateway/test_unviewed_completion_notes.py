@@ -10,7 +10,7 @@ import pytest
 
 from tests.gateway.test_completion_admission import pending
 from tests.gateway.test_session_end_delegations import _PROCESS, _admissions, _deliver, _local, _notes
-from tools import async_delegation as delegation
+from agent.subagents import background as delegation
 from gateway.session_authority import admission_row
 from persistence_assembly import close_stores_under
 from tests.fixtures.storage_read import session_row, transcript_rows
@@ -57,6 +57,77 @@ def _process_event(authority, ref, target, name='proc_busy'):
 
 
 @pytest.mark.asyncio
+async def test_one_claim_drains_the_ready_snapshot_in_order(tmp_path, monkeypatch):
+    runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+    try:
+        authority.sessions[ref.session_id].subscribers['watching'] = actor
+        for i in range(10):
+            if i in (3, 7):
+                _human(authority, ref, f'human-{i}', f'item-{i}')
+            else:
+                kind = 'async_delegation' if i % 2 else 'completion'
+                await _deliver(runner, authority, ref, (kind, f'item-{i}', i))
+        live = authority.sessions[ref.session_id]
+        claimed, _ = await authority._claim_next(ref, live)
+        text = claimed['payload']['text']
+        assert claimed['submission_ids'] == ['human-3', 'human-7']
+        assert [text.count(f'item-{i}') for i in range(10)] == [1] * 10
+        assert [text.index(f'item-{i}') for i in range(10)] == sorted(text.index(f'item-{i}') for i in range(10))
+        _human(authority, ref, 'late', 'next turn')
+        rows = authority.persistence.admissions.list(session_id=ref.session_id)
+        assert [r.request_id for r in rows if r.status == 'queued'] == ['late']
+        # The answer survived in this owner, but settlement failed. Discard through
+        # a follower must recover that exact answer, not silently interrupt the group.
+        store = authority.persistence.admissions
+        authority.pending_results[claimed['admission_id']] = {'result': {'final_response': 'done'}, 'usage': {}}
+        store.mark_unknown(epoch=authority.epoch, admission_id=claimed['admission_id'], generation=claimed['generation'])
+        await authority.resolve_unknown_as_owner(ref, rows[3].admission_id, claimed['generation'])
+        assert store.settled_result(admission_id=rows[3].admission_id).result['result']['final_response'] == 'done'
+        assert claimed['admission_id'] not in authority.pending_results
+        assert [r.request_id for r in authority.persistence.admissions.list(session_id=ref.session_id)] == ['late']
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_successful_result_still_resumes_at_failed_wake_limit(tmp_path, monkeypatch):
+    from gateway.platforms.event import MessageEvent
+    from gateway.session_completion_notes import UNATTENDED_WAKE_LIMIT
+    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
+    try:
+        live = authority.sessions[ref.session_id]
+        live.unattended_wakes = UNATTENDED_WAKE_LIMIT
+        target = _target(runner, authority, ref)
+        seen = _turns(runner, authority, target)
+        for kind in ('async_delegation', 'completion'):
+            event = MessageEvent(text=kind, source=live.source, internal=True, metadata={
+                'gateway_session_key': live.route, 'gateway_session_id': target, 'completion_resumes_parent': True,
+                **({'completion_wakes_parent': True} if kind == 'async_delegation' else {})})
+            await authority.admit_automation(runner._adapter_for_source(live.source), event, f'["{kind}","a",1]')
+        await authority._drain(ref)
+        assert seen == [('async_delegation\n\ncompletion', 0)]
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_separately_admitted_results_run_as_one_turn(tmp_path, monkeypatch):
+    runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+    try:
+        authority.sessions[ref.session_id].subscribers['watching'] = actor
+        target = _target(runner, authority, ref)
+        seen = _turns(runner, authority, target)
+        for i in range(10):
+            kind = 'async_delegation' if i % 2 else 'completion'
+            await _deliver(runner, authority, ref, (kind, f'job-{i}', i))
+        await authority._drain(ref)
+        assert seen == [('\n\n'.join(f'[finished] RESULT_job-{i}' for i in range(10)), 0)]
+        assert [r['outcome'] for r in _admissions(authority, ref)] == ['completed'] * 10
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
 async def test_busy_session_keeps_the_completion_durably_until_its_turn(tmp_path, monkeypatch):
     """No ``session_busy`` refusal (so no delivery-failure budget): the completion is committed behind
     the running input and runs when it reaches the head, as the turn a process exit resumes."""
@@ -73,8 +144,9 @@ async def test_busy_session_keeps_the_completion_durably_until_its_turn(tmp_path
 
         seen = _turns(runner, authority, target)
         await authority._drain(ref)
-        assert seen[0][0] == 'FIRST', 'the human input runs first'
-        assert len(seen) == 2 and all(f'RESULT_{name}' in seen[1][0] for name in (_PROCESS[1], evt['session_id']))
+        text, _ = seen[0]
+        assert len(seen) == 1 and text.index('FIRST') < text.index('RESULT_')
+        assert all(f'RESULT_{name}' in text for name in (_PROCESS[1], evt['session_id']))
         assert _notes(authority, target) == []
         assert [r['outcome'] for r in _admissions(authority, ref)] == ['cancelled', 'completed']
     finally:

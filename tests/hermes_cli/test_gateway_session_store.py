@@ -1,5 +1,6 @@
 """GatewaySessionStore: main's ``_session_db`` facade over gateway verbs (scripted gateway, no live one)."""
 import asyncio
+import os
 import types
 from contextlib import asynccontextmanager
 
@@ -87,6 +88,59 @@ def test_a_finite_run_creates_mains_oneshot_session_so_bare_c_finds_it(store, mo
         monkeypatch.delenv(name)
     GatewaySessionStore(db.connection).open_session(cli(), {})
     assert client.calls[-1][1]["source"] == "cli"
+
+
+def _serving_sources(client):
+    """The owner's ``runtime.describe`` as gateway.session_controls answers it: the create sources it serves."""
+    from gateway.session_policy import SURFACES
+    original = client.rpc
+
+    async def rpc(method, *, _timeout=None, **params):
+        if method == "runtime.describe":
+            client.calls.append((method, params))
+            return {"session_create": {"sources": sorted(SURFACES), "parameters": []}}
+        return await original(method, _timeout=_timeout, **params)
+    client.rpc = rpc
+
+
+@pytest.mark.parametrize("inherited", ["kanban", "cron", "webui"])
+@pytest.mark.parametrize(("finite", "expected"), [(True, "oneshot"), (False, "cli")])
+def test_an_inherited_label_the_owner_cannot_serve_falls_back_to_this_runs_own(
+        store, monkeypatch, inherited, finite, expected):
+    """#143653: a shell spawned by a Kanban worker, cron job or WebUI session inherits its
+    HERMES_SESSION_SOURCE. Sent as is, the owner's create contract refused it (``invalid_params``
+    fields=['source']) and `hermes chat -q` from that shell could not start."""
+    from tui_gateway.contracts.registry import CANONICAL_METHODS, canonical_param_problems
+    monkeypatch.setenv("HERMES_SESSION_SOURCE", inherited)
+    monkeypatch.delenv("HERMES_SESSION_SOURCE_EXPLICIT", raising=False)
+    if finite:
+        monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")
+    else:
+        monkeypatch.delenv("HERMES_SINGLE_QUERY_SESSION", raising=False)
+    db, client = store
+    _serving_sources(client)
+    db.open_session(cli(), {})
+    method, params = client.calls[-1]
+    assert method == "session.create" and params["source"] == expected
+    assert canonical_param_problems(CANONICAL_METHODS["session.create"], params) == []
+
+
+def test_an_explicit_source_is_mapped_to_its_surface_or_refused_before_create(store, monkeypatch):
+    """An explicit --source is the caller's choice, never replaced: ``desktop`` is created as its ``gui``
+    surface (#143593), and a label the owner cannot serve gets the thin client's refusal rather than a
+    bare ``invalid_params`` blamed on the model connection."""
+    monkeypatch.setenv("HERMES_SESSION_SOURCE_EXPLICIT", "1")
+    monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")
+    monkeypatch.setenv("HERMES_SESSION_SOURCE", "desktop")
+    db, client = store
+    _serving_sources(client)
+    db.open_session(cli(), {})
+    assert client.calls[-1][0] == "session.create" and client.calls[-1][1]["source"] == "gui"
+    monkeypatch.setenv("HERMES_SESSION_SOURCE", "dispatch")
+    creates = sum(method == "session.create" for method, _ in client.calls)
+    with pytest.raises(GatewayClientError, match="does not support source 'dispatch'"):
+        db.open_session(cli(), {})
+    assert sum(method == "session.create" for method, _ in client.calls) == creates
 
 
 def test_resume_attaches_and_unknown_target_is_left_to_mains_not_found_path(store):
@@ -799,7 +853,7 @@ def test_branch_carries_a_live_yolo_onto_the_gateway_child(store):
     """CLI-20: the gateway's branch child starts without the parent's `/yolo` toggle while the CLI moves
     its own flag over (status bar YOLO); the CLI sets the child's bypass on the gateway too."""
     from hermes_cli.cli_init_mixin import CLIInitMixin
-    from tools import approval
+    from approval import gate as approval
     db, client = store
     base = client.rpc
 
@@ -829,7 +883,7 @@ def test_branch_never_shows_yolo_the_gateway_refused(store):
     being logged as a best-effort persist, and the child's local flag stays off (no YOLO display while the
     gateway still asks)."""
     from hermes_cli.cli_init_mixin import CLIInitMixin
-    from tools import approval
+    from approval import gate as approval
     db, client = store
     base = client.rpc
 
@@ -916,7 +970,7 @@ def test_clear_banner_shows_the_new_gateway_sessions_tools_and_short_label(store
     monkeypatch.setattr("hermes_cli.banner.build_welcome_banner", lambda **kw: banners.append(kw))
     monkeypatch.setattr(cli_mod, "get_tool_definitions", lambda **_kw: pytest.fail("walked the CLI's registry"))
     monkeypatch.setattr(cli_mod, "_cprint", lambda *_a: None)
-    monkeypatch.setattr("shutil.get_terminal_size", lambda *_a: types.SimpleNamespace(columns=200, lines=50))
+    monkeypatch.setattr("shutil.get_terminal_size", lambda *_a, **_kw: os.terminal_size((200, 50)))
     shell = HermesCLI.__new__(HermesCLI)
     shell.__dict__.update(
         _session_db=db, session_id="local-old", compact=False, model="fake-model", provider="custom",

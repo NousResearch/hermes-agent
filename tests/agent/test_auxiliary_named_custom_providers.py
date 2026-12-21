@@ -521,6 +521,22 @@ class TestBareNamedAuxCredentialSurvivesAsyncRebuild:
         assert headers["authorization"] == "Bearer vk-test-1234"
         assert headers["x-gw-session"] == "aux-session-tag"
 
+    def test_entry_authorization_in_any_case_replaces_the_key_bearer(self, tmp_path):
+        """An entry's ``extra_headers`` Authorization wins over the global one and the SDK bearer
+        whatever its spelling: the request carries exactly one Authorization, sync and async."""
+        import asyncio
+        cfg = self._cfg()
+        cfg["model"]["default_headers"] = {"authorization": "Bearer global-TEST"}
+        cfg["providers"]["hermes-gw"]["extra_headers"] = {"AUTHORIZATION": "Bearer gw-TEST"}
+        _write_config(tmp_path, cfg)
+        from agent.auxiliary_client import _to_async_client, resolve_provider_client
+        sync_client, model = resolve_provider_client("hermes-gw", "aux-model", task="compression")
+        sync_client._refresh_api_key()
+        assert self._wire_headers(sync_client).get_list("authorization") == ["Bearer gw-TEST"]
+        async_client, _ = _to_async_client(sync_client, model)
+        asyncio.run(async_client._refresh_api_key())
+        assert self._wire_headers(async_client).get_list("authorization") == ["Bearer gw-TEST"]
+
 
 class TestKeyedCustomProviderReasoningWire:
     """Aux calls to a keyed ``providers:`` entry take the ``custom`` profile's reasoning wire (#75089).

@@ -15,8 +15,11 @@ _relay_callback: ContextVar[tuple | None] = ContextVar('relay_ingress_callback',
 
 
 @contextmanager
-def relay_callback(transport, event):
+def relay_callback(transport, event, *, arrival=None):
     # Only the authenticated WS reader installs this; wire fields cannot mint it.
+    # Order both inbound events and raw forwards before any adapter await.
+    from gateway.session_authority import route_order
+    event._relay_arrival = next(route_order) if arrival is None else arrival
     token = _relay_callback.set((transport, event))
     try:
         yield
@@ -32,7 +35,7 @@ def relay_passthrough_event(transport, forward, event):
     if bound is None or bound[0] is not transport or bound[1] is not forward:
         yield
         return
-    with relay_callback(transport, event):
+    with relay_callback(transport, event, arrival=forward._relay_arrival):
         yield
 
 
@@ -96,6 +99,8 @@ def carry_callback(event, rewritten):
     for bound_var in (_callback, _relay_callback):
         bound = bound_var.get()
         if bound is not None and bound[1] is event and rewritten.source is event.source:
+            if bound_var is _relay_callback:
+                rewritten._relay_arrival = event._relay_arrival
             bound_var.set((bound[0], rewritten, *bound[2:]))
 
 
@@ -237,20 +242,21 @@ def restore_provenance(runner, source, provenance):
 
 
 async def reauthorize_roles(runner, source, provenance):
-    """A role flag requests a connector check; it never supplies permission."""
+    """A role flag requests a connector check; it never supplies permission. Returns
+    ``(fresh_roles, consulted)``: whether the flag stands, and whether the connector was asked."""
     if not source.role_authorized:
-        return False
+        return False, False
     if provenance is None or source.delivered_via_upstream_relay:
         raise AuthorityRefusal('invalid_params')
     restore_provenance(runner, source, provenance)
     adapter = runner._adapter_for_source(source)
     if runner._is_user_authorized_for_source(source, allow_adapter_delegation=False):
-        return True  # Direct allowlist/pairing remains an independent grant.
+        return True, False  # Direct allowlist/pairing remains an independent grant.
     check = getattr(type(adapter), 'reauthorize_native_roles', None)
     if check is None:
         raise AuthorityRefusal('permission_denied')
-    from gateway.run import _profile_runtime_scope
-    with _profile_runtime_scope(Path(provenance['transport_home'])):
+    from gateway.profile_scope_prefetch import prepared_profile_runtime_scope
+    async with prepared_profile_runtime_scope(Path(provenance['transport_home'])):
         allowed = await check(adapter, source)
     # A registry/profile/credential change during SDK I/O cannot borrow its result.
     restore_provenance(runner, source, provenance)
@@ -258,7 +264,7 @@ async def reauthorize_roles(runner, source, provenance):
         raise AuthorityRefusal('not_found')
     if allowed is not True:
         raise AuthorityRefusal('permission_denied')
-    return True
+    return True, True
 
 
 def callback_runner():

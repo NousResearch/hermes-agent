@@ -11,18 +11,33 @@ here: resume adopts them as writable conversations (gateway/session_local_migrat
 app's self-labelled chat (``mobile``, ``ios``) for its native owner; anyone else still reads that one here.
 """
 
+import contextvars
+
 from persistence.core.errors import AuthorityRefusal
 
 # Never a lane key, so no lane publishing a conversation takes this mount over.
 _ROUTE_PREFIX = 'history:'
 
+# ``{sid: binding}`` a live listing read off the loop for the mounts it is about to authorize there
+# (``gateway/session_live_listing``); a mount it does not name reads its binding as usual.
+LISTED_BINDINGS: contextvars.ContextVar[dict[str, str | None] | None] = contextvars.ContextVar(
+    'history_listed_bindings', default=None)
+
+
+def _binding(authority, sid):
+    listed = LISTED_BINDINGS.get()
+    if listed is not None and sid in listed:
+        return listed[sid]
+    from gateway.session_persistence import authority_persistence
+    return authority_persistence(authority).bindings.history_binding(sid)
+
 
 def _reader(authority, actor, sid):
     """The importer an import binding names, else the profile's owner: its native peer (the evidence
     legacy adoption takes) or an operator. Knowing an old id is not ownership."""
-    from gateway.session_persistence import authority_persistence, owner_rule
+    from gateway.session_persistence import owner_rule
     from session_rules.legacy_local import binding_names
-    binding = authority_persistence(authority).bindings.history_binding(sid)
+    binding = _binding(authority, sid)
     if binding is not None:
         return binding_names(binding, actor.subject, owner_rule())
     return ('session:operator' in actor.capabilities

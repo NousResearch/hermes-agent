@@ -69,7 +69,7 @@ def scope_terminal_cwd() -> str:
     active refusal scope must raise, not silently resolve the launch profile's cwd.
     """
     try:
-        from tools.terminal_scope import terminal_env
+        from terminal_backends.terminal_scope import terminal_env
     except ImportError:
         return os.environ.get("TERMINAL_CWD", "")
     return terminal_env("TERMINAL_CWD", "")
@@ -102,6 +102,16 @@ def _resolve_configured_cwd(
                 return p
     raw = scope_terminal_cwd().strip()
     return _existing_dir(raw, "TERMINAL_CWD") if raw else None
+
+
+def process_cwd() -> str:
+    """``os.getcwd()``, or ``""`` when the process cwd is gone (deleted worktree/temp dir) or
+    unreadable (macOS TCC). The one crash-proof process-cwd read every tool falls back through;
+    other OSErrors still propagate so callers see the real problem."""
+    try:
+        return os.getcwd()
+    except (FileNotFoundError, PermissionError):
+        return ""
 
 
 def resolve_agent_cwd() -> Path:

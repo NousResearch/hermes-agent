@@ -3,7 +3,7 @@ Entries are joined by ``ENTRY_DELIMITER``; budgets are in chars (model-independe
 Module state that tests monkeypatch (``get_memory_dir``, ``fcntl``/``msvcrt``) stays
 in ``tools.memory_tool`` and is read lazily."""
 
-import itertools
+import hashlib
 import logging
 import os
 import re
@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from utils import atomic_write_text
-from tools.threat_patterns import first_threat_message as _first_threat_message
+from approval.threat_patterns import first_threat_message as _first_threat_message
 
 logger = logging.getLogger("tools.memory_tool")
 
@@ -35,7 +35,27 @@ def _scan_memory_content(content: str) -> Optional[str]:
 # Why the last refusal/failure in this context happened, for the shared metric only (a closed name from
 # shared_metrics_contract.MEMORY_OP_FAILURE_CLASSES); never part of the result the model sees.
 FAILURE_CLASS: ContextVar[str] = ContextVar("memory_failure_class", default="other")
+# Scope version captured inside _mutate() from the exact entries persisted to disk, so concurrent
+# writers sharing a MemoryStore cannot overwrite the version reported to external providers.
+_LAST_COMMITTED_SCOPE_VERSION: ContextVar[Optional[str]] = ContextVar(
+    "memory_last_committed_scope_version", default=None
+)
 _BACKUP_FAILED = " (BACKUP FAILED — file unchanged on disk)"
+
+
+def _entries_version(entries: list[str]) -> str:
+    joined = ENTRY_DELIMITER.join(entries)
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+
+
+def reset_last_committed_scope_version() -> None:
+    _LAST_COMMITTED_SCOPE_VERSION.set(None)
+
+
+def consume_last_committed_scope_version() -> Optional[str]:
+    version = _LAST_COMMITTED_SCOPE_VERSION.get()
+    _LAST_COMMITTED_SCOPE_VERSION.set(None)
+    return version
 
 
 def _error(message: str, failure_class: str, **extra) -> dict[str, Any]:
@@ -225,8 +245,8 @@ class MemoryStore:
         Threat hits are replaced by a ``[BLOCKED: …]`` placeholder in the SNAPSHOT only;
         live lists keep the raw text so the user can see and remove poisoned entries
         (dropping them silently would hide the attack)."""
-        from tools.threat_patterns import scan_for_threats
-        from tools.hosted_tool_policy import host_feature_enabled
+        from approval.threat_patterns import scan_for_threats
+        from tools.context import host_feature_enabled
         if not host_feature_enabled("builtin_memory"):
             return  # hosted: this profile's MEMORY.md/USER.md are never the agent's
 
@@ -290,9 +310,12 @@ class MemoryStore:
             def _flock(unlock: bool):
                 if fcntl:
                     fcntl.flock(fd, fcntl.LOCK_UN if unlock else fcntl.LOCK_EX)
-                else:
+                elif msvcrt is not None:
                     fd.seek(0)
-                    msvcrt.locking(fd.fileno(), msvcrt.LK_UNLCK if unlock else msvcrt.LK_LOCK, 1)
+                    locking = getattr(msvcrt, "locking", None)
+                    if callable(locking):
+                        mode = getattr(msvcrt, "LK_UNLCK" if unlock else "LK_LOCK", 0)
+                        locking(fd.fileno(), mode, 1)
             _flock(False)
             try:
                 yield
@@ -307,6 +330,11 @@ class MemoryStore:
 
     def _entries_for(self, target: str) -> list[str]:
         return self.user_entries if target == "user" else self.memory_entries
+
+    def committed_version(self, target: str) -> str:
+        """Content version of *target*'s committed entries: equal text, equal version, in any
+        process. A memory provider that consolidates can skip a scope whose version it has seen."""
+        return _entries_version(list(self._entries_for(target)))
 
     def _set_entries(self, target: str, entries: list[str]):
         setattr(self, "user_entries" if target == "user" else "memory_entries", entries)
@@ -361,7 +389,7 @@ class MemoryStore:
         convention) — e.g. the full text a replace overwrote (#117952). ANY dict the closure
         returns is passed through verbatim and nothing is persisted: error dicts, or the
         success payload of a read-only closure (``resolve_entry``, ``resolve_batch_entries``)."""
-        from tools.hosted_tool_policy import host_feature_enabled
+        from tools.context import host_feature_enabled
         if not host_feature_enabled("builtin_memory"):
             return {"success": False, "error": "Memory is not available to a hosted agent."}
         path = self._path_for(target)
@@ -393,11 +421,12 @@ class MemoryStore:
                     if bak.endswith(_BACKUP_FAILED):  # no copy, no delete of possibly glued text
                         return _drift_error(path, bak)
                     extra_fields["drift_backup"] = bak
-            self._set_entries(target, result[0])
             from hermes_constants import mkdir_under_hermes_home
 
             mkdir_under_hermes_home(path.parent)
             self._write_file(path, result[0])
+            self._set_entries(target, result[0])
+            _LAST_COMMITTED_SCOPE_VERSION.set(_entries_version(result[0]))
             return self._success_response(target, result[1], **extra_fields)
 
     def add(self, target: str, content: str) -> dict[str, Any]:
@@ -410,7 +439,7 @@ class MemoryStore:
 
         def _add(entries, limit):
             if content in entries:
-                return self._success_response(target, "Entry already exists (no duplicate added).")
+                return self._success_response(target, "Entry already exists (no duplicate added).", unchanged=True)
             if len(ENTRY_DELIMITER.join(entries + [content])) > limit:
                 return self._add_overflow(target, content, limit)
             return entries + [content], "Entry added."
@@ -596,11 +625,14 @@ class MemoryStore:
             working = list(entries)  # only committed if the whole batch validates
             matched = []  # per op, the entry a replace/patch/remove selected (None for add)
             produced = {}  # 1-based op index -> the entry a patch produced
+            unchanged = []  # 1-based indices of adds whose entry was already present
             for i, op in enumerate(ops):
-                act = op.get("action")
+                act = str(op.get("action") or "")
                 content, old_text = op.get("content") or op.get("new_text") or "", op.get("old_text") or ""
                 if act != "patch":  # whole-entry actions; a patch span keeps its whitespace
                     content, old_text = content.strip(), old_text.strip()
+                if act == "add" and content and content in working:
+                    unchanged.append(i + 1)
                 msg, previous_content, failure_class, after = self._apply_batch_op(
                     working, act, content, old_text, f"Operation {i + 1} ({act or 'unknown'})",
                     op.get("matched_entry"))
@@ -643,7 +675,9 @@ class MemoryStore:
                     result_map = {"replace": replaced, "patch": patched, "remove": removed}.get(op.get("action"))
                     if result_map is not None:
                         result_map[i] = previous_content
-            replaced_fields = {"replaced_entries": replaced} if replaced else {}
+            replaced_fields: dict[str, Any] = {"replaced_entries": replaced} if replaced else {}
+            if unchanged:
+                replaced_fields["unchanged_operations"] = unchanged
             if patched:
                 replaced_fields["patched_entries"] = patched
                 replaced_fields["patched_entries_after"] = produced
@@ -734,13 +768,14 @@ class MemoryStore:
         each other, since a later delete's snapshot no longer holds what an earlier one removed."""
         path = self._path_for(target)
         stem = path.suffix + f".bak.{int(time.time())}"
-        for n in itertools.count():
+        n = 0
+        while True:
             bak_path = path.with_suffix(stem + (f".{n}" if n else ""))
             try:
                 with open(bak_path, "x", encoding="utf-8") as fh:
                     fh.write(raw)
                 return str(bak_path)
             except FileExistsError:
-                continue
+                n += 1
             except OSError:
                 return str(bak_path) + _BACKUP_FAILED

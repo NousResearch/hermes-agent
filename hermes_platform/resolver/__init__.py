@@ -19,10 +19,11 @@ from hermes_platform.resolver.git import (
     is_usable_git_executable,
     resolve_usable_git,
 )
+from hermes_platform.resolver.windows_system import system_tool
 
 __all__ = [
     "ABSENT", "Candidate", "CheckState", "Effort", "GitResolution", "Inspection", "LookupContext",
     "Observation", "Probe", "Probeable", "Resolution", "Resolver",
     "clear_git_usability_cache", "inspect_git", "is_git_command", "is_usable_git_command",
-    "is_usable_git_executable", "locate_command", "resolve_usable_git",
+    "is_usable_git_executable", "locate_command", "resolve_usable_git", "system_tool",
 ]

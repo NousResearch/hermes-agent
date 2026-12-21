@@ -1,6 +1,6 @@
 """The physical admin capability: file-level operations outside the contracts.
 
-The assembly opens a handle with ``open_store_admin(target, *, read_only=True)`` (a profile's store or one database file) or ``open_profile_repair(scope, *, read_only)`` (crossed-profile repair on one profile's store); each handle acts on the one profile or file it was opened for. A backend without the capability answers either door with :class:`AdminUnsupported`, and ``PersistenceCapabilities.physical_admin`` says in advance which answer a backend gives: callers branch on the flag or on the result, never on a backend's name. Path-targeted operations (``verify_file``, ``recover_transcripts``, ``has_runtime_ledger_rows``, ``has_runtime_ledger_table``) address a file with no live store behind it. Returns are plain dicts and tuples; errors are the typed family (``CorruptStoreError``, ``StoreReplaced``, ``StoreContention``, ``DeclarativeDrift``, ``SessionLedgered``).
+The assembly opens a handle with ``open_store_admin(target, *, read_only=True)`` (a profile's store or one database file) or ``open_profile_repair(scope, *, read_only)`` (crossed-profile repair on one profile's store); each handle acts on the one profile or file it was opened for. A backend without the capability answers either door with :class:`AdminUnsupported`, and ``PersistenceCapabilities.physical_admin`` says in advance which answer a backend gives: callers branch on the flag or on the result, never on a backend's name. Path-targeted operations (``verify_file``, ``recover_transcripts``, ``has_runtime_ledger_rows``, ``has_runtime_ledger_table``, ``schema_version_of``, ``table_names_of``) address a file with no live store behind it. Returns are plain dicts and tuples; errors are the typed family (``CorruptStoreError``, ``StoreReplaced``, ``StoreContention``, ``DeclarativeDrift``, ``SessionLedgered``).
 """
 
 from __future__ import annotations
@@ -188,8 +188,9 @@ class StoreAdmin(Protocol):
         """``{valid, message, size}`` for a database file with no live store behind it: its size, its header, then a full integrity check, or a cheap structural probe instead for a file over ``max_bytes`` (2 GiB by default)."""
         ...
 
-    def restore_from(self, snapshot: Path) -> bool:
-        """Replace the store's pages with ``snapshot``'s; the snapshot is never modified."""
+    def restore_from(self, snapshot: Path, *, before_publish: Optional[Callable[[], None]] = None) -> bool:
+        """Replace the store's pages with ``snapshot``'s; the snapshot is never modified. ``before_publish`` runs once
+        right before the store first changes, while no other writer can commit; if it raises, nothing is published."""
         ...
 
     def restore_epoch_floor(self) -> int:
@@ -223,6 +224,16 @@ class StoreAdmin(Protocol):
         """Whether the file at ``path`` holds the runtime admission ledger table, rows or not, read on a read-only connection that never modifies the file; read errors raise the typed store errors (``CorruptStoreError`` for a file that is not a database)."""
         ...
 
+    @staticmethod
+    def schema_version_of(path: Path, *, timeout_s: float) -> Optional[int]:
+        """The schema version recorded in the file at ``path``, read on a read-only connection that waits at most ``timeout_s`` seconds for a lock; None when the file records no version or a value that is not an integer. A missing, locked or unreadable file, or one without the version table, raises the typed store errors."""
+        ...
+
+    @staticmethod
+    def table_names_of(path: Path, *, timeout_s: float) -> frozenset[str]:
+        """The names of the tables the file at ``path`` holds, read on a read-only connection that waits at most ``timeout_s`` seconds for a lock; a missing, locked or unreadable file raises the typed store errors."""
+        ...
+
     def change_stamp(self) -> Optional[int]:
         """A value that changes whenever the store's content changes; None when it cannot be read."""
         ...
@@ -238,6 +249,14 @@ class ProfileRepairAdmin(Protocol):
 
     def list_gateway_routing_rows(self) -> list[dict[str, Any]]:
         """Every gateway routing row."""
+        ...
+
+    def gateway_routing_row(self, scope: str, keys: Iterable[str]) -> dict[str, Any] | None:
+        """The first of the keys, in order, holding a routing row under the scope; None when none does."""
+        ...
+
+    def stale_legacy_receipt_ids(self, profile: str) -> list[str]:
+        """Sessions already keyed to the profile whose stored receipt still routes the legacy namespace."""
         ...
 
     def find_profile_less_telegram_topic_rows(self) -> list[dict[str, Any]]:

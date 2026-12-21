@@ -204,28 +204,28 @@ test("a Webapp reaches a saved gateway through its own, with that gateway's save
     await expect(composer(page)).toBeVisible({ timeout: 180_000 })
     await beat(page)
 
-    // Add Mini from Settings → Gateways, as on native Desktop: a remote gateway with its token.
+    // Add Mini from Settings → Machines, as on native Desktop: a remote gateway with its token.
     await page.goto(`${hub.origin}/#/settings?tab=gateway`)
-    await page.getByRole('button', { name: 'Add connection' }).click()
+    await page.getByRole('button', { name: 'Add machine' }).click()
     await page.getByPlaceholder('Homelab', { exact: true }).fill('Mini')
-    await page.getByLabel('Gateway URL').fill(mini.origin)
+    await page.getByLabel(/^(Machine|Gateway) URL$/).fill(mini.origin)
     await page.getByLabel('Session token').fill(miniToken)
     await beat(page)
     await page.getByRole('button', { name: 'Save connection' }).click()
-    await expect(page.getByText(mini.origin).first()).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByText(new URL(mini.origin).host).first()).toBeVisible({ timeout: 30_000 })
     const saved = savedConnections(hub).find(connection => connection.url === mini.origin)
     expect(saved?.label).toBe('Mini')
     const id = saved!.id
     await beat(page)
 
-    // Mini joins the switcher; switching opens its socket through the hub.
+    // Mini joins the Portal sidebar machine list; switching opens its socket through the hub.
     await page.goto(`${hub.origin}/`)
     await expect(composer(page)).toBeVisible({ timeout: 120_000 })
-    const switcher = page.locator('[data-slot="connection-switcher"]')
-    await expect(switcher).toBeVisible({ timeout: 60_000 })
-    await switcher.getByRole('button').first().click()
+    const miniHeading = page.locator('[data-slot="gateway-heading"][aria-label="Mini"]')
+    await expect(miniHeading).toBeVisible({ timeout: 60_000 })
+    await miniHeading.locator('button.portal-machine-status').click()
     await beat(page)
-    await page.getByRole('menuitemradio', { name: /Mini/ }).click()
+    await page.getByRole('button', { name: 'Switch to this machine', exact: true }).click()
     await expect
       .poll(
         () =>
@@ -238,10 +238,9 @@ test("a Webapp reaches a saved gateway through its own, with that gateway's save
         }
       )
       .toBe(true)
-    // The switch has committed: the switcher is idle and names Mini.
+    // The switch has committed: Mini's machine row is active.
     const switchStarted = Date.now()
-    await expect(switcher).toHaveAttribute('aria-busy', 'false', { timeout: 60_000 })
-    await expect(switcher.getByRole('button').first()).toContainText('Mini')
+    await expect(miniHeading).toHaveAttribute('aria-current', 'true', { timeout: 60_000 })
     console.log(`switch committed ${Date.now() - switchStarted} ms after Mini's socket opened`)
     await beat(page)
 

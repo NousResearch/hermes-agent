@@ -1,61 +1,23 @@
 """Inbound webhook/callback auth: every remote-supplied secret or signature goes through a
-timing-safe compare that fails closed on hostile input, and a signed timestamp outside the
-replay window is refused even when the signature is valid."""
+timing-safe compare that fails closed on hostile input. (The signed-timestamp replay-window cases left
+core with the Feishu and WeCom adapters; their plugins test them.)"""
 
 import asyncio
-import hashlib
 import hmac
 import json
-import os
-import time
-from unittest.mock import patch
-from xml.etree import ElementTree as ET
 
 import pytest
 
 from gateway.config import PlatformConfig
 
 SECRET = "s3cret"
-_AES_KEY = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
 # A byte that is not UTF-8 reaches handlers as a lone surrogate (aiohttp surrogate-escapes header
 # bytes; JSON decodes "\udcff" escapes to the same), so it is the hostile input that matters.
 _HOSTILE = "tök\udcff"
 
 
-def _wecom_crypt():
-    from plugins.platforms.wecom.wecom_crypto import WXBizMsgCrypt
-    return WXBizMsgCrypt(SECRET, _AES_KEY, "ww1234567890")
-
-
-def _wecom_accepts(timestamp: str, presented_signature=None) -> bool:
-    from plugins.platforms.wecom.wecom_crypto import SignatureError
-    crypt = _wecom_crypt()
-    root = ET.fromstring(crypt.encrypt("<xml/>", nonce="n", timestamp=timestamp))
-    try:
-        crypt.decrypt(presented_signature or root.findtext("MsgSignature"), timestamp, "n", root.findtext("Encrypt"))
-    except SignatureError:
-        return False
-    return True
-
-
-def _feishu_accepts(timestamp: str) -> bool:
-    from plugins.platforms.feishu.adapter import FeishuAdapter
-    env = {"FEISHU_APP_ID": "cli", "FEISHU_APP_SECRET": "sec", "FEISHU_ENCRYPT_KEY": SECRET,
-           "HERMES_HOME": os.environ["HERMES_HOME"]}
-    with patch.dict(os.environ, env, clear=True):
-        adapter = FeishuAdapter(PlatformConfig())
-    body = b'{"type":"event"}'
-    sig = hashlib.sha256(f"{timestamp}n{SECRET}".encode() + body).hexdigest()
-    headers = {"x-lark-request-timestamp": timestamp, "x-lark-request-nonce": "n", "x-lark-signature": sig}
-    return adapter._is_webhook_signature_valid(headers, body)
-
-
-@pytest.mark.parametrize("accepts", [_wecom_accepts, _feishu_accepts], ids=["wecom", "feishu"])
-def test_validly_signed_request_outside_replay_window_is_refused(accepts):
-    now = int(time.time())
-    assert accepts(str(now))
-    assert not accepts(str(now - 600))
-    assert not accepts(str(now + 600))
+def _callback_token(password: str) -> str:
+    return hmac.digest(password.encode(), b"bluebubbles-webhook", "sha256").hex()
 
 
 def _bluebubbles(presented: str) -> bool:
@@ -74,16 +36,6 @@ def _bluebubbles(presented: str) -> bool:
     return asyncio.run(adapter._handle_webhook(_Request())).status != 401
 
 
-def _google_meet(presented: str) -> bool:
-    from plugins.google_meet.node import protocol
-    msg = {"type": "ping", "id": "1", "token": presented, "payload": {}}
-    return protocol.validate_request(msg, SECRET)[0]
-
-
-def _wecom_signature(presented: str) -> bool:
-    return _wecom_accepts(str(int(time.time())), None if presented == SECRET else presented)
-
-
 def _a2a(presented: str) -> bool:
     from plugins.platforms.a2a.security import A2ASecurityContext
     ctx = A2ASecurityContext(bearer_token=SECRET, peer_tokens=(), trusted_peers=frozenset(),
@@ -91,22 +43,23 @@ def _a2a(presented: str) -> bool:
     return ctx.authenticate(f"Bearer {presented}", "10.0.0.1") is not None
 
 
-@pytest.mark.parametrize("accepts", [_bluebubbles, _google_meet, _wecom_signature, _a2a],
-                         ids=["bluebubbles", "google_meet", "wecom", "a2a"])
+@pytest.mark.parametrize("accepts", [_bluebubbles, _a2a],
+                         ids=["bluebubbles", "a2a"])
 def test_presented_secret_is_compared_timing_safe_and_fails_closed(accepts, monkeypatch):
     calls = []
     real = hmac.compare_digest
     monkeypatch.setattr(hmac, "compare_digest", lambda a, b: calls.append(1) or real(a, b))
 
-    assert accepts(SECRET)
+    credential = _callback_token(SECRET) if accepts is _bluebubbles else SECRET
+    assert accepts(credential)
     assert calls, "the secret was not compared with hmac.compare_digest"
-    assert not accepts(SECRET + "x")
+    assert not accepts(credential + "x")
     assert not accepts(_HOSTILE)
 
 
 def test_bluebubbles_password_with_edge_spaces_is_kept_byte_exact():
     """Only a whitespace-only password is "unset"; any other value is the server's own password and is
-    both sent to the server and compared on the webhook exactly as configured."""
+    used exactly as configured for both REST calls and callback token derivation."""
     pytest.importorskip("aiohttp")
     from plugins.platforms.bluebubbles.adapter import BlueBubblesAdapter
     spaced = " " + SECRET + " "
@@ -123,8 +76,9 @@ def test_bluebubbles_password_with_edge_spaces_is_kept_byte_exact():
         return asyncio.run(adapter._handle_webhook(_Request())).status
 
     assert adapter.password == spaced
-    assert status(spaced) != 401
-    assert status(SECRET) == 401
+    assert status(_callback_token(spaced)) != 401
+    assert status(_callback_token(SECRET)) == 401
+    assert status(spaced) == 401
 
 
 def test_signal_reaction_forwards_is_bot_to_the_gateway_check(monkeypatch):

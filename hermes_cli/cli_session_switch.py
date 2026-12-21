@@ -10,7 +10,11 @@ from contextlib import suppress
 
 def _end_current_session(cli, reason: str) -> None:
     """Flush un-persisted messages, then end the current session row with ``reason``.
-    Best-effort on both steps (the switch proceeds even if the DB write fails)."""
+    Best-effort on both steps (the switch proceeds even if the DB write fails). A switch fires no
+    ``on_session_finalize``, so the session's background (``async_rewake``) hooks are stopped here:
+    left running they would take what they wait on and wake a session nobody looks at."""
+    from agent.shell_hooks import cancel_session
+    cancel_session((cli.session_id,))
     if cli.agent:
         with suppress(Exception):
             cli.agent._flush_messages_to_session_db(
@@ -25,6 +29,10 @@ def _sync_agent_to_session(cli, session_id: str, *, parent_session_id: str, reas
     reset=False (their state stays valid and just targets the new id; parent keeps lineage)."""
     if not cli.agent:
         return
+    # Leaving a chat is not ending it: keep its prepared summary for when the user comes back. Saved while
+    # the compressor is still bound to the chat being left (reset_session_state rebinds it).
+    from agent.prepared_compaction import save_for_agent
+    save_for_agent(cli.agent)
     cli.agent.session_id = session_id
     cli.agent.reset_session_state()
     if hasattr(cli.agent, "_last_flushed_db_idx"):

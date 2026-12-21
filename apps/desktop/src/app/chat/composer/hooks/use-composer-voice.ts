@@ -118,7 +118,7 @@ export function useComposerVoice({
 }: UseComposerVoiceArgs) {
   const { t } = useI18n()
   // A tile's composer speaks ITS transcript, not the primary chat's.
-  const { $messages } = useComposerScope()
+  const { $messages, connectionId: ownerConnectionId, profile: ownerProfile } = useComposerScope()
   // Where the voice's spoken lines are shown (store/voice-spoken-lines.ts): display only, they never
   // become a message, a submit or model input.
   const { beginSpokenLine, endSpokenLines, sendSpokenAside, submitFromVoice } = useVoiceSpokenLineBinding(
@@ -565,11 +565,17 @@ export function useComposerVoice({
     if (!voiceConversationActive) {
       // After the conversation hooks filed what the call was saying (their effects run first).
       endSpokenLines()
-      // Prefetch so the first press picks the right engine without a round trip.
-      void refreshVoiceLiveStatus().catch(() => undefined)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on the call's on/off edge only
   }, [voiceConversationActive])
+
+  useEffect(() => {
+    if (!voiceConversationActive) {
+      // Prefetch so the first press picks the right engine without a round trip, from the
+      // settings of the agent this chat belongs to (a Bot chat keeps the launch profile active).
+      void refreshVoiceLiveStatus({ connectionId: ownerConnectionId, profile: ownerProfile }).catch(() => undefined)
+    }
+  }, [ownerConnectionId, ownerProfile, voiceConversationActive])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- ownership token used only by unmount cleanup
   useEffect(() => {

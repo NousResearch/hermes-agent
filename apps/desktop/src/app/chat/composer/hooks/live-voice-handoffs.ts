@@ -25,6 +25,9 @@ export class LiveHandOffs {
   private records: HandOff[] = []
   /** The reply reads as stopped (Desktop Stop): delivery is paused, and no task counts as running. */
   paused = false
+  /** The stopped reply's turn settled: main hands the call over there (its Stop ends the request),
+   *  so the duplicate-request check no longer sees its request as running. */
+  stopSettled = false
   /** The user spoke since the last hand-off: what the voice says next answers them, not that reading. */
   userSpoke = false
   // The settled reply's retry, waiting for a free floor (`retryEvery`).
@@ -150,6 +153,7 @@ export class LiveHandOffs {
     this.records = []
     this.stopRetry()
     this.paused = false
+    this.stopSettled = false
     this.userSpoke = false
   }
 }

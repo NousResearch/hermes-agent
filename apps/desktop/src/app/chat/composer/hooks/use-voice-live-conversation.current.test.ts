@@ -33,8 +33,6 @@ vi.mock('@/lib/voice-live', async importOriginal => {
       wrapUp = vi.fn()
 
       contextWindow = () => []
-      // GPT-Live times fragments by when they were spoken: the call's clock is past every word heard.
-      spokenClockNow = () => 1_000
 
       constructor(handlers: VoiceLiveHandlers) {
         transport.handlers.push(handlers)

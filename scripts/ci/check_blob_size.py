@@ -190,12 +190,14 @@ def find_offenders(repo: Path, base: str, head: str | None, limit: int = MAX_BYT
     known = _tree_blobs(repo, base)
     changes = [c for c in _parse_raw(_git(repo, *args)) if c.blob not in known and c.path not in allowlist]
     binary = _binary_paths(repo, base, head)
-    sizes = _sizes(repo, sorted({c.blob for c in changes if c.blob}))
+    # The working tree is judged by the bytes on disk. A clean path's id is its index blob, which a
+    # blobless partial clone may lack: cat-file would lazily fetch each one, serially, from the remote.
+    sizes = _sizes(repo, sorted({c.blob for c in changes if c.blob})) if head else {}
     offenders: list[Offender] = []
     for change in changes:
-        if change.blob is not None:
-            size = sizes.get(change.blob, 0)
-        else:  # working-tree content git has not hashed (an unstaged edit)
+        if head:
+            size = sizes.get(change.blob or "", 0)
+        else:
             disk = repo / change.path
             size = disk.stat().st_size if disk.is_file() and not disk.is_symlink() else 0
         is_binary = change.path in binary

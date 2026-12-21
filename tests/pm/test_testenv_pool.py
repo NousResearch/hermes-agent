@@ -87,22 +87,25 @@ def test_equal_lockfiles_share_one_build_and_different_lockfiles_never_do(tmp_pa
         "wheels beside pyproject": (dict(lock='[[package]]\nname = "s"\nsource = { registry = "." }\n'), {}),
         "find-links from the environment": ({}, dict(env={"UV_FIND_LINKS": "."})),
         "custom root of the same name": ({}, dict(root=lambda r: r.parent / "nested" / "test-environment")),
-        "windows": ({}, dict(nt=True)),
+        "uv.toml beside pyproject": (dict(uv_toml="no-build-isolation = true\n"), {}),
     }
     for label, (files, how) in ineligible.items():
         project, root = checkout(label.replace(" ", "-"), files.get("lock", "# lock-5"))
         if "manifest" in files:
             (project / "pyproject.toml").write_text(files["manifest"], encoding="utf-8")
+        if "uv_toml" in files:
+            (project / "uv.toml").write_text(files["uv_toml"], encoding="utf-8")
         root = how.get("root", lambda r: r)(root)
         captured = operations._project_inputs(project)
         with monkeypatch.context() as patched:
-            if how.get("nt"):
-                patched.setattr(operations.os, "name", "nt")
             for var, value in how.get("env", {}).items():
                 patched.setenv(var, value)
             assert not operations._poolable(project, captured, root, "test-environment", pool.resolve()), label
-            if not how.get("nt"):
-                assert ensure(project, root).is_relative_to(root), f"{label}: must build a private environment"
+            private = ensure(project, root)
+            assert private.is_relative_to(root), f"{label}: must build a private environment"
+        if "uv_toml" in files:  # a private build reads uv.toml, so editing it selects a new generation
+            (project / "uv.toml").write_text("no-build-isolation = false\n", encoding="utf-8")
+            assert ensure(project, root) != private, "a uv.toml edit must not reuse the old environment"
     assert operations._poolable(tmp_path / "a", operations._project_inputs(a), a_root, "test-environment",
                                 pool.resolve()), "a registry-only lock in the standard layout pools"
 

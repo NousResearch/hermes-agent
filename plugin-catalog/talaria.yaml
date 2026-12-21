@@ -1,7 +1,7 @@
 name: talaria
 title: Talaria
 repo: https://github.com/otsoa-dubief/talaria
-sha: 896398a401a5ab4bd6365c3b521588932efd5529
+sha: 59edfa9708a4de01f7bccddf2cd6b96f7affccba
 subdir: talaria
 version: "0.14.1"
 description: >-
@@ -23,12 +23,12 @@ maintainer: otsoa-dubief
 tier: community
 category: desktop
 requires_hermes: ">=1.0.7"
-docs_url: https://github.com/otsoa-dubief/talaria/blob/896398a401a5ab4bd6365c3b521588932efd5529/README.md
-image: https://raw.githubusercontent.com/otsoa-dubief/talaria/896398a401a5ab4bd6365c3b521588932efd5529/docs/images/social-preview.png
+docs_url: https://github.com/otsoa-dubief/talaria/blob/59edfa9708a4de01f7bccddf2cd6b96f7affccba/README.md
+image: https://raw.githubusercontent.com/otsoa-dubief/talaria/59edfa9708a4de01f7bccddf2cd6b96f7affccba/docs/images/social-preview.png
 screenshots:
-  - https://raw.githubusercontent.com/otsoa-dubief/talaria/896398a401a5ab4bd6365c3b521588932efd5529/docs/images/screenshots/calculation.png
-  - https://raw.githubusercontent.com/otsoa-dubief/talaria/896398a401a5ab4bd6365c3b521588932efd5529/docs/images/screenshots/dictation.png
-  - https://raw.githubusercontent.com/otsoa-dubief/talaria/896398a401a5ab4bd6365c3b521588932efd5529/docs/images/screenshots/hermes-page.png
+  - https://raw.githubusercontent.com/otsoa-dubief/talaria/59edfa9708a4de01f7bccddf2cd6b96f7affccba/docs/images/screenshots/calculation.png
+  - https://raw.githubusercontent.com/otsoa-dubief/talaria/59edfa9708a4de01f7bccddf2cd6b96f7affccba/docs/images/screenshots/dictation.png
+  - https://raw.githubusercontent.com/otsoa-dubief/talaria/59edfa9708a4de01f7bccddf2cd6b96f7affccba/docs/images/screenshots/hermes-page.png
 readme: true
 platforms: [macos, windows, linux]
 capabilities:

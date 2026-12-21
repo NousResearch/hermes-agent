@@ -24,7 +24,8 @@ from awareness import queue
 from awareness.consent import WatchAccount, watched_accounts
 from awareness.watchers import DEFINITIONS
 
-__all__ = ["CHECKIN_RUNNER", "MAX_PER_DAY", "NO_FEED", "SPACING", "checkin_accounts", "run_checkin"]
+__all__ = ["CHECKED_THROUGH", "CHECKIN_RUNNER", "MAX_PER_DAY", "NO_FEED", "SPACING", "checked_through", "checkin_accounts",
+           "run_checkin"]
 
 logger = logging.getLogger(__name__)
 
@@ -92,10 +93,20 @@ def _read_tools(account: WatchAccount) -> list[str]:
     return read_only_tool_names(str(account.mcp_server))
 
 
+CHECKED_THROUGH = "checkin_through:"  # awareness_state: the start of the last check-in that finished (per account)
+
+
+def checked_through(key: str) -> str:
+    """Where the next check-in of account ``key`` starts: the start of the last one that finished. Never
+    the last successful read (``awareness.pull.last_read``, status only): one lookup, or the first read
+    of a check-in that then failed, says nothing about the changes before it."""
+    held = queue.read_state(CHECKED_THROUGH + key)
+    return held[0] if held is not None else ""
+
+
 def _payload(accounts: list[WatchAccount], now: datetime) -> str:
-    """Each account with its read tools and "since": when a read of it last worked (per account,
-    ``awareness.pull.note_read``), else ``SPACING`` ago."""
-    from awareness.pull import last_read
+    """Each account with its read tools and "since": the start of its last finished check-in
+    (:func:`checked_through`), else ``SPACING`` ago."""
     from awareness.triage import about_user
 
     rows = []
@@ -105,7 +116,7 @@ def _payload(accounts: list[WatchAccount], now: datetime) -> str:
             continue
         where = {"app": account.mcp_server, "mcp": True} if account.mcp_server else {"app": account.app}
         rows.append({**where, **({"account": account.account} if account.account else {}),
-                     "since": last_read(account.key) or (now - SPACING).isoformat(), "read_tools": tools})
+                     "since": checked_through(account.key) or (now - SPACING).isoformat(), "read_tools": tools})
     return json.dumps({"about_you": json.loads(about_user(now)), "accounts": rows},
                       ensure_ascii=False, indent=1) if rows else ""
 
@@ -131,7 +142,7 @@ def run_checkin(store: Any, session_id: str, *, now: datetime) -> Optional[Any]:
     import uuid
 
     from awareness.posts import Post
-    from awareness.wake import _staged, run_turn
+    from awareness.wake import staged_turn
     from cron.builtin_jobs import check_run
     from cron.inbox_messages import headline_of
 
@@ -146,8 +157,10 @@ def run_checkin(store: Any, session_id: str, *, now: datetime) -> Optional[Any]:
     queue.write_state(_LAST, now.isoformat())
     ref = uuid.uuid4().hex[:12]
     queue.record_event(_EVENT, items=len(accounts), ref=ref)
-    result = run_turn(store, _staged(store, payload, "checkin_accounts"), _PROMPT)
+    result = staged_turn(store, payload, "checkin_accounts", _PROMPT)
     queue.record_event("checkin_cost", items=len(accounts), cost_usd=result.cost_usd, ref=ref)
+    for account in accounts:  # covered through this check-in's start (a failed turn raised above)
+        queue.write_state(CHECKED_THROUGH + account.key, now.isoformat())
     if result.silent:
         return None
     return Post(result.reply, result.headline or headline_of(result.reply.split("\n", 1)[0]), "From your check-in")

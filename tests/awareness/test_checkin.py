@@ -132,3 +132,37 @@ def test_watching_an_account_without_a_feed_promises_the_check_in_and_logs_no_tr
     assert failed == 1
     traced = [r.getMessage() for r in caplog.records if r.exc_info]
     assert traced == ["awareness people: linear@conn_7 could not be read"]
+
+
+def test_a_check_in_starts_where_the_last_finished_one_did_not_at_the_last_read(turns, main_chat, watch, monkeypatch):
+    """A one-item lookup (or the first read of a check-in that then failed) records a read for status,
+    but the next check-in still covers everything since the last check-in that finished."""
+    from awareness.pull import last_read, note_read
+
+    account = watch("linear/work@conn_7")
+    assert run_watch_job(ensure_watcher_job(account), account.key) == (True, "")
+    job = _checkin_job()
+    assert run_checkin_job(job, "") == (True, "")
+    first_since = _shown(turns.seen[0]["payload"])["accounts"][0]["since"]
+    covered = checkin.checked_through(account.key)
+    assert covered and covered > first_since
+
+    queue.write_state("checkin_last", (hermes_now() - timedelta(hours=4)).isoformat())  # due again
+    note_read(account.key)  # the user's own lookup of one issue
+    assert last_read(account.key) > covered
+    turns.reply = "[SILENT]"
+    assert run_checkin_job(job, "") == (True, "")
+    assert _shown(turns.seen[1]["payload"])["accounts"][0]["since"] == covered
+
+    queue.write_state("checkin_last", (hermes_now() - timedelta(hours=4)).isoformat())
+    through = checkin.checked_through(account.key)
+
+    def fails(*_a, **_k):
+        raise RuntimeError("Awareness wake failed: provider down")
+
+    monkeypatch.setattr("awareness.wake.run_turn", fails)
+    try:
+        run_checkin_job(job, "")
+    except RuntimeError:
+        pass
+    assert checkin.checked_through(account.key) == through  # a failed check-in covers nothing

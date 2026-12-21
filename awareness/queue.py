@@ -683,8 +683,9 @@ def rekey_account(old: str, new: str) -> None:
         conn.execute("UPDATE awareness_events SET account=? WHERE account=?", (new, old))
         conn.execute("UPDATE OR IGNORE awareness_state SET key=? WHERE key=?", (resume_key(new), resume_key(old)))
         conn.execute("DELETE FROM awareness_state WHERE key=?", (resume_key(old),))
-        conn.execute("UPDATE OR IGNORE awareness_state SET key=? WHERE key=?", (_WATCH_SINCE + new, _WATCH_SINCE + old))
-        conn.execute("DELETE FROM awareness_state WHERE key=?", (_WATCH_SINCE + old,))
+        for prefix in (_WATCH_SINCE, "checkin_through:"):
+            conn.execute("UPDATE OR IGNORE awareness_state SET key=? WHERE key=?", (prefix + new, prefix + old))
+            conn.execute("DELETE FROM awareness_state WHERE key=?", (prefix + old,))
 
 
 def retire_account(account: str) -> int:
@@ -698,7 +699,8 @@ def retire_account(account: str) -> int:
         # Its place in the feed too: watching it again starts from a fresh baseline, never from where
         # an earlier watch left off (whatever arrived while it was not watched is not the user's to see).
         conn.execute("DELETE FROM awareness_cursors WHERE account=?", (account,))
-        conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?)", ("read_ok:" + account, "no_feed:" + account))
+        conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?, ?)",
+                     ("read_ok:" + account, "no_feed:" + account, "checkin_through:" + account))
         # Its evidence too, without deleting the events the day's counts and costs are summed from.
         now = _hermes_now().isoformat()
         conn.execute("INSERT OR REPLACE INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)",

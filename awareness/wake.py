@@ -13,16 +13,18 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 from awareness.consent import account_labels
 from awareness.queue import QueuedChange
 from awareness.session import WAKE_TOOLSETS, session_tip
 from persistence.core.errors import CompressionClosed
 
-__all__ = ["WAKE_TOOLSETS", "WakeResult", "read_with", "run_turn", "run_wake"]
+__all__ = ["WAKE_TOOLSETS", "WakeResult", "read_with", "run_turn", "run_wake", "staged_turn"]
 
 logger = logging.getLogger(__name__)
 
@@ -171,9 +173,33 @@ def _staged(store: Any, payload: str, tool: str = "flagged_changes") -> str:
     raise RuntimeError("The awareness session kept moving while the wake was staged.")
 
 
+# Longer than one read-only turn (``max_iterations=8``): a second job waits for the first, never fails.
+_TURN_WAIT_SECONDS = 1800.0
+_TURN_HOLDER = threading.local()
+
+
+@contextmanager
+def _session_owner() -> Iterator[None]:
+    """Held across staging, history loading and the turn: the Awareness tick and the check-in are separate
+    cron jobs that may run in separate processes, and each prompt refers to the result "just above"."""
+    from hermes_cli.auth import _file_lock  # health: allow PLC0415 -- the auth module is heavy; only turns need it
+    from hermes_constants import get_hermes_home
+
+    with _file_lock(get_hermes_home() / "awareness-turn.lock", _TURN_HOLDER, _TURN_WAIT_SECONDS,
+                    "Timed out waiting for another awareness turn to finish"):
+        yield
+
+
+def staged_turn(store: Any, payload: str, tool: str, prompt: str) -> WakeResult:
+    """Stage ``payload`` on the awareness session's live tip and run ``prompt`` on it, with no other
+    awareness turn (any process of this profile) staging or running in between."""
+    with _session_owner():
+        return run_turn(store, _staged(store, payload, tool), prompt)
+
+
 def run_wake(store: Any, session_id: str, items: Sequence[QueuedChange]) -> WakeResult:
     # The tick's id may be a tip compression has closed since: the items go on the live one.
-    return run_turn(store, _staged(store, _items_json(items)), _PROMPT)
+    return staged_turn(store, _items_json(items), "flagged_changes", _PROMPT)
 
 
 def run_turn(store: Any, session_id: str, prompt: str) -> WakeResult:

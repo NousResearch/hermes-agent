@@ -337,7 +337,48 @@ def test_the_wakes_subject_line_is_the_inbox_headline_and_never_shown(monkeypatc
 
     monkeypatch.setattr("run_agent.AIAgent", _Agent)
     monkeypatch.setattr(wake, "_runtime", lambda: ({}, "m"))
-    monkeypatch.setattr(wake, "_staged", lambda store, items: "awareness")
+    monkeypatch.setattr(wake, "_staged", lambda store, *_staging: "awareness")
     result = wake.run_wake(store, "awareness", [])
     assert result.reply == "Hey, Dana needs your signature by 5pm. Want me to reply?"
     assert result.headline == "Dana needs your signature by 5pm"
+
+
+def test_two_awareness_jobs_never_stage_into_each_others_turn(monkeypatch, store):
+    """The Awareness tick and the check-in are separate cron jobs (separate processes under managed cron):
+    each turn's prompt reads the result "just above", so staging, history and the turn are one owner's,
+    held across processes; the second job waits for the first instead of staging into its turn."""
+    import threading
+
+    from awareness import wake
+    from awareness.session import ensure_session
+
+    session = ensure_session(store)
+    seen: dict[str, str] = {}
+    tick_in_turn, checkin_staged = threading.Event(), threading.Event()
+    stage = wake._staged
+
+    def staged(store_, payload, tool="flagged_changes"):
+        tip = stage(store_, payload, tool)
+        if threading.current_thread().name == "checkin":
+            checkin_staged.set()
+        return tip
+
+    def run_turn(store_, session_id, prompt):
+        if threading.current_thread().name == "tick":
+            tick_in_turn.set()
+            checkin_staged.wait(timeout=1.0)  # unowned, the check-in stages here, mid-turn
+        rows = store_.messages.read_conversation(session_id)
+        seen[threading.current_thread().name] = next(r for r in reversed(rows) if r.role == "tool").content
+        return wake.WakeResult("[SILENT]", True, "", 0.0, (), session_id)
+
+    monkeypatch.setattr(wake, "_staged", staged)
+    monkeypatch.setattr(wake, "run_turn", run_turn)
+    monkeypatch.setattr(wake, "_items_json", lambda items: f"payload of {threading.current_thread().name}")
+    tick = threading.Thread(target=wake.run_wake, args=(store, session, []), name="tick")
+    tick.start()
+    assert tick_in_turn.wait(10)
+    second = threading.Thread(target=wake.run_wake, args=(store, session, []), name="checkin")
+    second.start()
+    tick.join(20)
+    second.join(20)
+    assert all(f"payload of {name}" in seen[name] for name in ("tick", "checkin")), seen

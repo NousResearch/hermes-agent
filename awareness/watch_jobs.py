@@ -154,14 +154,19 @@ def stop_watching(account: WatchAccount, *, report: bool = False) -> Any:
         changed = set_watching(account, False)
         owed = owe_withdrawal(account)
     portal = withdraw_owed(account) if owed else WITHDRAWN
-    forget_mirror(account.key)
-    retire_account(account.key)  # its cursor too: watching it again starts from a fresh baseline
-    job = watcher_job(account)
-    removed = bool(job) and remove_job(job["id"])
-    if not watched_accounts() and not outstanding():
-        remove_pipeline_jobs()  # else the Awareness tick keeps retrying until the Portal settles, then removes itself
-    elif portal == UNCONFIRMED:
-        ensure_retry_job()  # the unwatch is retried even if a concurrent stop removed the jobs
+    removed = False
+    # The local cleanup under the same owner as the choice, rechecked after the Portal answered: a watch
+    # turned back on meanwhile owns its mirror state, cursor and job, and this stop removes none of them.
+    with watch_change_lock():
+        if _stored(account) is None:
+            forget_mirror(account.key)
+            retire_account(account.key)  # its cursor too: watching it again starts from a fresh baseline
+            job = watcher_job(account)
+            removed = bool(job) and remove_job(job["id"])
+            if not watched_accounts() and not outstanding():
+                remove_pipeline_jobs()  # else the Awareness tick keeps retrying until the Portal settles
+            elif portal == UNCONFIRMED:
+                ensure_retry_job()  # the unwatch is retried even if a concurrent stop removed the jobs
     return (bool(changed or removed), portal) if report else bool(changed or removed)
 
 

@@ -645,3 +645,28 @@ def test_evidence_is_cut_at_the_exact_instant_a_watch_stopped(portal):
     with queue.transaction() as conn:
         conn.execute("INSERT INTO awareness_events (at, kind, account) VALUES (?, 'tick', ?)", (after, account.key))
     assert queue.latest_evidence()[account.key]["checked_at"] == after
+
+
+def test_a_watch_turned_back_on_while_a_stop_waits_for_the_portal_keeps_its_job_and_state(portal):
+    """The stop's DELETE is still out when the user watches the account again: the stop's local cleanup
+    runs under the consent lock after the Portal answered and finds the newer choice, so it removes
+    neither the job nor the new watch's mirror state or cursor."""
+    from awareness.watch_jobs import watcher_job
+
+    account = WatchAccount.parse("gmail/work@conn_1")
+    _watch()
+    real = portal.fake.request
+    rewatched: list = []
+
+    def rewatch_during_delete(method, url, **kw):
+        answer = real(method, url, **kw)
+        if method == "DELETE" and not rewatched:
+            rewatched.append(start_watching(account))  # another caller, while the stop waits
+            commit_tick(account.key, [], "42")
+        return answer
+
+    portal.fake.request = rewatch_during_delete
+    stop_watching(account)
+    assert rewatched and [a.key for a in watched_accounts()] == [account.key]
+    assert watcher_job(account) is not None and read_cursor(account.key) == "42"
+    assert push.mirrored_since(account) is not None and portal.fake.watched == {"conn_1"}

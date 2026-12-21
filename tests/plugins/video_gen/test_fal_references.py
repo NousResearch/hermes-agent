@@ -83,7 +83,6 @@ def test_reference_jobs_use_the_reference_endpoint_and_the_routes_field_names(mo
         caps = provider.capabilities()
         for kind, cap in references.CAPABILITY_KEYS.items():
             assert caps[cap] == rows[family_id][cap] == limits.get(kind, 0), (family_id, kind)
-        assert "video" not in limits or not managed, family_id  # the gateway cannot bound billed reference-video seconds
         if not limits:
             continue
         covered += 1
@@ -97,7 +96,7 @@ def test_reference_jobs_use_the_reference_endpoint_and_the_routes_field_names(mo
         if family_id == "flux-3":
             assert payload["keyframes"] == [{"frame_index": i, "image_url": url} for i, url in enumerate(refs["image"])]
             continue
-        keys = references.TOOL_KEYS if managed else spec.keys
+        keys = spec.keys  # both routes send the endpoint's own field names (the gateway forwards them as sent)
         assert {keys[k]: len(v) for k, v in refs.items()} == {k: len(payload[k]) for k in keys.values() if k in payload}, family_id
         assert not {"image_url", "start_image_url", "end_image_url"} & set(payload), family_id
     assert covered >= (8 if managed else 14)
@@ -105,11 +104,9 @@ def test_reference_jobs_use_the_reference_endpoint_and_the_routes_field_names(mo
 
 @pytest.mark.parametrize(("managed", "family_id", "args", "error_type"), [
     (True, "pixverse-v6", {"reference_image_urls": ["https://e/a.png"]}, "reference_unsupported"),
-    (True, "wan-3.0", {"reference_video_urls": ["https://e/v.mp4"]}, "reference_unsupported"),  # gateway rule takes images only
-    (True, "seedance-2.0", {"reference_image_urls": ["https://e/a.png"]}, "reference_unsupported"),  # no gateway rule
-    (True, "happy-wan", {"reference_video_urls": ["https://e/v.mp4"], "duration": 5}, "reference_unsupported"),
+    (True, "happy-horse", {"reference_video_urls": ["https://e/v.mp4"]}, "reference_unsupported"),  # the endpoint takes images only
+    (True, "seedance-2.0", {"reference_image_urls": ["https://e/a.png"]}, "reference_unsupported"),  # fal publishes no price
     (True, "happy-wan", {"reference_audio_urls": ["https://e/a.wav"], "duration": 5}, "reference_not_owned"),  # uploads only
-    (True, "grok-imagine-1.5", {"reference_image_urls": ["https://e/a.png"]}, "reference_pending_rollout"),  # no price row
     (False, "wan-3.0", {"reference_video_urls": [f"https://e/v{i}.mp4" for i in range(6)]}, "too_many_references"),
     (False, "minimax-h3", {"reference_image_urls": [f"https://e/{i}.png" for i in range(9)],
                            "reference_video_urls": [f"https://e/{i}.mp4" for i in range(3)],
@@ -188,19 +185,21 @@ def test_managed_reference_audio_must_be_owned_pcm_wav_with_a_duration(monkeypat
 
 
 def test_managed_route_offers_what_the_production_gateway_admits(monkeypatch):
-    """Shipped switch states: HappyWan reference audio and the Kling 4.5 end frame are live on the managed gateway;
-    Grok 1.5 references stay held (no price row) and reference video is never offered there."""
+    """Production gateway (hermes-portal#2765) admits every fal-priced endpoint and bills exact units, so managed
+    reference limits equal direct ones; only an endpoint fal does not price (Seedance 2.0) stays direct-only."""
     from plugins.video_gen import fal as fal_plugin
+    from plugins.video_gen.fal import references
 
     _stub_route(monkeypatch, managed=True, jobs=[])
     rows = {row["id"]: row for row in fal_plugin.FALVideoGenProvider().list_models()}
-    for family_id in ("happy-wan", "happy-wan-prime"):
-        assert (rows[family_id]["max_reference_audios"], rows[family_id]["max_reference_videos"]) == (10, 0)
+    for family_id in (f for f in references.REFERENCE_SPECS if f in rows and f != "seedance-2.0"):
+        assert references.limits(family_id, managed=True) == references.limits(family_id, managed=False), family_id
         assert "unsupported_reasons" not in rows[family_id], family_id
+    assert (rows["happy-wan"]["max_reference_audios"], rows["happy-wan"]["max_reference_videos"]) == (10, 10)
+    assert rows["grok-imagine-1.5"]["max_reference_images"] == 7
     assert rows["kling-v4.5-preview"]["supports_end_image"] is True and "unsupported_reasons" not in rows["kling-v4.5-preview"]
-    grok = rows["grok-imagine-1.5"]
-    assert grok["max_reference_images"] == 0 and "reference_image_urls" in grok["unsupported_reasons"]
-    assert not any(row["max_reference_videos"] for row in rows.values())
+    held = rows["seedance-2.0"]
+    assert held["max_reference_images"] == 0 and "no price" in held["unsupported_reasons"]["reference_image_urls"]
 
 
 @pytest.mark.parametrize(("family_id", "switch"), [("kling-v4.5-preview", "kling_45_end_frame"), ("happy-wan", None),

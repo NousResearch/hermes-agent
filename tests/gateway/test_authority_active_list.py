@@ -48,8 +48,19 @@ async def owner(tmp_path, monkeypatch):
         await authority.submit(connection.actor, Submission(text, SessionRef('live', 'chat'), {'text': text}, 'queue'))
         await asyncio.wait_for(started.wait(), 5)
 
-    yield SimpleNamespace(authority=authority, active=active, submit=submit, release=release)
+    yield SimpleNamespace(authority=authority, active=active, submit=submit, release=release, store=store.persistence)
     release.set()
+
+
+@pytest.mark.asyncio
+async def test_active_list_reports_activity_after_session_creation(owner):
+    from persistence import SessionId
+
+    initial = (await owner.active())['chat']
+    assert initial['last_active'] == initial['started_at']
+    activity = initial['started_at'] + 60
+    owner.store.sessions.touch_activity(SessionId('chat'), at=activity)
+    assert (await owner.active())['chat']['last_active'] == activity
 
 
 @pytest.mark.asyncio

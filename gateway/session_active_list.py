@@ -58,7 +58,7 @@ async def active_list(connection, ref, params):
         row = entry.row
         sid, started = entry.session_id, float(row.get('started_at') or 0)
         rows.append({'current': sid == current, 'id': sid, 'session_key': sid,
-                     'last_active': float(row.get('ended_at') or started), 'started_at': started,
+                     'last_active': float(row['last_active'] or 0), 'started_at': started,
                      'message_count': int(row.get('message_count') or 0),
                      'model': str(row.get('model') or ''), 'preview': '', 'title': row.get('title') or '',
                      'source': row.get('source'), 'status': status})

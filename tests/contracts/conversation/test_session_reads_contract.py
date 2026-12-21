@@ -315,6 +315,16 @@ def test_list_row_is_the_picker_columns_of_the_row(backend, scope_a):
 # ── the live listing ──────────────────────────────────────────────────────────
 
 
+def test_live_listing_includes_messages_newer_than_activity_stamp(backend, scope_a):
+    store = backend.open(scope_a)
+    sid = SessionId("ll-recent")
+    store.sessions.create(_new(sid))
+    started = store.sessions.get(sid).started_at
+    store.sessions.touch_activity(sid, at=started + 1)
+    store.messages.append(sid, NewMessage(role="user", content="hello", timestamp=started + 2))
+    assert store.sessions.live_listing_facts([sid]).rows[sid].last_active == started + 2
+
+
 def test_live_listing_facts_rows_and_pending_admissions(backend, scope_a):
     store_a = backend.open(scope_a)
     require_capability(backend, "durable_admissions")

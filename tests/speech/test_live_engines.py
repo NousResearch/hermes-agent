@@ -123,6 +123,9 @@ def test_auto_retries_follow_the_same_order_as_the_initial_choice(keys):
     assert status["auto_candidates"] == ["grok-live", "gemini-live"]
     assert status["mode"] == status["auto_candidates"][0]
 
+    keys.available = {"elevenlabs-live"}
+    assert resolve_voice_live_status({"voice_chat_mode": "auto"})["auto_candidates"] == []
+
 
 def test_an_explicit_engine_is_kept_even_without_its_key(keys):
     """The renderer falls back to chained with a notice; the backend never silently re-picks."""

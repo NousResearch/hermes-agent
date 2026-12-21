@@ -111,6 +111,7 @@ describe('useVoiceLiveConversation — Auto falls back when an engine refuses', 
     const status = parseVoiceLiveStatus({ ...STATUS, auto_candidates: ['grok-live'] })
 
     expect(autoFallbackMode(status, ['grok-live'])).toBe('chained')
+    expect(autoFallbackMode(parseVoiceLiveStatus({ ...STATUS, auto_candidates: [] }), [])).toBe('chained')
 
     const legacy = parseVoiceLiveStatus({ ...STATUS, engines: { ...STATUS.engines, 'elevenlabs-live': ready } })
 

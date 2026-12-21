@@ -156,15 +156,18 @@ export function selectedVoiceChatMode(
 const LEGACY_AUTO_ORDER = ['gpt-live', 'grok-live', 'gemini-live'] as const
 
 /** Where Auto goes when the engines in `refused` would not start: the next of the backend's Auto
- *  candidates (already in Auto's order, credentialed ones only), else chained. */
+ *  candidates (in Auto's order) that can start, else chained. ElevenLabs is never an Auto retry. */
 export function autoFallbackMode(
   status: null | VoiceLiveStatus,
   refused: readonly LiveEngineMode[]
 ): Exclude<VoiceChatMode, 'auto'> {
-  const candidates =
-    status?.autoCandidates ?? LEGACY_AUTO_ORDER.filter(mode => engineStatusFor(status, mode)?.available)
+  const candidates: readonly LiveEngineMode[] = status?.autoCandidates ?? LEGACY_AUTO_ORDER
 
-  return candidates.find(mode => !refused.includes(mode)) ?? 'chained'
+  return (
+    candidates.find(
+      mode => mode !== 'elevenlabs-live' && !refused.includes(mode) && engineStatusFor(status, mode)?.available
+    ) ?? 'chained'
+  )
 }
 
 /** The live engine a conversation starts on now, or null for Voice Chat: the engine the backend

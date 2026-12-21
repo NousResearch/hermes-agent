@@ -93,15 +93,15 @@ describe('ResponseLoadingIndicator timer', () => {
     $turnStartedAt.set(Date.now())
 
     const { container } = renderIndicator()
-    expect(screen.getByText('Waiting for Opus 4.6')).toBeTruthy()
+    expect(screen.getByText('Processing request · Opus 4.6')).toBeTruthy()
     expect(container.querySelector('[data-slot="aui_wait-glyph"]')).not.toBeNull()
     expect(container.querySelector('.dither')).toBeNull()
 
     void act(() => vi.advanceTimersByTime(10_000))
-    expect(screen.getByText('Waiting for Opus 4.6 · first token')).toBeTruthy()
+    expect(screen.getByText('Processing request · Opus 4.6')).toBeTruthy()
 
     void act(() => vi.advanceTimersByTime(35_000))
-    expect(screen.getByText('Waiting for Opus 4.6 · taking longer than usual')).toBeTruthy()
+    expect(screen.getByText('Still processing · Opus 4.6')).toBeTruthy()
     expect(container.querySelector('[data-slot="aui_response-loading"]')?.getAttribute('data-prolonged')).toBe('true')
     $currentModel.set('')
     $shellChoice.set(null)

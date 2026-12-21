@@ -1465,7 +1465,7 @@ def compute_error_backoff(
     wait_time = _retry_after if _retry_after is not None else jittered_backoff(retry_count, base_delay=2.0, max_delay=60.0)
     _backoff_policy = None
     _adaptive = is_rate_limited or is_zai_coding_overload
-    if (not _adaptive and getattr(agent, "_edge_page_fast_retry_used", False) is not True
+    if (not _adaptive and agent._edge_page_fast_retry_used is not True
             and is_attended(agent) and edge_error_page(api_error)):
         # Cloudflare's 5xx page always says ``retry_after: 60``; a person watching the turn gets one
         # quick retry per turn, and any later failure waits out the cooldown as before.

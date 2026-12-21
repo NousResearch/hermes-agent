@@ -265,7 +265,9 @@ def test_presentation_is_declared_by_the_producer_not_the_trust_flag():
 async def test_a_peer_dm_to_bot_chat_is_the_persons_words_and_cron_declares_a_notice(tmp_path, monkeypatch):
     """The Bot Chat door (``hermes peer dm`` -> /api/sessions/{id}/chat -> ``bot_relay.deliver``) runs a
     person's DM as a trusted internal turn: its row, rebuilt from the admission, stays theirs. Cron's
-    delivery through the same door declares itself a notice, and the declaration survives the rebuild."""
+    delivery through the same door (the local socket's operator grant, no author) declares itself a
+    notice, and the declaration survives the rebuild. No one else may declare it: a DM with an author,
+    or any caller without the operator grant, is refused and nothing is admitted."""
     from bots import live_delivery as live
     from gateway.response_filters import persisted_user_metadata_for_event
     from gateway.session_bot import deliver
@@ -273,7 +275,8 @@ async def test_a_peer_dm_to_bot_chat_is_the_persons_words_and_cron_declares_a_no
     from gateway.session_local_title import title_new_session
     from gateway.session_automation import restore_local_automation
     _runner, authority = await _authority(tmp_path, monkeypatch)
-    actor = SessionActor('test-owner', 'default', frozenset({'session:create', 'session:submit', 'session:read'}), 'fixture')
+    actor = SessionActor('test-owner', 'default', frozenset(
+        {'session:create', 'session:submit', 'session:read', 'session:operator'}), 'fixture')
     try:
         ref = create_local_session(authority, actor, dict(request_id='bot', source='gui', model='fixture', toolsets=[]))
         title_new_session(authority, ref, 'Bot Chat')
@@ -293,5 +296,14 @@ async def test_a_peer_dm_to_bot_chat_is_the_persons_words_and_cron_declares_a_no
             event = restore_local_automation(authority, ref, row)
             presented.append((event.text, persisted_user_metadata_for_event(event)['presentation']))
         assert presented == [(dm, 'user'), ('[Cronjob "x" output]\n\nOK', 'notice')]
+        peer = SimpleNamespace(authority=authority, actor=SessionActor(
+            'peer', 'default', actor.capabilities - {'session:operator'}, 'peer'))
+        author = {'id': 'bot:helper', 'name': 'helper', 'is_bot': True}
+        before = len(authority.persistence.admissions.match(session_id=ref.session_id))
+        for caller, spoof in ((connection, {**sent[0], 'id': 'c' * 32, 'author': author}),
+                              (peer, {**sent[0], 'id': 'd' * 32})):
+            with pytest.raises(AuthorityRefusal, match='invalid_params'):
+                await deliver(caller, {**spoof, 'presentation': 'notice'})
+        assert len(authority.persistence.admissions.match(session_id=ref.session_id)) == before
     finally:
         authority.runner.session_store.close_all_db_handles()

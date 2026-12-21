@@ -846,7 +846,8 @@ pub(crate) async fn register_mcp_tools(
                     let mut client = client
                         .with_pin_store(pins)
                         .with_allowed_tools(allowed_tools)
-                        .with_sse(transport == "sse");
+                        .with_sse(transport == "sse")
+                        .with_secret_scope(Arc::new(secrets.clone()));
                     if let Some(cimd) = oauth_cimd.as_ref() {
                         client = client.with_cimd_client_id(cimd.as_str())?;
                     }

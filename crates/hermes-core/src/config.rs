@@ -60,17 +60,15 @@ pub enum TerminalBackendKind {
 }
 
 /// Root Hermes configuration loaded from `HERMES_CONFIG_PATH` or `<HERMES_HOME>/config.yaml`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HermesConfig {
     /// Primary LLM provider identifier (`openai`, `anthropic`, `openrouter`, `nous`, `compatible`).
     pub provider: String,
     /// Default model identifier.
     pub model: String,
     /// Ordered fallback providers tried after transient primary failures.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fallbacks: Vec<FallbackProviderConfig>,
     /// Optional custom OpenAI-compatible base URL.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     /// API wire dialect (`chat_completions`, `responses`, `anthropic_messages`).
     pub api_mode: String,
@@ -104,6 +102,10 @@ pub struct HermesConfig {
     pub group_sessions: GroupSessionsConfig,
     /// Auxiliary side-LLM route overrides (`compression`, `title`, `session_search`, `curator`).
     pub auxiliary: BTreeMap<String, AuxiliaryRouteConfig>,
+    /// Upstream auxiliary scalar and known-list controls preserved outside the
+    /// typed route map. The field is skipped as a top-level entry and merged
+    /// back under `auxiliary` by the `Serialize` implementation.
+    pub auxiliary_controls: BTreeMap<String, serde_json::Value>,
     /// Configured MCP servers keyed by logical server name.
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
     /// Upstream-compatible top-level settings not yet exposed as typed fields.
@@ -111,7 +113,6 @@ pub struct HermesConfig {
     /// These keys round-trip through load/save and remain addressable by dot-path
     /// helpers, so a configuration using a newer upstream section deserializes
     /// without discarding it.
-    #[serde(flatten)]
     pub upstream: BTreeMap<String, serde_json::Value>,
 }
 
@@ -188,8 +189,8 @@ struct HermesConfigSeed {
     toolsets: Option<ToolsetsConfig>,
     privacy: Option<PrivacyConfig>,
     group_sessions: Option<GroupSessionsConfig>,
-    #[serde(default, deserialize_with = "deserialize_optional_auxiliary_routes")]
-    auxiliary: Option<BTreeMap<String, AuxiliaryRouteConfig>>,
+    #[serde(default)]
+    auxiliary: Option<BTreeMap<String, serde_yaml_ng::Value>>,
     mcp_servers: Option<BTreeMap<String, McpServerConfig>>,
     #[serde(default, flatten)]
     upstream: BTreeMap<String, serde_json::Value>,
@@ -436,9 +437,84 @@ impl Default for HermesConfig {
             privacy: PrivacyConfig::default(),
             group_sessions: GroupSessionsConfig::default(),
             auxiliary: BTreeMap::new(),
+            auxiliary_controls: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             upstream: BTreeMap::new(),
         }
+    }
+}
+
+impl Serialize for HermesConfig {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut mapping = serializer.serialize_map(None)?;
+        mapping.serialize_entry("provider", &self.provider)?;
+        mapping.serialize_entry("model", &self.model)?;
+        if !self.fallbacks.is_empty() {
+            mapping.serialize_entry("fallbacks", &self.fallbacks)?;
+        }
+        if let Some(base_url) = self.base_url.as_ref() {
+            mapping.serialize_entry("base_url", base_url)?;
+        }
+        mapping.serialize_entry("api_mode", &self.api_mode)?;
+        mapping.serialize_entry("max_iterations", &self.max_iterations)?;
+        mapping.serialize_entry("personality", &self.personality)?;
+        mapping.serialize_entry("context_file_max_chars", &self.context_file_max_chars)?;
+        mapping.serialize_entry("save_trajectories", &self.save_trajectories)?;
+        mapping.serialize_entry("display", &self.display)?;
+        mapping.serialize_entry("approval", &self.approval)?;
+        mapping.serialize_entry("security", &self.security)?;
+        mapping.serialize_entry("terminal", &self.terminal)?;
+        mapping.serialize_entry("compression", &self.compression)?;
+        mapping.serialize_entry("memory", &self.memory)?;
+        mapping.serialize_entry("gateway", &self.gateway)?;
+        mapping.serialize_entry("toolsets", &self.toolsets)?;
+        mapping.serialize_entry("privacy", &self.privacy)?;
+        mapping.serialize_entry("group_sessions", &self.group_sessions)?;
+        mapping.serialize_entry(
+            "auxiliary",
+            &AuxiliarySection {
+                routes: &self.auxiliary,
+                controls: &self.auxiliary_controls,
+            },
+        )?;
+        mapping.serialize_entry("mcp_servers", &self.mcp_servers)?;
+        for (key, value) in &self.upstream {
+            mapping.serialize_entry(key, value)?;
+        }
+        mapping.end()
+    }
+}
+
+/// Serialized `auxiliary` mapping with typed routes taking precedence over
+/// retained scalar and list controls.
+struct AuxiliarySection<'a> {
+    routes: &'a BTreeMap<String, AuxiliaryRouteConfig>,
+    controls: &'a BTreeMap<String, serde_json::Value>,
+}
+
+impl Serialize for AuxiliarySection<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let names = self
+            .routes
+            .keys()
+            .map(String::as_str)
+            .chain(self.controls.keys().map(String::as_str))
+            .collect::<BTreeSet<_>>();
+        let mut mapping = serializer.serialize_map(Some(names.len()))?;
+        for name in names {
+            if let Some(route) = self.routes.get(name) {
+                mapping.serialize_entry(name, route)?;
+            } else if let Some(control) = self.controls.get(name) {
+                mapping.serialize_entry(name, control)?;
+            }
+        }
+        mapping.end()
     }
 }
 
@@ -1100,65 +1176,88 @@ fn is_known_auxiliary_leaf(name: &str) -> bool {
     is_known_upstream_config_key(&path) && !is_upstream_config_container(&path)
 }
 
-/// Accept upstream's auxiliary controls alongside per-task route mappings.
+/// Split upstream's mixed `auxiliary` section into typed routes and controls.
 ///
 /// Upstream stores scalar controls and task mappings in the same section.
-/// Only mapping-valued entries are route overrides; scalar controls are
-/// consumed without affecting typed route resolution. Sequence values are
-/// malformed route overrides unless upstream declares the key as a list control.
-fn deserialize_optional_auxiliary_routes<'de, D>(
-    deserializer: D,
-) -> Result<Option<BTreeMap<String, AuxiliaryRouteConfig>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let raw = Option::<BTreeMap<String, serde_yaml_ng::Value>>::deserialize(deserializer)?;
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
+/// Only mapping-valued entries are route overrides; scalar controls and
+/// declared list controls are preserved verbatim in `auxiliary_controls`.
+/// Sequence values are malformed route overrides unless upstream declares the
+/// key as a list control.
+fn split_auxiliary_entries(
+    raw: BTreeMap<String, serde_yaml_ng::Value>,
+) -> HermesResult<(
+    BTreeMap<String, AuxiliaryRouteConfig>,
+    BTreeMap<String, serde_json::Value>,
+)> {
     let mut routes = BTreeMap::new();
+    let mut controls = BTreeMap::new();
     for (name, value) in raw {
         match &value {
-            serde_yaml_ng::Value::Mapping(_) => {}
+            serde_yaml_ng::Value::Mapping(_) => {
+                let json_value = serde_json::to_value(&value).map_err(|error| {
+                    HermesError::Config(format!("invalid auxiliary route '{name}': {error}"))
+                })?;
+                let mut route: AuxiliaryRouteConfig =
+                    serde_json::from_value(json_value).map_err(|error| {
+                        HermesError::Config(format!("invalid auxiliary route '{name}': {error}"))
+                    })?;
+                route.provider = route
+                    .provider
+                    .take()
+                    .filter(|provider| !provider.trim().eq_ignore_ascii_case("auto"))
+                    .filter(|provider| !provider.trim().is_empty());
+                route.model = route.model.take().filter(|model| !model.trim().is_empty());
+                route.base_url = route
+                    .base_url
+                    .take()
+                    .filter(|base_url| !base_url.is_empty());
+                route.reasoning_effort = route
+                    .reasoning_effort
+                    .take()
+                    .filter(|effort| !effort.trim().is_empty());
+                routes.insert(name, route);
+            }
             serde_yaml_ng::Value::Null
             | serde_yaml_ng::Value::Bool(_)
             | serde_yaml_ng::Value::Number(_)
-            | serde_yaml_ng::Value::String(_) => continue,
+            | serde_yaml_ng::Value::String(_) => {
+                let json_value = serde_json::to_value(&value).map_err(|error| {
+                    HermesError::Config(format!("invalid auxiliary control '{name}': {error}"))
+                })?;
+                controls.insert(name, json_value);
+            }
             serde_yaml_ng::Value::Sequence(_) => {
-                if is_known_auxiliary_leaf(&name) {
-                    continue;
+                if !is_known_auxiliary_leaf(&name) {
+                    return Err(HermesError::Config(format!(
+                        "auxiliary route '{name}' must be a mapping, not a sequence"
+                    )));
                 }
-                return Err(<D::Error as serde::de::Error>::custom(format!(
-                    "auxiliary route '{name}' must be a mapping, not a sequence"
-                )));
+                let json_value = serde_json::to_value(&value).map_err(|error| {
+                    HermesError::Config(format!("invalid auxiliary control '{name}': {error}"))
+                })?;
+                controls.insert(name, json_value);
             }
             serde_yaml_ng::Value::Tagged(_) => {
-                return Err(<D::Error as serde::de::Error>::custom(format!(
+                return Err(HermesError::Config(format!(
                     "auxiliary route '{name}' must be a mapping or scalar control"
                 )));
             }
         }
-        let json_value =
-            serde_json::to_value(value).map_err(<D::Error as serde::de::Error>::custom)?;
-        let mut route: AuxiliaryRouteConfig =
-            serde_json::from_value(json_value).map_err(<D::Error as serde::de::Error>::custom)?;
-        route.provider = route
-            .provider
-            .take()
-            .filter(|provider| !provider.trim().eq_ignore_ascii_case("auto"))
-            .filter(|provider| !provider.trim().is_empty());
-        route.model = route.model.take().filter(|model| !model.trim().is_empty());
-        route.base_url = route
-            .base_url
-            .take()
-            .filter(|base_url| !base_url.is_empty());
-        route.reasoning_effort = route
-            .reasoning_effort
-            .take()
-            .filter(|effort| !effort.trim().is_empty());
-        routes.insert(name, route);
     }
-    Ok(Some(routes))
+    reject_auxiliary_control_collisions(&routes, &controls)?;
+    Ok((routes, controls))
+}
+
+fn reject_auxiliary_control_collisions(
+    routes: &BTreeMap<String, AuxiliaryRouteConfig>,
+    controls: &BTreeMap<String, serde_json::Value>,
+) -> HermesResult<()> {
+    if let Some(name) = controls.keys().find(|name| routes.contains_key(*name)) {
+        return Err(HermesError::Config(format!(
+            "auxiliary control '{name}' collides with a typed auxiliary route"
+        )));
+    }
+    Ok(())
 }
 
 /// One ordered fallback language-model provider route.
@@ -1675,6 +1774,10 @@ impl HermesConfig {
         let mut upstream = upstream;
         upstream.retain(|key, _| !TOP_LEVEL_CONFIG_KEYS.contains(&key.as_str()));
         let defaults = Self::default();
+        let (auxiliary, auxiliary_controls) = match auxiliary {
+            Some(raw) => split_auxiliary_entries(raw)?,
+            None => (defaults.auxiliary, BTreeMap::new()),
+        };
         Ok(Self {
             provider: provider.unwrap_or(defaults.provider),
             model: model.unwrap_or(defaults.model),
@@ -1696,7 +1799,8 @@ impl HermesConfig {
             toolsets: toolsets.unwrap_or(defaults.toolsets),
             privacy: privacy.unwrap_or(defaults.privacy),
             group_sessions: group_sessions.unwrap_or(defaults.group_sessions),
-            auxiliary: auxiliary.unwrap_or(defaults.auxiliary),
+            auxiliary,
+            auxiliary_controls,
             mcp_servers: mcp_servers.unwrap_or(defaults.mcp_servers),
             upstream,
         })
@@ -1719,6 +1823,7 @@ impl HermesConfig {
     /// Validate structural bounds so invalid values fail closed early.
     pub fn validate(&self) -> HermesResult<()> {
         self.validate_upstream_shadowing()?;
+        reject_auxiliary_control_collisions(&self.auxiliary, &self.auxiliary_controls)?;
         if self.max_iterations == 0 || self.max_iterations > 2000 {
             return Err(HermesError::Config(
                 "max_iterations must be within 1..=2000".to_owned(),
@@ -1960,7 +2065,7 @@ fn is_known_omitted_config_key(segments: &[&str]) -> bool {
                     | "allowed_tools"
                     | "allow_private",
             ]
-    )
+    ) || matches!(segments, ["auxiliary", name] if is_known_auxiliary_leaf(name))
 }
 
 fn parse_scalar_or_json(raw: &str) -> serde_json::Value {
@@ -2191,8 +2296,101 @@ mod tests {
             Some(&AuxiliaryRouteConfig::default())
         );
         assert!(!config.auxiliary.contains_key("stream_only_base_urls"));
+        assert_eq!(
+            config.auxiliary_controls.get("transient_retries"),
+            Some(&serde_json::json!(2))
+        );
+        assert_eq!(
+            config.auxiliary_controls.get("stream_only_base_urls"),
+            Some(&serde_json::json!(["https://endpoint.example.invalid/v1"]))
+        );
         assert!(config.upstream.contains_key("providers"));
+
+        let encoded = serde_yaml_ng::to_string(&config)?;
+        let reparsed: HermesConfig = serde_yaml_ng::from_str(&encoded)?;
+        assert_eq!(reparsed, config);
+        let wire = serde_json::to_value(&config)?;
+        assert_eq!(wire["auxiliary"]["transient_retries"], serde_json::json!(2));
+        assert_eq!(
+            wire["auxiliary"]["stream_only_base_urls"],
+            serde_json::json!(["https://endpoint.example.invalid/v1"])
+        );
+        assert_eq!(
+            wire["auxiliary"]["vision"]["provider"],
+            serde_json::Value::Null
+        );
         Ok(())
+    }
+
+    #[test]
+    fn auxiliary_controls_round_trip_through_save_and_dot_paths() -> HermesResult<()> {
+        let config: HermesConfig = serde_yaml_ng::from_str(concat!(
+            "auxiliary:\n",
+            "  transient_retries: 2\n",
+            "  stream_only_base_urls:\n",
+            "    - https://endpoint.example.invalid/v1\n",
+        ))?;
+        assert_eq!(
+            config.get_dot_path("auxiliary.transient_retries")?,
+            serde_json::json!(2)
+        );
+        assert_eq!(
+            config.get_dot_path("auxiliary.stream_only_base_urls")?,
+            serde_json::json!(["https://endpoint.example.invalid/v1"])
+        );
+
+        let yaml = serde_yaml_ng::to_string(&config)?;
+        let reloaded: HermesConfig = serde_yaml_ng::from_str(&yaml)?;
+        assert_eq!(reloaded, config);
+        assert_eq!(
+            reloaded.auxiliary_controls.get("transient_retries"),
+            Some(&serde_json::json!(2))
+        );
+        assert_eq!(
+            reloaded.auxiliary_controls.get("stream_only_base_urls"),
+            Some(&serde_json::json!(["https://endpoint.example.invalid/v1"]))
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        config.save_atomic(&path)?;
+        let saved = HermesConfig::load(&path)?;
+        assert_eq!(saved, config);
+
+        let mut updated = saved;
+        updated.set_dot_path("auxiliary.transient_retries", "3")?;
+        updated.set_dot_path("auxiliary.free_only", "true")?;
+        assert_eq!(
+            updated.auxiliary_controls.get("transient_retries"),
+            Some(&serde_json::json!(3))
+        );
+        assert_eq!(
+            updated.auxiliary_controls.get("free_only"),
+            Some(&serde_json::json!(true))
+        );
+        let yaml = serde_yaml_ng::to_string(&updated)?;
+        let reloaded: HermesConfig = serde_yaml_ng::from_str(&yaml)?;
+        assert_eq!(reloaded, updated);
+        Ok(())
+    }
+
+    #[test]
+    fn auxiliary_controls_reject_typed_route_collisions() {
+        let mut config = HermesConfig::default();
+        config
+            .auxiliary
+            .insert("vision".to_owned(), AuxiliaryRouteConfig::default());
+        config
+            .auxiliary_controls
+            .insert("vision".to_owned(), serde_json::json!(2));
+        let error = config.validate().unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                HermesError::Config(message) if message.contains("collides")
+            ),
+            "unexpected error: {error}"
+        );
     }
 
     fn config_with_bearer_env(env_key: &str) -> HermesConfig {

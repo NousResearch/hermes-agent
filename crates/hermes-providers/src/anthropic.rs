@@ -41,6 +41,7 @@ pub struct AnthropicProvider {
     streaming_client: Client,
     pool: Arc<CredentialPool>,
     retry: RetryConfig,
+    cache_ttl: CacheTtl,
     credential_reload: Option<Arc<dyn CredentialReload>>,
 }
 
@@ -66,6 +67,7 @@ impl AnthropicProvider {
             streaming_client: build_hardened_streaming_client()?,
             pool: Arc::new(pool),
             retry,
+            cache_ttl: CacheTtl::Default,
             credential_reload: None,
         })
     }
@@ -73,6 +75,13 @@ impl AnthropicProvider {
     /// Fully resolved Messages endpoint.
     pub fn endpoint(&self) -> &str {
         &self.endpoint
+    }
+
+    /// Select the ephemeral cache TTL tier used by produced requests.
+    #[must_use]
+    pub fn with_cache_ttl(mut self, cache_ttl: CacheTtl) -> Self {
+        self.cache_ttl = cache_ttl;
+        self
     }
 
     /// Enable live credential lookup without permitting route changes.
@@ -180,7 +189,7 @@ impl AnthropicProvider {
         stream_tx: Option<ChunkSender>,
         cancel: Option<watch::Receiver<bool>>,
     ) -> Result<ChatResponse, ProviderError> {
-        let body = request_body(request)?;
+        let body = request_body_with_ttl(request, self.cache_ttl)?;
         let mut attempt = 0_usize;
         let mut immediate_401_retry_used = false;
         let mut rotated_credential = None;
@@ -333,7 +342,16 @@ impl LlmProvider for AnthropicProvider {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn request_body(request: &ChatRequest) -> Result<Value, ProviderError> {
+    request_body_with_ttl(request, CacheTtl::Default)
+}
+
+pub(crate) fn request_body_with_ttl(
+    request: &ChatRequest,
+    cache_ttl: CacheTtl,
+) -> Result<Value, ProviderError> {
+    let marker = build_cache_marker(cache_ttl);
     let mut system_parts = Vec::new();
     let mut messages = Vec::<WireMessage>::new();
     for message in &request.messages {
@@ -348,7 +366,7 @@ pub(crate) fn request_body(request: &ChatRequest) -> Result<Value, ProviderError
         .into_iter()
         .map(WireMessage::into_json)
         .collect::<Vec<_>>();
-    cache_last_message(messages.last_mut());
+    cache_last_message(messages.last_mut(), &marker);
 
     let thinking_budget = request.thinking_budget.filter(|budget| *budget > 0);
     let max_tokens = match thinking_budget {
@@ -387,12 +405,11 @@ pub(crate) fn request_body(request: &ChatRequest) -> Result<Value, ProviderError
             json!([{
                 "type": "text",
                 "text": system_parts.join("\n\n"),
-                "cache_control": build_cache_marker(CacheTtl::Default),
+                "cache_control": marker.clone(),
             }]),
         );
     }
     if !request.tools.is_empty() {
-        let marker = build_cache_marker(CacheTtl::Default);
         let mut tools = request
             .tools
             .iter()
@@ -446,10 +463,9 @@ fn tool_choice_body(choice: &ToolChoice) -> Value {
     }
 }
 
-fn cache_last_message(message: Option<&mut Value>) {
-    let marker = build_cache_marker(CacheTtl::Default);
+fn cache_last_message(message: Option<&mut Value>, marker: &Value) {
     if let Some(message) = message {
-        apply_trailing_message_marker(message, &marker);
+        apply_trailing_message_marker(message, marker);
     }
 }
 
@@ -1329,6 +1345,34 @@ mod tests {
     }
 
     #[test]
+    fn request_body_with_one_hour_ttl_marks_system_tool_and_trailing_message() {
+        use crate::types::ToolDefinition;
+
+        let mut req = request(false);
+        req.messages = vec![
+            Message::system("stable instructions"),
+            Message::user("hello"),
+        ];
+        req.tools = vec![ToolDefinition {
+            name: "last".to_owned(),
+            description: "Last tool".to_owned(),
+            parameters: json!({"type": "object"}),
+        }];
+
+        let default_body = request_body(&req).unwrap();
+        assert_eq!(
+            default_body,
+            request_body_with_ttl(&req, CacheTtl::Default).unwrap()
+        );
+
+        let body = request_body_with_ttl(&req, CacheTtl::OneHour).unwrap();
+        let marker = json!({"type": "ephemeral", "ttl": "1h"});
+        assert_eq!(body["system"][0]["cache_control"], marker);
+        assert_eq!(body["tools"][0]["cache_control"], marker);
+        assert_eq!(body["messages"][0]["content"][0]["cache_control"], marker);
+    }
+
+    #[test]
     fn request_body_skips_cache_control_for_empty_or_whitespace_final_message() {
         for empty in ["", "   \n\t "] {
             let mut req = request(false);
@@ -1363,7 +1407,7 @@ mod tests {
                 {"type": "text", "text": "  "},
             ],
         });
-        cache_last_message(Some(&mut message));
+        cache_last_message(Some(&mut message), &build_cache_marker(CacheTtl::Default));
         assert_eq!(
             message["content"][0]["cache_control"],
             json!({"type": "ephemeral"})

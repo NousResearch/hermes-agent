@@ -106,8 +106,20 @@ fn evaluate_case(fixture: &Fixture, case: &Case) -> Result<Value, Box<dyn Error>
         "roundtrip" => {
             let config = parse_upstream_defaults(fixture)?;
             let yaml = serde_yaml_ng::to_string(&config)?;
+            let document: serde_yaml_ng::Value = serde_yaml_ng::from_str(&yaml)?;
+            let serialized = serde_json::to_value(document)?;
+            assert_eq!(serialized["auxiliary"]["transient_retries"], json!(2));
+            assert_eq!(serialized["auxiliary"]["stream_only_base_urls"], json!([]));
             let reparsed: HermesConfig = serde_yaml_ng::from_str(&yaml)?;
             assert_eq!(config, reparsed);
+            assert_eq!(
+                reparsed.get_dot_path("auxiliary.transient_retries")?,
+                json!(2)
+            );
+            assert_eq!(
+                reparsed.get_dot_path("auxiliary.stream_only_base_urls")?,
+                json!([])
+            );
             Ok(serde_json::to_value(reparsed)?)
         }
         "classification" => {

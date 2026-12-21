@@ -2771,6 +2771,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_client_with_secret_scope_redacts_status_error_query() {
+        const TOKEN: &str = "opaque-mcp-scope-secret-42";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new().route(
+            "/mcp",
+            axum::routing::post(|| async { axum::http::StatusCode::BAD_GATEWAY }),
+        );
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("MCP_KEY", TOKEN).unwrap();
+        let client = McpHttpClient::new_allow_private(format!("http://{addr}/mcp?apikey={TOKEN}"))
+            .unwrap()
+            .with_secret_scope(Arc::new(secrets));
+        let rendered = client
+            .tools_call("echo", json!({}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!rendered.contains(TOKEN), "{rendered}");
+        assert!(!rendered.contains("apikey="), "{rendered}");
+    }
+
+    #[tokio::test]
     async fn mcp_errors_sanitize_controls_and_secrets_in_pins_commands_and_http() {
         let mismatch = verify_hash("fleet", "bad\x1b[31m\r\nexpected", "actual\u{009b}")
             .unwrap_err()

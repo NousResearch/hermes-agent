@@ -19,6 +19,24 @@ from persistence.core.errors import AuthorityRefusal
 logger = logging.getLogger(__name__)
 
 
+def local_delegation_source(runner, authority, adapter, evt, source):
+    """Recover a reloaded origin's registered object only for its own internal receipt."""
+    if not isinstance(adapter, LocalSessionAdapter) or adapter.authority is not authority:
+        return source
+    key = evt.get("session_key")
+    if evt.get("parent_session_id") != source.chat_id or key != f"agent:main:local:dm:{source.chat_id}":
+        return source
+    live = authority.sessions.get(source.chat_id)
+    if live is None or live.route != key or live.source is source:
+        return source
+    entry = runner.session_store._entries.get(key)
+    if entry is None or entry.session_id != source.chat_id or entry.origin is not source:
+        return source
+    if adapter.kept_source(source) is live.source and adapter.authorize_source(live.source):
+        return live.source
+    return source
+
+
 class LocalSessionAdapter(BasePlatformAdapter):
     """Delivery stays in the canonical event stream; no second local transport."""
 

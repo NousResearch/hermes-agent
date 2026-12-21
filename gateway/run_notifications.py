@@ -987,6 +987,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if authority is not None:
                 from gateway.session_automation import admit_process_notice
                 from persistence.core.errors import AuthorityRefusal
+                from gateway.session_local import local_delegation_source
+                if evt.get("type") == "async_delegation" and source.platform == Platform.LOCAL:
+                    synth_event.source = local_delegation_source(self, authority, adapter, evt, source)
                 try:
                     await admit_process_notice(self, authority, adapter, synth_event, evt)
                 except AuthorityRefusal as exc:

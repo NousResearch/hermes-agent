@@ -85,6 +85,7 @@ import {
   isPromptMessage as isPrompt,
   latestPromptRunOf,
   liveOptimisticUserRun,
+  noticeAlreadyPersisted,
   optimisticUserPersistedOnPage,
   refusedPromptCounterparts,
   withoutStoredOptimisticPrompts
@@ -974,7 +975,11 @@ export function appendLiveSessionProjection(messages: ChatMessage[], projection:
       }
     ])
 
-    projected.push(...typed.map(message => ({ ...message, id: `user-inflight-${sessionId}` })))
+    projected.push(
+      ...typed
+        .filter(message => !noticeAlreadyPersisted(messages, message, latestPromptIndex))
+        .map(message => ({ ...message, id: `user-inflight-${sessionId}` }))
+    )
   }
 
   // Keep a pending assistant boundary even before the first delta when a

@@ -556,6 +556,22 @@ describe('toChatMessages', () => {
       'The pattern matched, moving on.'
     ])
     expect(messages[2].asyncResult).toBe('Output: ready')
+
+    // Several results folded into one turn (gateway/session_automation.py::_fold_completion).
+    const [batch] = toChatMessages([
+      {
+        role: 'user',
+        content:
+          '[IMPORTANT: 2 background process results arrived while this session was busy. Treat them as one batch.]\n\n' +
+          '[IMPORTANT: Background process proc_a finished.\nOutput: A]\n\n[IMPORTANT: Background process proc_b failed.\nOutput: B]',
+        display_kind: 'internal_notification'
+      }
+    ])
+
+    expect([chatMessageText(batch), batch.asyncResult]).toEqual([
+      '2 background process results',
+      'Background process proc_a finished.\nOutput: A\n\nBackground process proc_b failed.\nOutput: B'
+    ])
   })
 
   it('shows a Kanban result delivered into the chat as a notice with the result, not the model-facing wrapper', () => {
@@ -588,6 +604,28 @@ describe('toChatMessages', () => {
     }
 
     expect(messages).toHaveLength(2)
+
+    // Translated wakes (locales/ar.yaml) and a changes-requested review keep the same shape.
+    const guidance = wake.slice(wake.indexOf('This is an automatic'))
+    const review = 'Review feedback: needs a test\nInspect the existing card and its current review run; return work.'
+
+    const [arabic, changes] = toChatMessages([
+      {
+        role: 'user',
+        content: `[kanban] المهمة t_1 مكتملة.\nالعنوان: تقرير\n\nراجع النتيجة أو قرّر الخطوة التالية.\nResult: OK_1\n\n${guidance}`,
+        display_kind: 'internal_notification'
+      },
+      {
+        role: 'user',
+        content: `[kanban] Task t_2 changes requested.\nTitle: Fix\n\nCheck the result or decide the next step.\n${review}\n\n${guidance}`,
+        display_kind: 'internal_notification'
+      }
+    ])
+
+    expect([arabic.asyncResult, changes.asyncResult]).toEqual([
+      'العنوان: تقرير\n\nResult: OK_1',
+      'Title: Fix\n\nReview feedback: needs a test'
+    ])
   })
 
   it('never paints a background-process heartbeat wake as a user bubble', () => {

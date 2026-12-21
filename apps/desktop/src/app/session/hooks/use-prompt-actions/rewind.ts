@@ -811,15 +811,21 @@ export interface ReloadPlan {
 export function planReload(messages: ChatMessage[], parentId: null | string): null | ReloadPlan {
   const parentIndex = parentId ? messages.findIndex(m => m.id === parentId) : messages.length - 1
 
+  // A turn a delivered result started (a system notice carrying `asyncResult`) has no prompt
+  // of the user's to resend: the human prompt before it belongs to an earlier turn.
   const userBack =
-    parentIndex >= 0 ? [...messages.slice(0, parentIndex + 1)].reverse().findIndex(m => m.role === 'user') : -1
+    parentIndex >= 0
+      ? [...messages.slice(0, parentIndex + 1)]
+          .reverse()
+          .findIndex(m => m.role === 'user' || (m.role === 'system' && m.asyncResult !== undefined))
+      : -1
 
   if (userBack < 0) {
     return null
   }
 
   const userIndex = parentIndex - userBack
-  const userMessage = messages[userIndex]
+  const userMessage = messages[userIndex]?.role === 'user' ? messages[userIndex] : undefined
   const text = userMessage ? chatMessageText(userMessage).trim() : ''
   const attachmentRefs = userMessage?.attachmentRefs ?? []
 

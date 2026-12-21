@@ -167,18 +167,22 @@ def test_lazy_session_row_during_voice_turn_keeps_session_model(run, tmp_path, m
         return real_create(*args, **kwargs)
 
     monkeypatch.setattr(sessions_writer, "create", flaky_create)
+    agent._cached_system_prompt = "You are helpful.\nModel: test/model\nProvider: openrouter"
     agent._voice_turn_pending = True
     go([step])
     assert pre_voice_failures >= 1
     assert ledger()[0] == 1
     with closing(sqlite3.connect(f"file:{tmp_path / 'state.db'}?mode=ro", uri=True)) as conn:
         model, stored_prompt = conn.execute(
-            "select model, system_prompt from sessions where id=?", (agent.session_id,)
+            "select s.model, COALESCE(sp.prompt, s.system_prompt) "
+            "from sessions s left join system_prompts sp on sp.hash = s.system_prompt_hash "
+            "where s.id=?",
+            (agent.session_id,),
         ).fetchone()
         routes = conn.execute("select task, model, api_call_count from session_model_usage where session_id=?",
                               (agent.session_id,)).fetchall()
     assert (model, routes) == ("test/model", [("voice_chat", "voice-model", 1)])
-    assert stored_prompt and "Model: test/model" in stored_prompt and "Model: voice-model" not in stored_prompt
+    assert stored_prompt == "You are helpful.\nModel: test/model\nProvider: openrouter"
 
 
 def test_refusal_fallback_books_each_attempt_with_cost_and_anchor_parity(run, tmp_path, monkeypatch):

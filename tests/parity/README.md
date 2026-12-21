@@ -9,7 +9,7 @@ Each fixture is a UTF-8 JSON object under `tests/parity/` consumed directly by a
 
 `storage_wal_quarantine_contract.json` also carries an integer `version` field, currently `1`.
 
-The 34 checked-in fixture families contain 1245 cases; `gateway_prompt_submit_contract.json` and `gateway_ws_rpc_contract.json` use structured contract fields rather than a `cases` array:
+The 35 checked-in fixture families contain 1296 cases; `gateway_prompt_submit_contract.json` and `gateway_ws_rpc_contract.json` use structured contract fields rather than a `cases` array:
 
 | Fixture | Golden test | Covered contract |
 |---|---|---|
@@ -40,6 +40,7 @@ The 34 checked-in fixture families contain 1245 cases; `gateway_prompt_submit_co
 | `steer_ticket_contract.json` | `crates/hermes-agent/tests/parity_golden_steer_tickets.rs` | Ticketed steering queue IDs, origins, withdrawal, hold parking, FIFO draining, and limits |
 | `storage_wal_dedupe_contract.json` | `crates/hermes-storage/tests/parity_golden_wal_dedupe.rs` | Insert-once deduplication, presence lookup, timestamp pruning, key validation, and state-store quick-check contracts on an in-memory store. |
 | `storage_wal_quarantine_contract.json` | `crates/hermes-storage/tests/parity_golden_wal_quarantine.rs` | Closed-store WAL quarantine, recovery, and integrity behavior. |
+| `systemd_env_decode_contract.json` | `crates/hermes-core/tests/parity_golden_systemd_env.rs` | Systemd show-environment $'...' POSIX quoting/octal decoding and UnsetEnvironment= POSIX tokenization across 51 deterministic cases. |
 | `telegram_media_contract.json` | `crates/hermes-gateway/tests/parity_golden_telegram_media.rs` | File-path validation and inbound media reference extraction contracts. |
 | `tool_registry_contract.json` | `crates/hermes-tools/tests/parity_golden_tool_registry.rs` | Canonical tool alias resolution, case-sensitive alias detection, and toolset name trim, lowercase, and legacy alias normalization. |
 | `tool_result_budget_contract.json` | `crates/hermes-agent/tests/parity_golden_tool_result_budget.rs` | Per-result and aggregate pruning order, protected message boundaries, exact compact stubs, and no-op cases. |

@@ -12,6 +12,7 @@ pub mod paths;
 pub mod safe_continuation;
 pub mod secrets;
 mod subagent_schema;
+pub mod systemd_env;
 pub mod tool_outcomes;
 pub mod types;
 pub mod yaml;
@@ -49,6 +50,10 @@ pub use subagent_schema::{
     MAX_OUTPUT_SCHEMA_BYTES, MAX_OUTPUT_SCHEMA_DEPTH, MAX_OUTPUT_SCHEMA_KEY_BYTES,
     MAX_OUTPUT_SCHEMA_NODES, MAX_OUTPUT_SCHEMA_PROPERTIES, MAX_OUTPUT_SCHEMA_STRING_BYTES,
     validate_subagent_schema_definition,
+};
+pub use systemd_env::{
+    MAX_SYSTEMD_ENV_BYTES, MAX_SYSTEMD_ENV_ENTRIES, apply_systemd_unset_environment,
+    parse_systemd_manager_environment,
 };
 pub use tool_outcomes::{
     is_interrupted_tool_result, is_unfinished_message_result, is_unfinished_tool_result,

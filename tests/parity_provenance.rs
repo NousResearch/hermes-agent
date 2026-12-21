@@ -414,9 +414,10 @@ fn is_safe_upstream_path(value: &str) -> bool {
     }
 
     if !has_normal_component
-        || LOCAL_PATH_PREFIXES
+        || (LOCAL_PATH_PREFIXES
             .iter()
             .any(|prefix| value.starts_with(prefix))
+            && !value.starts_with("tests/hermes_cli/"))
     {
         return false;
     }
@@ -710,6 +711,23 @@ fn placeholder_upstream_path_is_rejected() {
     assert!(!is_safe_upstream_path("notes/fixme_notes.py"));
     assert!(!is_safe_upstream_path("misc/dummy_fixture.py"));
     assert!(is_safe_upstream_path("gateway/media_policy.py"));
+}
+
+#[test]
+fn hermes_cli_test_paths_are_allowed_but_other_test_paths_are_rejected() {
+    let mut object = Map::new();
+    object.insert(
+        "upstream_paths".to_owned(),
+        Value::Array(vec![Value::String(
+            "tests/hermes_cli/test_gateway_runtime_service_identity.py".to_owned(),
+        )]),
+    );
+    validate_upstream_paths(&object, Path::new("synthetic.json"));
+    assert!(is_safe_upstream_path(
+        "tests/hermes_cli/test_gateway_runtime_service_identity.py"
+    ));
+    assert!(!is_safe_upstream_path("tests/parity/foo.py"));
+    assert!(!is_safe_upstream_path("tests/other/foo.py"));
 }
 
 #[test]

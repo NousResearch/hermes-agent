@@ -1,0 +1,342 @@
+{
+  "upstream_sha": "7911d1967194b2fa9bfb659c8576000d875231b2",
+  "upstream_paths": [
+    "hermes_cli/gateway_runtime_service_identity.py",
+    "tests/hermes_cli/gateway_migrate_backends_apply/test_gateway_service_environment.py"
+  ],
+  "derivation": "Derived from systemd quoting and unset-environment semantics exercised by upstream service checks.",
+  "family": "systemd_env_decode_contract",
+  "description": "Deterministic systemd manager-environment decoding, fail-closed quoting, sanitized diagnostics, and UnsetEnvironment application contracts.",
+  "cases": [
+    {
+      "name": "plain_entries_with_space",
+      "kind": "decode",
+      "raw": "A=one\nB=two words\n",
+      "expected": {"status": "ok", "environment": {"A": "one", "B": "two words"}}
+    },
+    {
+      "name": "empty_lines_are_skipped",
+      "kind": "decode",
+      "raw": "\n\nA=one\n\n",
+      "expected": {"status": "ok", "environment": {"A": "one"}}
+    },
+    {
+      "name": "empty_document",
+      "kind": "decode",
+      "raw": "",
+      "expected": {"status": "ok", "environment": {}}
+    },
+    {
+      "name": "plain_empty_value",
+      "kind": "decode",
+      "raw": "FOO=",
+      "expected": {"status": "ok", "environment": {"FOO": ""}}
+    },
+    {
+      "name": "quoted_empty_value",
+      "kind": "decode",
+      "raw": "FOO=$''",
+      "expected": {"status": "ok", "environment": {"FOO": ""}}
+    },
+    {
+      "name": "upstream_single_quote_and_space",
+      "kind": "decode",
+      "raw": "SOMEVAR=$'it\\'s two words'",
+      "expected": {"status": "ok", "environment": {"SOMEVAR": "it's two words"}}
+    },
+    {
+      "name": "upstream_escaped_backslashes",
+      "kind": "decode",
+      "raw": "GUESTFISH_PS1=$'\\\\[\\\\e[1;32m\\\\]><fs> '",
+      "expected": {"status": "ok", "environment": {"GUESTFISH_PS1": "\\[\\e[1;32m\\]><fs> "}}
+    },
+    {
+      "name": "upstream_tab_and_octal_control",
+      "kind": "decode",
+      "raw": "TABBED=$'a\\tb\\001'",
+      "expected": {"status": "ok", "environment": {"TABBED": "a\tb\u0001"}}
+    },
+    {
+      "name": "all_c_escapes",
+      "kind": "decode",
+      "raw": "ESCAPES=$'\\a\\b\\f\\n\\r\\t\\v\\\\\\''",
+      "expected": {"status": "ok", "environment": {"ESCAPES": "\u0007\u0008\u000c\n\r\t\u000b\\'"}}
+    },
+    {
+      "name": "nul_and_delete_octal_bytes",
+      "kind": "decode",
+      "raw": "BINARY=$'\\000\\177'",
+      "expected": {"status": "ok", "environment": {"BINARY": "\u0000\u007f"}}
+    },
+    {
+      "name": "multibyte_utf8_from_octal",
+      "kind": "decode",
+      "raw": "UTF8=$'\\303\\251'",
+      "expected": {"status": "ok", "environment": {"UTF8": "é"}}
+    },
+    {
+      "name": "line_separator_lookalikes_stay_in_value",
+      "kind": "decode",
+      "raw": "RAW=A\u000bB\u001cC\u001dD\u001eE\u2028F\rG\nNEXT=ok\n",
+      "expected": {"status": "ok", "environment": {"NEXT": "ok", "RAW": "A\u000bB\u001cC\u001dD\u001eE\u2028F\rG"}}
+    },
+    {
+      "name": "duplicate_keys_last_wins",
+      "kind": "decode",
+      "raw": "DUP=first\nDUP=$'second value'\n",
+      "expected": {"status": "ok", "environment": {"DUP": "second value"}}
+    },
+    {
+      "name": "only_first_equals_separates_key",
+      "kind": "decode",
+      "raw": "ASSIGN=a=b=c\n",
+      "expected": {"status": "ok", "environment": {"ASSIGN": "a=b=c"}}
+    },
+    {
+      "name": "direct_utf8_plain_value",
+      "kind": "decode",
+      "raw": "DIRECT=café\n",
+      "expected": {"status": "ok", "environment": {"DIRECT": "café"}}
+    },
+    {
+      "name": "missing_equals_is_rejected",
+      "kind": "decode",
+      "raw": "NO_VALUE\n",
+      "expected": {"status": "error", "message": "validation error: a manager environment entry has no ="}
+    },
+    {
+      "name": "empty_key_is_rejected",
+      "kind": "decode",
+      "raw": "=value\n",
+      "expected": {"status": "error", "message": "validation error: a manager environment entry has no ="}
+    },
+    {
+      "name": "plain_backslash_is_rejected",
+      "kind": "decode",
+      "raw": "BAD=plain\\value",
+      "expected": {"status": "error", "message": "validation error: the manager environment value of \"BAD\" has a backslash or quote outside $'...'"}
+    },
+    {
+      "name": "plain_single_quote_is_rejected",
+      "kind": "decode",
+      "raw": "BAD=two'words",
+      "expected": {"status": "error", "message": "validation error: the manager environment value of \"BAD\" has a backslash or quote outside $'...'"}
+    },
+    {
+      "name": "unknown_c_escape_is_rejected",
+      "kind": "decode",
+      "raw": "BAD=$'invalid\\e'",
+      "expected": {"status": "error", "message": "validation error: the manager environment value of \"BAD\" is not systemd's $'...' quoting"}
+    },
+    {
+      "name": "hex_escape_is_rejected",
+      "kind": "decode",
+      "raw": "BAD=$'invalid\\x41'",
+      "must_not_leak": "invalid",
+      "expected": {"status": "error", "message": "validation error: the manager environment value of \"BAD\" is not systemd's $'...' quoting"}
+    },
+    {
+      "name": "octal_above_377_is_rejected",
+      "kind": "decode",
+      "raw": "BAD=$'invalid\\400'",
+      "expected": {"status": "error", "message": "validation error: the manager environment value of \"BAD\" is not systemd's $'...' quoting"}
+    },
+    {
+      "name": "short_octal_is_rejected",
+      "kind": "decode",
+      "raw": "BAD=$'invalid\\12'",
+      "expected": {"status": "error", "message": "validation error: the manager environment value of \"BAD\" is not systemd's $'...' quoting"}
+    },
+    {
+      "name": "unterminated_posix_quote_is_rejected",
+      "kind": "decode",
+      "raw": "BAD=$'abc",
+      "expected": {"status": "error", "message": "validation error: the manager environment value of \"BAD\" is not systemd's $'...' quoting"}
+    },
+    {
+      "name": "trailing_text_after_posix_quote_is_rejected",
+      "kind": "decode",
+      "raw": "BAD=$'abc'def",
+      "expected": {"status": "error", "message": "validation error: the manager environment value of \"BAD\" is not systemd's $'...' quoting"}
+    },
+    {
+      "name": "second_posix_quote_is_rejected",
+      "kind": "decode",
+      "raw": "BAD=$'abc''",
+      "expected": {"status": "error", "message": "validation error: the manager environment value of \"BAD\" is not systemd's $'...' quoting"}
+    },
+    {
+      "name": "invalid_utf8_octal_is_rejected",
+      "kind": "decode",
+      "raw": "BAD=$'\\377'",
+      "expected": {"status": "error", "message": "validation error: the manager environment value of \"BAD\" is not valid UTF-8"}
+    },
+    {
+      "name": "invalid_utf8_sequence_is_rejected",
+      "kind": "decode",
+      "raw": "BAD=$'\\303('",
+      "expected": {"status": "error", "message": "validation error: the manager environment value of \"BAD\" is not valid UTF-8"}
+    },
+    {
+      "name": "value_never_leaks_in_quoting_error",
+      "kind": "decode",
+      "raw": "TOKEN=$'HIGH-SECRET-9182\\x41'",
+      "must_not_leak": "HIGH-SECRET-9182",
+      "expected": {"status": "error", "message": "validation error: the manager environment value of \"TOKEN\" is not systemd's $'...' quoting"}
+    },
+    {
+      "name": "unset_bare_name",
+      "kind": "unset",
+      "raw": "NAME KEEP=other",
+      "initial": {"NAME": "old", "KEEP": "yes"},
+      "expected": {"status": "ok", "environment": {"KEEP": "yes"}}
+    },
+    {
+      "name": "unset_matching_assignment",
+      "kind": "unset",
+      "raw": "NAME=VAL",
+      "initial": {"NAME": "VAL", "KEEP": "1"},
+      "expected": {"status": "ok", "environment": {"KEEP": "1"}}
+    },
+    {
+      "name": "unset_nonmatching_assignment",
+      "kind": "unset",
+      "raw": "NAME=other",
+      "initial": {"NAME": "VAL", "KEEP": "1"},
+      "expected": {"status": "ok", "environment": {"KEEP": "1", "NAME": "VAL"}}
+    },
+    {
+      "name": "unset_absent_name_is_noop",
+      "kind": "unset",
+      "raw": "ABSENT",
+      "initial": {"KEEP": "1"},
+      "expected": {"status": "ok", "environment": {"KEEP": "1"}}
+    },
+    {
+      "name": "unset_splits_assignment_once",
+      "kind": "unset",
+      "raw": "NAME=a=b",
+      "initial": {"NAME": "a=b", "KEEP": "1"},
+      "expected": {"status": "ok", "environment": {"KEEP": "1"}}
+    },
+    {
+      "name": "unset_single_quoted_value",
+      "kind": "unset",
+      "raw": "NAME='two words'",
+      "initial": {"NAME": "two words", "KEEP": "1"},
+      "expected": {"status": "ok", "environment": {"KEEP": "1"}}
+    },
+    {
+      "name": "unset_double_quoted_value",
+      "kind": "unset",
+      "raw": "NAME=\"two words\"",
+      "initial": {"NAME": "two words", "KEEP": "1"},
+      "expected": {"status": "ok", "environment": {"KEEP": "1"}}
+    },
+    {
+      "name": "unset_escaped_space",
+      "kind": "unset",
+      "raw": "NAME=two\\ words",
+      "initial": {"NAME": "two words", "KEEP": "1"},
+      "expected": {"status": "ok", "environment": {"KEEP": "1"}}
+    },
+    {
+      "name": "unset_unquoted_escaped_double_quotes",
+      "kind": "unset",
+      "raw": "NAME=\\\"two\\ words\\\"",
+      "initial": {"NAME": "\"two words\"", "KEEP": "1"},
+      "expected": {"status": "ok", "environment": {"KEEP": "1"}}
+    },
+    {
+      "name": "unset_unquoted_escaped_double_quotes_splits_on_space",
+      "kind": "unset",
+      "raw": "NAME=\\\"two words\\\"",
+      "initial": {"NAME": "\"two words\"", "KEEP": "1"},
+      "expected": {"status": "ok", "environment": {"NAME": "\"two words\"", "KEEP": "1"}}
+    },
+    {
+      "name": "unset_double_quoted_escaped_quote",
+      "kind": "unset",
+      "raw": "NAME=\"a\\\"b\"",
+      "initial": {"NAME": "a\"b", "KEEP": "1"},
+      "expected": {"status": "ok", "environment": {"KEEP": "1"}}
+    },
+    {
+      "name": "unset_double_quoted_backslash",
+      "kind": "unset",
+      "raw": "NAME=\"a\\\\b\"",
+      "initial": {"NAME": "a\\b", "KEEP": "1"},
+      "expected": {"status": "ok", "environment": {"KEEP": "1"}}
+    },
+    {
+      "name": "unset_double_quoted_dollar_escape",
+      "kind": "unset",
+      "raw": "DOLLAR=\"cost\\$5\"",
+      "initial": {"DOLLAR": "cost\\$5", "KEEP": "1"},
+      "expected": {"status": "ok", "environment": {"KEEP": "1"}}
+    },
+    {
+      "name": "unset_double_quoted_backtick_escape",
+      "kind": "unset",
+      "raw": "COMMAND=\"run \\`echo\\`\"",
+      "initial": {"COMMAND": "run \\`echo\\`", "KEEP": "1"},
+      "expected": {"status": "ok", "environment": {"KEEP": "1"}}
+    },
+    {
+      "name": "unset_unquoted_escaped_apostrophe",
+      "kind": "unset",
+      "raw": "NAME=it\\'s",
+      "initial": {"NAME": "it's", "KEEP": "1"},
+      "expected": {"status": "ok", "environment": {"KEEP": "1"}}
+    },
+    {
+      "name": "unset_concatenated_quoted_segments",
+      "kind": "unset",
+      "raw": "NAME=two' 'words",
+      "initial": {"NAME": "two words", "KEEP": "1"},
+      "expected": {"status": "ok", "environment": {"KEEP": "1"}}
+    },
+    {
+      "name": "unset_single_quoted_backslash_is_literal",
+      "kind": "unset",
+      "raw": "NAME='a\\b'",
+      "initial": {"NAME": "a\\b", "KEEP": "1"},
+      "expected": {"status": "ok", "environment": {"KEEP": "1"}}
+    },
+    {
+      "name": "unset_tab_newline_and_cr_separators",
+      "kind": "unset",
+      "raw": "NAME\nKEEP=no\tEXACT=2\rALSO",
+      "initial": {"ALSO": "gone", "EXACT": "2", "KEEP": "yes", "NAME": "old"},
+      "expected": {"status": "ok", "environment": {"KEEP": "yes"}}
+    },
+    {
+      "name": "unset_empty_value_matches",
+      "kind": "unset",
+      "raw": "EMPTY=",
+      "initial": {"EMPTY": "", "KEEP": "1"},
+      "expected": {"status": "ok", "environment": {"KEEP": "1"}}
+    },
+    {
+      "name": "unset_unterminated_single_quote",
+      "kind": "unset",
+      "raw": "NAME='two words",
+      "initial": {"KEEP": "1"},
+      "expected": {"status": "error", "message": "validation error: the unset environment value has an unterminated quote"}
+    },
+    {
+      "name": "unset_unterminated_double_quote",
+      "kind": "unset",
+      "raw": "NAME=\"two words",
+      "initial": {"KEEP": "1"},
+      "expected": {"status": "error", "message": "validation error: the unset environment value has an unterminated quote"}
+    },
+    {
+      "name": "unset_trailing_bare_backslash",
+      "kind": "unset",
+      "raw": "NAME=value\\",
+      "initial": {"KEEP": "1"},
+      "expected": {"status": "error", "message": "validation error: the unset environment value ends with a bare backslash"}
+    }
+  ]
+}

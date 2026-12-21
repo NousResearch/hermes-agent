@@ -834,9 +834,18 @@ class TurnController {
     // fragment), which on every tick discarded everything streamed so far
     // — visible as overlapping coloured text and lost prose under
     // `display.final_response_markdown: render`.
+    const first = !this.bufRef
     this.bufRef += text
 
-    if (getUiState().streaming) {
+    if (!getUiState().streaming) {
+      return
+    }
+
+    // First delta of a turn/segment paints now (one commit with the
+    // endReasoningPhase patch above → Ink's leading-edge frame); later deltas batch.
+    if (first) {
+      this.paintStreaming()
+    } else {
       this.scheduleStreaming()
     }
   }
@@ -1083,20 +1092,19 @@ class TurnController {
       return
     }
 
-    this.streamTimer = setTimeout(() => {
-      this.streamTimer = null
-      const raw = this.bufRef.trimStart()
-      const visible = hasReasoningTag(raw) ? splitReasoning(raw).text : raw
-      patchTurnState({ streaming: boundedLiveRenderText(visible) })
-    }, this.streamDelay)
+    this.streamTimer = setTimeout(() => this.paintStreaming(), this.streamDelay)
   }
 
-  hydrateStreamingText(text: string) {
+  private paintStreaming() {
     this.streamTimer = clear(this.streamTimer)
-    this.bufRef = text
     const raw = this.bufRef.trimStart()
     const visible = hasReasoningTag(raw) ? splitReasoning(raw).text : raw
     patchTurnState({ streaming: boundedLiveRenderText(visible) })
+  }
+
+  hydrateStreamingText(text: string) {
+    this.bufRef = text
+    this.paintStreaming()
   }
 
   startMessage() {

@@ -213,6 +213,21 @@ def _cron_mirror_message(job: dict, text: str) -> str:
     return f"[Cron delivery: {_cron_display_name(job)}]\n{text}"
 
 
+def _try_announce_cron_delivery(job: dict, platform_name: str, chat_id: str, *,
+                                thread_id: Optional[str] = None, user_id: Optional[str] = None,
+                                session_id: Optional[str] = None) -> None:
+    """Best-effort unread/activity/title stamp after a confirmed cron mirror."""
+    try:
+        from gateway.mirror import _find_session_id, announce_delivery
+        sid = (session_id if isinstance(session_id, str) and session_id
+               else _find_session_id(platform_name, str(chat_id), thread_id=thread_id, user_id=user_id))
+        if sid:
+            announce_delivery(sid, _cron_display_name(job))
+    except Exception as e:
+        logger.debug("Job '%s': delivery announce failed for %s:%s: %s",
+                     job.get("id", "?"), platform_name, chat_id, e, exc_info=True)
+
+
 def _maybe_mirror_cron_delivery(
     job: dict, platform_name: str, chat_id: str, mirror_text: str, thread_id: Optional[str] = None,
     user_id: Optional[str] = None, *, enabled: bool = False,
@@ -222,10 +237,7 @@ def _maybe_mirror_cron_delivery(
     ``mirror_to_session`` path as ``send_message``, passing ``user_id`` so user-isolated group
     chats resolve to the scheduling member. All failures swallowed — a successful delivery must
     never be reported failed because the mirror broke."""
-    if not enabled:
-        return
-    text = (mirror_text or "").strip()
-    if not text:
+    if not enabled or not (text := (mirror_text or "").strip()):
         return
     try:
         from gateway.mirror import mirror_to_session
@@ -238,19 +250,13 @@ def _maybe_mirror_cron_delivery(
             platform_name, str(chat_id), _cron_mirror_message(job, text),
             source_label="cron", thread_id=thread_id, user_id=user_id, role="user")
         if ok:
-            logger.info(
-                "Job '%s': mirrored delivery into %s:%s session transcript",
-                job.get("id", "?"), platform_name, chat_id)
+            _try_announce_cron_delivery(job, platform_name, chat_id, thread_id=thread_id, user_id=user_id)
+            logger.info("Job '%s': mirrored delivery into %s:%s session transcript", job.get("id", "?"), platform_name, chat_id)
         else:
-            logger.debug(
-                "Job '%s': delivery mirror skipped for %s:%s "
-                "(no matching gateway session — cold start)",
-                job.get("id", "?"), platform_name, chat_id)
+            logger.debug("Job '%s': delivery mirror skipped for %s:%s (no matching gateway session — cold start)",
+                         job.get("id", "?"), platform_name, chat_id)
     except Exception as e:
-        logger.debug(
-            "Job '%s': delivery mirror failed for %s:%s: %s", job.get("id", "?"), platform_name,
-            chat_id, e,
-        )
+        logger.debug("Job '%s': delivery mirror failed for %s:%s: %s", job.get("id", "?"), platform_name, chat_id, e)
 
 
 # chat_type slot a platform's adapter puts on a NON-DM in-thread reply. Discord (and the default)
@@ -302,27 +308,19 @@ def _seed_cron_session(
         except (ValueError, KeyError):
             platform_enum = None
         if platform_enum is not None:
-            # Discord keys in-thread messages with chat_id == thread_id; Slack/Telegram use the
-            # parent channel.
-            seed_chat_id = (
-                str(thread_id)
-                if discord_keys_on_thread and platform_enum == Platform.DISCORD
-                else str(chat_id)
-            )
+            # Discord keys in-thread messages with chat_id == thread_id; Slack/Telegram use the parent channel.
+            seed_chat_id = str(thread_id) if discord_keys_on_thread and platform_enum == Platform.DISCORD else str(chat_id)
             dest_source = SessionSource(
-                platform=platform_enum, chat_id=seed_chat_id, chat_name=chat_name,
-                chat_type=chat_type,
-                user_id=user_id, user_name=user_name, thread_id=thread_id,
-                scope_id=str(scope_id) if scope_id else None)
-            # Create the row and pass its exact id to the mirror — origin-heuristic rediscovery
-            # bails on populated chats.
-            _entry = session_store.get_or_create_session(dest_source)
-            seeded_session_id = getattr(_entry, "session_id", None)
-    return mirror_to_session(
+                platform=platform_enum, chat_id=seed_chat_id, chat_name=chat_name, chat_type=chat_type,
+                user_id=user_id, user_name=user_name, thread_id=thread_id, scope_id=str(scope_id) if scope_id else None)
+            # Create the row and pass its exact id to the mirror — origin-heuristic rediscovery bails on populated chats.
+            seeded_session_id = getattr(session_store.get_or_create_session(dest_source), "session_id", None)
+    ok = mirror_to_session(
         platform_name, str(chat_id), _cron_mirror_message(job, text),
-        source_label="cron", thread_id=thread_id, user_id=user_id, role="user",
-        session_id=seeded_session_id,
-    )
+        source_label="cron", thread_id=thread_id, user_id=user_id, role="user", session_id=seeded_session_id)
+    if ok:
+        _try_announce_cron_delivery(job, platform_name, chat_id, thread_id=thread_id, user_id=user_id, session_id=seeded_session_id)
+    return ok
 
 
 def _seed_cron_thread_session(

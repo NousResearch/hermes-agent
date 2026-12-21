@@ -68,6 +68,18 @@ it('reopens Settings for cookie cleanup without adopting a replacement', async (
   expect(logins.connected(url, true)).toBe(false)
 })
 
+it('ignores an unused cookie after confirmed native sign-out', async () => {
+  const { logins, deps } = setup()
+  logins.dial(url, 'native')
+  deps.liveCookies.mockResolvedValue(true)
+  const result = await logins.logout(url, deps)
+  const retry = await logins.logout(url, deps)
+  expect(deps.load()).toBeNull()
+  expect(deps.clearCookies).not.toHaveBeenCalled()
+  expect(result.remoteConfirmed).toBe(true)
+  expect([result.connected, retry.connected, logins.connected(url, true)]).toEqual([false, false, false])
+})
+
 it('stops only the selected login before waiting for a gateway reply', async () => {
   const { logins, deps, ended } = setup()
   const id = (base: string) => new URL(logins.dial(base, 'test')).searchParams.get('desktop_login')

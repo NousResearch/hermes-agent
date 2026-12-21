@@ -88,17 +88,19 @@ export class RemoteLogins {
     } else if (fallback && await deps.clearCookies(key)) {
       slot.usedCookie = false
     }
-    const remoteConfirmed = await confirmed
-    const cookies = await deps.liveCookies(key)
-    const saved = this.cache.load(key)
-    const remaining = cookies || !!saved
-    const replaced = remaining && !cloud && (this.slots.get(key) !== slot || Boolean(saved && nativeLoginKey(saved) !== nativeLoginKey(tokens)))
-    // Keep retry available for failed cleanup, not for a login selected only elsewhere.
-    const connected = replaced ? this.slots.has(key) && this.connected(key, cookies) : remaining
-    if (slot && !cloud) {
-      slot.retryCleanup = connected && !replaced
+    const status = (cookies: boolean) => {
+      const saved = this.cache.load(key)
+      const switched = this.slots.get(key) !== slot
+      const remaining = !!saved || (cookies && (cloud || !tokens || slot?.usedCookie || switched))
+      const replaced = remaining && !cloud && (switched || Boolean(saved && nativeLoginKey(saved) !== nativeLoginKey(tokens)))
+      const connected = replaced ? this.slots.has(key) && this.connected(key, cookies) : remaining
+      if (slot && !cloud) {
+        slot.retryCleanup = connected && !replaced
+      }
+      return { connected, replaced }
     }
-    return { ok: true, connected, remoteConfirmed, replaced }
+    const remoteConfirmed = await confirmed
+    return { ok: true, remoteConfirmed, ...status(await deps.liveCookies(key)) }
   }
 }
 

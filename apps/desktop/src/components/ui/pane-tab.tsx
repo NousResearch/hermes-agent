@@ -457,8 +457,7 @@ function useTabStripOverflow(scrollerRef: React.RefObject<HTMLDivElement | null>
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(onResize) : null
     ro?.observe(el)
 
-    const mo =
-      typeof MutationObserver === 'function' ? new MutationObserver(() => scheduleMeasure()) : null
+    const mo = typeof MutationObserver === 'function' ? new MutationObserver(() => scheduleMeasure()) : null
     mo?.observe(el, { childList: true, subtree: true })
 
     return () => {

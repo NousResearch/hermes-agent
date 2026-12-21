@@ -17,14 +17,17 @@ export function backupSource(
   const request = { method: 'POST', path: '/api/ops/backup' }
   const { backendProfile } = resolveProfileApiRequest(profile, request.path, options(profile, request))
   const route = resolve(backendProfile)
-  return routeTransferSource(route && route.kind !== 'ssh' ? { ...route, url: normalizeRemoteBaseUrl(route.url) } : route)
+  return routeTransferSource(
+    route && route.kind !== 'ssh' ? { ...route, url: normalizeRemoteBaseUrl(route.url) } : route
+  )
 }
 
 export function checkTransferBackend(expected: string | undefined, current: ResolvedConnectionDescriptor) {
   if (expected === undefined) {
     return
   }
-  const remote = current.remoteKind === 'ssh' ? { kind: 'ssh', ssh: current.ssh } : { kind: 'remote', url: current.baseUrl }
+  const remote =
+    current.remoteKind === 'ssh' ? { kind: 'ssh', ssh: current.ssh } : { kind: 'remote', url: current.baseUrl }
   checkRouteTransferSource(expected, current.mode === 'local' ? null : remote)
 }
 

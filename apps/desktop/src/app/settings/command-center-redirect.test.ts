@@ -10,9 +10,6 @@ it('sends usage to Settings ▸ Usage', () => {
   expect(commandCenterRedirectTarget('?section=usage')).toBe('/settings?tab=usage')
 })
 
-it.each(['?section=system', '?section=maintenance', '', '?foo=bar'])(
-  'sends %s to Settings ▸ System',
-  search => {
-    expect(commandCenterRedirectTarget(search)).toBe('/settings?tab=system')
-  }
-)
+it.each(['?section=system', '?section=maintenance', '', '?foo=bar'])('sends %s to Settings ▸ System', search => {
+  expect(commandCenterRedirectTarget(search)).toBe('/settings?tab=system')
+})

@@ -127,6 +127,7 @@
     "assistant.approval.boundary.files.unknown",
     "assistant.approval.boundary.filesLabel",
     "assistant.approval.boundary.filesMore",
+    "assistant.approval.boundary.filesMoreReadOnly",
     "assistant.approval.boundary.filesNone",
     "assistant.approval.boundary.hostAccess",
     "assistant.approval.boundary.hostLabel",

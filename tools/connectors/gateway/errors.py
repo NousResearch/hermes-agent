@@ -15,8 +15,10 @@ __all__ = [
     "GatewayNoResponse",
     "GatewayUnavailable",
     "IdempotencyConflict",
+    "SendRefused",
     "ToolGatewayError",
     "parse_gateway_error",
+    "proven_unanswered",
     "render_connection_required",
 ]
 
@@ -45,13 +47,25 @@ class GatewayAuthError(ToolGatewayError):
 
 
 class GatewayNoResponse(ToolGatewayError):
-    """No HTTP response arrived on any attempt of the request (connect, read or timeout failures only).
+    """No HTTP response arrived on any attempt of the request: each failure was a connection or timeout
+    error carrying no response. Any other transport exception is a plain :class:`ToolGatewayError`.
 
     Raised by the client, never by :func:`parse_gateway_error`: an answered error whose body carries
     ``TRANSPORT_ERROR`` is a plain :class:`ToolGatewayError` with a status, not this."""
 
     def __init__(self, message: str, *, code: str = "TRANSPORT_ERROR", retryable: bool = True) -> None:
         super().__init__(message, code=code, retryable=retryable)
+
+
+def proven_unanswered(exc: BaseException) -> bool:
+    """True only for a request no attempt of which got an HTTP response, so it says nothing about the
+    account a call runs as. The error code alone is no proof: an answered body may carry it."""
+    return isinstance(exc, GatewayNoResponse) and exc.status is None and not isinstance(exc, GatewayAuthError)
+
+
+class SendRefused(Exception):
+    """The execute guard refused a transmission (first send, retry, refreshed-bearer resend or legacy
+    fallback): that request never left the client. Files staged for it may already be in storage."""
 
 
 class GatewayUnavailable(ToolGatewayError):

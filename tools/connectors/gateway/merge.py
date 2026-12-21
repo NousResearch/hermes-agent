@@ -128,7 +128,10 @@ def render_remote_entry(planned: PlannedCall, remote: Mapping[str, Any]) -> dict
     family = _opt_str(error.get("family"))
     if family:
         payload["family"] = family
-    return _with_account({"index": planned.position, "name": planned.name, "error": payload}, account)
+    entry = _with_account({"index": planned.position, "name": planned.name, "error": payload}, account)
+    if remote.get("account_unreported"):  # metadata for dispatch, which never renders it
+        entry["account_unreported"] = True
+    return entry
 
 
 def _with_account(entry: dict[str, Any], account: Optional[str]) -> dict[str, Any]:

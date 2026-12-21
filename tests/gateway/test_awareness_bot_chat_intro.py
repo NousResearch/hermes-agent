@@ -285,3 +285,48 @@ async def test_a_compressed_bot_chat_is_posted_to_through_its_logical_chat(autho
         unbind_owner(owner)
         if owner is not authority:
             owner.runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_a_retry_replays_on_the_chat_holding_its_admission_after_the_title_moved(authority, monkeypatch):
+    """A post pins the chat it resolved before anything is admitted. Its admission landed unconfirmed,
+    then the canonical title moved off that chat (moved aside, a fresh Bot Chat to be minted): the retry
+    replays the admission on that chat, never a second message in a new title holder. A post pinned
+    there whose admission never landed follows the Bot Chat as it is now, and is pinned again."""
+    import asyncio
+    import json
+
+    from gateway import session_automation
+    from gateway.session_cron import bind_owner, post_to_bot_chat, unbind_owner
+    from gateway.session_persistence import authority_persistence
+
+    store = authority_persistence(authority)
+    created = []
+
+    async def admit_route_wake(runner, adapter, source, text, kind, metadata, request_id=None):
+        # The admission the owner commits (``route_wake_identity``), replayed when it exists.
+        _row, fresh = store.admissions.admit(epoch=authority.epoch, principal_id='cron', session_id=source.chat_id,
+                                             request_id=json.dumps([kind, 'route', request_id]), payload={'text': text})
+        created.append((source.chat_id, request_id, fresh))
+        return True
+
+    monkeypatch.setattr(session_automation, 'admit_route_wake', admit_route_wake)
+    home = store.scope.profile_dir
+    bind_owner(authority)
+    try:
+        pinned = []
+        error, chat = await asyncio.to_thread(post_to_bot_chat, home, 'alert', 'awareness-post:1', pin=pinned.append)
+        assert error is None and pinned == [chat]
+        assert store.sessions.retitle_canonical_bot_chat(chat, f'Bot Chat (telegram {chat})')
+        again = []
+        error, tip = await asyncio.to_thread(post_to_bot_chat, home, 'alert', 'awareness-post:1',
+                                             target=chat, pin=again.append)
+        assert error is None and tip == chat and again == []
+        assert created == [(chat, 'awareness-post:1', True), (chat, 'awareness-post:1', False)]
+        assert store.sessions.get_by_title('Bot Chat') is None  # no new title holder took the retry
+        error, fresh = await asyncio.to_thread(post_to_bot_chat, home, 'next', 'awareness-post:2',
+                                               target=chat, pin=again.append)
+        assert error is None and fresh != chat and again == [fresh]
+        assert store.sessions.get_by_title('Bot Chat').session_id == fresh
+    finally:
+        unbind_owner(authority)

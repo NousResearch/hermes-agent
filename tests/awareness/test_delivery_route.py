@@ -363,3 +363,30 @@ def test_a_replayed_post_keeps_its_one_inbox_record_and_its_read_state(main_chat
     finally:
         store.close()
     assert len(list_messages(home)) == 2 and main_chat.texts() == ["Prod is down", "Prod is down"]
+
+
+def test_an_unconfirmed_post_is_retried_on_its_first_chat_after_the_title_moved(main_chat):
+    """The admission landed unconfirmed, then the canonical title moved off the Bot Chat (moved aside,
+    so the next delivery mints a new title holder) before the retry: the retry still goes to the chat
+    it was admitted on and is replayed there, never a second message in the new title holder; the
+    waiting row clears and its Inbox row points at the original chat, which carries the awareness mark."""
+    from cron.inbox_messages import list_messages
+    from hermes_constants import get_hermes_home
+
+    from awareness import posts
+    from awareness.pipeline import flush_posts
+    from awareness.session import carries_awareness_data, open_store
+
+    main_chat.lose_reply = True
+    store = open_store()
+    try:
+        flush_posts(store, [Post("Prod is down", "Prod is down", "From Gmail")])
+        [(first, _)] = main_chat.posts
+        assert store.sessions.retitle_canonical_bot_chat(first, f"Bot Chat (telegram {first})")
+        flush_posts(store)
+        [record] = list_messages(get_hermes_home().resolve())
+        assert record.session_id == first and carries_awareness_data(store, first)
+    finally:
+        store.close()
+    assert posts.waiting_count() == 0 and main_chat.posts == [(first, "Prod is down")]
+    assert main_chat.chats == {first}  # no new Bot Chat minted for the retry

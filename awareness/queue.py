@@ -258,6 +258,22 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
              value      TEXT NOT NULL,
              updated_at TEXT NOT NULL
            )""")
+    # The chat a waiting post was first sent to (its logical id), set before its admission: every retry
+    # goes to that chat, so an admission that landed unconfirmed is replayed, never doubled elsewhere.
+    add_column_if_missing(conn, "awareness_posts", "chat_id", "chat_id TEXT NOT NULL DEFAULT ''")
+
+
+def post_target(post_id: str) -> str:
+    """The chat waiting post ``post_id`` was pinned to ('' when none yet, or no such row)."""
+    with transaction() as conn:
+        row = conn.execute("SELECT chat_id FROM awareness_posts WHERE post_id = ?", (post_id,)).fetchone()
+    return str(row[0] or "") if row is not None else ""
+
+
+def pin_post_target(post_id: str, chat_id: str) -> None:
+    """Pin waiting post ``post_id`` to ``chat_id`` (committed before the post is admitted there)."""
+    with transaction() as conn:
+        conn.execute("UPDATE awareness_posts SET chat_id = ? WHERE post_id = ?", (chat_id, post_id))
 
 
 @contextmanager

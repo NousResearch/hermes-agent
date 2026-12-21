@@ -488,13 +488,15 @@ def run_scoped_py_guards(
     """Run path-scoped Python guards on ``files`` with one shared ``RepoIndex``."""
     root = root.resolve()
     existing = sorted({f.replace("\\", "/") for f in files if (root / f).is_file()})
-    if not existing or not names:
-        return {name: (0, "") for name in names}
     index = RepoIndex(root)
     results: dict[str, tuple[int, str]] = {}
     for name in names:
         fn = _SCOPED_PY_GUARDS.get(name)
         script_rel = SCOPED_PY_GUARD_SCRIPTS.get(name)
+        # shims judges its generated files and strays whatever changed (a deletion, an asset).
+        if not existing and name != "shims":
+            results[name] = (0, "")
+            continue
         if fn is None or script_rel is None or not (root / script_rel).is_file():
             results[name] = (0, "")
             continue

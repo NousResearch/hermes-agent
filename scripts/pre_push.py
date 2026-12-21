@@ -289,7 +289,7 @@ def _needs_strict_clean(repo: Path, changed: list[str]) -> bool:
         return True
     existing_sorted = sorted(p for p in changed if (repo / p).is_file())
     py_files = [p for p in existing_sorted if p.endswith(".py")]
-    full_triggers = _full_guard_triggers(changed, py_files, existing_sorted)
+    full_triggers = _full_guard_triggers(changed, py_files, existing_sorted, repo)
     extra_full = [name for name, triggered in full_triggers.items() if triggered and name != "shebangs"]
     guards = _select_fast_guards(changed, full_shebangs=full_triggers["shebangs"], extra_full=extra_full)
     return bool(_DISK_WALKING_FULL_GUARDS.intersection(guards))
@@ -378,7 +378,7 @@ def _plan_scoped_guard_jobs(
         )
 
     footgun_script = repo / "scripts/check-windows-footguns.py"
-    footgun_files = _footgun_py_files(py_files)
+    footgun_files = _footgun_py_files(existing_sorted)
     if footgun_files and not full_triggers["footguns"] and footgun_script.is_file():
         jobs.append(
             CheckJob(
@@ -405,7 +405,8 @@ def _plan_scoped_guard_jobs(
         for name, script_rel in SCOPED_PY_GUARD_SCRIPTS.items()
         if not full_triggers[name] and (repo / script_rel).is_file()
     ]
-    if py_files and scoped_names and runner.is_file():
+    # shims runs on any diff: its generated files and strays change without a .py (deletions, assets).
+    if scoped_names and (py_files or "shims" in scoped_names) and runner.is_file():
         jobs.append(
             CheckJob(
                 f"py guards ({','.join(scoped_names)})",
@@ -499,7 +500,7 @@ def plan_checks(
     existing_sorted = sorted(p for p in changed if (repo / p).is_file())
     existing_set = set(existing_sorted)
     py_files = [p for p in existing_sorted if p.endswith(".py")]
-    full_triggers = _full_guard_triggers(changed, py_files, existing_sorted)
+    full_triggers = _full_guard_triggers(changed, py_files, existing_sorted, repo)
 
     jobs: list[CheckJob] = []
     if py_files:

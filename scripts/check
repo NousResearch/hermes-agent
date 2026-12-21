@@ -271,7 +271,7 @@ def _scoped_jobs(names: list[str], base: str | None, head: str | None, root: Pat
     changed = _changed_paths(scope_base, head, root, env)
     existing = [p for p in changed if (root / p).is_file()]
     py = [p for p in existing if p.endswith(".py")]
-    triggers = scope.full_guard_triggers(changed, py, existing)
+    triggers = scope.full_guard_triggers(changed, py, existing, root)
     whole = {*scope.select_fast_guards(changed, full_shebangs=triggers["shebangs"],
                                        extra_full=[n for n, hit in triggers.items() if hit]),
              *_WHOLE_IN_CHANGED_SCOPE}
@@ -281,19 +281,25 @@ def _scoped_jobs(names: list[str], base: str | None, head: str | None, root: Pat
     if "ty" in jobs:
         jobs["ty"].argv.append("--changed")
     files_for = {
-        "footguns": scope.footgun_py_files(py),
+        "footguns": scope.footgun_py_files(existing),
         "detached-spawns": scope.detached_spawn_py_files(py),
         "dotenv-readers": scope.dotenv_py_files(py),
         "shebangs": existing,
-        "ruff": py,
+        "ruff": [p for p in existing if p.endswith(scope.RUFF_SUFFIXES)],
         **dict.fromkeys(SCOPED_PY_GUARD_SCRIPTS, py),
     }
     for name in names:
         if name in jobs:
             continue
         files = files_for.get(name)
-        if name in ("no-tmp", "line-endings"):  # diff mode of their own, guard edits fail open to whole
-            argv = [sys.executable, *_GUARDS[name], "--base", scope_base]
+        if name in ("no-tmp", "line-endings") and changed:
+            # The diff's paths, not their own `git diff BASE HEAD`: the judged tree may be a working
+            # tree, an index or a snapshot. A guard or .gitattributes edit still fails open to whole.
+            too_many = len(changed) > scope.PATH_ARG_LIMIT
+            argv = [sys.executable, *_GUARDS[name], *([] if too_many else ["--base", scope_base, "--", *changed])]
+        elif name == "shims" and changed:  # generated files and strays are judged on every diff
+            argv = [sys.executable, "scripts/code_health/guard_runner.py", "--root", str(root), "--only", name,
+                    "--", *py]
         elif not files:
             continue
         elif name == "ruff":

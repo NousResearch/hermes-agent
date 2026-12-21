@@ -805,8 +805,12 @@ def _changed_ty_targets(repo: Path, changes: list[gitio.Change], head: str | Non
     return None if len(targets) > _CHANGED_SCAN_LIMIT else targets
 
 
-# An import statement: `from MOD import NAMES` (NAMES parenthesized over lines or not) or `import MODS`.
-_IMPORT_STMT = re.compile(r"^[ \t]*(?:from[ \t]+([\w.]+)[ \t]+import[ \t]*(\([^)]*\)|[^\n]*)|import[ \t]+([^\n]*))", re.MULTILINE)
+# An import statement, at a line start or after `:`/`;` (`if TYPE_CHECKING: from .b import X`):
+# `from MOD import NAMES` (NAMES parenthesized over lines or not) or `import MODS`.
+_IMPORT_STMT = re.compile(
+    r"(?:^|[:;])[ \t]*(?:from[ \t]+([\w.]+)[ \t]+import[ \t]*(\([^)]*\)|[^\n]*)|import[ \t]+([^\n]*))", re.MULTILINE
+)
+_COMMENT = re.compile(r"#[^\n]*")
 
 
 def _imports_any(path: Path, leaves: set[str]) -> bool:
@@ -814,6 +818,9 @@ def _imports_any(path: Path, leaves: set[str]) -> bool:
         text = path.read_text(encoding="utf-8-sig", errors="replace").replace("\\\n", " ")
     except OSError:
         return True  # unreadable: keep it, a needless scan is the safe side
+    # Comments go first: a `)` in one would end a parenthesized name list early. Stripping a `#`
+    # inside a string literal can only add matches, never hide an import.
+    text = _COMMENT.sub("", text)
     return any(leaves.intersection(re.findall(r"\w+", " ".join(filter(None, m.groups()))))
                for m in _IMPORT_STMT.finditer(text))
 

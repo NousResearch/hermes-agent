@@ -3,8 +3,8 @@
 A base commit never changes, so what the engine measures there (each file's ``FileMeasure``, the
 tree's ``HERMES_*`` names) depends only on the commit, the engine and the context the head adds.
 The cache lives in the clone's git directory (``hermes-check-cache/<base sha>/``), shared by every
-worktree and removed with the clone; ``HERMES_CHECK_CACHE_DIR`` moves it. The newest few base
-commits are kept. Anything unreadable is a miss: the cache can make a run faster, never different.
+worktree and removed with the clone; ``HERMES_CHECK_CACHE_DIR`` moves it (to a
+``hermes-check-cache/`` directory inside it). The newest few base commits are kept. Anything unreadable is a miss: the cache can make a run faster, never different.
 """
 
 from __future__ import annotations
@@ -12,7 +12,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
+import sys
 import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterable
@@ -22,6 +24,7 @@ from scripts.code_health import gitio
 from scripts.code_health.model import FileMeasure, Hit, Unit
 
 _SCHEMA = 1
+_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _KEEP_BASES = 8
 _ENGINE_DIR = Path(__file__).resolve().parent
 # Inputs besides the engine's own code that change what it measures in a file.
@@ -32,7 +35,7 @@ def cache_dir(repo: Path, base_sha: str) -> Path | None:
     """``<root>/<base sha>``, or None when there is no git directory to keep it in."""
     root_env = os.environ.get("HERMES_CHECK_CACHE_DIR")
     if root_env:
-        root = Path(root_env)
+        root = Path(root_env) / "hermes-check-cache"
     else:
         common = gitio.git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False).strip()
         if not common:
@@ -52,7 +55,8 @@ def _digest(parts: Iterable[str | bytes]) -> str:
 
 def engine_digest(repo: Path, extra: Iterable[str] = ()) -> str:
     """Everything that decides a measurement besides the file: engine code, policy, tool pins."""
-    parts: list[str | bytes] = [str(_SCHEMA), *extra]
+    # The interpreter too: Python's AST dump, which body hashes are taken from, differs by version.
+    parts: list[str | bytes] = [str(_SCHEMA), sys.implementation.name, sys.version, *extra]
     for path in sorted((*_ENGINE_DIR.glob("*.py"), *_ENGINE_DIR.glob("*.mjs"),
                         *(repo / "hermes_agent/compat").glob("*.py"))):
         parts += [path.name, path.read_bytes()]
@@ -85,7 +89,7 @@ def _prune(base_dir: Path) -> None:
     """Keep the newest ``_KEEP_BASES`` base commits (by last use)."""
     try:
         os.utime(base_dir)
-        siblings = sorted((d for d in base_dir.parent.iterdir() if d.is_dir()),
+        siblings = sorted((d for d in base_dir.parent.iterdir() if d.is_dir() and _SHA.fullmatch(d.name)),
                           key=lambda d: d.stat().st_mtime, reverse=True)
     except OSError:
         return

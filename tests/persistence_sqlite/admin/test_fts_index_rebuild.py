@@ -6,6 +6,7 @@ external-content one. Each store is built here and damaged on purpose."""
 from __future__ import annotations
 
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -302,6 +303,43 @@ def test_a_file_other_than_the_checked_one_is_refused(tmp_path):
         SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes(expected_identity=(0, 0))
 
     assert quick_check(path) == [LEGACY_FINDING]
+
+
+def test_an_old_optimizer_cannot_finish_a_new_rebuild(tmp_path, monkeypatch):
+    path = legacy_store(tmp_path / "state.db", rows=1800)
+    admin = SQLiteStoreAdmin(path, read_only=False)
+    optimizer = maintenance._FtsStorageOptimizer
+    finish = optimizer._fts_rebuild_finish
+    attempted = []
+
+    def before_finish(self):
+        # A stale finish would clear the new markers after indexing only the last 1000 messages.
+        monkeypatch.setattr(optimizer, "_fts_rebuild_finish", finish)
+        damage_index_blob(path)
+        with pytest.raises(StoreContention):
+            worker.submit(admin.rebuild_fts_indexes).result(timeout=10)
+        attempted.append("repair")
+        finish(self)
+
+    def during_repair(info):
+        if info["phase"] == "backfill" and info["indexed"] == 0:
+            result = worker.submit(admin.optimize_fts_storage, vacuum=False).result(timeout=10)
+            assert not result["ok"]
+            attempted.append("optimize")
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        monkeypatch.setattr(optimizer, "_fts_rebuild_finish", before_finish)
+        assert admin.optimize_fts_storage(vacuum=False)["ok"]
+        assert admin.rebuild_fts_indexes(progress_cb=during_repair)["ok"]
+
+    assert attempted == ["repair", "optimize"]
+    with connect(path) as conn:
+        expected = conn.execute("SELECT id FROM messages WHERE content LIKE '%zebra%' ORDER BY id").fetchall()
+        assert len(expected) == 1800
+        for table in ("messages_fts", "messages_fts_trigram"):
+            found = conn.execute(f"SELECT rowid FROM {table} WHERE {table} MATCH 'zebra' ORDER BY rowid").fetchall()
+            assert found == expected
+    assert leftovers(path) == []
 
 
 def test_a_resume_with_nothing_left_only_clears_the_mark(tmp_path):

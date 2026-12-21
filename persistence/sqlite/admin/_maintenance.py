@@ -784,7 +784,10 @@ class MaintenanceAdmin(AdminFile):
     def optimize_fts_storage(
         self, *, progress_cb: Optional[Callable[[dict[str, Any]], None]] = None, vacuum: bool = True,
     ) -> dict[str, Any]:
-        with self._reader() as holder:
+        # A finish from an older run must never clear a fresh repair's backfill markers.
+        with self._reader() as holder, fts_rebuild_admission(holder.db_path, timeout_seconds=0) as admitted:
+            if not admitted:
+                return {"ok": False, "reason": "fts_rebuild_busy"}
             return _FtsStorageOptimizer(holder).optimize_fts_storage(progress_cb=progress_cb, vacuum=vacuum)
 
     def fts_rebuild_interrupted(self) -> bool:
@@ -811,7 +814,7 @@ class MaintenanceAdmin(AdminFile):
             stat = os.stat(holder.db_path)
             if expected_identity is not None and (stat.st_dev, stat.st_ino) != tuple(expected_identity):
                 raise StoreReplaced(f"{holder.db_path} is not the file that was checked")
-            with fts_rebuild_admission(holder.db_path) as admitted:
+            with fts_rebuild_admission(holder.db_path, timeout_seconds=0) as admitted:
                 if not admitted:
                     raise StoreContention(
                         f"another process holds the search index rebuild authority for {self.db_path}")

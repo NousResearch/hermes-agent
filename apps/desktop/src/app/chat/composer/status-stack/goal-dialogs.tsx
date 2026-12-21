@@ -165,14 +165,12 @@ function useOwnedDrafts(owner: GoalDialogOwner): { drafts?: GoalDialogDrafts; pr
 interface GoalBinding {
   ownerKey: string
   runtimeId: string
+  missing: boolean
+  revision?: string
 }
 
 /** What the owner said when this host last read it, fresh, over the live link. */
-interface OwnerRead {
-  binding: GoalBinding
-  goal: null | SessionControlGoal
-  failed: boolean
-}
+type OwnerRead = null | SessionControlGoal
 
 /** Automatic re-reads after a failed one (1 s, 2 s, 4 s); the dialog's Retry is the manual path. */
 const OWNER_READ_RETRIES = 3
@@ -184,45 +182,56 @@ const OWNER_READ_RETRIES = 3
  * own, whenever the shared entry applies a NEW snapshot (a successful refresh elsewhere: still only
  * a trigger, the answer comes from a fresh read), and on demand.
  */
-function useFreshOwnerRead(epoch: GoalBinding | null, revision?: string) {
-  const [read, setRead] = useState<null | OwnerRead>(null)
-  const [retry, setRetry] = useState({ epoch, manual: 0, n: 0 })
-  const attempt = retry.epoch === epoch ? retry : { epoch, manual: 0, n: 0 }
+function useFreshOwnerRead(epoch: GoalBinding | null) {
+  // Undefined means awaiting the first read. Null means unavailable, not a confirmed clear.
+  const [read, setRead] = useState<{ epoch: typeof epoch; goal: OwnerRead }>()
+  const [request, setRequest] = useState<{ epoch: typeof epoch; delayed: boolean }>()
 
   useEffect(() => {
     if (!epoch) {
       return
     }
 
+    const { runtimeId } = epoch
     let live = true
     let timer: ReturnType<typeof setTimeout> | undefined
-
-    readFreshSessionControl(epoch.runtimeId).then(
-      snapshot => live && setRead({ binding: epoch, failed: false, goal: snapshot.goal ?? null }),
-      () => {
-        if (!live) {
-          return
-        }
-
-        setRead({ binding: epoch, failed: true, goal: null })
-
-        if (attempt.n < OWNER_READ_RETRIES) {
-          timer = setTimeout(() => setRetry({ ...attempt, n: attempt.n + 1 }), 1000 * 2 ** attempt.n)
-        }
+    const refresh = async (n: number) => {
+      const goal = await readFreshSessionControl(runtimeId).then(
+        snapshot => snapshot.goal ?? null,
+        () => null
+      )
+      if (!live) {
+        return
       }
-    )
+
+      setRead({ epoch, goal })
+      if (!goal && n < OWNER_READ_RETRIES) {
+        timer = setTimeout(() => void refresh(n + 1), 1000 * 2 ** n)
+      }
+    }
+
+    if (request?.epoch === epoch && request.delayed) {
+      timer = setTimeout(() => void refresh(1), 1000)
+    } else {
+      void refresh(0)
+    }
 
     return () => {
       live = false
       clearTimeout(timer)
     }
-    // `attempt` is fully named by epoch, n and manual.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [epoch, attempt.n, attempt.manual, revision])
+  }, [epoch, request])
 
   return {
-    read: read?.binding === epoch ? read : null,
-    retry: () => setRetry({ epoch, manual: attempt.manual + 1, n: 0 })
+    read: read?.epoch === epoch ? read.goal : undefined,
+    retry: () => setRequest({ epoch, delayed: false }),
+    // Never retry the mutation. A missing pre-write read starts the same bounded read-only recovery.
+    reportPrewrite: (goal: OwnerRead) => {
+      setRead({ epoch, goal })
+      if (!goal) {
+        setRequest({ epoch, delayed: true })
+      }
+    }
   }
 }
 
@@ -238,7 +247,7 @@ export function isSameGoalRound(goal: null | SessionControlGoal | undefined, rou
 
 interface Readiness {
   linkOpen: boolean
-  read: null | OwnerRead
+  read: OwnerRead | undefined
   runtimeId: null | string
   live: null | SessionControlGoal | undefined
 }
@@ -250,15 +259,15 @@ function saveBlocker({ linkOpen, live, read, runtimeId }: Readiness, round: Goal
   }
 
   // The live entry tracks events after the read: a goal replaced since then is caught here too.
-  if (live !== undefined && !isSameGoalRound(live, round)) {
+  if (live && !isSameGoalRound(live, round)) {
     return ctrl.goalChangedReopen
   }
 
-  if (!read || read.failed) {
+  if (!read) {
     return paused
   }
 
-  return isSameGoalRound(read.goal, round) ? null : ctrl.goalChangedReopen
+  return isSameGoalRound(read, round) ? null : ctrl.goalChangedReopen
 }
 
 type GuardField = 'expected_created_at' | 'expected_title'
@@ -293,6 +302,7 @@ function refusedGuardField(error: unknown, field: GuardField): boolean {
 }
 
 interface Commit {
+  reportPrewrite: (goal: OwnerRead) => void
   action: 'goal.edit' | 'subgoal.add'
   draftId: string
   /** The draft's exact text when Save was clicked: finishing never removes newer typing. */
@@ -347,6 +357,11 @@ async function commitGoalDialog(runtimeId: string, stillBound: () => boolean, c:
       throw new Error('This dialog changed while saving. Review it and save again.')
     }
 
+    if (!snapshot.goal || snapshot.goal.status === 'done') {
+      c.reportPrewrite(snapshot.goal ?? null)
+      return
+    }
+
     if (!isSameGoalRound(snapshot.goal, c.round)) {
       throw new Error('Goal changed. Reopen the editor to see the current goal.')
     }
@@ -374,7 +389,8 @@ async function commitGoalDialog(runtimeId: string, stillBound: () => boolean, c:
  * card disappears whenever the chat's runtime is unbound (a dropped connection, a cold resume) and
  * returns under a new runtime id; these dialogs stay mounted, focused and editable the whole time,
  * and only an explicit Save, after a fresh read of the reconnected owner shows the same goal round,
- * writes anything. A fresh read showing the goal cleared or finished takes its dialogs with it.
+ * writes anything. Only an explicit terminal state ends a dialog: a cleared goal and a compression
+ * tip whose goal hasn't arrived yet both read as null.
  */
 export function GoalDialogsHost({ ownerRouteKey, runtimeId, storedSessionId }: GoalDialogsHostProps) {
   const { t } = useI18n()
@@ -385,9 +401,13 @@ export function GoalDialogsHost({ ownerRouteKey, runtimeId, storedSessionId }: G
   const entry = useSessionValue($sessionControlBySession, runtimeId)
   const linkOpen = useMachineLinkOpen(owner.connectionId)
   const active = presenting && Boolean(drafts) && linkOpen
+  // Invalidate in-flight Save checks too: a result predating a newly empty card cannot
+  // authorize a write. A later owner read can recover while the cache is still empty.
+  const missing = entry?.snapshot?.goal === null
+  const revision = entry?.snapshot?.revision
   const binding = useMemo(
-    () => (active && ownerKey && runtimeId ? { ownerKey, runtimeId } : null),
-    [active, ownerKey, runtimeId]
+    () => (active && ownerKey && runtimeId ? { ownerKey, runtimeId, missing, revision } : null),
+    [active, ownerKey, runtimeId, missing, revision]
   )
   const current = useRef(binding)
   useLayoutEffect(() => {
@@ -397,11 +417,11 @@ export function GoalDialogsHost({ ownerRouteKey, runtimeId, storedSessionId }: G
       current.current = null
     }
   }, [binding])
-  const { read, retry } = useFreshOwnerRead(binding, entry?.snapshot?.revision)
+  const { read, retry, reportPrewrite } = useFreshOwnerRead(binding)
   const pending = Boolean(entry?.pendingAction)
   const edit = drafts?.edit
   const criterion = drafts?.criterion
-  const ended = presenting && read !== null && !read.failed && (!read.goal || read.goal.status === 'done')
+  const ended = presenting && read?.status === 'done'
 
   useEffect(() => {
     if (ended) {
@@ -417,12 +437,13 @@ export function GoalDialogsHost({ ownerRouteKey, runtimeId, storedSessionId }: G
   const readiness: Readiness = { linkOpen, live: entry?.snapshot?.goal, read, runtimeId }
   const blocker = (round: GoalRound) => saveBlocker(readiness, round, ctrl, t.desktop.chatUpdatesPaused)
   // The manual path: a read that failed (and is not being retried on its own any more) can be redone.
-  const onRetry = linkOpen && read?.failed ? retry : undefined
+  const onRetry = linkOpen && read === null ? retry : undefined
 
   const save =
     (slot: GoalDialogSlot, action: Commit['action'], draft: { id: string; round: GoalRound }) => (text: string) =>
       commitGoalDialog(runtimeId ?? '', () => binding !== null && current.current === binding, {
         action,
+        reportPrewrite,
         draftId: draft.id,
         raw: goalDialogDraftById(slot, draft.id)?.text ?? text,
         round: draft.round,

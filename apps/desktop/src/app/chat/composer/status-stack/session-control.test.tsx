@@ -311,7 +311,12 @@ describe('ComposerStatusStack session-control UI', () => {
     const owner = { connectionId: 'mini', profile: 'research' }
     const resumeSession = vi.fn(async () => undefined)
     const search = '?connection=mini&profile=research'
-    function Chat({ cached, offline, route, runtime }: {
+    function Chat({
+      cached,
+      offline,
+      route,
+      runtime
+    }: {
       cached?: string
       offline?: boolean
       route: string
@@ -332,7 +337,9 @@ describe('ComposerStatusStack session-control UI', () => {
         resumeFailedSessionId: null,
         resumeSession,
         routedSessionId: settings ? null : route,
-        runtimeIdByStoredSessionIdRef: { current: new Map([[cached ?? selected, route === 'other' ? 'other-rt' : SID]]) },
+        runtimeIdByStoredSessionIdRef: {
+          current: new Map([[cached ?? selected, route === 'other' ? 'other-rt' : SID]])
+        },
         selectedStoredSessionId: selected,
         selectedStoredSessionIdRef: { current: selected },
         sessionResumeRequest: $sessionResumeRequest.get(),
@@ -1403,7 +1410,7 @@ describe('ComposerStatusStack session-control UI', () => {
     first.unmount()
   })
 
-  it('keeps the open editor through compression and drops it once a fresh read shows the goal cleared', async () => {
+  it('keeps the open editor through compression and missing reads until the owner reports done', async () => {
     $selectedStoredSessionId.set('tip-1')
     $sessionControlBySession.set({ 'rt-1': mockEntry() })
     render(stackAt('rt-1'))
@@ -1419,12 +1426,81 @@ describe('ComposerStatusStack session-control UI', () => {
     act(() => $sessions.set([]))
     expect(screen.getByRole('textbox')).toBe(editor)
 
-    // A cached snapshot saying "no goal" is not enough; a fresh read after reconnect is.
+    // A continuation can be readable before its goal is. Even a fresh null is not proof of clear.
+    await waitFor(() => expect(saveButton().disabled).toBe(false))
+    editor.setSelectionRange(2, 7)
+    fireEvent.select(editor)
     act(() => $sessionControlBySession.set({ 'rt-1': mockEntry({ snapshot: sampleSnapshot({ goal: null }) }) }))
     expect(screen.getByRole('textbox')).toBe(editor)
     act(() => $gatewayState.set('closed'))
     act(() => $gatewayState.set('open'))
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    expect(saveButton().disabled).toBe(true)
+    expect(screen.getByRole('textbox')).toBe(editor)
+    expect(editor.ownerDocument.activeElement).toBe(editor)
+    expect([editor.selectionStart, editor.selectionEnd]).toEqual([2, 7])
+    expect(editor.value).toBe('Unsaved wording')
+    mockReadFresh.mockResolvedValueOnce(sampleSnapshot({ goal: sampleGoal({ status: 'paused' }) }))
+    fireEvent.click(retry)
+    await waitFor(() => expect(saveButton().disabled).toBe(false))
+    expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+
+    mockReadFresh.mockResolvedValueOnce(sampleSnapshot({ goal: sampleGoal({ status: 'done' }) }))
+    fireEvent.click(saveButton())
     await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull())
     expect($goalDialogDrafts.get()).toEqual({})
+    expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+  })
+
+  it('does not let an older Save read override a newly missing goal on the same runtime', async () => {
+    const entry = goalEntry('Ship it')
+    $sessionControlBySession.set({ [SID]: entry })
+    renderStack()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Keep this draft' } })
+    await waitFor(() => expect(saveButton().disabled).toBe(false))
+    let resolve!: (snapshot: SessionControlSnapshot) => void
+    mockReadFresh.mockReturnValueOnce(new Promise<SessionControlSnapshot>(done => (resolve = done)))
+    fireEvent.click(saveButton())
+    act(() => $sessionControlBySession.set({ [SID]: mockEntry({ snapshot: sampleSnapshot({ goal: null }) }) }))
+    await screen.findByRole('button', { name: 'Retry' })
+    await act(async () => resolve(entry.snapshot!))
+    expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+    expect(saveButton().disabled).toBe(true)
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Keep this draft')
+  })
+
+  it.each(['Save', 'Add'])('a null prewrite read blocks %s and retries only the read, with a limit', async label => {
+    $sessionControlBySession.set({ [SID]: goalEntry('Ship it') })
+    renderStack()
+    if (label === 'Add') {
+      fireEvent.click(screen.getByRole('button', { name: /goal active/i }))
+    }
+    fireEvent.click(screen.getByRole('button', { name: label === 'Add' ? 'Add criterion' : 'Edit goal' }))
+    const editor = screen.getByRole<HTMLTextAreaElement>('textbox')
+    fireEvent.change(editor, { target: { value: 'Keep this draft' } })
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: label })
+    await waitFor(() => expect(submit.disabled).toBe(false))
+    mockReadFresh.mockClear().mockResolvedValue(sampleSnapshot({ goal: null }))
+    vi.useFakeTimers()
+    try {
+      await act(async () => fireEvent.click(submit))
+      expect(submit.disabled).toBe(true)
+      expect(mockReadFresh).toHaveBeenCalledTimes(1)
+      await act(async () => vi.advanceTimersByTimeAsync(1000))
+      await act(async () => vi.advanceTimersByTimeAsync(2000))
+      await act(async () => vi.advanceTimersByTimeAsync(4000))
+      await act(async () => vi.advanceTimersByTimeAsync(60000))
+      expect(mockReadFresh).toHaveBeenCalledTimes(4)
+      expect(screen.getByRole('textbox')).toBe(editor)
+      expect(editor.value).toBe('Keep this draft')
+      mockReadFresh.mockResolvedValueOnce(goalEntry('Ship it', 200).snapshot)
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Retry' })))
+      expect(submit.disabled).toBe(true)
+      expect(screen.getByText(/goal changed since you opened this/i)).toBeTruthy()
+      expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

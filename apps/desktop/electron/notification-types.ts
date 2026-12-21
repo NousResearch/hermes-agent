@@ -1,6 +1,8 @@
 export interface HermesNotification {
   title?: string
   body?: string
+  /** Only an explicit false suppresses the macOS Dock bounce, never the notification. */
+  dockBounce?: boolean
   silent?: boolean
   kind?: string
   sessionId?: string

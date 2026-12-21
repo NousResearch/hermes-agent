@@ -50,6 +50,17 @@ sys.meta_path.insert(0, _CompatFinder(_COMPAT_MOVES, strict=True))
 # importing it in its own process.
 from tests._fixtures.import_hooks import when_imported
 
+
+def _product_layer_loaded() -> bool:
+    """Whether this process already loaded the provider layer (any agent/gateway code does).
+
+    Such a process keeps the eager imports the fixtures below always made: importing
+    ``agent.moa_loop`` runs provider discovery under the current test's clean home before any test
+    body, and later tests (and ``sys.modules`` mock windows) rely on what it loaded. A leaf test file
+    that never loaded it skips them; its fixtures patch through ``when_imported`` instead.
+    """
+    return "providers" in sys.modules
+
 # Every test file runs in its own process, and in a checkout without an install stamp
 # get_version_info() shells out to git 7 times (~0.55 s per process in a large local
 # clone; a whole local suite run spent ~48 CPU-minutes there). Seed the shape a shallow
@@ -475,6 +486,12 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     # 5. Reset plugin singleton so tests don't leak plugins from
     #    ~/.hermes/plugins/ (which, per step 3, is now empty — but the
     #    singleton might still be cached from a previous test).
+    if _product_layer_loaded():
+        try:
+            import hermes_cli.plugins
+        except Exception:
+            pass
+
     def _reset_plugin_managers(plugins_mod):
         try:
             monkeypatch.setattr(plugins_mod, "_plugin_manager", None)
@@ -552,6 +569,11 @@ def _neutralize_kanban_memory_guard(request, monkeypatch):
     """
     if request.node.get_closest_marker("real_memory_guard"):
         return
+    if _product_layer_loaded():
+        try:
+            from hermes_cli import kanban_db_dispatch
+        except Exception:
+            return
     when_imported(monkeypatch, "hermes_cli.kanban_db_dispatch",
                   lambda kbd: monkeypatch.setattr(kbd, "_system_memory_sample", dict, raising=False))
 
@@ -1590,6 +1612,14 @@ def _audio_playback_guard(request, monkeypatch):
     def _blocked_play_audio_file(path, *args, **kwargs):
         return False
 
+    if _product_layer_loaded():
+        try:
+            import hermes_cli.voice
+        except Exception:
+            # Optional audio deps missing — nothing importable to speak with.
+            yield
+            return
+
     # An import that fails (optional audio deps missing) never reaches this: nothing to speak with.
     def _silence(_voice):
         if hasattr(_voice, "speak_text"):
@@ -1702,6 +1732,11 @@ def _isolate_computer_use_approval_state(monkeypatch):
     seen: list = []
     when_imported(monkeypatch, "tools.computer_use.tool", seen.append)
     yield
+    if _product_layer_loaded():
+        try:
+            import tools.computer_use.tool
+        except Exception:
+            pass
     current = getattr(sys.modules.get("tools.computer_use"), "tool", None)
     for _cu_tool in {id(mod): mod for mod in (*seen, current) if mod is not None}.values():
         try:
@@ -1751,6 +1786,8 @@ def _moa_caches_isolated(monkeypatch):
     """
     # A module first imported mid-test starts with empty caches; it is cleared after the test like
     # one imported before it (every real module object the test had, even if a stub replaced it).
+    if _product_layer_loaded():
+        import agent.moa_loop
     seen: list = []
     when_imported(monkeypatch, "agent.moa_loop", seen.append)
 

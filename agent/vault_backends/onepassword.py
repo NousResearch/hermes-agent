@@ -19,13 +19,19 @@ from typing import Dict, List, Optional
 
 from agent.secret_sources.base import run_cli
 from agent.secret_sources.onepassword import _OP_ENV_ALLOWLIST, _scrub, find_op
-from agent.vault_backends.base import LoginBackend, UnlockRequired, run_with_stdin_secret
+from agent.vault_backends.base import LoginBackend, ManagerApprovalPending, UnlockRequired, run_with_stdin_secret
 from agent.vault_backends import unlock as _unlock
 from agent.vault_store import VaultItemMeta, normalize_origin
 
 logger = logging.getLogger(__name__)
 
 _TIMEOUT = 30.0
+_APP_AUTH_TIMEOUT = 90.0  # the user may need a moment to answer the 1Password app's approval prompt
+_APP_AUTH_TIMED_OUT = "op signin timed out waiting for the 1Password app"
+# op's errors when the desktop app owns auth but did not approve (dismissed, denied, app locked/unreachable).
+_APP_AUTH_ERRORS = ("authorization", "authorize", "desktop app", "1password app", "dismissed", "denied")
+_APPROVE_IN_APP = ("1Password did not approve the request. Approve Hermes in the 1Password app "
+                   "(unlock the app first if it is locked), then try again.")
 
 
 class OnePasswordLoginBackend(LoginBackend):
@@ -83,14 +89,47 @@ class OnePasswordLoginBackend(LoginBackend):
             cmd += ["--account", account]
         proc = run_with_stdin_secret(cmd, env=self._env(None), secret=master_password, timeout=_TIMEOUT, label="op")
         token = (proc.stdout or "").strip()
-        if proc.returncode != 0 or not token:
+        if proc.returncode != 0:
             raise RuntimeError(f"1Password unlock failed: {_scrub(proc.stderr or '')[:200] or 'no session token'}")
+        # Desktop-app integration: op signin exits 0 with an EMPTY token (the app holds the session).
+        # The empty string is the unlocked sentinel; _env() sets no OP_SESSION for it.
         if not _unlock.store_session_token(self.name, token, generation):
             raise RuntimeError("1Password was locked while unlocking; try again")
 
+    def try_unlock_without_prompt(self) -> bool:
+        """Desktop-app integration: ``op signin --raw`` with nothing on stdin succeeds (exit 0, empty
+        token) because the 1Password app shows its own approval prompt. Without the integration op has
+        no password to read and fails at once, so the caller falls back to Hermes' masked prompt.
+
+        A timeout or an app-side refusal raises ``ManagerApprovalPending``: the integration is on, so a
+        Hermes master-password prompt would be a second, useless prompt (op ignores stdin in that mode)."""
+        if self._service_token:
+            return True
+        generation = _unlock.begin_unlock(self.name)
+        cmd = [str(self._op()), "signin", "--raw"]
+        if account := str(self.cfg.get("account") or ""):
+            cmd += ["--account", account]
+        try:
+            proc = run_cli(cmd, env=self._env(None), timeout=_APP_AUTH_TIMEOUT, label="op",
+                           timeout_message=_APP_AUTH_TIMED_OUT, stdin=subprocess.DEVNULL)
+        except RuntimeError as exc:
+            if str(exc) == _APP_AUTH_TIMED_OUT:
+                raise ManagerApprovalPending(_APPROVE_IN_APP) from exc
+            logger.info("1Password promptless unlock unavailable: %s", exc)
+            return False
+        if proc.returncode != 0:
+            err = _scrub(proc.stderr or "")
+            if any(w in err.lower() for w in _APP_AUTH_ERRORS):
+                raise ManagerApprovalPending(_APPROVE_IN_APP)
+            logger.info("1Password promptless unlock failed, falling back to the master password: %s", err[:200])
+            return False
+        if not _unlock.store_session_token(self.name, (proc.stdout or "").strip(), generation):
+            raise RuntimeError("1Password was locked while unlocking; try again")
+        return True
+
     def _run(self, *args: str) -> str:
         token = None if self._service_token else _unlock.get_session_token(self.name)
-        if not self._service_token and not token:
+        if not self._service_token and token is None:
             raise UnlockRequired(self)
         proc = run_cli([str(self._op()), *args], env=self._env(token), timeout=_TIMEOUT, label="op",
                        timeout_message="op timed out", stdin=subprocess.DEVNULL)

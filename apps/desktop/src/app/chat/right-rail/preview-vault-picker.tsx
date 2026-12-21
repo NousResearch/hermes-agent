@@ -268,7 +268,40 @@ export function PreviewVaultButton({ tabId, url }: PreviewVaultButtonProps) {
   // an effect, so the lint ban on ref-mirroring inside useEffect does not apply).
   closeUnlockRef.current = closeUnlock
 
-  const openUnlock = (source: VaultSource) => {
+  const openUnlock = async (source: VaultSource) => {
+    const owner = resolveTabVaultOwner(tabId)
+
+    // A manager that authenticates through its own app (1Password desktop-app integration) shows its
+    // own approval prompt: ask the backend to unlock without a password first, and open the
+    // master-password dialog only when the manager actually needs one.
+    if (owner !== undefined) {
+      setBusy(true)
+
+      try {
+        const result = await rpc<{ error?: string; unlocked: boolean }>(owner, 'vault.unlock', { name: source.name })
+
+        // The tab may have moved to another owner while the manager app was waiting on the user.
+        if (vaultOwnerKey(owner) !== vaultOwnerKey(resolveTabVaultOwner(tabId))) {
+          return
+        }
+
+        if (result.unlocked) {
+          notify({ kind: 'success', message: unlockCopy.unlocked(source.display_name) })
+          setOpen(true)
+          void load()
+        } else {
+          // The manager app owns auth but did not approve; a master password cannot help.
+          notify({ kind: 'error', message: result.error || unlockCopy.unlockTitle(source.display_name) })
+        }
+
+        return
+      } catch {
+        // The manager needs a master password: fall through to the dialog.
+      } finally {
+        setBusy(false)
+      }
+    }
+
     unlockOwner.current = resolveTabVaultOwner(tabId)
     setUnlockTarget(source)
     setUnlockError(null)
@@ -374,7 +407,7 @@ export function PreviewVaultButton({ tabId, url }: PreviewVaultButtonProps) {
           )}
           {locked.length > 0 && <DropdownMenuSeparator />}
           {locked.map(source => (
-            <DropdownMenuItem key={source.name} onSelect={() => openUnlock(source)}>
+            <DropdownMenuItem disabled={busy} key={source.name} onSelect={() => void openUnlock(source)}>
               <Codicon name="lock" size="0.75rem" />
               {copy.vaultUnlock(source.display_name)}
             </DropdownMenuItem>

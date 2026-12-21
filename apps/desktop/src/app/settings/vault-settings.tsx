@@ -348,6 +348,28 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
     setUnlockError(null)
   }, [])
 
+  // A manager that authenticates through its own app (1Password desktop-app integration) shows its own
+  // approval prompt: ask the backend to unlock without a password first, and open the master-password
+  // dialog only when the manager actually needs one (the backend then answers with an error).
+  const probeUnlock = useMutation({
+    mutationFn: (source: VaultSource) =>
+      requestGateway<{ error?: string; unlocked: boolean }>('vault.unlock', { name: source.name }),
+    onSuccess: (result, source) => {
+      if (result.unlocked) {
+        triggerHaptic('submit')
+        notify({ kind: 'success', message: v.sources.unlocked(source.display_name) })
+        invalidateVault()
+      } else {
+        // The manager app owns auth but did not approve; a master password cannot help.
+        notify({ kind: 'error', message: result.error || v.sources.unlockTitle(source.display_name) })
+      }
+    },
+    onError: (_err, source) => {
+      setUnlockError(null)
+      setUnlockTarget(source)
+    }
+  })
+
   const unlockSource = useMutation({
     mutationFn: ({ name }: { name: VaultSourceName }) => {
       const password = pendingMasterPassword.current
@@ -568,9 +590,10 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
       lockPending={lockSource.isPending}
       onLock={() => lockSource.mutate(source.name)}
       onToggle={enabled => setSourceEnabled.mutate({ name: source.name, enabled })}
-      onUnlock={() => setUnlockTarget(source)}
+      onUnlock={() => probeUnlock.mutate(source)}
       source={source}
       togglePending={setSourceEnabled.isPending}
+      unlockPending={probeUnlock.isPending}
     />
   ))
 

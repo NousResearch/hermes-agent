@@ -5235,6 +5235,25 @@ export const esOverrides = {
     truncated: 'Vista previa truncada en el límite de tamaño.',
     noInlineTitle: 'Sin vista previa inline',
     noInlineBody: mimeType => `${mimeType || 'Este tipo de archivo'} aún puede adjuntarse como contexto.`,
+    documentApproximate: 'Vista previa local aproximada, solo lectura',
+    documentMacrosBlocked: 'Macros no ejecutadas',
+    documentExternalBlocked: count =>
+      `${count} ${count === 1 ? 'enlace externo no obtenido' : 'enlaces externos no obtenidos'}`,
+    documentEmbedsBlocked: count =>
+      `${count} ${count === 1 ? 'objeto incrustado no abierto' : 'objetos incrustados no abiertos'}`,
+    documentTruncated: 'Se alcanzó el límite de la vista previa. Se omitieron algunos contenidos o imágenes.',
+    documentEncryptedTitle: 'Documento protegido con contraseña',
+    documentEncryptedBody: label =>
+      `${label} está cifrado. Hermes no descifra archivos para la vista previa; ábrelo en su propio editor.`,
+    documentTooLargeTitle: 'Demasiado grande para previsualizar',
+    documentTooLargeBody: label =>
+      `${label} supera el límite de vista previa en línea. Ábrelo en su propio editor o pide a Hermes que lo lea.`,
+    documentLegacyTitle: 'Formato de Office antiguo',
+    documentLegacyBody: label =>
+      `${label} usa el formato binario de Office 97-2003, que no tiene vista previa local. Ábrelo en su propio editor o guárdalo en el formato más reciente.`,
+    documentUnreadableTitle: 'No se puede leer este documento',
+    documentUnreadableBody: label =>
+      `No se pudo desempaquetar ${label}. Puede estar dañado o no tener el formato que indica su nombre. Ábrelo en su propio editor.`,
     edit: 'Editar',
     editing: 'Edición',
     unsavedChanges: 'Cambios no guardados',

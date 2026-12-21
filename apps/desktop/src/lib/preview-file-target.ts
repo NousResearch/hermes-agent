@@ -1,3 +1,4 @@
+import { isDocumentPreviewPath } from '@/lib/document-preview'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
 
 const HTML_EXTENSIONS = new Set(['.htm', '.html'])
@@ -59,16 +60,20 @@ export function fileExtension(value: string): string {
 export function classifyLocalPreviewFile(path: string): {
   label: string
   language: string
-  previewKind: 'html' | 'image' | 'pdf' | 'text'
+  previewKind: 'document' | 'html' | 'image' | 'pdf' | 'text'
 } {
   const ext = fileExtension(path)
+  // Office/ODF parts win over the byte sniffer: a .docx is a ZIP, so sniffing
+  // its first bytes says "binary" and the pane would refuse to render it.
   const previewKind = HTML_EXTENSIONS.has(ext)
     ? 'html'
     : IMAGE_EXTENSIONS.has(ext)
       ? 'image'
       : PDF_EXTENSIONS.has(ext)
         ? 'pdf'
-        : 'text'
+        : isDocumentPreviewPath(path)
+          ? 'document'
+          : 'text'
 
   return {
     label: fileBasename(path),

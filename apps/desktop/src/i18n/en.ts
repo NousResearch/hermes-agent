@@ -4750,6 +4750,23 @@ export const en: Translations = {
     truncated: 'Preview truncated at the size limit.',
     noInlineTitle: 'No inline preview',
     noInlineBody: mimeType => `${mimeType || 'This file type'} can still be attached as context.`,
+    documentApproximate: 'Approximate local preview, read-only',
+    documentMacrosBlocked: 'Macros not run',
+    documentExternalBlocked: count => `${count} external ${count === 1 ? 'link' : 'links'} not fetched`,
+    documentEmbedsBlocked: count => `${count} embedded ${count === 1 ? 'object' : 'objects'} not opened`,
+    documentTruncated: 'Preview limit reached. Some content or images are omitted.',
+    documentEncryptedTitle: 'Password-protected document',
+    documentEncryptedBody: label =>
+      `${label} is encrypted. Hermes does not decrypt files for preview; open it in its own editor.`,
+    documentTooLargeTitle: 'Too large to preview',
+    documentTooLargeBody: label =>
+      `${label} is over the inline preview limit. Open it in its own editor, or ask Hermes to read it.`,
+    documentLegacyTitle: 'Older Office format',
+    documentLegacyBody: label =>
+      `${label} uses the Office 97-2003 binary format, which has no local preview. Open it in its own editor, or save it in the newer format.`,
+    documentUnreadableTitle: 'Cannot read this document',
+    documentUnreadableBody: label =>
+      `${label} could not be unpacked. It may be damaged or not the format its name says. Open it in its own editor.`,
     edit: 'Edit',
     editing: 'Editing',
     unsavedChanges: 'Unsaved changes',

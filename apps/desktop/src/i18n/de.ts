@@ -5251,6 +5251,24 @@ export const deOverrides = {
     truncated: 'Vorschau am Größenlimit gekürzt.',
     noInlineTitle: 'Keine Inline-Vorschau',
     noInlineBody: mimeType => `${mimeType || 'Dieser Dateityp'} kann trotzdem als Kontext angehängt werden.`,
+    documentApproximate: 'Ungefähre lokale Vorschau, schreibgeschützt',
+    documentMacrosBlocked: 'Makros nicht ausgeführt',
+    documentExternalBlocked: count => `${count} ${count === 1 ? 'externer Link' : 'externe Links'} nicht abgerufen`,
+    documentEmbedsBlocked: count =>
+      `${count} ${count === 1 ? 'eingebettetes Objekt' : 'eingebettete Objekte'} nicht geöffnet`,
+    documentTruncated: 'Die Vorschau ist begrenzt. Einige Inhalte oder Bilder fehlen.',
+    documentEncryptedTitle: 'Passwortgeschütztes Dokument',
+    documentEncryptedBody: label =>
+      `${label} ist verschlüsselt. Hermes entschlüsselt keine Dateien für die Vorschau; öffne sie in ihrem eigenen Editor.`,
+    documentTooLargeTitle: 'Zu groß für die Vorschau',
+    documentTooLargeBody: label =>
+      `${label} überschreitet das Inline-Vorschaulimit. Öffne die Datei in ihrem eigenen Editor oder bitte Hermes, sie zu lesen.`,
+    documentLegacyTitle: 'Älteres Office-Format',
+    documentLegacyBody: label =>
+      `${label} verwendet das binäre Office-97-2003-Format, für das es keine lokale Vorschau gibt. Öffne die Datei in ihrem eigenen Editor oder speichere sie im neueren Format.`,
+    documentUnreadableTitle: 'Dokument kann nicht gelesen werden',
+    documentUnreadableBody: label =>
+      `${label} konnte nicht entpackt werden. Die Datei ist möglicherweise beschädigt oder hat nicht das Format, das ihr Name angibt. Öffne sie in ihrem eigenen Editor.`,
     edit: 'Bearbeiten',
     editing: 'Wird bearbeitet',
     unsavedChanges: 'Nicht gespeicherte Änderungen',

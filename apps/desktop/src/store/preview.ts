@@ -10,6 +10,7 @@ import {
   setTreeSideCollapsed
 } from '@/components/pane-shell/tree/store'
 import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
+import { isDocumentPreviewPath } from '@/lib/document-preview'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import {
   capturePreviewAnnotateDestination,
@@ -83,7 +84,7 @@ export interface PreviewTarget {
   /** `directory`/`missing` are typed non-previewable results from main-process
    * normalization (#101683): they never reach `openPreview` — callers branch on
    * them for the native folder action / not-found reporting instead. */
-  previewKind?: 'binary' | 'directory' | 'html' | 'image' | 'missing' | 'pdf' | 'text'
+  previewKind?: 'binary' | 'directory' | 'document' | 'html' | 'image' | 'missing' | 'pdf' | 'text'
   renderMode?: PreviewRenderMode
   /** Tombstone set when a read/watch confirmed the file is gone. The tab stays
    *  open for the session showing an explicit "file no longer exists" state,
@@ -178,6 +179,28 @@ export function decodePreviewTabs(raw: string): PreviewTab[] {
   return parseTabList(JSON.parse(raw) as unknown)
 }
 
+function isDocumentFileTarget(target: PreviewTarget): boolean {
+  if (target.kind !== 'file') {
+    return false
+  }
+
+  return [target.path, target.source, target.url].some(value => (value ? isDocumentPreviewPath(value) : false))
+}
+
+/** Tabs written by builds that only knew text/binary: a Word or Excel file was
+ *  persisted as `binary`, and restoring it verbatim would keep the "looks like a
+ *  binary file" wall after the renderer learned how to read the container. */
+function withDocumentKinds(tab: PreviewTab): PreviewTab {
+  const { target } = tab
+  const upgradeable = target.previewKind === 'binary' || target.previewKind === 'text'
+
+  if (!upgradeable || !isDocumentFileTarget(target)) {
+    return tab
+  }
+
+  return { ...tab, target: { ...target, binary: false, large: false, previewKind: 'document' as const } }
+}
+
 function parseTabList(parsed: unknown): PreviewTab[] {
   const pdfUpgraded = (Array.isArray(parsed) ? parsed.filter(isPreviewTab) : [])
     .map(tab =>
@@ -188,6 +211,7 @@ function parseTabList(parsed: unknown): PreviewTab[] {
     // Drop tombstoned file tabs (a previous session confirmed the file is
     // gone). Keeping them would re-probe a known-dead path on every boot.
     .filter(tab => !tab.target.missing)
+    .map(withDocumentKinds)
 
   // Legacy rows (written before session scoping) have no owner and no way to
   // recover one — keep them as workspace-pinned rather than dropping them or

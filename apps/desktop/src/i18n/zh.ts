@@ -4650,6 +4650,22 @@ export const zhOverrides = {
     truncated: '预览已按大小上限截断。',
     noInlineTitle: '没有内联预览',
     noInlineBody: mimeType => `${mimeType || '此文件类型'} 仍可作为上下文附件。`,
+    documentApproximate: '近似的本地预览，只读',
+    documentMacrosBlocked: '未运行宏',
+    documentExternalBlocked: count => `未获取 ${count} 个外部链接`,
+    documentEmbedsBlocked: count => `未打开 ${count} 个嵌入对象`,
+    documentTruncated: '已达预览上限，部分内容或图片未显示。',
+    documentEncryptedTitle: '受密码保护的文档',
+    documentEncryptedBody: label => `${label} 已加密。Hermes 不会为预览解密文件；请在其自己的编辑器中打开。`,
+    documentTooLargeTitle: '文件过大，无法预览',
+    documentTooLargeBody: label =>
+      `${label} 超过了内联预览上限。请在其自己的编辑器中打开，或让 Hermes 读取它。`,
+    documentLegacyTitle: '旧版 Office 格式',
+    documentLegacyBody: label =>
+      `${label} 使用 Office 97-2003 二进制格式，没有本地预览。请在其自己的编辑器中打开，或另存为新版格式。`,
+    documentUnreadableTitle: '无法读取此文档',
+    documentUnreadableBody: label =>
+      `无法解包 ${label}。它可能已损坏，或并非其名称所示的格式。请在其自己的编辑器中打开。`,
     edit: '编辑',
     editing: '编辑中',
     unsavedChanges: '未保存的更改',

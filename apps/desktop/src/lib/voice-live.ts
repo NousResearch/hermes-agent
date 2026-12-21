@@ -49,7 +49,12 @@ export const LIVE_ENGINE_SIGN_IN: Partial<
     plan: 'ChatGPT',
     provider: 'openai-codex'
   },
-  'grok-live': { account: 'xAI', authKey: 'voice.grok_live.auth', plan: 'SuperGrok / X Premium+', provider: 'xai-oauth' }
+  'grok-live': {
+    account: 'xAI',
+    authKey: 'voice.grok_live.auth',
+    plan: 'SuperGrok / X Premium+',
+    provider: 'xai-oauth'
+  }
 }
 
 /** The env key each live engine reads; a missing-key row opens Providers → API keys on that
@@ -230,7 +235,11 @@ export interface VoiceLiveHandlers {
   /** Live voice model asked the backend (Hermes) for help. `context` is the recent
    *  transcript window, newest last — GPT-Live delegations carry no text, while
    *  Gemini Live passes the explicit request/action via `options`. */
-  onDelegation: (delegationId: string, context: LiveTranscriptFragment[], options?: VoiceLiveDelegationOptions) => Promise<void> | void
+  onDelegation: (
+    delegationId: string,
+    context: LiveTranscriptFragment[],
+    options?: VoiceLiveDelegationOptions
+  ) => Promise<void> | void
   /** Vendor-side error. `fatal` when the session is gone. */
   onError: (message: string, fatal: boolean) => void
   /** `session.closed` arrived (or the transport dropped without it). */
@@ -274,7 +283,9 @@ function parseEngineStatus(raw: unknown): LiveEngineStatus | undefined {
 
   const record = raw as Record<string, unknown>
   const held =
-    record.credentials && typeof record.credentials === 'object' ? (record.credentials as Record<string, unknown>) : null
+    record.credentials && typeof record.credentials === 'object'
+      ? (record.credentials as Record<string, unknown>)
+      : null
 
   return {
     ...((LIVE_AUTH_MODES as readonly unknown[]).includes(record.auth) && { auth: record.auth as LiveAuthMode }),
@@ -388,7 +399,10 @@ export function progressInstruction(note: null | string): string {
 
 /** The closing line after the start of a long answer, said as is (or paraphrased by GPT-Live). */
 export function wrapUpLine(remainingItems: number): string {
-  const more = remainingItems > 0 ? `There ${remainingItems === 1 ? 'is one more item' : `are ${remainingItems} more items`}` : "There's more"
+  const more =
+    remainingItems > 0
+      ? `There ${remainingItems === 1 ? 'is one more item' : `are ${remainingItems} more items`}`
+      : "There's more"
 
   return `${more}; the full answer is in the chat.`
 }

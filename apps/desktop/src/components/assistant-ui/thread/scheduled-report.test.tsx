@@ -63,9 +63,7 @@ it.each([
 
 it('keeps image references lifted by history hydration beside the report, including attachment-only deliveries', () => {
   const { container } = render(
-    <Harness
-      rows={[{ role: 'user', content: '[Cron delivery: Image sample]\n@image:/home/user/chart.png' }]}
-    />
+    <Harness rows={[{ role: 'user', content: '[Cron delivery: Image sample]\n@image:/home/user/chart.png' }]} />
   )
   expect(container.querySelector('[data-slot="aui_scheduled-report"]')).toBeTruthy()
   expect(container.querySelector('[data-slot="aui_scheduled-report-attachments"]')).toBeTruthy()

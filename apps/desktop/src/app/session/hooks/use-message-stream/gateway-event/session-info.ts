@@ -517,7 +517,12 @@ function confirmCommittedCatalog(
 }
 
 function refreshSessionCatalog(ctx: GatewayEventContext, holdModel: boolean, invalidateModelOptions: boolean) {
-  const { deps: { queryClient, activeGatewayProfile }, explicitSid, sessionId, event } = ctx
+  const {
+    deps: { queryClient, activeGatewayProfile },
+    explicitSid,
+    sessionId,
+    event
+  } = ctx
   // A turn-end report can name the queued target while model.options still
   // serves the previous agent. Only a matching live report confirms it, even
   // when the session slice already shows the new model and has no delta.

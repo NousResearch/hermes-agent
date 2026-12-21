@@ -46,6 +46,9 @@ def _make_up_to_date_side_effect(sha="abc123"):
         if "rev-list" in joined:
             return SimpleNamespace(returncode=0, stdout="0\n", stderr="")
 
+        if joined.endswith(("rev-parse -q --verify HEAD^{commit}", "rev-parse -q --verify origin/main^{commit}")):
+            return SimpleNamespace(returncode=0, stdout=f"{sha.ljust(40, '0')}\n", stderr="")
+
         if joined.endswith("rev-parse HEAD"):
             return SimpleNamespace(returncode=0, stdout=f"{sha}\n", stderr="")
 

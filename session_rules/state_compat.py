@@ -12,6 +12,7 @@ Standard library and the persistence contract's error classes only.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -55,6 +56,12 @@ class StateRelease:
 
     def to_record(self) -> dict:
         return {"version": self.version, "schema_version": self.schema_version, "features": sorted(self.features)}
+
+
+def release_for(schema_version: int, features: frozenset[str]) -> StateRelease:
+    """Canonical saved-state identity; its version changes with the schema and with the feature set."""
+    digest = hashlib.sha256(",".join(sorted(features)).encode()).hexdigest()[:8]
+    return StateRelease(f"state-{schema_version}+{digest}", schema_version, features)
 
 
 @dataclass(frozen=True, slots=True)

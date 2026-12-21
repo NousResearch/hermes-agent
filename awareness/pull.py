@@ -363,13 +363,15 @@ def event_revision(item: Mapping[str, Any], item_id: Optional[str], moved_out_of
     start = path_get(item, ("start", "dateTime")) or path_get(item, ("start", "date"))
     original = path_get(item, ("originalStartTime", "dateTime")) or path_get(item, ("originalStartTime", "date"))
     series = item.get("recurringEventId")
+    title = item.get("summary")
     return EventRevision(own=_ownership(item), event_id=event_id, start=start if isinstance(start, str) else "",
                          series=series if isinstance(series, str) else "",
                          recurring=bool(item.get("recurrence")) and not series,
                          original_start=original if isinstance(original, str) else "",
                          updated=str(item.get("updated") or ""), cancelled=item.get("status") == "cancelled",
                          item_id=item_id, moved_out_of=moved_out_of if item_id else "",
-                         cancelled_within=cancelled_within if item_id else "")
+                         cancelled_within=cancelled_within if item_id else "",
+                         title=title.strip() if isinstance(title, str) else "")
 
 
 def _ownership(item: Mapping[str, Any]) -> Optional[bool]:

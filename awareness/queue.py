@@ -363,6 +363,10 @@ Occurrence = tuple[str, str]
 # series of kept occurrences, the user organizes, as ``{"ids": [...]}`` (a value no reader takes for an
 # occurrence), so a cancellation that no longer says who organizes it is still known as the user's own.
 _OWN = ":own"
+# Its other reserved entry: the kept events' titles (and their series'), as ``{"by_id": {id: title}}``,
+# so a cancellation listed as a stub (no title) is still named by what Hermes last saw.
+_TITLES = ":titles"
+TITLE_CHARS = 200  # as a summary field is cut
 
 
 def event_series_key(account: str) -> str:
@@ -394,6 +398,14 @@ def _load_own(series_raw: Optional[str]) -> set[str]:
     value = _json_dict(series_raw).get(_OWN)
     ids = value.get("ids") if isinstance(value, dict) else None
     return {str(i) for i in ids if isinstance(i, str) and i} if isinstance(ids, list) else set()
+
+
+def _load_titles(series_raw: Optional[str]) -> dict[str, str]:
+    """The saved titles of kept events and their series (the series index's reserved entry)."""
+    value = _json_dict(series_raw).get(_TITLES)
+    by_id = value.get("by_id") if isinstance(value, dict) else None
+    return {str(k): v[:TITLE_CHARS] for k, v in by_id.items() if isinstance(v, str) and v} \
+        if isinstance(by_id, dict) else {}
 
 
 def _json_dict(raw: Optional[str]) -> dict:
@@ -449,6 +461,9 @@ class EventRevision:
     # Only a first sighting (the rolling window's slice): saved for an event Hermes never saw, never
     # over what it last saw, and never judged (a change is judged when the change feed reads it).
     seed_only: bool = False
+    # Its title as listed ("" when the item says none, as a cancellation stub does): kept beside its
+    # start, so a later stub is still named.
+    title: str = ""
 
 
 def _series_moved_out(known: Mapping[str, EventStart], occurrences: Mapping[str, Occurrence],
@@ -514,10 +529,13 @@ class _Judged:
     # Each startless cancellation's start where it was, by item key ("" when not known or already
     # cancelled: nothing to tell).
     slots: dict[str, str] = field(default_factory=dict)
+    # Each queued cancellation's title as last seen (its own, else its series'), by item key.
+    titles: dict[str, str] = field(default_factory=dict)
 
 
 def _judge_revisions(known: dict[str, EventStart], occurrences: dict[str, Occurrence],
-                     revisions: Sequence[EventRevision], now_iso: str, own: Optional[set[str]] = None) -> _Judged:
+                     revisions: Sequence[EventRevision], now_iso: str, own: Optional[set[str]] = None,
+                     titles: Optional[dict[str, str]] = None) -> _Judged:
     """Inside the committing transaction, against the account's events as last committed (``known`` and
     ``occurrences``, updated in place, in order): the earlier start of each queued revision that moved
     an event Hermes had seen at another start, by item key, and the item keys of revisions older than
@@ -528,8 +546,10 @@ def _judge_revisions(known: dict[str, EventStart], occurrences: dict[str, Occurr
     same run are that one move, not rows of their own; in a later run, the saved series supersedes
     them (:func:`_superseded`). A seed-only revision only fills in an event never seen. ``own`` (updated
     in place by each revision noted): the events and series the user organizes; a startless
-    cancellation of one of them has nothing to tell."""
+    cancellation of one of them has nothing to tell. ``titles`` (likewise updated): each event's title
+    as last seen, which names a queued cancellation that lists none."""
     own = set() if own is None else own
+    titles = {} if titles is None else titles
     before_run, occurrences_before_run = dict(known), dict(occurrences)
     fresh = _fresh_exceptions(before_run, revisions)
     masters = _newest_masters(before_run, revisions)
@@ -542,7 +562,7 @@ def _judge_revisions(known: dict[str, EventStart], occurrences: dict[str, Occurr
     for revision in revisions:
         if revision.seed_only:
             if revision.event_id not in known and revision.start and not superseded(revision):
-                _note(known, occurrences, revision, own)
+                _note(known, occurrences, revision, own, titles)
             continue
         before = known.get(revision.event_id)
         if (before is not None and before[1] and revision.updated != before[1]
@@ -566,7 +586,9 @@ def _judge_revisions(known: dict[str, EventStart], occurrences: dict[str, Occurr
             # user's own meeting: no news.
             judged.slots[revision.item_id] = "" if own & {revision.event_id, revision.series} else \
                 revision.original_start if before is None else before[0] if not before[2] else ""
-        _note(known, occurrences, revision, own)
+        if revision.item_id and revision.cancelled and not revision.title and revision.item_id not in judged.titles:
+            judged.titles[revision.item_id] = titles.get(revision.event_id) or titles.get(revision.series, "")
+        _note(known, occurrences, revision, own, titles)
 
     def after_move(updated: str, series: str) -> bool:
         """Edited after its series' move (newer than the newest master): its own, never the move's."""
@@ -637,7 +659,11 @@ def _exception(occurrences: Mapping[str, Occurrence], known: Mapping[str, EventS
 
 
 def _note(known: dict[str, EventStart], occurrences: dict[str, Occurrence], revision: EventRevision,
-          own: Optional[set[str]] = None) -> None:
+          own: Optional[set[str]] = None, titles: Optional[dict[str, str]] = None) -> None:
+    if titles is not None and revision.title:  # a stub that names nothing keeps the title known
+        titles[revision.event_id] = revision.title[:TITLE_CHARS]
+        if revision.series:
+            titles.setdefault(revision.series, revision.title[:TITLE_CHARS])  # names its unseen siblings
     if own is not None and revision.own is not None:  # an item that says nothing keeps what was known
         # An occurrence's organizer is its series' too: a stub of one never seen is still known.
         for event_id in filter(None, (revision.event_id, revision.series)):
@@ -657,22 +683,33 @@ def _note(known: dict[str, EventStart], occurrences: dict[str, Occurrence], revi
 
 
 def _save_starts(conn: sqlite3.Connection, account: str, known: Mapping[str, EventStart],
-                 occurrences: Mapping[str, Occurrence], now_iso: str, own: AbstractSet[str] = frozenset()) -> None:
+                 occurrences: Mapping[str, Occurrence], now_iso: str, own: AbstractSet[str] = frozenset(),
+                 titles: Optional[Mapping[str, str]] = None) -> None:
     """Upcoming events only (a day of slack), at most ``EVENT_STARTS_KEEP`` (the soonest), each as the
-    three-field list every version reads; the kept occurrences' series beside them, and which of the
-    kept events and those series the user organizes (bounded by them, never more). A regular slot its
-    saved series no longer has (:func:`_slot_superseded`) is never kept: it neither takes the cap nor
-    is evidence of a later series move."""
+    three-field list every version reads; the kept occurrences' series beside them, which of the kept
+    events and those series the user organizes, and their titles (bounded by them, never more). A
+    regular slot its saved series no longer has (:func:`_slot_superseded`) is never kept: it neither
+    takes the cap nor is evidence of a later series move."""
     horizon = _day_before(now_iso)
     kept = sorted(((k, v) for k, v in known.items() if _start_after(v[0], horizon) and not (
         k in occurrences and _slot_superseded(known.get(occurrences[k][0]), occurrences[k][1], v[0], v[1]))),
                   key=lambda kv: (kv[1][0], kv[0]))[:EVENT_STARTS_KEEP]
     series: dict[str, Any] = {k: list(occurrences[k]) for k, _v in kept if k in occurrences}
-    if mine := sorted(own & ({k for k, _v in kept} | {v[0] for v in series.values()})):
+    bound = {k for k, _v in kept} | {v[0] for v in series.values()}
+    if mine := sorted(own & bound):
         series[_OWN] = {"ids": mine}
+    if named := {k: v for k, v in (titles or {}).items() if k in bound and v}:
+        series[_TITLES] = {"by_id": named}
     for key, value in ((event_starts_key(account), {k: list(v) for k, v in kept}), (event_series_key(account), series)):
         conn.execute("INSERT OR REPLACE INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)",
                      (key, json.dumps(value, sort_keys=True), now_iso))
+
+
+def _unseen_title(start: str) -> str:
+    """The name of a cancelled meeting whose title Hermes never saw: when it was, as triage and the
+    digest show a title."""
+    when = start[:16].replace("T", " ") if start else ""
+    return f"Cancelled meeting at {when} (title not seen)" if when else "Cancelled meeting (title not seen)"
 
 
 def _was_upcoming(start: Optional[str], horizon_iso: str, now_iso: str) -> bool:
@@ -772,14 +809,16 @@ def commit_tick(account: str, changes: Sequence[Change], cursor: Optional[str], 
         moves: dict[str, str] = {}
         stale: set[str] = set()
         slots: dict[str, str] = {}
+        names: dict[str, str] = {}
         if event_revisions:
             saved = {key: row["value"] for key in (event_starts_key(account), event_series_key(account))
                      if (row := conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone())}
             known, occurrences = _load_starts(saved.get(event_starts_key(account)), saved.get(event_series_key(account)))
             own = _load_own(saved.get(event_series_key(account)))
-            judged = _judge_revisions(known, occurrences, event_revisions, now, own)
-            moves, stale, slots = judged.moves, judged.skip, judged.slots
-            _save_starts(conn, account, known, occurrences, now, own)
+            titles = _load_titles(saved.get(event_series_key(account)))
+            judged = _judge_revisions(known, occurrences, event_revisions, now, own, titles)
+            moves, stale, slots, names = judged.moves, judged.skip, judged.slots, judged.titles
+            _save_starts(conn, account, known, occurrences, now, own, titles)
         moved_out = {r.item_id: r.moved_out_of for r in event_revisions if r.item_id and r.moved_out_of}
         cancelled_within = {r.item_id: r.cancelled_within for r in event_revisions if r.item_id and r.cancelled_within}
         for change in changes:
@@ -798,6 +837,9 @@ def commit_tick(account: str, changes: Sequence[Change], cursor: Optional[str], 
                 summary["moved_from"] = moves[change.item_id]
             if change.item_id in cancelled_within:
                 summary.setdefault("start", slots[change.item_id])  # the stub carries none
+            if change.item_id in names and not summary.get("title"):
+                # Named by what was last seen; a meeting never seen, by when it was.
+                summary["title"] = names[change.item_id] or _unseen_title(str(summary.get("start") or ""))
             cur = conn.execute(
                 """INSERT OR IGNORE INTO awareness_changes
                    (account, app, item_id, kind, summary, received_at, source, state)

@@ -1011,3 +1011,55 @@ def test_sparse_cancellation_controls_all_day_and_missing_slot(cal, portal):
     raw = read_state(f"event_series:{KEY}")[0]
     _known, occurrences = queue._load_starts(read_state(event_starts_key(KEY))[0], raw)
     assert ":own" not in occurrences and all(len(v) <= 3 for v in _stored().values())
+
+
+def _cancelled_titles() -> dict[str, str]:
+    return {c.item_id: c.title for c in list_changes(None, limit=500) if c.kind == "event_cancelled"}
+
+
+@pytest.mark.parametrize("via", ["pull", "push"])
+def test_a_sparse_cancellation_is_named_by_the_title_last_seen(cal, portal, via):
+    """A stub carries no title: the row is named by the event's title as last seen (its latest accepted
+    revision, so a rename counts), else by its series' title, read from the bounded event retention with
+    no extra read; a meeting never seen is named by when it was, never left untitled."""
+    cal.set_series("weekly", 1)
+    cal.set("solo", 4)
+    _tick()
+    cal.set("solo", 4)  # renamed, then cancelled: the newest title names it
+    cal.events["solo"]["summary"] = "Budget review"
+    _tick()
+    seen = _cancel_occurrence(cal, "weekly_1")
+    sibling = _sparse(cal, "weekly_9", "weekly", {"dateTime": cal.at(9)})  # its series is known, it never was
+    ghost = _sparse(cal, "ghost_5", "ghost", {"dateTime": cal.at(5)})
+    solo = {"id": "solo", "status": "cancelled", "updated": cal.stamp()}
+    if via == "pull":
+        for stub, at in ((sibling, 9), (ghost, 5)):
+            cal.events[stub["id"]] = {**stub, "_bound_start": cal.at(at), "_bound_end": cal.at(at + 0.5)}
+        cal.events["solo"] = {**solo, "_bound_start": cal.at(4), "_bound_end": cal.at(4.5)}
+        assert _tick().queued == 4
+    else:
+        assert _push(portal, seen, sibling, ghost, solo) == 4
+    titles = _cancelled_titles()
+    assert titles[f"weekly_1:{seen['updated']}"] == "Weekly"
+    assert titles[f"weekly_9:{sibling['updated']}"] == "Weekly"
+    assert titles[f"solo:{solo['updated']}"] == "Budget review"
+    unseen = titles[f"ghost_5:{ghost['updated']}"]
+    assert "Cancelled meeting" in unseen and cal.at(5)[:10] in unseen
+    row = next(c for c in list_changes(None, limit=500) if c.item_id == f"weekly_1:{seen['updated']}")
+    assert row.summary["start"] == cal.at(1)  # the slot is still told beside the name
+
+
+def test_kept_titles_are_bounded_by_the_kept_events(cal, portal, monkeypatch):
+    """Titles ride in the series index's reserved entry, only for kept events and their series: the
+    starts keep the three-field format every version reads, no reader takes the entry for an
+    occurrence, and an event dropped from the starts drops its title."""
+    monkeypatch.setattr(queue, "EVENT_STARTS_KEEP", 1)
+    cal.set_series("weekly", 1)
+    cal.set("late", 100)
+    _tick()
+    raw = read_state(f"event_series:{KEY}")[0]
+    titles = json.loads(raw)[":titles"]["by_id"]
+    kept = set(_stored())
+    assert kept == {"weekly_1"} and titles == {"weekly_1": "Weekly", "weekly": "Weekly"}  # "late" was dropped
+    _known, occurrences = queue._load_starts(read_state(event_starts_key(KEY))[0], raw)
+    assert ":titles" not in occurrences and all(len(v) <= 3 for v in _stored().values())

@@ -1,4 +1,4 @@
-import type { ReloadMcpResult } from '@hermes/shared/gateway-events'
+import type { ReloadAllResult, ReloadMcpResult } from '@hermes/shared/gateway-events'
 import type {
   BrowserManageResponse,
   CommandsCatalogResponse,
@@ -102,6 +102,30 @@ function reloadMcp(arg: string, ctx: SlashRunCtx): void {
     .catch(ctx.guardedErr)
 }
 
+/** Refresh the live `/` catalog so newly added or removed skills and plugin commands complete right away. */
+function refreshCommandsCatalog(ctx: SlashRunCtx, params: Record<string, unknown>): void {
+  ctx.gateway
+    .rpc<CommandsCatalogResponse>('commands.catalog', params)
+    .then(
+      ctx.guarded<CommandsCatalogResponse>(catalog => {
+        if (!catalog?.pairs) {
+          return
+        }
+
+        ctx.local.setCatalog({
+          canon: (catalog.canon ?? {}) as Record<string, string>,
+          categories: catalog.categories ?? [],
+          commands: catalog.commands ?? {},
+          pairs: catalog.pairs as [string, string][],
+          retired: catalog.retired ?? {},
+          skillCount: (catalog.skill_count ?? 0) as number,
+          sub: (catalog.sub ?? {}) as Record<string, string[]>
+        })
+      })
+    )
+    .catch(() => {})
+}
+
 /** `/reload skills` (formerly `/reload-skills`). */
 function reloadSkills(ctx: SlashRunCtx): void {
   // Bound to the session so the rescan and the refreshed catalog see its
@@ -116,26 +140,7 @@ function reloadSkills(ctx: SlashRunCtx): void {
           r.output || t('slashCmd.ops.reloadSkills.reloaded'),
           t('slashCmd.ops.reloadSkills.pageTitle')
         )
-        ctx.gateway
-          .rpc<CommandsCatalogResponse>('commands.catalog', params)
-          .then(
-            ctx.guarded<CommandsCatalogResponse>(catalog => {
-              if (!catalog?.pairs) {
-                return
-              }
-
-              ctx.local.setCatalog({
-                canon: (catalog.canon ?? {}) as Record<string, string>,
-                categories: catalog.categories ?? [],
-                commands: catalog.commands ?? {},
-                pairs: catalog.pairs as [string, string][],
-                retired: catalog.retired ?? {},
-                skillCount: (catalog.skill_count ?? 0) as number,
-                sub: (catalog.sub ?? {}) as Record<string, string[]>
-              })
-            })
-          )
-          .catch(() => {})
+        refreshCommandsCatalog(ctx, params)
       })
     )
     .catch(ctx.guardedErr)
@@ -173,10 +178,11 @@ export const opsCommands: SlashCommand[] = [
   },
 
   {
-    help: 'reload .env, or MCP servers / skills: /reload [mcp|skills]',
+    help: 'reload .env, plugins, MCP servers and skills into this chat: /reload [env|mcp|skills|now|always]',
     name: 'reload',
     run: (arg, ctx) => {
-      const [sub = '', ...rest] = arg.trim().split(/\s+/).filter(Boolean)
+      const trimmed = arg.trim()
+      const [sub = '', ...rest] = trimmed.split(/\s+/).filter(Boolean)
       const target = sub.toLowerCase()
 
       if (target === 'mcp') {
@@ -187,20 +193,45 @@ export const opsCommands: SlashCommand[] = [
         return reloadSkills(ctx)
       }
 
-      if (target) {
-        return ctx.transcript.sys(t('slashCmd.ops.reloadEnv.usage'))
+      if (target === 'env') {
+        if (rest.length > 0) {
+          return ctx.transcript.sys(t('slashCmd.ops.reloadEnv.usage'))
+        }
+
+        // `.env` only. The shared gateway serves it for one session this client controls.
+        return void ctx.gateway
+          .rpc<ReloadEnvResponse>('reload.env', ctx.gateway.gw?.isCanonical && ctx.sid ? { session_id: ctx.sid } : {})
+          .then(
+            ctx.guarded<ReloadEnvResponse>(r => {
+              const n = Number(r.updated ?? 0)
+
+              ctx.transcript.sys(
+                t(n === 1 ? 'slashCmd.ops.reloadEnv.reloadedOne' : 'slashCmd.ops.reloadEnv.reloadedOther', String(n))
+              )
+            })
+          )
+          .catch(ctx.guardedErr)
       }
 
-      // The shared gateway serves `/reload` for one session this client controls.
+      // The gateway parses the typed answer (`answer`: `now`, `always`, `cancel`, localized words) and
+      // owns `approvals.mcp_reload_confirm`, answering `confirm_required`, `cancelled`, `busy` or `reloaded`.
       ctx.gateway
-        .rpc<ReloadEnvResponse>('reload.env', ctx.gateway.gw?.isCanonical && ctx.sid ? { session_id: ctx.sid } : {})
+        .rpc<ReloadAllResult>('reload.all', { session_id: ctx.sid, ...(trimmed ? { answer: trimmed } : {}) })
         .then(
-          ctx.guarded<ReloadEnvResponse>(r => {
-            const n = Number(r.updated ?? 0)
+          ctx.guarded<ReloadAllResult>(r => {
+            const lines = [r.output, r.message].filter(Boolean)
 
-            ctx.transcript.sys(
-              t(n === 1 ? 'slashCmd.ops.reloadEnv.reloadedOne' : 'slashCmd.ops.reloadEnv.reloadedOther', String(n))
-            )
+            if (r.status === 'reloaded' && r.opted_out) {
+              lines.push(
+                t('slashCmd.ops.reloadMcp.reloadedAlways').replace('/reload mcp', '/reload and /reload mcp')
+              )
+            }
+
+            ctx.transcript.sys(lines.join('\n') || t('slashCmd.ops.reloadMcp.complete'))
+
+            if (r.status === 'reloaded') {
+              refreshCommandsCatalog(ctx, ctx.sid ? { session_id: ctx.sid } : {})
+            }
           })
         )
         .catch(ctx.guardedErr)

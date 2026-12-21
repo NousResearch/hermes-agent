@@ -20,7 +20,7 @@ from hermes_constants import is_termux as _is_termux_environment
 from rich.markup import escape as _escape
 from utils import base_url_hostname
 
-from approval.slash_confirm import MCP_RELOAD_GATE, mcp_reload_choice, mcp_reload_opt_out
+from approval.slash_confirm import MCP_RELOAD_GATE, mcp_reload_choice, mcp_reload_opt_out, reload_all_opt_out
 from hermes_cli.cli_modal_mixin import _gated_confirm
 from hermes_cli.colors import Colors as _Colors
 
@@ -1159,6 +1159,84 @@ class CLIInfoMixin:
             print(f"  {t('cli.reload_mcp.agent_updated', count=str(len(self.agent.tools if self.agent else [])))}")
         except Exception as e:
             print(f"  {t('gateway.reload_mcp.failed', error=str(e))}")
+
+    def _confirm_and_reload_chat(self: Any, cmd_original: str = ""):
+        """``/reload [now|always]`` (#159205): ``.env``, plugins, MCP servers and skills into this chat.
+        Rebuilding the chat's ``tools[]`` invalidates the provider prompt cache, so it shares
+        ``/reload mcp``'s consent (``approvals.mcp_reload_confirm``): bare ``/reload`` asks when the
+        gate is on, ``now`` skips the question once, ``always`` skips it and saves the opt-out after
+        the reload runs. Refused while a turn runs."""
+        typed = (cmd_original.split(maxsplit=1) + ["", ""])[1].strip()
+        choice = mcp_reload_choice({"answer": typed}) if typed else None
+        if typed and choice is None:
+            print(f"  {t('cli.reload_all.usage')}")
+            return
+        if choice == "cancel":
+            print(t("cli.modal.cancelled", command="reload", unchanged=t("cli.reload_all.unchanged")))
+            return
+        if getattr(self, "_agent_running", False):
+            print(f"  {t('cli.reload_all.busy')}")
+            return
+        if choice is None:
+            choice = _gated_confirm(
+                self,
+                "reload",
+                MCP_RELOAD_GATE,
+                title=t("cli.reload_all.title"),
+                detail=t("cli.reload_all.detail"),
+                choices=_reload_mcp_choices()[:2]
+                + [("cancel", t("cli.reload_mcp.choice_cancel"), t("cli.reload_all.cancel_hint"))],
+                unchanged=t("cli.reload_all.unchanged"),
+            )
+        if choice is None:
+            return
+        with self._busy_command(self._slow_command_status(cmd_original)):
+            self._reload_chat()
+        if line := reload_all_opt_out(choice)[1]:
+            print(f"  {line}")
+
+    def _reload_chat(self: Any):
+        """The consented ``/reload``: on the shared gateway the owner reloads the session it runs
+        (``reload.all``, which queues the model's note there); in-process, :mod:`hermes_cli.chat_reload`
+        runs against this process's agent and queues the note for the next user message."""
+        from hermes_cli import chat_reload
+        from hermes_cli.gateway_side import connection_for
+
+        if not self._command_running:
+            print(t("cli.reload_all.reloading"))
+        if (connection := connection_for(self)) is not None:
+            return self._reload_gateway_chat(connection)
+        report = chat_reload.ReloadReport()
+        chat_reload.run_steps(report)
+        if self.agent is not None and (
+            selection := chat_reload.publish(report, self.agent, enabled_toolsets=self.enabled_toolsets)
+        ):
+            self.enabled_toolsets = selection
+        for line in chat_reload.summary_lines(report):
+            print(line)
+        if note := chat_reload.model_note(report):
+            self._pending_skills_reload_note = note
+
+    def _reload_gateway_chat(self: Any, connection):
+        from hermes_cli import chat_reload
+        from hermes_cli.config import reload_env
+        from hermes_cli.gateway_client import GatewayClientError
+
+        reload_env()  # this process re-reads too, as ``/reload env`` does
+        try:
+            result = connection.call("reload.all", session_id=self.session_id, confirm=True) or {}
+            snapshot = connection.call("session.resume", session_id=self.session_id) or {}
+        except GatewayClientError as e:
+            print(f"  {t('cli.reload_all.step_failed', step='reload', error=str(e))}")
+            return
+        for line in chat_reload.summary_lines(chat_reload.ReloadReport.from_dict(result.get("report") or {})):
+            print(line)
+        if result.get("message"):
+            print(f"  {result['message']}")
+        connection.state(self.session_id).adopt_snapshot(snapshot)
+        from hermes_cli.gateway_plugin_commands import invalidate
+
+        invalidate(self)  # /help, completion and dispatch read the reloaded plugin and skill commands
 
     def _reload_skills(self) -> None:
         """Reload skills: rescan ~/.hermes/skills/ and queue a note for the next user turn.

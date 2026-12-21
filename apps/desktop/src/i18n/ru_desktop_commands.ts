@@ -44,5 +44,10 @@ export const ruDesktopCommands = {
     '/import устанавливает профиль на хост шлюза, а это не этот компьютер. Выполните `hermes profile import <archive>` на том хосте.',
   timestampsUsage: 'использование: /timestamps [on|off|status]',
   timestampsOn: 'Метки времени: вкл. (только это окно; чтобы сохранить, задайте display.timestamps в config.yaml)',
-  timestampsOff: 'Метки времени: выкл. (только это окно; чтобы сохранить, задайте display.timestamps в config.yaml)'
+  timestampsOff: 'Метки времени: выкл. (только это окно; чтобы сохранить, задайте display.timestamps в config.yaml)',
+  reloadUsage: 'использование: /reload [env|mcp [now|always]|skills|now|always]',
+  reloadEnvUpdated: (count: string) => `.env перезагружен (обновлено переменных: ${count})`,
+  reloadMcpComplete: 'Серверы MCP перезагружены',
+  reloadMcpAlways: 'Серверы MCP перезагружены · далее /reload и /reload mcp будут выполняться без подтверждения',
+  reloadAllAlways: 'Далее /reload и /reload mcp будут выполняться без подтверждения.'
 }

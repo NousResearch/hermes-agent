@@ -351,25 +351,38 @@ def _format_live_model_output(session: dict) -> str:
 
 
 def _format_live_reload_output(sid: str, session: dict | None, arg: str) -> str | None:
-    """``/reload mcp [now|always]`` runs the gateway's own ``reload.mcp`` with the typed answer (consent gate,
-    reconcile its MCP servers with config, refresh every live session's tools); other ``/reload`` forms stay
-    with the slash worker, whose MCP reload reached only the worker's own connections, never the live agent."""
+    """``/reload [now|always]`` and ``/reload mcp [now|always]`` run the gateway's own ``reload.all`` /
+    ``reload.mcp`` with the typed answer against the live session's agent; ``/reload env`` and
+    ``/reload skills`` stay with the slash worker."""
     words = arg.split()
-    if [w.lower() for w in words[:1]] != ["mcp"]:
+    head = words[0].lower() if words else ""
+    if head in ("env", "skills"):
         return None
-    # The whole rest is the answer: a locale's confirm word may be several words ("ná bac").
-    params = {"session_id": sid, **({"answer": " ".join(words[1:])} if len(words) > 1 else {})}
-    response = _methods["reload.mcp"](f"slash-reload-{uuid.uuid4().hex}", params)  # ty: ignore[unresolved-reference]  # rebound from server.py
     from agent.i18n import t
-    # The reply is worded in the session profile's language.
+    if head == "mcp":
+        # The whole rest is the answer: a locale's confirm word may be several words ("ná bac").
+        params = {"session_id": sid, **({"answer": " ".join(words[1:])} if len(words) > 1 else {})}
+        response = _methods["reload.mcp"](f"slash-reload-{uuid.uuid4().hex}", params)  # ty: ignore[unresolved-reference]  # rebound from server.py
+        with _session_profile_runtime_scope(session or {}, hydrate_secrets=False):  # ty: ignore[unresolved-reference]  # rebound from server.py
+            if error := response.get("error"):
+                return t("gateway.reload_mcp.failed", error=str(error.get("message") or ""))
+            result = response.get("result") or {}
+            if result.get("status") in ("confirm_required", "cancelled"):
+                return str(result.get("message") or "")
+            lines = [t("gateway.reload_mcp.header").strip(), *([result["message"]] if result.get("message") else [])]
+            return "\n".join([*lines, t("gateway.reload_mcp.always_followup")] if result.get("opted_out") else lines)
+    params = {"session_id": sid, **({"answer": " ".join(words)} if words else {})}
+    response = _methods["reload.all"](f"slash-reload-{uuid.uuid4().hex}", params)  # ty: ignore[unresolved-reference]  # rebound from server.py
     with _session_profile_runtime_scope(session or {}, hydrate_secrets=False):  # ty: ignore[unresolved-reference]  # rebound from server.py
         if error := response.get("error"):
-            return t("gateway.reload_mcp.failed", error=str(error.get("message") or ""))
+            return t("cli.reload_all.step_failed", step="reload", error=str(error.get("message") or ""))
         result = response.get("result") or {}
-        if result.get("status") in ("confirm_required", "cancelled"):
+        if result.get("status") in ("confirm_required", "cancelled", "busy"):
             return str(result.get("message") or "")
-        lines = [t("gateway.reload_mcp.header").strip(), *([result["message"]] if result.get("message") else [])]
-        return "\n".join([*lines, t("gateway.reload_mcp.always_followup")] if result.get("opted_out") else lines)
+        lines = [line for line in (result.get("output"), result.get("message")) if line]
+        if result.get("opted_out"):
+            lines.append(t("cli.reload_all.always_msg"))
+        return "\n".join(lines)
 
 
 def _format_live_approvals_output(sid: str, session: dict | None, arg: str) -> str:

@@ -50,6 +50,7 @@ import { Slot } from '@/contrib/react/slot'
 import { registry } from '@/contrib/registry'
 import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
 import { LocalizedTabTitle, translateNow } from '@/i18n'
+import { reloadActiveChatFromPalette } from '@/lib/chat-reload'
 import { NEW_SESSION_TITLE, sessionTitle as storedSessionTitle } from '@/lib/chat-runtime'
 import {
   Download,
@@ -57,6 +58,7 @@ import {
   LayoutDashboard,
   PanelBottom,
   PanelTop,
+  RefreshCw,
   Upload,
   Users,
   Zap
@@ -403,6 +405,19 @@ registry.registerMany([
       label: 'Reload desktop plugins',
       keywords: ['plugins', 'reload', 'refresh', 'desktop'],
       run: () => void discoverRuntimePlugins()
+    } satisfies PaletteContribution
+  },
+  // Reload .env, agent Python plugins, MCP servers and skills into the active
+  // chat (#159205) — distinct from `plugins.reload` (desktop JS UI plugins).
+  {
+    id: 'chat.reload',
+    area: PALETTE_AREA,
+    data: {
+      id: 'chat.reload',
+      label: 'Reload tools, MCP and skills',
+      icon: RefreshCw,
+      keywords: ['reload', 'refresh', 'tools', 'mcp', 'skills', 'plugins', 'env'],
+      run: () => void reloadActiveChatFromPalette()
     } satisfies PaletteContribution
   },
   // The core `::preview{file="…"}` transcript directive — the model (or a

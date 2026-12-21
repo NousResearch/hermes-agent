@@ -43,5 +43,10 @@ export const arDesktopCommands = {
     'يثبّت /import ملفًا شخصيًا على مضيف البوابة، وهو ليس هذا الجهاز. شغّل `hermes profile import <archive>` على ذلك المضيف.',
   timestampsUsage: 'الاستخدام: /timestamps [on|off|status]',
   timestampsOn: 'الطوابع الزمنية: مفعّلة (هذه النافذة فقط؛ اضبط display.timestamps في config.yaml للاحتفاظ بها)',
-  timestampsOff: 'الطوابع الزمنية: معطّلة (هذه النافذة فقط؛ اضبط display.timestamps في config.yaml للاحتفاظ بها)'
+  timestampsOff: 'الطوابع الزمنية: معطّلة (هذه النافذة فقط؛ اضبط display.timestamps في config.yaml للاحتفاظ بها)',
+  reloadUsage: 'الاستخدام: /reload [env|mcp [now|always]|skills|now|always]',
+  reloadEnvUpdated: (count: string) => `أُعيد تحميل .env (تحديث ${count} متغير)`,
+  reloadMcpComplete: 'أُعيد تحميل خوادم MCP',
+  reloadMcpAlways: 'أُعيد تحميل خوادم MCP · سيعمل /reload و /reload mcp مستقبلًا دون تأكيد',
+  reloadAllAlways: 'سيعمل /reload و /reload mcp مستقبلًا دون تأكيد.'
 }

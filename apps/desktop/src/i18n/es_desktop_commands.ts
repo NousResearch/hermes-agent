@@ -47,5 +47,10 @@ export const esDesktopCommands = {
   timestampsOn:
     'Marcas de tiempo: activadas (esta ventana; configura display.timestamps en config.yaml para conservarlo)',
   timestampsOff:
-    'Marcas de tiempo: desactivadas (esta ventana; configura display.timestamps en config.yaml para conservarlo)'
+    'Marcas de tiempo: desactivadas (esta ventana; configura display.timestamps en config.yaml para conservarlo)',
+  reloadUsage: 'uso: /reload [env|mcp [now|always]|skills|now|always]',
+  reloadEnvUpdated: (count: string) => `.env recargado (${count} variable(s) actualizada(s))`,
+  reloadMcpComplete: 'Servidores MCP recargados',
+  reloadMcpAlways: 'Servidores MCP recargados · las próximas llamadas a /reload y /reload mcp se ejecutarán sin confirmación',
+  reloadAllAlways: 'Las próximas llamadas a /reload y /reload mcp se ejecutarán sin confirmación.'
 }

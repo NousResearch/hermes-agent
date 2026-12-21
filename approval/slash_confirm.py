@@ -226,3 +226,36 @@ def mcp_reload_opt_out(choice: Optional[str]) -> tuple[bool, str]:
     if persist_opt_out(MCP_RELOAD_GATE):
         return True, t("gateway.reload_mcp.always_followup")
     return False, t("gateway.reload_mcp.always_save_failed")
+
+
+def reload_all_refusal(choice: Optional[Choice], *, answer: Any = None) -> Optional[dict]:
+    """The result that stops a ``reload.all`` (``/reload``) call, from its :func:`mcp_reload_choice`:
+    ``cancelled`` for a typed cancel or unrecognized non-empty word (usage), ``confirm_required`` for
+    bare ``/reload`` while ``approvals.mcp_reload_confirm`` is on; None to go ahead. Reads the active
+    profile's config, so the caller binds the session's profile scope first."""
+    if choice == "cancel":
+        return {"status": "cancelled", "message": t("cli.reload_all.unchanged")}
+    if choice in ("once", "always"):
+        return None
+    if _answer(answer):
+        return {"status": "cancelled", "message": t("cli.reload_all.usage")}
+    from hermes_cli.config import load_config  # health: allow PLC0415 -- heavy config loader; only reload reads it
+
+    try:
+        config = load_config()
+    except Exception:
+        logger.warning("Could not read approvals.%s; asking before the reload", MCP_RELOAD_GATE, exc_info=True)
+        config = None
+    if not gate_on(config, MCP_RELOAD_GATE):
+        return None
+    return {"status": "confirm_required", "message": t("cli.reload_all.confirm_required")}
+
+
+def reload_all_opt_out(choice: Optional[str]) -> tuple[bool, str]:
+    """Persist ``approvals.mcp_reload_confirm: false`` after ``/reload always`` ran; returns
+    ``(saved, line)`` worded for ``/reload`` in the caller-bound profile scope."""
+    if choice != "always":
+        return False, ""
+    if persist_opt_out(MCP_RELOAD_GATE):
+        return True, t("cli.reload_all.always_msg")
+    return False, t("cli.reload_all.always_save_failed")

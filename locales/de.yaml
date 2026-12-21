@@ -1688,7 +1688,7 @@ slash:
   kanban:
     description: "Profilübergreifendes Kollaborations-Board (Aufgaben, Links, Kommentare)"
   reload:
-    description: ".env, MCP-Server (mcp) oder Skills (skills) neu laden"
+    description: "Lädt .env, Plugins, MCP-Server und Skills in diesen Chat neu (/reload env|mcp|skills: nur .env)"
   browser:
     description: "Browser-Tools per CDP mit Ihrem laufenden Chromium-basierten Browser verbinden"
   plugins:
@@ -2499,6 +2499,30 @@ cli:
     change_unknown: "Das Gateway hat zu Warteschlangeneintrag {index} nicht geantwortet ({error}); prüfe /queue list, bevor du es erneut versuchst."
   reload:
     env_reloaded: ".env neu geladen ({count} Variable(n) aktualisiert)"
+  reload_all:
+    title: "⚠️  /reload — Warnung: Prompt-Cache wird ungültig"
+    detail: "Lädt .env, Plugins, MCP-Server und Skills in diesen Chat neu und\nbaut seine Werkzeuge neu auf; das macht den Prompt-Cache des Anbieters ungültig\n(die nächste Nachricht sendet alle Eingabe-Tokens erneut).\nÜberspringe diese Frage mit /reload now (einmal) oder /reload always."
+    confirm_required: "⚠️  /reload baut die Werkzeuge dieses Chats neu auf und macht den Prompt-Cache ungültig (die nächste Nachricht sendet alle Eingabe-Tokens erneut). Antworte `/reload now`, um fortzufahren, oder `/reload always`, um fortzufahren und diese Frage dauerhaft abzuschalten. `/reload env` lädt nur .env neu."
+    cancel_hint: "nichts neu laden"
+    unchanged: "Nichts wurde neu geladen."
+    always_msg: "🔒 Künftige /reload- und /reload mcp-Aufrufe laufen ohne Bestätigung."
+    always_save_failed: "⚠️ Diese Einstellung konnte nicht gespeichert werden, daher fragt `/reload` beim nächsten Mal erneut. Um es dauerhaft abzuschalten, setze `approvals.mcp_reload_confirm: false` in config.yaml."
+    reloading: "🔄 Lade .env, Plugins, MCP-Server und Skills neu..."
+    busy: "⏳ /reload ist nicht verfügbar, während der Agent läuft. Warte, bis der Durchgang fertig ist; nichts wurde neu geladen."
+    usage: "Verwendung: /reload [env|mcp [now|always]|skills|now|always]"
+    env: ".env: {count} Variable(n) aktualisiert"
+    plugins: "Plugins: {count} geladen, Code neu importiert"
+    mcp: "MCP-Server: {count} verbunden"
+    skills: "Skills: {count} verfügbar"
+    tools: "Dieser Chat: {count} Werkzeug(e)"
+    added: "hinzugefügt: {names}"
+    removed: "entfernt: {names}"
+    changed: "geändert: {names}"
+    reconnected: "neu verbunden: {names}"
+    failed: "fehlgeschlagen: {names}"
+    restart: "Neustart nötig (fehlende Abhängigkeiten): {names}"
+    prompt_next_session: "System-Prompt-Abschnitte gelten ab der nächsten Sitzung: {names}"
+    step_failed: "Neuladen von {step} fehlgeschlagen: {error}"
   steer:
     usage: "Verwendung: /steer <prompt>"
     failed: "Steer fehlgeschlagen: {error}"

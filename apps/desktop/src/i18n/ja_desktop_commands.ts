@@ -45,5 +45,10 @@ export const jaDesktopCommands = {
     '/import はゲートウェイのホストにプロファイルをインストールしますが、そのホストはこのコンピューターではありません。そのホストで `hermes profile import <archive>` を実行してください。',
   timestampsUsage: '使い方: /timestamps [on|off|status]',
   timestampsOn: 'タイムスタンプ: オン（このウィンドウのみ。維持するには config.yaml で display.timestamps を設定）',
-  timestampsOff: 'タイムスタンプ: オフ（このウィンドウのみ。維持するには config.yaml で display.timestamps を設定）'
+  timestampsOff: 'タイムスタンプ: オフ（このウィンドウのみ。維持するには config.yaml で display.timestamps を設定）',
+  reloadUsage: '使い方: /reload [env|mcp [now|always]|skills|now|always]',
+  reloadEnvUpdated: (count: string) => `.env を再読み込みしました（${count} 個の変数を更新）`,
+  reloadMcpComplete: 'MCP サーバーを再読み込みしました',
+  reloadMcpAlways: 'MCP サーバーを再読み込みしました · 今後の /reload と /reload mcp は確認なしで実行されます',
+  reloadAllAlways: '今後の /reload と /reload mcp は確認なしで実行されます。'
 }

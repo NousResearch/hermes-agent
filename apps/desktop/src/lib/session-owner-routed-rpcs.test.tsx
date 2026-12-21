@@ -38,6 +38,7 @@ const { setSessionYolo } = await import('./yolo-session')
 const { renameSessionPreferringRpc } = await import('@/app/chat/sidebar/session-actions-menu')
 const { ModelVisibilityDialog } = await import('@/components/model-visibility-dialog')
 const { reloadMcp } = await import('./mcp-reload')
+const { reloadChat } = await import('./chat-reload')
 const { skipOnboarding } = await import('@/store/onboarding-run')
 
 stubResizeObserver()
@@ -113,6 +114,18 @@ describe('session_id RPCs go to the session owner, not the ambient socket', () =
     expect(mocks.ambient.request).not.toHaveBeenCalled()
     expect(mocks.requestGatewayForAgent).toHaveBeenCalledWith('local', 'research', 'reload.mcp', {
       confirm: true,
+      session_id: RUNTIME
+    })
+  })
+
+  it('reload.all reloads the chat on its owner', async () => {
+    mocks.requestGatewayForAgent.mockResolvedValue({ output: 'ok', status: 'reloaded' })
+
+    await expect(reloadChat(mocks.ambient as never, RUNTIME, { answer: 'now' })).resolves.toMatchObject({ status: 'reloaded' })
+
+    expect(mocks.ambient.request).not.toHaveBeenCalled()
+    expect(mocks.requestGatewayForAgent).toHaveBeenCalledWith('local', 'research', 'reload.all', {
+      answer: 'now',
       session_id: RUNTIME
     })
   })

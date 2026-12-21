@@ -23,6 +23,15 @@ function harness(rewindRefusal?: Error) {
       'config.get:full': () => ({ config: { display: { skin: 'ares', streaming: true }, voice: { auto_tts: true, record_key: 'ctrl+b' } } }),
       'config.get:voice': () => ({ value: voiceMode }),
       'process.stop': () => ({ killed: 0 }),
+      'reload.all': () =>
+        params.answer
+          ? {
+              output: '  .env: 0 var(s) updated\n  This chat: 3 tool(s) — added: plug_tool',
+              status: 'reloaded',
+              ...(params.answer === 'always' ? { opted_out: true } : {})
+            }
+          : { message: 'Reply `/reload now` to proceed, or `/reload always`', status: 'confirm_required' },
+      'reload.env': () => ({ updated: 2 }),
       'voice.tts': () => ({ status: params.stop ? 'stopped' : 'speaking' }),
       'reload.mcp': () =>
         params.answer
@@ -372,6 +381,27 @@ it('/stop is session-scoped; /reload mcp runs the owner\'s session-scoped reload
   expect(notices.filter(line => line === 'MCP servers reconciled (no server changes)')).toHaveLength(2)
   expect(notices).toContain('MCP servers reloaded · future /reload mcp will run without confirmation')
   expect(notices).toContain('MCP servers reloaded')
+})
+
+it('/reload runs the owner\'s reload.all for this session; /reload env stays the .env-only reload.env', async () => {
+  const { request, slash, sys } = harness()
+
+  for (const cmd of ['/reload', '/reload now', '/reload always', '/reload env']) {
+    slash(cmd)
+    await flush()
+  }
+
+  expect(request).toHaveBeenCalledWith('reload.all', { session_id: 'owner' })
+  expect(request).toHaveBeenCalledWith('reload.all', { answer: 'now', session_id: 'owner' })
+  expect(request).toHaveBeenCalledWith('reload.all', { answer: 'always', session_id: 'owner' })
+  expect(request).toHaveBeenCalledWith('reload.env', { session_id: 'owner' })
+  expect(request.mock.calls.filter(([m]) => m === 'reload.mcp')).toHaveLength(0)
+
+  const notices = sys.mock.calls.map(([text]) => String(text))
+
+  expect(notices).toContain('Reply `/reload now` to proceed, or `/reload always`')
+  expect(notices.some(line => line.includes('added: plug_tool'))).toBe(true)
+  expect(notices.some(line => line.includes('/reload and /reload mcp will run without confirmation'))).toBe(true)
 })
 
 it('/reasoning --global is the owner\'s /reasoning handler behind config.set; /skin reads still work', async () => {

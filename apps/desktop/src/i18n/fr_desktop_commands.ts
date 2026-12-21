@@ -46,5 +46,10 @@ export const frDesktopCommands = {
   timestampsUsage: 'utilisation : /timestamps [on|off|status]',
   timestampsOn: 'Horodatage : activé (cette fenêtre ; définissez display.timestamps dans config.yaml pour le garder)',
   timestampsOff:
-    'Horodatage : désactivé (cette fenêtre ; définissez display.timestamps dans config.yaml pour le garder)'
+    'Horodatage : désactivé (cette fenêtre ; définissez display.timestamps dans config.yaml pour le garder)',
+  reloadUsage: 'utilisation : /reload [env|mcp [now|always]|skills|now|always]',
+  reloadEnvUpdated: (count: string) => `.env rechargé (${count} variable(s) mise(s) à jour)`,
+  reloadMcpComplete: 'Serveurs MCP rechargés',
+  reloadMcpAlways: 'Serveurs MCP rechargés · les prochains appels à /reload et /reload mcp s’exécuteront sans confirmation',
+  reloadAllAlways: 'Les prochains appels à /reload et /reload mcp s’exécuteront sans confirmation.'
 }

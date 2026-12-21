@@ -93,7 +93,8 @@ describe('desktop surfaces for /rollback /agents /config /history', () => {
       '/agents': 'agents',
       '/tasks': 'agents',
       '/config': 'config',
-      '/history': 'history'
+      '/history': 'history',
+      '/reload': 'reload'
     })) {
       expect(resolveDesktopCommand(name)?.surface).toEqual({ kind: 'action', action })
     }
@@ -937,5 +938,62 @@ describe('desktop command notices follow the app language', () => {
     expect(text).toContain(fr_.rollbackUsage)
     expect(text).toContain(fr_.historyEmpty)
     expect(text).not.toContain(copy.timestampsOff)
+  })
+})
+
+describe('/reload on Desktop (#159205)', () => {
+  it('routes /reload [now|always], /reload env, /reload mcp and /reload skills to their session-scoped RPCs', async () => {
+    const requestGateway = gateway((method, params) => {
+      if (method === 'reload.all') {
+        return params?.answer
+          ? {
+              output: '  Plugins: 1 loaded, code re-imported — added: probe\n  This chat: 10 tool(s) — added: probe_tool',
+              status: 'reloaded',
+              ...(params.answer === 'always' ? { opted_out: true } : {})
+            }
+          : { message: 'Reply `/reload now` to proceed, or `/reload always`', status: 'confirm_required' }
+      }
+
+      if (method === 'reload.env') {
+        return { updated: 3 }
+      }
+
+      if (method === 'reload.mcp') {
+        return { message: 'MCP servers reconciled (added: docs)', status: 'reloaded' }
+      }
+
+      if (method === 'skills.reload') {
+        return { output: 'Reloading skills...\n4 skill(s) available' }
+      }
+
+      return undefined
+    })
+
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/reload')
+    await handle.submitText('/reload now')
+    await handle.submitText('/reload always')
+    await handle.submitText('/reload env')
+    await handle.submitText('/reload mcp now')
+    await handle.submitText('/reload skills')
+
+    expect(callsOf(requestGateway, 'reload.all')).toEqual([
+      { session_id: RUNTIME_SESSION_ID },
+      { answer: 'now', session_id: RUNTIME_SESSION_ID },
+      { answer: 'always', session_id: RUNTIME_SESSION_ID }
+    ])
+    expect(callsOf(requestGateway, 'reload.env')).toEqual([{ session_id: RUNTIME_SESSION_ID }])
+    expect(callsOf(requestGateway, 'reload.mcp')).toEqual([{ answer: 'now', session_id: RUNTIME_SESSION_ID }])
+    expect(callsOf(requestGateway, 'skills.reload')).toEqual([{ session_id: RUNTIME_SESSION_ID }])
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
+
+    const text = renderedText(handle)
+    expect(text).toContain('Reply `/reload now` to proceed')
+    expect(text).toContain('added: probe_tool')
+    expect(text).toContain('Future /reload and /reload mcp calls will run without confirmation.')
+    expect(text).toContain('Reloaded .env (3 var(s) updated)')
+    expect(text).toContain('MCP servers reconciled (added: docs)')
+    expect(text).toContain('4 skill(s) available')
   })
 })

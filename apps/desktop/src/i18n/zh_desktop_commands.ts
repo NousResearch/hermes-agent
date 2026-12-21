@@ -41,5 +41,10 @@ export const zhDesktopCommands = {
     '/import 在网关主机上安装配置文件，而网关主机不是这台电脑。请在该主机上运行 `hermes profile import <archive>`。',
   timestampsUsage: '用法：/timestamps [on|off|status]',
   timestampsOn: '时间戳：开（仅此窗口；在 config.yaml 中设置 display.timestamps 以保留）',
-  timestampsOff: '时间戳：关（仅此窗口；在 config.yaml 中设置 display.timestamps 以保留）'
+  timestampsOff: '时间戳：关（仅此窗口；在 config.yaml 中设置 display.timestamps 以保留）',
+  reloadUsage: '用法：/reload [env|mcp [now|always]|skills|now|always]',
+  reloadEnvUpdated: (count: string) => `已重新加载 .env（已更新 ${count} 个变量）`,
+  reloadMcpComplete: 'MCP 服务器已重新加载',
+  reloadMcpAlways: 'MCP 服务器已重新加载 · 之后的 /reload 和 /reload mcp 将无需确认直接运行',
+  reloadAllAlways: '之后的 /reload 和 /reload mcp 将无需确认直接运行。'
 }

@@ -16,7 +16,7 @@ export const slashCmdOpsEn = {
     reloadEnv: {
       reloadedOne: (count: string) => `reloaded .env (${count} var updated)`,
       reloadedOther: (count: string) => `reloaded .env (${count} vars updated)`,
-      usage: 'usage: /reload [mcp [now|always]|skills]'
+      usage: 'usage: /reload [env|mcp [now|always]|skills|now|always]'
     },
     browser: {
       usage: 'usage: /browser [connect|disconnect|status] [url] · persistent: set browser.cdp_url in config.yaml',

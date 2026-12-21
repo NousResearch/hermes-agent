@@ -177,3 +177,40 @@ def test_vision_ignores_elements_without_cli_refetch(monkeypatch):
     cap = backend.capture("vision", pid=101, window_id=202)
     assert requests == [_LEGACY]
     assert cap.png_b64 == "cG5n" and cap.elements == [] and backend._snapshot_tokens == {}
+
+
+_WAIT_STEP = {"properties": {"steps": {"items": {"properties": {"wait_for": {"type": "object"}}}},
+                             **{k: {} for k in ("pid", "window_id", "session")}}}
+_SATISFIED = {"status": "satisfied", "stable": True}
+
+
+@pytest.mark.parametrize(("run_steps", "receipt", "tools", "satisfied"), [
+    (_WAIT_STEP, {"ok": True, "steps": [{"tool": "wait_for", "ok": True}]}, ["run_steps"], True),
+    (_WAIT_STEP, {"ok": False, "steps": [{"tool": "wait_for", "ok": False, "code": "not_found"}]}, ["run_steps"], False),
+    (_WAIT_STEP, {"code": "not_allowed"}, ["run_steps", "verify_state"], True),
+    (None, None, ["verify_state"], True),
+])
+def test_label_wait_wakes_on_this_window_and_never_confirms_a_timeout(monkeypatch, run_steps, receipt, tools, satisfied):
+    """The event-driven run_steps check replaces verify_state's sampling only where it answers with its own receipt."""
+    backend = _backend(monkeypatch)
+    if run_steps:
+        backend._session._tool_schemas["run_steps"] = run_steps
+    backend._set_active_target({"pid": 101, "window_id": 202})
+    calls = []
+
+    def call_tool(name, args):
+        calls.append((name, args))
+        sc = receipt if name == "run_steps" else _SATISFIED
+        return {"isError": not sc.get("ok", True), "structuredContent": sc, "data": ""}
+
+    monkeypatch.setattr(backend._session, "call_tool", call_tool)
+    if satisfied:
+        backend.wait_for_label(pid=101, window_id=202, label="Ready")
+    else:
+        with pytest.raises(ValueError):
+            backend.wait_for_label(pid=101, window_id=202, label="Ready")
+        assert backend._last_target is None  # a timeout disarms input, exactly like an unsatisfied verify_state
+    assert [name for name, _ in calls] == tools
+    if run_steps:
+        assert calls[0][1] == {"session": "test-session", "pid": 101, "window_id": 202,
+                               "steps": [{"wait_for": {"name": "Ready", "timeout_ms": 1500}}]}

@@ -185,7 +185,8 @@ async def _owed_intro_target(authority, actor, session_id):
 
 def post_to_bot_chat(home, text, request_id=None, before_post=None):
     """Post *text* as the profile's own message into its canonical Bot Chat, created on first need:
-    ``(error, chat_id)``, error None once admitted. A note at the FIFO head, never a turn
+    ``(error, chat_id)``, error None once admitted; *chat_id* is the chat's live tip (what the producer
+    marks and indexes), while the text is queued on the logical chat its receipt binds. A note at the FIFO head, never a turn
     (``deliver_to_local_chat``'s *as_bot*). Only the owner in this process can do it.
     *before_post(chat_id)* runs once the chat is known and before the text is admitted; when it
     raises nothing is posted (the producer's own mark on the chat precedes the message)."""
@@ -195,6 +196,11 @@ def post_to_bot_chat(home, text, request_id=None, before_post=None):
     authority, loop = owner
     try:
         chat_id = asyncio.run_coroutine_threadsafe(_canonical_bot_chat_tip(authority), loop).result(timeout=60)
+        # The tip is the physical transcript: once the chat compressed, a continuation with no creation
+        # receipt of its own. Delivery restores and queues on the chat that receipt binds (as
+        # ``resolve_local_target`` maps a physical id), read here, off the owner loop. Unbound history
+        # keeps the tip, as before.
+        target = chat_id and (_bound_chat(authority_persistence(authority), chat_id) or chat_id)
     except (AuthorityRefusal, TimeoutError, sqlite3.Error, OSError, *STORE_FAILURES) as exc:
         # A refusal, a stalled owner or a failing store: nothing posted, the caller keeps the text to retry.
         return f'the Bot Chat could not be opened: {exc!r}', ''
@@ -206,7 +212,7 @@ def post_to_bot_chat(home, text, request_id=None, before_post=None):
         except Exception as exc:  # health: allow BLE001 -- not posted; the caller keeps the text to post again
             return f'the Bot Chat could not be prepared: {exc!r}', chat_id
     try:
-        return deliver_to_local_chat(home, chat_id, text, as_bot=True, request_id=request_id), chat_id
+        return deliver_to_local_chat(home, target, text, as_bot=True, request_id=request_id), chat_id
     except (sqlite3.Error, OSError, *STORE_FAILURES) as exc:  # not confirmed: retried under the same request id
         return f'the Bot Chat post was not confirmed: {exc!r}', chat_id
 

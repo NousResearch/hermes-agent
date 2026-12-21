@@ -9,25 +9,30 @@ import pytest_asyncio
 from tests.fixtures.storage_read import session_row
 
 
-@pytest_asyncio.fixture
-async def authority(tmp_path, monkeypatch):
-    from gateway import run
+async def _start_authority(tmp_path, instance_id='fixture'):
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore
     from gateway.session_authority import initialize_session_authority
 
-    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
-    monkeypatch.setattr(run, '_load_gateway_config',
-                        lambda *_path: {'platform_toolsets': {'cli': []}, 'model': {'default': 'fixture'}})
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
     runner = SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
                              _evict_cached_agent=lambda route: None)
     runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
-    authority = await initialize_session_authority(runner, profile_id='default', instance_id='fixture')
+    return await initialize_session_authority(runner, profile_id='default', instance_id=instance_id)
+
+
+@pytest_asyncio.fixture
+async def authority(tmp_path, monkeypatch):
+    from gateway import run
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setattr(run, '_load_gateway_config',
+                        lambda *_path: {'platform_toolsets': {'cli': []}, 'model': {'default': 'fixture'}})
+    authority = await _start_authority(tmp_path)
     try:
         yield authority
     finally:
-        store.close_all_db_handles()
+        authority.runner.session_store.close_all_db_handles()
 
 
 @pytest.mark.asyncio
@@ -224,3 +229,59 @@ async def test_a_storage_failure_opening_the_bot_chat_is_a_retryable_error_not_a
         assert error is None and posted == [chat]
     finally:
         unbind_owner(authority)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mounted', [True, False], ids=['mounted', 'after-restart'])
+async def test_a_compressed_bot_chat_is_posted_to_through_its_logical_chat(authority, tmp_path, monkeypatch, mounted):
+    """Once the Bot Chat compressed, its tip is a continuation with no creation receipt of its own: the
+    post is admitted on the logical chat (the receipt's), mounted or restored after a restart, while the
+    producer still marks and indexes the live tip."""
+    import asyncio
+
+    from gateway import session_automation
+    from gateway.session_cron import bind_owner, post_to_bot_chat, unbind_owner
+    from gateway.session_persistence import authority_persistence
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+
+    admitted = []
+
+    async def admit_route_wake(runner, adapter, source, text, kind, metadata, request_id=None):
+        admitted.append((source.chat_id, text, request_id))
+        return True
+
+    monkeypatch.setattr(session_automation, 'admit_route_wake', admit_route_wake)
+    home = authority_persistence(authority).scope.profile_dir
+    bind_owner(authority)
+    try:
+        error, chat = await asyncio.to_thread(post_to_bot_chat, home, 'first', 'awareness-post:1')
+        assert error is None and chat
+        # The gateway turn path's compression split: the routing peer re-stamped on parent and child.
+        db, live, store = authority.persistence, authority.sessions[chat], authority.runner.session_store
+        store._record_gateway_session_peer(chat, live.route, live.source)
+        assert db.coordination.try_acquire_compression_lock(session_id=chat, holder='fixture')
+        try:
+            db.lineage.publish_compression_child(
+                chat, CompressionChild(session_id='bot-chat-child', source=session_row(db, chat)['source']),
+                [NewMessage.from_live({'role': 'assistant', 'content': 'kept'})], compression_lock_holder='fixture')
+        finally:
+            db.coordination.release_compression_lock(session_id=chat, holder='fixture')
+        store._record_gateway_session_peer('bot-chat-child', live.route, live.source)
+    finally:
+        unbind_owner(authority)
+    owner = authority if mounted else await _start_authority(tmp_path, 'restarted')  # nothing mounted yet
+    bind_owner(owner)
+    try:
+        marked = []
+        error, tip = await asyncio.to_thread(post_to_bot_chat, home, 'second', 'awareness-post:2',
+                                             before_post=marked.append)
+        assert error is None, error
+        assert tip == marked[0] == 'bot-chat-child'  # the producer's mark and Inbox row follow the tip
+        assert admitted[-1][1:] == ('second', 'awareness-post:2')
+        assert admitted[-1][0] == admitted[0][0]  # the same chat's FIFO, not a second conversation
+        assert 'bot-chat-child' not in owner.sessions and chat in owner.sessions
+    finally:
+        unbind_owner(owner)
+        if owner is not authority:
+            owner.runner.session_store.close_all_db_handles()

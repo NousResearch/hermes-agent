@@ -334,7 +334,130 @@ def test_sync_grant_crash_cuts(tmp_path: Path, direction: str) -> None:
         assert mode(directory) == 0o300 and listing(directory) == expected, name
 
 
+# --- committed fingerprints under the final mode (S7R-04) -----------------------------------------
+# A directory an earlier pair created is in the committed fingerprints. Its owner later makes it
+# 0300 (writable, not listable); the next pair writes into it, so the commit refreshes that
+# directory's fingerprint after the sync grant has closed. The fingerprint, its replay and every
+# rollback validation run under the final mode, reading under a journaled temporary grant.
+
+
+def _prior(root: Path) -> Path:
+    """A committed pair created d/ and d/leaf; the owner removes the leaf and makes d/ 0300."""
+    root.mkdir(parents=True, exist_ok=True)
+    upgrade(root, "sync")
+    written = [r for r in records(root) if r["type"] == "TXN_COMMITTED"][-1]["data"]["written"]
+    assert any(p.endswith("/d") or p == str(root / "d") for p in written)
+    directory = root / "d"
+    (directory / "leaf").unlink()
+    directory.chmod(0o300)
+    return directory
+
+
+def _grants_closed(root: Path) -> bool:
+    log = records(root)
+    granted = {r["seq"] for r in log if r["type"] == "STAMP_GRANT"}
+    return granted == {r["data"]["grant"] for r in log if r["type"] == "STAMP_RELEASED"}
+
+
+def test_prior_committed_unlistable_directory_commits_and_rolls_back(tmp_path: Path) -> None:
+    require(tmp_path, "modes")
+    if os.geteuid() == 0:
+        pytest.skip("root opens any directory")
+    directory = _prior(tmp_path)
+    upgrade(tmp_path, "sync")
+    assert mode(directory) == 0o300 and listing(directory) == ["leaf"]
+    log = records(tmp_path)
+    assert log[-1]["type"] == "TXN_COMMITTED" and _grants_closed(tmp_path)
+    assert "STAMP_GRANT" in [r["type"] for r in log]
+    image = next(v for p, v in log[-1]["data"]["written"].items() if Path(p).name == "d")
+    assert image["kind"] == "dir" and image["mode"] == 0o300
+    # Validation and undo read the 0300 directory too; the whole baseline goes back to no d/.
+    rollback(discover(tmp_path), reporter=Reporter())
+    assert not directory.exists() and _grants_closed(tmp_path)
+
+
+def test_prior_committed_unlistable_directory_change_is_still_detected(tmp_path: Path) -> None:
+    require(tmp_path, "modes")
+    if os.geteuid() == 0:
+        pytest.skip("root opens any directory")
+    directory = _prior(tmp_path)
+    upgrade(tmp_path, "sync")
+    (directory / "intruder").write_bytes(b"x")
+    with pytest.raises(UpgradeError, match="path changed since upgrade"):
+        rollback(discover(tmp_path), reporter=Reporter())
+    assert mode(directory) == 0o300 and listing(directory) == ["intruder", "leaf"]
+    assert _grants_closed(tmp_path)
+
+
+@pytest.mark.parametrize("direction", ("forward", "abandon"))
+def test_prior_committed_unlistable_directory_crash_cuts(tmp_path: Path, direction: str) -> None:
+    require(tmp_path, "modes")
+    if os.geteuid() == 0:
+        pytest.skip("root opens any directory")
+    probe = tmp_path / "probe"
+    _prior(probe)
+    start = len(records(probe))
+    upgrade(probe, "sync")
+    log = records(probe)[start:]
+    cuts = [(f"after-{r['type']}-{r['seq']}", {"CRASH_AFTER": r["seq"]})
+            for r in log if r["type"] not in ("TXN_BEGIN", "TXN_COMMITTED")]
+    cuts += [(f"in-op-{i}", {"CRASH_IN_OP": i}) for i in range(len(intent_ops(probe)))]
+    assert any("STAMP_GRANT" in name for name, _ in cuts)
+    for name, hook in cuts:
+        root = tmp_path / name
+        directory = _prior(root)
+        before = len(records(root))
+        crash(root, "sync", **hook)
+        if types(root)[-1] == "STAMP_GRANT":
+            directory.chmod(0o700)  # the cut between the grant's chmod and its restore
+        intent = "COMMIT_INTENT" in types(root)[before:]
+        # Plain recovery (forward) and recover --rollback both finish under the final mode.
+        outcome = recover(discover(root), rollback=direction == "abandon", reporter=Reporter())
+        assert outcome is not None, name
+        forward = intent and direction == "forward"
+        assert outcome.outcome == ("completed" if forward else "rolled-back"), name
+        assert mode(directory) == 0o300 and listing(directory) == (["leaf"] if forward else []), name
+        assert _grants_closed(root), name
+        if forward:
+            rollback(discover(root), reporter=Reporter())
+            assert not directory.exists(), name
+        else:
+            # The owner's own change after the first pair stays unrecorded: validation (reading
+            # the 0300 directory under a grant) refuses, and leaves it as found.
+            with pytest.raises(UpgradeError, match="path changed since upgrade"):
+                rollback(discover(root), reporter=Reporter())
+            assert mode(directory) == 0o300 and listing(directory) == [], name
+            assert _grants_closed(root), name
+
+
+def test_rollback_validation_crash_restores_the_grant(tmp_path: Path) -> None:
+    require(tmp_path, "modes")
+    if os.geteuid() == 0:
+        pytest.skip("root opens any directory")
+    probe = tmp_path / "probe"
+    _prior(probe)
+    upgrade(probe, "sync")
+    start = len(records(probe))
+    rollback(discover(probe), reporter=Reporter())
+    seq = next(r["seq"] for r in records(probe)[start:] if r["type"] == "STAMP_GRANT")
+    root = tmp_path / "root"
+    directory = _prior(root)
+    upgrade(root, "sync")
+    crash(root, "rollback", CRASH_AFTER=seq)
+    assert types(root)[-1] == "STAMP_GRANT" and mode(directory) == 0o300
+    # The cut between the grant's chmod and its restore: the directory still has the grant.
+    directory.chmod(0o700)
+    assert recover(discover(root), reporter=Reporter()) is None
+    assert mode(directory) == 0o300 and _grants_closed(root)
+    rollback(discover(root), reporter=Reporter())
+    assert not directory.exists()
+
+
 if __name__ == "__main__":
     scenario, path = sys.argv[1:]
-    upgrade(Path(path), scenario)
+    if scenario == "rollback":
+        rollback(discover(Path(path)), reporter=Reporter())
+    else:
+        upgrade(Path(path), scenario)
+
     sys.exit(0)

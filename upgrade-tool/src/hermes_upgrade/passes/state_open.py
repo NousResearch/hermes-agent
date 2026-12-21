@@ -480,6 +480,17 @@ def _cache_leaf_differs(machine: Machine) -> bool:
     return machine.platform.posix_modes and not _leaf_mode(machine) & 0o400
 
 
+# Original: the umask keeps a leaf from the pair only where the release's suppressed mkstemp would
+# write one: owner write and search on cache/ (existing, or as its own mkdir creates it under the
+# umask). An unwritable directory (0500), a new 000 directory (umask 0777) or a cache path that is
+# not a directory gets no leaf from the release either, so no notice (owner ruling S7R-03 = B).
+def _cache_leaf_suppressed(home: HomeView, machine: Machine) -> bool:
+    if not _cache_leaf_differs(machine):
+        return False
+    access, _, _ = _cache_directory(home, machine)
+    return access is not None and access & 0o3 == 0o3
+
+
 def _owe_notice(ctx: StepContext, notice: str) -> None:
     _, _, _, _, kind, message = NOTICE_ROWS[notice]
     ctx.owe(kind, message)
@@ -489,14 +500,12 @@ def _fresh_store_mode_notice(home: HomeView) -> bool:
     return _store_mode_differs(Machine.current()) and not home.exists("state.db")
 
 
-def _cache_leaf_notice(home: HomeView) -> bool:
-    return _cache_leaf_differs(Machine.current()) and not home.is_file(CACHE)
-
-
+# The cache notice has no predicate (PASSES.md §4 trigger save-result): only a committed open
+# that suppresses the tagged leaf write gives it (_cache_leaf_suppressed, from the open itself),
+# never a skipped rerun.
 NOTICES = {
     _CJK_NOTICE: NoticePredicate(applies=_pending_cjk),
     _STORE_MODE_NOTICE: NoticePredicate(applies=_fresh_store_mode_notice),
-    _CACHE_NOTICE: NoticePredicate(applies=_cache_leaf_notice),
 }
 
 
@@ -549,7 +558,10 @@ def _repaired_first(check: Callable[[HomeView], str | None], target: str) -> Cal
 
 def _holds(target: str, *checks: tuple[str, Callable[[HomeView], str | None]]) -> tuple[Hold, ...]:
     repairs = partial(_repairs, target=target)
-    return tuple(Hold(hold_id, _repaired_first(check, target), repairs) for hold_id, check in checks)
+    # The repairs belong to the store this pass opens: a state.db newer than the target is
+    # skipped for level and keeps its mode (DESIGN.md:56-63).
+    return tuple(Hold(hold_id, _repaired_first(check, target), repairs, datum="state.db")
+                 for hold_id, check in checks)
 
 
 _LATER = (
@@ -614,22 +626,14 @@ def _cache_outcome(home: HomeView, machine: Machine) -> tuple[str | None, int | 
         # mkstemp would leave a file its owner cannot read (umask with 0o400); the engine reads
         # every stage back before publishing it, so no such file is written (Q08).
         return None, None
-    if home.info("cache", follow_symlinks=False) is None:
-        mode = machine.created_mode(0o777)
-        access = mode >> 6 & 0o7  # The release's own mkdir: owned by the release's process.
-    else:
-        mode = None
-        info = home.info("cache")
-        if info is None or info.kind != "dir" or info.mode is None:
-            return "write", None  # Not a usable directory: the existing best-effort path decides.
-        # Group membership is not a stored fact: a directory owned by someone else counts by
-        # its "other" bits only, so an uncertain write is never attempted.
-        access = info.mode & 0o7 if info.owned_by_effective_user is False else info.mode >> 6 & 0o7
+    access, mode, owned = _cache_directory(home, machine)
+    if access is None:
+        return "write", None  # Not a usable directory: the existing best-effort path decides.
     if access & 0o3 != 0o3:
         # The engine moves a new directory into place (owner write) and lists it (owner read):
         # only such a directory is published; 000, 0400 and 0500 are not created (Q08).
         return ("mkdir" if mode is not None and access & 0o6 == 0o6 else None), mode
-    if not access & 0o4 and (mode is not None or info.owned_by_effective_user is not True):
+    if not access & 0o4 and (mode is not None or owned is not True):
         # Writable but unlistable: a NEW such directory (owner 0o300) is not created (Q08). In an
         # existing one the release writes the file (owner ruling S7R-04 = A); the engine syncs the
         # rename there under a journaled temporary owner-read grant, which needs the directory to
@@ -638,8 +642,24 @@ def _cache_outcome(home: HomeView, machine: Machine) -> tuple[str | None, int | 
     return "write", mode
 
 
+# Original: the release's access to cache/ for its mkstemp, from stored permission bits: (owner-class
+# access bits, mode of the directory its own mkdir would create, owned by the effective user), or
+# no access when the path is not a directory.
+def _cache_directory(home: HomeView, machine: Machine) -> tuple[int | None, int | None, bool | None]:
+    if home.info("cache", follow_symlinks=False) is None:
+        mode = machine.created_mode(0o777)
+        return mode >> 6 & 0o7, mode, True  # The release's own mkdir: owned by its process.
+    info = home.info("cache")
+    if info is None or info.kind != "dir" or info.mode is None:
+        return None, None, None
+    # Group membership is not a stored fact: a directory owned by someone else counts by
+    # its "other" bits only, so an uncertain write is never attempted.
+    owned = info.owned_by_effective_user
+    return (info.mode & 0o7 if owned is False else info.mode >> 6 & 0o7), None, owned
+
+
 # Copied from hermes-agent v0.23.0 hermes_state_schema.py:763-769; changes: no I/O. mkstemp creates
-# 0600 under the process umask and the release never chmods the result.
+# 0600 under the process umask and the release never chmods it.
 def _leaf_mode(machine: Machine) -> int:
     return machine.created_mode(0o600)
 
@@ -775,7 +795,7 @@ def open_work(
     db = home.store(key) if write else home.store_reader(key)
     cache_eligible = _cache_eligible(ctx, home)
     tables = _cached_tables(home, ctx.target) if cache_eligible else None
-    if write and cache_eligible and tables is None and _cache_leaf_differs(machine):
+    if write and cache_eligible and tables is None and _cache_leaf_suppressed(home, machine):
         _owe_notice(ctx, _CACHE_NOTICE)
     memory = Memory(
         version(db),
@@ -847,7 +867,7 @@ def _floor_work(
     db = home.store(key) if write else home.store_reader(key)
     eligible = _cache_eligible(ctx, home)
     tables = _cached_tables(home, ctx.target) if eligible else None
-    if write and eligible and tables is None and _cache_leaf_differs(machine):
+    if write and eligible and tables is None and _cache_leaf_suppressed(home, machine):
         _owe_notice(ctx, _CACHE_NOTICE)
     if write and not exists and machine.platform.posix_modes:
         home.chmod(key, _fresh_floor_mode(machine))

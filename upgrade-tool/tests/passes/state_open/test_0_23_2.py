@@ -196,8 +196,9 @@ def test_state_mode_is_explicit_even_with_container_facts_and_restrictive_umask(
         host_file=lambda name: b"" if name == "docker-marker" else b"docker",
         hermes_env=lambda _: "1",
     )
-    # Owner ruling S7R-03 = B: no cache leaf without owner read, with its notice (Q08).
-    assert execute_noticed(tmp_path, move, [CACHE_NOTICE]) == [False]
+    # Umask 0777: the release's mkdir leaves a 000 cache/ its mkstemp cannot write into, so no leaf
+    # is lost to the pair and no notice is given (owner ruling S7R-03 = B); the directory is Q08.
+    assert execute_noticed(tmp_path, move, []) == [False]
     # v0.23.2:hermes_state.py:268,281,300-315: OS check only, final explicit chmod.
     assert (tmp_path / "state.db").stat().st_mode & 0o777 == 0o600
     assert not (tmp_path / "cache").exists()
@@ -220,11 +221,16 @@ _STORE_MODE_TARGETS = (
 )
 
 
-def umask_notices(target: str, mask: int, *, fresh: bool, cache: bool = True) -> list[str]:
+def umask_notices(target: str, mask: int, *, fresh: bool, cache: str | None = "new") -> list[str]:
+    """``cache``: "new" (the release's mkdir creates cache/ under the umask), "writable" (an
+    existing cache/ with owner write and search) or None (no cache write reached)."""
     notices = []
     if fresh and target in _STORE_MODE_TARGETS and not 0o644 & ~mask & 0o400:
         notices.append(STORE_MODE_NOTICE)
-    if cache and not 0o600 & ~mask & 0o400:
+    # S7R-03: only where the release's mkstemp writes a leaf (owner write and search on cache/)
+    # does the umask keep one from the pair; a new 000 directory (umask 0777) gets none.
+    reached = cache == "writable" or (cache == "new" and not mask & 0o300)
+    if reached and not 0o600 & ~mask & 0o400:
         notices.append(CACHE_NOTICE)
     return sorted(notices)
 

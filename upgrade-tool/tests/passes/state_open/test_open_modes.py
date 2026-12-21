@@ -17,12 +17,14 @@ from test_state_open import CACHE, execute
 
 from hermes_upgrade import RELEASES
 from hermes_upgrade.detect import detect
-from hermes_upgrade.engine.api import Reporter
+from hermes_upgrade.engine.api import Migration, Reporter
 from hermes_upgrade.engine.home import View, discover, readonly_views
 from hermes_upgrade.engine.journal import InstallationJournal
 from hermes_upgrade.engine.runner import MigrationRolledBackError, finalize, recover, rollback, run, session
+from hermes_upgrade.passes import plan
+from hermes_upgrade.passes.api import Registry
 from hermes_upgrade.passes.machine import Machine
-from hermes_upgrade.passes.state_open import NOTICES
+from hermes_upgrade.passes.state_open import BINDING, HOLDS, NOTICES, VARIANTS
 
 posix = pytest.mark.skipif(not harness.compare_modes(), reason="requires POSIX modes")
 
@@ -183,6 +185,39 @@ def test_plan_of_a_store_the_release_repairs_first_is_needed(tmp_path: Path, tar
         (planned,) = current.plan([_only(_source(target), target)], evidence=detect(install))
     assert not planned.held and [u.reason for u in planned.units] == ["needed"]
     assert _mode(main) == 0
+
+
+# S7R-02. The repair is the target's own and belongs to the store it opens (Hold.datum): a store
+# the evidence shows newer than the target is skipped for level and the pair neither repairs nor
+# grants read on it (DESIGN.md:56-63), so its original mode and bytes are unchanged.
+@posix
+@pytest.mark.parametrize(
+    ("newer", "target"), (("1.0.2", "0.23.2"), ("1.0.2", "0.21.3"), ("0.23.2", "0.20.1"))
+)
+@pytest.mark.parametrize("stored", (0o000, 0o200), ids=("mode-000", "mode-200"))
+def test_newer_store_without_owner_read_is_not_repaired(
+    tmp_path: Path, newer: str, target: str, stored: int
+) -> None:
+    _baseline(tmp_path, newer)
+    main = tmp_path / "state.db"
+    content = main.read_bytes()
+    install = discover(tmp_path)
+    evidence = detect(install)
+    assert evidence.later_than("root", "state.db", target)
+    main.chmod(stored)
+    try:
+        start = len(InstallationJournal(tmp_path).records)
+        reporter = Mock(spec=Reporter)
+        run(install, [_only(_source(target), target)], reporter=reporter, evidence=evidence)
+        assert [c.kwargs["skipped"] for c in reporter.step_finished.call_args_list] == [True]
+        assert _mode(main) == stored
+        pair = InstallationJournal(tmp_path).records[start:]
+        assert "READ_GRANT" not in [r["type"] for r in pair]
+        (intent,) = [r["data"]["operations"] for r in pair if r["type"] == "COMMIT_INTENT"]
+        assert intent == []
+    finally:
+        main.chmod(0o600)
+    assert main.read_bytes() == content
 
 
 def _with_wal(main: Path) -> None:
@@ -396,7 +431,7 @@ def test_cache_leaf_mode_follows_the_umask(
     move = _only(source, target, mask)
     try:
         # A leaf without owner read is not written (owner ruling S7R-03 = B, Q08), with its notice.
-        notices = umask_notices(target, mask, fresh=True)
+        notices = umask_notices(target, mask, fresh=True, cache="writable")
         assert (CACHE_NOTICE in notices) == (leaf is None)
         assert execute_noticed(tmp_path, move, notices) == [False]
         assert _cache_state(cache) == (0o700, [] if leaf is None else ["schema_columns.json"])
@@ -416,22 +451,71 @@ def test_cache_leaf_mode_follows_the_umask(
 
 
 @posix
-@pytest.mark.parametrize(
-    ("mask", "store", "cache"), ((0o477, True, True), (0o200, False, False), (0o022, False, False))
-)
-def test_umask_notice_predicates(tmp_path: Path, mask: int, store: bool, cache: bool, monkeypatch) -> None:
-    # The plan-time predicates of the two ruling-B notices read the process umask and stored facts.
+@pytest.mark.parametrize(("mask", "store"), ((0o477, True), (0o200, False), (0o022, False)))
+def test_umask_notice_predicates(tmp_path: Path, mask: int, store: bool, monkeypatch) -> None:
+    # The store-mode notice's plan-time predicate reads the process umask and stored facts. The
+    # cache notice has none (trigger save-result): only the committed open that suppresses the
+    # tagged leaf write gives it (S7R-03, below).
     machine = dataclasses.replace(Machine.current(), umask=mask)
     monkeypatch.setattr(Machine, "current", staticmethod(lambda: machine))
+    assert "state-schema-umask-cache" not in NOTICES
+    assert plan.NOTICE_TRIGGERS["state-schema-umask-cache"] == "save-result"
     with readonly_views(discover(tmp_path)) as (view,):
         assert NOTICES["state-schema-umask-store-mode"].applies(view) is store
-        assert NOTICES["state-schema-umask-cache"].applies(view) is cache
     (tmp_path / "state.db").write_bytes(b"")
-    (tmp_path / "cache").mkdir()
-    (tmp_path / CACHE).write_bytes(b"{}")
     with readonly_views(discover(tmp_path)) as (view,):
         assert not NOTICES["state-schema-umask-store-mode"].applies(view)
-        assert not NOTICES["state-schema-umask-cache"].applies(view)
+
+
+# S7R-03 (owner ruling B). The cache notice reports a leaf the committed open keeps from the release:
+# its mkstemp writes only with owner write and search on cache/. Run under the real process umask,
+# the one Machine.current() reads, with the registry's notices: a writable cache/ gives the notice
+# once; the unchanged rerun is skipped and gives none; an unwritable 0500 cache/ gives none.
+def _current_umask_pair(target: str) -> tuple[Migration, Machine]:
+    machine = dataclasses.replace(
+        Machine.current(), sqlite_version=(3, 54, 1), mount_type=lambda _: "ext4",
+        hermes_env=lambda _: None, host_file=lambda _: None, managed_file=lambda _: None,
+    )
+    registry = Registry(
+        plan.PLANS, plan.PASSES, {"state-open": dataclasses.replace(BINDING, machine=machine)}, VARIANTS,
+        {"state-open": HOLDS}, notice_rows=plan.NOTICES, notice_predicates=NOTICES,
+    )
+    move = Migration(_source(target), target, registry.steps(target), notices=registry.notices(target),
+                     holds=registry.holds(target))
+    return move, machine
+
+
+def _noticed(root: Path, move: Migration) -> tuple[list[bool], list[str]]:
+    reporter = Mock(spec=Reporter)
+    install = discover(root)
+    result = run(install, [move], reporter=reporter, evidence=detect(install))
+    skipped = [c.kwargs["skipped"] for c in reporter.step_finished.call_args_list]
+    return skipped, sorted(o.message for o in result.owed)
+
+
+@posix
+@pytest.mark.parametrize("target", ("0.20.1", "0.21.3", "0.23.2", "1.0.2"))
+@pytest.mark.parametrize(("directory", "notified"), ((0o700, True), (0o300, True), (0o500, False)))
+def test_cache_notice_only_for_a_suppressed_leaf_write(
+    tmp_path: Path, target: str, directory: int, notified: bool
+) -> None:
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    cache.chmod(directory)
+    old = os.umask(0o400)
+    try:
+        move, machine = _current_umask_pair(target)
+        assert machine.umask == 0o400
+        expected = umask_notices(target, 0o400, fresh=True, cache="writable" if notified else None)
+        assert (CACHE_NOTICE in expected) is notified
+        assert _noticed(tmp_path, move) == ([False], expected)
+        assert _cache_state(cache) == (directory, [])
+        assert _noticed(tmp_path, move) == ([True], [])
+        assert _cache_state(cache) == (directory, [])
+    finally:
+        os.umask(old)
+        cache.chmod(0o700)
+        (tmp_path / "state.db").chmod(0o600)
 
 
 # S7R-05. The tags start an absent UID cursor at the implicit 0 and save it only after a processed

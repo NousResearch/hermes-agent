@@ -663,7 +663,7 @@ NOTICES = {
     ),
 }
 
-NOTICE_TRIGGERS = {'config-browser-backend-off': 'save-result'}
+NOTICE_TRIGGERS = {'state-schema-umask-cache': 'save-result', 'config-browser-backend-off': 'save-result'}
 
 _HOME_ENSURE_0_20_1 = (
     Slot('home-create-skeleton', None, '0.20.0'),

@@ -325,11 +325,17 @@ class Hold:
     the owner read/write bits to the live file, so ``applies`` judges the repaired original. A
     held home's repairs are undone; otherwise they commit with the migration, and rollback
     restores the modes. Outside a transaction (``plan``) nothing is repaired.
+
+    ``datum`` (optional) is the evidence key the repairs belong to. Its target is the only one
+    that admits them: where the evidence shows that datum newer than the migration's target (the
+    owning step is skipped for level) the engine stages no repair and grants no read, so the
+    original keeps its mode and bytes.
     """
 
     id: str
     applies: Callable[[HomeView], str | None]
     repairs: Callable[[HomeView], dict[str, int]] | None = None
+    datum: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

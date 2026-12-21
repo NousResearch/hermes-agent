@@ -238,6 +238,77 @@ def _session_mode_request(session: dict[str, Any], requested_mode: str) -> tuple
     return "session/set_mode", {"sessionId": session_id, "modeId": requested_mode}
 
 
+_INTERNAL_NOTICE_PREFIXES = (
+    "[ASYNC DELEGATION", "[CONTEXT COMPACTION", "[OUT-OF-BAND",
+    "[INTERNAL NOTIFICATION", "[CRONJOB", "[BACKGROUND",
+)
+_DELIVERY_DONE_RE = re.compile(r"^\[ASYNC DELEGATION (?:BATCH )?COMPLETE — ([A-Za-z0-9_.:-]+)\]", re.MULTILINE)
+_DELIVERY_FAILED_RE = re.compile(r"^\[ASYNC DELEGATION TASK FAILED — ([A-Za-z0-9_.:-]+)", re.MULTILINE)
+_DISPATCH_WAIT_NOTE = (
+    "Results are delivered only after you END YOUR TURN: do anything that does not "
+    "depend on them, then stop with a one-line status."
+)
+_DISPATCH_WAIT_NOTE_REPLACEMENT = (
+    "Their results arrive later as a separate Hermes internal event named [ASYNC DELEGATION ...]; "
+    "when that event is present in this transcript, act on the delivered results immediately "
+    "instead of reporting that agents are still running."
+)
+_MAX_TOOL_ARGS_CHARS = 4000
+
+
+def _render_tool_calls(tool_calls: Any) -> str:
+    """Assistant ``tool_calls`` as transcript lines (ACP has no tool-call channel)."""
+    if not isinstance(tool_calls, list):
+        return ""
+    lines = []
+    for call in tool_calls:
+        if not isinstance(call, dict):
+            continue
+        function = call.get("function") if isinstance(call.get("function"), dict) else {}
+        name = str(function.get("name") or call.get("name") or "unknown")
+        arguments = function.get("arguments")
+        if arguments is None:
+            arguments = call.get("arguments")
+        if isinstance(arguments, (dict, list)):
+            arguments = json.dumps(arguments, ensure_ascii=False)
+        arguments = str(arguments or "")
+        if len(arguments) > _MAX_TOOL_ARGS_CHARS:
+            arguments = f"{arguments[:_MAX_TOOL_ARGS_CHARS]}…[+{len(arguments) - _MAX_TOOL_ARGS_CHARS} chars]"
+        lines.append(f"[assistant tool_call] {name}({arguments})")
+    return "\n".join(lines)
+
+
+def _is_internal_event(role: str, body: str) -> bool:
+    """Hermes-injected notices are not human turns, whatever role they were stored under."""
+    return role != "assistant" and body.lstrip().startswith(_INTERNAL_NOTICE_PREFIXES)
+
+
+def _runtime_state_section(messages: list[Any]) -> str:
+    """Authoritative status of finished/failed background delegations found in the transcript."""
+    done: list[str] = []
+    failed: list[str] = []
+    for message in (m for m in messages if isinstance(m, dict)):
+        role = str(message.get("role") or "unknown").strip().lower()
+        if role == "assistant":
+            continue
+        text = _render_message_content(message.get("content"))
+        for ident in _DELIVERY_DONE_RE.findall(text):
+            if ident not in done:
+                done.append(ident)
+        for ident in _DELIVERY_FAILED_RE.findall(text):
+            if ident not in failed:
+                failed.append(ident)
+    if not done and not failed:
+        return ""
+    lines = ["Hermes runtime state (authoritative, newer than any assistant line that says work is still running):"]
+    for ident in done:
+        lines.append(f"- Background delegation {ident}: FINISHED. Its consolidated results are delivered below as a Hermes internal event.")
+    for ident in failed:
+        lines.append(f"- Background delegation {ident}: a task FAILED as reported in the transcript below.")
+    lines.append("- Act on the delivered results now. Do not answer that subagents are still running or that you are waiting for them; those earlier assistant lines are stale.")
+    return "\n".join(lines)
+
+
 def _format_messages_as_prompt(
     messages: list[dict[str, Any]], model: str | None = None, tools: list[dict[str, Any]] | None = None, tool_choice: Any = None,
 ) -> str:
@@ -245,15 +316,65 @@ def _format_messages_as_prompt(
     # a prompt-text mention makes a substituted backend model FALSELY self-identify as the requested
     # one. The whole Hermes toolset is forwarded; the agent's own tools run inside the agent.
     sections: list[str] = [*_PROMPT_PREAMBLE, *_render_tool_bridge_sections(tools, tool_choice)]
+    state = _runtime_state_section(messages)
+    if state:
+        sections.append(state)
     transcript: list[str] = []
     for message in (m for m in messages if isinstance(m, dict)):
         role = str(message.get("role") or "unknown").strip().lower()
-        if rendered := _render_message_content(message.get("content")):
-            transcript.append(f"{_ROLE_LABELS.get(role, 'Context')}:\n{rendered}")
+        body = _render_message_content(message.get("content"))
+        if role == "assistant":
+            calls = _render_tool_calls(message.get("tool_calls"))
+            body = "\n\n".join(part for part in (body, calls) if part)
+        if not body:
+            continue
+        body = body.replace(_DISPATCH_WAIT_NOTE, _DISPATCH_WAIT_NOTE_REPLACEMENT)
+        if _is_internal_event(role, body):
+            transcript.append(f"Hermes internal event (not user input):\n{body}")
+        else:
+            transcript.append(f"{_ROLE_LABELS.get(role, 'Context')}:\n{body}")
     if transcript:
         sections.append("Conversation transcript:\n\n" + "\n\n".join(transcript))
-    sections.append("Continue the conversation from the latest user request.")
+    last = messages[-1] if messages else None
+    last_role = str(last.get("role") or "").strip().lower() if isinstance(last, dict) else ""
+    last_body = _render_message_content(last.get("content")) if isinstance(last, dict) else ""
+    if _is_internal_event(last_role, last_body):
+        sections.append(
+            "The latest transcript entry is a Hermes internal event, not a human message. "
+            "Produce the answer from the delivered results now."
+        )
+    else:
+        sections.append("Continue the conversation from the latest user request.")
     return "\n\n".join(section.strip() for section in sections if section and section.strip())
+
+
+def _usage_from_prompt_result(result: Any) -> Any:
+    """OpenAI-shaped usage from an ACP ``session/prompt`` result (``usage`` or ``_meta``), zeros when absent."""
+    raw: dict[str, Any] = {}
+    if isinstance(result, dict):
+        usage = result.get("usage")
+        if isinstance(usage, dict):
+            raw = usage
+        else:
+            meta = result.get("_meta")
+            turn = ((meta.get("antigravity") or {}).get("turnUsage")) if isinstance(meta, dict) else None
+            raw = turn if isinstance(turn, dict) else {}
+
+    def number(*keys: str) -> int:
+        for key in keys:
+            value = raw.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return int(value)
+        return 0
+
+    prompt_tokens = number("inputTokens", "input_tokens", "prompt_tokens")
+    completion_tokens = number("outputTokens", "output_tokens", "completion_tokens")
+    total_tokens = number("totalTokens", "total_tokens") or prompt_tokens + completion_tokens
+    cached = number("cachedReadTokens", "cached_read_tokens", "cached_tokens")
+    return SimpleNamespace(
+        prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, total_tokens=total_tokens,
+        prompt_tokens_details=SimpleNamespace(cached_tokens=cached),
+    )
 
 
 def _render_message_content(content: Any) -> str:
@@ -441,6 +562,8 @@ class ACPClient:
         # while its own leaked.
         self._active_processes: set[subprocess.Popen[str]] = set()
         self._active_process_lock = threading.Lock()
+        # Per-thread turn usage from the last ``session/prompt`` result (shared clients run concurrently).
+        self._turn_usage = threading.local()
 
     @staticmethod
     def _terminate_process(proc: subprocess.Popen[str]) -> None:
@@ -476,7 +599,11 @@ class ACPClient:
         seconds = _effective_timeout(timeout)
         if self._timeout_cap is not None:
             seconds = min(seconds, self._timeout_cap)
-        response_text, reasoning = self._run_prompt(prompt_text, timeout_seconds=seconds, model=model)
+        self._turn_usage.value = None
+        response_text, reasoning = self._run_prompt(
+            prompt_text, timeout_seconds=seconds, model=model)
+        # Subclasses overriding ``_run_prompt`` keep the 2-tuple contract and report zero usage.
+        usage = getattr(self._turn_usage, "value", None) or _usage_from_prompt_result(None)
         tool_calls, cleaned_text = _extract_tool_calls_from_text(response_text)
         message = SimpleNamespace(
             content=cleaned_text, tool_calls=tool_calls, reasoning=reasoning or None, reasoning_content=reasoning or None,
@@ -484,7 +611,7 @@ class ACPClient:
         )
         completion = SimpleNamespace(
             choices=[SimpleNamespace(message=message, finish_reason="tool_calls" if tool_calls else "stop")],
-            usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0, total_tokens=0, prompt_tokens_details=SimpleNamespace(cached_tokens=0)),
+            usage=usage,
             model=model or self.placeholder_model,
         )
         return _completion_to_stream_chunks(completion) if stream else completion
@@ -627,7 +754,8 @@ class ACPClient:
             text_parts: list[str] = []
             reasoning_parts: list[str] = []
             prompt = {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt_text}]}
-            _request("session/prompt", prompt, text_parts=text_parts, reasoning_parts=reasoning_parts)
+            result = _request("session/prompt", prompt, text_parts=text_parts, reasoning_parts=reasoning_parts)
+            self._turn_usage.value = _usage_from_prompt_result(result)
             return "".join(text_parts), "".join(reasoning_parts)
 
     def _apply_session_mode(self, session: dict[str, Any], request: Callable[..., Any]) -> None:

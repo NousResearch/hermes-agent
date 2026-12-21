@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import datetime
+import re
 import uuid
 from pathlib import Path
 from typing import Dict, Optional, Tuple
@@ -37,6 +38,9 @@ def cache_dir(kind: str) -> Path:
 
 
 def cache_path(kind: str, prefix: str, extension: str) -> Path:
+    # The prefix often embeds a model id (``openai_provider/org/gpt-image-2``); a "/"
+    # would become a path separator and the already-billed image would be discarded.
+    prefix = re.sub(r"\.{2,}", "_", re.sub(r"[^A-Za-z0-9._-]", "_", prefix)).lstrip(".") or "media"
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     short = uuid.uuid4().hex[:8]
     return cache_dir(kind) / f"{prefix}_{ts}_{short}.{extension}"

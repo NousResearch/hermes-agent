@@ -37,6 +37,7 @@ import { MESSAGE_PARTS_COMPONENTS } from '@/components/assistant-ui/thread/messa
 import { ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
 import { answersDeliveredResult, ResponseMessageIds } from '@/components/assistant-ui/thread/response-group'
 import { useResponseHover } from '@/components/assistant-ui/thread/response-hover'
+import { ScheduledReport } from '@/components/assistant-ui/thread/scheduled-report'
 import { ResponseLoadingIndicator, TurnActivityIndicator } from '@/components/assistant-ui/thread/status'
 import { threadMessageIndex } from '@/components/assistant-ui/thread/thread-message-index'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
@@ -59,6 +60,7 @@ import { SquareAlertIcon } from '@/components/ui/square-alert'
 import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
 import { branchableAt } from '@/lib/chat-messages'
+import type { ScheduledReportContent } from '@/lib/chat-messages/scheduled-report'
 import {
   ERROR_SETUP_GUIDE_URLS,
   type ErrorActionId,
@@ -148,6 +150,9 @@ interface AssistantMessageProps {
 }
 
 export const AssistantMessage: FC<AssistantMessageProps> = props => {
+  const scheduledReport = useAuiState(s => s.message.metadata?.custom?.scheduledReport) as
+    | ScheduledReportContent
+    | undefined
   // A reply to an inter-agent delivery is part of that exchange, not part of
   // the human conversation — collapse it under a compact notice ("Reply to
   // <sender>", expandable), mirroring the sender-side notice the previous
@@ -191,6 +196,10 @@ export const AssistantMessage: FC<AssistantMessageProps> = props => {
   // inter-agent reply can ever be collapsed. Dispatching on that first keeps
   // the status subscription out of the standard path entirely — the standard
   // message root now re-renders for content, never for a pending flip.
+  if (scheduledReport) {
+    return <ScheduledReport {...scheduledReport} role="assistant" />
+  }
+
   return interAgentSender ? (
     <InterAgentAssistantMessage {...props} sender={interAgentSender} />
   ) : (

@@ -35,6 +35,10 @@ interface GroupMessage {
 export function responseMessageRole(message: GroupMessage): string {
   const custom = message.metadata?.custom
 
+  if (message.role === 'assistant' && Boolean(custom?.scheduledReport)) {
+    return 'scheduled-report'
+  }
+
   // A row its producer declared a notice (hydrated to a system row) is a delivery; a user row only when
   // hydration flagged it as a process notice stored before that declaration existed.
   const background =
@@ -345,7 +349,7 @@ export function responseTurnWorkFoldSignature(
       continue
     }
 
-    if (!message || message.role !== 'assistant') {
+    if (!message || message.role !== 'assistant' || Boolean(message.metadata?.custom?.scheduledReport)) {
       continue
     }
 

@@ -1,4 +1,21 @@
+import type { SessionMessage } from '@/types/hermes'
+
 import type { ChatMessagePart } from './types'
+
+/** Decode `display_metadata` (object or legacy JSON string) into a plain record, or null. */
+export function parseDisplayMetadata(metadata: SessionMessage['display_metadata']): null | Record<string, unknown> {
+  let parsed: unknown = metadata
+
+  if (typeof parsed === 'string') {
+    try {
+      parsed = JSON.parse(parsed)
+    } catch {
+      return null
+    }
+  }
+
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null
+}
 
 /** The text of a value that should have been a string: a string as it is, null/undefined as '',
  *  a list as its items joined, an object as its nested text or else its JSON. */

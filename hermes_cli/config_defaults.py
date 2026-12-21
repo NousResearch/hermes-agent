@@ -1767,22 +1767,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
             # tokens (never an unsigned decode).
             "nas_jwks_url": "",
         },
-        # Wrap delivered cron responses with a task-name header and "The agent cannot see this
-        # message" footer. False = clean output.
-        "wrap_response": True,
+        "wrap_response": True,  # Wrap delivered cron responses with header/footer; False = clean output.
         "delivery": {  # Delivery behaviour for cron output sent through a live gateway adapter.
-            # Mark cron deliveries FINAL so the platform pushes them (Telegram's "important" mode
-            # otherwise sends with disable_notification=True and briefs look undelivered). False =
-            # silent, no-push deliveries.
-            "notify": True,
+            "notify": True,  # Mark deliveries FINAL so quiet platforms push them; False = silent.
+            "mirror_role": "user",  # "user" (labelled, default) | "assistant" (plain + display_metadata.mirror_source)
         },
-        # Make cron deliveries CONTINUABLE (user can reply to a brief with it in context). False
-        # keeps deliveries isolated to the job's session; per-job `attach_to_session` overrides.
-        # Thread-capable platforms (Telegram topics, Discord/Slack threads) get a seeded thread per
-        # job via create_handoff_thread; DM-only platforms mirror the brief into the target DM
-        # session. Appended at a turn boundary via mirror_to_session, cached system prompt
-        # untouched. User-written bare platforms address home conversations, unlike `all`
-        # broadcast expansions, which do not gain mirror eligibility.
+        # Continuable cron deliveries (reply in context; per-job `attach_to_session` overrides).
+        # Thread-capable platforms open a seeded thread; DM-only platforms mirror into the target DM
+        # via mirror_to_session (turn boundary, cache-safe). Bare platforms address home; `all` does not.
         "mirror_delivery": False,
         # Max due jobs run in parallel per tick. None/0 = unbounded (thread count only); 1 = serial.
         # Env override: HERMES_CRON_MAX_PARALLEL.

@@ -1047,8 +1047,22 @@ After upgrading, existing `deliver: <platform>` jobs with `cron.mirror_delivery:
 can open a new thread per run on thread-capable platforms. Set `attach_to_session: false`
 on a job to opt out of this thread-per-run behaviour.
 
-The mirror is written as a labelled user turn (`[Cron delivery: <task name>]`), which keeps
-the conversation history alternation-safe across all model providers.
+By default the mirror is written as a labelled user turn (`[Cron delivery: <task name>]`), which keeps
+the conversation history alternation-safe across all model providers. To store mirrored briefs as plain
+assistant turns with structured `display_metadata` (`mirror_source: "cron"`, rendered as a
+`ScheduledReport` in Desktop without the text prefix), opt in via `cron.delivery.mirror_role`:
+
+```yaml
+# ~/.hermes/config.yaml
+cron:
+  delivery:
+    mirror_role: assistant   # default: user
+```
+
+Note: `"user"` stays the default because strict `chat_completions` templates (for example Mistral,
+Perplexity, or strict vLLM/llama.cpp chat templates) can reject a seeded assistant-first thread
+(`[system, assistant, user]`) or a consecutive assistant row following a Codex-shaped/`incomplete`
+assistant turn. Anthropic Messages, Bedrock Converse, and Codex Responses handle both shapes.
 
 #### Flat, in-channel continuation (Slack)
 

@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest'
 
 import { chatMessagesEquivalent } from '@/app/session/hooks/use-session-actions/message-equivalence'
+import { responseMessageRole } from '@/components/assistant-ui/thread/response-group'
+import { coalesceToolOnlyAssistants, createToolMergeCache, toRuntimeMessage } from '@/lib/chat-runtime'
 
 import { toChatMessages } from './hydration'
 import { scheduledReportField } from './scheduled-report'
@@ -46,4 +48,83 @@ it('reconciles report changes structurally without repainting identical reopened
   expect(chatMessagesEquivalent(message, { ...message, scheduledReport: { ...report } })).toBe(true)
   expect(chatMessagesEquivalent(message, { ...message, scheduledReport: { ...report, body: 'changed' } })).toBe(false)
   expect(chatMessagesEquivalent(message, { ...message, scheduledReport: undefined })).toBe(false)
+})
+
+it('projects assistant-role cron mirror rows from display_metadata without parsing text prefixes', () => {
+  const objRow = {
+    role: 'assistant' as const,
+    content: '## Morning Brief\n\nAll green.',
+    display_metadata: { mirror: true, mirror_source: 'cron', cron_job_name: 'Morning Brief' }
+  }
+  expect(scheduledReportField(objRow)).toEqual({
+    scheduledReport: { title: 'Morning Brief', body: '## Morning Brief\n\nAll green.' }
+  })
+
+  const jsonRow = {
+    role: 'assistant' as const,
+    content: 'Plain update',
+    display_metadata: JSON.stringify({ mirror: true, mirror_source: 'cron' })
+  }
+  expect(scheduledReportField(jsonRow)).toEqual({
+    scheduledReport: { title: 'Scheduled report', body: 'Plain update' }
+  })
+
+  expect(
+    scheduledReportField({
+      role: 'assistant',
+      content: 'Regular reply',
+      display_metadata: { mirror_source: 'cli' }
+    })
+  ).toEqual({})
+})
+
+it('keeps an assistant-role cron mirror separate from a preceding tool-using assistant turn', () => {
+  const messages = toChatMessages([
+    { role: 'user', content: 'Check status' },
+    {
+      role: 'assistant',
+      content: 'Checked.',
+      tool_calls: [{ id: 'tc-1', type: 'function', function: { name: 'terminal', arguments: '{}' } }]
+    },
+    { role: 'tool', tool_call_id: 'tc-1', tool_name: 'terminal', content: 'ok' },
+    {
+      role: 'assistant',
+      content: 'Scheduled summary',
+      display_metadata: { mirror: true, mirror_source: 'cron', cron_job_name: 'Daily Digest' }
+    }
+  ])
+
+  expect(messages).toHaveLength(3)
+  expect(messages[2].role).toBe('assistant')
+  expect(messages[2].scheduledReport).toEqual({ title: 'Daily Digest', body: 'Scheduled summary' })
+})
+
+it('forwards assistant scheduledReport through toRuntimeMessage, keeps its own section, and blocks tool coalescing', () => {
+  const hydrated = toChatMessages([
+    { role: 'user', content: 'Run check' },
+    { role: 'assistant', content: 'Stopped halfway', display_metadata: { interrupted: true } as never },
+    {
+      role: 'assistant',
+      content: 'Morning digest body',
+      display_metadata: { mirror: true, mirror_source: 'cron', cron_job_name: 'Morning Digest' }
+    }
+  ])
+
+  // Prior stopped turn keeps its interrupted badge when followed by a cron report.
+  expect(hydrated[1].interrupted).toBe(true)
+
+  const reportMessage = hydrated[2]
+  const runtime = toRuntimeMessage(reportMessage)
+  const custom = runtime.metadata?.custom as Record<string, unknown> | undefined
+  expect(custom?.scheduledReport).toEqual({ title: 'Morning Digest', body: 'Morning digest body' })
+  expect(responseMessageRole(runtime)).toBe('scheduled-report')
+
+  // A subsequent tool-only assistant row must not coalesce onto a ScheduledReport.
+  const toolOnly = {
+    id: 'tool-only-1',
+    role: 'assistant' as const,
+    parts: [{ type: 'tool-call' as const, toolCallId: 'tc-9', toolName: 'terminal', args: {} }]
+  }
+  const coalesced = coalesceToolOnlyAssistants([reportMessage, toolOnly], createToolMergeCache())
+  expect(coalesced).toHaveLength(2)
 })

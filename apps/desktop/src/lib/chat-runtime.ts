@@ -628,6 +628,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
         ...turnRowsMeta(message),
         // A turn behind a hidden prompt: the response's work fold starts a new stretch here.
         ...(message.afterHiddenPrompt ? { afterHiddenPrompt: true } : {}),
+        ...(message.scheduledReport ? { scheduledReport: message.scheduledReport } : {}),
         ...reactionMeta
       }
     }
@@ -718,6 +719,7 @@ export function coalesceToolOnlyAssistants(messages: ChatMessage[], cache: ToolM
       prev.role === 'assistant' &&
       !prev.pending &&
       !prev.hidden &&
+      !prev.scheduledReport &&
       !message.afterHiddenPrompt &&
       isToolOnlyAssistant(message)
     ) {

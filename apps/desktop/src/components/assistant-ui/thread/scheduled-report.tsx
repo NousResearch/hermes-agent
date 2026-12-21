@@ -16,6 +16,7 @@ interface ScheduledReportProps extends ScheduledReportContent {
   attachmentRefs?: readonly string[]
   /** When false, renders inside an enclosing MessagePrimitive.Root (e.g. SystemMessage). */
   standalone?: boolean
+  role?: 'user' | 'assistant'
 }
 
 export function ScheduledReport({
@@ -24,7 +25,8 @@ export function ScheduledReport({
   diagnostics,
   editable = false,
   attachmentRefs = [],
-  standalone = true
+  standalone = true,
+  role = 'user'
 }: ScheduledReportProps) {
   const copy = useI18n().t.assistant.thread
   const textDirection = useForcedTextDirection()
@@ -71,27 +73,29 @@ export function ScheduledReport({
           <DirectiveContent text={attachmentRefs.join(' ')} />
         </div>
       )}
-      {editable && (
+      {(editable || role === 'assistant') && (
         <ActionBarPrimitive.Root className="mt-1 flex gap-1 pl-(--message-text-indent)">
           <ActionBarPrimitive.Copy asChild>
             <Button size="sm" variant="ghost">
               {copy.copy}
             </Button>
           </ActionBarPrimitive.Copy>
-          <ActionBarPrimitive.Edit asChild>
-            <Button
-              onClick={event => {
-                if (event.detail === 0) {
-                  notifyThreadEditOpen()
-                }
-              }}
-              onPointerDown={notifyThreadEditOpen}
-              size="sm"
-              variant="ghost"
-            >
-              {copy.editMessage}
-            </Button>
-          </ActionBarPrimitive.Edit>
+          {editable && (
+            <ActionBarPrimitive.Edit asChild>
+              <Button
+                onClick={event => {
+                  if (event.detail === 0) {
+                    notifyThreadEditOpen()
+                  }
+                }}
+                onPointerDown={notifyThreadEditOpen}
+                size="sm"
+                variant="ghost"
+              >
+                {copy.editMessage}
+              </Button>
+            </ActionBarPrimitive.Edit>
+          )}
         </ActionBarPrimitive.Root>
       )}
     </>
@@ -108,7 +112,7 @@ export function ScheduledReport({
   return (
     <MessagePrimitive.Root
       className="flex w-full min-w-0 flex-col pb-(--conversation-turn-gap)"
-      data-role="user"
+      data-role={role}
       data-slot="aui_scheduled-report"
     >
       {content}

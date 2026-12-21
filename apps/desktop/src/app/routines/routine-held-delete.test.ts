@@ -20,8 +20,18 @@ import { useHeldDelete } from './use-held-delete'
 
 const KEY = 'hermes.desktop.routines.heldDeletes.v1'
 
-const brief: HeldRoutine = { id: 'brief', name: 'Daily brief', resume: true, scope: { connectionId: null, profile: 'ops' } }
-const review: HeldRoutine = { id: 'review', name: 'Weekly review', resume: false, scope: { connectionId: 'box', profile: 'default' } }
+const brief: HeldRoutine = {
+  id: 'brief',
+  name: 'Daily brief',
+  resume: true,
+  scope: { connectionId: null, profile: 'ops' }
+}
+const review: HeldRoutine = {
+  id: 'review',
+  name: 'Weekly review',
+  resume: false,
+  scope: { connectionId: 'box', profile: 'default' }
+}
 
 /** The owner's routines, by id: what each call did to them. */
 function fakeOwner() {

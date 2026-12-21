@@ -46,7 +46,9 @@ def _iter_provider_dirs() -> list[tuple[str, Path]]:
 
 def discover_computer_use_providers() -> list[tuple[str, str]]:
     """``[(name, description), ...]`` from plugin.yaml only: listing never imports a provider."""
-    return [(name, _loader.read_plugin_description(child)) for name, child in _iter_provider_dirs()]
+    choice = _loader.read_plugin_choice()
+    return [(name, _loader.read_plugin_description(child)) for name, child in _iter_provider_dirs()
+            if child.parent == _CU_PLUGINS_DIR or not choice.is_disabled(child, name)]
 
 
 def find_provider_dir(name: str) -> Optional[Path]:

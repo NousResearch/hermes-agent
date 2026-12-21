@@ -97,18 +97,27 @@ def test_selected_plugin_receives_tool_calls_and_unselected_stays_dormant(tmp_pa
 
 
 def test_disabled_backend_stays_selected_but_is_not_imported(tmp_path, caplog):
+    from hermes_cli.tools_config_providers import _computer_use_provider_rows
     from plugins.computer_use import configured_backend_name, get_active_provider
 
-    home = _home(tmp_path / "home", ("cu-alpha",), "cu-alpha")
-    with (home / "config.yaml").open("a") as config:
-        config.write("plugins:\n  disabled: [cu-alpha]\n")
+    home = _home(tmp_path / "home", ("cu-alpha", "cu-beta"), "cu-alpha")
+    config = home / "config.yaml"
+    saved = config.read_text()
+    config.write_text(saved + "plugins:\n  disabled: [cu-alpha, cua]\n")
     tok = set_hermes_home_override(str(home))
     try:
         assert configured_backend_name() == "cu-alpha"
-        with pytest.raises(LookupError, match="cu-alpha"):
+        assert [row["computer_use_backend"] for row in _computer_use_provider_rows()] == ["cu-beta"]
+        with pytest.raises(LookupError, match="cu-alpha") as error:
             get_active_provider()
+        assert "available: cua, cu-beta)" in str(error.value)
         assert _user_module("cu-alpha") is None
         assert "plugins.disabled" in caplog.text
+
+        config.write_text(saved)
+        assert [row["computer_use_backend"] for row in _computer_use_provider_rows()] == ["cu-alpha", "cu-beta"]
+        assert _user_module("cu-alpha") is None
+        assert get_active_provider().name == "cu-alpha"
     finally:
         reset_hermes_home_override(tok)
 

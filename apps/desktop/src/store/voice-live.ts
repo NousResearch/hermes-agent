@@ -19,7 +19,7 @@ import { clearLiveGrants } from '@/lib/voice-live-grant'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { activeGatewayConnectionId, activeGatewayProfileKey, requestGatewayForAgent } from '@/store/gateway'
 import { $desktopOnboarding, startManualProviderOAuth } from '@/store/onboarding'
-import { $voiceLiveOwnerStatuses, voiceLiveOwnerKey } from '@/store/voice-live-owners'
+import { $voiceLiveOwnerStatuses, retainedVoiceLiveOwners, voiceLiveOwnerKey } from '@/store/voice-live-owners'
 
 /**
  * `voice.voice_chat_mode` as the backend resolves it (`auto` → the first live
@@ -38,8 +38,6 @@ let writeEpoch = 0
 // Only the slot's newest flight publishes: a switch away and back (A → B → A)
 // or a write strands the older read instead of letting it land last.
 const inflight = new Map<string, { epoch: number; promise: Promise<null | VoiceLiveStatus> }>()
-// The owner behind each entry, so a config change can re-read every loaded entry.
-const entryOwners = new Map<string, OwnerScope>()
 
 function ambientSlot(): string {
   return `ambient:${backendScopeKey(activeGatewayConnectionId(), activeGatewayProfileKey())}`
@@ -64,17 +62,16 @@ export async function refreshVoiceLiveStatus(owner?: null | OwnerScope): Promise
   const slot = statusSlot(owner)
   const current = inflight.get(slot)
 
-  if (ownerKey && owner) {
-    entryOwners.set(ownerKey, owner)
-  }
-
   if (current?.epoch === writeEpoch) {
     return current.promise
   }
 
   const flight = {
     epoch: writeEpoch,
-    promise: fetchVoiceLiveStatus(ownerKey ? { connectionId: owner?.connectionId, profile: owner?.profile } : undefined)
+    // Fresh, not joined onto a GET already in flight: that one may predate a write or a sign-in.
+    promise: fetchVoiceLiveStatus(ownerKey ? { connectionId: owner?.connectionId, profile: owner?.profile } : undefined, {
+      fresh: true
+    })
       .then(status => {
         // A late answer still resolves for its caller but must not overwrite a
         // newer read of its slot, nor the ambient status of another route.
@@ -100,10 +97,10 @@ export async function refreshVoiceLiveStatus(owner?: null | OwnerScope): Promise
   return flight.promise
 }
 
-/** A config snapshot changed: re-read the ambient status and every loaded owner entry. */
+/** A config snapshot changed: re-read the ambient status and every mounted composer's owner. */
 export function refreshVoiceLiveStatuses(): Promise<null | VoiceLiveStatus> {
-  for (const key of Object.keys($voiceLiveOwnerStatuses.get())) {
-    void refreshVoiceLiveStatus(entryOwners.get(key)).catch(() => undefined)
+  for (const owner of retainedVoiceLiveOwners()) {
+    void refreshVoiceLiveStatus(owner).catch(() => undefined)
   }
 
   return refreshVoiceLiveStatus()
@@ -121,6 +118,8 @@ export function signInForLiveEngine(provider: string, scope?: ProfileScope): voi
     if (!state.requested) {
       stop()
       clearLiveGrants()
+      // Credentials changed: a read already in flight answers for the old ones.
+      writeEpoch += 1
       void refreshVoiceLiveStatus(owner).catch(() => undefined)
     }
   })

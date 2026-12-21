@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
+import type { OwnerScope } from '@/api/client'
 import { useSessionView } from '@/app/chat/session-view'
 import { useI18n } from '@/i18n'
 import { chatMessageText, collectUnspokenTurnSpeech, lastTextPartText } from '@/lib/chat-messages'
@@ -42,7 +43,7 @@ import {
   setLiveEngineAuth,
   signInForLiveEngine
 } from '@/store/voice-live'
-import { voiceLiveOwnerKey } from '@/store/voice-live-owners'
+import { retainVoiceLiveOwner, sameVoiceLiveOwner, voiceLiveOwnerKey, voiceLiveOwnerKeysEditable } from '@/store/voice-live-owners'
 import { $voiceOwner, claimVoice, conversationElsewhere, mintVoiceToken, releaseVoice } from '@/store/voice-owner'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { answerVoicePrompt, pendingVoicePrompt, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
@@ -126,6 +127,18 @@ export function useComposerVoice({
     () => ({ connectionId: ownerConnectionId ?? null, profile: ownerProfile ?? null }),
     [ownerConnectionId, ownerProfile]
   )
+  // Read when a deferred voice action acts: it acts for the composer's CURRENT owner only, and is
+  // dropped when that is no longer the owner it was made for.
+  const voiceOwnerRef = useRef(voiceOwner)
+  voiceOwnerRef.current = voiceOwner
+  useEffect(() => retainVoiceLiveOwner(voiceOwner), [voiceOwner])
+  const forOwner =
+    (owner: OwnerScope, act: () => void): (() => void) =>
+    () => {
+      if (sameVoiceLiveOwner(owner, voiceOwnerRef.current)) {
+        act()
+      }
+    }
   // Where the voice's spoken lines are shown (store/voice-spoken-lines.ts): display only, they never
   // become a message, a submit or model input.
   const { beginSpokenLine, endSpokenLines, sendSpokenAside, submitFromVoice } = useVoiceSpokenLineBinding(
@@ -167,6 +180,10 @@ export function useComposerVoice({
   // engine of) a call already running, nor start one on a composer that is disabled now.
   const callAgainBlockedRef = useRef(false)
   callAgainBlockedRef.current = disabled || voiceConversationActive
+  // The one pending start (a dictation hand-off, or a first press waiting on this agent's voice
+  // status). Every teardown — chat switch, another composer taking the mic, end, unmount —
+  // clears it, so a start that resolves afterwards is dropped.
+  const handoffRef = useRef<symbol | null>(null)
   const ownsWakeIndicatorRef = useRef(false)
   const previousSessionIdRef = useRef(sessionId)
   const voiceStartRequest = useStore($voiceConversationStartRequest)
@@ -376,7 +393,7 @@ export function useComposerVoice({
    *  ends goes through here too, so an engine picked in between is the one
    *  that connects (and bills), never the call that just ended. */
   const beginConversation = useCallback(
-    (status: null | VoiceLiveStatus) => {
+    (status: null | VoiceLiveStatus, owner: OwnerScope) => {
       const mode = selectedVoiceChatMode(status)
       const liveMode = liveEngineToStart(status)
 
@@ -392,7 +409,7 @@ export function useComposerVoice({
             ...(signIn && {
               action: {
                 label: t.composer.voiceEngineSignIn(signIn.account),
-                onClick: () => signInForLiveEngine(signIn.provider, voiceOwner)
+                onClick: forOwner(owner, () => signInForLiveEngine(signIn.provider, owner))
               }
             })
           })
@@ -404,39 +421,54 @@ export function useComposerVoice({
       setVoiceConversationActive(true)
       recordFeatureUse('voice_conversation')
     },
-    [t, voiceOwner]
+    [t]
   )
 
   // A press (click, shortcut, reconnect) before this chat's own agent has answered reads that
-  // agent's status first: another agent's engine, or chained by default, must never start.
-  const startPendingRef = useRef(false)
+  // agent's status first: another agent's engine, or chained by default, must never start. The
+  // read is a pending start: a teardown meanwhile, a disabled composer or another owner drops it.
   const activateConversation = useCallback(() => {
-    const status = voiceLiveStatusOf(voiceOwner)
+    const owner = voiceOwnerRef.current
+    const status = voiceLiveStatusOf(owner)
 
-    if (status !== null || !voiceLiveOwnerKey(voiceOwner)) {
-      beginConversation(status)
+    if (status !== null || !voiceLiveOwnerKey(owner)) {
+      beginConversation(status, owner)
 
       return
     }
 
-    if (startPendingRef.current) {
+    if (handoffRef.current) {
       return
     }
 
-    startPendingRef.current = true
-    void refreshVoiceLiveStatus(voiceOwner)
+    const token = Symbol()
+    handoffRef.current = token
+    void refreshVoiceLiveStatus(owner)
       .catch(() => null)
-      .then(read => beginConversation(read))
-      .finally(() => {
-        startPendingRef.current = false
-      })
-  }, [beginConversation, voiceOwner])
+      .then(read => {
+        if (handoffRef.current !== token) {
+          return
+        }
 
-  const callAgain = useCallback(() => {
-    if (!callAgainBlockedRef.current) {
-      activateConversation()
-    }
-  }, [activateConversation])
+        handoffRef.current = null
+
+        if (!callAgainBlockedRef.current && sameVoiceLiveOwner(owner, voiceOwnerRef.current)) {
+          beginConversation(read, owner)
+        }
+      })
+  }, [beginConversation])
+
+  // "Call again" on a retained end notice: only for the agent whose call ended, and only while
+  // this composer still shows that agent.
+  const callAgain = useMemo(
+    () =>
+      forOwner(voiceOwner, () => {
+        if (!callAgainBlockedRef.current) {
+          activateConversation()
+        }
+      }),
+    [activateConversation, voiceOwner]
+  )
 
   const chainedConversation = useVoiceConversation({
     activeToolLabel,
@@ -475,7 +507,8 @@ export function useComposerVoice({
    *  with a credential, else chained, and say once which one and why. A chosen engine keeps
    *  failing loudly instead (the hook's own error toast). */
   const fallBackFromRefusedEngine = (error: unknown, refused: LiveEngineMode): boolean => {
-    const status = voiceLiveStatusOf(voiceOwner)
+    const owner = voiceOwner
+    const status = voiceLiveStatusOf(owner)
 
     if (configuredVoiceChatMode(status) !== 'auto') {
       return reportRefusedSubscription(error, refused)
@@ -484,10 +517,13 @@ export function useComposerVoice({
     autoRefusedRef.current = [...autoRefusedRef.current, refused]
     const next = autoFallbackMode(status, autoRefusedRef.current)
     notify({
-      action: {
-        label: t.notifications.actions.openKeys,
-        onClick: () => requestRoute(engineKeyRoute(refused))
-      },
+      // The Keys page edits the active route's agent: no shortcut for another agent's key.
+      ...(voiceLiveOwnerKeysEditable(owner) && {
+        action: {
+          label: t.notifications.actions.openKeys,
+          onClick: forOwner(owner, () => requestRoute(engineKeyRoute(refused)))
+        }
+      }),
       detail: error instanceof Error ? error.message : undefined,
       id: 'voice-auto-fallback',
       kind: 'warning',
@@ -523,19 +559,23 @@ export function useComposerVoice({
     }
 
     const hasKey = engine?.credentials?.apiKey === true
-    notify({
-      action: hasKey
+    const action = hasKey
+      ? {
+          label: t.notifications.voice.useApiKey(LIVE_ENGINE_VENDOR[refused]),
+          onClick: forOwner(owner, () => {
+            void setLiveEngineAuth(refused, 'api_key', owner).catch(err =>
+              notifyError(err, t.composer.voiceEngineChangeFailed)
+            )
+          })
+        }
+      : voiceLiveOwnerKeysEditable(owner)
         ? {
-            label: t.notifications.voice.useApiKey(LIVE_ENGINE_VENDOR[refused]),
-            onClick: () =>
-              void setLiveEngineAuth(refused, 'api_key', owner).catch(err =>
-                notifyError(err, t.composer.voiceEngineChangeFailed)
-              )
-          }
-        : {
             label: t.notifications.actions.openKeys,
-            onClick: () => requestRoute(engineKeyRoute(refused))
-          },
+            onClick: forOwner(owner, () => requestRoute(engineKeyRoute(refused)))
+          }
+        : undefined
+    notify({
+      ...(action && { action }),
       detail: error instanceof Error ? error.message : undefined,
       id: 'voice-subscription-refused',
       kind: 'warning',
@@ -639,7 +679,6 @@ export function useComposerVoice({
   // Talk while dictating: dictation turns off first (the mic is released and its words land in the
   // draft), then the call starts on a free mic. One hand-off at a time; a call the user ended or a
   // composer disabled meanwhile is not started.
-  const handoffRef = useRef<symbol | null>(null)
   const cancelDictation = () => {
     handoffRef.current = null
     discardTake()

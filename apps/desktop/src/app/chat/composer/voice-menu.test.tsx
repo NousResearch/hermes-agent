@@ -203,7 +203,7 @@ describe('VoiceEngineRows engine family', () => {
 })
 
 describe('VoiceEngineRows in a split of two agents (#137801)', () => {
-  it("shows each composer its own agent's engines and writes a pick to that agent only", async () => {
+  it("shows each composer its own agent's engines, writes a pick to that agent only, and offers no other agent's Keys page", async () => {
     const engines = (grok: boolean) => ({
       'grok-live': { available: grok, model: 'grok-voice-latest', reason: grok ? null : 'no xAI API key', source: null, voice: 'rex' }
     })
@@ -240,6 +240,8 @@ describe('VoiceEngineRows in a split of two agents (#137801)', () => {
 
       expect(checked('alpha')).toMatch(/Speech-to-text/)
       expect(checked('bot')).toMatch(/Grok/)
+      // alpha is not the active route's agent: the Keys page would save its xAI key elsewhere.
+      expect(screen.getByTestId('alpha').textContent).not.toMatch(/add an xAI API key/)
 
       configWrites.mockClear()
       fireEvent.click(screen.getByTestId('bot').querySelector('[role="menuitemradio"][aria-checked="false"]')!)

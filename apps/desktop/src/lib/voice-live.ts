@@ -1,6 +1,7 @@
 import {
   capabilityScoped,
   hermesApiAs,
+  hermesApiFresh,
   type OwnerScope,
   type ProfileScope,
   profileScoped,
@@ -330,9 +331,12 @@ export function parseVoiceLiveStatus(response: Record<string, unknown>): VoiceLi
 }
 
 /** The talked-to profile's status, or `scope`'s (a Settings page editing another agent). */
-export async function fetchVoiceLiveStatus(scope?: ProfileScope): Promise<null | VoiceLiveStatus> {
+export async function fetchVoiceLiveStatus(
+  scope?: ProfileScope,
+  { fresh = false }: { fresh?: boolean } = {}
+): Promise<null | VoiceLiveStatus> {
   try {
-    const response = await hermesApi<{ ok: boolean } & Record<string, unknown>>({
+    const response = await (fresh ? hermesApiFresh : hermesApi)<{ ok: boolean } & Record<string, unknown>>({
       ...(scope === undefined ? profileScoped() : capabilityScoped(scope)),
       path: '/api/audio/voice-live/status'
     })

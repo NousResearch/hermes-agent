@@ -18,9 +18,10 @@ pub mod yaml;
 
 pub use config::{
     A2AConfig, ApprovalConfig, ApprovalMode, AuxiliaryRouteConfig, CompressionConfig,
-    DisplayConfig, GatewayConfig, GroupSessionsConfig, HermesConfig, McpServerConfig, MemoryConfig,
-    PrivacyConfig, RecallScope, SecurityConfig, TerminalBackendKind, TerminalConfig,
-    ToolsetsConfig,
+    ConfigKeyClassification, DisplayConfig, GatewayConfig, GroupSessionsConfig, HermesConfig,
+    McpServerConfig, MemoryConfig, PrivacyConfig, RecallScope, SecurityConfig, TerminalBackendKind,
+    TerminalConfig, ToolsetsConfig, UPSTREAM_CONFIG_KEYS, is_known_upstream_config_key,
+    parse_and_classify_config_keys,
 };
 pub use context::{
     DEFAULT_CONTEXT_MAX_CHARS, LoadedContext, load_startup_context, load_subdirectory_hint,

@@ -10,13 +10,16 @@ mod driver;
 mod output;
 
 #[cfg(test)]
+mod cli_contract_tests;
+#[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{ArgAction, Parser, Subcommand, ValueEnum};
+use clap::{ArgAction, CommandFactory, Parser, Subcommand, ValueEnum};
 use hermes_core::{ApprovalMode, HermesError, SecretScope, ThemeName};
 use serde_json::json;
 use tracing_subscriber::EnvFilter;
@@ -82,6 +85,38 @@ impl Cli {
     pub(crate) fn effective_no_color(&self) -> bool {
         self.no_color || std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty())
     }
+}
+
+/// Build a deterministic read-only inventory of declared command paths.
+///
+/// Keys are parent command paths rooted at `hermes` (for example
+/// `hermes auth`); values are the sorted canonical child command names.
+/// Option argument metadata is intentionally excluded from the inventory.
+#[allow(dead_code)]
+pub fn cli_command_tree() -> BTreeMap<String, Vec<String>> {
+    fn visit(command: &clap::Command, path: &str, tree: &mut BTreeMap<String, Vec<String>>) {
+        let mut children: Vec<String> = command
+            .get_subcommands()
+            .filter(|subcommand| subcommand.get_name() != "help")
+            .map(|subcommand| subcommand.get_name().to_owned())
+            .collect();
+        children.sort_unstable();
+        children.dedup();
+        if !children.is_empty() {
+            tree.insert(path.to_owned(), children);
+        }
+        for subcommand in command
+            .get_subcommands()
+            .filter(|subcommand| subcommand.get_name() != "help")
+        {
+            let child_path = format!("{path} {}", subcommand.get_name());
+            visit(subcommand, &child_path, tree);
+        }
+    }
+
+    let mut tree = BTreeMap::new();
+    visit(&Cli::command(), "hermes", &mut tree);
+    tree
 }
 
 /// Top-level Hermes commands.

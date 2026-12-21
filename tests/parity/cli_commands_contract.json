@@ -1,0 +1,7489 @@
+{
+  "upstream_sha": "5ed9f859d02d6cf711a23576700905dc7d913ae4",
+  "upstream_paths": [
+    "hermes_cli/main.py",
+    "hermes_cli/_parser.py",
+    "hermes_cli/subcommands/_registry.py"
+  ],
+  "derivation": "Derived from upstream command-line parser parent and subcommand hierarchy.",
+  "family": "cli_commands_contract",
+  "description": "Parent and nested command path inventory with structural parity classifications and deterministic help parsing checks.",
+  "classification_legend": {
+    "present": "The command path exists locally and its declared child path set matches upstream.",
+    "diverged": "The command path exists locally but its declared child path set differs from upstream, or a known semantic divergence is recorded.",
+    "omitted": "The upstream command path has no local declaration.",
+    "local_only": "The local command path has no upstream parser declaration."
+  },
+  "local_command_tree": {
+    "hermes": [
+      "acp",
+      "auth",
+      "backup",
+      "chat",
+      "checkpoints",
+      "config",
+      "cron",
+      "doctor",
+      "eval",
+      "gateway",
+      "hooks",
+      "import",
+      "kanban",
+      "mcp",
+      "memory",
+      "model",
+      "pairing",
+      "plugins",
+      "profile",
+      "sessions",
+      "setup",
+      "skills",
+      "status",
+      "theme",
+      "tools",
+      "update",
+      "version",
+      "voice",
+      "web",
+      "worktree"
+    ],
+    "hermes auth": [
+      "logout",
+      "pkce-url",
+      "status"
+    ],
+    "hermes backup": [
+      "create",
+      "verify"
+    ],
+    "hermes checkpoints": [
+      "list",
+      "rollback"
+    ],
+    "hermes config": [
+      "get",
+      "path",
+      "set",
+      "show"
+    ],
+    "hermes cron": [
+      "add",
+      "delete",
+      "list",
+      "pause",
+      "preview",
+      "resume",
+      "run",
+      "runs"
+    ],
+    "hermes gateway": [
+      "health",
+      "platforms",
+      "serve"
+    ],
+    "hermes kanban": [
+      "create",
+      "delete",
+      "list",
+      "move"
+    ],
+    "hermes mcp": [
+      "add",
+      "list",
+      "pin",
+      "remove",
+      "unpin"
+    ],
+    "hermes memory": [
+      "delete",
+      "list",
+      "search",
+      "set"
+    ],
+    "hermes model": [
+      "info",
+      "list",
+      "set"
+    ],
+    "hermes pairing": [
+      "list",
+      "revoke"
+    ],
+    "hermes plugins": [
+      "disable",
+      "enable",
+      "install",
+      "list",
+      "uninstall",
+      "verify"
+    ],
+    "hermes profile": [
+      "current",
+      "list",
+      "show"
+    ],
+    "hermes sessions": [
+      "backup",
+      "compress",
+      "delete",
+      "export",
+      "fork",
+      "list",
+      "rename",
+      "search",
+      "show"
+    ],
+    "hermes skills": [
+      "create",
+      "hub",
+      "list",
+      "remove",
+      "search",
+      "show"
+    ],
+    "hermes skills hub": [
+      "audit",
+      "install",
+      "search"
+    ],
+    "hermes theme": [
+      "list",
+      "preview",
+      "set"
+    ],
+    "hermes tools": [
+      "list"
+    ],
+    "hermes update": [
+      "check"
+    ],
+    "hermes voice": [
+      "chunk",
+      "status"
+    ],
+    "hermes web": [
+      "serve",
+      "status"
+    ],
+    "hermes worktree": [
+      "create",
+      "list",
+      "prune",
+      "remove"
+    ],
+    "hermes eval": [
+      "inspect",
+      "run"
+    ]
+  },
+  "local_command_paths": [
+    [],
+    [
+      "acp"
+    ],
+    [
+      "auth"
+    ],
+    [
+      "auth",
+      "logout"
+    ],
+    [
+      "auth",
+      "pkce-url"
+    ],
+    [
+      "auth",
+      "status"
+    ],
+    [
+      "backup"
+    ],
+    [
+      "backup",
+      "create"
+    ],
+    [
+      "backup",
+      "verify"
+    ],
+    [
+      "chat"
+    ],
+    [
+      "checkpoints"
+    ],
+    [
+      "checkpoints",
+      "list"
+    ],
+    [
+      "checkpoints",
+      "rollback"
+    ],
+    [
+      "config"
+    ],
+    [
+      "config",
+      "get"
+    ],
+    [
+      "config",
+      "path"
+    ],
+    [
+      "config",
+      "set"
+    ],
+    [
+      "config",
+      "show"
+    ],
+    [
+      "cron"
+    ],
+    [
+      "cron",
+      "add"
+    ],
+    [
+      "cron",
+      "delete"
+    ],
+    [
+      "cron",
+      "list"
+    ],
+    [
+      "cron",
+      "pause"
+    ],
+    [
+      "cron",
+      "preview"
+    ],
+    [
+      "cron",
+      "resume"
+    ],
+    [
+      "cron",
+      "run"
+    ],
+    [
+      "cron",
+      "runs"
+    ],
+    [
+      "doctor"
+    ],
+    [
+      "eval"
+    ],
+    [
+      "eval",
+      "inspect"
+    ],
+    [
+      "eval",
+      "run"
+    ],
+    [
+      "gateway"
+    ],
+    [
+      "gateway",
+      "health"
+    ],
+    [
+      "gateway",
+      "platforms"
+    ],
+    [
+      "gateway",
+      "serve"
+    ],
+    [
+      "hooks"
+    ],
+    [
+      "import"
+    ],
+    [
+      "kanban"
+    ],
+    [
+      "kanban",
+      "create"
+    ],
+    [
+      "kanban",
+      "delete"
+    ],
+    [
+      "kanban",
+      "list"
+    ],
+    [
+      "kanban",
+      "move"
+    ],
+    [
+      "mcp"
+    ],
+    [
+      "mcp",
+      "add"
+    ],
+    [
+      "mcp",
+      "list"
+    ],
+    [
+      "mcp",
+      "pin"
+    ],
+    [
+      "mcp",
+      "remove"
+    ],
+    [
+      "mcp",
+      "unpin"
+    ],
+    [
+      "memory"
+    ],
+    [
+      "memory",
+      "delete"
+    ],
+    [
+      "memory",
+      "list"
+    ],
+    [
+      "memory",
+      "search"
+    ],
+    [
+      "memory",
+      "set"
+    ],
+    [
+      "model"
+    ],
+    [
+      "model",
+      "info"
+    ],
+    [
+      "model",
+      "list"
+    ],
+    [
+      "model",
+      "set"
+    ],
+    [
+      "pairing"
+    ],
+    [
+      "pairing",
+      "list"
+    ],
+    [
+      "pairing",
+      "revoke"
+    ],
+    [
+      "plugins"
+    ],
+    [
+      "plugins",
+      "disable"
+    ],
+    [
+      "plugins",
+      "enable"
+    ],
+    [
+      "plugins",
+      "install"
+    ],
+    [
+      "plugins",
+      "list"
+    ],
+    [
+      "plugins",
+      "uninstall"
+    ],
+    [
+      "plugins",
+      "verify"
+    ],
+    [
+      "profile"
+    ],
+    [
+      "profile",
+      "current"
+    ],
+    [
+      "profile",
+      "list"
+    ],
+    [
+      "profile",
+      "show"
+    ],
+    [
+      "sessions"
+    ],
+    [
+      "sessions",
+      "backup"
+    ],
+    [
+      "sessions",
+      "compress"
+    ],
+    [
+      "sessions",
+      "delete"
+    ],
+    [
+      "sessions",
+      "export"
+    ],
+    [
+      "sessions",
+      "fork"
+    ],
+    [
+      "sessions",
+      "list"
+    ],
+    [
+      "sessions",
+      "rename"
+    ],
+    [
+      "sessions",
+      "search"
+    ],
+    [
+      "sessions",
+      "show"
+    ],
+    [
+      "setup"
+    ],
+    [
+      "skills"
+    ],
+    [
+      "skills",
+      "create"
+    ],
+    [
+      "skills",
+      "hub"
+    ],
+    [
+      "skills",
+      "hub",
+      "audit"
+    ],
+    [
+      "skills",
+      "hub",
+      "install"
+    ],
+    [
+      "skills",
+      "hub",
+      "search"
+    ],
+    [
+      "skills",
+      "list"
+    ],
+    [
+      "skills",
+      "remove"
+    ],
+    [
+      "skills",
+      "search"
+    ],
+    [
+      "skills",
+      "show"
+    ],
+    [
+      "status"
+    ],
+    [
+      "theme"
+    ],
+    [
+      "theme",
+      "list"
+    ],
+    [
+      "theme",
+      "preview"
+    ],
+    [
+      "theme",
+      "set"
+    ],
+    [
+      "tools"
+    ],
+    [
+      "tools",
+      "list"
+    ],
+    [
+      "update"
+    ],
+    [
+      "update",
+      "check"
+    ],
+    [
+      "version"
+    ],
+    [
+      "voice"
+    ],
+    [
+      "voice",
+      "chunk"
+    ],
+    [
+      "voice",
+      "status"
+    ],
+    [
+      "web"
+    ],
+    [
+      "web",
+      "serve"
+    ],
+    [
+      "web",
+      "status"
+    ],
+    [
+      "worktree"
+    ],
+    [
+      "worktree",
+      "create"
+    ],
+    [
+      "worktree",
+      "list"
+    ],
+    [
+      "worktree",
+      "prune"
+    ],
+    [
+      "worktree",
+      "remove"
+    ]
+  ],
+  "upstream_command_paths": [
+    [
+      "acp"
+    ],
+    [
+      "approvals"
+    ],
+    [
+      "approvals",
+      "suggest"
+    ],
+    [
+      "approvals",
+      "test"
+    ],
+    [
+      "auth"
+    ],
+    [
+      "auth",
+      "add"
+    ],
+    [
+      "auth",
+      "disconnect"
+    ],
+    [
+      "auth",
+      "list"
+    ],
+    [
+      "auth",
+      "logout"
+    ],
+    [
+      "auth",
+      "priority"
+    ],
+    [
+      "auth",
+      "refresh"
+    ],
+    [
+      "auth",
+      "remove"
+    ],
+    [
+      "auth",
+      "reset"
+    ],
+    [
+      "auth",
+      "status"
+    ],
+    [
+      "auth",
+      "upgrade"
+    ],
+    [
+      "backup"
+    ],
+    [
+      "browser"
+    ],
+    [
+      "browser",
+      "close-profile"
+    ],
+    [
+      "browser",
+      "export-signins"
+    ],
+    [
+      "bundles"
+    ],
+    [
+      "bundles",
+      "create"
+    ],
+    [
+      "bundles",
+      "delete"
+    ],
+    [
+      "bundles",
+      "list"
+    ],
+    [
+      "bundles",
+      "reload"
+    ],
+    [
+      "bundles",
+      "show"
+    ],
+    [
+      "chat"
+    ],
+    [
+      "checkpoints"
+    ],
+    [
+      "checkpoints",
+      "clear"
+    ],
+    [
+      "checkpoints",
+      "clear-legacy"
+    ],
+    [
+      "checkpoints",
+      "list"
+    ],
+    [
+      "checkpoints",
+      "prune"
+    ],
+    [
+      "checkpoints",
+      "status"
+    ],
+    [
+      "clipboard"
+    ],
+    [
+      "clipboard",
+      "image"
+    ],
+    [
+      "cloud"
+    ],
+    [
+      "cloud",
+      "list"
+    ],
+    [
+      "cloud",
+      "transfer"
+    ],
+    [
+      "cloud",
+      "undo"
+    ],
+    [
+      "codex-runtime"
+    ],
+    [
+      "codex-runtime",
+      "migrate"
+    ],
+    [
+      "completion"
+    ],
+    [
+      "computer-use"
+    ],
+    [
+      "computer-use",
+      "doctor"
+    ],
+    [
+      "computer-use",
+      "install"
+    ],
+    [
+      "computer-use",
+      "permissions"
+    ],
+    [
+      "computer-use",
+      "permissions",
+      "grant"
+    ],
+    [
+      "computer-use",
+      "permissions",
+      "status"
+    ],
+    [
+      "computer-use",
+      "screen"
+    ],
+    [
+      "computer-use",
+      "screen",
+      "install"
+    ],
+    [
+      "computer-use",
+      "screen",
+      "start"
+    ],
+    [
+      "computer-use",
+      "screen",
+      "status"
+    ],
+    [
+      "computer-use",
+      "screen",
+      "stop"
+    ],
+    [
+      "computer-use",
+      "status"
+    ],
+    [
+      "config"
+    ],
+    [
+      "config",
+      "check"
+    ],
+    [
+      "config",
+      "edit"
+    ],
+    [
+      "config",
+      "env-path"
+    ],
+    [
+      "config",
+      "get"
+    ],
+    [
+      "config",
+      "migrate"
+    ],
+    [
+      "config",
+      "path"
+    ],
+    [
+      "config",
+      "set"
+    ],
+    [
+      "config",
+      "show"
+    ],
+    [
+      "config",
+      "unset"
+    ],
+    [
+      "connector-transfer"
+    ],
+    [
+      "connectors"
+    ],
+    [
+      "connectors",
+      "accounts"
+    ],
+    [
+      "connectors",
+      "connect"
+    ],
+    [
+      "connectors",
+      "disable"
+    ],
+    [
+      "connectors",
+      "disconnect"
+    ],
+    [
+      "connectors",
+      "enable"
+    ],
+    [
+      "connectors",
+      "list"
+    ],
+    [
+      "connectors",
+      "ls"
+    ],
+    [
+      "connectors",
+      "rename"
+    ],
+    [
+      "console"
+    ],
+    [
+      "cron"
+    ],
+    [
+      "cron",
+      "add"
+    ],
+    [
+      "cron",
+      "cancel"
+    ],
+    [
+      "cron",
+      "create"
+    ],
+    [
+      "cron",
+      "delete"
+    ],
+    [
+      "cron",
+      "doctor"
+    ],
+    [
+      "cron",
+      "edit"
+    ],
+    [
+      "cron",
+      "history"
+    ],
+    [
+      "cron",
+      "incidents"
+    ],
+    [
+      "cron",
+      "list"
+    ],
+    [
+      "cron",
+      "notepad"
+    ],
+    [
+      "cron",
+      "pause"
+    ],
+    [
+      "cron",
+      "remove"
+    ],
+    [
+      "cron",
+      "resume"
+    ],
+    [
+      "cron",
+      "rm"
+    ],
+    [
+      "cron",
+      "run"
+    ],
+    [
+      "cron",
+      "runs"
+    ],
+    [
+      "cron",
+      "status"
+    ],
+    [
+      "cron",
+      "tick"
+    ],
+    [
+      "curator"
+    ],
+    [
+      "curator",
+      "adopt"
+    ],
+    [
+      "curator",
+      "archive"
+    ],
+    [
+      "curator",
+      "backup"
+    ],
+    [
+      "curator",
+      "ledger"
+    ],
+    [
+      "curator",
+      "list-archived"
+    ],
+    [
+      "curator",
+      "list-unmanaged"
+    ],
+    [
+      "curator",
+      "lock"
+    ],
+    [
+      "curator",
+      "pause"
+    ],
+    [
+      "curator",
+      "pin"
+    ],
+    [
+      "curator",
+      "prune"
+    ],
+    [
+      "curator",
+      "purge"
+    ],
+    [
+      "curator",
+      "restore"
+    ],
+    [
+      "curator",
+      "resume"
+    ],
+    [
+      "curator",
+      "rollback"
+    ],
+    [
+      "curator",
+      "run"
+    ],
+    [
+      "curator",
+      "status"
+    ],
+    [
+      "curator",
+      "unlock"
+    ],
+    [
+      "curator",
+      "unpin"
+    ],
+    [
+      "curator",
+      "usage"
+    ],
+    [
+      "dashboard"
+    ],
+    [
+      "dashboard",
+      "password"
+    ],
+    [
+      "dashboard",
+      "register"
+    ],
+    [
+      "debug"
+    ],
+    [
+      "debug",
+      "delete"
+    ],
+    [
+      "debug",
+      "share"
+    ],
+    [
+      "desktop"
+    ],
+    [
+      "doctor"
+    ],
+    [
+      "dump"
+    ],
+    [
+      "egress"
+    ],
+    [
+      "egress",
+      "config"
+    ],
+    [
+      "egress",
+      "disable"
+    ],
+    [
+      "egress",
+      "install"
+    ],
+    [
+      "egress",
+      "reload"
+    ],
+    [
+      "egress",
+      "restart"
+    ],
+    [
+      "egress",
+      "setup"
+    ],
+    [
+      "egress",
+      "start"
+    ],
+    [
+      "egress",
+      "status"
+    ],
+    [
+      "egress",
+      "stop"
+    ],
+    [
+      "fallback"
+    ],
+    [
+      "fallback",
+      "add"
+    ],
+    [
+      "fallback",
+      "check"
+    ],
+    [
+      "fallback",
+      "clear"
+    ],
+    [
+      "fallback",
+      "list"
+    ],
+    [
+      "fallback",
+      "ls"
+    ],
+    [
+      "fallback",
+      "remove"
+    ],
+    [
+      "fallback",
+      "rm"
+    ],
+    [
+      "gateway"
+    ],
+    [
+      "gateway",
+      "attach"
+    ],
+    [
+      "gateway",
+      "enroll"
+    ],
+    [
+      "gateway",
+      "ensure"
+    ],
+    [
+      "gateway",
+      "install"
+    ],
+    [
+      "gateway",
+      "list"
+    ],
+    [
+      "gateway",
+      "migrate"
+    ],
+    [
+      "gateway",
+      "migrate-legacy"
+    ],
+    [
+      "gateway",
+      "relaunch-decision"
+    ],
+    [
+      "gateway",
+      "restart"
+    ],
+    [
+      "gateway",
+      "run"
+    ],
+    [
+      "gateway",
+      "service-status"
+    ],
+    [
+      "gateway",
+      "setup"
+    ],
+    [
+      "gateway",
+      "start"
+    ],
+    [
+      "gateway",
+      "status"
+    ],
+    [
+      "gateway",
+      "stop"
+    ],
+    [
+      "gateway",
+      "tickets"
+    ],
+    [
+      "gateway",
+      "uninstall"
+    ],
+    [
+      "gui"
+    ],
+    [
+      "help"
+    ],
+    [
+      "hooks"
+    ],
+    [
+      "hooks",
+      "doctor"
+    ],
+    [
+      "hooks",
+      "list"
+    ],
+    [
+      "hooks",
+      "ls"
+    ],
+    [
+      "hooks",
+      "remove"
+    ],
+    [
+      "hooks",
+      "revoke"
+    ],
+    [
+      "hooks",
+      "rm"
+    ],
+    [
+      "hooks",
+      "test"
+    ],
+    [
+      "import"
+    ],
+    [
+      "insights"
+    ],
+    [
+      "journey"
+    ],
+    [
+      "journey",
+      "delete"
+    ],
+    [
+      "journey",
+      "edit"
+    ],
+    [
+      "journey",
+      "list"
+    ],
+    [
+      "kanban"
+    ],
+    [
+      "kanban",
+      "archive"
+    ],
+    [
+      "kanban",
+      "assign"
+    ],
+    [
+      "kanban",
+      "assignees"
+    ],
+    [
+      "kanban",
+      "attach"
+    ],
+    [
+      "kanban",
+      "attach-rm"
+    ],
+    [
+      "kanban",
+      "attachments"
+    ],
+    [
+      "kanban",
+      "block"
+    ],
+    [
+      "kanban",
+      "boards"
+    ],
+    [
+      "kanban",
+      "boards",
+      "create"
+    ],
+    [
+      "kanban",
+      "boards",
+      "current"
+    ],
+    [
+      "kanban",
+      "boards",
+      "delete"
+    ],
+    [
+      "kanban",
+      "boards",
+      "export"
+    ],
+    [
+      "kanban",
+      "boards",
+      "import"
+    ],
+    [
+      "kanban",
+      "boards",
+      "list"
+    ],
+    [
+      "kanban",
+      "boards",
+      "ls"
+    ],
+    [
+      "kanban",
+      "boards",
+      "new"
+    ],
+    [
+      "kanban",
+      "boards",
+      "remove"
+    ],
+    [
+      "kanban",
+      "boards",
+      "rename"
+    ],
+    [
+      "kanban",
+      "boards",
+      "rm"
+    ],
+    [
+      "kanban",
+      "boards",
+      "set-default-workdir"
+    ],
+    [
+      "kanban",
+      "boards",
+      "show"
+    ],
+    [
+      "kanban",
+      "boards",
+      "switch"
+    ],
+    [
+      "kanban",
+      "boards",
+      "use"
+    ],
+    [
+      "kanban",
+      "claim"
+    ],
+    [
+      "kanban",
+      "comment"
+    ],
+    [
+      "kanban",
+      "complete"
+    ],
+    [
+      "kanban",
+      "context"
+    ],
+    [
+      "kanban",
+      "create"
+    ],
+    [
+      "kanban",
+      "daemon"
+    ],
+    [
+      "kanban",
+      "decompose"
+    ],
+    [
+      "kanban",
+      "diag"
+    ],
+    [
+      "kanban",
+      "diagnostics"
+    ],
+    [
+      "kanban",
+      "dispatch"
+    ],
+    [
+      "kanban",
+      "edit"
+    ],
+    [
+      "kanban",
+      "gc"
+    ],
+    [
+      "kanban",
+      "heartbeat"
+    ],
+    [
+      "kanban",
+      "init"
+    ],
+    [
+      "kanban",
+      "link"
+    ],
+    [
+      "kanban",
+      "list"
+    ],
+    [
+      "kanban",
+      "log"
+    ],
+    [
+      "kanban",
+      "ls"
+    ],
+    [
+      "kanban",
+      "notify-list"
+    ],
+    [
+      "kanban",
+      "notify-subscribe"
+    ],
+    [
+      "kanban",
+      "notify-unsubscribe"
+    ],
+    [
+      "kanban",
+      "promote"
+    ],
+    [
+      "kanban",
+      "reassign"
+    ],
+    [
+      "kanban",
+      "reclaim"
+    ],
+    [
+      "kanban",
+      "reopen-review"
+    ],
+    [
+      "kanban",
+      "repair"
+    ],
+    [
+      "kanban",
+      "request-changes"
+    ],
+    [
+      "kanban",
+      "request-review"
+    ],
+    [
+      "kanban",
+      "runs"
+    ],
+    [
+      "kanban",
+      "schedule"
+    ],
+    [
+      "kanban",
+      "set-model"
+    ],
+    [
+      "kanban",
+      "show"
+    ],
+    [
+      "kanban",
+      "specify"
+    ],
+    [
+      "kanban",
+      "stats"
+    ],
+    [
+      "kanban",
+      "swarm"
+    ],
+    [
+      "kanban",
+      "tail"
+    ],
+    [
+      "kanban",
+      "unblock"
+    ],
+    [
+      "kanban",
+      "unlink"
+    ],
+    [
+      "kanban",
+      "watch"
+    ],
+    [
+      "learning"
+    ],
+    [
+      "learning",
+      "delete"
+    ],
+    [
+      "learning",
+      "edit"
+    ],
+    [
+      "learning",
+      "list"
+    ],
+    [
+      "login"
+    ],
+    [
+      "logout"
+    ],
+    [
+      "logs"
+    ],
+    [
+      "lsp"
+    ],
+    [
+      "lsp",
+      "install"
+    ],
+    [
+      "lsp",
+      "install-all"
+    ],
+    [
+      "lsp",
+      "list"
+    ],
+    [
+      "lsp",
+      "restart"
+    ],
+    [
+      "lsp",
+      "status"
+    ],
+    [
+      "lsp",
+      "which"
+    ],
+    [
+      "machines"
+    ],
+    [
+      "machines",
+      "add"
+    ],
+    [
+      "machines",
+      "allow"
+    ],
+    [
+      "machines",
+      "check"
+    ],
+    [
+      "machines",
+      "deny"
+    ],
+    [
+      "machines",
+      "list"
+    ],
+    [
+      "machines",
+      "ls"
+    ],
+    [
+      "machines",
+      "remove"
+    ],
+    [
+      "machines",
+      "rm"
+    ],
+    [
+      "machines",
+      "test"
+    ],
+    [
+      "mcp"
+    ],
+    [
+      "mcp",
+      "add"
+    ],
+    [
+      "mcp",
+      "config"
+    ],
+    [
+      "mcp",
+      "configure"
+    ],
+    [
+      "mcp",
+      "disable"
+    ],
+    [
+      "mcp",
+      "enable"
+    ],
+    [
+      "mcp",
+      "get"
+    ],
+    [
+      "mcp",
+      "list"
+    ],
+    [
+      "mcp",
+      "login"
+    ],
+    [
+      "mcp",
+      "logout"
+    ],
+    [
+      "mcp",
+      "ls"
+    ],
+    [
+      "mcp",
+      "reauth"
+    ],
+    [
+      "mcp",
+      "remove"
+    ],
+    [
+      "mcp",
+      "rm"
+    ],
+    [
+      "mcp",
+      "test"
+    ],
+    [
+      "memory"
+    ],
+    [
+      "memory",
+      "off"
+    ],
+    [
+      "memory",
+      "reset"
+    ],
+    [
+      "memory",
+      "setup"
+    ],
+    [
+      "memory",
+      "status"
+    ],
+    [
+      "memory-graph"
+    ],
+    [
+      "memory-graph",
+      "delete"
+    ],
+    [
+      "memory-graph",
+      "edit"
+    ],
+    [
+      "memory-graph",
+      "list"
+    ],
+    [
+      "migrate"
+    ],
+    [
+      "migrate",
+      "claude-code"
+    ],
+    [
+      "migrate",
+      "codex"
+    ],
+    [
+      "migrate",
+      "cursor"
+    ],
+    [
+      "migrate",
+      "grok-bot"
+    ],
+    [
+      "migrate",
+      "openbot"
+    ],
+    [
+      "migrate",
+      "openclaw"
+    ],
+    [
+      "migrate",
+      "relay"
+    ],
+    [
+      "migrate",
+      "xai"
+    ],
+    [
+      "moa"
+    ],
+    [
+      "moa",
+      "config"
+    ],
+    [
+      "moa",
+      "configure"
+    ],
+    [
+      "moa",
+      "delete"
+    ],
+    [
+      "moa",
+      "list"
+    ],
+    [
+      "moa",
+      "ls"
+    ],
+    [
+      "moa",
+      "rm"
+    ],
+    [
+      "model"
+    ],
+    [
+      "monitoring"
+    ],
+    [
+      "monitoring",
+      "status"
+    ],
+    [
+      "pairing"
+    ],
+    [
+      "pairing",
+      "approve"
+    ],
+    [
+      "pairing",
+      "clear-pending"
+    ],
+    [
+      "pairing",
+      "list"
+    ],
+    [
+      "pairing",
+      "revoke"
+    ],
+    [
+      "pause"
+    ],
+    [
+      "peer"
+    ],
+    [
+      "peer",
+      "add"
+    ],
+    [
+      "peer",
+      "dm"
+    ],
+    [
+      "peer",
+      "list"
+    ],
+    [
+      "peer",
+      "ls"
+    ],
+    [
+      "peer",
+      "remove"
+    ],
+    [
+      "peer",
+      "rm"
+    ],
+    [
+      "peer",
+      "run"
+    ],
+    [
+      "peer",
+      "set"
+    ],
+    [
+      "peer",
+      "status"
+    ],
+    [
+      "peer",
+      "stop"
+    ],
+    [
+      "pets"
+    ],
+    [
+      "pets",
+      "doctor"
+    ],
+    [
+      "pets",
+      "install"
+    ],
+    [
+      "pets",
+      "list"
+    ],
+    [
+      "pets",
+      "off"
+    ],
+    [
+      "pets",
+      "remove"
+    ],
+    [
+      "pets",
+      "scale"
+    ],
+    [
+      "pets",
+      "select"
+    ],
+    [
+      "pets",
+      "show"
+    ],
+    [
+      "plugins"
+    ],
+    [
+      "plugins",
+      "adopt"
+    ],
+    [
+      "plugins",
+      "auto-update"
+    ],
+    [
+      "plugins",
+      "autoupdate"
+    ],
+    [
+      "plugins",
+      "browse"
+    ],
+    [
+      "plugins",
+      "capabilities"
+    ],
+    [
+      "plugins",
+      "check"
+    ],
+    [
+      "plugins",
+      "check-updates"
+    ],
+    [
+      "plugins",
+      "config"
+    ],
+    [
+      "plugins",
+      "configure"
+    ],
+    [
+      "plugins",
+      "disable"
+    ],
+    [
+      "plugins",
+      "doctor"
+    ],
+    [
+      "plugins",
+      "enable"
+    ],
+    [
+      "plugins",
+      "idle-tasks"
+    ],
+    [
+      "plugins",
+      "info"
+    ],
+    [
+      "plugins",
+      "install"
+    ],
+    [
+      "plugins",
+      "list"
+    ],
+    [
+      "plugins",
+      "ls"
+    ],
+    [
+      "plugins",
+      "pack"
+    ],
+    [
+      "plugins",
+      "pack",
+      "export"
+    ],
+    [
+      "plugins",
+      "pack",
+      "install"
+    ],
+    [
+      "plugins",
+      "pack",
+      "show"
+    ],
+    [
+      "plugins",
+      "remove"
+    ],
+    [
+      "plugins",
+      "rm"
+    ],
+    [
+      "plugins",
+      "search"
+    ],
+    [
+      "plugins",
+      "settings"
+    ],
+    [
+      "plugins",
+      "show"
+    ],
+    [
+      "plugins",
+      "trust-update-url"
+    ],
+    [
+      "plugins",
+      "uninstall"
+    ],
+    [
+      "plugins",
+      "update"
+    ],
+    [
+      "plugins",
+      "validate"
+    ],
+    [
+      "portal"
+    ],
+    [
+      "portal",
+      "info"
+    ],
+    [
+      "portal",
+      "login"
+    ],
+    [
+      "portal",
+      "open"
+    ],
+    [
+      "portal",
+      "status"
+    ],
+    [
+      "portal",
+      "tools"
+    ],
+    [
+      "profile"
+    ],
+    [
+      "profile",
+      "alias"
+    ],
+    [
+      "profile",
+      "create"
+    ],
+    [
+      "profile",
+      "delete"
+    ],
+    [
+      "profile",
+      "describe"
+    ],
+    [
+      "profile",
+      "export"
+    ],
+    [
+      "profile",
+      "import"
+    ],
+    [
+      "profile",
+      "info"
+    ],
+    [
+      "profile",
+      "install"
+    ],
+    [
+      "profile",
+      "list"
+    ],
+    [
+      "profile",
+      "migrate-identity"
+    ],
+    [
+      "profile",
+      "purge-identity"
+    ],
+    [
+      "profile",
+      "rename"
+    ],
+    [
+      "profile",
+      "show"
+    ],
+    [
+      "profile",
+      "update"
+    ],
+    [
+      "profile",
+      "use"
+    ],
+    [
+      "project"
+    ],
+    [
+      "project",
+      "add-folder"
+    ],
+    [
+      "project",
+      "archive"
+    ],
+    [
+      "project",
+      "bind-board"
+    ],
+    [
+      "project",
+      "create"
+    ],
+    [
+      "project",
+      "list"
+    ],
+    [
+      "project",
+      "ls"
+    ],
+    [
+      "project",
+      "remove-folder"
+    ],
+    [
+      "project",
+      "rename"
+    ],
+    [
+      "project",
+      "restore"
+    ],
+    [
+      "project",
+      "set-primary"
+    ],
+    [
+      "project",
+      "show"
+    ],
+    [
+      "project",
+      "use"
+    ],
+    [
+      "prompt-size"
+    ],
+    [
+      "proxy"
+    ],
+    [
+      "proxy",
+      "providers"
+    ],
+    [
+      "proxy",
+      "start"
+    ],
+    [
+      "proxy",
+      "status"
+    ],
+    [
+      "resume"
+    ],
+    [
+      "secrets"
+    ],
+    [
+      "secrets",
+      "1password"
+    ],
+    [
+      "secrets",
+      "1password",
+      "disable"
+    ],
+    [
+      "secrets",
+      "1password",
+      "remove"
+    ],
+    [
+      "secrets",
+      "1password",
+      "set"
+    ],
+    [
+      "secrets",
+      "1password",
+      "setup"
+    ],
+    [
+      "secrets",
+      "1password",
+      "status"
+    ],
+    [
+      "secrets",
+      "1password",
+      "sync"
+    ],
+    [
+      "secrets",
+      "1password",
+      "token"
+    ],
+    [
+      "secrets",
+      "bitwarden"
+    ],
+    [
+      "secrets",
+      "bitwarden",
+      "disable"
+    ],
+    [
+      "secrets",
+      "bitwarden",
+      "install"
+    ],
+    [
+      "secrets",
+      "bitwarden",
+      "setup"
+    ],
+    [
+      "secrets",
+      "bitwarden",
+      "status"
+    ],
+    [
+      "secrets",
+      "bitwarden",
+      "sync"
+    ],
+    [
+      "secrets",
+      "bitwarden",
+      "token"
+    ],
+    [
+      "secrets",
+      "bw"
+    ],
+    [
+      "secrets",
+      "bw",
+      "disable"
+    ],
+    [
+      "secrets",
+      "bw",
+      "install"
+    ],
+    [
+      "secrets",
+      "bw",
+      "setup"
+    ],
+    [
+      "secrets",
+      "bw",
+      "status"
+    ],
+    [
+      "secrets",
+      "bw",
+      "sync"
+    ],
+    [
+      "secrets",
+      "bw",
+      "token"
+    ],
+    [
+      "secrets",
+      "onepassword"
+    ],
+    [
+      "secrets",
+      "onepassword",
+      "disable"
+    ],
+    [
+      "secrets",
+      "onepassword",
+      "remove"
+    ],
+    [
+      "secrets",
+      "onepassword",
+      "set"
+    ],
+    [
+      "secrets",
+      "onepassword",
+      "setup"
+    ],
+    [
+      "secrets",
+      "onepassword",
+      "status"
+    ],
+    [
+      "secrets",
+      "onepassword",
+      "sync"
+    ],
+    [
+      "secrets",
+      "onepassword",
+      "token"
+    ],
+    [
+      "secrets",
+      "op"
+    ],
+    [
+      "secrets",
+      "op",
+      "disable"
+    ],
+    [
+      "secrets",
+      "op",
+      "remove"
+    ],
+    [
+      "secrets",
+      "op",
+      "set"
+    ],
+    [
+      "secrets",
+      "op",
+      "setup"
+    ],
+    [
+      "secrets",
+      "op",
+      "status"
+    ],
+    [
+      "secrets",
+      "op",
+      "sync"
+    ],
+    [
+      "secrets",
+      "op",
+      "token"
+    ],
+    [
+      "security"
+    ],
+    [
+      "security",
+      "audit"
+    ],
+    [
+      "send"
+    ],
+    [
+      "serve"
+    ],
+    [
+      "sessions"
+    ],
+    [
+      "sessions",
+      "adopt"
+    ],
+    [
+      "sessions",
+      "archive"
+    ],
+    [
+      "sessions",
+      "browse"
+    ],
+    [
+      "sessions",
+      "clean-markers"
+    ],
+    [
+      "sessions",
+      "delete"
+    ],
+    [
+      "sessions",
+      "discard"
+    ],
+    [
+      "sessions",
+      "export"
+    ],
+    [
+      "sessions",
+      "import"
+    ],
+    [
+      "sessions",
+      "list"
+    ],
+    [
+      "sessions",
+      "optimize"
+    ],
+    [
+      "sessions",
+      "optimize-storage"
+    ],
+    [
+      "sessions",
+      "pin"
+    ],
+    [
+      "sessions",
+      "pinned"
+    ],
+    [
+      "sessions",
+      "prune"
+    ],
+    [
+      "sessions",
+      "recover"
+    ],
+    [
+      "sessions",
+      "refresh-prompts"
+    ],
+    [
+      "sessions",
+      "rename"
+    ],
+    [
+      "sessions",
+      "repair"
+    ],
+    [
+      "sessions",
+      "repair-profiles"
+    ],
+    [
+      "sessions",
+      "repair-prompts"
+    ],
+    [
+      "sessions",
+      "repair-routing"
+    ],
+    [
+      "sessions",
+      "retitle-skills"
+    ],
+    [
+      "sessions",
+      "set-journal-mode"
+    ],
+    [
+      "sessions",
+      "stats"
+    ],
+    [
+      "sessions",
+      "unpin"
+    ],
+    [
+      "setup"
+    ],
+    [
+      "skills"
+    ],
+    [
+      "skills",
+      "audit"
+    ],
+    [
+      "skills",
+      "browse"
+    ],
+    [
+      "skills",
+      "check"
+    ],
+    [
+      "skills",
+      "config"
+    ],
+    [
+      "skills",
+      "diff"
+    ],
+    [
+      "skills",
+      "inspect"
+    ],
+    [
+      "skills",
+      "install"
+    ],
+    [
+      "skills",
+      "list"
+    ],
+    [
+      "skills",
+      "list-modified"
+    ],
+    [
+      "skills",
+      "opt-in"
+    ],
+    [
+      "skills",
+      "opt-out"
+    ],
+    [
+      "skills",
+      "publish"
+    ],
+    [
+      "skills",
+      "repair-official"
+    ],
+    [
+      "skills",
+      "reset"
+    ],
+    [
+      "skills",
+      "search"
+    ],
+    [
+      "skills",
+      "snapshot"
+    ],
+    [
+      "skills",
+      "snapshot",
+      "export"
+    ],
+    [
+      "skills",
+      "snapshot",
+      "import"
+    ],
+    [
+      "skills",
+      "tap"
+    ],
+    [
+      "skills",
+      "tap",
+      "add"
+    ],
+    [
+      "skills",
+      "tap",
+      "list"
+    ],
+    [
+      "skills",
+      "tap",
+      "remove"
+    ],
+    [
+      "skills",
+      "trust"
+    ],
+    [
+      "skills",
+      "uninstall"
+    ],
+    [
+      "skills",
+      "untrust"
+    ],
+    [
+      "skills",
+      "update"
+    ],
+    [
+      "skin"
+    ],
+    [
+      "skin",
+      "list"
+    ],
+    [
+      "skin",
+      "set"
+    ],
+    [
+      "skin",
+      "use"
+    ],
+    [
+      "slack"
+    ],
+    [
+      "slack",
+      "manifest"
+    ],
+    [
+      "status"
+    ],
+    [
+      "tools"
+    ],
+    [
+      "tools",
+      "disable"
+    ],
+    [
+      "tools",
+      "enable"
+    ],
+    [
+      "tools",
+      "list"
+    ],
+    [
+      "tools",
+      "post-setup"
+    ],
+    [
+      "uninstall"
+    ],
+    [
+      "update"
+    ],
+    [
+      "usage"
+    ],
+    [
+      "vault"
+    ],
+    [
+      "vault",
+      "add"
+    ],
+    [
+      "vault",
+      "key"
+    ],
+    [
+      "vault",
+      "key",
+      "migrate"
+    ],
+    [
+      "vault",
+      "list"
+    ],
+    [
+      "vault",
+      "rm"
+    ],
+    [
+      "vault",
+      "sources"
+    ],
+    [
+      "verify"
+    ],
+    [
+      "webapp"
+    ],
+    [
+      "webapp",
+      "password"
+    ],
+    [
+      "webapp",
+      "register"
+    ],
+    [
+      "webhook"
+    ],
+    [
+      "webhook",
+      "add"
+    ],
+    [
+      "webhook",
+      "flush"
+    ],
+    [
+      "webhook",
+      "list"
+    ],
+    [
+      "webhook",
+      "ls"
+    ],
+    [
+      "webhook",
+      "pending"
+    ],
+    [
+      "webhook",
+      "remove"
+    ],
+    [
+      "webhook",
+      "rm"
+    ],
+    [
+      "webhook",
+      "subscribe"
+    ],
+    [
+      "webhook",
+      "test"
+    ],
+    [
+      "whatsapp"
+    ],
+    [
+      "whatsapp-cloud"
+    ],
+    [
+      "worktree"
+    ],
+    [
+      "worktree",
+      "audit"
+    ],
+    [
+      "worktree",
+      "list"
+    ],
+    [
+      "worktree",
+      "ls"
+    ],
+    [
+      "worktree",
+      "prune"
+    ],
+    [
+      "worktree",
+      "restore"
+    ]
+  ],
+  "cases": [
+    {
+      "name": "upstream_acp",
+      "path": [
+        "acp"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_approvals",
+      "path": [
+        "approvals"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_approvals_suggest",
+      "path": [
+        "approvals",
+        "suggest"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_approvals_test",
+      "path": [
+        "approvals",
+        "test"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_auth",
+      "path": [
+        "auth"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "upstream_auth_add",
+      "path": [
+        "auth",
+        "add"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_auth_disconnect",
+      "path": [
+        "auth",
+        "disconnect"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_auth_list",
+      "path": [
+        "auth",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_auth_logout",
+      "path": [
+        "auth",
+        "logout"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "local_auth_pkce-url",
+      "path": [
+        "auth",
+        "pkce-url"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_auth_priority",
+      "path": [
+        "auth",
+        "priority"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_auth_refresh",
+      "path": [
+        "auth",
+        "refresh"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_auth_remove",
+      "path": [
+        "auth",
+        "remove"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_auth_reset",
+      "path": [
+        "auth",
+        "reset"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_auth_status",
+      "path": [
+        "auth",
+        "status"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_auth_upgrade",
+      "path": [
+        "auth",
+        "upgrade"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_backup",
+      "path": [
+        "backup"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "local_backup_create",
+      "path": [
+        "backup",
+        "create"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_backup_verify",
+      "path": [
+        "backup",
+        "verify"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_browser",
+      "path": [
+        "browser"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_browser_close-profile",
+      "path": [
+        "browser",
+        "close-profile"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_browser_export-signins",
+      "path": [
+        "browser",
+        "export-signins"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_bundles",
+      "path": [
+        "bundles"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_bundles_create",
+      "path": [
+        "bundles",
+        "create"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_bundles_delete",
+      "path": [
+        "bundles",
+        "delete"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_bundles_list",
+      "path": [
+        "bundles",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_bundles_reload",
+      "path": [
+        "bundles",
+        "reload"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_bundles_show",
+      "path": [
+        "bundles",
+        "show"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_chat",
+      "path": [
+        "chat"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_checkpoints",
+      "path": [
+        "checkpoints"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "upstream_checkpoints_clear",
+      "path": [
+        "checkpoints",
+        "clear"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_checkpoints_clear-legacy",
+      "path": [
+        "checkpoints",
+        "clear-legacy"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_checkpoints_list",
+      "path": [
+        "checkpoints",
+        "list"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_checkpoints_prune",
+      "path": [
+        "checkpoints",
+        "prune"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_checkpoints_rollback",
+      "path": [
+        "checkpoints",
+        "rollback"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_checkpoints_status",
+      "path": [
+        "checkpoints",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_clipboard",
+      "path": [
+        "clipboard"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_clipboard_image",
+      "path": [
+        "clipboard",
+        "image"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_cloud",
+      "path": [
+        "cloud"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_cloud_list",
+      "path": [
+        "cloud",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_cloud_transfer",
+      "path": [
+        "cloud",
+        "transfer"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_cloud_undo",
+      "path": [
+        "cloud",
+        "undo"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_codex-runtime",
+      "path": [
+        "codex-runtime"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_codex-runtime_migrate",
+      "path": [
+        "codex-runtime",
+        "migrate"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_completion",
+      "path": [
+        "completion"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_computer-use",
+      "path": [
+        "computer-use"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_computer-use_doctor",
+      "path": [
+        "computer-use",
+        "doctor"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_computer-use_install",
+      "path": [
+        "computer-use",
+        "install"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_computer-use_permissions",
+      "path": [
+        "computer-use",
+        "permissions"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_computer-use_permissions_grant",
+      "path": [
+        "computer-use",
+        "permissions",
+        "grant"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_computer-use_permissions_status",
+      "path": [
+        "computer-use",
+        "permissions",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_computer-use_screen",
+      "path": [
+        "computer-use",
+        "screen"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_computer-use_screen_install",
+      "path": [
+        "computer-use",
+        "screen",
+        "install"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_computer-use_screen_start",
+      "path": [
+        "computer-use",
+        "screen",
+        "start"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_computer-use_screen_status",
+      "path": [
+        "computer-use",
+        "screen",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_computer-use_screen_stop",
+      "path": [
+        "computer-use",
+        "screen",
+        "stop"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_computer-use_status",
+      "path": [
+        "computer-use",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_config",
+      "path": [
+        "config"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "upstream_config_check",
+      "path": [
+        "config",
+        "check"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_config_edit",
+      "path": [
+        "config",
+        "edit"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_config_env-path",
+      "path": [
+        "config",
+        "env-path"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_config_get",
+      "path": [
+        "config",
+        "get"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_config_migrate",
+      "path": [
+        "config",
+        "migrate"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_config_path",
+      "path": [
+        "config",
+        "path"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_config_set",
+      "path": [
+        "config",
+        "set"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_config_show",
+      "path": [
+        "config",
+        "show"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_config_unset",
+      "path": [
+        "config",
+        "unset"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_connector-transfer",
+      "path": [
+        "connector-transfer"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_connectors",
+      "path": [
+        "connectors"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_connectors_accounts",
+      "path": [
+        "connectors",
+        "accounts"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_connectors_connect",
+      "path": [
+        "connectors",
+        "connect"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_connectors_disable",
+      "path": [
+        "connectors",
+        "disable"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_connectors_disconnect",
+      "path": [
+        "connectors",
+        "disconnect"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_connectors_enable",
+      "path": [
+        "connectors",
+        "enable"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_connectors_list",
+      "path": [
+        "connectors",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_connectors_ls",
+      "path": [
+        "connectors",
+        "ls"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_connectors_rename",
+      "path": [
+        "connectors",
+        "rename"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_console",
+      "path": [
+        "console"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_cron",
+      "path": [
+        "cron"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "upstream_cron_add",
+      "path": [
+        "cron",
+        "add"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_cron_cancel",
+      "path": [
+        "cron",
+        "cancel"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_cron_create",
+      "path": [
+        "cron",
+        "create"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_cron_delete",
+      "path": [
+        "cron",
+        "delete"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_cron_doctor",
+      "path": [
+        "cron",
+        "doctor"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_cron_edit",
+      "path": [
+        "cron",
+        "edit"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_cron_history",
+      "path": [
+        "cron",
+        "history"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_cron_incidents",
+      "path": [
+        "cron",
+        "incidents"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_cron_list",
+      "path": [
+        "cron",
+        "list"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_cron_notepad",
+      "path": [
+        "cron",
+        "notepad"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_cron_pause",
+      "path": [
+        "cron",
+        "pause"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "local_cron_preview",
+      "path": [
+        "cron",
+        "preview"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_cron_remove",
+      "path": [
+        "cron",
+        "remove"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_cron_resume",
+      "path": [
+        "cron",
+        "resume"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_cron_rm",
+      "path": [
+        "cron",
+        "rm"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_cron_run",
+      "path": [
+        "cron",
+        "run"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_cron_runs",
+      "path": [
+        "cron",
+        "runs"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_cron_status",
+      "path": [
+        "cron",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_cron_tick",
+      "path": [
+        "cron",
+        "tick"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator",
+      "path": [
+        "curator"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_adopt",
+      "path": [
+        "curator",
+        "adopt"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_archive",
+      "path": [
+        "curator",
+        "archive"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_backup",
+      "path": [
+        "curator",
+        "backup"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_ledger",
+      "path": [
+        "curator",
+        "ledger"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_list-archived",
+      "path": [
+        "curator",
+        "list-archived"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_list-unmanaged",
+      "path": [
+        "curator",
+        "list-unmanaged"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_lock",
+      "path": [
+        "curator",
+        "lock"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_pause",
+      "path": [
+        "curator",
+        "pause"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_pin",
+      "path": [
+        "curator",
+        "pin"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_prune",
+      "path": [
+        "curator",
+        "prune"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_purge",
+      "path": [
+        "curator",
+        "purge"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_restore",
+      "path": [
+        "curator",
+        "restore"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_resume",
+      "path": [
+        "curator",
+        "resume"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_rollback",
+      "path": [
+        "curator",
+        "rollback"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_run",
+      "path": [
+        "curator",
+        "run"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_status",
+      "path": [
+        "curator",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_unlock",
+      "path": [
+        "curator",
+        "unlock"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_unpin",
+      "path": [
+        "curator",
+        "unpin"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_curator_usage",
+      "path": [
+        "curator",
+        "usage"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_dashboard",
+      "path": [
+        "dashboard"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_dashboard_password",
+      "path": [
+        "dashboard",
+        "password"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_dashboard_register",
+      "path": [
+        "dashboard",
+        "register"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_debug",
+      "path": [
+        "debug"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_debug_delete",
+      "path": [
+        "debug",
+        "delete"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_debug_share",
+      "path": [
+        "debug",
+        "share"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_desktop",
+      "path": [
+        "desktop"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_doctor",
+      "path": [
+        "doctor"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_dump",
+      "path": [
+        "dump"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_egress",
+      "path": [
+        "egress"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_egress_config",
+      "path": [
+        "egress",
+        "config"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_egress_disable",
+      "path": [
+        "egress",
+        "disable"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_egress_install",
+      "path": [
+        "egress",
+        "install"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_egress_reload",
+      "path": [
+        "egress",
+        "reload"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_egress_restart",
+      "path": [
+        "egress",
+        "restart"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_egress_setup",
+      "path": [
+        "egress",
+        "setup"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_egress_start",
+      "path": [
+        "egress",
+        "start"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_egress_status",
+      "path": [
+        "egress",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_egress_stop",
+      "path": [
+        "egress",
+        "stop"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_eval",
+      "path": [
+        "eval"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_eval_inspect",
+      "path": [
+        "eval",
+        "inspect"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_eval_run",
+      "path": [
+        "eval",
+        "run"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_fallback",
+      "path": [
+        "fallback"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_fallback_add",
+      "path": [
+        "fallback",
+        "add"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_fallback_check",
+      "path": [
+        "fallback",
+        "check"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_fallback_clear",
+      "path": [
+        "fallback",
+        "clear"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_fallback_list",
+      "path": [
+        "fallback",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_fallback_ls",
+      "path": [
+        "fallback",
+        "ls"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_fallback_remove",
+      "path": [
+        "fallback",
+        "remove"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_fallback_rm",
+      "path": [
+        "fallback",
+        "rm"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_gateway",
+      "path": [
+        "gateway"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "upstream_gateway_attach",
+      "path": [
+        "gateway",
+        "attach"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_gateway_enroll",
+      "path": [
+        "gateway",
+        "enroll"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_gateway_ensure",
+      "path": [
+        "gateway",
+        "ensure"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_gateway_health",
+      "path": [
+        "gateway",
+        "health"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_gateway_install",
+      "path": [
+        "gateway",
+        "install"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_gateway_list",
+      "path": [
+        "gateway",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_gateway_migrate",
+      "path": [
+        "gateway",
+        "migrate"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_gateway_migrate-legacy",
+      "path": [
+        "gateway",
+        "migrate-legacy"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_gateway_platforms",
+      "path": [
+        "gateway",
+        "platforms"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_gateway_relaunch-decision",
+      "path": [
+        "gateway",
+        "relaunch-decision"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_gateway_restart",
+      "path": [
+        "gateway",
+        "restart"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_gateway_run",
+      "path": [
+        "gateway",
+        "run"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_gateway_serve",
+      "path": [
+        "gateway",
+        "serve"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_gateway_service-status",
+      "path": [
+        "gateway",
+        "service-status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_gateway_setup",
+      "path": [
+        "gateway",
+        "setup"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_gateway_start",
+      "path": [
+        "gateway",
+        "start"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_gateway_status",
+      "path": [
+        "gateway",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_gateway_stop",
+      "path": [
+        "gateway",
+        "stop"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_gateway_tickets",
+      "path": [
+        "gateway",
+        "tickets"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_gateway_uninstall",
+      "path": [
+        "gateway",
+        "uninstall"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_gui",
+      "path": [
+        "gui"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_help",
+      "path": [
+        "help"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_hooks",
+      "path": [
+        "hooks"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "upstream_hooks_doctor",
+      "path": [
+        "hooks",
+        "doctor"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_hooks_list",
+      "path": [
+        "hooks",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_hooks_ls",
+      "path": [
+        "hooks",
+        "ls"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_hooks_remove",
+      "path": [
+        "hooks",
+        "remove"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_hooks_revoke",
+      "path": [
+        "hooks",
+        "revoke"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_hooks_rm",
+      "path": [
+        "hooks",
+        "rm"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_hooks_test",
+      "path": [
+        "hooks",
+        "test"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_import",
+      "path": [
+        "import"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "upstream_insights",
+      "path": [
+        "insights"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_journey",
+      "path": [
+        "journey"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_journey_delete",
+      "path": [
+        "journey",
+        "delete"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_journey_edit",
+      "path": [
+        "journey",
+        "edit"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_journey_list",
+      "path": [
+        "journey",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban",
+      "path": [
+        "kanban"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "upstream_kanban_archive",
+      "path": [
+        "kanban",
+        "archive"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_assign",
+      "path": [
+        "kanban",
+        "assign"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_assignees",
+      "path": [
+        "kanban",
+        "assignees"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_attach",
+      "path": [
+        "kanban",
+        "attach"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_attach-rm",
+      "path": [
+        "kanban",
+        "attach-rm"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_attachments",
+      "path": [
+        "kanban",
+        "attachments"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_block",
+      "path": [
+        "kanban",
+        "block"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_boards",
+      "path": [
+        "kanban",
+        "boards"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_boards_create",
+      "path": [
+        "kanban",
+        "boards",
+        "create"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_boards_current",
+      "path": [
+        "kanban",
+        "boards",
+        "current"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_boards_delete",
+      "path": [
+        "kanban",
+        "boards",
+        "delete"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_boards_export",
+      "path": [
+        "kanban",
+        "boards",
+        "export"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_boards_import",
+      "path": [
+        "kanban",
+        "boards",
+        "import"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_boards_list",
+      "path": [
+        "kanban",
+        "boards",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_boards_ls",
+      "path": [
+        "kanban",
+        "boards",
+        "ls"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_boards_new",
+      "path": [
+        "kanban",
+        "boards",
+        "new"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_boards_remove",
+      "path": [
+        "kanban",
+        "boards",
+        "remove"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_boards_rename",
+      "path": [
+        "kanban",
+        "boards",
+        "rename"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_boards_rm",
+      "path": [
+        "kanban",
+        "boards",
+        "rm"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_boards_set-default-workdir",
+      "path": [
+        "kanban",
+        "boards",
+        "set-default-workdir"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_boards_show",
+      "path": [
+        "kanban",
+        "boards",
+        "show"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_boards_switch",
+      "path": [
+        "kanban",
+        "boards",
+        "switch"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_boards_use",
+      "path": [
+        "kanban",
+        "boards",
+        "use"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_claim",
+      "path": [
+        "kanban",
+        "claim"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_comment",
+      "path": [
+        "kanban",
+        "comment"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_complete",
+      "path": [
+        "kanban",
+        "complete"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_context",
+      "path": [
+        "kanban",
+        "context"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_create",
+      "path": [
+        "kanban",
+        "create"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_kanban_daemon",
+      "path": [
+        "kanban",
+        "daemon"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_decompose",
+      "path": [
+        "kanban",
+        "decompose"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_kanban_delete",
+      "path": [
+        "kanban",
+        "delete"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_kanban_diag",
+      "path": [
+        "kanban",
+        "diag"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_diagnostics",
+      "path": [
+        "kanban",
+        "diagnostics"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_dispatch",
+      "path": [
+        "kanban",
+        "dispatch"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_edit",
+      "path": [
+        "kanban",
+        "edit"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_gc",
+      "path": [
+        "kanban",
+        "gc"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_heartbeat",
+      "path": [
+        "kanban",
+        "heartbeat"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_init",
+      "path": [
+        "kanban",
+        "init"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_link",
+      "path": [
+        "kanban",
+        "link"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_list",
+      "path": [
+        "kanban",
+        "list"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_kanban_log",
+      "path": [
+        "kanban",
+        "log"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_ls",
+      "path": [
+        "kanban",
+        "ls"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_kanban_move",
+      "path": [
+        "kanban",
+        "move"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_kanban_notify-list",
+      "path": [
+        "kanban",
+        "notify-list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_notify-subscribe",
+      "path": [
+        "kanban",
+        "notify-subscribe"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_notify-unsubscribe",
+      "path": [
+        "kanban",
+        "notify-unsubscribe"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_promote",
+      "path": [
+        "kanban",
+        "promote"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_reassign",
+      "path": [
+        "kanban",
+        "reassign"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_reclaim",
+      "path": [
+        "kanban",
+        "reclaim"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_reopen-review",
+      "path": [
+        "kanban",
+        "reopen-review"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_repair",
+      "path": [
+        "kanban",
+        "repair"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_request-changes",
+      "path": [
+        "kanban",
+        "request-changes"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_request-review",
+      "path": [
+        "kanban",
+        "request-review"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_runs",
+      "path": [
+        "kanban",
+        "runs"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_schedule",
+      "path": [
+        "kanban",
+        "schedule"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_set-model",
+      "path": [
+        "kanban",
+        "set-model"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_show",
+      "path": [
+        "kanban",
+        "show"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_specify",
+      "path": [
+        "kanban",
+        "specify"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_stats",
+      "path": [
+        "kanban",
+        "stats"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_swarm",
+      "path": [
+        "kanban",
+        "swarm"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_tail",
+      "path": [
+        "kanban",
+        "tail"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_unblock",
+      "path": [
+        "kanban",
+        "unblock"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_unlink",
+      "path": [
+        "kanban",
+        "unlink"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_kanban_watch",
+      "path": [
+        "kanban",
+        "watch"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_learning",
+      "path": [
+        "learning"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_learning_delete",
+      "path": [
+        "learning",
+        "delete"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_learning_edit",
+      "path": [
+        "learning",
+        "edit"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_learning_list",
+      "path": [
+        "learning",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_login",
+      "path": [
+        "login"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_logout",
+      "path": [
+        "logout"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_logs",
+      "path": [
+        "logs"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_lsp",
+      "path": [
+        "lsp"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_lsp_install",
+      "path": [
+        "lsp",
+        "install"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_lsp_install-all",
+      "path": [
+        "lsp",
+        "install-all"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_lsp_list",
+      "path": [
+        "lsp",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_lsp_restart",
+      "path": [
+        "lsp",
+        "restart"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_lsp_status",
+      "path": [
+        "lsp",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_lsp_which",
+      "path": [
+        "lsp",
+        "which"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_machines",
+      "path": [
+        "machines"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_machines_add",
+      "path": [
+        "machines",
+        "add"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_machines_allow",
+      "path": [
+        "machines",
+        "allow"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_machines_check",
+      "path": [
+        "machines",
+        "check"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_machines_deny",
+      "path": [
+        "machines",
+        "deny"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_machines_list",
+      "path": [
+        "machines",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_machines_ls",
+      "path": [
+        "machines",
+        "ls"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_machines_remove",
+      "path": [
+        "machines",
+        "remove"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_machines_rm",
+      "path": [
+        "machines",
+        "rm"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_machines_test",
+      "path": [
+        "machines",
+        "test"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_mcp",
+      "path": [
+        "mcp"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "upstream_mcp_add",
+      "path": [
+        "mcp",
+        "add"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_mcp_config",
+      "path": [
+        "mcp",
+        "config"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_mcp_configure",
+      "path": [
+        "mcp",
+        "configure"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_mcp_disable",
+      "path": [
+        "mcp",
+        "disable"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_mcp_enable",
+      "path": [
+        "mcp",
+        "enable"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_mcp_get",
+      "path": [
+        "mcp",
+        "get"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_mcp_list",
+      "path": [
+        "mcp",
+        "list"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_mcp_login",
+      "path": [
+        "mcp",
+        "login"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_mcp_logout",
+      "path": [
+        "mcp",
+        "logout"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_mcp_ls",
+      "path": [
+        "mcp",
+        "ls"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_mcp_pin",
+      "path": [
+        "mcp",
+        "pin"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_mcp_reauth",
+      "path": [
+        "mcp",
+        "reauth"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_mcp_remove",
+      "path": [
+        "mcp",
+        "remove"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_mcp_rm",
+      "path": [
+        "mcp",
+        "rm"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_mcp_test",
+      "path": [
+        "mcp",
+        "test"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_mcp_unpin",
+      "path": [
+        "mcp",
+        "unpin"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_memory",
+      "path": [
+        "memory"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "local_memory_delete",
+      "path": [
+        "memory",
+        "delete"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_memory_list",
+      "path": [
+        "memory",
+        "list"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_memory_off",
+      "path": [
+        "memory",
+        "off"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_memory_reset",
+      "path": [
+        "memory",
+        "reset"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_memory_search",
+      "path": [
+        "memory",
+        "search"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_memory_set",
+      "path": [
+        "memory",
+        "set"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_memory_setup",
+      "path": [
+        "memory",
+        "setup"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_memory_status",
+      "path": [
+        "memory",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_memory-graph",
+      "path": [
+        "memory-graph"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_memory-graph_delete",
+      "path": [
+        "memory-graph",
+        "delete"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_memory-graph_edit",
+      "path": [
+        "memory-graph",
+        "edit"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_memory-graph_list",
+      "path": [
+        "memory-graph",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_migrate",
+      "path": [
+        "migrate"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_migrate_claude-code",
+      "path": [
+        "migrate",
+        "claude-code"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_migrate_codex",
+      "path": [
+        "migrate",
+        "codex"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_migrate_cursor",
+      "path": [
+        "migrate",
+        "cursor"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_migrate_grok-bot",
+      "path": [
+        "migrate",
+        "grok-bot"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_migrate_openbot",
+      "path": [
+        "migrate",
+        "openbot"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_migrate_openclaw",
+      "path": [
+        "migrate",
+        "openclaw"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_migrate_relay",
+      "path": [
+        "migrate",
+        "relay"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_migrate_xai",
+      "path": [
+        "migrate",
+        "xai"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_moa",
+      "path": [
+        "moa"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_moa_config",
+      "path": [
+        "moa",
+        "config"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_moa_configure",
+      "path": [
+        "moa",
+        "configure"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_moa_delete",
+      "path": [
+        "moa",
+        "delete"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_moa_list",
+      "path": [
+        "moa",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_moa_ls",
+      "path": [
+        "moa",
+        "ls"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_moa_rm",
+      "path": [
+        "moa",
+        "rm"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_model",
+      "path": [
+        "model"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "local_model_info",
+      "path": [
+        "model",
+        "info"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_model_list",
+      "path": [
+        "model",
+        "list"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_model_set",
+      "path": [
+        "model",
+        "set"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_monitoring",
+      "path": [
+        "monitoring"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_monitoring_status",
+      "path": [
+        "monitoring",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_pairing",
+      "path": [
+        "pairing"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "upstream_pairing_approve",
+      "path": [
+        "pairing",
+        "approve"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_pairing_clear-pending",
+      "path": [
+        "pairing",
+        "clear-pending"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_pairing_list",
+      "path": [
+        "pairing",
+        "list"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_pairing_revoke",
+      "path": [
+        "pairing",
+        "revoke"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_pause",
+      "path": [
+        "pause"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_peer",
+      "path": [
+        "peer"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_peer_add",
+      "path": [
+        "peer",
+        "add"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_peer_dm",
+      "path": [
+        "peer",
+        "dm"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_peer_list",
+      "path": [
+        "peer",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_peer_ls",
+      "path": [
+        "peer",
+        "ls"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_peer_remove",
+      "path": [
+        "peer",
+        "remove"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_peer_rm",
+      "path": [
+        "peer",
+        "rm"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_peer_run",
+      "path": [
+        "peer",
+        "run"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_peer_set",
+      "path": [
+        "peer",
+        "set"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_peer_status",
+      "path": [
+        "peer",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_peer_stop",
+      "path": [
+        "peer",
+        "stop"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_pets",
+      "path": [
+        "pets"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_pets_doctor",
+      "path": [
+        "pets",
+        "doctor"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_pets_install",
+      "path": [
+        "pets",
+        "install"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_pets_list",
+      "path": [
+        "pets",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_pets_off",
+      "path": [
+        "pets",
+        "off"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_pets_remove",
+      "path": [
+        "pets",
+        "remove"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_pets_scale",
+      "path": [
+        "pets",
+        "scale"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_pets_select",
+      "path": [
+        "pets",
+        "select"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_pets_show",
+      "path": [
+        "pets",
+        "show"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins",
+      "path": [
+        "plugins"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "upstream_plugins_adopt",
+      "path": [
+        "plugins",
+        "adopt"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_auto-update",
+      "path": [
+        "plugins",
+        "auto-update"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_autoupdate",
+      "path": [
+        "plugins",
+        "autoupdate"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_browse",
+      "path": [
+        "plugins",
+        "browse"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_capabilities",
+      "path": [
+        "plugins",
+        "capabilities"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_check",
+      "path": [
+        "plugins",
+        "check"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_check-updates",
+      "path": [
+        "plugins",
+        "check-updates"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_config",
+      "path": [
+        "plugins",
+        "config"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_configure",
+      "path": [
+        "plugins",
+        "configure"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_disable",
+      "path": [
+        "plugins",
+        "disable"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_plugins_doctor",
+      "path": [
+        "plugins",
+        "doctor"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_enable",
+      "path": [
+        "plugins",
+        "enable"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_plugins_idle-tasks",
+      "path": [
+        "plugins",
+        "idle-tasks"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_info",
+      "path": [
+        "plugins",
+        "info"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_install",
+      "path": [
+        "plugins",
+        "install"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_plugins_list",
+      "path": [
+        "plugins",
+        "list"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_plugins_ls",
+      "path": [
+        "plugins",
+        "ls"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_pack",
+      "path": [
+        "plugins",
+        "pack"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_pack_export",
+      "path": [
+        "plugins",
+        "pack",
+        "export"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_pack_install",
+      "path": [
+        "plugins",
+        "pack",
+        "install"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_pack_show",
+      "path": [
+        "plugins",
+        "pack",
+        "show"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_remove",
+      "path": [
+        "plugins",
+        "remove"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_rm",
+      "path": [
+        "plugins",
+        "rm"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_search",
+      "path": [
+        "plugins",
+        "search"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_settings",
+      "path": [
+        "plugins",
+        "settings"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_show",
+      "path": [
+        "plugins",
+        "show"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_trust-update-url",
+      "path": [
+        "plugins",
+        "trust-update-url"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_uninstall",
+      "path": [
+        "plugins",
+        "uninstall"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_plugins_update",
+      "path": [
+        "plugins",
+        "update"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_plugins_validate",
+      "path": [
+        "plugins",
+        "validate"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_plugins_verify",
+      "path": [
+        "plugins",
+        "verify"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_portal",
+      "path": [
+        "portal"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_portal_info",
+      "path": [
+        "portal",
+        "info"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_portal_login",
+      "path": [
+        "portal",
+        "login"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_portal_open",
+      "path": [
+        "portal",
+        "open"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_portal_status",
+      "path": [
+        "portal",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_portal_tools",
+      "path": [
+        "portal",
+        "tools"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_profile",
+      "path": [
+        "profile"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "upstream_profile_alias",
+      "path": [
+        "profile",
+        "alias"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_profile_create",
+      "path": [
+        "profile",
+        "create"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_profile_current",
+      "path": [
+        "profile",
+        "current"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_profile_delete",
+      "path": [
+        "profile",
+        "delete"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_profile_describe",
+      "path": [
+        "profile",
+        "describe"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_profile_export",
+      "path": [
+        "profile",
+        "export"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_profile_import",
+      "path": [
+        "profile",
+        "import"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_profile_info",
+      "path": [
+        "profile",
+        "info"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_profile_install",
+      "path": [
+        "profile",
+        "install"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_profile_list",
+      "path": [
+        "profile",
+        "list"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_profile_migrate-identity",
+      "path": [
+        "profile",
+        "migrate-identity"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_profile_purge-identity",
+      "path": [
+        "profile",
+        "purge-identity"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_profile_rename",
+      "path": [
+        "profile",
+        "rename"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_profile_show",
+      "path": [
+        "profile",
+        "show"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_profile_update",
+      "path": [
+        "profile",
+        "update"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_profile_use",
+      "path": [
+        "profile",
+        "use"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_project",
+      "path": [
+        "project"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_project_add-folder",
+      "path": [
+        "project",
+        "add-folder"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_project_archive",
+      "path": [
+        "project",
+        "archive"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_project_bind-board",
+      "path": [
+        "project",
+        "bind-board"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_project_create",
+      "path": [
+        "project",
+        "create"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_project_list",
+      "path": [
+        "project",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_project_ls",
+      "path": [
+        "project",
+        "ls"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_project_remove-folder",
+      "path": [
+        "project",
+        "remove-folder"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_project_rename",
+      "path": [
+        "project",
+        "rename"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_project_restore",
+      "path": [
+        "project",
+        "restore"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_project_set-primary",
+      "path": [
+        "project",
+        "set-primary"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_project_show",
+      "path": [
+        "project",
+        "show"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_project_use",
+      "path": [
+        "project",
+        "use"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_prompt-size",
+      "path": [
+        "prompt-size"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_proxy",
+      "path": [
+        "proxy"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_proxy_providers",
+      "path": [
+        "proxy",
+        "providers"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_proxy_start",
+      "path": [
+        "proxy",
+        "start"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_proxy_status",
+      "path": [
+        "proxy",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_resume",
+      "path": [
+        "resume"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets",
+      "path": [
+        "secrets"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_1password",
+      "path": [
+        "secrets",
+        "1password"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_1password_disable",
+      "path": [
+        "secrets",
+        "1password",
+        "disable"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_1password_remove",
+      "path": [
+        "secrets",
+        "1password",
+        "remove"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_1password_set",
+      "path": [
+        "secrets",
+        "1password",
+        "set"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_1password_setup",
+      "path": [
+        "secrets",
+        "1password",
+        "setup"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_1password_status",
+      "path": [
+        "secrets",
+        "1password",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_1password_sync",
+      "path": [
+        "secrets",
+        "1password",
+        "sync"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_1password_token",
+      "path": [
+        "secrets",
+        "1password",
+        "token"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_bitwarden",
+      "path": [
+        "secrets",
+        "bitwarden"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_bitwarden_disable",
+      "path": [
+        "secrets",
+        "bitwarden",
+        "disable"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_bitwarden_install",
+      "path": [
+        "secrets",
+        "bitwarden",
+        "install"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_bitwarden_setup",
+      "path": [
+        "secrets",
+        "bitwarden",
+        "setup"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_bitwarden_status",
+      "path": [
+        "secrets",
+        "bitwarden",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_bitwarden_sync",
+      "path": [
+        "secrets",
+        "bitwarden",
+        "sync"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_bitwarden_token",
+      "path": [
+        "secrets",
+        "bitwarden",
+        "token"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_bw",
+      "path": [
+        "secrets",
+        "bw"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_bw_disable",
+      "path": [
+        "secrets",
+        "bw",
+        "disable"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_bw_install",
+      "path": [
+        "secrets",
+        "bw",
+        "install"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_bw_setup",
+      "path": [
+        "secrets",
+        "bw",
+        "setup"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_bw_status",
+      "path": [
+        "secrets",
+        "bw",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_bw_sync",
+      "path": [
+        "secrets",
+        "bw",
+        "sync"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_bw_token",
+      "path": [
+        "secrets",
+        "bw",
+        "token"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_onepassword",
+      "path": [
+        "secrets",
+        "onepassword"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_onepassword_disable",
+      "path": [
+        "secrets",
+        "onepassword",
+        "disable"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_onepassword_remove",
+      "path": [
+        "secrets",
+        "onepassword",
+        "remove"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_onepassword_set",
+      "path": [
+        "secrets",
+        "onepassword",
+        "set"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_onepassword_setup",
+      "path": [
+        "secrets",
+        "onepassword",
+        "setup"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_onepassword_status",
+      "path": [
+        "secrets",
+        "onepassword",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_onepassword_sync",
+      "path": [
+        "secrets",
+        "onepassword",
+        "sync"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_onepassword_token",
+      "path": [
+        "secrets",
+        "onepassword",
+        "token"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_op",
+      "path": [
+        "secrets",
+        "op"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_op_disable",
+      "path": [
+        "secrets",
+        "op",
+        "disable"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_op_remove",
+      "path": [
+        "secrets",
+        "op",
+        "remove"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_op_set",
+      "path": [
+        "secrets",
+        "op",
+        "set"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_op_setup",
+      "path": [
+        "secrets",
+        "op",
+        "setup"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_op_status",
+      "path": [
+        "secrets",
+        "op",
+        "status"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_op_sync",
+      "path": [
+        "secrets",
+        "op",
+        "sync"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_secrets_op_token",
+      "path": [
+        "secrets",
+        "op",
+        "token"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_security",
+      "path": [
+        "security"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_security_audit",
+      "path": [
+        "security",
+        "audit"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_send",
+      "path": [
+        "send"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_serve",
+      "path": [
+        "serve"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_sessions",
+      "path": [
+        "sessions"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "upstream_sessions_adopt",
+      "path": [
+        "sessions",
+        "adopt"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_sessions_archive",
+      "path": [
+        "sessions",
+        "archive"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_sessions_backup",
+      "path": [
+        "sessions",
+        "backup"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_sessions_browse",
+      "path": [
+        "sessions",
+        "browse"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_sessions_clean-markers",
+      "path": [
+        "sessions",
+        "clean-markers"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_sessions_compress",
+      "path": [
+        "sessions",
+        "compress"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_sessions_delete",
+      "path": [
+        "sessions",
+        "delete"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_sessions_discard",
+      "path": [
+        "sessions",
+        "discard"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_sessions_export",
+      "path": [
+        "sessions",
+        "export"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "local_sessions_fork",
+      "path": [
+        "sessions",
+        "fork"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_sessions_import",
+      "path": [
+        "sessions",
+        "import"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_sessions_list",
+      "path": [
+        "sessions",
+        "list"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_sessions_optimize",
+      "path": [
+        "sessions",
+        "optimize"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_sessions_optimize-storage",
+      "path": [
+        "sessions",
+        "optimize-storage"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_sessions_pin",
+      "path": [
+        "sessions",
+        "pin"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_sessions_pinned",
+      "path": [
+        "sessions",
+        "pinned"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_sessions_prune",
+      "path": [
+        "sessions",
+        "prune"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_sessions_recover",
+      "path": [
+        "sessions",
+        "recover"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_sessions_refresh-prompts",
+      "path": [
+        "sessions",
+        "refresh-prompts"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_sessions_rename",
+      "path": [
+        "sessions",
+        "rename"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_sessions_repair",
+      "path": [
+        "sessions",
+        "repair"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_sessions_repair-profiles",
+      "path": [
+        "sessions",
+        "repair-profiles"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_sessions_repair-prompts",
+      "path": [
+        "sessions",
+        "repair-prompts"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_sessions_repair-routing",
+      "path": [
+        "sessions",
+        "repair-routing"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_sessions_retitle-skills",
+      "path": [
+        "sessions",
+        "retitle-skills"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_sessions_search",
+      "path": [
+        "sessions",
+        "search"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_sessions_set-journal-mode",
+      "path": [
+        "sessions",
+        "set-journal-mode"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_sessions_show",
+      "path": [
+        "sessions",
+        "show"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_sessions_stats",
+      "path": [
+        "sessions",
+        "stats"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_sessions_unpin",
+      "path": [
+        "sessions",
+        "unpin"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_setup",
+      "path": [
+        "setup"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_skills",
+      "path": [
+        "skills"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "upstream_skills_audit",
+      "path": [
+        "skills",
+        "audit"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_browse",
+      "path": [
+        "skills",
+        "browse"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_check",
+      "path": [
+        "skills",
+        "check"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_config",
+      "path": [
+        "skills",
+        "config"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_skills_create",
+      "path": [
+        "skills",
+        "create"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_skills_diff",
+      "path": [
+        "skills",
+        "diff"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_skills_hub",
+      "path": [
+        "skills",
+        "hub"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_skills_hub_audit",
+      "path": [
+        "skills",
+        "hub",
+        "audit"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_skills_hub_install",
+      "path": [
+        "skills",
+        "hub",
+        "install"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_skills_hub_search",
+      "path": [
+        "skills",
+        "hub",
+        "search"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_skills_inspect",
+      "path": [
+        "skills",
+        "inspect"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_install",
+      "path": [
+        "skills",
+        "install"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_list",
+      "path": [
+        "skills",
+        "list"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_skills_list-modified",
+      "path": [
+        "skills",
+        "list-modified"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_opt-in",
+      "path": [
+        "skills",
+        "opt-in"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_opt-out",
+      "path": [
+        "skills",
+        "opt-out"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_publish",
+      "path": [
+        "skills",
+        "publish"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_skills_remove",
+      "path": [
+        "skills",
+        "remove"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_skills_repair-official",
+      "path": [
+        "skills",
+        "repair-official"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_reset",
+      "path": [
+        "skills",
+        "reset"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_search",
+      "path": [
+        "skills",
+        "search"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "local_skills_show",
+      "path": [
+        "skills",
+        "show"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_skills_snapshot",
+      "path": [
+        "skills",
+        "snapshot"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_snapshot_export",
+      "path": [
+        "skills",
+        "snapshot",
+        "export"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_snapshot_import",
+      "path": [
+        "skills",
+        "snapshot",
+        "import"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_tap",
+      "path": [
+        "skills",
+        "tap"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_tap_add",
+      "path": [
+        "skills",
+        "tap",
+        "add"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_tap_list",
+      "path": [
+        "skills",
+        "tap",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_tap_remove",
+      "path": [
+        "skills",
+        "tap",
+        "remove"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_trust",
+      "path": [
+        "skills",
+        "trust"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_uninstall",
+      "path": [
+        "skills",
+        "uninstall"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_untrust",
+      "path": [
+        "skills",
+        "untrust"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skills_update",
+      "path": [
+        "skills",
+        "update"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skin",
+      "path": [
+        "skin"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skin_list",
+      "path": [
+        "skin",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skin_set",
+      "path": [
+        "skin",
+        "set"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_skin_use",
+      "path": [
+        "skin",
+        "use"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_slack",
+      "path": [
+        "slack"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_slack_manifest",
+      "path": [
+        "slack",
+        "manifest"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_status",
+      "path": [
+        "status"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "local_theme",
+      "path": [
+        "theme"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_theme_list",
+      "path": [
+        "theme",
+        "list"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_theme_preview",
+      "path": [
+        "theme",
+        "preview"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_theme_set",
+      "path": [
+        "theme",
+        "set"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_tools",
+      "path": [
+        "tools"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "upstream_tools_disable",
+      "path": [
+        "tools",
+        "disable"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_tools_enable",
+      "path": [
+        "tools",
+        "enable"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_tools_list",
+      "path": [
+        "tools",
+        "list"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_tools_post-setup",
+      "path": [
+        "tools",
+        "post-setup"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_uninstall",
+      "path": [
+        "uninstall"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_update",
+      "path": [
+        "update"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "local_update_check",
+      "path": [
+        "update",
+        "check"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_usage",
+      "path": [
+        "usage"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_vault",
+      "path": [
+        "vault"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_vault_add",
+      "path": [
+        "vault",
+        "add"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_vault_key",
+      "path": [
+        "vault",
+        "key"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_vault_key_migrate",
+      "path": [
+        "vault",
+        "key",
+        "migrate"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_vault_list",
+      "path": [
+        "vault",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_vault_rm",
+      "path": [
+        "vault",
+        "rm"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_vault_sources",
+      "path": [
+        "vault",
+        "sources"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_verify",
+      "path": [
+        "verify"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_version",
+      "path": [
+        "version"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_voice",
+      "path": [
+        "voice"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_voice_chunk",
+      "path": [
+        "voice",
+        "chunk"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_voice_status",
+      "path": [
+        "voice",
+        "status"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_web",
+      "path": [
+        "web"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_web_serve",
+      "path": [
+        "web",
+        "serve"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "local_web_status",
+      "path": [
+        "web",
+        "status"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_webapp",
+      "path": [
+        "webapp"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_webapp_password",
+      "path": [
+        "webapp",
+        "password"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_webapp_register",
+      "path": [
+        "webapp",
+        "register"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_webhook",
+      "path": [
+        "webhook"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_webhook_add",
+      "path": [
+        "webhook",
+        "add"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_webhook_flush",
+      "path": [
+        "webhook",
+        "flush"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_webhook_list",
+      "path": [
+        "webhook",
+        "list"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_webhook_ls",
+      "path": [
+        "webhook",
+        "ls"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_webhook_pending",
+      "path": [
+        "webhook",
+        "pending"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_webhook_remove",
+      "path": [
+        "webhook",
+        "remove"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_webhook_rm",
+      "path": [
+        "webhook",
+        "rm"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_webhook_subscribe",
+      "path": [
+        "webhook",
+        "subscribe"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_webhook_test",
+      "path": [
+        "webhook",
+        "test"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_whatsapp",
+      "path": [
+        "whatsapp"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_whatsapp-cloud",
+      "path": [
+        "whatsapp-cloud"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_worktree",
+      "path": [
+        "worktree"
+      ],
+      "classification": "diverged"
+    },
+    {
+      "name": "upstream_worktree_audit",
+      "path": [
+        "worktree",
+        "audit"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "local_worktree_create",
+      "path": [
+        "worktree",
+        "create"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_worktree_list",
+      "path": [
+        "worktree",
+        "list"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "upstream_worktree_ls",
+      "path": [
+        "worktree",
+        "ls"
+      ],
+      "classification": "omitted"
+    },
+    {
+      "name": "upstream_worktree_prune",
+      "path": [
+        "worktree",
+        "prune"
+      ],
+      "classification": "present"
+    },
+    {
+      "name": "local_worktree_remove",
+      "path": [
+        "worktree",
+        "remove"
+      ],
+      "classification": "local_only"
+    },
+    {
+      "name": "upstream_worktree_restore",
+      "path": [
+        "worktree",
+        "restore"
+      ],
+      "classification": "omitted"
+    }
+  ]
+}

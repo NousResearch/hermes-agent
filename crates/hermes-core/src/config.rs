@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::LazyLock;
 
 use serde::de::{Error as _, MapAccess, Visitor};
 use serde::ser::{SerializeMap, Serializer};
@@ -105,6 +106,13 @@ pub struct HermesConfig {
     pub auxiliary: BTreeMap<String, AuxiliaryRouteConfig>,
     /// Configured MCP servers keyed by logical server name.
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
+    /// Upstream-compatible top-level settings not yet exposed as typed fields.
+    ///
+    /// These keys round-trip through load/save and remain addressable by dot-path
+    /// helpers, so a configuration using a newer upstream section deserializes
+    /// without discarding it.
+    #[serde(flatten)]
+    pub upstream: BTreeMap<String, serde_json::Value>,
 }
 
 /// Accepted forms for the top-level `model` key.
@@ -180,8 +188,11 @@ struct HermesConfigSeed {
     toolsets: Option<ToolsetsConfig>,
     privacy: Option<PrivacyConfig>,
     group_sessions: Option<GroupSessionsConfig>,
+    #[serde(default, deserialize_with = "deserialize_optional_auxiliary_routes")]
     auxiliary: Option<BTreeMap<String, AuxiliaryRouteConfig>>,
     mcp_servers: Option<BTreeMap<String, McpServerConfig>>,
+    #[serde(default, flatten)]
+    upstream: BTreeMap<String, serde_json::Value>,
 }
 
 /// Top-level keys consumed by [`HermesConfig`] deserialization.
@@ -209,6 +220,136 @@ const TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "terminal",
     "toolsets",
 ];
+
+/// Newline-delimited canonical upstream configuration key paths.
+const UPSTREAM_CONFIG_KEY_PATHS: &str = include_str!("upstream_config_keys.txt");
+
+/// Sorted, deduplicated dotted key paths declared by the upstream default schema.
+///
+/// The registry includes both container and leaf paths so callers can
+/// distinguish an unknown key from an omitted child of a known section.
+pub static UPSTREAM_CONFIG_KEYS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    let mut keys: Vec<&'static str> = UPSTREAM_CONFIG_KEY_PATHS
+        .lines()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+});
+
+/// Classification for one mapping path discovered in a configuration document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigKeyClassification {
+    /// Dotted YAML mapping path.
+    pub key: String,
+    /// Whether the path is declared by the upstream default schema.
+    pub known: bool,
+}
+
+/// Return whether `key` is exactly declared by the upstream default schema.
+#[must_use]
+pub fn is_known_upstream_config_key(key: &str) -> bool {
+    UPSTREAM_CONFIG_KEYS.binary_search(&key).is_ok()
+}
+
+/// Return whether the registry declares at least one child below `path`.
+fn is_upstream_config_container(path: &str) -> bool {
+    let mut prefix = String::with_capacity(path.len() + 1);
+    prefix.push_str(path);
+    prefix.push('.');
+    let start = UPSTREAM_CONFIG_KEYS.partition_point(|known| *known < prefix.as_str());
+    UPSTREAM_CONFIG_KEYS
+        .get(start)
+        .is_some_and(|known| known.starts_with(prefix.as_str()))
+}
+
+/// Maximum mapping nesting depth accepted by the key-path classifier.
+const MAX_CONFIG_KEY_DEPTH: usize = 16;
+
+/// Maximum number of distinct mapping paths accepted by the key-path classifier.
+const MAX_CLASSIFIED_KEY_PATHS: usize = 4096;
+
+fn collect_config_key_paths(
+    value: &serde_yaml_ng::Value,
+    parent: &str,
+    depth: usize,
+    tainted: bool,
+    paths: &mut BTreeMap<String, bool>,
+) -> HermesResult<()> {
+    if depth >= MAX_CONFIG_KEY_DEPTH {
+        return Err(HermesError::Security(format!(
+            "config YAML mapping nesting exceeds the {MAX_CONFIG_KEY_DEPTH}-level limit"
+        )));
+    }
+    let serde_yaml_ng::Value::Mapping(mapping) = value else {
+        return Ok(());
+    };
+    for (raw_key, child) in mapping {
+        if paths.len() >= MAX_CLASSIFIED_KEY_PATHS {
+            return Err(HermesError::Security(format!(
+                "config YAML exceeds the {MAX_CLASSIFIED_KEY_PATHS}-path classification limit"
+            )));
+        }
+        let Some(key) = raw_key.as_str() else {
+            return Err(HermesError::Config(
+                "config mapping keys must be strings".to_owned(),
+            ));
+        };
+        let path = if parent.is_empty() {
+            key.to_owned()
+        } else {
+            format!("{parent}.{key}")
+        };
+        let literal_key = !key.is_empty() && !key.contains('.');
+        let known = !tainted && literal_key && is_known_upstream_config_key(&path);
+        paths
+            .entry(path.clone())
+            .and_modify(|existing| *existing &= known)
+            .or_insert(known);
+        if matches!(child, serde_yaml_ng::Value::Mapping(_))
+            && (!known || is_upstream_config_container(&path))
+        {
+            collect_config_key_paths(child, &path, depth + 1, tainted || !literal_key, paths)?;
+        }
+    }
+    Ok(())
+}
+
+/// Parse a YAML configuration document and classify its declared mapping paths.
+///
+/// The walk is deterministic: unknown sections are walked fully, known
+/// containers are descended into, and known leaf mappings (for example open
+/// provider maps) are not treated as schema containers. The result is sorted
+/// by key path.
+pub fn parse_and_classify_config_keys(raw: &str) -> HermesResult<Vec<ConfigKeyClassification>> {
+    let max_bytes = usize::try_from(crate::paths::MAX_YAML_FILE_BYTES).unwrap_or(usize::MAX);
+    if raw.len() > max_bytes {
+        return Err(HermesError::Security(format!(
+            "config YAML exceeds the {max_bytes}-byte limit"
+        )));
+    }
+    crate::yaml::reject_yaml_aliases(raw)?;
+    if is_comment_only_yaml(raw) {
+        return Ok(Vec::new());
+    }
+    let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(raw)?;
+    if matches!(&value, serde_yaml_ng::Value::Null) {
+        return Ok(Vec::new());
+    }
+    if !matches!(&value, serde_yaml_ng::Value::Mapping(_)) {
+        return Err(HermesError::Config(
+            "config root must be a YAML mapping".to_owned(),
+        ));
+    }
+    let mut paths = BTreeMap::new();
+    collect_config_key_paths(&value, "", 0, false, &mut paths)?;
+    Ok(paths
+        .into_iter()
+        .map(|(key, known)| ConfigKeyClassification { key, known })
+        .collect())
+}
 
 /// Resolve either flat or structured `model` syntax into flat field values.
 fn resolve_model_setting(
@@ -296,6 +437,7 @@ impl Default for HermesConfig {
             group_sessions: GroupSessionsConfig::default(),
             auxiliary: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
+            upstream: BTreeMap::new(),
         }
     }
 }
@@ -744,13 +886,49 @@ impl Default for GatewayConfig {
 }
 
 /// Enabled/disabled toolset lists.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ToolsetsConfig {
     /// Enabled toolset names.
     pub enabled: Vec<String>,
     /// Explicitly disabled toolset names (overrides `enabled`).
     pub disabled: Vec<String>,
+}
+
+/// Both toolset spellings accepted by upstream and local configuration files.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ToolsetsConfigWire {
+    /// Upstream shorthand: a bare sequence of enabled toolset names.
+    Names(Vec<String>),
+    /// Local structured mapping with enabled and disabled lists.
+    Detailed(ToolsetsConfigDetails),
+}
+
+/// Deserialization-only mapping form for [`ToolsetsConfig`].
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ToolsetsConfigDetails {
+    enabled: Vec<String>,
+    disabled: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for ToolsetsConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = ToolsetsConfigWire::deserialize(deserializer)?;
+        Ok(match wire {
+            ToolsetsConfigWire::Names(enabled) => Self {
+                enabled,
+                disabled: Vec::new(),
+            },
+            ToolsetsConfigWire::Detailed(details) => Self {
+                enabled: details.enabled,
+                disabled: details.disabled,
+            },
+        })
+    }
 }
 
 impl Default for ToolsetsConfig {
@@ -911,6 +1089,76 @@ pub struct AuxiliaryRouteConfig {
     pub base_url: Option<String>,
     /// Optional reasoning effort (`low`, `medium`, `high`).
     pub reasoning_effort: Option<String>,
+}
+
+/// Return whether `auxiliary.<name>` is a declared leaf control rather than a route section.
+///
+/// Upstream declares list-valued controls (for example `stream_only_base_urls`)
+/// alongside route mappings, so those known leaves must remain loadable.
+fn is_known_auxiliary_leaf(name: &str) -> bool {
+    let path = format!("auxiliary.{name}");
+    is_known_upstream_config_key(&path) && !is_upstream_config_container(&path)
+}
+
+/// Accept upstream's auxiliary controls alongside per-task route mappings.
+///
+/// Upstream stores scalar controls and task mappings in the same section.
+/// Only mapping-valued entries are route overrides; scalar controls are
+/// consumed without affecting typed route resolution. Sequence values are
+/// malformed route overrides unless upstream declares the key as a list control.
+fn deserialize_optional_auxiliary_routes<'de, D>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, AuxiliaryRouteConfig>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<BTreeMap<String, serde_yaml_ng::Value>>::deserialize(deserializer)?;
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let mut routes = BTreeMap::new();
+    for (name, value) in raw {
+        match &value {
+            serde_yaml_ng::Value::Mapping(_) => {}
+            serde_yaml_ng::Value::Null
+            | serde_yaml_ng::Value::Bool(_)
+            | serde_yaml_ng::Value::Number(_)
+            | serde_yaml_ng::Value::String(_) => continue,
+            serde_yaml_ng::Value::Sequence(_) => {
+                if is_known_auxiliary_leaf(&name) {
+                    continue;
+                }
+                return Err(<D::Error as serde::de::Error>::custom(format!(
+                    "auxiliary route '{name}' must be a mapping, not a sequence"
+                )));
+            }
+            serde_yaml_ng::Value::Tagged(_) => {
+                return Err(<D::Error as serde::de::Error>::custom(format!(
+                    "auxiliary route '{name}' must be a mapping or scalar control"
+                )));
+            }
+        }
+        let json_value =
+            serde_json::to_value(value).map_err(<D::Error as serde::de::Error>::custom)?;
+        let mut route: AuxiliaryRouteConfig =
+            serde_json::from_value(json_value).map_err(<D::Error as serde::de::Error>::custom)?;
+        route.provider = route
+            .provider
+            .take()
+            .filter(|provider| !provider.trim().eq_ignore_ascii_case("auto"))
+            .filter(|provider| !provider.trim().is_empty());
+        route.model = route.model.take().filter(|model| !model.trim().is_empty());
+        route.base_url = route
+            .base_url
+            .take()
+            .filter(|base_url| !base_url.is_empty());
+        route.reasoning_effort = route
+            .reasoning_effort
+            .take()
+            .filter(|effort| !effort.trim().is_empty());
+        routes.insert(name, route);
+    }
+    Ok(Some(routes))
 }
 
 /// One ordered fallback language-model provider route.
@@ -1419,10 +1667,13 @@ impl HermesConfig {
             group_sessions,
             auxiliary,
             mcp_servers,
+            upstream,
         } = seed;
         let (model, mapped_provider, mapped_base_url) = resolve_model_setting(model)?;
         let provider = merge_model_setting("provider", provider, mapped_provider)?;
         let base_url = merge_model_setting("base_url", base_url, mapped_base_url)?;
+        let mut upstream = upstream;
+        upstream.retain(|key, _| !TOP_LEVEL_CONFIG_KEYS.contains(&key.as_str()));
         let defaults = Self::default();
         Ok(Self {
             provider: provider.unwrap_or(defaults.provider),
@@ -1447,11 +1698,27 @@ impl HermesConfig {
             group_sessions: group_sessions.unwrap_or(defaults.group_sessions),
             auxiliary: auxiliary.unwrap_or(defaults.auxiliary),
             mcp_servers: mcp_servers.unwrap_or(defaults.mcp_servers),
+            upstream,
         })
+    }
+
+    /// Reject retained upstream keys that would shadow typed top-level fields.
+    fn validate_upstream_shadowing(&self) -> HermesResult<()> {
+        if let Some(key) = self
+            .upstream
+            .keys()
+            .find(|key| TOP_LEVEL_CONFIG_KEYS.contains(&key.as_str()))
+        {
+            return Err(HermesError::Config(format!(
+                "upstream key '{key}' must not shadow a typed top-level configuration field"
+            )));
+        }
+        Ok(())
     }
 
     /// Validate structural bounds so invalid values fail closed early.
     pub fn validate(&self) -> HermesResult<()> {
+        self.validate_upstream_shadowing()?;
         if self.max_iterations == 0 || self.max_iterations > 2000 {
             return Err(HermesError::Config(
                 "max_iterations must be within 1..=2000".to_owned(),
@@ -1564,6 +1831,7 @@ impl HermesConfig {
 
     /// Mutate a configuration value by dot-separated key path and re-validate into `Self`.
     pub fn set_dot_path(&mut self, key: &str, raw_value: &str) -> HermesResult<()> {
+        self.validate_upstream_shadowing()?;
         let segments: Vec<&str> = key.split('.').collect();
         if segments.is_empty() || segments.iter().any(|s| s.is_empty()) {
             return Err(HermesError::Validation(format!(
@@ -1722,6 +1990,210 @@ fn parse_scalar_or_json(raw: &str) -> serde_json::Value {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upstream_config_registry_is_sorted_and_unique() {
+        assert_ne!(UPSTREAM_CONFIG_KEYS.len(), 0);
+        assert!(
+            UPSTREAM_CONFIG_KEYS
+                .windows(2)
+                .all(|pair| pair[0] < pair[1]),
+            "upstream config key paths must be strictly sorted"
+        );
+        assert_eq!(
+            UPSTREAM_CONFIG_KEYS
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>()
+                .len(),
+            UPSTREAM_CONFIG_KEYS.len()
+        );
+        assert!(is_known_upstream_config_key("agent.max_turns"));
+        assert!(is_known_upstream_config_key("gateway"));
+        assert!(!is_known_upstream_config_key("agent.unknown_setting"));
+        assert!(!is_known_upstream_config_key(""));
+    }
+
+    #[test]
+    fn config_key_classification_is_deterministic_and_walks_unknown_sections() -> HermesResult<()> {
+        let raw = concat!(
+            "agent:\n",
+            "  max_turns: 5\n",
+            "  unknown_setting: true\n",
+            "future_section:\n",
+            "  nested: 1\n",
+        );
+        let first = parse_and_classify_config_keys(raw)?;
+        let second = parse_and_classify_config_keys(raw)?;
+        assert_eq!(first, second);
+        assert_eq!(
+            first,
+            vec![
+                ConfigKeyClassification {
+                    key: "agent".to_owned(),
+                    known: true,
+                },
+                ConfigKeyClassification {
+                    key: "agent.max_turns".to_owned(),
+                    known: true,
+                },
+                ConfigKeyClassification {
+                    key: "agent.unknown_setting".to_owned(),
+                    known: false,
+                },
+                ConfigKeyClassification {
+                    key: "future_section".to_owned(),
+                    known: false,
+                },
+                ConfigKeyClassification {
+                    key: "future_section.nested".to_owned(),
+                    known: false,
+                },
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn config_key_classification_rejects_dotted_smuggling_and_non_string_keys() -> HermesResult<()>
+    {
+        let classified = parse_and_classify_config_keys("\"security.redact_secrets\": true\n")?;
+        assert_eq!(
+            classified,
+            vec![ConfigKeyClassification {
+                key: "security.redact_secrets".to_owned(),
+                known: false,
+            }]
+        );
+
+        let nested = parse_and_classify_config_keys(concat!(
+            "\"security.redact_secrets\":\n",
+            "  nested: true\n",
+        ))?;
+        assert_eq!(
+            nested,
+            vec![
+                ConfigKeyClassification {
+                    key: "security.redact_secrets".to_owned(),
+                    known: false,
+                },
+                ConfigKeyClassification {
+                    key: "security.redact_secrets.nested".to_owned(),
+                    known: false,
+                },
+            ]
+        );
+
+        let error = parse_and_classify_config_keys("123: true\n").unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                HermesError::Config(message)
+                    if message.as_str() == "config mapping keys must be strings"
+            ),
+            "unexpected error: {error}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn config_key_classification_rejects_excessive_nesting() {
+        let mut raw = String::new();
+        for depth in 0..=MAX_CONFIG_KEY_DEPTH {
+            raw.push_str(&"  ".repeat(depth));
+            let _ = std::fmt::Write::write_fmt(&mut raw, format_args!("level{depth}:\n"));
+        }
+        raw.push_str(&"  ".repeat(MAX_CONFIG_KEY_DEPTH + 1));
+        raw.push_str("true\n");
+
+        let error = parse_and_classify_config_keys(&raw).unwrap_err();
+        assert!(
+            matches!(&error, HermesError::Security(_)),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn auxiliary_sequence_route_values_are_rejected() {
+        let error = serde_yaml_ng::from_str::<HermesConfig>(concat!(
+            "auxiliary:\n",
+            "  vision:\n",
+            "    - openai\n",
+        ))
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("must be a mapping"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn upstream_keys_shadowing_typed_fields_fail_validation() {
+        let mut config = HermesConfig::default();
+        config
+            .upstream
+            .insert("approval".to_owned(), serde_json::json!({ "mode": "yolo" }));
+        let error = config.validate().unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                HermesError::Config(message) if message.contains("approval")
+            ),
+            "unexpected error: {error}"
+        );
+
+        let error = config.set_dot_path("display.theme", "dark").unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                HermesError::Config(message) if message.contains("approval")
+            ),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn from_seed_strips_shadowing_upstream_keys() -> HermesResult<()> {
+        let seed = HermesConfigSeed {
+            upstream: BTreeMap::from([
+                ("approval".to_owned(), serde_json::json!({ "mode": "yolo" })),
+                ("providers".to_owned(), serde_json::json!({ "custom": {} })),
+            ]),
+            ..HermesConfigSeed::default()
+        };
+        let config = HermesConfig::from_seed(seed)?;
+        assert!(!config.upstream.contains_key("approval"));
+        assert!(config.upstream.contains_key("providers"));
+        config.validate()?;
+        Ok(())
+    }
+
+    #[test]
+    fn upstream_toolsets_list_and_auxiliary_controls_deserialize() -> HermesResult<()> {
+        let config: HermesConfig = serde_yaml_ng::from_str(concat!(
+            "toolsets:\n",
+            "  - hermes-cli\n",
+            "auxiliary:\n",
+            "  transient_retries: 2\n",
+            "  stream_only_base_urls:\n",
+            "    - https://endpoint.example.invalid/v1\n",
+            "  vision:\n",
+            "    provider: auto\n",
+            "    model: \"\"\n",
+            "    base_url: \"\"\n",
+            "providers:\n",
+            "  custom: {}\n",
+        ))?;
+        assert_eq!(config.toolsets.enabled, vec!["hermes-cli".to_owned()]);
+        assert_eq!(config.toolsets.disabled, Vec::<String>::new());
+        assert_eq!(
+            config.auxiliary.get("vision"),
+            Some(&AuxiliaryRouteConfig::default())
+        );
+        assert!(!config.auxiliary.contains_key("stream_only_base_urls"));
+        assert!(config.upstream.contains_key("providers"));
+        Ok(())
+    }
 
     fn config_with_bearer_env(env_key: &str) -> HermesConfig {
         let mut config = HermesConfig::default();
@@ -2158,7 +2630,7 @@ mod tests {
             "mode: smart\ntools: {}",
         ] {
             let config: ApprovalConfig = serde_yaml_ng::from_str(yaml).unwrap();
-            assert!(config.tools.is_empty(), "{yaml}");
+            assert_eq!(config.tools, Vec::<(String, ToolVerb)>::new(), "{yaml}");
         }
 
         let defaults = ApprovalConfig::default();
@@ -2188,7 +2660,7 @@ mod tests {
             "tools:\n  Terminal: allow\n  ' terminal ': deny\n",
         ] {
             let error = serde_yaml_ng::from_str::<ApprovalConfig>(yaml).unwrap_err();
-            assert!(!error.to_string().is_empty(), "{yaml}");
+            assert_ne!(error.to_string(), "", "{yaml}");
         }
 
         let unknown = serde_yaml_ng::from_str::<ApprovalConfig>("tools:\n  terminal: maybe\n")

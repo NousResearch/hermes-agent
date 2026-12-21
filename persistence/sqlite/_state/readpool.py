@@ -178,14 +178,13 @@ def _fd_headroom_ok(*, need: int = 1, fresh: bool = False) -> bool:
     if soft is None:
         return True
     global _fd_usage_cache
-    now = time.monotonic()
+    # One listing per window: readers that miss together wait for it instead of each listing
+    # /proc/self/fd (hundreds of entries on a busy multiplexed gateway).
     with _fd_usage_lock:
         stamp, cached = _fd_usage_cache
-        cache_valid = not fresh and cached is not None and (now - stamp) < _FD_USAGE_CACHE_SECONDS
-    if not cache_valid:
-        cached = _open_fd_count()
-        with _fd_usage_lock:
-            _fd_usage_cache = (now, cached)
+        if fresh or cached is None or time.monotonic() - stamp >= _FD_USAGE_CACHE_SECONDS:
+            cached = _open_fd_count()
+            _fd_usage_cache = (time.monotonic(), cached)
     if cached is None:
         return True
     return cached >= 0 and soft - cached - need >= _FD_HEADROOM_RESERVE

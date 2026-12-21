@@ -607,6 +607,33 @@ def test_fd_headroom_guard_fails_open_where_it_cannot_measure(monkeypatch):
     assert readpool._fd_headroom_ok() is False
 
 
+def test_fd_headroom_lists_descriptors_once_for_readers_that_miss_together(monkeypatch):
+    """Readers whose cached fd count expired together share one /proc/self/fd listing instead
+    of each listing it (hundreds of entries on a busy multiplexed gateway; #149926)."""
+    from persistence.sqlite._state import readpool
+
+    listings = []
+
+    def slow_count():
+        listings.append(1)
+        threading.Event().wait(0.2)  # health: allow HX013 -- a listing still in flight as the other readers arrive
+        return 10
+
+    monkeypatch.setattr(readpool, "_fd_soft_limit", lambda: 256)
+    monkeypatch.setattr(readpool, "_open_fd_count", slow_count)
+    monkeypatch.setattr(readpool, "_fd_usage_cache", (0.0, None))
+    start = threading.Barrier(8)
+    results = []
+    threads = [threading.Thread(target=lambda: (start.wait(), results.append(readpool._fd_headroom_ok())))
+               for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5.0)
+    assert results == [True] * 8
+    assert len(listings) == 1, f"{len(listings)} readers listed /proc/self/fd for one expired count"
+
+
 def test_fd_soft_limit_fails_open_for_importable_resource_stub(monkeypatch):
     """An importable ``resource`` without ``getrlimit`` (third-party Windows stub,
     #111877) must read as "unmeasurable", not abort every session read."""

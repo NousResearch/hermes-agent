@@ -114,7 +114,7 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
             scheduler._delivery_lane_value(job, for_failure=not d.success)),
         incident_acked=d.incident_acked,
         success=d.success,
-    )
+    ) if not d.held_by else "held"
     from cron.delivery_outcome import record_delivery_result, settle_quietly, settled_outcome
     if d.delivery_error or delivery_outcome == "delivered":
         # Only the direct send path sets delivery_error here; queued sends report from the drain.

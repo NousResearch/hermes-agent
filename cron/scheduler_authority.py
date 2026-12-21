@@ -251,6 +251,9 @@ def reconcile_pending(*, allow_connect=True):
     from cron.scheduler import (_RunDelivery, _FireOwnership, _apply_agent_failure_marker,
                                 _fire_secret_scope, _save_compose_deliver)
     from cron.scheduler_bookkeeping import fail_empty_response, finish_completed_run
+    from cron.execution_identity import enter_cron_execution, exit_cron_execution
+    from cron.scheduler_hooks import cron_run_finished, prepare
+    from terminal_backends.terminal_scope import install_and_reset_profile_terminal_scope
     from utils import atomic_json_write
     import logging
 
@@ -316,11 +319,19 @@ def reconcile_pending(*, allow_connect=True):
             # (_install_fire_secret_scope); recovery runs on the tick path, which installs none, so
             # the recovery tail must bind the same scope itself: the delivery lookup reads
             # <PLATFORM>_HOME_CHANNEL through get_secret and fails closed under multiplexing (#151918).
-            with _fire_secret_scope():
-                _save_compose_deliver(delivery, fence, answer, output, adapters=None, loop=None,
-                                     verbose=False, execution_token=None)
-                fail_empty_response(delivery, answer)
-            if finish_completed_run(delivery, None, params['request_id'], recovered=True):
-                _lift_pause(params['job_id'], record.get('pause_recorded'))
+            # Recover the original identity, not a new running claim. The tick already selected
+            # the journal's profile; bind its terminal policy and discover even for a cold worker.
+            with _fire_secret_scope(), install_and_reset_profile_terminal_scope(get_hermes_home()):
+                token = enter_cron_execution(job, params['request_id'], row or {})
+                try:
+                    prepare()
+                    _save_compose_deliver(delivery, fence, answer, output, adapters=None, loop=None,
+                                         verbose=False, execution_token=None)
+                    fail_empty_response(delivery, answer)
+                    if finish_completed_run(delivery, None, params['request_id'], recovered=True):
+                        _lift_pause(params['job_id'], record.get('pause_recorded'))
+                        cron_run_finished(job, params['request_id'], delivery)
+                finally:
+                    exit_cron_execution(token)
         except Exception:
             logging.getLogger(__name__).warning('Cron receipt recovery deferred: %s', journal, exc_info=True)

@@ -54,6 +54,18 @@ def test_continuity_says_the_previous_output_was_never_delivered(tmp_path, monke
     assert "NOT delivered" in prompt and "can't parse entities" in prompt
 
 
+def test_plugin_hold_is_visible_to_the_next_run_and_in_history(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from cron.delivery_outcome import previous_output_delivery_note
+    from hermes_cli.cron import cron_runs
+
+    fire = executions.create_execution("held-job", source="builtin")
+    executions.finish_execution(fire["id"], success=True, delivery_outcome="held")
+    assert "withheld by a plugin" in previous_output_delivery_note({"id": "held-job"})
+    cron_runs("held-job", limit=10)
+    assert "held by plugin" in capsys.readouterr().out
+
+
 def test_continuity_adds_no_caveat_after_a_delivered_run(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     from cron.scheduler import _build_job_prompt

@@ -258,6 +258,26 @@ def test_a_launchd_job_is_paused_through_launchd_and_restarted_through_it(tmp_pa
         subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], capture_output=True, check=False)
 
 
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize("pins", [True, False], ids=["plist-pins-home", "plist-pins-nothing"])
+def test_a_launchd_jobs_home_is_its_plists_before_its_pids(tmp_path, monkeypatch, pins):
+    """The job's PID is the osascript Local Network wrapper, which cannot name the gateway's home: the
+    drain request went to the wrong home and never reached the gateway (#173866). A plist that pins
+    no home still leaves the PID's."""
+    from hermes_cli import gateway as gw, update_cmd_posix_pause as pause
+    label = "ai.hermes.gateway-p2probe"
+    plist, pinned, pid_home = tmp_path / f"{label}.plist", tmp_path / "pinned", tmp_path / ".hermes"
+    env = {"HERMES_HOME": str(pinned)} if pins else {}
+    plist.write_bytes(plistlib.dumps({"Label": label, "EnvironmentVariables": env}))
+    monkeypatch.setenv("HERMES_HOME", str(pinned))  # the update runs for the home the plist pins
+    monkeypatch.setattr(gw, "get_launchd_plist_path", lambda: plist)
+    monkeypatch.setattr(gw, "launchd_gateway_labels_for_install", lambda: [label])
+    monkeypatch.setattr(gw, "legacy_launchd_labels_for_install", lambda exclude: [])
+    monkeypatch.setattr(gw, "_locate_launchd_gateway_service", lambda _label: ("gui/501", 4242))
+    monkeypatch.setattr(pause, "_home_of", lambda _pid: str(pid_home))
+    assert [job["home"] for job in pause._discover_launchd()] == [str(pinned if pins else pid_home)]
+
+
 @pytest.mark.platforms("posix")
 def test_a_gateway_left_pending_by_the_pause_stays_pending_in_the_completion_process(tmp_path, monkeypatch, capsys):
     """The fleet restart runs in a fresh completion interpreter: the gateways the pause left running

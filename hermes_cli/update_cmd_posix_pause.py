@@ -194,6 +194,7 @@ def _discover_launchd() -> list[dict]:
         _locate_launchd_gateway_service, get_launchd_plist_path, launchd_gateway_labels_for_install,
         legacy_launchd_labels_for_install,
     )
+    from hermes_cli.gateway_service_owner import pinned_home
     from hermes_cli.update_fleet_scope import launchd_label_skip_notice
     derived = launchd_gateway_labels_for_install()
     jobs = []
@@ -206,7 +207,8 @@ def _discover_launchd() -> list[dict]:
         plist = get_launchd_plist_path().with_name(f"{label}.plist")
         jobs.append(_note_discovered({
             "kind": "launchd", "label": label, "domain": domain, "plist": str(plist), "pid": int(pid),
-            "home": _home_of(int(pid)),
+            # The PID is the osascript wrapper, whose environment macOS hides: the plist names the home.
+            "home": pinned_home(plist) or _home_of(int(pid)),
         }))
     return jobs
 

@@ -26,11 +26,20 @@ MEMORY_BLOCK_HEADERS = {
 ENTRY_DELIMITER = "\n§\n"
 
 
+def _disk_text(text: str) -> str:
+    """Match universal newline decoding before final deduplication and budgeting."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _final_entries(entries: list[str]) -> list[str]:
+    return list(dict.fromkeys(map(_disk_text, entries)))
+
+
 def _separator_error(entries: list[str]) -> Optional[dict[str, Any]]:
     # Disk reads normalize CRLF and bare CR. A patch can also assemble the
     # separator across the boundary of its replacement and existing text.
     # The joining newline can itself complete a separator in the prior entry.
-    normalized = [entry.replace("\r\n", "\n").replace("\r", "\n") for entry in entries]
+    normalized = list(map(_disk_text, entries))
     if entries and ENTRY_DELIMITER.join(normalized).split(ENTRY_DELIMITER) != normalized:
         return _error("A line containing only § is the memory entry separator. "
                       "Use separate add operations or keep § inline. Nothing saved.", "invalid_args")
@@ -448,7 +457,7 @@ class MemoryStore:
 
     def add(self, target: str, content: str) -> dict[str, Any]:
         """Append a new entry. Returns error if it would exceed the char limit."""
-        content = content.strip()
+        content = _disk_text(content.strip())
         if not content:
             return _error("Content cannot be empty.", "missing_content")
         if scan_error := _scan_memory_content(content):
@@ -503,7 +512,7 @@ class MemoryStore:
             if after is None:
                 return _error(message, failure_class)
             patched = entries[:idx] + [after] + entries[idx + 1:]
-            patched = list(dict.fromkeys(patched))
+            patched = _final_entries(patched)
             new_total = len(ENTRY_DELIMITER.join(patched))
             if new_total > limit:
                 return self._failure_with_entries(target, (
@@ -560,7 +569,7 @@ class MemoryStore:
                     matched, singleton=True)
                 if message:
                     return _error(message, failure)
-                if error := _separator_error(list(dict.fromkeys(working))):
+                if error := _separator_error(_final_entries(working)):
                     return error
             return {"success": True, "matched_entry": matched}
         return self._mutate(target, _resolve, skip_drift=True)
@@ -575,7 +584,7 @@ class MemoryStore:
             replaced = entries[:idx] + ([] if new_content is None else [new_content]) + entries[idx + 1:]
             if new_content is None:
                 return replaced, "Entry removed.", {"removed_entry": entries[idx]}
-            replaced = list(dict.fromkeys(replaced))
+            replaced = _final_entries(replaced)
             new_total = len(ENTRY_DELIMITER.join(replaced))
             if new_total > limit:
                 return self._failure_with_entries(target, (
@@ -694,7 +703,7 @@ class MemoryStore:
                     f"entries into a shorter one instead of removing the last one. To delete the "
                     f"final entry deliberately, remove it alone in a one-item batch."), "would_empty")
             # Match reload order only after every op has seen the full working list.
-            working = list(dict.fromkeys(working))
+            working = _final_entries(working)
             new_total = len(ENTRY_DELIMITER.join(working))  # budget check against the FINAL state only
             # A remove-only batch or a lone duplicate add never grows the store, so like the
             # legacy remove/add it is not refused for excess left by a lowered cap.

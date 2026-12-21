@@ -9,14 +9,14 @@ import hermes_yaml as yaml
 from hermes_cli import config as _hermes_config
 from hermes_cli.config_read_errors import FailedConfigRead
 from hermes_cli.config_worker_save import ABSENT as _ABSENT
-from approval.unverified_grants import FallbackAllowlist
+from approval.unverified_grants import FallbackAllowlist, MalformedAllowlist
 
 logger = logging.getLogger(__name__)
 
 
 def allowlist_of(config: dict) -> set:
-    """*config*'s ``command_allowlist`` as a set: a legacy string recovered, any other malformed value empty.
-    From a fail-open fallback (``FailedConfigRead``) it is a :class:`FallbackAllowlist`."""
+    """*config*'s ``command_allowlist`` as a set: a legacy string recovered, any other malformed value an empty
+    :class:`MalformedAllowlist`. From a fail-open fallback (``FailedConfigRead``) it is a :class:`FallbackAllowlist`."""
     found = _allowlist_value(config)
     return FallbackAllowlist(found) if isinstance(config, FailedConfigRead) else found
 
@@ -34,7 +34,7 @@ def _allowlist_value(config: dict) -> set:
         raw = []
     if not isinstance(raw, list) or any(not isinstance(item, str) for item in raw):
         logger.warning("Ignoring malformed command_allowlist; configure a list of strings.")
-        return set()
+        return MalformedAllowlist()
     if legacy:
         logger.warning("Recovered legacy string command_allowlist; re-save it as a list of strings.")
     return set(raw)

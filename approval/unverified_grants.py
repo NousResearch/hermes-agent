@@ -23,9 +23,17 @@ generation: dict[str, int] = {}  # file identity -> count of marker changes a sa
 _stamps = itertools.count(1)
 
 
-class FallbackAllowlist(set):
-    """An allowlist read from a fail-open fallback (``FailedConfigRead``): it governs ordinary checks as
-    before, but it is not the file, so it never confirms that a stale key is gone."""
+class UnconfirmedAllowlist(set):
+    """An allowlist read that is not the file's authoritative list of keys: it governs ordinary checks as
+    before, but it never confirms that a stale key is gone, nor what a failed save left on disk."""
+
+
+class FallbackAllowlist(UnconfirmedAllowlist):
+    """Read from a fail-open fallback (``FailedConfigRead``): not the file."""
+
+
+class MalformedAllowlist(UnconfirmedAllowlist):
+    """A ``command_allowlist`` value that is not a list of strings: read as empty, yet a key may still be in it."""
 
 
 def file_key() -> str:
@@ -54,12 +62,12 @@ def _changed(ident: str) -> None:
 
 def visible(ident: str, on_disk: set, since: tuple[set, dict, int] | None = None) -> set:
     """*on_disk* without every key hidden now, or (*since*) when the read began. A read of the file
-    itself (not a :class:`FallbackAllowlist`) that lacks a stale key confirms it gone and retires it,
+    itself (not an :class:`UnconfirmedAllowlist`) that lacks a stale key confirms it gone and retires it,
     but only a key marked by the same failure for the whole read and pending at neither end: a read
     that may predate that failure's write proves nothing."""
     since_pending, since_stale = since[:2] if since is not None else (pending.get(ident, set()), stale.get(ident, {}))
     now_pending, now_stale = pending.get(ident, set()), stale.get(ident, {})
-    if not isinstance(on_disk, FallbackAllowlist):
+    if not isinstance(on_disk, UnconfirmedAllowlist):
         for key in [k for k, stamp in now_stale.items() if since_stale.get(k) == stamp and k not in on_disk
                     and k not in now_pending and k not in since_pending]:
             del now_stale[key]
@@ -97,12 +105,13 @@ def verified(ident: str, keys: set) -> None:
 
 
 def settle(ident: str, keys: set, present: set | None) -> None:
-    """A save that wrote *keys* ends unverified: *present* (None: unknown, the read failed) stay hidden as
-    stale, under a new stamp, and the save's pending marks end."""
+    """A save that wrote *keys* ends unverified: *present* stay hidden as stale, under a new stamp (all of
+    them when it is None, the read failed, or an :class:`UnconfirmedAllowlist`), and the save's pending
+    marks end."""
     if keys:
         _changed(ident)
     pending.get(ident, set()).difference_update(keys)
-    left = keys if present is None else keys & present
+    left = keys if present is None or isinstance(present, UnconfirmedAllowlist) else keys & present
     if left:
         stamp = next(_stamps)
         stale.setdefault(ident, {}).update(dict.fromkeys(left, stamp))

@@ -1099,3 +1099,46 @@ def test_reload_in_another_scope_with_an_older_baseline_publishes_only_the_outco
     with _bound_to_launch_home():
         assert _keys_active(["recursive delete"]) is published
 
+
+def test_a_malformed_allowlist_does_not_confirm_a_stale_key_removed(gateway_session, monkeypatch):
+    """A failed save and rollback left the key on disk, stale. An unrelated malformed edit (a non-string item)
+    keeps the key in the list: ordinary checks read the value as empty, as before, but that is no removal. After
+    the repair the key is still hidden; a genuine removal retires it, and a later hand re-add is honoured."""
+    _set_rules(["kept *"])
+    gate.load_permanent_allowlist()
+    faults = _fail_read_back_and_rollback(monkeypatch)
+    assert gate.save_permanent_grants(["recursive delete"]) is False
+    faults.restore()
+    assert _saved_rules() == {"kept *", "recursive delete"} and _approval_check() == (False, False)
+    _set_rules(["kept *", "recursive delete", 7])
+    assert _approval_check() == (False, False) and _bulk_reload() == (False, False)
+    assert not gate._is_permanently_approved("kept *")  # a malformed value still governs as empty
+    _set_rules(["kept *", "recursive delete"])  # repaired; the key was never removed
+    assert gate._is_permanently_approved("kept *")
+    assert _approval_check() == (False, False) and _bulk_reload() == (False, False)
+    assert gate.permanently_covers(["recursive delete"]) is False
+    _set_rules(["kept *"])  # genuinely removed: the marker retires
+    assert not _keys_active(["recursive delete"]) and not any(gate.unverified.stale.values())
+    _set_rules(["kept *", "recursive delete"])  # a later hand re-add is honoured
+    assert _keys_active(["recursive delete"]) and gate.permanently_covers(["recursive delete"])
+    assert gate._is_permanently_approved("kept *")
+
+
+def test_a_malformed_confirming_read_keeps_the_failed_save_hidden(gateway_session, monkeypatch):
+    """The write lands and its read-back and rollback fail; the confirming read then finds the list malformed
+    (an unrelated edit). That shows nothing about the written key: it stays hidden once the file reads clean."""
+    from hermes_cli import config
+    _set_rules(["kept *"])
+    gate.load_permanent_allowlist()
+    faults = _fail_read_back_and_rollback(monkeypatch)
+    real_readonly = faults.real_readonly
+
+    def malformed(*args, **kwargs):
+        return {**real_readonly(*args, **kwargs), "command_allowlist": ["kept *", "recursive delete", 7]}
+    monkeypatch.setattr(config, "load_config_readonly", malformed)
+    assert gate.save_permanent_grants(["recursive delete"]) is False
+    faults.restore()
+    assert _saved_rules() == {"kept *", "recursive delete"}
+    assert _approval_check() == (False, False) and _bulk_reload() == (False, False)
+    assert gate.permanently_covers(["recursive delete"]) is False
+    assert gate._is_permanently_approved("kept *")

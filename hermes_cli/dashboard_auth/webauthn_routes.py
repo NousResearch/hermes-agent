@@ -305,7 +305,7 @@ security key) so one lost key cannot lock you out.</p>
     var r = cred.response;
     if (r.clientDataJSON) { data.response.clientDataJSON = b64url(r.clientDataJSON); }
     if (r.attestationObject) { data.response.attestationObject = b64url(r.attestationObject); }
-    if (r.transports) { data.response.transports = r.transports; }
+    if (typeof r.getTransports === 'function') { data.response.transports = r.getTransports(); }
     return data;
   }
   function show(text) {

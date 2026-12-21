@@ -458,16 +458,15 @@ class WebauthnDashboardAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
 
 
 def _client_transports(credential: Mapping) -> list:
-    """The browser-reported transports (echoed into the stored record), or
-    ``internal`` as the honest default."""
+    """The browser-reported transports (``getTransports()``), echoed into the stored record; empty
+    when the browser reported none (a guess such as ``internal`` would mislabel a security key)."""
     response = credential.get("response")
     raw = None
     if isinstance(response, Mapping):
         raw = response.get("transports")
     if raw is None and isinstance(credential.get("transports"), list):
         raw = credential["transports"]
-    transports = [str(t) for t in raw or []][:8] or ["internal"]
-    return transports
+    return [str(t) for t in raw or []][:8]
 
 
 # ---- Plugin entry point ----

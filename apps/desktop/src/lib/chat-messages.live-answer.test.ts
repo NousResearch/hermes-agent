@@ -144,6 +144,15 @@ describe('collectUnspokenTurnSpeech for a live voice', () => {
     const linked = 'See [the guide. It has steps. Read it](https://example.com/a.b) first. Then retry. Done.'
     const link = streamedHandOffs(linked.split(/(?<= )/))
     expect(link.handed).toEqual(link.final)
+
+    // A `[` inside a link's target (a title, a query like `tags[]`) does not reopen the link text.
+    for (const target of [
+      'See [the guide](https://example.org/help "[PDF] Start here. Follow the steps. More details") for help. Then retry. Done.',
+      'See [the news](https://example.org/?tags[]=news. Read it. Now) for help. Then retry. Done.'
+    ]) {
+      const bracketed = streamedHandOffs(target.split(/(?<= )/))
+      expect(bracketed.handed).toEqual(bracketed.final)
+    }
   })
 
   // The rule behind it: whatever the voice is handed before the turn ends is the start of what the

@@ -1842,7 +1842,7 @@ Anything else is refused. The exit status is the contract a script relies on:
 | Exit | Meaning |
 |------|---------|
 | `0` | Success; the JSON is `{"response": ..., "account": ...}`. |
-| `3` | Not signed in to Nous Portal (`hermes auth upgrade`), the account is not connected or its connection expired (`hermes connectors connect`), or the MCP server needs `hermes mcp login`. The message names the fix. |
+| `3` | Not signed in to Nous Portal (`hermes auth upgrade`), the account is not connected or its connection expired (`hermes connectors connect`), the MCP server needs `hermes mcp login`, or it rejected the credentials configured for it (an `Authorization` header or token in `config.yaml` / `.env`, or none where it needs some). The message names the fix. |
 | `2` | Refused before the tool ran: not a read-only tool, an unknown app or tool, `--args` that is not a JSON object, arguments Nous Portal rejected (`INVALID_ARGUMENTS`), no access to the app, or an app turned off for this agent (`hermes connectors disable`). No retry fixes it. |
 | `1` | Any other failure: network, a Nous Portal tool list that could not be refreshed, or an error the tool itself returned. An MCP tool that rejects an argument value (for example `{"limit": "bad"}`) reports it as its own error, so that is `1` too; check the message. |
 

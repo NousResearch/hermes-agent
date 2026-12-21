@@ -315,6 +315,28 @@ def test_untrusted_server_is_refused_before_its_trust_gate_asks(monkeypatch):
     assert asked == []
 
 
+_REJECTED = ("MCP server 'inbox': credentials rejected (HTTP 401 from POST https://mcp.example/mcp); update the "
+             "Authorization header or token for this server in config.yaml or .env, then run /reload mcp")
+
+
+@pytest.mark.parametrize("lazy", [False, True], ids=["immediate", "lazy"])
+def test_rejected_header_credentials_are_a_sign_in_failure_with_the_clients_own_fix(monkeypatch, lazy):
+    """Immediate: the connect already parked the server, so nothing is dispatched. Lazy: the first connect
+    happens inside the call and its rejection shows in the status row afterwards. Both are exit 3."""
+    rejected = {"name": "inbox", "status": "failed", "error": _REJECTED, "credentials_rejected": True}
+    rows = [{"name": "inbox", "status": "lazy"}, rejected] if lazy else [rejected, rejected]
+    dispatched: list[str] = []
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [rows.pop(0) if len(rows) > 1 else rows[0]])
+    monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
+    monkeypatch.setattr(tool_calls, "handle_function_call", lambda name, *_a, **_k: dispatched.append(name) or
+                        json.dumps({"error": "MCP server 'inbox' is not connected"}))
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(ReadRequest(app="inbox", tool="list_messages", mcp=True))
+    assert raised.value.failure is Failure.not_signed_in
+    assert str(raised.value) == _REJECTED and "hermes mcp login" not in str(raised.value)
+    assert dispatched == (["mcp__inbox__list_messages"] if lazy else [])
+
+
 def test_parked_mcp_tool_goes_to_dispatch_where_the_call_path_revives_it(monkeypatch):
     """Parking drops the tool from the registry; the read must still reach tools.calls, whose parked-tool
     revival (after hooks) is the one recovery path, instead of failing as not connected."""

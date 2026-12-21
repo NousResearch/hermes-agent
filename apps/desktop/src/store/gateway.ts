@@ -4,6 +4,7 @@ import {
   type GatewayEvent,
   isGatewayReauthRequired,
   LIVENESS_REPROBE_DELAY_MS,
+  LOCAL_CONNECTION_ID,
   probeGatewayLiveness,
   reconnectBackoffDelayMs,
   registryBackendScopeKey,
@@ -1868,6 +1869,16 @@ export function reconnectSecondaryGateways({ forceOpenSockets = false }: { force
     // nudge would queue a background spawn for the slot the retirement just freed; so does a Cloud
     // machine whose dial met a real failure (stopped). The next click re-arms either.
     if (g.reauthFailures.has(entry.scope) || cloudDialFailure(entry.connectionId)) {
+      continue
+    }
+
+    // Focus and network changes don't repair a local service. Leave This
+    // device's pending retry or permanent park in place; a user open can still rearm it.
+    if (
+      entry.connectionId === LOCAL_CONNECTION_ID &&
+      !isOpen(entry.gateway) &&
+      (entry.reconnectTimer !== null || (!entry.wantOpen && entry.stallRetryAt === null))
+    ) {
       continue
     }
 

@@ -245,6 +245,15 @@ export function primaryGatewayLaunch(restartStale: StaleGatewayRestart, mode?: '
   return { args, restartStale }
 }
 
+export class LocalGatewayEnsureError extends Error {
+  constructor(
+    message: string,
+    readonly reasonCode: string
+  ) {
+    super(message)
+  }
+}
+
 export async function ensureLocalGateway(
   run: () => Promise<{ code: number; stdout: string; stderr?: string }>,
   beforeEnsure?: () => Promise<void>,
@@ -274,7 +283,11 @@ export async function ensureLocalGateway(
     const detail = typeof payload.detail === 'string' && payload.detail.trim() ? ` ${payload.detail.trim().split(/\r?\n/)[0]}.` : ''
     const recovery = payload.reason_code === 'update_paused' ? 'restart' : 'status'
 
-    throw new Error(`Gateway ${payload.state || 'inaccessible'} (${payload.reason_code || 'ensure_failed'}).${detail} Use hermes gateway ${recovery} for recovery.`)
+    const reasonCode = payload.reason_code || 'ensure_failed'
+    throw new LocalGatewayEnsureError(
+      `Gateway ${payload.state || 'inaccessible'} (${reasonCode}).${detail} Use hermes gateway ${recovery} for recovery.`,
+      reasonCode
+    )
   }
 
   const endpoint: GatewayEndpoint = payload.endpoint

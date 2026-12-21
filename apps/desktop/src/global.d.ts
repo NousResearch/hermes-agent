@@ -50,6 +50,8 @@ declare global {
       getConnectionFor?: (payload: {
         connectionId?: null | string
         profile?: null | string
+        /** The window is booting onto This device, not keeping it warm in the background. */
+        retryLocal?: boolean
         /** True only for the user's own open (the store's foreground dial): the one dial that may
          *  wake a sleeping Hermes Cloud machine. Every other caller (reconnects, probes, boot,
          *  plugins, voice) leaves it unset and never wakes one. */

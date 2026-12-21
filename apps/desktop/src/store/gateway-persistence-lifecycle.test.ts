@@ -17,10 +17,13 @@ vi.mock('@/store/session-states', () => ({
 const { $connectionsRegistry } = await import('./connection-registry-state')
 
 const {
+  activeGatewayConnectionId,
   closeSecondaryGateways,
   configureGatewayRegistry,
   disposeSecondariesForConnection,
+  ensureGatewayForAgent,
   openGatewayForAgent,
+  reconnectSecondaryGateways,
   requestGatewayForAgent,
   setPrimaryGateway,
   setPrimaryGatewayConnection
@@ -104,6 +107,9 @@ it.each(permanentErrors)('parks an initial permanent failure until an explicit r
   expect(getConnectionFor).toHaveBeenCalledTimes(1)
 
   await vi.advanceTimersByTimeAsync(180_000)
+  reconnectSecondaryGateways()
+  reconnectSecondaryGateways({ forceOpenSockets: true })
+  await vi.advanceTimersByTimeAsync(0)
   expect(getConnectionFor).toHaveBeenCalledTimes(1)
   expect(liveSecondaryConnectionIds().has('local')).toBe(false)
 
@@ -158,6 +164,60 @@ it('recovers transient startup and socket failures automatically and refreshes k
   } finally {
     off()
   }
+})
+
+it('lets the This device retry timer, not repeated focus or wake, redial a refused start', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0.9)
+  const refusal = new Error(
+    "Error invoking remote method 'hermes:connection:for': Error: Gateway inaccessible (service_start_failed). Use hermes gateway status for recovery."
+  )
+  getConnectionFor.mockRejectedValue(refusal)
+  stop = startPersistentGateways()
+  await vi.advanceTimersByTimeAsync(0)
+
+  for (let nudge = 0; nudge < 3; nudge++) {
+    reconnectSecondaryGateways()
+    reconnectSecondaryGateways({ forceOpenSockets: true })
+    await expect(requestGatewayForAgent('local', 'default', 'session.control.read')).rejects.toThrow()
+    await vi.advanceTimersByTimeAsync(10)
+  }
+  expect(getConnectionFor).toHaveBeenCalledTimes(1)
+
+  getConnectionFor.mockResolvedValue(descriptor())
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(getConnectionFor).toHaveBeenCalledTimes(2)
+  expect(liveSecondaryConnectionIds().has('local')).toBe(true)
+})
+
+it('keeps the active route on its remote while This device fails and another remote opens', async () => {
+  const second: HermesConnection = {
+    ...descriptor(),
+    connectionId: 'ssh-second',
+    mode: 'remote',
+    baseUrl: 'http://127.0.0.1:5002',
+    wsUrl: 'ws://127.0.0.1:5002/api/ws'
+  }
+  getConnectionFor.mockRejectedValue(new Error('Gateway inaccessible (service_start_failed)'))
+  window.hermesDesktop.getConnectionFor = ({ connectionId }) =>
+    connectionId === second.connectionId ? Promise.resolve(second) : getConnectionFor()
+  window.hermesDesktop.getGatewayWsUrlFor = async ({ connectionId }) =>
+    connectionId === second.connectionId ? second.wsUrl : descriptor().wsUrl
+
+  stop = startPersistentGateways()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(getConnectionFor).toHaveBeenCalledTimes(1)
+  expect(activeGatewayConnectionId()).toBe('remote-primary')
+
+  const switched = ensureGatewayForAgent('ssh-second', 'default')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(await switched).toBe(true)
+  expect(FakeWebSocket.instances.map(socket => socket.url)).toEqual([second.wsUrl])
+  expect(activeGatewayConnectionId()).toBe('ssh-second')
+  await expect(requestGatewayForAgent('local', 'default', 'session.control.read')).rejects.toThrow()
+  expect(activeGatewayConnectionId()).toBe('ssh-second')
+
+  await expect(ensureGatewayForAgent('remote-primary', 'default')).resolves.toBe(true)
+  expect(activeGatewayConnectionId()).toBe('remote-primary')
 })
 
 it('keeps retrying a stall-parked gateway slowly, without refilling its budget, until it answers again', async () => {

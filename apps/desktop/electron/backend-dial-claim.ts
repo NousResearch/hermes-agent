@@ -1,8 +1,10 @@
+import { backendScopeKey, backendScopePrefix, LOCAL_CONNECTION_ID } from './connection-registry'
+
 /**
  * backend-dial-claim.ts
  *
  * Single-owner reconnect/dial claim for backend spawns, keyed by the pool
- * scope key from backendScopeKey(connectionId, profile) (#90812).
+ * scope key from backendDialClaimKey(connectionId, profile) (#90812).
  *
  * Why this exists: reconnectGateway()'s in-flight lock lives at renderer
  * module scope, so it only dedupes reconnects INSIDE one window. Two windows
@@ -19,6 +21,23 @@
  */
 /** What the callers of a forgotten dial are told: retry, the profile has another route now. */
 export const DIAL_ROUTE_REPLACED = 'The route this backend dial was waiting on was replaced.'
+
+/** A claim tracks route intent, not the pool's legacy alias for This device. */
+export function backendDialClaimKey(
+  connectionId: null | string | undefined,
+  profile: null | string | undefined,
+  retryLocal = false
+): string {
+  const key = backendScopeKey(connectionId, profile)
+  // In mixed mode the bare profile can resolve to the remote primary. A
+  // registry-local dial must never settle its claim (or inherit its answer).
+  if (connectionId?.trim() !== LOCAL_CONNECTION_ID) {
+    return key
+  }
+  // An explicit retry cannot inherit an automatic cooldown rejection. Both
+  // claims still join a real start through the descriptor pool.
+  return `${backendScopePrefix(LOCAL_CONNECTION_ID)}${key}${retryLocal ? '\u0000retry' : ''}`
+}
 
 interface DialClaim {
   promise: Promise<unknown>

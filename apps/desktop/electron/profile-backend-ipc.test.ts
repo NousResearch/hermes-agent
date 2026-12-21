@@ -5,7 +5,7 @@ import path from 'node:path'
 import type { IpcMain } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { BackendDialClaims, DIAL_ROUTE_REPLACED } from './backend-dial-claim'
+import { backendDialClaimKey, BackendDialClaims, DIAL_ROUTE_REPLACED } from './backend-dial-claim'
 import { resolveProfileBackendRoute } from './connection-config'
 import { sanitizeConnectionProfiles } from './connection-profiles'
 import {
@@ -26,7 +26,10 @@ import { type ProfileBackendIpcDeps, registerProfileBackendIpc } from './profile
 // The user answers every native confirm with its first button (Allow) unless a test holds the dialog open.
 const electron = vi.hoisted(() => ({
   showMessageBox: vi.fn(async (): Promise<{ response: number }> => ({ response: 0 })),
-  windows: [] as { isDestroyed: () => boolean; webContents: { isDestroyed: () => boolean; send: (...args: unknown[]) => void } }[]
+  windows: [] as {
+    isDestroyed: () => boolean
+    webContents: { isDestroyed: () => boolean; send: (...args: unknown[]) => void }
+  }[]
 }))
 
 vi.mock('electron', () => ({
@@ -159,6 +162,8 @@ function backendDials() {
 
   return {
     deps: { forgetDial: (key: string) => claims.forget(key), stopPool: (scope: string) => pool.delete(scope) },
+    localClaim: (profile: string, retry: boolean) =>
+      claims.run(backendDialClaimKey('local', profile, retry), neverReady),
     dial
   }
 }
@@ -353,10 +358,14 @@ describe('profile backend switch and the dials in flight', () => {
       await ipc.switchOn()
 
       const waiting = dials.dial('work', neverReady, primary)
+      const local = [false, true].map(retry =>
+        expect(dials.localClaim('work', retry)).rejects.toThrow(DIAL_ROUTE_REPLACED)
+      )
 
       await ipc.switchOff()
       // The window whose dial that was is told at once, so its reconnect asks again.
       await expect(waiting).rejects.toThrow(DIAL_ROUTE_REPLACED)
+      await Promise.all(local)
 
       // The windows were told the profile moved and dial again: this computer's backend serves it now.
       const host = vi.fn(async () => 'this computer')

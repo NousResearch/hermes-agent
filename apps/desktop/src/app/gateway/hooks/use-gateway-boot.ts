@@ -811,7 +811,12 @@ export function useGatewayBoot({
       // Initial registry publication can precede boot. Resolve captured launch
       // intent explicitly rather than through that still-initializing mirror.
       if (route?.connectionId && desktop.getConnectionFor) {
-        return desktop.getConnectionFor(cloudPrimary.startupRoute(route, startup))
+        // A window booting onto This device itself is not a secondary keep-warm.
+        const dial =
+          startup && route.connectionId === LOCAL_CONNECTION_ID
+            ? { ...route, retryLocal: true }
+            : cloudPrimary.startupRoute(route, startup)
+        return desktop.getConnectionFor(dial)
       }
 
       return desktop.getConnection(route?.profile ?? undefined)

@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 
 import { BrowserWindow, dialog, type IpcMain, type IpcMainInvokeEvent } from 'electron'
 
+import { backendDialClaimKey } from './backend-dial-claim'
 import { applyConnectionChange } from './connection-apply'
 import {
   localProfileEntry,
@@ -10,7 +11,7 @@ import {
   profileHasRemoteConnection,
   profileLauncher
 } from './connection-config'
-import { backendScopeKey } from './connection-registry'
+import { LOCAL_CONNECTION_ID } from './connection-registry'
 import { primaryDialClaimKey } from './primary-boot-join'
 import {
   clearProfileBackendConfirm,
@@ -87,7 +88,9 @@ export function registerProfileBackendIpc(ipcMain: IpcMain, deps: ProfileBackend
     }
 
     const { response } =
-      parent && !parent.isDestroyed() ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
+      parent && !parent.isDestroyed()
+        ? await dialog.showMessageBox(parent, options)
+        : await dialog.showMessageBox(options)
 
     return response === 0
   }
@@ -129,11 +132,14 @@ export function registerProfileBackendIpc(ipcMain: IpcMain, deps: ProfileBackend
   // of its profile. Left alone it answers the dials the windows make once they
   // are told the profile moved, and the profile has no backend for minutes.
   const retireDials = (profile: string) => {
-    const claimKey = backendScopeKey(null, profile)
+    const claimKey = backendDialClaimKey(null, profile)
 
     deps.stopPool(profile)
     deps.forgetDial(claimKey)
     deps.forgetDial(primaryDialClaimKey(claimKey, true))
+    // The local registry entry can also delegate to this profile's v1 route.
+    deps.forgetDial(backendDialClaimKey(LOCAL_CONNECTION_ID, profile))
+    deps.forgetDial(backendDialClaimKey(LOCAL_CONNECTION_ID, profile, true))
   }
 
   // Replace one profile's entry in connection.json as it is now; every other

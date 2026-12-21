@@ -78,7 +78,7 @@ import {
 } from './backend-claim'
 import { createBackendConnectionState } from './backend-connection-state'
 import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
-import { BackendDialClaims } from './backend-dial-claim'
+import { backendDialClaimKey, BackendDialClaims } from './backend-dial-claim'
 import { buildDesktopBackendEnv, POSIX_SANE_PATH_ENTRIES, profileBackendParentEnv } from './backend-env'
 import { isNousCloudAgentUrl, isReauthRequiredError, waitForHermesReady } from './backend-health'
 import { createBackendJsonFetcher } from './backend-json-fetch'
@@ -288,6 +288,7 @@ import {
   stopFind
 } from './find-in-page'
 import { createFirstRunSetupGate, type LocalSetupKind } from './first-run-setup-gate'
+import { createForcedLocalBackendDialer } from './forced-local-backend'
 import { registerFsIpc } from './fs-ipc'
 import { directoryExists, fileExists, isGitCheckout } from './fs-probes'
 import { createDesktopGatewayConnectionsStore } from './gateway-connections-store'
@@ -441,6 +442,7 @@ import { LEGACY_OAUTH_PARTITION, legacyJarHostShared, resolveOauthPartition } fr
 import {
   asUserWake,
   canShowInteractiveOauthLogin,
+  isUserWake,
   mintGatewayWsTicketWithRetries,
   requestWithOauthFallback,
   withoutInteractiveOauthLogin
@@ -1844,7 +1846,7 @@ function registerMediaProtocol(): void {
     // reconnect dial for the same (connectionId, profile) scope; coalescing
     // here avoids bootstrapping a second SSH tunnel / remote dashboard.
     resolveRemoteConnection: ({ connectionId, profile }) =>
-      backendDialClaims.run(backendScopeKey(connectionId, profile), () =>
+      backendDialClaims.run(backendDialClaimKey(connectionId, profile), () =>
         connectionId ? ensureRegistryBackend(connectionId, profile) : ensureBackend(profile)
       )
   })
@@ -1895,6 +1897,11 @@ let softRehomeInProgress = false
 // forces the next ensure*() to re-dial. A user with no named profiles never
 // populates this map.
 const backendPool = new Map() // scope key -> { connectionPromise, remoteBaseUrl }
+const dialForcedLocalBackend = createForcedLocalBackendDialer({
+  pool: backendPool,
+  start: (profile, entry, poolKey) => dialPoolBackend(profile, entry, { forceLocal: true, poolKey }),
+  onError: (profile, error) => logPoolSpawnFailure(`"${profile}" (forced-local)`, error)
+})
 // Escape hatch: a dedicated, private backend for this app instead of the host's.
 const ISOLATED_BACKEND = process.env.HERMES_DESKTOP_ISOLATED_BACKEND === '1'
 const profileDeletionGate = new ProfileDeletionGate()
@@ -8627,7 +8634,7 @@ async function ensureTerminalBackend(webContentsId: number) {
   // reconnect dial for the same (connectionId, profile) scope; coalescing
   // here avoids bootstrapping a second SSH tunnel / remote dashboard.
   if (windowRoute?.registryScoped && windowRoute.connectionId) {
-    return backendDialClaims.run(backendScopeKey(windowRoute.connectionId, windowRoute.profile), () =>
+    return backendDialClaims.run(backendDialClaimKey(windowRoute.connectionId, windowRoute.profile), () =>
       ensureRegistryBackend(windowRoute.connectionId, windowRoute.profile)
     )
   }
@@ -9783,7 +9790,7 @@ async function ensureRegistryBackend(
   connectionId,
   profile,
   managedUpdateCorrelation = '',
-  opts: { authHost?: boolean; passive?: boolean } = {}
+  opts: { authHost?: boolean; passive?: boolean; retryLocal?: boolean } = {}
 ) {
   const passive = Boolean(opts.passive)
   const registry = readDesktopConnectionsRegistry()
@@ -9895,28 +9902,10 @@ async function ensureRegistryBackend(
       return ensureBackend(profile, { passive })
     }
 
-    const existingLocal = backendPool.get(localRoute.poolKey)
-
-    if (existingLocal) {
-      return existingLocal.connectionPromise
-    }
-
-    assertNotPassiveSpawn(passive, localRoute.poolKey)
-    const localEntry = newPoolEntry()
-
-    localEntry.connectionPromise = dialPoolBackend(profileKey, localEntry, {
-      forceLocal: true,
-      poolKey: localRoute.poolKey
-    }).catch(error => {
-      // Same trace rule as the v1 path: a forced-local dial that rejects must
-      // still land in desktop.log.
-      logPoolSpawnFailure(`"${profileKey}" (forced-local)`, error)
-      forgetFailedPoolEntry(localRoute.poolKey, localEntry)
-      throw error
+    return dialForcedLocalBackend(profileKey, localRoute.poolKey, {
+      passive,
+      retry: opts.authHost || opts.retryLocal || isUserWake()
     })
-    backendPool.set(localRoute.poolKey, localEntry)
-
-    return localEntry.connectionPromise
   }
 
   const key = backendScopeKey(id, profile)
@@ -13124,7 +13113,11 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
   // shared (backendConnectionState), so the renderer's getConnection() joins
   // this in-flight boot instead of duplicating it; early boot-progress events
   // the renderer misses are recovered by its getBootProgress() pull on mount.
-  const startup = defaultRoute ? connectDesktopProfileRoute(defaultRoute) : startHermes()
+  const startup = defaultRoute
+    ? connectDesktopProfileRoute(defaultRoute, undefined, {
+        retryLocal: defaultRoute.connectionId === LOCAL_CONNECTION_ID
+      })
+    : startHermes()
   startup.catch(error => rememberLog(error.stack || error.message))
 
   mainWindow.webContents.once('did-finish-load', () => {
@@ -13135,25 +13128,41 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
   })
 }
 
-ipcMain.handle('hermes:connection', withCloudSignInSentinel(withSshGatewayAttachKind(async (event, profile, opts) => {
-  const source = windowConnectionRoutes.get(event.sender.id) ?? null
-  const route = resolveDesktopConnectionRequest(profile, source, primaryProfileKey())
+ipcMain.handle(
+  'hermes:connection',
+  withCloudSignInSentinel(
+    withSshGatewayAttachKind(async (event, profile, opts) => {
+      const source = windowConnectionRoutes.get(event.sender.id) ?? null
+      const route = resolveDesktopConnectionRequest(profile, source, primaryProfileKey())
 
-  // A profile-less request follows the primary even though the route carries its name.
-  return asUserWake(opts?.wake === true, () => connectDesktopProfileRoute(route, event.sender, desktopConnectionRequestInheritsPrimary(profile, source)))
-})))
+      // A profile-less request follows the primary even though the route carries its name.
+      return asUserWake(opts?.wake === true, () =>
+        connectDesktopProfileRoute(route, event.sender, {
+          inherits: desktopConnectionRequestInheritsPrimary(profile, source)
+        })
+      )
+    })
+  )
+)
 
-async function connectDesktopProfileRoute(route: DesktopProfileRoute, sender?: Electron.WebContents, inherits = false) {
+async function connectDesktopProfileRoute(
+  route: DesktopProfileRoute,
+  sender?: Electron.WebContents,
+  { inherits = false, retryLocal = false } = {}
+) {
   // Coalesce concurrent renderer dials for one profile scope (#90812): the
   // renderer-side reconnect lock is per-window, so two windows waking at once
   // both land here. The claim key mirrors ensureBackend()'s own profile
   // normalization so every spelling of the primary coalesces onto one dial.
   const inheritsPrimary = !route.connectionId && inherits
-  const scopeKey = primaryDialClaimKey(backendScopeKey(route.connectionId, route.profile), inheritsPrimary)
+  const scopeKey = primaryDialClaimKey(
+    backendDialClaimKey(route.connectionId, route.profile, retryLocal || isUserWake()),
+    inheritsPrimary
+  )
 
   const connection = await backendDialClaims.run(scopeKey, () =>
     route.connectionId
-      ? ensureRegistryBackend(route.connectionId, route.profile)
+      ? ensureRegistryBackend(route.connectionId, route.profile, '', { retryLocal })
       : ensureBackend(route.profile, { inheritsPrimary })
   )
 
@@ -13188,13 +13197,20 @@ async function connectDesktopProfileRoute(route: DesktopProfileRoute, sender?: E
 // ensureBackend when the v1 route is local, and attaches to this machine's
 // canonical gateway when the v1 global mode is remote (the registry 'local'
 // entry always means this machine) unless the profile is remote-only.
-ipcMain.handle('hermes:connection:for', withCloudSignInSentinel(withSshGatewayAttachKind(async (event, payload) => {
-  const { connectionId, profile } = payload && typeof payload === 'object' ? (payload as any) : ({} as any)
-  const registry = readDesktopConnectionsRegistry()
-  const id = registryDialConnectionId(connectionId, registry.primary)
+ipcMain.handle(
+  'hermes:connection:for',
+  withCloudSignInSentinel(
+    withSshGatewayAttachKind(async (event, payload) => {
+      const { connectionId, profile } = payload && typeof payload === 'object' ? (payload as any) : ({} as any)
+      const registry = readDesktopConnectionsRegistry()
+      const id = registryDialConnectionId(connectionId, registry.primary)
 
-  return asUserWake(payload?.wake === true, () => connectDesktopProfileRoute({ connectionId: id, profile: String(profile ?? '').trim() || 'default' }, event.sender))
-})))
+      const retryLocal = id === LOCAL_CONNECTION_ID && payload?.retryLocal === true
+      const route = { connectionId: id, profile: String(profile ?? '').trim() || 'default' }
+      return asUserWake(payload?.wake === true, () => connectDesktopProfileRoute(route, event.sender, { retryLocal }))
+    })
+  )
+)
 
 const windowConnectionRoutes = new WindowConnectionRouteRegistry()
 const windowConnectionRouteOwners = new Set<number>()
@@ -14039,7 +14055,7 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
             // bootstrapping a second SSH tunnel / remote dashboard.
             const descriptor: any = await withRosterEnumerationDeadline(
               Promise.resolve(
-                backendDialClaims.run(backendScopeKey(connection.id, null), () =>
+                backendDialClaims.run(backendDialClaimKey(connection.id, null), () =>
                   launchedProfiles.rosterBackend(connection.kind, () => ensureRegistryBackend(connection.id, null))
                 )
               ),
@@ -14248,7 +14264,7 @@ ipcMain.handle('hermes:connections:update-all', async (_event, payload) => {
 
         // Claim-guarded (#90812): coalesce with a concurrent renderer dial
         // for the same connection instead of bootstrapping a second backend.
-        const descriptor: any = await backendDialClaims.run(backendScopeKey(connection.id, null), () =>
+        const descriptor: any = await backendDialClaims.run(backendDialClaimKey(connection.id, null), () =>
           ensureRegistryBackend(connection.id, null)
         )
 
@@ -14605,7 +14621,9 @@ registerPreviewSignins({
   resolveRoute: async (sender, profile, connectionId) => {
     const source = windowConnectionRoutes.get(sender.id) ?? null
     const route = connectionId ? { connectionId, profile: profile || 'default' } : resolveDesktopConnectionRequest(profile, source, primaryProfileKey())
-    const connection = await connectDesktopProfileRoute(route, sender, !connectionId && desktopConnectionRequestInheritsPrimary(profile, source))
+    const connection = await connectDesktopProfileRoute(route, sender, {
+      inherits: !connectionId && desktopConnectionRequestInheritsPrimary(profile, source)
+    })
 
     return { profile: route.profile, local: connection.mode !== 'remote' }
   },
@@ -15045,11 +15063,20 @@ async function dispatchRegistryApiRequest(
     expectedTransferSource: request?.expectedTransferSource,
     expectedTransferUrl: request?.expectedTransferUrl,
     savedRow: () => readDesktopConnectionsRegistry().connections.find(c => c.id === registryConnectionId),
-    ensure: () => request?.passive
-      ? ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost, passive: true })
-      : backendDialClaims.run(`${backendScopeKey(registryConnectionId, routeProfile)}${authHost ? '#auth-host' : ''}`, () => ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost })),
-    fetch: (current, currentPath) => fetchJsonForBackend(current, currentPath, { method: request?.method, body: request?.body,
-      upload: request?.upload, timeoutMs: resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS) }),
+    ensure: () =>
+      request?.passive
+        ? ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost, passive: true })
+        : backendDialClaims.run(
+            `${backendDialClaimKey(registryConnectionId, routeProfile)}${authHost ? '#auth-host' : ''}`,
+            () => ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost })
+          ),
+    fetch: (current, currentPath) =>
+      fetchJsonForBackend(current, currentPath, {
+        method: request?.method,
+        body: request?.body,
+        upload: request?.upload,
+        timeoutMs: resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS)
+      }),
     forget: failed => forgetRegistryLocalGatewayDescriptor(registryConnectionId, routeProfile, failed),
     pathFor: current => pathForRegistryBackendRequest(request.path, requestProfile, current, request?.method || 'GET')
   })
@@ -16160,7 +16187,7 @@ const terminalIpc = registerTerminalIpc({
   getSshConnectionState: scope => sshConnections.get(scope),
   gatewayTarget: owner => terminalGatewayTarget(owner, readDesktopConnectionsRegistry(), sshConnections),
   ensureGatewayBackend: owner =>
-    backendDialClaims.run(backendScopeKey(owner.connectionId, owner.profile), () =>
+    backendDialClaims.run(backendDialClaimKey(owner.connectionId, owner.profile), () =>
       ensureRegistryBackend(owner.connectionId, owner.profile)
     )
 })

@@ -1354,8 +1354,6 @@ class SessionAuthority:
         live, agent = self.sessions[ref.session_id], None
         if handle.execution_state == 'running' and live.handed_off_generation == generation:
             raise AuthorityRefusal('runtime_draining')
-        if on_stopped is not None:
-            on_stopped()  # same loop step as Stop acceptance, strictly before any await yield
         if handle.execution_state == 'running':
             # Latches are written under event_stream.lock BEFORE calling the agent so adoption consumes them.
             with live.event_stream.lock:
@@ -1372,15 +1370,17 @@ class SessionAuthority:
                         self.pending_stops[ref.session_id] = generation
                 if agent is not None:
                     self.delivered_stops[ref.session_id] = generation
-            from gateway.session_managed_worker import wait_for_hold_stop
-            await wait_for_hold_stop(self, ref.session_id, generation)  # outside the lock: the hold must carry it
-        # Stop hard-cancels this turn (aborts compression too). Background delegations are not the
-        # turn: they keep running and report back; `/stop` and session close/reset end them.
+        # Stop hard-cancels this turn (aborts compression too) before hold/await so hold errors never skip Stop.
         from agent.interrupt_compat import request_hard_interrupt
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a Stop never sits out a plugin turn's grace
         if agent is not None:
             request_hard_interrupt(agent)
+        if on_stopped is not None:
+            on_stopped()  # after Stop is latched/delivered, strictly before wait_for_hold_stop awaits
+        if handle.execution_state == 'running':
+            from gateway.session_managed_worker import wait_for_hold_stop
+            await wait_for_hold_stop(self, ref.session_id, generation)  # outside the lock: the hold must carry it
         return self._handle(ref)
 
     async def _classic_turn_holds(self, route):

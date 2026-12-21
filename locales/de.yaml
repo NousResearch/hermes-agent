@@ -2504,6 +2504,7 @@ cli:
     failed: "Steer fehlgeschlagen: {error}"
     queued: "⏩ Steer eingereiht — kommt nach dem nächsten Tool-Aufruf an: {preview}"
     rejected_empty: "Steer abgelehnt (leere Nutzlast)."
+    unconfirmed: "Die Zustellung der Korrektur konnte nicht bestätigt werden; zur Vermeidung von Duplikaten nicht erneut gesendet. Drücke Pfeil nach oben, um deinen Text bei Bedarf abzurufen."
     no_agent_queued: "Kein Agent läuft; als nächster Zug eingereiht: {preview}"
   title:
     session_id: "Sitzungs-ID: {session_id}"

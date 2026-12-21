@@ -2504,6 +2504,7 @@ cli:
     failed: "Stuur het misluk: {error}"
     queued: "⏩ Stuur in tou geplaas — kom na die volgende gereedskapsoproep aan: {preview}"
     rejected_empty: "Stuur verwerp (leë inhoud)."
+    unconfirmed: "Aflewering van die regstelling kon nie bevestig word nie; nie weer gestuur om duplikate te vermy nie. Druk Op om jou teks terug te roep indien nodig."
     no_agent_queued: "Geen agent loop nie; as volgende beurt in tou geplaas: {preview}"
   title:
     session_id: "Sessie-ID: {session_id}"

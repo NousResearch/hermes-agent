@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from tests.waiting import wait_until
+from tests.loopback_ports import listen_port as _free_port
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -34,12 +35,6 @@ SERVERS = [
     pytest.param(_scrollcraft, "node", id="scrollcraft-serve.mjs"),
     pytest.param(_gitnexus_proxy, "node", id="gitnexus-proxy.mjs"),
 ]
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _accepts(host: str, port: int) -> bool:

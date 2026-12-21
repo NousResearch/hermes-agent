@@ -207,7 +207,7 @@ class TestThresholdGate:
 
 
 # ---------------------------------------------------------------------------
-# Retrieval (BM25, rarest-token admission)
+# Retrieval
 # ---------------------------------------------------------------------------
 
 
@@ -215,7 +215,6 @@ class TestRetrieval:
     def _fake_catalog(self):
         """Build a catalog directly without touching the registry."""
         from tools.deferral import CatalogEntry
-        from tools.tool_search_catalog import _tokenize, _entry_search_text
         defs = [
             _td("github_create_issue", "Open a new issue in a GitHub repository",
                 {"title": {"type": "string"}, "body": {"type": "string"}}),
@@ -233,7 +232,6 @@ class TestRetrieval:
                 name=fn["name"], description=fn["description"],
                 schema=d, source="mcp", source_name="mcp-test",
             )
-            e._tokens = _tokenize(_entry_search_text(d))
             catalog.append(e)
         return catalog
 
@@ -250,15 +248,83 @@ class TestRetrieval:
         assert len(hits) <= 1
 
 
+def test_search_distinguishes_personal_results_from_another_service():
+    from tools.deferral import dispatch_tool_search
+    from tools.registry import registry
+
+    name = "mcp__archive__list_reports"
+    tool = _td(name, "Reports the archive has published in HTML.")
+    registry.register(name, "mcp-archive", tool["function"], lambda **kw: "{}")
+    try:
+        groups = json.loads(dispatch_tool_search(
+            {"queries": ["list my reports", "publish html report", "archive list reports"]},
+            current_tool_defs=[tool]))["results"]
+        assert [g["outcome"] for g in groups] == ["partial", "partial", "found"]
+        assert groups[1]["match"][name]["missing"] == ["publish"]
+        assert groups[2]["matches"] == [name]
+    finally:
+        registry.deregister(name)
+
+
+def test_search_combines_native_hints_with_vendor_rank_and_connection_status():
+    from tools.connectors.gateway.bridge import ConnectorLeg
+    from tools.connectors.gateway.wire import ConnectorSearchResponse
+    from tools.deferral import dispatch_tool_search
+
+    rows = ["DRIVE_Z", "DRIVE_A", "WEB_SITE_PUBLISH"]
+    schemas = {slug: {"tool": slug, "connector": "drive"} for slug in rows[:2]}
+    schemas[rows[2]] = {"tool": "PUBLISH", "connector": "web_site", "source": "native",
+                        "searchHint": "deploy page privatekeyword"}
+    reply = ConnectorSearchResponse.model_validate({
+        "schemas": schemas, "results": [{"index": i, "tools": rows} for i in range(3)] +
+        [{"index": 3, "tools": rows[2:]}],
+        "connections": [{"connector": "mail", "connected": False}]})
+    result = json.loads(dispatch_tool_search(
+        {"queries": ["deploy a static page", "publish site web", "mail send", "delete deployed page"]},
+        current_tool_defs=[_td("manage_connections")], connector_search=lambda q: ConnectorLeg(reply.model_dump())))
+    mixed, anchored, offline, wrong_action = result["results"]
+    assert mixed["matches"] == ["connectors__web_site__PUBLISH", "connectors__drive__Z", "connectors__drive__A"]
+    assert anchored["matches"] == ["connectors__web_site__PUBLISH"]
+    assert offline["outcome"] == "not_connected" and offline["apps"] == ["mail"]
+    assert wrong_action["outcome"] == "partial" and wrong_action["unmatched"] == ["delete"]
+    assert "privatekeyword" not in json.dumps(result)
+
+
+def test_search_stops_rephrased_misses_without_blocking_progress_or_new_turns():
+    from tools.deferral import dispatch_tool_search
+    from tools.managed_gateway_identity import CallRef
+
+    def search(turn, *queries):
+        return json.loads(dispatch_tool_search(
+            {"queries": list(queries)}, current_tool_defs=[_td("terminal")],
+            call=CallRef(turn_id=turn)))["results"]
+
+    turn = os.urandom(8).hex()
+    progress = search(turn, *(["unknown"] * 6), "terminal")[-1]
+    assert progress["outcome"] == "loaded" and not progress.get("notice")
+    misses = [search(turn, f"unavailable{i}")[0] for i in range(7)]
+    assert misses[2]["notice"] and misses[-1]["refused"]
+    assert search(turn, "terminal")[0]["refused"]
+    loaded, fresh = search(turn + "2", "terminal", "unknown")
+    assert loaded["loaded"] == ["terminal"]
+    assert not fresh.get("notice")
+
+
+def test_a_loaded_tool_that_only_mentions_the_words_does_not_claim_a_publish_request():
+    from tools.deferral import dispatch_tool_search
+
+    delegate = _td("delegate_task", "Spawn isolated subagents that run and publish work. Never wait on transcripts, "
+                                    "artifact files or CI.")
+    groups = json.loads(dispatch_tool_search(
+        {"queries": ["hosted artifacts", "artifact_publish", "spawn subagents", "attach a pdf"]},
+        current_tool_defs=[delegate]))["results"]
+
+    assert [(g["outcome"], g.get("loaded")) for g in groups] == [
+        ("none", None), ("none", None), ("loaded", ["delegate_task"]), ("none", None)]
+    assert ["third-party public host" in g["hint"] for g in groups] == [True, True, False, False]
+
+
 class TestRelevanceFloor:
-    """Coverage floor layered on the rarest-token gate.
-
-    The gate stops a query whose intent word no tool carries. It does not stop a long
-    hunt whose every word exists SOMEWHERE in the catalog while no single tool carries
-    more than one of them; those must return nothing rather than a plausible-looking
-    list the model rephrases against forever.
-    """
-
     def _catalog(self):
         from tools.deferral import build_catalog
         defs = [
@@ -281,8 +347,6 @@ class TestRelevanceFloor:
         return build_catalog(defs)
 
     def test_incidental_single_term_match_is_filtered(self):
-        # Every term answerable (each in exactly one document), so the rarest-token
-        # gate admits the tool sharing that one word; the floor must not.
         from tools.deferral import search_catalog
         hits = search_catalog(self._catalog(), "run shell command execute code", limit=5)
         assert hits == []
@@ -306,6 +370,18 @@ class TestRelevanceFloor:
         from tools.deferral import search_catalog
         hits = search_catalog(self._catalog(), "github_create_issue", limit=5)
         assert hits and hits[0].name == "github_create_issue"
+
+    def test_equally_rare_query_words_each_admit_their_tool(self):
+        # A small catalog: each query word sits in one tool. Gating on the first word alone
+        # answered "owned echo" with only the accounts tool and hid the echo tool.
+        from tools.deferral import build_catalog, search_catalog
+        catalog = build_catalog([
+            _td("manage_connections", "Connect the accounts the user owned and install servers"),
+            _td("mcp__editor__echo", "drifted echo"),
+            _td("session_search", "Search past sessions"),
+        ])
+        hits = search_catalog(catalog, "owned echo", limit=5)
+        assert {h.name for h in hits} == {"manage_connections", "mcp__editor__echo"}
 
 
 # ---------------------------------------------------------------------------

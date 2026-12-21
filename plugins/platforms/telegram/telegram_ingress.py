@@ -11,9 +11,11 @@ slot, so a photo sent just before ``/stop`` flushed right after it and started a
 had just cancelled.
 """
 
+from copy import copy
 from typing import Any
 
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.helpers import authorization_ready
 from agent.context_references import inert_references
 
 
@@ -53,7 +55,7 @@ class TelegramContactMixin:
         contact = getattr(msg, "contact", None) if msg else None
         if not contact:
             return
-        if not self._is_user_authorized_from_message(msg):
+        if not (await authorization_ready(self) and self._is_user_authorized_from_message(msg)):
             self._log_blocked_user(msg)
             return
         proceed = self._should_process_message(msg)
@@ -77,6 +79,11 @@ def _drop_matching(adapter: Any, pending: dict, tasks: dict, session_key: str) -
     """Drop every buffered event in ``pending`` whose session is ``session_key``; cancel its flush."""
     dropped = 0
     for key, buffered in list(pending.items()):
+        # A first binding can appear during debounce. Match where dispatch would send the
+        # lobby item, without pinning a different session's pending turn to today's binding.
+        if getattr(buffered, "_routing_unbound", False):
+            buffered = copy(buffered)
+            adapter._apply_topic_recovery(buffered)
         if adapter._event_session_key(buffered) != session_key:
             continue
         pending.pop(key, None)

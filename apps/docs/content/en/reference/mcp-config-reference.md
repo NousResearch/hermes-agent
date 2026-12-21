@@ -56,7 +56,7 @@ mcp_servers:
 | `enabled` | bool | both | Skip the server entirely when false |
 | `timeout` | number | both | Tool call timeout in seconds (default: `300`) |
 | `connect_timeout` | number | both | Initial connection timeout in seconds (default: `60`) |
-| `protocol` | string | both | Protocol-era negotiation: `auto` (default — legacy `initialize` handshake first, falling back to the 2026-07-28 `server/discover` stateless probe when the server rejects the handshake as modern-only), `stateless` (probe `server/discover` first; one legacy retry), or `legacy` (handshake only, no fallback) |
+| `protocol` | string | both | Protocol-era negotiation: `auto` (default — probes the 2026-07-28 `server/discover` stateless endpoint first and falls back to the legacy `initialize` handshake), `stateless` (aliases `modern`, `2026-07-28` — same `server/discover`-first probe with legacy fallback), or `legacy` (alias `handshake` — `initialize` handshake only, no `server/discover` probe) |
 | `supports_parallel_tool_calls` | bool | both | Allow tools from this server to run concurrently |
 | `single_instance` | bool | stdio | Only one live child may exist system-wide (single-writer datastore). A second context that finds the resource already held parks quietly (no timed self-probe) and revives on an explicit reconnect — see the MCP guide |
 | `skip_preflight` | bool | HTTP | Bypass the fail-fast content-type probe for valid Streamable HTTP endpoints whose HEAD/GET answers a non-MCP content type (default: `false`) |
@@ -347,10 +347,18 @@ mcp_servers:
 Behavior:
 - Hermes uses the MCP SDK's OAuth 2.1 PKCE flow (metadata discovery, client identification, token exchange, and refresh)
 - On first connect, a browser window opens for authorization
-- Tokens are persisted to `~/.hermes/mcp-tokens/<server>.json` (a named agent uses `~/.hermes/profiles/<name>/mcp-tokens/`) and reused across sessions
-- Token refresh is automatic; re-authorization only happens when refresh fails
+- OAuth state is persisted in the active agent's `$HERMES_HOME/mcp-tokens/` and reused across sessions (a named agent normally uses `~/.hermes/profiles/<name>/mcp-tokens/`)
+- Stored grants are reused and refreshed automatically when possible; a grant that can no longer be used requires re-authorization
 - Only applies to HTTP/StreamableHTTP transport (`url`-based servers)
 - Under a [multiplexed gateway](../user-guide/multi-profile-gateways.md), an OAuth connection is never shared across agents: each agent authenticates with its own token and opens its own connection, even when the `mcp_servers` entries are identical
+
+### Persisted OAuth state
+
+OAuth JSON state is stored in the active profile's `$HERMES_HOME/mcp-tokens/` directory (`~/.hermes/mcp-tokens/` for the default profile): `<server>.json` stores tokens, `<server>.client.json` stores client registration, and `<server>.meta.json` stores discovered authorization-server metadata, including the token endpoint. A server configured with `oauth.client_id` also gets `<server>.client-binding.json`, which records the authorization server that client first signed in with so its secret is never presented to a different one. Here `<server>` is the sanitized server name used for filenames. Files are created as needed; internal lock, marker, or backup files may also be present.
+
+Hermes restores cached metadata on startup. If it is missing and stored tokens exist, Hermes attempts metadata discovery before refresh; keeping the metadata file avoids that extra discovery step and preserves the discovered token endpoint. Missing metadata does not by itself require a new login, but failed discovery or refresh can still require re-authorization.
+
+When pre-seeding another machine, stop Hermes processes using that server on the source first, then copy whichever of these JSON files exist (including `<server>.client-binding.json`) into the destination profile's `mcp-tokens/` directory. Keep the same server configuration, restrict file access to the Hermes service account, and use mode `0600` on Unix. Do not share refresh tokens between concurrently running machines.
 
 ### Device-code login (RFC 8628)
 
@@ -393,7 +401,9 @@ another explicit login.
 ### Client identification: CIMD and DCR
 
 Hermes identifies itself to authorization servers with a **Client ID Metadata Document** (CIMD), the mechanism the MCP `2026-07-28` spec adopted in place of Dynamic Client Registration. The document is published at
-`https://nousresearch.github.io/hermes-agent/docs/oauth/client-metadata.json`, and that URL *is* the `client_id` — the authorization server fetches it to learn Hermes' name, logo, and permitted redirect URIs. Nothing is registered per install, and nothing is user-specific.
+`https://hermesagent.com/oauth/client-metadata.json`, and that URL *is* the `client_id` — the authorization server fetches it to learn Hermes' name, logo, and permitted redirect URIs. Nothing is registered per install, and nothing is user-specific.
+
+Earlier releases used `https://nousresearch.github.io/hermes-agent/docs/oauth/client-metadata.json`. A server login made with one of them keeps that `client_id`, because Hermes reuses a saved client registration instead of starting a new one, so it goes on working after an upgrade. The old document stays published for those logins. Run `hermes mcp login <server>` to move one to the new `client_id`.
 
 The final choice belongs to the authorization server: the SDK sends the document URL as the `client_id` only when the server advertises `client_id_metadata_document_supported: true` in its metadata, and otherwise registers via DCR exactly as before. DCR is deprecated in the MCP spec but still what almost every deployed server uses today.
 

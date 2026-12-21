@@ -61,7 +61,8 @@ def explicit_multiplex_flag(default_home: Path) -> Optional[bool]:
     written in its config.yaml; ``None`` when neither is set. Raw read on purpose: the callers are
     other processes (``hermes -p X ...`` has X's config loaded) asking about the default's file."""
     from hermes_cli.config_backend import config_exists
-    from gateway.config import _bool_token, _env_multiplex_profiles_override
+    from gateway.config import _env_multiplex_profiles_override
+    from utils.booleans import parse_bool_token
     env = _env_multiplex_profiles_override()
     if env is not None:
         return env
@@ -77,7 +78,7 @@ def explicit_multiplex_flag(default_home: Path) -> Optional[bool]:
     if value is None:
         return None
     if isinstance(value, str):
-        parsed = _bool_token(value)
+        parsed = parse_bool_token(value)
         return True if parsed is None else parsed
     return bool(value)
 

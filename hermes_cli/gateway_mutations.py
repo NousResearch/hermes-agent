@@ -45,8 +45,8 @@ class PreparedMutations:
                 # the tuple; never refresh its preconditions behind the user.
                 if str(exc) in {'invalid_params', 'revision_conflict', 'stale_generation',
                                 'session_busy', 'unknown_execution', 'permission_denied',
-                                'model_resolution_failed', 'nothing_to_compress',
-                                'unsupported_compress_options'}:
+                                'model_resolution_failed', 'provider_reauth_required', 'nothing_to_compress',
+                                'unsupported_compress_options', 'compression_failed'}:
                     self.pending.pop(key)
                 raise
             refusal = entry['result']
@@ -98,18 +98,6 @@ def confirmation_title(refusal):
     """The one prompt title for the owner's guard warnings (as ``combined_selection_warning``)."""
     warnings = refusal.get('warnings') or []
     return warnings[0]['title'] if len(warnings) == 1 else 'Model Selection Warning'
-
-
-def confirm_choice(raw, choices):
-    """``once`` / ``cancel`` (or None) for a typed answer: the choice's number or the classic
-    CLI's confirm aliases (y/yes/once, n/no/cancel)."""
-    from hermes_cli.cli_modal_mixin import _CONFIRM_ALIASES
-    answer = (raw or '').strip().lower()
-    if answer.isdigit() and 0 < int(answer) <= len(choices):
-        return choices[int(answer) - 1][0]
-    allowed = {choice[0] for choice in choices}
-    normalized = _CONFIRM_ALIASES.get(answer, answer)
-    return normalized if normalized in allowed else None
 
 
 def compress_payload(arg):

@@ -193,9 +193,10 @@ async def test_an_unpublished_edit_keeps_the_secret_it_reuses(tmp_path, monkeypa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('api_key', ['launch-parent', None], ids=['launch-key', 'config-secret'])
-async def test_a_prune_keeps_the_parents_secret_for_a_branch_not_yet_published(tmp_path, monkeypatch, api_key):
-    """A prune of a branch never releases its deleted parent's secrets: a grandchild committed off the
-    branch but not yet published (absent from ``authority.sessions``) still names them."""
+@pytest.mark.parametrize('case', ['slot-owner', 'inherited', 'overlap', 'prune-first'])
+async def test_a_prune_keeps_the_parents_secret_for_a_branch_not_yet_published(
+        tmp_path, monkeypatch, api_key, case):
+    """A committed but unpublished branch still needs the slots its parent owns or inherited."""
     import asyncio
     import copy
     import threading
@@ -205,14 +206,16 @@ async def test_a_prune_keeps_the_parents_secret_for_a_branch_not_yet_published(t
     from gateway.session_policy import policy_for_source, rebind_launch_key
     from gateway.session_prune import _apply
     owner, connection, mutate, key = await _branching_owner(tmp_path, monkeypatch)
-    committed, release, pending = threading.Event(), threading.Event(), None
+    paused, release, pending = threading.Event(), threading.Event(), None
     try:
-        parent = _create(owner, connection, tmp_path, api_key)
-        child = SessionRef(parent.profile_id, (await mutate(parent, 'branch'))['branched_session_id'])
-        await mutate(parent, 'delete')
-        if api_key:
-            rebind_launch_key(owner, child, api_key)  # the resume re-supply, which main also honours
-        owner.persistence.sessions.end(child.session_id, 'tui_shutdown')
+        root = parent = _create(owner, connection, tmp_path, api_key)
+        if case in {'inherited', 'overlap'}:
+            parent = SessionRef(root.profile_id, (await mutate(root, 'branch'))['branched_session_id'])
+            if case == 'inherited':
+                await mutate(root, 'delete')
+            if api_key:
+                rebind_launch_key(owner, parent, api_key)  # resume re-supply
+        owner.persistence.sessions.end(parent.session_id, 'tui_shutdown')
         rotated = copy.deepcopy(run._load_gateway_config())
         rotated['model']['api_key'] = 'rotated-config-secret'  # only the frozen copy still answers
         monkeypatch.setattr(run, '_load_gateway_config', lambda *a, **k: rotated)
@@ -220,21 +223,35 @@ async def test_a_prune_keeps_the_parents_secret_for_a_branch_not_yet_published(t
         commit = runtime.mutate
 
         def held_publication(*args, **kwargs):
-            result = commit(*args, **kwargs)
-            if kwargs['request_id'] == 'held-branch':
-                committed.set()  # committed, not yet restored into the owner
+            if kwargs['request_id'] != 'held-branch':
+                return commit(*args, **kwargs)
+            if case == 'prune-first':
+                paused.set()
                 assert release.wait(10)
+                return commit(*args, **kwargs)
+            result = commit(*args, **kwargs)
+            paused.set()  # committed but not yet restored into the owner
+            assert release.wait(10)
             return result
         monkeypatch.setattr(runtime, 'mutate', held_publication)
-        pending = asyncio.create_task(mutate(child, 'branch', request_id='held-branch'))
-        assert await asyncio.to_thread(committed.wait, 10)
-        assert (await _apply(owner, {'older_than_days': None, 'chat_id': child.session_id}, None))['deleted'] == 1
+        pending = asyncio.create_task(mutate(parent, 'branch', request_id='held-branch'))
+        assert await asyncio.to_thread(paused.wait, 10)
+        assert (await _apply(owner, {'older_than_days': None, 'chat_id': parent.session_id}, None))['deleted'] == 1
+        if case == 'overlap':
+            await mutate(root, 'delete')  # the intermediate policy is gone before its slot owner
         release.set()
-        grandchild = SessionRef(parent.profile_id, (await pending)['branched_session_id'])
+        if case == 'prune-first':
+            from persistence.core.errors import AuthorityRefusal
+            with pytest.raises(AuthorityRefusal):
+                await pending
+            assert not getattr(owner, '_local_launch_keys', {})
+            assert not getattr(owner, '_local_config_secrets', {})
+            return
+        branch = SessionRef(parent.profile_id, (await pending)['branched_session_id'])
         if api_key:
-            assert key(grandchild) == api_key
+            assert key(branch) == api_key
         else:
-            assert policy_for_source(owner.runner, owner.sessions[grandchild.session_id].source).config(
+            assert policy_for_source(owner.runner, owner.sessions[branch.session_id].source).config(
                 owner)['model']['api_key'] == 'config-secret'
     finally:
         release.set()

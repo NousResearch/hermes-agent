@@ -55,7 +55,9 @@ _SUPPORTED_VERCEL_RUNTIMES = ("node24", "node22", "python3.13")
 # Config -> kwargs shapers, driven by (out_key, config_key, default) tables. The container table's
 # (key, default) literal is intentionally greppable; tools/terminal_tool.py keeps its own for the AST test.
 _SSH_KEYS = (("host", "ssh_host", ""), ("user", "ssh_user", ""), ("port", "ssh_port", 22),
-             ("key", "ssh_key", ""), ("persistent", "ssh_persistent", True))
+             ("key", "ssh_key", ""), ("persistent", "ssh_persistent", True),
+             ("sync_files", "ssh_sync_files", True), ("passthrough_env", "ssh_passthrough_env", True),
+             ("allow_empty_user", "ssh_allow_empty_user", False))
 _RESOURCE_KEYS = (("cpu", "container_cpu", 1), ("memory", "container_memory", 5120),
                   ("disk", "container_disk", 51200), ("persistent_filesystem", "container_persistent", True))
 _CONTAINER_KEYS = (
@@ -208,11 +210,14 @@ _build_vercel_env = functools.partial(_build_sandbox_env, "vercel_sandbox")
 
 
 def _build_ssh_env(*, cwd, timeout, ssh_config, probe_only=False, **_):
-    if not ssh_config or not ssh_config.get("host") or not ssh_config.get("user"):
+    if not ssh_config or not ssh_config.get("host") or (
+            not ssh_config.get("user") and not ssh_config.get("allow_empty_user")):
         raise ValueError("SSH environment requires ssh_host and ssh_user to be configured")
-    return _SSHEnvironment(host=ssh_config["host"], user=ssh_config["user"], port=ssh_config.get("port", 22),
+    return _SSHEnvironment(host=ssh_config["host"], user=ssh_config.get("user", ""), port=ssh_config.get("port", 22),
                            key_path=ssh_config.get("key", ""), cwd=cwd, timeout=timeout, probe_only=probe_only,
-                           persistent=ssh_config.get("persistent", True))
+                           sync_files=ssh_config.get("sync_files", True),
+                           persistent=ssh_config.get("persistent", True),
+                           passthrough_env=ssh_config.get("passthrough_env", True))
 
 
 def _stamp_sandbox_home(env_obj, provider, cwd) -> None:
@@ -294,9 +299,13 @@ _BOUND_ENV_TYPES = frozenset({"device"})
 
 
 def bound_env_type(overrides: dict[str, Any]) -> Optional[str]:
-    """The bound backend a task's overrides name (``device``), else None."""
+    """The bound backend a task's overrides name (``device``, or ``ssh`` with a bound host), else None."""
     bound = overrides.get("env_type")
-    return bound if bound in _BOUND_ENV_TYPES else None
+    if bound in _BOUND_ENV_TYPES:
+        return bound
+    if bound == "ssh" and overrides.get("ssh_host"):
+        return "ssh"
+    return None
 
 
 def task_env_type(config: dict[str, Any], overrides: dict[str, Any]) -> str:

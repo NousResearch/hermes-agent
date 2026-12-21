@@ -74,7 +74,7 @@ def test_run_daemon_resolves_and_passes_max_in_progress(
 
     monkeypatch.setattr(kbd, "dispatch_once", fake_dispatch_once)
     # No explicit config → the derived default must flow through.
-    monkeypatch.setattr(kbd, "configured_max_in_progress", lambda: None)
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", dict)
     monkeypatch.setattr(kbd, "derive_default_max_in_progress", lambda sample=None: 3)
 
     def on_tick(res):
@@ -90,6 +90,9 @@ def test_run_daemon_resolves_and_passes_max_in_progress(
 def test_configured_max_in_progress_parsing(monkeypatch):
     import hermes_cli.config as cfgmod
 
+    # Isolate the config parse from the memory-derived fallback.
+    monkeypatch.setattr(kbd, "derive_default_max_in_progress", lambda sample=None: None)
+
     cases = [
         ({"kanban": {"max_in_progress": 4}}, 4),
         ({"kanban": {"max_in_progress": "5"}}, 5),
@@ -103,7 +106,7 @@ def test_configured_max_in_progress_parsing(monkeypatch):
         monkeypatch.setattr(
             cfgmod, "load_config_readonly", lambda c=config: c
         )
-        assert kbd.configured_max_in_progress() == expected, config
+        assert kbd.resolve_dispatch_caps()["max_in_progress"] == expected, config
 
 
 # ---------------------------------------------------------------------------

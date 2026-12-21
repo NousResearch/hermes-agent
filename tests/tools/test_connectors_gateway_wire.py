@@ -63,7 +63,7 @@ def test_connection_required_without_a_card_keeps_the_url():
     assert "connect_card_available" not in error
 
 
-def test_execute_failure_validates_account_choice_and_ignores_unknown_details_kind():
+def test_execute_failure_validates_account_choice_and_drops_unknown_or_misplaced_details():
     base = {"code": "ALIAS_REQUIRED", "family": "product", "message": "pick an account", "requestId": "req_1"}
 
     parsed = wire.ConnectorExecuteFailure.model_validate(
@@ -74,12 +74,14 @@ def test_execute_failure_validates_account_choice_and_ignores_unknown_details_ki
         {**base, "code": "PROVIDER_ERROR", "family": "backend",
          "details": {"kind": "future_kind", "extra": 123}})
     assert future.details is None
+    misplaced = wire.ConnectorExecuteFailure.model_validate(
+        {**base, "code": "PROVIDER_TIMEOUT", "family": "backend",
+         "details": {"kind": "account_choice", "accounts": ["home"]}})
+    assert (misplaced.code, misplaced.details) == ("PROVIDER_TIMEOUT", None)
 
     for bad in (
         {**base, "details": {"kind": "account_choice", "accounts": []}},
         {**base, "details": {"kind": "account_choice", "accounts": [""]}},
-        {**base, "code": "PROVIDER_TIMEOUT", "family": "backend",
-         "details": {"kind": "account_choice", "accounts": ["home"]}},
         {**base, "details": {"extra": 123}},
         {**base, "details": "not-an-object"},
     ):

@@ -103,7 +103,7 @@ def test_restart_safe_gateway_child_degrades_without_scope(monkeypatch, caplog):
     monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: True)
     monkeypatch.setenv("INVOCATION_ID", "managed-service")
     monkeypatch.setattr(systemd_scope, "_systemd_run_user_scope_available", lambda: False)
-    monkeypatch.setattr(systemd_scope, "_scope_degraded_warned", False)
+    monkeypatch.setattr(systemd_scope, "_scope_degraded_warned", set())
 
     command = ["python", "worker.py"]
     with caplog.at_level("WARNING", logger=systemd_scope.logger.name):

@@ -17,7 +17,7 @@ from hermes_cli.subcommands import dashboard as dashboard_cmd
 from hermes_cli.subcommands.dashboard import DASHBOARD_DEPRECATION, SERVE_DEPRECATION, build_serve_parser
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-_DRY_RUN = "`hermes gateway migrate --backends --apply --dry-run`"
+_DRY_RUN = "`hermes gateway migrate --backends`"
 
 
 class _Tty(io.StringIO):

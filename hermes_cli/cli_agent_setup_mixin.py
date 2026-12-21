@@ -759,6 +759,8 @@ class CLIAgentSetupMixin:
             self.agent.viewer_turn_callback = lambda event: paint_viewer_turn(self, event)
             # Direct, like the cache repaint timer: -q and partial hosts have no app to repaint.
             self.agent.usage_update_callback = lambda: (app := getattr(self, "_app", None)) and app.invalidate()
+            # The suggestion lands while the prompt already shows: its placeholder repaints from the loop thread.
+            self.agent.prompt_suggestion_callback = self.agent.usage_update_callback
             # Seed the agent's once-per-lifecycle auto_load cache with the bytes the preload
             # thread rendered, so the shared prompt path never re-reads config or skill files.
             _auto_result = getattr(self, "_auto_load_skills_result", None)
@@ -770,6 +772,13 @@ class CLIAgentSetupMixin:
             # subagent/background completion notice never splits the reply mid-paragraph.
             self.agent._print_fn = self._agent_status_print
             self.agent._finite = single_query_mode  # -q/-Q: a finite gateway admission (headless clarify)
+            # Only the interactive client knows that -t was typed. A profile default,
+            # a resumed chat or a finite query is not permission for a startup image.
+            self.agent._observe_computer = (
+                getattr(self, "_typed_toolsets", None) == ["computer_use"]
+                and not single_query_mode and not getattr(self, "_resumed", False)
+                and sys.stdin.isatty() and sys.stdout.isatty()
+            )
             from hermes_cli.gateway_tools import bind
             bind(self.agent)  # main's dock / status bar / /stop read this session's gateway processes
             # Hydrate credits notices at session OPEN (parity with the TUI) so a depletion

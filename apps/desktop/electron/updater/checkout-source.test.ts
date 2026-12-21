@@ -13,7 +13,7 @@ import { markerPath } from '../update-marker'
 import * as updaterProcess from '../updater-process'
 
 import { type CheckoutStrategyDeps, createCheckoutStrategy } from './checkout'
-import { readSourceUpdate, type SourceUpdate } from './checkout-source'
+import { readSourceUpdate, sourceChannelName, type SourceUpdate } from './checkout-source'
 
 const execute: typeof execFile.__promisify__ = promisify(execFile)
 const repository: string = path.resolve(import.meta.dirname, '../../../..')
@@ -192,7 +192,9 @@ function buildManifest(
   }
 }
 
-it('carries each install channel from Python publication checks into the source handoff', async (): Promise<void> => {
+// One case per channel: each round spawns ~6 cold Python checks (~0.25 s idle, ~1.5 s on a loaded
+// runner), so all three in one case crossed the 30 s hang bound on busy CI runners.
+it.each(['stable', 'canary', 'main'] as const)('carries the %s install channel from Python publication checks into the source handoff', async (scenario: 'stable' | 'canary' | 'main'): Promise<void> => {
   const temporary: string = fs.mkdtempSync(path.join(os.tmpdir(), 'checkout-channel-'))
   const origin: string = path.join(temporary, 'origin')
   const root: string = path.join(temporary, 'checkout')
@@ -324,6 +326,8 @@ if not getattr(urllib.request, '_hermes_loopback', False):
     vi.stubEnv('PYTHONPATH', path.join(temporary, 'wrong-checkout'))
     vi.stubEnv('PYTHONHOME', path.join(temporary, 'wrong-python'))
     vi.stubEnv('HERMES_INSTALL_ROOT', origin)
+    const sdkRoot = '/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk'
+    vi.stubEnv('SDKROOT', sdkRoot)
 
     const environment: NodeJS.ProcessEnv = {
       ...process.env,
@@ -411,7 +415,7 @@ if not getattr(urllib.request, '_hermes_loopback', False):
     fs.mkdirSync(path.join(root, '.hermes', 'bin'), { recursive: true })
     fs.writeFileSync(path.join(root, '.hermes', 'bin', 'hermes.exe'), '')
 
-    for (const channel of ['stable', 'canary'] as const) {
+    for (const channel of scenario === 'main' ? [] : [scenario]) {
       await setChannel(channel)
       const sha: string = commits[channel === 'stable' ? 1 : 2]
       const checked: unknown = await strategy.check()
@@ -432,17 +436,22 @@ if not getattr(urllib.request, '_hermes_loopback', False):
       const handoff: (typeof spawned)[number] | undefined = spawned.pop()
       // The update ran and released its claim; the next apply starts clean.
       fs.rmSync(markerPath(home), { force: true })
-      expect(handoff?.args).toContain(script)
-      expect(handoff?.args).toContain(channel)
-      expect(handoff?.args).toContain(process.platform === 'win32' ? '-Channel' : '--channel')
-      expect(handoff?.args).not.toContain('--branch')
-      expect(handoff?.args).not.toContain('-Branch')
+      if (process.platform === 'win32') {
+        const payload = JSON.parse(handoff!.options.env!.HERMES_UPDATE_HANDOFF!)
+        expect(payload).toMatchObject({ script, parameters: { Channel: channel } })
+        expect(payload.parameters).not.toHaveProperty('Branch')
+      } else {
+        expect(handoff?.args).toEqual(expect.arrayContaining([script, '--channel', channel]))
+        expect(handoff?.args).not.toContain('--branch')
+      }
       expect(handoff?.command).not.toBe(deps.resolveUpdaterBinary())
       expect(handoff?.options.env?.HERMES_HOME).toBe(home)
       expect(handoff?.options.env?.HERMES_INSTALL_ROOT).toBe(root)
       expect(handoff?.options.env?.PYTHONPATH).toBe('')
       expect(handoff?.options.env?.PYTHONHOME).toBe('')
       expect(handoff?.options.env?.HERMES_RUNTIME_DIR).toBeUndefined()
+      expect(handoff?.options.env?.SDKROOT).toBe(process.platform === 'darwin' ? undefined : sdkRoot)
+      expect(process.env.SDKROOT).toBe(sdkRoot)
       deps.resolveUpdaterBinary = (): null => null
       expect(git(['rev-parse', 'HEAD'], root)).toBe(commits[3])
       git(['checkout', '--detach', sha], root)
@@ -450,6 +459,13 @@ if not getattr(urllib.request, '_hermes_loopback', False):
       git(['checkout', 'feature/gui'], root)
     }
 
+    if (scenario !== 'main') {
+      return
+    }
+
+    // Start where a canary round ends: canary selected, its hand-off script in place.
+    await setChannel('canary')
+    fs.writeFileSync(script, '')
     // The R2 record, not GitHub metadata, decides availability: retire the
     // canary object and the resolver must fail closed before any handoff.
     responses.delete(`/releases/channels/canary.json`)
@@ -471,9 +487,15 @@ if not getattr(urllib.request, '_hermes_loopback', False):
       updateAvailable: false
     })
     expect(await strategy.apply()).toMatchObject({ ok: true, handedOff: true })
-    expect(spawned.pop()?.args).toEqual(
-      expect.arrayContaining([process.platform === 'win32' ? '-Branch' : '--branch', 'feature/gui'])
-    )
+    const handoff = spawned.pop()!
+
+    if (process.platform === 'win32') {
+      const { parameters } = JSON.parse(handoff.options.env!.HERMES_UPDATE_HANDOFF!)
+      expect(parameters.Branch).toBe('feature/gui')
+      expect(parameters).not.toHaveProperty('Channel')
+    } else {
+      expect(handoff.args).toEqual(expect.arrayContaining(['--branch', 'feature/gui']))
+    }
     fs.rmSync(markerPath(home), { force: true })
     fs.rmSync(scriptDirectory, { recursive: true, force: true })
     expect(await strategy.apply()).toMatchObject({ manual: true, command: 'hermes update --branch feature/gui' })
@@ -490,3 +512,12 @@ if not getattr(urllib.request, '_hermes_loopback', False):
     fs.rmSync(temporary, { recursive: true, force: true })
   }
 }, 30000)
+
+it('validates sourceChannelName for stable, canary, and main and rejects other names', (): void => {
+  expect(sourceChannelName('stable')).toBe('stable')
+  expect(sourceChannelName('canary')).toBe('canary')
+  expect(sourceChannelName('main')).toBe('main')
+  expect(() => sourceChannelName('beta')).toThrow(/stable, canary, or main/i)
+  expect(() => sourceChannelName('')).toThrow(/stable, canary, or main/i)
+  expect(() => sourceChannelName(null)).toThrow(/stable, canary, or main/i)
+})

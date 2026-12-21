@@ -217,11 +217,17 @@ VALID_HOOKS: set[str] = {
     # post_curator_run: after a curator pass wrote logs/curator/<run>/ (run.json + REPORT.md). Kwargs:
     # run_dir, run_json_path, report_md_path, dry_run. Observer; returns ignored.
     "post_curator_run",
+    # pre_background_review: once per AUTOMATIC memory/skill review (never /refine), after the fork is
+    # built and before its first request. Kwargs: model, provider (the fork's resolved runtime; no
+    # fallback chain), routed, parent_model, parent_provider, review_memory, session_id, platform.
+    # Return {"action": "skip_skills"} to skip a skill-only review or run a memory/combined one
+    # memory-only (skill_manage undispatchable). Fail-open.
+    "pre_background_review",
 }
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification"}
+SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "pre_background_review"}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 
@@ -245,6 +251,7 @@ class LoadedPlugin:
     # (agent_init_plugin_deps); None until then, () once satisfied. A rediscovery builds fresh entries.
     missing_dependencies: Optional[tuple[str, ...]] = None
     dependencies_read_on: Optional[tuple[str, ...]] = None  # the sys.path that verdict was read under
+    revision: Optional[str] = None  # plugins_revision.plugin_revision: its code as this load read it
 
 
 def _resolve_hook_callback_timeout() -> float:
@@ -331,8 +338,9 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._approval_transports: dict[str, Any] = {}
         self._slack_action_handlers: list[tuple] = []
         self._platform_handler_factories: dict[str, list[tuple]] = {}
-        # Process-owned discovery listeners (``on_plugin_loaded``); never cleared by unload().
+        # Process-owned discovery listeners (``on_plugin_loaded``, ``on_plugins_reloaded``); never cleared by unload().
         self._plugin_loaded_listeners: list[Callable] = []
+        self._plugins_reloaded_listeners: list[Callable] = []
         # Event bus: owner-tagged subscriptions (unload removes zombies); one daemon worker keeps
         # registration order while emitters never block; per-worker chain depth caps mutual emitters.
         self._subscriptions: dict[str, list[_EventSubscription]] = {}
@@ -491,7 +499,9 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                 return
             # ``on_plugin_loaded`` reports the plugins this sweep loads that the process did not have before
             # (boot: everything; a mid-run install/enable: just the newcomer), keyed on the pre-sweep set.
-            loaded_before = frozenset(k for k, p in self._plugins.items() if not p.error and not p.deferred)
+            # ``on_plugins_reloaded`` reports previously-loaded plugins whose module was replaced or unloaded
+            # so live adapters re-wire even when no newcomer appeared (#166360).
+            loaded_before = {k: p.module for k, p in self._plugins.items() if not p.error and not p.deferred}
             # Read before the scan: a tree that moves while the sweep runs differs at the next compare.
             self.tree_signature = plugin_tree_signature()
             if force:
@@ -528,8 +538,17 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             except BaseException:
                 self._discovered = False
                 raise
+            loaded_after = {k: p.module for k, p in self._plugins.items() if not p.error and not p.deferred}
+            reloaded_keys = [
+                k for k, old_mod in loaded_before.items()
+                if k not in loaded_after or loaded_after[k] is not old_mod
+            ]
+            loaded_before_keys = frozenset(loaded_before)
+            del loaded_before, loaded_after
         # Outside the lock: a listener (the gateway's re-wire) may read the registry from another thread.
-        self._notify_plugin_loaded(loaded_before)
+        self._notify_plugin_loaded(loaded_before_keys)
+        if reloaded_keys:
+            self._notify_plugins_reloaded(reloaded_keys)
 
     def _re_register_config_hooks_after_force(self) -> None:
         """Restore config-owned shell hooks/outbound webhooks after a force clear; each guarded
@@ -1369,9 +1388,19 @@ def resolve_pre_tool_block(
     return _dispatch_pre_tool_call_hooks(tool_name, args, **hook_kwargs)[0]
 
 
+def _connector_effect(tool_name: str, details: _PreToolCallDirective, args: Optional[dict[str, Any]]):
+    """The effect summary of a connector call, read from the arguments that will run (a hook's
+    ``modify`` included), or None for any other tool."""
+    from tools.connectors.gateway.names import is_connector_name
+    if not is_connector_name(tool_name):
+        return None
+    from tools.connectors.effects import effect_summary
+    return effect_summary(tool_name, details.modified_args if details.modified_args is not None else args)
+
+
 def _resolve_block_from_details(
     details: _PreToolCallDirective, tool_name: str, *, turn_id: str = "", tool_call_id: str = "",
-    session_id: str = "",
+    session_id: str = "", args: Optional[dict[str, Any]] = None,
 ) -> Optional[str]:
     """The ONE place for the fail-closed approval logic: ``block`` blocks with its message; an
     ``approve`` whose gate errors, denies, or times out is blocked; anything else proceeds."""
@@ -1386,8 +1415,10 @@ def _resolve_block_from_details(
         with suppress(Exception):
             approval_tokens = set_current_observability_context(
                 turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id)
+        effect = _connector_effect(tool_name, details, args)
         try:
-            result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name)
+            result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
+                                           effect=effect)
         finally:
             if approval_tokens is not None:
                 with suppress(Exception):
@@ -1398,6 +1429,10 @@ def _resolve_block_from_details(
         return f"BLOCKED: plugin approval gate failed for {tool_name}"
     if not result.get("approved"):
         return str(result.get("message") or f"BLOCKED: plugin approval required for {tool_name}")
+    if effect is not None:
+        # The caller freezes this before execution middleware runs (tools/calls.py).
+        from tools.connectors.effects import note_approved
+        note_approved(effect)
     return None
 
 
@@ -1408,7 +1443,8 @@ def _dispatch_pre_tool_call_hooks(
     block/approve message (``None`` to proceed) and merged ``modify`` args (``None`` if none)."""
     details = _get_pre_tool_call_directive_details(tool_name, args, **hook_kwargs)
     block_msg = _resolve_block_from_details(
-        details, tool_name, **{k: hook_kwargs.get(k, "") for k in ("turn_id", "tool_call_id", "session_id")})
+        details, tool_name, args=args,
+        **{k: hook_kwargs.get(k, "") for k in ("turn_id", "tool_call_id", "session_id")})
     return (block_msg, details.modified_args)
 
 

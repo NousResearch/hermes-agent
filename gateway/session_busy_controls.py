@@ -1,9 +1,38 @@
 """Session-scoped busy preferences and controls of the existing execution only."""
 import asyncio
+import time
 from functools import partial
 from pathlib import Path
 
 from persistence.core.errors import AuthorityRefusal
+
+
+async def accept_person_input(authority, actor, request, *, stops, kept):
+    """Only a new commit can lift a Stop or interrupt. Never cancel a successor after upload. The
+    view follows the commit's own decision: ``kept`` when the store kept its hold (an ``unknown`` turn
+    or worker fences the FIFO, ``resumes_hold``). ``stops`` is the view's Stop count when the write
+    was enqueued: a Stop since then is newer than this input, so its hold stands (its own write
+    stores it after this commit)."""
+    from gateway.session_queue_hold import lift
+    ref = request.ref
+    live = authority.sessions[ref.session_id]
+    # A kept hold stays in the view too: an unread view still reads it before the head's preflight.
+    # Otherwise even an empty view counts the lift, so a read in flight is discarded.
+    if not kept and live.hold_stops == stops:
+        lift(live)
+    if not request.interrupt_admission_id or authority.runner._draining:
+        return
+    from gateway.session_managed_worker import interrupt_managed
+    execution = live.event_stream.execution
+    if execution.get('admission_id') != request.interrupt_admission_id:
+        return
+    generation = execution['execution_generation']
+    try:
+        if not interrupt_managed(authority, actor, ref, generation):
+            await authority.interrupt(actor, ref, generation)
+    except AuthorityRefusal as exc:
+        if exc.reason != 'stale_generation':
+            raise
 
 
 def handlers(connection):
@@ -178,23 +207,91 @@ def adopts_owner_agent(authority, ref):
         return False
 
 
-def person_input_joined(authority, ref):
-    """An accepted ``session.steer``/``session.redirect`` joined the running turn: its event no
-    longer answers only a Hermes producer, so ``turn_origin()`` reads ``None`` for the rest of it."""
+def person_input_joined(authority, ref, *, client=None):
+    """An accepted ``session.steer``/``session.redirect``/``prompt.steer_queued`` joined the running
+    turn: its event no longer answers only a Hermes producer, so ``turn_origin()`` reads ``None``
+    for the rest of it. When *client* is supplied, ``turn_client()`` reflects it as well."""
     from gateway.session_detached import running_key
+    live = authority.sessions.get(ref.session_id)
+    if live is None:
+        return
     runner = authority.runner
     peek = getattr(runner, '_peek_session_state', None)
-    state = peek(running_key(runner, authority.sessions[ref.session_id].route, ref.session_id)) if peek else None
+    state = peek(running_key(runner, live.route, ref.session_id)) if peek else None
     running = state.turn.running_event() if state is not None else None
     if running is not None:
         running.clear_turn_origin()
+        if client is not None:
+            setter = getattr(running, 'set_turn_client', None)
+            if callable(setter):
+                setter(client)
+
+
+def deliver_latched_steers(authority, session_id, agent, steers):
+    """Deliver latched ``(text, voice, client)`` steers to *agent* under ``live.event_stream.lock``."""
+    from gateway.session_contract import SessionRef
+    ref = SessionRef(authority.profile_id, session_id)
+    for text, voice, client in steers:
+        agent.steer(text, **({'voice': voice} if voice else {}))
+        person_input_joined(authority, ref, client=client)
+
+
+def notify_person_joined(authority, ref, connection):
+    """Call :func:`person_input_joined`, forwarding *connection*'s client label only when present."""
+    client = getattr(connection, 'client', None)
+    if client is not None:
+        person_input_joined(authority, ref, client=client)
+    else:
+        person_input_joined(authority, ref)
+
+
+def steer_media_text(text, paths, mimes):
+    """*text* with an agent-readable note per media file a ``/steer`` carries. A mid-turn steer is
+    delivered as a text user row (``prompt_builder.steer_user_row``), so media rides the same path
+    fallback a text-mode inbound turn gets: images point at ``vision_analyze``, audio files and videos
+    reuse the inbound path notes (``GatewayInboundMixin._prepend_inbound_media_file_notes``)."""
+    from gateway.run_inbound import GatewayInboundMixin
+    images = [path for path, mime in zip(paths, mimes) if mime.startswith('image/')]
+    audio = [path for path, mime in zip(paths, mimes) if mime.startswith('audio/')]
+    video = [path for path, mime in zip(paths, mimes) if mime.startswith('video/')]
+    notes = GatewayInboundMixin._prepend_inbound_media_file_notes('', audio, video).strip()
+    image_notes = '\n\n'.join(
+        f"[The user attached an image with this message. It is saved at: {path}. Its content is not "
+        f"inlined here: look at it yourself with vision_analyze using image_url: {path} instead of asking "
+        f"the user to describe it.]" for path in images)
+    return '\n\n'.join(part for part in (image_notes, notes, text.strip()) if part)
+
+
+async def steer_attachments(authority, attachments):
+    """Explicit ``session.steer`` ``attachments`` ([{path, mime}] staged in the image cache, the
+    ``prompt.submit`` shape) -> ``(paths, mimes)`` of immutable retained copies, under the same
+    validation and capture ``prompt.submit`` admission uses. Never reads composer-staged images.
+
+    No admission row ever holds these copies, and their agent reads them after this returns (a
+    background reviewer, a side agent, a steered turn), so they are held against every release for
+    main's media age before the capture lease ends; the sweep's orphan pass collects them after."""
+    from gateway.session_ingress_media import admit_attachments, capture_lease, hold_unadmitted_media
+    with capture_lease(authority):
+        committed = (await asyncio.to_thread(admit_attachments, attachments))['attachments_v1']
+        hold_unadmitted_media(reference['path'] for reference in committed['media'])
+    return [reference['path'] for reference in committed['media']], list(committed['media_types'])
 
 
 async def correct(connection, ref, params, *, verb):
-    if (set(params) - {'session_id', 'profile', 'text', 'execution_generation'}
-            or not isinstance(params.get('text'), str) or not params['text'].strip()
+    interrupted_at = time.time()
+    attachments = params.get('attachments')
+    if (set(params) - {'session_id', 'profile', 'text', 'execution_generation', 'voice_aside', 'attachments'}
+            or not isinstance(params.get('text'), str)
+            or (not params['text'].strip() and not attachments)
+            or (attachments is not None and verb != 'steer')
             or type(params.get('execution_generation')) is not int):
         raise AuthorityRefusal('invalid_params')
+    from agent.voice_turn_route import parse_voice_aside
+    try:
+        voice = parse_voice_aside(params.get('voice_aside'))  # said aloud, per the client that heard it
+    except ValueError:
+        raise AuthorityRefusal('invalid_params') from None
+    spoken = {'voice': voice} if voice else {}
     authorize(connection, ref, params, 'session:control')
     # TUI-26: text typed during a running turn in Ink's interrupt/steer busy modes arrives here, not
     # at prompt.submit. A bare stop phrase in a LOCAL voice chat ends the chat and reaches no agent,
@@ -204,6 +301,12 @@ async def correct(connection, ref, params, *, verb):
         return {'voice_stopped': True}
     authority = connection.authority
     generation = params['execution_generation']
+    from gateway.session_control_actions import has_running_goal, pause_interrupted_goal
+    yield_goal = verb == 'steer' and not voice and await asyncio.to_thread(has_running_goal, authority, ref)
+    delivered_text = params['text']
+    if attachments is not None:
+        # Captured before delivery: the agent reads bytes no later staging-file change can alter.
+        delivered_text = steer_media_text(params['text'], *await steer_attachments(authority, attachments))
     def apply():
         # Managed workers have a separate control channel, not a cached owner
         # agent. Refuse explicitly instead of acknowledging undeliverable text.
@@ -211,9 +314,13 @@ async def correct(connection, ref, params, *, verb):
             raise AuthorityRefusal('unsupported_control')
         # Accepted for this exact claim before its turn built an agent: steer_agent latches it for
         # the agent this generation adopts, never a later one.
-        agent, latched = authority.steer_agent(ref, generation, params['text'] if verb == 'steer' else None)
+        client = getattr(connection, 'client', None) if verb == 'steer' else None
+        agent, latched = authority.steer_agent(
+            ref, generation, delivered_text if verb == 'steer' else None, voice,
+            **({'client': client} if client is not None else {}),
+        )
         if latched:
-            person_input_joined(authority, ref)
+            notify_person_joined(authority, ref, connection)
             return {'status': 'queued', 'text': params['text'], 'execution_generation': generation,
                     'authority_epoch': authority.epoch}
         # A claim can outlive the agent that carried it (a reaped turn the client still believes is
@@ -228,11 +335,17 @@ async def correct(connection, ref, params, *, verb):
         method = getattr(agent, verb, None)
         if not callable(method):
             raise AuthorityRefusal('execution_not_ready')
-        accepted = method(params['text'])
+        # During a request, discard the unfinished draft. Between requests redirect refuses;
+        # preserve steer delivery in that gap. During tools redirect already steers and yields.
+        redirect = getattr(agent, 'redirect', None) if yield_goal else None
+        accepted = (callable(redirect) and redirect(delivered_text)) or method(delivered_text, **spoken)
         if accepted:
-            person_input_joined(authority, ref)
+            notify_person_joined(authority, ref, connection)
         return {'status': ({'steer': 'queued', 'redirect': 'redirected'}[verb] if accepted else 'rejected'),
                 'text': params['text'], 'execution_generation': generation,
                 'authority_epoch': authority.epoch}
 
-    return await authority.with_running_generation_async(ref.session_id, generation, apply)
+    result = await authority.with_running_generation_async(ref.session_id, generation, apply)
+    if result['status'] in ('queued', 'redirected') and not voice:
+        await pause_interrupted_goal(authority, ref, interrupted_at)
+    return result

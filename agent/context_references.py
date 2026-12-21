@@ -17,11 +17,12 @@ from typing import Awaitable, Callable, Sequence
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
+from utils.path_containment import is_within
 from hermes_cli._subprocess_compat import (
     FILTER_DISCOVERY_FAILED,
     IS_WINDOWS,
     harden_git_argv,
-    noninteractive_repo_git_env,
+    workspace_git,
     windows_hide_flags,
 )
 from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
@@ -289,6 +290,24 @@ def preprocess_context_references(
         return pool.submit(contextvars.copy_context().run, asyncio.run, coro).result()
 
 
+def _short_file_label(ref: ContextReference) -> str:
+    return ref.raw.removeprefix("@file:").replace(ref.target, Path(ref.target).name, 1)
+
+
+def _chip_label(ref: ContextReference) -> str:
+    if ref.kind == "file" and Path(ref.target).is_absolute() and _agent_visible_path(Path(ref.target)) is None:
+        return _short_file_label(ref)
+    return ref.raw
+
+
+def render_reference_chips(message: str, refs: list[ContextReference]) -> str:
+    """Keep client chip positions but label host-only files by basename for the model."""
+    for ref in reversed(refs):
+        if (label := _chip_label(ref)) != ref.raw:
+            message = message[:ref.start] + label + message[ref.end:]
+    return message
+
+
 async def preprocess_context_references_async(
     message: str, *, cwd: str | Path, context_length: int, url_fetcher: UrlFetcher = None,
     allowed_root: str | Path | None = None, plugins: bool = True, own_home: str | Path | None = None,
@@ -315,9 +334,9 @@ async def preprocess_context_references_async(
         for ref in refs[:_MAX_EXPANDED_REFERENCES]
     )
     expanded = await asyncio.gather(*tasks)
-    warnings = [warning for warning, _ in expanded if warning]
+    warnings = [warning.replace(ref.raw, _chip_label(ref)) for ref, (warning, _) in zip(refs, expanded) if warning]
     warnings.extend(
-        f"{ref.raw}: not expanded (maximum {_MAX_EXPANDED_REFERENCES} @-references per message)"
+        f"{_chip_label(ref)}: not expanded (maximum {_MAX_EXPANDED_REFERENCES} @-references per message)"
         for ref in refs[_MAX_EXPANDED_REFERENCES:]
     )
     blocks = [block for _, block in expanded if block]
@@ -336,7 +355,7 @@ async def preprocess_context_references_async(
     # The `@file:`/`@folder:` tokens stay where the user typed them: the token IS the
     # reference (clients render it as an inline chip); stripping it left a hole in the
     # sentence and forced the desktop to re-derive refs from the attached block.
-    final = message
+    final = render_reference_chips(message, refs)
     if warnings:
         final = f"{final}\n\n--- Context Warnings ---\n" + "\n".join(f"- {warning}" for warning in warnings)
     if blocks:
@@ -484,7 +503,8 @@ def _format_file_reference(ref: ContextReference, path: Path, text: str, max_inl
         # block alone carries the message (same shape as the binary path) — a warning
         # would duplicate it in "--- Context Warnings ---".
         return None, _oversized_text_reference_block(ref, path, text_tokens)
-    return None, f"📄 {ref.raw} ({text_tokens} tokens)\n```{lang}\n{text}\n```"
+    label = ref.raw if _agent_visible_path(path) else _short_file_label(ref)
+    return None, f"📄 {label} ({text_tokens} tokens)\n```{lang}\n{text}\n```"
 
 
 def _run_quiet(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -546,14 +566,15 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
         return f"{ref.raw}: git is not available", None
     # The repository's named clean/smudge/process filters run during `diff` on a stat-dirty file:
     # their commands are emptied, and git is not spawned when they cannot be discovered.
-    env = noninteractive_repo_git_env(cwd)
-    if env is None:
+    guarded = workspace_git(cwd)
+    if guarded is None:
         return f"{ref.raw}: {FILTER_DISCOVERY_FAILED}", None
+    git, env = guarded
     try:
         if own_home is not None:
-            _ensure_git_repo_outside_other_profiles(cwd, env, Path(own_home))
+            _ensure_git_repo_outside_other_profiles(cwd, git, env, Path(own_home))
         # Repo-supplied config/attributes must never execute code (GHSA-7x36-8jrh-v4pw).
-        result = _run_quiet(["git", *harden_git_argv(args)], cwd, 30, env=env)
+        result = _run_quiet([git, *harden_git_argv(args)], cwd, 30, env=env)
     except subprocess.TimeoutExpired:
         return f"{ref.raw}: git command timed out (30s)", None
     if result.returncode != 0:
@@ -586,14 +607,6 @@ async def _default_url_fetcher(url: str) -> str:
     return content
 
 
-def _is_under(path: Path, root: Path) -> bool:
-    try:
-        path.relative_to(root)
-    except ValueError:
-        return False
-    return True
-
-
 # Desktop persists a large plain-text paste as a `.txt` under this Hermes-managed
 # directory (apps/desktop/electron/composer-paste.ts) and attaches it as `@file:`.
 # The chat's cwd is rarely an ancestor of it, so it is the one anchored root the
@@ -621,7 +634,7 @@ def _agent_staged_path(path: Path) -> bool:
     """
     try:
         from terminal_backends.credential_files import get_cache_directory_mounts
-        return any(_is_under(path, Path(entry["host_path"]).expanduser().resolve())
+        return any(is_within(path, Path(entry["host_path"]).expanduser().resolve())
                    for entry in get_cache_directory_mounts())
     except Exception:
         return False
@@ -634,8 +647,8 @@ def _resolve_path(cwd: Path, target: str, *, allowed_root: Path | None = None) -
     resolved = (cwd / Path(os.path.expanduser(target))).resolve()  # `/` keeps an absolute target as-is
     if (
         allowed_root is not None
-        and not _is_under(resolved, allowed_root)
-        and not any(_is_under(resolved, root) for root in _composer_paste_roots())
+        and not is_within(resolved, allowed_root)
+        and not any(is_within(resolved, root) for root in _composer_paste_roots())
         and not _agent_staged_path(resolved)
     ):
         raise ValueError("path is outside the allowed workspace")
@@ -687,12 +700,12 @@ def _ensure_own_profile_path(path: Path, own_home: Path) -> None:
         raise ValueError("path belongs to another Hermes profile and cannot be attached")
 
 
-def _ensure_git_repo_outside_other_profiles(cwd: Path, env: dict, own_home: Path) -> None:
+def _ensure_git_repo_outside_other_profiles(cwd: Path, git: str, env: dict, own_home: Path) -> None:
     """Refuse git output from a repository that holds another profile's home (a dotfiles repo
     tracking ``~/.hermes``, a linked worktree of one, a sibling's own repo): its diffs and commits
     would carry that profile's files. A bare repository or git dir has no work tree to judge."""
     def rev_parse(flag: str) -> Path | None:
-        result = _run_quiet(["git", *harden_git_argv(["rev-parse", flag])], cwd, 30, env=env)
+        result = _run_quiet([git, *harden_git_argv(["rev-parse", flag])], cwd, 30, env=env)
         return (cwd / result.stdout.strip()).resolve() if result.returncode == 0 else None
     common = rev_parse("--git-common-dir")
     if common is None:
@@ -797,30 +810,27 @@ def _iter_visible_entries(path: Path, cwd: Path, limit: int) -> list[Path]:
     return output
 
 
-def _agent_visible_path(path: Path) -> str:
-    # Under a container backend the host path dangles inside the sandbox: translate staged
-    # files to their auto-mounted cache path; fall back to the host path (local backend /
-    # translation failure). Run the idempotent TERMINAL_ENV bridge first so in-process
-    # gateways that never bridged terminal.* config still see the active backend.
+def _agent_visible_path(path: Path) -> str | None:
     try:
-        from tools.terminal_tool import _ensure_terminal_env_bridged
-        _ensure_terminal_env_bridged()
         from terminal_backends.credential_files import to_agent_visible_cache_path
         return to_agent_visible_cache_path(str(path))
     except Exception:
-        return str(path)
+        return None
 
 
 def _on_disk_reference_block(ref: ContextReference, path: Path, descriptor: str, reason: str, guidance: str) -> str:
     """Shared 📎 shape: the file was not inlined, but it IS on disk where the agent's
     tools run — hand the model the path and a nudge instead of a dead-end warning."""
+    visible = _agent_visible_path(path)
+    if visible is None:
+        return f"📎 {_short_file_label(ref)} ({descriptor}) — {reason} File unavailable in this sandbox."
     try:
         size = format_bytes(path.stat().st_size)
     except OSError:
         size = "unknown size"
     return (
         f"📎 {ref.raw} ({descriptor}, {size}) — {reason} "
-        f"It is available on disk at `{_agent_visible_path(path)}`. {guidance}"
+        f"It is available on disk at `{visible}`. {guidance}"
     )
 
 

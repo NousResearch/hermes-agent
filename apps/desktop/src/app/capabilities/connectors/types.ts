@@ -129,6 +129,9 @@ export interface ConnectorCardModel {
   name: string
   offBy?: ConnectorOffBy
   plugin?: string
+  /** The model provider this app signs into (`openai-codex` for ChatGPT): its sign-in and sign-out are the
+   *  Providers page's, and it lists no tools. */
+  provider?: string
   reason?: ConnectorReason
   residency: ConnectorResidency
   slug: string

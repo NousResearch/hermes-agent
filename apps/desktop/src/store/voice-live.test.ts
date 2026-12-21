@@ -233,6 +233,17 @@ describe('voice status per chat owner (#137801)', () => {
       await vi.waitFor(() => expect(reads('alpha')).toHaveLength(before + 1))
       reads('alpha').at(-1)?.resolve(answer('chained'))
 
+      // An ambient composer's action writes with its resolved owner (the active route's agent): the
+      // ambient status that composer reads is re-read too, not only that owner's entry.
+      const ambientReads = () => sent.filter(request => !request.profile)
+      const ambientBefore = ambientReads().length
+      const resolvedWrite = setVoiceChatMode('gpt-live', { connectionId: 'conn-a', profile: 'work' })
+      await vi.waitFor(() => expect(ambientReads()).toHaveLength(ambientBefore + 1))
+      ambientReads().at(-1)?.resolve(answer('gpt-live'))
+      reads('work').at(-1)?.resolve(answer('gpt-live'))
+      await resolvedWrite
+      expect($voiceLiveStatus.get()?.mode).toBe('gpt-live')
+
       // A retained action (a notice button, a pending start) runs only while its composer is
       // mounted and still resolves to the agent it was made for, ambient and profile-only too.
       const ran: string[] = []

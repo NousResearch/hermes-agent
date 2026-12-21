@@ -15,6 +15,7 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from email.utils import parseaddr
@@ -318,6 +319,59 @@ def state_keys(prefix: str) -> list[str]:
 def delete_state(key: str) -> None:
     with _transaction() as conn:
         conn.execute("DELETE FROM awareness_state WHERE key=?", (key,))
+
+
+EVENT_STARTS_KEEP = 2000  # events per account whose last seen start is kept (upcoming ones only)
+
+
+def event_starts_key(account: str) -> str:
+    """The awareness_state key of an account's last seen start per calendar event."""
+    return f"event_starts:{account}"
+
+
+def event_moves(account: str, starts: Mapping[str, Optional[str]], now_iso: str) -> dict[str, str]:
+    """Record each event's start as last seen (``None``: cancelled, forgotten) and return, for each
+    event whose start Hermes had already seen and that now differs, the start it had before. Read and
+    written in one transaction, so a push and a pull of the same change never lose an update. Only
+    upcoming events are kept (a day of slack), at most ``EVENT_STARTS_KEEP``: an event never seen
+    before, or forgotten, has no earlier start, and none is guessed."""
+    key = event_starts_key(account)
+    moves: dict[str, str] = {}
+    with _transaction() as conn:
+        row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone()
+        try:
+            known = json.loads(row["value"]) if row else {}
+        except (TypeError, ValueError):
+            known = {}
+        known = known if isinstance(known, dict) else {}
+        for event_id, start in starts.items():
+            before = known.get(event_id)
+            if start is None:
+                known.pop(event_id, None)
+                continue
+            if isinstance(before, str) and before and before != start:
+                moves[event_id] = before
+            known[event_id] = start
+        horizon = _day_before(now_iso)
+        kept = {k: v for k, v in known.items() if isinstance(v, str) and _start_after(v, horizon)}
+        kept = dict(sorted(kept.items(), key=lambda kv: kv[1])[:EVENT_STARTS_KEEP])
+        conn.execute("INSERT OR REPLACE INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)",
+                     (key, json.dumps(kept, sort_keys=True), now_iso))
+    return moves
+
+
+def _day_before(now_iso: str) -> datetime:
+    return datetime.fromisoformat(now_iso) - timedelta(days=1)
+
+
+def _start_after(start: str, horizon: datetime) -> bool:
+    try:
+        when = datetime.fromisoformat(start)
+    except ValueError:
+        return False
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=horizon.tzinfo)
+    return when >= horizon
 
 
 def resume_key(account: str) -> str:
@@ -699,8 +753,9 @@ def retire_account(account: str) -> int:
         # Its place in the feed too: watching it again starts from a fresh baseline, never from where
         # an earlier watch left off (whatever arrived while it was not watched is not the user's to see).
         conn.execute("DELETE FROM awareness_cursors WHERE account=?", (account,))
-        conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?, ?)",
-                     ("read_ok:" + account, "no_feed:" + account, "checkin_through:" + account))
+        conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?, ?, ?)",
+                     ("read_ok:" + account, "no_feed:" + account, "checkin_through:" + account,
+                      event_starts_key(account)))
         # Its evidence too, without deleting the events the day's counts and costs are summed from.
         now = _hermes_now().isoformat()
         conn.execute("INSERT OR REPLACE INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)",

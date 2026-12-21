@@ -20,7 +20,7 @@ from typing import Any, Callable, Mapping, Optional
 
 from awareness.consent import WatchAccount, watched_accounts
 from awareness.filters import FILTERS, TickContext
-from awareness.pull import WatcherBroken, account_reader, item_key, summarize
+from awareness.pull import WatcherBroken, account_reader, event_moves_in, item_key, summarize, with_move
 from awareness.queue import (Change, ChangeSource, advance_cursor, claim_interval, commit_tick, delete_state, read_cursor,
                              read_state, state_keys, write_state)
 from awareness.watchers import DEFINITIONS, path_get
@@ -436,6 +436,9 @@ def _commit(events: list[dict[str, Any]], running: frozenset[str]) -> int:
         if item is None or item_id is None:
             continue
         summary = summarize(definition, item)
+        if app == "googlecalendar":
+            # The pushed revision is the full event: where it was when last seen, as the pull says.
+            summary = with_move(summary, item, event_moves_in(key, [item], now))
         if "dmarc_pass" in definition.summary and not summary.get("dmarc_pass"):
             # No DMARC pass in the pushed shape (Gmail's push carries no Authentication-Results):
             # queued now, the item would be triaged without the verdict an important sender needs,

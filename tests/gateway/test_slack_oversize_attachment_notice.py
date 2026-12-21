@@ -64,6 +64,7 @@ async def test_a_failed_attachments_name_carries_no_reference(adapter):
 @pytest.mark.parametrize("mimetype, name, size, outcome", [
     ("image/png", "big.png", 4096, "skipped"),
     ("video/mp4", "clip.mp4", 4096, "skipped"),
+    ("audio/mpeg", "memo.mp3", 4096, "skipped"),
     ("application/pdf", "doc.pdf", 4096, "skipped"),  # under Slack's 20 MB, over the media cap
     ("image/png", "edge.png", 1024, "downloaded"),
     ("video/mp4", "liar.mp4", 512, "stream_cap"),  # understated size: the streaming cap stops it
@@ -79,7 +80,7 @@ async def test_file_over_the_media_cap_is_skipped_before_download_and_named(
         "files": [{"mimetype": mimetype, "name": name, "size": size,
                    "url_private_download": f"https://files.slack.com/{name}"}],
     }
-    capped = ValueError("Inbound attachment payload is too large (1536 bytes > 1024 bytes)")
+    capped = _slack_mod._SlackFileTooLarge(ValueError("payload is too large"), 1024)
     effect = {"side_effect": capped} if outcome == "stream_cap" else {"return_value": b"x" * size}
     with patch.object(adapter, "_download_slack_file_bytes", new_callable=AsyncMock, **effect) as dl, \
             patch.object(adapter, "_download_slack_file", new_callable=AsyncMock,

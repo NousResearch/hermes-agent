@@ -143,3 +143,65 @@ def test_async_teardown_finishes_setup_tasks_before_disposing_services():
     assert cleaned == [(True, "ok")] and not directory.exists()
     with pytest.raises(RuntimeError, match="disposed"):
         fake.state.get("cleaned")
+
+
+def test_async_teardown_runs_cleanup_callbacks_before_waiting_for_tasks():
+    plugin = Plugin()
+    cleaned = []
+
+    async def exercise():
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def work():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await release.wait()
+                cleaned.append("finished")
+
+        @plugin.setup
+        def start(ctx):
+            ctx.spawn(work())
+            ctx.on_cleanup(release.set)
+
+        async with asyncio.timeout(5):
+            async with TestHost(plugin) as host:
+                await started.wait()
+        assert host.disposed and release.is_set()
+
+    asyncio.run(exercise())
+    assert cleaned == ["finished"]
+
+
+def test_async_teardown_refuses_new_setup_tasks():
+    plugin = Plugin()
+    seen = []
+
+    async def exercise():
+        started = asyncio.Event()
+
+        async def child():
+            seen.append("child ran")
+
+        async def parent(ctx):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                late = child()
+                with pytest.raises(RuntimeError, match="closing"):
+                    ctx.spawn(late)
+                seen.append((late.cr_frame, ctx.services.state.get("missing")))
+
+        @plugin.setup
+        def start(ctx):
+            ctx.spawn(parent(ctx))
+
+        async with TestHost(plugin) as host:
+            await started.wait()
+        await host.aclose()
+        host.dispose()
+
+    asyncio.run(exercise())
+    assert seen == [(None, None)]  # A closed coroutine has no frame, and the services were still live.

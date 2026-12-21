@@ -334,10 +334,14 @@ class PluginRouteDispatcher:
     def mount(self, route: "ApiRoute") -> None:
         """Add ``route``, replacing its method and path's previous owner and dropping retired routes.
         A path aiohttp rejects raises here and leaves the table unchanged."""
+        self._rebuild(route)
+
+    def _rebuild(self, extra: "ApiRoute | None" = None) -> None:
         from aiohttp import web
 
         table = {(item.method, item.path): item for item in self._served.values() if item.active}
-        table[route.method, route.path] = route
+        if extra is not None:
+            table[extra.method, extra.path] = extra
         router = web.UrlDispatcher()
         served = {router.add_route(item.method, item.path, self.dispatch): item for item in table.values()}
         self._router, self._served = router, served
@@ -348,6 +352,8 @@ class PluginRouteDispatcher:
         refusal = self.adapter._check_auth(request)
         if refusal is not None:
             return refusal
+        if any(not item.active for item in self._served.values()):
+            self._rebuild()  # Method negotiation must not advertise a retired route.
         served = self._served
         match = await self._router.resolve(request)
         if isinstance(match.http_exception, web.HTTPMethodNotAllowed):

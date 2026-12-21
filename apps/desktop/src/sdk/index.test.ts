@@ -537,7 +537,9 @@ describe('host.openWorkspace plugin caption frame', () => {
     try {
       const vetoPane = registry.getArea('panes').find(pane => pane.id === 'plugin-workspace:veto-probe')
       const tabbedPane = registry.getArea('panes').find(pane => pane.id === 'plugin-workspace:tabbed-probe')
-      const vetoTree = vetoPane?.render?.() as { props?: { 'data-plugin-page'?: string; children?: { props?: { className?: string; children?: unknown } } } }
+      const vetoTree = vetoPane?.render?.() as {
+        props?: { 'data-plugin-page'?: string; children?: { props?: { className?: string; children?: unknown } } }
+      }
 
       expect(vetoTree?.props?.['data-plugin-page']).toBe('')
       expect(vetoTree?.props?.children?.props?.className).toContain('relative')

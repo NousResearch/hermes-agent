@@ -61,7 +61,9 @@ describe('stylesheets', () => {
 
     const offenders = stylesheets(src).flatMap(file => {
       const css = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-      const selectors = css.match(/(?:^|[},])\s*(?::root|html)(?:\[[^\]]*\]|\.[\w-]+|:not\((?:[^()]|\([^()]*\))*\))*:has\(/gm)
+      const selectors = css.match(
+        /(?:^|[},])\s*(?::root|html)(?:\[[^\]]*\]|\.[\w-]+|:not\((?:[^()]|\([^()]*\))*\))*:has\(/gm
+      )
 
       return selectors ? [`${file.slice(src.length + 1)} (${selectors.length})`] : []
     })

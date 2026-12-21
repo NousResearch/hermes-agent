@@ -81,21 +81,24 @@ afterEach(() => {
 
 it('a finished answer the voice never started reading is offered once more, and never a third time', async () => {
   let reply: null | VoiceReply = null
-  const hook = renderHook(({ busy }) =>
-    useVoiceLiveConversation({
-      busy,
-      consumePendingResponse: () => {
-        reply = null
-      },
-      enabled: true,
-      onSubmit: vi.fn(),
-      pendingResponse: () => reply,
-      seedHistory: () => []
-    }), { initialProps: { busy: false } }
+  const hook = renderHook(
+    ({ busy }) =>
+      useVoiceLiveConversation({
+        busy,
+        consumePendingResponse: () => {
+          reply = null
+        },
+        enabled: true,
+        onSubmit: vi.fn(),
+        pendingResponse: () => reply,
+        seedHistory: () => []
+      }),
+    { initialProps: { busy: false } }
   )
-  const wait = (ms: number) => act(async () => {
-    await vi.advanceTimersByTimeAsync(ms)
-  })
+  const wait = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
 
   await act(async () => {
     await hook.result.current.start()
@@ -113,9 +116,21 @@ it('a finished answer the voice never started reading is offered once more, and 
   expect(session.speak.mock.calls.filter(([id]) => id === 'd1')).toHaveLength(1)
 
   // The transport gave up on that reading: the voice produced nothing for it.
-  act(() => handlers.onSpeechUnheard?.(idOf(session.speak, 'Lisbon is 14 degrees and clear.'), 'd1', 'Lisbon is 14 degrees and clear.'))
+  act(() =>
+    handlers.onSpeechUnheard?.(
+      idOf(session.speak, 'Lisbon is 14 degrees and clear.'),
+      'd1',
+      'Lisbon is 14 degrees and clear.'
+    )
+  )
   await wait(400)
-  act(() => handlers.onSpeechUnheard?.(idOf(session.speak, 'Lisbon is 14 degrees and clear.'), 'd1', 'Lisbon is 14 degrees and clear.'))
+  act(() =>
+    handlers.onSpeechUnheard?.(
+      idOf(session.speak, 'Lisbon is 14 degrees and clear.'),
+      'd1',
+      'Lisbon is 14 degrees and clear.'
+    )
+  )
   await wait(2_000)
 
   expect(session.speak.mock.calls.filter(([id]) => id === 'd1')).toEqual([
@@ -139,7 +154,13 @@ it('a finished answer the voice never started reading is offered once more, and 
   act(() => handlers.onSpeakingChange?.(false))
   reply = voiceReply(true, ['a2', 'Yes. It is open. Yes. Doors at nine. More'])
   await wait(400)
-  act(() => handlers.onSpeechUnheard?.(idOf(session.speak, 'It is open. Yes. Doors at nine.'), 'd2', 'It is open. Yes. Doors at nine.'))
+  act(() =>
+    handlers.onSpeechUnheard?.(
+      idOf(session.speak, 'It is open. Yes. Doors at nine.'),
+      'd2',
+      'It is open. Yes. Doors at nine.'
+    )
+  )
   await wait(2_000)
 
   expect(session.speak.mock.calls.filter(([id]) => id === 'd2')).toEqual([
@@ -179,22 +200,25 @@ async function mountCall() {
   // it as confirmation would be caught discarding a reply that a refused Stop restores.
   const stop = { pending: false }
   const onSubmit = vi.fn()
-  const hook = renderHook(({ busy }) =>
-    useVoiceLiveConversation({
-      busy,
-      consumePendingResponse: () => {
-        state.reply = null
-      },
-      enabled: true,
-      onSubmit,
-      pendingResponse: () => state.reply,
-      ...({ stopPending: () => stop.pending } as object),
-      seedHistory: () => []
-    }), { initialProps: { busy: false } }
+  const hook = renderHook(
+    ({ busy }) =>
+      useVoiceLiveConversation({
+        busy,
+        consumePendingResponse: () => {
+          state.reply = null
+        },
+        enabled: true,
+        onSubmit,
+        pendingResponse: () => state.reply,
+        ...({ stopPending: () => stop.pending } as object),
+        seedHistory: () => []
+      }),
+    { initialProps: { busy: false } }
   )
-  const wait = (ms: number) => act(async () => {
-    await vi.advanceTimersByTimeAsync(ms)
-  })
+  const wait = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
 
   await act(async () => {
     await hook.result.current.start()
@@ -249,7 +273,10 @@ it('a retry waiting for quiet is dropped once the original reading starts late, 
   await wait(1_000)
   act(() => handlers.onSpeakingChange?.(false))
   await wait(4_000)
-  expect(said('d3')).toEqual([['d3', oslo], ['d3', oslo]])
+  expect(said('d3')).toEqual([
+    ['d3', oslo],
+    ['d3', oslo]
+  ])
 
   // Still streaming: the reading timed out, then starts late before the retry goes out (nothing
   // else of the reply was queued behind it), so its sentence is not handed over a second time.
@@ -276,7 +303,10 @@ it('a retry waiting for quiet is dropped once the original reading starts late, 
     handlers.onTranscript?.({ endMs: 63, speaker: 'assistant', startMs: 62, text: ' ' })
   })
   await wait(2_000)
-  expect(said('d5')).toEqual([['d5', kyiv], ['d5', kyiv]])
+  expect(said('d5')).toEqual([
+    ['d5', kyiv],
+    ['d5', kyiv]
+  ])
 
   act(() => {
     void handlers.onDelegation('d6', [{ endMs: 71, speaker: 'user', startMs: 70, text: 'and Riga?' }])
@@ -290,7 +320,10 @@ it('a retry waiting for quiet is dropped once the original reading starts late, 
     handlers.onTranscript?.({ endMs: 73, speaker: 'assistant', startMs: 72, text: ' ' })
   })
   await wait(2_000)
-  expect(said('d6')).toEqual([['d6', 'Riga is 4 degrees.'], ['d6', 'Riga is 4 degrees.']])
+  expect(said('d6')).toEqual([
+    ['d6', 'Riga is 4 degrees.'],
+    ['d6', 'Riga is 4 degrees.']
+  ])
 })
 
 it('every hand-off gets its own retry, and the next request hears of every sentence not heard', async () => {
@@ -306,7 +339,12 @@ it('every hand-off gets its own retry, and the next request hears of every sente
   act(() => handlers.onSpeechUnheard?.(idOf(session.speak, rome), 'd1', rome))
   await wait(1_000)
 
-  expect(said('d1')).toEqual([['d1', lisbon], ['d1', lisbon], ['d1', rome], ['d1', rome]])
+  expect(said('d1')).toEqual([
+    ['d1', lisbon],
+    ['d1', lisbon],
+    ['d1', rome],
+    ['d1', rome]
+  ])
 
   // Two readings of one streaming reply time out, one after the other: each gets its retry.
   act(() => {
@@ -337,7 +375,9 @@ it('every hand-off gets its own retry, and the next request hears of every sente
   state.reply = voiceReply(false, ['a-20', 'First sentence. Second sentence. Third sentence. Fourth sentence. Last'])
   hook.rerender({ busy: false })
   act(() => {
-    void handlers.onDelegation('d3', [{ endMs: 31, speaker: 'user', startMs: 30, text: 'Also tell me if any are urgent.' }])
+    void handlers.onDelegation('d3', [
+      { endMs: 31, speaker: 'user', startMs: 30, text: 'Also tell me if any are urgent.' }
+    ])
   })
   await wait(400)
 

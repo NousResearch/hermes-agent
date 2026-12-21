@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 
@@ -29,8 +30,11 @@ it('renders the resolved browser binding in the first-run tip, tooltips and sett
   window.document.body.append(anchor)
   $shellChoice.set(true)
 
+  // The shortcuts page now carries the send-behaviour panel, which reads config
+  // through react-query.
   const view = render(
-    <I18nProvider configClient={null} initialLocale="en">
+    <QueryClientProvider client={new QueryClient()}>
+      <I18nProvider configClient={null} initialLocale="en">
       <TipBubble anchor={anchor} keybind={tip.keybind} onClose={() => {}} side="right" text="Start a new session" />
       <div data-testid="shortcut-labels">
         <TipKeybindLabel actionId="session.new" />
@@ -40,7 +44,8 @@ it('renders the resolved browser binding in the first-run tip, tooltips and sett
       <div data-testid="settings">
         <KeybindSettings subpage="shortcuts" />
       </div>
-    </I18nProvider>
+      </I18nProvider>
+    </QueryClientProvider>
   )
 
   const status = () => view.getByRole('status').textContent

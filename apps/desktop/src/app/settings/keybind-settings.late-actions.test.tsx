@@ -6,6 +6,7 @@
  * Compiler memoized the list without the subscription as an input. Uses the
  * real registry + hook under the compiler-enabled vitest ui project.
  */
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -24,9 +25,11 @@ afterEach(() => {
 describe('KeybindSettings late-contributed actions', () => {
   it('lists an action whose keybind registers after mount', () => {
     render(
-      <I18nProvider configClient={null} initialLocale="en">
-        <KeybindSettings />
-      </I18nProvider>
+      <QueryClientProvider client={new QueryClient()}>
+        <I18nProvider configClient={null} initialLocale="en">
+          <KeybindSettings />
+        </I18nProvider>
+      </QueryClientProvider>
     )
     expect(screen.queryByText('Late Plugin Action')).toBeNull()
 

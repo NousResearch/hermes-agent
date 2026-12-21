@@ -34,6 +34,9 @@ const COMPARED_FIELDS = [
   'scheduledReport',
   'asyncResult',
   'asyncResultKind',
+  // A steer row paints inline rather than as a prompt: the transcript's grouping
+  // reads it, so it is compared.
+  'steer',
   'pluginCard',
   'id',
   'role',

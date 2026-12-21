@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -29,10 +30,14 @@ afterEach(() => {
 })
 
 function renderPage() {
+  // The page now carries the send-behavior section, whose settings read the
+  // gateway config — so the page needs the query client the app provides.
   return render(
-    <I18nProvider configClient={null} initialLocale="en">
-      <KeybindSettings />
-    </I18nProvider>
+    <QueryClientProvider client={new QueryClient()}>
+      <I18nProvider configClient={null} initialLocale="en">
+        <KeybindSettings />
+      </I18nProvider>
+    </QueryClientProvider>
   )
 }
 

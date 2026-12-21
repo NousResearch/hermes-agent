@@ -12,6 +12,7 @@ import {
   KEYBIND_CATEGORIES,
   KEYBIND_PANEL_ACTION,
   KEYBIND_READONLY,
+  readonlyKeybindsFor,
   type KeybindActionMeta,
   type KeybindReadonly
 } from '@/lib/keybinds/actions'
@@ -28,8 +29,10 @@ import {
   resetAllBindings,
   resetBinding
 } from '@/store/keybinds'
+import { $composerSendPrefs } from '@/store/composer-prefs'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { ComposerSendSettings } from './composer-send-settings'
 import { HudModifierSettings } from './hud-modifier-settings'
 import { SettingsBreadcrumbContext, SettingsContent } from './primitives'
 import { ScreenshotSettings } from './screenshot-settings'
@@ -120,6 +123,10 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
   // When searching, categories auto-expand (collapsed state is ignored) and
   // every matching row is drawn, so the folded lists never hide a hit.
   const isSearching = query.trim().length > 0
+  // The composer rows print different keys per send mode, so the map follows
+  // the Send behavior section.
+  const sendPrefs = useStore($composerSendPrefs)
+  const readonlyRows = useMemo(() => readonlyKeybindsFor(sendPrefs), [sendPrefs])
   const searchState = useShortcutSearch({
     actionList,
     includeScreenshot,
@@ -127,6 +134,7 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
     locale,
     needle: query.trim().toLowerCase(),
     primaryActions,
+    readonlyRows,
     redesign,
     t
   })
@@ -168,6 +176,12 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
 
         {isSearching && !searchState.pageHasMatches && <SettingsPageSearchEmpty query={query} />}
 
+        {/* Sending is a property of the keyboard: the controls sit with the keys
+            they change, on a page the Settings rail actually shows. */}
+        <SettingsDisclosure title={k.composerSend.title}>
+          <ComposerSendSettings />
+        </SettingsDisclosure>
+
         {/* Screen capture is an everyday shortcut control; the HUD modifier stays folded as the
             desktop gesture Figma does not draw. A live query shows the control that matched and
             clears that forced state once the query is empty. */}
@@ -205,6 +219,7 @@ interface ShortcutMatch {
 function matchShortcuts(
   actionList: KeybindActionMeta[],
   primaryActions: KeybindActionMeta[],
+  readonlyRows: readonly KeybindReadonly[],
   labels: Record<string, string>,
   needle: string
 ): ShortcutMatch {
@@ -217,7 +232,7 @@ function matchShortcuts(
   const primary = primaryActions.filter((action) =>
     matches(labels[action.id] ?? action.label ?? action.id, action.id)
   )
-  const readonly = KEYBIND_READONLY.filter(shortcut => matches(labels[shortcut.id] ?? shortcut.id, shortcut.id))
+  const readonly = readonlyRows.filter(shortcut => matches(labels[shortcut.id] ?? shortcut.id, shortcut.id))
 
   return { actions, primary, readonly }
 }
@@ -253,6 +268,7 @@ function useShortcutSearch({
   locale,
   needle,
   primaryActions,
+  readonlyRows,
   redesign,
   t
 }: {
@@ -262,10 +278,11 @@ function useShortcutSearch({
   locale: string
   needle: string
   primaryActions: KeybindActionMeta[]
+  readonlyRows: readonly KeybindReadonly[]
   redesign: boolean
   t: Translations
 }) {
-  const matched = matchShortcuts(actionList, primaryActions, t.keybinds.actions, needle)
+  const matched = matchShortcuts(actionList, primaryActions, readonlyRows, t.keybinds.actions, needle)
   const gestureTargets = useMemo(
     () => settingSearchTargets(t, redesign, locale).filter(target => target.view === 'keybinds'),
     [locale, redesign, t]
@@ -289,7 +306,7 @@ function useShortcutSearch({
     showHud: showHud && (!isSearching || gesture.hud),
     visible: isSearching
       ? matched
-      : { actions: actionList, primary: primaryActions, readonly: KEYBIND_READONLY }
+      : { actions: actionList, primary: primaryActions, readonly: readonlyRows }
   }
 }
 

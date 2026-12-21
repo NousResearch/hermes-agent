@@ -734,7 +734,55 @@ export const en: Translations = {
       'composer.help': 'Quick help',
       'composer.history': 'Cycle popover / history',
       'composer.cancel': 'Close popover · cancel run'
-    }
+    },
+        composerSend: {
+          title: 'Enter and sending',
+          description: 'Keep a stray Enter from sending, and choose every other way a draft can be sent.',
+          gateLabel: 'Keep a bare Enter from sending',
+          gateDescription: 'Prevent accidental send. A lone press never commits, however often you hit it.',
+          newlineLabel: 'A bare Enter starts a new line',
+          newlineDescription: 'Off means the press does nothing at all, and only the gestures below send.',
+          gesturesTitle: 'Other ways to send',
+          gesturesDisabled: 'Available once a bare Enter stops sending.',
+          gestureDoubleTap: 'Double tap',
+          gesturePause: 'Send on a bare Enter after a delay',
+          gestureHold: 'Press and hold',
+          gestureIdle: 'Send when I stop typing',
+          gestureDoubleTapDesc: 'Enter twice in quick succession sends.',
+          gesturePauseDesc: 'Ungates the bare Enter: a single press sends once you have stopped typing for a moment.',
+          gestureHoldDesc: 'Keep the key down and the press sends.',
+          gestureIdleDesc: 'Sends on its own if you stop typing. Always waits for the grace window first, so Esc can take it back.',
+          gestureSteer: 'Shift+Enter twice steers',
+          gestureSteerDesc: 'A double-pressed Shift+Enter steers a live turn instead of breaking the line. Off keeps Shift+Enter a plain newline.',
+          doubleTapTitle: 'Double-tap window',
+          doubleTapDescription: 'How fast the two Enter presses have to land to count as a send.',
+          doubleTapUnit: 'ms',
+          holdMsTitle: 'Hold time',
+          holdMsDescription: 'How long Enter has to stay down before it counts as a send.',
+          holdMsUnit: 'ms',
+          idleMsTitle: 'Idle time',
+          idleMsDescription: 'How long the composer waits, untouched, before sending on its own.',
+          idleMsUnit: 'ms',
+          typingIdleTitle: 'Typing pause',
+          typingIdleDescription: 'How long you have to stop typing before a single Enter sends.',
+          typingIdleUnit: 'ms',
+          graceTitle: 'Wait before sending',
+          graceDescription:
+            'Sends you pick here wait a moment before they go, so Esc can take them back. A send the composer starts on its own always waits. A modifier chord never does: you cannot hit it by accident.',
+          gracePopoverHint: 'Which sends should wait?',
+          gracePressHint: 'While a send is waiting',
+          gracePressCommit: 'Pressing Enter sends it now',
+          graceReasonEnter: 'A bare Enter',
+          graceReasonDoubleTap: 'A double tap',
+          graceReasonPause: 'The pause send',
+          graceReasonHold: 'The long press',
+          graceNone: 'None',
+          graceAll: 'All',
+          graceSome: (count: string, total: string) => `${count} of ${total}`,
+          graceMsTitle: 'Hold duration',
+          graceMsDescription: 'How long a held send waits before it goes.',
+          graceMsUnit: 'ms',
+          fileHint: path => `Saved in ${path} — edit that file for exact values.`}
   },
 
   findInPage: {
@@ -3888,7 +3936,15 @@ export const en: Translations = {
         description: 'Walk through how the selected code works and link to the key files.',
         text: 'Please explain how this works and point me to the key files.'
       }
-    }
+    },
+    placeholderSendNewline: 'Enter starts a new line',
+    placeholderSendDoubleTap: 'tap Enter twice to send',
+    placeholderSendChord: (chord: string) => `${chord} sends`,
+    placeholderSendEnterSends: 'Enter sends',
+    placeholderSendHold: 'hold Enter to send',
+    placeholderSendIdle: 'and it sends if you stop typing',
+    placeholderSendPause: 'Enter after a pause sends',
+    sendHold: 'Sending… Esc to cancel',
   },
 
   statusStack: {

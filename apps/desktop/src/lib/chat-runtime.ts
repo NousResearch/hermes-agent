@@ -516,6 +516,9 @@ function submissionMeta(message: ChatMessage): { submissionId?: string; voiceAsi
   }
 }
 
+/** The steer flag the transcript groups on, carried to `metadata.custom`. */
+const steerMeta = (steer: true | undefined) => (steer ? { steer } : {})
+
 /** The prompt row's runtime shape: its text parts, attachments, reactions and send identity. */
 function userRuntimeMessage(
   message: ChatMessage,
@@ -559,6 +562,7 @@ function systemRuntimeMessage(
         ...timelineMeta,
         ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
         ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
+        ...steerMeta(message.steer),
         ...(message.scheduledReport ? { scheduledReport: message.scheduledReport } : {}),
         ...pluginCardMeta(message),
         ...contentRefusedMeta(message),

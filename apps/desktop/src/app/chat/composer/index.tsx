@@ -54,7 +54,7 @@ import { useTheme } from '@/themes'
 import { type ChatConnectionStatus, composerConnectionUnusable } from '../connection-status'
 
 import { deriveBusySubmitState } from './busy-submit-state'
-import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner } from './chat-bar-parts'
+import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner, SendHoldCue } from './chat-bar-parts'
 import { ComposerCodingStatus } from './coding-status'
 import { useCompactControlsSheet } from './compact-controls-sheet'
 import { ComposerTopSlot } from './composer-top-slot'
@@ -72,6 +72,7 @@ import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls } from './controls'
 import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
+import { onMultilineEnter, submitOnModEnter, submitOnPlainEnter } from './enter-wiring'
 import { escapeHaltsTurn } from './escape-halts-turn'
 import { markActiveComposer } from './focus'
 import { HelpHint } from './help-hint'
@@ -91,6 +92,7 @@ import { useComposerPlaceholder } from './hooks/use-composer-placeholder'
 import { useComposerPopout } from './hooks/use-composer-popout'
 import { useComposerQueue } from './hooks/use-composer-queue'
 import { useComposerScreenshot } from './hooks/use-composer-screenshot'
+import { useComposerSendGestures } from './hooks/use-composer-send-gestures'
 import { useComposerSubmit } from './hooks/use-composer-submit'
 import { triggerKeyUpHandler, useComposerTrigger } from './hooks/use-composer-trigger'
 import { useComposerUndo } from './hooks/use-composer-undo'
@@ -472,6 +474,12 @@ function activePausedReply(replyPaused: boolean, sessionLoading: boolean): boole
 
 // health: allow CC -- HADESK-378: the classic and portal composer bodies are extracted into own modules; the remaining count is the one redesign switch
 // health: allow FUNC_LINES -- HADESK-378: bodies extracted; what stays is the shared state engine plus the two-body branch
+/** Multiline-first Enter (`desktop.composer.enter_sends: false`).
+ *
+ * The policy decides what the press means — the gate, the gestures and the grace
+ * window — and this runs the one effect it names. Kept outside ChatBar so the
+ * component stays inside its length budget.
+ */
 export function ChatBar({
   busy,
   connection,
@@ -614,7 +622,6 @@ export function ChatBar({
   const emoji = useEmojiCompletions()
   const composerAutopredict = useStore($composerAutopredict)
   const historySuggest = useHistorySuggestion({ enabled: composerAutopredict, gateway, profile, sessionId })
-
   const { t } = useI18n()
   const connectionUnusable = composerConnectionUnusable(connection)
   const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(
@@ -885,6 +892,7 @@ export function ChatBar({
       return
     }
 
+    gestures.noteEditorInput(!(event.currentTarget.textContent ?? '').trim())
     scheduleFlushEditorToDraft(event.currentTarget)
   }
 
@@ -1048,6 +1056,10 @@ export function ChatBar({
   }
 
   const handleEditorKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key.length === 1 && !event.metaKey && !event.ctrlKey) {
+      gestures.noteCharacterKey()
+    }
+
     // Self-heal a stale composition flag before the guard below reads it.
     // compositionend can be missed (focus jumps, input-source switches, or a
     // programmatic DOM swap mid-preedit abort the composition without the
@@ -1349,68 +1361,47 @@ export function ChatBar({
 
     // Cmd/Ctrl+Enter queues a follow-up while a turn runs. Plain Enter steers
     // a text-only draft, so both live-turn actions stay reachable by keyboard.
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey) {
-      event.preventDefault()
-
-      if (busy && !composerControlsDisabled) {
-        // As with plain Enter, source the just-typed content from the DOM so a
-        // fast keypress cannot queue a stale draft.
-        const editorText = liveComposerDraft(editorRef.current, draftRef.current)
-
-        if (editorText !== draftRef.current) {
-          draftRef.current = editorText
-          setComposerText(editorText)
-        }
-
-        queueDraft()
-      }
-
+    if (submitOnModEnter(event, { busy, disabled, draftRef, editorRef, queueDraft, setComposerText, submitDraft: gestures.confirmGraceSend })) {
       return
     }
 
-    if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault()
+    // Multiline-first (`desktop.composer.enter_sends: false`): the send policy owns
+    // Enter — the gate, the gestures, the steer chord and the grace window.
+    if (
+      onMultilineEnter(event, {
+        attachmentCount: attachments.length,
+        blocked: compacting || !!blockingPrompt || !!queueEdit || !onSteer,
+        busy,
+        disabled,
+        draftRef,
+        editorRef,
+        flushEditorToDraft,
+        gestures,
+        queueDraft,
+        steerDraft,
+        submitDraft
+      })
+    ) {
+      return
+    }
 
-      // Decide from the DOM, not React state. `hasComposerPayload` is derived
-      // from the AUI composer state, which lags the latest keystroke by a
-      // render, so on fast typing / IME the just-typed text isn't in state yet.
-      // Without the live read, a real message typed while prompts are queued
-      // would drain the queue instead of sending. submitDraft() re-syncs and
-      // sends the live editor text.
-      const editorText = liveComposerDraft(editorRef.current, draftRef.current)
-      const hasLivePayload = editorText.trim().length > 0 || attachments.length > 0
-
-      if (blockEnter(hasLivePayload)) {
-        return
-      }
-
-      if (!busy && !hasLivePayload && queuedPrompts.length > 0) {
-        void drainNextQueued()
-
-        return
-      }
-
-      // Empty Enter while busy. With prompts queued this is the double-send:
-      // the first Enter put the words in the queue, a second delivers them
-      // now — steered into the live turn when a steer can carry them, else
-      // promote + interrupt + drain on settle — mirroring the idle empty-Enter
-      // drain above. With nothing queued it stays a no-op — interrupting is
-      // explicit (Stop/Esc), never a stray Enter after sending. Gate on the live
-      // DOM payload (not the render-lagged composer state) so a message typed
-      // fast / via IME while busy still reaches submitDraft() and gets queued
-      // instead of being mistaken for an empty Enter.
-      if (busy && !hasLivePayload) {
-        const head = queuedPrompts.find(entry => entry.id !== queueEdit?.entryId)
-
-        if (head) {
-          void deliverQueuedNow(head.id)
-        }
-
-        return
-      }
-
-      submitDraft()
-
+    if (
+      submitOnPlainEnter(event, {
+        attachmentsCount: attachments.length,
+        blockPendingPaste,
+        busy,
+        deliverQueuedNow,
+        disabled,
+        draftRef,
+        drainNextQueued,
+        editorRef,
+        queueEditId: queueEdit?.entryId,
+        queuedPrompts,
+        replyPaused,
+        sessionLoading,
+        submitDraft
+      })
+    ) {
       return
     }
 
@@ -1430,7 +1421,7 @@ export function ChatBar({
   }
 
   const handleEditorKeyUp = triggerKeyUpHandler(triggerKeyConsumedRef, refreshTrigger)
-
+  const gestures = useComposerSendGestures({ busy, editorRef, keyUpBase: handleEditorKeyUp, ownerKey: activeQueueSessionKey, submitDraft })
   const {
     cancelDictation,
     cancelVoicePending,
@@ -1616,13 +1607,14 @@ export function ChatBar({
         dir={textDirection}
         onBeforeInput={handleEditorBeforeInput}
         {...blurCompositionHandlers}
+        onBlur={() => gestures.cancelPress()}
         onCut={handleCut}
         onDragOver={handleInputDragOver}
         onDrop={handleInputDrop}
         onFocus={() => markActiveComposer(scope.target)}
         onInput={handleEditorInput}
         onKeyDown={promptSuggestion.withKeys(handleEditorKeyDown)}
-        onKeyUp={handleEditorKeyUp}
+        onKeyUp={gestures.handleEditorKeyUp}
         onMouseUp={refreshTrigger}
         onPaste={handlePaste}
         ref={attachEditor}
@@ -1645,6 +1637,7 @@ export function ChatBar({
   return (
     <>
       <ComposerDockGlow dockProximity={dockProximity} dragging={dragging} poppedOut={poppedOut} />
+      <SendHoldCue grace={gestures.sendGrace} label={t.composer.sendHold} />
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
         {/* Dock column: owns the composer's POSITION and stacks, bottom-up,
             [micro actions] · [status stack] · [composer] · [underside].

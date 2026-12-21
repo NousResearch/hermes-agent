@@ -571,22 +571,32 @@ class CLIStreamMixin:
         # Partial lines are emitted ONLY at real newlines, so a completed row is word-wrapped whole
         # (display.answer_wrap: word, see _emit_stream_line) or, with "terminal", left for the
         # terminal to soft-wrap. For TTFT perception, mirror the unfinished line's tail into the
-        # status-bar spinner from its first token, and paint that first preview at once (the
-        # repaint throttle would hold it up to 0.25 s).
-        if (
+        # status-bar spinner from its first token, and paint a segment's first preview at once (the
+        # repaint throttle would hold it up to 0.25 s). A preview that no longer applies (its line
+        # printed, a table now buffering) is cleared.
+        if not (
             self._stream_buf.strip()
             and not self._in_stream_table
             and not self._stream_buf.lstrip().startswith("|")):
-            preview = self._stream_buf[-int(_STREAM_PARTIAL_PREVIEW_LEN):]
-            cut = preview.find(" ")
-            if len(self._stream_buf) > len(preview) and 0 < cut < len(preview) - 1:
-                preview = preview[cut + 1:]  # drop the word the window cut in half
-            try:
-                first = not str(getattr(self, "_spinner_text", "") or "").startswith("…")
-                self._spinner_text = f"… {preview.lstrip()}"
-                self._invalidate(min_interval=0.0 if first else 0.25)
-            except Exception:
-                pass
+            self._clear_stream_preview()
+            return
+        preview = self._stream_buf[-int(_STREAM_PARTIAL_PREVIEW_LEN):]
+        cut = preview.find(" ")
+        split_word = len(self._stream_buf) > len(preview) and not self._stream_buf[-len(preview) - 1].isspace()
+        if split_word and 0 < cut < len(preview) - 1:
+            preview = preview[cut + 1:]  # drop the word the window cut in half
+        first = not getattr(self, "_stream_preview_painted", False)
+        self._spinner_text = self._stream_preview = f"… {preview.lstrip()}"
+        self._stream_preview_painted = True
+        self._invalidate(min_interval=0.0 if first else 0.25)  # ty: ignore[missing-attribute]
+
+    def _clear_stream_preview(self) -> None:
+        """Drop the partial-line preview from the spinner, only if it is still the text this mixin set."""
+        owned = getattr(self, "_stream_preview", None)
+        self._stream_preview = None
+        if owned and getattr(self, "_spinner_text", None) == owned:
+            self._spinner_text = ""
+            self._invalidate()  # ty: ignore[missing-attribute]
 
     def _flush_stream(self) -> None:
         """Emit any remaining partial line from the stream buffer and close the box."""
@@ -614,6 +624,7 @@ class CLIStreamMixin:
             line = _strip_markdown_syntax(source) if self.final_response_markdown == "strip" else source
             self._emit_stream_line(line, source_row=source)
             self._stream_buf = ""
+        self._clear_stream_preview()
         if self._stream_box_opened and getattr(self, "_stream_box_live", False):
             if getattr(self, "_modern_layout", False):
                 from hermes_cli.cli_modern_layout import closing_separator
@@ -641,6 +652,8 @@ class CLIStreamMixin:
         self._stream_table_buf = []
         self._in_stream_table = False
         self._stream_box_live = False
+        self._stream_preview = None  # the spinner text this segment's partial-line preview set
+        self._stream_preview_painted = False  # a segment's first preview skips the repaint throttle
         self._wrap_in_fence = None  # display.answer_wrap: the open ``` fence of this answer, if any
 
     def _slow_command_status(self, command: str) -> str:

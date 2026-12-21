@@ -46,7 +46,8 @@ batch of local tools into one-entry calls before it saves the turn, so each of t
 earn its receipt) on its own; only a batch left whole because it was malformed or over the batch limit
 is refused unrun, and its creates count as proposals with no receipt. The scorer accepts literal
 newlines and tabs in `calls` and entry `arguments` strings just as the runtime does. It also reads
-the outer JSON tolerantly so a proposal still counts even if the runtime rejected it before execution.
+the outer JSON tolerantly. A rejected proposal counts only if its arguments survive in the saved
+result. The scorer cannot recover arguments the runtime already replaced with `{}`.
 
 Per model, over every result file given (one file = one run of the cases it covers):
 

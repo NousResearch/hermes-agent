@@ -181,8 +181,11 @@ def _receipt(content: Any) -> dict:
 
 
 def _loads(text: str) -> Any:
-    """JSON the way the runtime reads tool arguments (``normalize_tool_call_entries``): ``strict=False``,
-    since models leave literal newlines and tabs inside long string values. ``None`` when unparseable."""
+    """Read saved JSON tolerantly, including literal tabs and newlines in strings.
+
+    This matches the runtime for nested arguments but is more permissive for outer JSON.
+    Return ``None`` when unparseable.
+    """
     try:
         return json.loads(text, strict=False)
     except ValueError:

@@ -175,7 +175,7 @@ def _raw_shapes() -> list[str]:
     ]
 
 
-def test_literal_control_characters_parse_like_the_runtime(tmp_path):
+def test_scorer_counts_proposals_with_literal_control_characters(tmp_path):
     from evals.proactive_scheduling.run_case import _retracted
     from session_rules.recovery import normalize_tool_call_entries
 

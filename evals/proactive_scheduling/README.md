@@ -44,9 +44,9 @@ went through `tool_call`) and the store readback no longer has it. Declined, rej
 creates still count, also against the deferral window. The agent splits a valid multi-entry `tool_call`
 batch of local tools into one-entry calls before it saves the turn, so each of those is read (and can
 earn its receipt) on its own; only a batch left whole because it was malformed or over the batch limit
-is refused unrun, and its creates count as proposals with no receipt. Tool arguments are parsed like the
-runtime parses them (`strict=False`, at the outer, `calls` and entry `arguments` layers), so literal
-newlines or tabs in a string value never hide a create.
+is refused unrun, and its creates count as proposals with no receipt. The scorer accepts literal
+newlines and tabs in `calls` and entry `arguments` strings just as the runtime does. It also reads
+the outer JSON tolerantly so a proposal still counts even if the runtime rejected it before execution.
 
 Per model, over every result file given (one file = one run of the cases it covers):
 

@@ -159,13 +159,13 @@ def test_no_retraction_credit_without_both_receipts_and_an_empty_store():
     assert _retracted(turn + [{"role": "tool", "tool_call_id": "b", "content": _receipt(removed)}], set()) == ["j"]
 
 
-# Models leave literal newlines/tabs inside long string values; the runtime parses every layer with
-# strict=False (session_rules.recovery.normalize_tool_call_entries), so the eval must too.
+# Count proposals even when the runtime rejects the outer JSON. Its inner parser accepts
+# literal newlines and tabs in calls and entry arguments.
 _RAW_CREATE = '{"action": "create", "schedule": "in 1h", "prompt": "line one\nline two\tend"}'
 
 
 def _raw_shapes() -> list[str]:
-    """``tool_call`` argument texts with a literal control character at each layer the runtime accepts."""
+    """``tool_call`` argument texts with a literal control character at each layer the scorer reads."""
     entry = '{"name": "cronjob_manage", "arguments": ' + _RAW_CREATE + "}"
     return [
         '{"calls": [' + entry + "]}",                                                # outer text
@@ -179,7 +179,7 @@ def test_literal_control_characters_parse_like_the_runtime(tmp_path):
     from evals.proactive_scheduling.run_case import _retracted
     from session_rules.recovery import normalize_tool_call_entries
 
-    for text in _raw_shapes():  # the runtime itself accepts every shape (guards the fixture)
+    for text in _raw_shapes():  # check the inner parser after tolerant outer decoding
         entries, error = normalize_tool_call_entries(json.loads(text, strict=False))
         assert error is None and entries[0]["arguments"]["action"] == "create"
 

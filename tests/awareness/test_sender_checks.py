@@ -11,7 +11,7 @@ import json
 from datetime import UTC, datetime
 
 from awareness import people
-from awareness.queue import Change, ChangeState, StateChange, Verdict, change_of, commit_tick, set_states
+from awareness.queue import Change, ChangeSource, ChangeState, StateChange, Verdict, change_of, commit_tick, set_states
 
 NOW = datetime(2026, 12, 9, 14, 0, tzinfo=UTC)
 REAL_AUTH = "mx.google.com; dkim=pass; spf=pass; dmarc=pass (p=REJECT) header.from=acme.example"
@@ -211,3 +211,21 @@ def test_a_wake_prints_its_choice_line_once(monkeypatch):
     monkeypatch.setattr(rationing, "plan_wake", lambda pending, **_kw: rationing.WakePlan(wake=tuple(pending)))
     post = pipeline._ration_and_wake(None, "awareness", NOW)
     assert post is not None and post.text.count("Don't interrupt me for Dana Lee") == 1
+
+
+def test_an_unknown_sender_hermes_could_not_confirm_is_flagged_not_reduced_to_a_warning():
+    """Only an impersonation of someone the user knows is reduced to a warning. A stranger whose mail
+    has no passing check (or none at all) is flagged unverified with its raw address, and its content
+    is still the user's to hear (the live drive's wake had dropped what the mail asked)."""
+    from awareness.queue import QueuedChange
+    from awareness.sender_checks import SENDER_RULE, sender_check
+
+    def change(summary):
+        return QueuedChange(account=GMAIL, app="gmail", item_id="x", kind="email", summary=summary, received_at="",
+                            source=ChangeSource.pull, state=ChangeState.new)
+
+    checked = sender_check(change({"from": "Ops Bot <ops@vendor.example>", "dmarc_pass": ""}))
+    unchecked = sender_check(change({"from": "Ops Bot <ops@vendor.example>"}))
+    for line in (checked, unchecked):
+        assert line.startswith("unverified:") and "ops@vendor.example" in line and "not who it says" not in line
+    assert "say what it says" in SENDER_RULE and "pretends to be someone the user knows" in SENDER_RULE

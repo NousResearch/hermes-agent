@@ -203,6 +203,8 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
              ref      TEXT NOT NULL DEFAULT ''
            )""")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_awareness_events_at ON awareness_events(at)")
+    # The model that actually answered (a ``triage_done`` row), never the configured one.
+    add_column_if_missing(conn, "awareness_events", "model", "model TEXT NOT NULL DEFAULT ''")
     conn.execute(
         """CREATE TABLE IF NOT EXISTS awareness_cursors (
              account    TEXT PRIMARY KEY,
@@ -501,11 +503,12 @@ def list_in_states(*states: ChangeState, limit: Optional[int] = None) -> list[Qu
 
 
 def record_event(kind: str, *, account: str = "", items: int = 0, filtered: int = 0, cost_usd: float = 0.0,
-                 ref: str = "") -> None:
+                 ref: str = "", model: str = "") -> None:
     with _transaction() as conn:
-        conn.execute("INSERT INTO awareness_events (at, kind, account, items, filtered, cost_usd, ref) "
-                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                     (_hermes_now().isoformat(), kind, account, int(items), int(filtered), float(cost_usd), ref))
+        conn.execute("INSERT INTO awareness_events (at, kind, account, items, filtered, cost_usd, ref, model) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     (_hermes_now().isoformat(), kind, account, int(items), int(filtered), float(cost_usd), ref,
+                      model))
 
 
 def reserve_call(rows: Sequence[tuple[str, str, int]], ref: str, *, counted_kinds: Sequence[str], limit: int,

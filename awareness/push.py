@@ -150,6 +150,14 @@ _NOT_WATCHED_RETRY: dict[str, Optional[timedelta]] = {
     "connector_not_allowed": None,
 }
 _OFF_RETRY = timedelta(hours=1)  # 404: event push is off on this gateway, or the route is new
+_MAX_NAMED_WAIT = timedelta(hours=1)  # a Retry-After past this is read as this (the Portal names <= 15 min)
+
+
+def _named_wait(exc: Exception) -> Optional[timedelta]:
+    seconds = getattr(exc, "retry_after", None)
+    if not isinstance(seconds, (int, float)) or seconds < 0:
+        return None
+    return min(timedelta(seconds=seconds), _MAX_NAMED_WAIT)
 
 
 def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
@@ -173,18 +181,20 @@ def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
         response = _client().watch_account(account.connection_id, on=True)
     except ToolGatewayError as exc:
         logger.info("awareness: the Portal does not push %s (%s); it is pulled", account.key, exc.code)
+        # The Portal's own Retry-After (409 watch_busy, 504 PROVIDER_TIMEOUT: up to 15 minutes) sets
+        # when the first watcher tick after it asks again; never a wake, and the pull goes on.
+        named = _named_wait(exc)
         if exc.code in _NOT_WATCHED_RETRY:
             wait = _NOT_WATCHED_RETRY[exc.code]
-            named = getattr(exc, "retry_after", None)
             if exc.code == "watch_busy" and named is not None:
-                wait = timedelta(seconds=named)  # the Portal's own Retry-After: the first watcher tick after it
+                wait = named
             write_state(_tried_key(account.key), (now + wait).isoformat() if wait is not None else _NEVER)
         elif isinstance(exc, (GatewayAuthError, GatewayUnavailable)):
             write_state(_tried_key(account.key), (now + _OFF_RETRY).isoformat())
         else:
             # It may have reached the gateway (a timeout, a 5xx): withdrawing must ask it later.
             write_state(_mirrored_key(account.key), _MAYBE)
-            write_state(_tried_key(account.key), (now + _OFF_RETRY).isoformat())
+            write_state(_tried_key(account.key), (now + (named if named is not None else _OFF_RETRY)).isoformat())
         return None
     delete_state(_tried_key(account.key))
     if not response["watched"]:

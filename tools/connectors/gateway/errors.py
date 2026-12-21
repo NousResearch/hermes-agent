@@ -37,6 +37,8 @@ class ToolGatewayError(RuntimeError):
         self.status = status
         self.request_id = request_id
         self.retryable = retryable
+        # Seconds a Retry-After header named, where the parser keeps it (a 409, a 5xx); else None.
+        self.retry_after: Optional[float] = None
 
 
 class GatewayAuthError(ToolGatewayError):
@@ -52,8 +54,6 @@ class IdempotencyConflict(ToolGatewayError):
     tells the account watch route's answers apart (``watch_busy``, ``connection_inactive``,
     ``watch_conflict``, ``watch_unsupported``); ``retry_after`` is the seconds its ``Retry-After``
     header named, else None."""
-
-    retry_after: Optional[float] = None
 
 
 class RateLimited(ToolGatewayError):
@@ -117,7 +117,11 @@ def parse_gateway_error(status: int, body: Any, headers: Optional[Mapping[str, A
         header = (headers or {}).get("Retry-After") if headers else None
         retry_after = float(header) if header not in (None, "") else (retry_after_ms or 1000.0) / 1000.0
         return RateLimited(message, retry_after=retry_after, code=code, status=status, request_id=request_id)
-    return ToolGatewayError(message, retryable=status >= 500, code=code, status=status, request_id=request_id)
+    error = ToolGatewayError(message, retryable=status >= 500, code=code, status=status, request_id=request_id)
+    if status >= 500:
+        # A 5xx may name when to ask again (the watch route's 504 ``PROVIDER_TIMEOUT``).
+        error.retry_after = _retry_after_header(headers)
+    return error
 
 
 SIDE_AGENT_HINT = (

@@ -443,3 +443,34 @@ def test_watch_answers_are_told_apart_and_busy_waits_only_for_its_retry_after(po
         answers["code"] = code
         push.mirror_watch(account, True)
         assert read_state("portal_watch_tried:gmail@conn_1")[0] == "never"
+
+
+def test_a_provider_timeout_is_asked_again_after_its_retry_after_and_owes_a_stop(portal):
+    """504 PROVIDER_TIMEOUT with Retry-After (up to 15 min): the watch may have been set up, so a later
+    stop still asks the Portal to remove it; the next ask waits for the named time; the pull goes on
+    and status never shows push."""
+    from datetime import datetime
+
+    from awareness.queue import read_state
+    from awareness.status import status_report
+
+    real = portal.fake.request
+
+    def put(method, url, **kw):
+        if method == "PUT":
+            response = _Response(504, {"error": {"code": "PROVIDER_TIMEOUT", "message": "vendor timed out"}})
+            response.headers = {"Retry-After": "900"}
+            return response
+        return real(method, url, **kw)
+
+    portal.fake.request = put
+    account = WatchAccount.parse("gmail/work@conn_1")
+    before = push._hermes_now()
+    job, mode = start_watching(account)
+    assert mode is None
+    again = datetime.fromisoformat(read_state("portal_watch_tried:gmail@conn_1")[0])
+    assert 895 <= (again - before).total_seconds() <= 960
+    commit_tick(account.key, [], "10")
+    assert run_watch_job(job, account.key) == (True, "") and "GMAIL_LIST_HISTORY" in portal.pulled
+    assert next(r for r in status_report().accounts if r.account == account.key).push == ""
+    assert push.mirrored_since(account) is None and read_state("portal_watch:gmail@conn_1")[0] == "unconfirmed"

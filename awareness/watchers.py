@@ -66,6 +66,10 @@ class WatcherDefinition:
     # Authentication-Results authserv-ids written by the provider's own receiving servers: only their
     # verdict is kept (a sender can put any Authentication-Results header in their own mail).
     trusted_authserv: tuple[str, ...] = ()
+    # Listing labels that settle an item is dropped exactly as its filter would after the detail read,
+    # so the detail is never read (never one whose detail matters: Gmail's SENT mail says who matters,
+    # and a bulk tab is kept for a reply in a thread, which only the headers show).
+    skip_detail_labels: frozenset[str] = frozenset()
     # A search feed (``{query}`` in the feed args): its query, and whether it takes Slack's
     # ``before:<date>`` modifier, which lets a newest-first backlog resume from the oldest message it
     # read (a timestamp) instead of a page number that deletions shift.
@@ -112,6 +116,7 @@ DEFINITIONS: Mapping[str, WatcherDefinition] = MappingProxyType({
         detail=Call("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"user_id": "me", "message_id": "{id}",
                                                           "format": "full"}),
         detail_unless="messageText",
+        skip_detail_labels=frozenset({"SPAM", "TRASH", "DRAFT"}),
         trusted_authserv=("mx.google.com",),
         item_time=(("internalDate",), ("messageTimestamp",), ("date",)),
         item_id=(_GMAIL_ID,),

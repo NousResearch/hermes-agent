@@ -317,6 +317,15 @@ def summarize(definition: WatcherDefinition, item: Mapping[str, Any]) -> dict[st
     return summary
 
 
+def _settled(definition: WatcherDefinition, item: Mapping[str, Any]) -> bool:
+    """Whether the listing alone already settles that the item is dropped, exactly as it would be after
+    its detail read: a label in ``skip_detail_labels`` (Gmail: spam, trash, a draft). Such an item
+    costs no detail read and none of the tick's detail budget."""
+    labels = item.get("labelIds")
+    return bool(definition.skip_detail_labels) and isinstance(labels, list) and \
+        bool(definition.skip_detail_labels.intersection(str(label) for label in labels))
+
+
 def _with_details(reader: _Reader, definition: WatcherDefinition, account: str, items: list[Mapping[str, Any]],
                   values: Mapping[str, Optional[str]]) -> tuple[list[Mapping[str, Any]], int]:
     """Items with their detail read, and how many leading items were handled: an item already queued
@@ -329,7 +338,7 @@ def _with_details(reader: _Reader, definition: WatcherDefinition, account: str, 
     reads = 0
     for index, item in enumerate(items):
         item_id = item_key(definition, item)
-        if definition.detail_unless in item or item_id is None or item_id in known:
+        if definition.detail_unless in item or item_id is None or item_id in known or _settled(definition, item):
             detailed.append(item)
             continue
         if reads == _MAX_DETAILS:

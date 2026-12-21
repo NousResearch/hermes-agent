@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useCallback } from 'react'
+import { useCallback, useMemo } from 'react'
 
 import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
 import { useI18n } from '@/i18n'
@@ -211,15 +211,20 @@ export function useChatConnectionStatus({
 
   const reconnecting = waiting && Boolean(banner)
 
-  return {
-    banner,
-    blocksFullPane,
-    connectionLost,
-    connectionName,
-    connectionUnusable,
-    notice,
-    reconnecting,
-    resumeExhausted,
-    retry
-  }
+  // ChatViewContent re-renders for its own atoms; a fresh status object here
+  // would defeat ChatBar's memo boundary on every one of those passes.
+  return useMemo<ChatConnectionStatus>(
+    () => ({
+      banner,
+      blocksFullPane,
+      connectionLost,
+      connectionName,
+      connectionUnusable,
+      notice,
+      reconnecting,
+      resumeExhausted,
+      retry
+    }),
+    [banner, blocksFullPane, connectionLost, connectionName, connectionUnusable, notice, reconnecting, resumeExhausted, retry]
+  )
 }

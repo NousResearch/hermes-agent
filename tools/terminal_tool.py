@@ -1774,7 +1774,7 @@ def terminal_tool(
             session_key = get_current_session_key(default="") or (task_id or "")
             cwd_key = session_cwd_key(task_id)
             _bounded_pre_exec_block(command, env=env, plan=plan, workdir=workdir, session_key=cwd_key)
-            with boundary_host_cwd(plan.host_cwd):  # pre-exec floors + dangerous commands; force skips approval only
+            with boundary_host_cwd(plan.host_cwd, live=env):  # floors + dangerous commands; force skips approval only
                 verdict = _run_approval_guards(command, env_type, plan.config, force=force)
             if env is None:  # the stand-in had no backend to read a script the command names from; read it now
                 env = _acquire_env(plan, task_id)

@@ -32,6 +32,17 @@ def _device_availability(task_id, config) -> str | None:
     return "verified" if route is not None and not route.withdrawn and route.connected() else "unavailable"
 
 
+def _boundary_pin(tt, config, task_id):
+    """The cwd bind the card lists, pinned as the direct path does: a sandbox already serving the task
+    binds what its captured plan says (a folder renamed since resolves to no bind while the container
+    still has it); only a cold task gets the plan a new container would. Looks up, never creates."""
+    live = None
+    if config.get("env_type") == "docker":
+        with tt._env_lock:
+            live = tt._lookup_active_env(tt._resolve_container_task_id(task_id), task_id, tt._planned_backends(task_id))
+    return boundary_host_cwd(tt._resolve_task_host_cwd(config, task_id), live=live)
+
+
 class _CancelledPreparation(Exception):
     pass
 
@@ -81,7 +92,7 @@ class _TerminalSlot:
                     # Consent is prepared before device_dispatch checks the route, so check it here:
                     # the card says the computer is unavailable instead of implying it will run there.
                     with boundary_availability(_device_availability(self.batch.task_id, config)), \
-                            boundary_host_cwd(tt._resolve_task_host_cwd(config, self.batch.task_id)):
+                            _boundary_pin(tt, config, self.batch.task_id):
                         self.decision = tt._check_all_guards(*self.guard_key)
                 finally:
                     reset_current_observability_context(tokens)

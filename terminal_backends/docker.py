@@ -961,6 +961,7 @@ class DockerEnvironment(BaseEnvironment):
         is the drive shape, not a username.
         """
         plan = plan_docker_mounts(volumes, host_cwd, auto_mount_cwd, log=True)
+        self.mount_plan = plan  # what this container binds: the approval card lists a live sandbox from it
         volume_args = list(plan.volume_args)
         workspace_explicitly_mounted = plan.workspace_explicitly_mounted
         host_cwd_abs, existing_mount, refusal, bind_target = (

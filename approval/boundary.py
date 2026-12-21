@@ -46,17 +46,25 @@ def availability(state: str | None):
 _UNPINNED: Any = object()
 _host_cwd_override: contextvars.ContextVar[Any] = contextvars.ContextVar(
     "approval_boundary_host_cwd", default=_UNPINNED)
+_live_plan_override: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "approval_boundary_live_mount_plan", default=None)
 
 
 @contextmanager
-def host_cwd(path: str | None):
+def host_cwd(path: str | None, *, live: Any = None):
     """Pin the host dir this call's container binds (``tools.terminal_tool._resolve_task_host_cwd``,
-    None for none), so the card lists the cwd bind where the backend will put it."""
-    token = _host_cwd_override.set(path)
+    None for none), so the card lists the cwd bind where the backend will put it.
+
+    *live* is the sandbox already serving the call, if any. Its captured plan (``mount_plan``, set
+    by ``DockerEnvironment._mount_args``) is what that container binds, so the card lists it instead
+    of re-planning *path*: a folder renamed mid-turn resolves to None while the live container still
+    binds it writable (at ``/host-cwd`` when a volume owns ``/workspace``). *path* is the cold plan."""
+    tokens = _host_cwd_override.set(path), _live_plan_override.set(getattr(live, "mount_plan", None))
     try:
         yield
     finally:
-        _host_cwd_override.reset(token)
+        _live_plan_override.reset(tokens[1])
+        _host_cwd_override.reset(tokens[0])
 
 
 @dataclass(frozen=True)
@@ -138,11 +146,12 @@ def _docker_mounts(config: dict, extra: _ExtraArgs) -> tuple[list[str], int]:
     # health: allow PLC0415 -- credential_files pulls in hermes_cli.config and agent; read only for a docker card
     from terminal_backends.credential_files import readonly_mount_targets
     # health: allow PLC0415 -- terminal_backends.docker costs ~0.7 s to import; read only for a docker card
-    from terminal_backends.docker import _volume_spec_parts, plan_docker_mounts
+    from terminal_backends.docker import DockerMountPlan, _volume_spec_parts, plan_docker_mounts
     persistent = config.get("container_persistent", True)
-    pinned = _host_cwd_override.get()
-    plan = plan_docker_mounts(config.get("docker_volumes"), None if pinned is _UNPINNED else pinned,
-                              bool(config.get("docker_mount_cwd_to_workspace")), assume_cwd_bind=pinned is _UNPINNED)
+    pinned, plan = _host_cwd_override.get(), _live_plan_override.get()
+    if not isinstance(plan, DockerMountPlan):  # cold: the plan a new container gets for the pinned dir
+        plan = plan_docker_mounts(config.get("docker_volumes"), None if pinned is _UNPINNED else pinned,
+                                  bool(config.get("docker_mount_cwd_to_workspace")), assume_cwd_bind=pinned is _UNPINNED)
     # (container target, read-only), compared by raw path: the display suffix is not part of a mount's identity.
     listed = [(plan.bind_target, False)] if plan.bind_target else []
     listed += [(container, "ro" in mode.split(","))

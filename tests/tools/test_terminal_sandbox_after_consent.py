@@ -91,3 +91,47 @@ def test_guards_see_the_host_dir_the_plan_binds(docker_plan, monkeypatch):
     monkeypatch.setattr(tt, "_check_all_guards", guards)
     tt.terminal_tool("rm -rf ./x", task_id="consent-pin")
     assert seen == ["/p/consent-pin"] and boundary._host_cwd_override.get() is boundary._UNPINNED
+
+def _live_docker_env(volumes, project):
+    """A live DockerEnvironment as ``_mount_args`` leaves it (its captured plan), with no daemon."""
+    from terminal_backends.docker import DockerEnvironment
+    env = object.__new__(DockerEnvironment)
+    env._persistent, env.cwd, env.env_type = False, "/workspace", "docker"
+    DockerEnvironment._mount_args(env, volumes, str(project), True, "t")
+    return env
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_card_lists_the_live_sandboxs_cwd_bind_after_the_folder_is_renamed(live, tmp_path, monkeypatch):
+    """An explicit /workspace volume puts the task's folder at /host-cwd. Renamed mid-turn, the folder
+    resolves to no bind, yet the live container still binds it writable: the card must list the
+    captured live plan. Cold control: with no live sandbox the cold plan holds (a new container
+    binds the folder while it exists and nothing once it is gone)."""
+    from approval import gate
+    from terminal_backends import docker as docker_backend
+    monkeypatch.setattr(docker_backend, "host_cwd_mount_refusal", lambda d: None)
+    project = tmp_path / "project"
+    project.mkdir()
+    volumes = ["/srv:/workspace"]
+    config = dict(tt._get_env_config(), env_type="docker", docker_volumes=volumes,
+                  docker_mount_cwd_to_workspace=True, container_persistent=False, docker_extra_args=[])
+    monkeypatch.setattr(tt, "_get_env_config", lambda: config)
+    # As _session_workspace_mount_source does: the folder binds only while it is a directory.
+    monkeypatch.setattr(tt, "_resolve_task_host_cwd", lambda c, t: str(project) if project.is_dir() else None)
+    env = _live_docker_env(volumes, project)
+    assert env.host_cwd_mount == "/host-cwd"
+    monkeypatch.setattr(tt, "_lookup_active_env", lambda *a: env if live else None)
+    monkeypatch.setattr(tt, "_create_configured_env", lambda *a, **k: pytest.fail("created before consent"))
+    seen = []
+
+    def guards(command, env_type, has_host_access=False):
+        seen.append([p for p in gate._boundary_for(env_type, has_host_access)["mounts"]["paths"]
+                     if not p.startswith("/root/.hermes/")])
+        return {"approved": False, "message": "BLOCKED: Command denied by user."}
+
+    monkeypatch.setattr(tt, "_check_all_guards", guards)
+    tt.terminal_tool("rm -rf ./x", task_id="renamed")
+    project.rename(tmp_path / "renamed")
+    tt.terminal_tool("rm -rf ./x", task_id="renamed")
+    bound = ["/host-cwd", "/workspace"]
+    assert seen == ([bound, bound] if live else [bound, ["/workspace"]])

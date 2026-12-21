@@ -78,6 +78,49 @@ def test_batch_card_pins_the_host_dir_the_task_binds(monkeypatch):
     assert seen == ["/p/pin"] and boundary._host_cwd_override.get() is boundary._UNPINNED
 
 
+def _renamed_docker_task(tmp_path, monkeypatch):
+    """A docker task whose folder sat at /host-cwd (an explicit /workspace volume) and was renamed."""
+    from terminal_backends import docker as docker_backend
+    from terminal_backends.docker import DockerEnvironment
+    from tools import terminal_tool
+    monkeypatch.setattr(docker_backend, "host_cwd_mount_refusal", lambda d: None)
+    project = tmp_path / "project"
+    project.mkdir()
+    volumes = ["/srv:/workspace"]
+    config = {"env_type": "docker", "docker_volumes": volumes, "docker_mount_cwd_to_workspace": True,
+              "container_persistent": False, "docker_extra_args": []}
+    monkeypatch.setattr(terminal_tool, "_get_env_config", lambda: config)
+    monkeypatch.setattr(terminal_tool, "_resolve_task_host_cwd", lambda c, t: str(project) if project.is_dir() else None)
+    env = object.__new__(DockerEnvironment)
+    env._persistent, env.cwd, env.env_type = False, "/workspace", "docker"
+    DockerEnvironment._mount_args(env, volumes, str(project), True, "t")
+    project.rename(tmp_path / "renamed")
+    return config, env, project
+
+
+def _cwd_mounts():
+    from approval import gate
+    return [p for p in gate._boundary_for("docker", True)["mounts"]["paths"] if not p.startswith("/root/.hermes/")]
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_batch_card_lists_the_live_sandboxs_cwd_bind_after_a_rename(live, tmp_path, monkeypatch):
+    """The batch prepares consent from the live sandbox's captured plan like the direct path; a cold
+    task (control) keeps the cold plan, which binds nothing for a folder that is gone."""
+    from agent.terminal_approval_batch import _TerminalSlot
+    from tools import terminal_tool
+    _config, env, _project = _renamed_docker_task(tmp_path, monkeypatch)
+    monkeypatch.setattr(terminal_tool, "_lookup_active_env", lambda *a: env if live else None)
+    batch = SimpleNamespace(cancelled=threading.Event(), task_id="ren", agent=SimpleNamespace(
+        _interrupt_requested=False, session_id="ren"))
+    seen = []
+    monkeypatch.setattr(terminal_tool, "_check_all_guards", lambda *key: seen.append(_cwd_mounts()))
+    slot = _TerminalSlot(batch, None, 0)
+    slot.release.set()
+    slot.prepare(SimpleNamespace(call_id="0", args={"command": "pwd"}))
+    assert seen == [["/host-cwd", "/workspace"] if live else ["/workspace"]]
+
+
 def _agent():
     from tools.terminal_tool import TERMINAL_SCHEMA
     from tools.builtin.files.tool import READ_FILE_SCHEMA

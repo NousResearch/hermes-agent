@@ -21,7 +21,7 @@ from typing import Any, Callable, Mapping, Optional
 from awareness.consent import WatchAccount, watched_accounts
 from awareness.filters import FILTERS, TickContext
 from awareness.pull import WatcherBroken, account_reader, event_moves_in, item_key, summarize, with_move
-from awareness.queue import (Change, ChangeSource, advance_cursor, claim_interval, commit_tick, delete_state, read_cursor,
+from awareness.queue import (Change, ChangeSource, EventStart, advance_cursor, claim_interval, commit_tick, delete_state, read_cursor,
                              read_state, write_state)
 from awareness.watchers import DEFINITIONS, path_get
 from cron.builtin_jobs import check_run
@@ -391,6 +391,7 @@ def _commit(events: list[dict[str, Any]], running: frozenset[str]) -> int:
     now = _hermes_now()
     revisions = _Revisions()
     by_account: dict[str, dict[str, Change]] = {}
+    seen: dict[str, dict[str, EventStart]] = {}
     for event in events:
         app, data = str(event["connector"]), event.get("data")
         key = f"{app}@{event['connectionId']}"
@@ -404,8 +405,10 @@ def _commit(events: list[dict[str, Any]], running: frozenset[str]) -> int:
             continue
         summary = summarize(definition, item)
         if app == "googlecalendar":
-            # The pushed revision is the full event: where it was when last seen, as the pull says.
-            summary = with_move(summary, item, event_moves_in(key, [item], now))
+            # The pushed revision is the full event: where it was when last seen, as the pull says;
+            # what it saw is saved with the rows, so a failed commit leaves the move for the pull.
+            moves, _ = event_moves_in(key, [item], seen.setdefault(key, {}))
+            summary = with_move(summary, item, moves)
         if "dmarc_pass" in definition.summary and not summary.get("dmarc_pass"):
             # No DMARC pass in the pushed shape (Gmail's push carries no Authentication-Results):
             # queued now, the item would be triaged without the verdict an important sender needs,
@@ -415,8 +418,9 @@ def _commit(events: list[dict[str, Any]], running: frozenset[str]) -> int:
         kind = FILTERS[app](item, ctx)
         if kind:
             by_account.setdefault(key, {})[item_id] = Change(app=app, item_id=item_id, kind=kind, summary=summary)
-    return sum(commit_tick(key, list(changes.values()), None, source=ChangeSource.push)
-               for key, changes in by_account.items())
+    return sum(commit_tick(key, list(by_account.get(key, {}).values()), None, source=ChangeSource.push,
+                           event_starts=seen.get(key))
+               for key in {**by_account, **seen})
 
 
 def ingest_events(running: frozenset[str], *, wait: int = _WAIT_SECONDS) -> int:

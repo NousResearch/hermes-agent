@@ -328,35 +328,64 @@ def event_starts_key(account: str) -> str:
     return f"event_starts:{account}"
 
 
-def event_moves(account: str, starts: Mapping[str, Optional[str]], now_iso: str) -> dict[str, str]:
-    """Record each event's start as last seen (``None``: cancelled, forgotten) and return, for each
-    event whose start Hermes had already seen and that now differs, the start it had before. Read and
-    written in one transaction, so a push and a pull of the same change never lose an update. Only
-    upcoming events are kept (a day of slack), at most ``EVENT_STARTS_KEEP``: an event never seen
-    before, or forgotten, has no earlier start, and none is guessed."""
+# An event as last seen: (start, revision ``updated``); a None start marks a cancellation.
+EventStart = tuple[Optional[str], str]
+
+
+def _load_starts(raw: Optional[str]) -> dict[str, tuple[str, str]]:
+    try:
+        data = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    known: dict[str, tuple[str, str]] = {}
+    for event_id, value in data.items():
+        if isinstance(value, str) and value:  # the first format: a start alone
+            known[str(event_id)] = (value, "")
+        elif isinstance(value, list) and len(value) == 2 and isinstance(value[0], str) and value[0]:
+            known[str(event_id)] = (value[0], str(value[1] or ""))
+    return known
+
+
+def known_event_starts(account: str) -> dict[str, tuple[str, str]]:
+    """The account's events as last seen, by id: (start, revision ``updated``). Read-only: a run notes
+    what it saw only when it commits (``commit_tick(event_starts=...)``)."""
+    row = read_state(event_starts_key(account))
+    return _load_starts(row[0] if row else None)
+
+
+def revision_newer(updated: str, than: str) -> bool:
+    """Whether revision ``updated`` is later than ``than`` (an unknown one is older than any)."""
+    if not than:
+        return bool(updated)
+    if not updated:
+        return False
+    try:
+        return datetime.fromisoformat(updated) > datetime.fromisoformat(than)
+    except ValueError:
+        return updated > than
+
+
+def _merge_starts(conn: sqlite3.Connection, account: str, starts: Mapping[str, EventStart], now_iso: str) -> None:
+    """Inside the caller's transaction: each event's start as last seen, never an older revision over a
+    newer one, upcoming events only (a day of slack), at most ``EVENT_STARTS_KEEP`` (the soonest)."""
     key = event_starts_key(account)
-    moves: dict[str, str] = {}
-    with _transaction() as conn:
-        row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone()
-        try:
-            known = json.loads(row["value"]) if row else {}
-        except (TypeError, ValueError):
-            known = {}
-        known = known if isinstance(known, dict) else {}
-        for event_id, start in starts.items():
-            before = known.get(event_id)
-            if start is None:
-                known.pop(event_id, None)
-                continue
-            if isinstance(before, str) and before and before != start:
-                moves[event_id] = before
-            known[event_id] = start
-        horizon = _day_before(now_iso)
-        kept = {k: v for k, v in known.items() if isinstance(v, str) and _start_after(v, horizon)}
-        kept = dict(sorted(kept.items(), key=lambda kv: kv[1])[:EVENT_STARTS_KEEP])
-        conn.execute("INSERT OR REPLACE INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)",
-                     (key, json.dumps(kept, sort_keys=True), now_iso))
-    return moves
+    row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone()
+    known = _load_starts(row["value"] if row else None)
+    for event_id, (start, updated) in starts.items():
+        before = known.get(event_id)
+        if before is not None and before[1] and not (updated == before[1] or revision_newer(updated, before[1])):
+            continue  # an older revision delivered late
+        if start is None:
+            known.pop(event_id, None)
+        else:
+            known[event_id] = (start, updated)
+    horizon = _day_before(now_iso)
+    kept = sorted(((k, v) for k, v in known.items() if _start_after(v[0], horizon)), key=lambda kv: (kv[1][0], kv[0]))
+    value = json.dumps({k: list(v) for k, v in kept[:EVENT_STARTS_KEEP]}, sort_keys=True)
+    conn.execute("INSERT OR REPLACE INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)",
+                 (key, value, now_iso))
 
 
 def _day_before(now_iso: str) -> datetime:
@@ -367,7 +396,10 @@ def _start_after(start: str, horizon: datetime) -> bool:
     try:
         when = datetime.fromisoformat(start)
     except ValueError:
-        return False
+        try:
+            when = datetime.fromisoformat(start)  # an all-day date
+        except ValueError:
+            return False
     if when.tzinfo is None:
         when = when.replace(tzinfo=horizon.tzinfo)
     return when >= horizon
@@ -385,8 +417,11 @@ def read_cursor(account: str) -> Optional[str]:
 
 
 def commit_tick(account: str, changes: Sequence[Change], cursor: Optional[str], *,
-                source: ChangeSource = ChangeSource.pull) -> int:
-    """Insert ``changes`` and then store ``cursor``, in ONE transaction; returns how many were new.
+                source: ChangeSource = ChangeSource.pull,
+                event_starts: Optional[Mapping[str, EventStart]] = None) -> int:
+    """Insert ``changes``, note ``event_starts`` (calendar events as this run saw them, queued or not)
+    and then store ``cursor``, in ONE transaction; returns how many were new. A run stopped before
+    this leaves all three as they were, so its retry sees the same moves.
 
     An item already queued for this account is skipped (idempotent on ``(account, item_id)``). The
     cursor is written only after every insert succeeded; ``None`` leaves the stored cursor alone."""
@@ -401,6 +436,8 @@ def commit_tick(account: str, changes: Sequence[Change], cursor: Optional[str], 
                 (account, change.app, change.item_id, change.kind,
                  json.dumps(dict(change.summary), ensure_ascii=False), now, source.value))
             added += cur.rowcount or 0
+        if event_starts:
+            _merge_starts(conn, account, event_starts, now)
         if cursor is not None:
             conn.execute(
                 """INSERT INTO awareness_cursors (account, cursor, updated_at) VALUES (?, ?, ?)

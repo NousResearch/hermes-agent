@@ -19,8 +19,9 @@ from awareness.accounts import AccountGone, confirm_addressed, readable
 from awareness.consent import WatchAccount
 from awareness.filters import CATCH_UP, FILTERS, TickContext, automated_mail, caught_up
 from awareness.people_signals import sent_from_watcher
-from awareness.queue import (EVENT_SORTED_IN_CODE, Change, commit_tick, delete_state, event_moves, known_item_ids, prune,
-                             read_cursor, read_state, record_event, resume_key, write_state)
+from awareness.queue import (EVENT_SORTED_IN_CODE, Change, EventStart, commit_tick, delete_state, known_event_starts,
+                             known_item_ids, prune, read_cursor, read_state, record_event, resume_key, revision_newer,
+                             write_state)
 from awareness.watchers import BODY_EXCERPT_CHARS, DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
 from cron.builtin_jobs import check_run
 from hermes_time import now as _hermes_now
@@ -272,20 +273,34 @@ def body_excerpt(text: str) -> str:
     return folded[:BODY_EXCERPT_CHARS].rsplit(" ", 1)[0] + " …"
 
 
-def event_moves_in(account: str, items: Sequence[Mapping[str, Any]], now: datetime) -> dict[str, str]:
-    """Calendar items: record each event's start as last seen for ``account`` and return, by event id,
-    the earlier start of every event Hermes had seen at a different start (``queue.event_moves``)."""
-    starts: dict[str, Optional[str]] = {}
+def event_moves_in(account: str, items: Sequence[Mapping[str, Any]],
+                   seen: Optional[dict[str, EventStart]] = None) -> tuple[dict[str, str], dict[str, EventStart]]:
+    """Calendar items, in the order they happened: by event id, the earlier start of each event Hermes
+    had seen at a different start in an older revision, and each event as now seen (to save with the
+    rows: ``commit_tick(event_starts=...)``). Reads only. ``seen`` carries what an earlier item of the
+    same run saw (two pushed edits of one event in one batch), and is updated in place."""
+    seen = {} if seen is None else seen
+    known: Optional[dict[str, tuple[str, str]]] = None
+    moves: dict[str, str] = {}
     for item in items:
-        event_id = item.get("id")
+        event_id, updated = item.get("id"), str(item.get("updated") or "")
         if not isinstance(event_id, str) or not event_id:
             continue
         start = path_get(item, ("start", "dateTime")) or path_get(item, ("start", "date"))
-        if item.get("status") == "cancelled":
-            starts[event_id] = None
+        if known is None:
+            known = known_event_starts(account)
+        before = seen.get(event_id) or known.get(event_id)
+        if before is not None and before[1] and updated != before[1] and not revision_newer(updated, before[1]):
+            continue  # an older revision delivered late: neither a move nor what was last seen
+        cancelled = item.get("status") == "cancelled"
+        if before is not None and before[0] and isinstance(start, str) and start and start != before[0] \
+                and not cancelled and updated != before[1]:
+            moves[event_id] = before[0]
+        if cancelled:
+            seen[event_id] = (None, updated)
         elif isinstance(start, str) and start:
-            starts[event_id] = start
-    return event_moves(account, starts, now.isoformat()) if starts else {}
+            seen[event_id] = (start, updated)
+    return moves, seen
 
 
 def with_move(summary: dict[str, str], item: Mapping[str, Any], moves: Mapping[str, str]) -> dict[str, str]:
@@ -490,7 +505,7 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
         values["catch_up"] = (started - CATCH_UP).isoformat()
     catch_up_since = datetime.fromisoformat(str(values["catch_up"])) if cursor is None and values.get("catch_up") else None
     # Every listed event's start is noted, queued or not, so a later move can say where it was.
-    moves = event_moves_in(account.key, items, started) if definition.app == "googlecalendar" else {}
+    moves, starts = event_moves_in(account.key, items) if definition.app == "googlecalendar" else ({}, {})
     changes: dict[str, Change] = {}
     automated = 0
     for item in items:
@@ -521,7 +536,7 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     else:
         new_cursor = _partial_cursor(definition, listing.items, handled, cursor)
     check_run()
-    queued = commit_tick(account.key, list(changes.values()), new_cursor)
+    queued = commit_tick(account.key, list(changes.values()), new_cursor, event_starts=starts)
     # Saved only after the items are committed: a crash in between re-reads them, never skips them.
     if resume is not None:
         resume.save(account.key)

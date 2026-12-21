@@ -14,6 +14,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from agent.skill_utils import DIST_SWAP_DIR
 from tools.skill_manager_guards import _is_path_redirect
 from utils import atomic_write_bytes
 
@@ -175,9 +176,9 @@ def _external_skill_md_bytes(skill_dir):
     return None
 
 
-def _wrote_skill_md(nm, results) -> bool:
-    """True when an applied op of this batch wrote skill *nm*'s root SKILL.md."""
-    return any(r["name"] == nm and r["action"] in ("edit", "patch") and not r.get("file_path")
+def _wrote_skill_md(results) -> bool:
+    """True when an applied op for this directory wrote its root SKILL.md."""
+    return any(r["action"] in ("edit", "patch") and not r.get("file_path")
                for r in results)
 
 
@@ -214,10 +215,12 @@ def _restore_existing(directory, claim, snap, external):
     """Stage the slow copy beside its destination. Only the final rename needs provider exclusion."""
     target = directory.resolve() if _is_path_redirect(directory) else directory
     holder = Path(tempfile.mkdtemp(prefix=f".{target.name}.rollback-", dir=target.parent))
-    aside = holder / "previous"
+    # Use the index-excluded swap directory for both copies, including during slow I/O.
+    aside = holder / DIST_SWAP_DIR / "previous"
     published = False
     try:
-        staged = holder / "staged"
+        aside.parent.mkdir()
+        staged = aside.parent / "staged"
         shutil.copytree(snap, staged, symlinks=True)
         with skill_file_lock(provenance.lock_path()):
             if _provider_changed(claim, directory):
@@ -262,15 +265,19 @@ def _provider_changed(before, directory):
 def _rollback(snapshots, results, claims):
     """Undo only operations applied to the exact claimed path, never a fresh name lookup."""
     notes = []
-    for nm, (pre_dir, snap, dir_pre_existed, external) in snapshots.items():
-        directory, claim = claims[nm]
-        applied = [r for r in results if r["name"] == nm]
-        if not applied:
-            continue
+    # A bare and category-qualified name may identify one directory. Restore it once,
+    # including external writes through either name, before our own rename changes its inode.
+    by_target = {}
+    for result in results:
+        by_target.setdefault(claims[result["name"]][2], []).append(result)
+    for applied in by_target.values():
+        nm = applied[0]["name"]
+        pre_dir, snap, dir_pre_existed, external = snapshots[nm]
+        directory, claim, _ = claims[nm]
         try:
             if snap is not None:
                 restored = pre_dir == directory and _restore_existing(
-                    directory, claim, snap, external if _wrote_skill_md(nm, applied) else None)
+                    directory, claim, snap, external if _wrote_skill_md(applied) else None)
             elif any(r["action"] == "create" for r in applied):
                 written = [posixpath.normpath(r["file_path"].lstrip("/")) for r in applied
                            if r["action"] == "write_file" and r["file_path"]]
@@ -342,7 +349,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                     provenance.refuse(target, name=name if operations[i]['action'] == 'create' else None)
                     if name not in claims:
                         directory = Path(existing['path']) if existing else Path(target)
-                        claims[name] = (directory, _provider_claim(directory))
+                        claims[name] = (directory, _provider_claim(directory), directory.resolve())
         except provenance.CatalogError as exc:
             return tool_error(str(exc), success=False)
         snap_root = Path(tempfile.mkdtemp(prefix="skill_batch_"))

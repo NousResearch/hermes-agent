@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 
 import { useComposerScope } from '@/app/chat/composer/scope'
-import { sessionOwnerKey } from '@/app/chat/sidebar/simplified-session-identity'
+import { sessionOwnerKey, useAmbientOwnerConnectionId } from '@/app/chat/sidebar/simplified-session-identity'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -14,7 +14,6 @@ import {
 } from '@/components/ui/dialog'
 import { useI18n } from '@/i18n'
 import { useStoreSelector } from '@/lib/use-session-slice'
-import { $activeConnectionId } from '@/store/connections'
 import {
   $goalDialogDrafts,
   $goalDialogPresenters,
@@ -40,6 +39,7 @@ import {
   runSessionControlAction,
   type SessionControlGoal
 } from '@/store/session-control'
+import type { SessionInfo } from '@/types/hermes'
 
 import { useSessionValue } from './session-control-utils'
 
@@ -54,6 +54,8 @@ interface GoalDialogsHostProps {
 
 interface GoalDialogOwner {
   connectionId: null | string
+  /** `sessionOwnerKey` of (machine, profile) with an empty id: which sessions rows are this owner's. */
+  ownerScope: string
   /** The conversation's durable id (lineage root once known for THIS machine and profile). */
   id: null | string
   ownerKey: null | string
@@ -63,38 +65,41 @@ interface GoalDialogOwner {
 /** Lineage roots learned per (machine, profile, stored id): an evicted sessions row keeps its root. */
 const learnedRoots = new Map<string, string>()
 
+/** Only this owner's rows: in All profiles (or a merged list) another machine or profile can hold a
+ *  chat with the same stored id but another lineage, and must never decide this chat's key. */
+function ownerRows(sessions: readonly SessionInfo[], scope: string): SessionInfo[] {
+  return sessions.filter(row => sessionOwnerKey(row, '') === scope)
+}
+
 /**
  * Who owns the goal dialogs of this surface's chat: `sessionOwnerKey` of (machine, profile, durable
  * conversation id), read from the surface's own composer scope (a tile names its owner; the main pane
- * is the window's machine and profile). It never waits on a runtime, so it holds still through a
- * reconnect. The window's sessions list resolves the lineage root only for chats of the window's own
- * machine and profile, and a root once learned stays, so a row leaving the list moves nothing.
+ * is the window's ambient machine and profile, so a switch to another backend is another owner). It
+ * never waits on a runtime, so it holds still through a reconnect. The lineage root resolves from this
+ * owner's rows only, and a root once learned stays, so a row leaving the list moves nothing.
  */
 export function useGoalDialogOwner(storedSessionId: null | string, runtimeId: null | string): GoalDialogOwner {
   const scope = useComposerScope()
   const activeProfile = useStore($activeGatewayProfile)
-  const activeConnection = useStore($activeConnectionId)
+  useAmbientOwnerConnectionId() // re-key when the window's machine changes
   const connectionId = scope.connectionId ?? null
   const profile = scope.profile ?? activeProfile
-  const listed = (connectionId === null || connectionId === activeConnection) && profile === activeProfile
+  const ownerScope = sessionOwnerKey({ connection_id: connectionId ?? undefined, id: '', profile }, '')
 
   const resolved = useStoreSelector($sessions, sessions =>
-    listed ? resolveComposerSessionKey(storedSessionId, sessions) : storedSessionId
+    resolveComposerSessionKey(storedSessionId, ownerRows(sessions, ownerScope))
   )
 
-  const memo = `${connectionId ?? activeConnection ?? ''}\u0000${profile}\u0000${storedSessionId ?? ''}`
+  const memo = `${ownerScope}\u0000${storedSessionId ?? ''}`
 
   if (storedSessionId && resolved && resolved !== storedSessionId) {
     learnedRoots.set(memo, resolved)
   }
 
   const id = (storedSessionId && learnedRoots.get(memo)) || resolved || runtimeId
-  // The main pane's chats belong to whichever machine the window is on: after a switch to another
-  // backend, a chat there with the same stored id and profile is still another owner.
-  const machine = connectionId ?? activeConnection ?? undefined
-  const ownerKey = id ? sessionOwnerKey({ connection_id: machine, id, profile }) : null
+  const ownerKey = id ? sessionOwnerKey({ connection_id: connectionId ?? undefined, id, profile }) : null
 
-  return { connectionId, id, ownerKey, profile }
+  return { connectionId, id, ownerKey, ownerScope, profile }
 }
 
 /**
@@ -114,9 +119,8 @@ function useOwnedDrafts(owner: GoalDialogOwner): { drafts?: GoalDialogDrafts; pr
 
   const sameConversation =
     rekeyed &&
-    prev.connectionId === owner.connectionId &&
-    prev.profile === owner.profile &&
-    Boolean(prev.id && owner.id && idsShareLineage(prev.id, owner.id, $sessions.get()))
+    prev.ownerScope === owner.ownerScope &&
+    Boolean(prev.id && owner.id && idsShareLineage(prev.id, owner.id, ownerRows($sessions.get(), owner.ownerScope)))
 
   const heldBefore = Boolean(prev.ownerKey && $goalDialogPresenters.get()[prev.ownerKey] === host)
   const carried = !own && sameConversation && prev.ownerKey ? $goalDialogDrafts.get()[prev.ownerKey] : undefined

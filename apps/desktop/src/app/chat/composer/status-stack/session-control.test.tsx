@@ -1083,6 +1083,32 @@ describe('ComposerStatusStack session-control UI', () => {
     expect(reopened.value).toBe('Ship the release today')
   })
 
+  it("ignores another profile's same-id row when resolving this chat's lineage", () => {
+    $activeGatewayProfile.set('default')
+    $selectedStoredSessionId.set('tip-1')
+    $sessionControlBySession.set({ 'rt-1': goalEntry('Ship the release') })
+    render(stackAt('rt-1'))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+    const editor = screen.getByRole<HTMLTextAreaElement>('textbox')
+    fireEvent.change(editor, { target: { value: 'Unsaved wording' } })
+
+    // All profiles: a "work" chat with the same stored id but another lineage is listed first.
+    act(() =>
+      $sessions.set([
+        { _lineage_root_id: 'work-root', id: 'tip-1', profile: 'work' } as never,
+        { _lineage_root_id: 'root-1', id: 'tip-1', profile: 'default' } as never
+      ])
+    )
+    act(() =>
+      $sessions.set([
+        { _lineage_root_id: 'root-1', id: 'tip-1', profile: 'default' } as never,
+        { _lineage_root_id: 'work-root', id: 'tip-1', profile: 'work' } as never
+      ])
+    )
+    expect(screen.getByRole('textbox')).toBe(editor)
+    expect(editor.value).toBe('Unsaved wording')
+  })
+
   it('does not let Escape close Add criterion while it is saving', async () => {
     $selectedStoredSessionId.set('stored-goal')
     $sessionControlBySession.set({ 'rt-1': goalEntry('Execute complete work order') })

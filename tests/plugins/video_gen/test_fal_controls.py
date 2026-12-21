@@ -8,6 +8,10 @@ from plugins.video_gen.fal import controls
 def test_seedance_edit_is_explicit_and_cannot_degrade_to_generation():
     refs = {"image": ["object.png"], "video": ["source.mp4"]}
     requested = {"task": "editing", "return_last_frame": True, "codec": "H265"}
+    with pytest.raises(ValueError, match="duration"):
+        controls.validate("seedance-2.5", requested, refs, 10)
+    with pytest.raises(ValueError, match="480p"):
+        controls.validate("seedance-2.5", {"draft": True}, {}, None, "4k")
     opts = controls.validate("seedance-2.5", requested, refs, None)
     payload = {"aspect_ratio": "16:9", "resolution": "4k"}
     controls.apply(payload, opts)

@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from agent import provider_media
 from agent.provider_base import CatalogProviderBase
 from agent.secret_scope import get_secret_str
+from utils.booleans import parse_bool_token
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +165,12 @@ def check_media_request(caps: dict[str, Any], args: dict[str, Any]) -> tuple[dic
     return _media_parameters(arg, args, spec, allowed, out)
 
 
+def media_audio(value: Any) -> Optional[bool]:
+    if isinstance(value, str):
+        return parse_bool_token(value)
+    return value if isinstance(value, bool) else None
+
+
 def _media_parameters(arg, args, spec, allowed, out):
     resolution = args.get("resolution")
     if _given(resolution):
@@ -179,8 +186,10 @@ def _media_parameters(arg, args, spec, allowed, out):
         out["aspect_ratio"] = aspect.strip()
     if "negative_prompt" in allowed and isinstance(args.get("negative_prompt"), str) and args["negative_prompt"].strip():
         out["negative_prompt"] = args["negative_prompt"].strip()
-    if "audio" in allowed and isinstance(args.get("audio"), bool):
-        out["audio"] = args["audio"]
+    if "audio" in allowed and args.get("audio") is not None:
+        out["audio"] = media_audio(args["audio"])
+        if out["audio"] is None:
+            return {}, f"audio must be true or false with {arg}"
     for name, lo, hi in (("duration", spec.get("min_duration"), spec.get("max_duration")), ("seed", *SEED_RANGE)):
         if _given(args.get(name)) and name in allowed:
             out[name], error = _bounded_int(name, args[name], lo, hi)

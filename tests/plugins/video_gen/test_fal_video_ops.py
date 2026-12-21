@@ -107,7 +107,10 @@ def test_clip_audio_and_hdr_are_never_silently_ignored():
         checked = video_ops.check_request(op, {"video_url": "https://example.org/a.mp4", **kwargs})
         return video_ops.build_payload(op, checked, prompt="edit", model_options=options, managed=True, upload=False)
 
-    assert body("kling-o3", {}, audio=False)["keep_audio"] is False
+    for value in (False, "false"):
+        assert body("kling-o3", {}, audio=value)["keep_audio"] is False
+    with pytest.raises(ValueError, match="audio"):
+        body("kling-o3", {}, audio="maybe")
     with pytest.raises(ValueError, match="conflicts"):
         body("kling-o3", {"keep_audio": True}, audio=False)
     with pytest.raises(ValueError, match="720p"):

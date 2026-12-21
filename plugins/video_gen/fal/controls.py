@@ -23,7 +23,7 @@ def properties(family_id: str) -> dict[str, Any]:
                 "References only. For swaps use editing with @Video1 and @Image1. Editing follows source length; "
                 "extension continues a clip. Input and output video are billed.")},
             output_format=_choice("mp4", "mov"),
-            draft={"type": "boolean", "description": "480p preview; overrides resolution."},
+            draft={"type": "boolean", "description": "480p preview; omit resolution."},
             seed={"type": "integer", "description": "Reference jobs only."},
         )
     if family_id == "flux-3":
@@ -48,7 +48,8 @@ def _validate_frames(indices: Any, refs: dict, duration: int | None) -> None:
         raise ValueError("Supply one unique frame_indices position per reference image (1–10), from 0 to duration × 24.")
 
 
-def validate(family_id: str, supplied: Any, refs: dict, duration: int | None) -> dict[str, Any]:
+def validate(family_id: str, supplied: Any, refs: dict, duration: int | None,
+             resolution: str | None = None, aspect_ratio: str | None = None) -> dict[str, Any]:
     options = {} if supplied is None else supplied
     props = properties(family_id)
     if not isinstance(options, dict) or options.keys() - props.keys():
@@ -67,6 +68,12 @@ def validate(family_id: str, supplied: Any, refs: dict, duration: int | None) ->
         raise ValueError("Seedance task and model_options.seed require reference inputs.")
     if options.get("task") in ("editing", "extension") and not refs.get("video"):
         raise ValueError("Editing and extension require reference_video_urls.")
+    if options.get("task") == "editing" and duration is not None:
+        raise ValueError("Editing follows the source video length; omit duration.")
+    if options.get("task") in ("editing", "extension") and aspect_ratio not in (None, "auto"):
+        raise ValueError("Editing and extension follow the source framing; omit aspect_ratio.")
+    if options.get("draft") and resolution not in (None, "480p"):
+        raise ValueError("Draft requires 480p; omit resolution or disable draft.")
     return options
 
 

@@ -231,7 +231,7 @@ Use local files, data URLs or fetchable HTTPS URLs. Local files are staged toget
 
 `editing` follows the source framing and duration. Use `extension` to continue a clip, `reference` for visual guidance, or `auto` for model selection of the task. Ordinary reference clips are MP4/MOV, 1.8–30.2 s each, up to 200 MB each and 30.2 s combined. A single extension source may run up to 120 s; only the last 30.2 s guide generation. Both input and output video count toward the charge. [Current limits and pricing](https://fal.ai/models/bytedance/seedance-2.5/reference-to-video/api).
 
-A Seedance 2.5 `draft` requests 480p even if a higher resolution was selected. `codec`, `output_format` and `bitrate_mode` select the encoding. When available, the result includes `last_frame_url`, `draft_id` and `seed`.
+For Seedance 2.5 `draft` omit resolution or specify 480p. Omit duration for editing and aspect ratio for both editing and extension. `codec`, `output_format` and `bitrate_mode` select the encoding. When available, the result includes `last_frame_url`, `draft_id` and `seed`.
 
 #### Reuse a character and direct the shots (Kling O3)
 

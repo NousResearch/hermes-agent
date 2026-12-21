@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterator, Optional
 
@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 # Longer than one read-only turn (``max_iterations=8``): a second job waits for the first, never fails.
 _OWNER_WAIT_SECONDS = 1800.0
+_OWNER_ATTEMPT_SECONDS = 1.0  # one lock attempt; a stop is noticed between attempts
 _OWNER_HOLDER = threading.local()
 
 
@@ -41,11 +42,23 @@ def session_owner() -> Iterator[None]:
     under it, and every note (notices, the digest), so nothing lands between a staged input and the
     turn reading it "just above", nor between a reply and its choices. Re-entrant in one thread (a
     wake runs inside the tick's hold), so nesting never deadlocks."""
+    from cron.builtin_jobs import check_run
     from hermes_cli.auth import _file_lock  # health: allow PLC0415 -- the auth module is heavy; only awareness writes need it
     from hermes_constants import get_hermes_home
 
-    with _file_lock(get_hermes_home() / "awareness-session.lock", _OWNER_HOLDER, _OWNER_WAIT_SECONDS,
-                    "Timed out waiting for another awareness run to finish"):
+    # Waited for in short attempts (each releases its file on timeout), with a stop check before each:
+    # a job stopped while another one holds the session gives up at once, holding and writing nothing.
+    deadline = time.monotonic() + _OWNER_WAIT_SECONDS
+    with ExitStack() as stack:
+        while True:
+            check_run()
+            try:
+                stack.enter_context(_file_lock(get_hermes_home() / "awareness-session.lock", _OWNER_HOLDER,
+                                               _OWNER_ATTEMPT_SECONDS, "Timed out waiting for another awareness run"))
+                break
+            except TimeoutError:
+                if time.monotonic() >= deadline:
+                    raise
         yield
 
 AWARENESS_SESSION_ID = "awareness"

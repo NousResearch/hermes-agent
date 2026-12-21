@@ -443,8 +443,8 @@ def test_the_session_has_one_owner_across_processes_for_turns_notes_and_choices(
 
 @pytest.mark.parametrize("stopped", ["while waiting for the session", "after staging, before the turn"])
 def test_a_job_stopped_before_its_turn_calls_no_model(monkeypatch, store, tmp_path, stopped):
-    """Stopped while another process owned the session, the job stages nothing and calls no model once
-    it gets the session; stopped after staging but before its turn's stop hook was registered (the
+    """Stopped while another process owns the session, the job stops waiting at once (the other process
+    still holding it), staging nothing and calling no model; stopped after staging but before its turn's stop hook was registered (the
     hook does not replay an earlier stop), it still calls no model."""
     import contextvars
     import threading
@@ -491,13 +491,17 @@ def test_a_job_stopped_before_its_turn_calls_no_model(monkeypatch, store, tmp_pa
     worker = threading.Thread(target=contextvars.copy_context().run, args=(job,))
     if stopped.startswith("while"):
         holder, release = _hold_session_in_another_process(tmp_path)
-        worker.start()
-        control.stop()  # the user cancels the waiting job
-        release.write_text("1")
-        holder.wait(30)
+        try:
+            worker.start()
+            control.stop()  # the user cancels the waiting job; the other process keeps the session
+            worker.join(15)
+            assert not worker.is_alive()  # gave up waiting at once, not when the session freed
+        finally:
+            release.write_text("1")
+            holder.wait(30)
     else:
         worker.start()
-    worker.join(30)
+        worker.join(30)
     assert "stopped" in outcome and calls == []
     written = len(store.messages.read_conversation(session)) - rows_before
     assert written == (0 if stopped.startswith("while") else 2)  # waiting: nothing staged at all

@@ -132,12 +132,12 @@ class TelegramMediaFloodMixin:
 
         what = f"{media_key} {os.path.basename(path)}"
         thread_fallback: dict[str, Any] = {}
+        from plugins.platforms.telegram.telegram_dm_topic_send import thread_fallback_raw
         try:
             with await asyncio.to_thread(open, path, "rb") as f:
                 msg = await self._send_media(
                     getattr(self._bot, f"send_{media_key}"), chat_id, reply_to, metadata, media_key,
                     reset_media=lambda: f.seek(0), thread_fallback=thread_fallback, **build_kwargs(f))
-            from plugins.platforms.telegram.telegram_dm_topic_send import thread_fallback_raw
             return SendResult(success=True, message_id=str(msg.message_id), raw_response=thread_fallback_raw(thread_fallback))
         except Exception as e:  # health: allow BLE001 -- upload boundary: flood recovery or the caller's on_error (which logs) owns every failure
             recovered = await self._media_flood_recover(e, chat_id, redo, what, source, metadata)
@@ -145,7 +145,13 @@ class TelegramMediaFloodMixin:
                 return recovered
             # The request left and no answer came back: it may be in the chat, so no fallback
             # re-upload (photo -> document) and no failure notice (#62079).
-            return unconfirmed_media_result(e, what) or await on_error(e)
+            unconfirmed = unconfirmed_media_result(e, what)
+            if unconfirmed is None:
+                return await on_error(e)
+            route_raw = thread_fallback_raw(thread_fallback)
+            if route_raw:  # the ladder dropped a dead route or anchor before the lost reply: keep it for later photos and cron
+                unconfirmed.raw_response = {**(unconfirmed.raw_response or {}), **route_raw}
+            return unconfirmed
 
     async def _media_flood_recover(
         self, error: Exception, chat_id, redo: Redo, what: str, source: Optional[str] = None, metadata=None,

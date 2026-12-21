@@ -105,6 +105,8 @@ async def send_animations(adapter: Any, chat_id: str, animations: list[tuple], m
                 requested = thread_fallback.get("requested_thread_id")
             route_metadata = {**_without_thread(route_metadata), "thread_fallback": True,
                               "requested_thread_id": requested}
+        elif raw.get("anchor_dropped"):
+            route_metadata = _without_anchor(route_metadata)
         uncertain = _uncertain(result)
         if not result.success and not uncertain:
             logger.error("[%s] Failed to send image: %s", adapter.name, result.error)
@@ -136,6 +138,10 @@ async def _send_each(adapter: Any, chat_id: str, photos: list[tuple], metadata: 
                 requested = route_metadata.get("requested_thread_id")
             route_metadata = {**_without_thread(route_metadata), "thread_fallback": True,
                               "requested_thread_id": requested}
+            if state is not None:
+                state["metadata"] = route_metadata
+        elif raw.get("anchor_dropped"):
+            route_metadata = _without_anchor(route_metadata)
             if state is not None:
                 state["metadata"] = route_metadata
         uncertain = _uncertain(result)

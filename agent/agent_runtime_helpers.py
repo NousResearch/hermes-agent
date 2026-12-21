@@ -20,7 +20,10 @@ from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
 from agent.served_model import install_llm_response_hook
 from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_cli.auth_xai import apply_xai_grok_proxy_headers
-from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
+from agent.message_sanitization import (
+    _FULL_ARGS_LOG_BOUND, api_messages_already_clean, coerce_tool_name,
+    drop_tool_results_without_ids,
+)
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru
 from agent.agent_init_session import agent_interface
@@ -2363,22 +2366,6 @@ def _repair_invalid_tool_call_names(messages: list[dict[str, Any]]) -> None:
                 }
 
 
-def _drop_results_without_ids(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drop tool results with a missing/empty tool_call_id. Kept explicit (not left to the
-    positional walk) for its own log line and so the final-chokepoint guarantee holds for
-    callers skipping ``repair_message_sequence``."""
-    kept = [
-        m for m in messages
-        if not (m.get("role") == "tool" and not (m.get("tool_call_id") or "").strip())
-    ]
-    if len(kept) != len(messages):
-        _ra().logger.debug(
-            "Pre-call sanitizer: dropped %d tool result(s) with missing/empty tool_call_id",
-            len(messages) - len(kept),
-        )
-    return kept
-
-
 def _pair_tool_calls_positionally(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Positional tool_call <-> tool_result pairing: strict providers (DeepSeek v4, Kimi) require
     results IMMEDIATELY after their call. Drops positional orphans, stubs unanswered declared
@@ -2574,13 +2561,20 @@ def _realign_tool_result_names(messages: list[dict[str, Any]]) -> list[dict[str,
     return aligned
 
 
-def sanitize_api_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Fix orphaned tool_call / tool_result pairs before every LLM call (unconditional)."""
+def _sanitize_api_messages_full(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The full multi-pass sanitizer; authoritative for any history the clean check rejects."""
     from session_rules.recovery import alias_duplicate_occurrence_wire_ids
     messages = _drop_empty_tool_calls_arrays(repair_empty_non_final_messages(_drop_invalid_roles(messages)))
     _repair_invalid_tool_call_names(messages)
-    messages = alias_duplicate_occurrence_wire_ids(_drop_results_without_ids(messages))
+    messages = alias_duplicate_occurrence_wire_ids(drop_tool_results_without_ids(messages))
     return _realign_tool_result_names(_dedupe_tool_call_ids(_pair_tool_calls_positionally(messages)))
+
+
+def sanitize_api_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fix orphaned tool_call / tool_result pairs before every LLM call (unconditional)."""
+    if api_messages_already_clean(messages, _ra().AIAgent._VALID_API_ROLES):
+        return messages
+    return _sanitize_api_messages_full(messages)
 
 
 _ACK_FUTURE_RE = re.compile(r"\b(i['’]ll|i will|let me|i can do that|i can help with that)\b")

@@ -17,8 +17,10 @@ from typing import Any, Callable, Iterable, NamedTuple
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER, hidden_interrupt_placeholder_row
 from agent.message_metadata import DB_ROW_SNAPSHOT
 from agent.vision_message_prep import _provider_model_key, _reset_computer_use_dedup
-from session_rules.turns import _tc_field, coalesce_tool_call_id
-from session_rules.turns import _IMAGE_PART_TYPES
+from session_rules.turns import (
+    _IMAGE_PART_TYPES, _msg_has_payload, _tc_field, coalesce_tool_call_id,
+    tool_call_id_variants, tool_result_id_variants,
+)
 from persistence.workers.vocabulary import REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY
 
 logger = logging.getLogger(__name__)
@@ -58,6 +60,169 @@ def coerce_tool_name(name: Any, fallback: str = "invalid_tool_call") -> str:
         return name
     coerced = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9_-]", "_", name.strip())).strip("_")
     return coerced[:64] or fallback
+
+
+def drop_tool_results_without_ids(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop tool results with a missing/empty tool_call_id. Kept explicit (not left to the
+    positional walk) for its own log line and so the final-chokepoint guarantee holds for
+    callers skipping ``repair_message_sequence``."""
+    kept = [
+        m for m in messages
+        if not (m.get("role") == "tool" and not (m.get("tool_call_id") or "").strip())
+    ]
+    if len(kept) != len(messages):
+        logger.debug(
+            "Pre-call sanitizer: dropped %d tool result(s) with missing/empty tool_call_id",
+            len(messages) - len(kept),
+        )
+    return kept
+
+
+def _clean_check_tool_call_variants(tc: Any) -> frozenset:
+    """``tool_call_id_variants`` with a fast path for the common single-``id`` dict shape."""
+    if isinstance(tc, dict) and "call_id" not in tc and "response_item_id" not in tc:
+        raw = tc.get("id")
+        if isinstance(raw, str) and "|" not in raw:
+            stripped = raw.strip()
+            return frozenset((stripped,)) if stripped else frozenset()
+    return tool_call_id_variants(tc)
+
+
+def _row_has_payload(msg: dict[str, Any]) -> bool:
+    content = msg.get("content")
+    if isinstance(content, str) and content and not content[0].isspace():
+        return True
+    return bool(msg.get("tool_calls")) or _msg_has_payload(msg)
+
+
+class _CleanHistoryCheck:
+    """State for ``api_messages_already_clean``: the pairing/dedupe simulations."""
+
+    def __init__(self, valid_roles: frozenset) -> None:
+        self.valid_roles = valid_roles
+        self.declared: dict[str, frozenset] = {}  # positional pairing: min(variants) -> variants
+        self.outstanding: dict[str, int] = {}  # dedupe: variant -> group id
+        self.outstanding_groups: dict[int, frozenset] = {}
+        self.next_group_id = 0
+        self.call_names: dict[str, str] = {}
+        self.tool_names: list[tuple[str, Any]] = []
+        self.valid_names: set[str] = set()
+
+    def __call__(self, messages: list[dict[str, Any]]) -> bool:
+        last_idx = len(messages) - 1
+        for idx, msg in enumerate(messages):
+            if not isinstance(msg, dict) or msg.get("role") not in self.valid_roles:
+                return False
+            role = msg["role"]
+            if role == "assistant" and not self._assistant(msg, idx == last_idx):
+                return False
+            if role == "user" and (self.declared or (idx != last_idx and not _row_has_payload(msg))):
+                return False
+            if role == "tool" and not self._tool(msg):
+                return False
+        if self.declared:  # trailing unanswered calls would be stubbed
+            return False
+        # Realign uses the LAST call name per id, so it can only be judged at the end.
+        return all(
+            not (expected := self.call_names.get(cid)) or expected == current
+            for cid, current in self.tool_names
+        )
+
+    def _assistant(self, msg: dict[str, Any], is_last: bool) -> bool:
+        if self.declared:  # pairing would stub the unanswered calls
+            return False
+        if not is_last and not _row_has_payload(msg):
+            return False
+        if "tool_calls" not in msg:
+            return True
+        tcs = msg["tool_calls"]
+        if not (isinstance(tcs, list) and tcs):
+            return False
+        turn_variants: set[str] = set()
+        return all(self._tool_call(tc, turn_variants) for tc in tcs)
+
+    def _tool_call(self, tc: Any, turn_variants: set[str]) -> bool:
+        if isinstance(tc, dict):
+            fn = tc.get("function")
+            name = fn.get("name") if isinstance(fn, dict) else getattr(fn, "name", None)
+            realign_name = (fn.get("name", "") or "") if isinstance(fn, dict) else ""
+        else:
+            fn = getattr(tc, "function", None)
+            name = getattr(fn, "name", None) if fn else None
+            realign_name = getattr(fn, "name", "") or ""
+        if not isinstance(name, str):
+            return False
+        if name not in self.valid_names:
+            if coerce_tool_name(name) != name:
+                return False
+            self.valid_names.add(name)
+        variants = _clean_check_tool_call_variants(tc)
+        if variants & turn_variants:  # alias pass would retag colliding ids
+            return False
+        turn_variants |= variants
+        if variants:
+            if variants & self.outstanding.keys():  # dedupe would drop this call
+                return False
+            self.outstanding_groups[self.next_group_id] = variants
+            for variant in variants:
+                self.outstanding[variant] = self.next_group_id
+            self.next_group_id += 1
+            self.declared[min(variants)] = variants
+        if isinstance(tc, dict) and "call_id" not in tc and isinstance(tc.get("id"), str):
+            cid = tc["id"].strip().split("|", 1)[0].strip()
+        else:
+            cid = coalesce_tool_call_id(tc)
+        if cid and realign_name:
+            self.call_names[cid] = realign_name
+        return True
+
+    def _tool(self, msg: dict[str, Any]) -> bool:
+        tool_call_id = msg.get("tool_call_id")
+        if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+            return False
+        stripped_id = tool_call_id.strip()
+        declared_variants = self.declared.get(stripped_id)
+        if "|" not in tool_call_id and declared_variants is not None and len(declared_variants) == 1:
+            # Common case; same-turn variants are disjoint (checked in _tool_call),
+            # so this is the only declared call pairing could match.
+            del self.declared[stripped_id]
+            group_id = self.outstanding.get(stripped_id)
+            if group_id is None:  # dedupe would drop this result
+                return False
+        else:
+            variants = tool_result_id_variants(tool_call_id)
+            matched = next((k for k, v in self.declared.items() if v & variants), None)
+            if matched is None:  # pairing would drop this orphan result
+                return False
+            del self.declared[matched]
+            candidate_groups = {self.outstanding[v] for v in variants if v in self.outstanding}
+            if not candidate_groups:  # dedupe would drop this result
+                return False
+            group_id = min(candidate_groups)
+        for variant in self.outstanding_groups.pop(group_id, frozenset()):
+            if self.outstanding.get(variant) == group_id:
+                del self.outstanding[variant]
+        current_name = msg.get("name")
+        if current_name:
+            self.tool_names.append((stripped_id, current_name))
+        return True
+
+
+def api_messages_already_clean(messages: list[dict[str, Any]], valid_roles: frozenset) -> bool:
+    """True only if every ``sanitize_api_messages`` pass would be a no-op on *messages*.
+
+    One traversal mirroring each pass's no-op condition — valid roles, non-empty
+    non-final user/assistant rows, no empty ``tool_calls``, provider-safe function
+    names, no same-turn id-variant collisions (the alias pass's only trigger),
+    positional pairing with no orphans/stubs, no duplicate outstanding ids, and
+    tool-result names already aligned — so a clean history (the per-tool-round
+    common case) skips ~8 whole-history passes. Anything unusual returns False
+    and the full pipeline stays authoritative; it also remains the differential
+    oracle in tests. Identity-keyed prefix caching cannot do this job: request
+    assembly re-clones every row per API call, so row identity never survives
+    to the sanitizer.
+    """
+    return _CleanHistoryCheck(valid_roles)(messages)
 
 
 def _strip_non_ascii(text: str) -> str:

@@ -521,13 +521,10 @@ def evaluate_provider_auth_health(
 def verify_and_restore_provider_auth(
     provider: str,
     *,
-    newly_minted: bool = False,
     profile: Optional[str] = None,
 ) -> ProviderAuthHealth:
-    """Hybrid verification used by manual ``provider.auth.refresh`` and post-OAuth completion."""
+    """Verify and refresh *provider* credentials for manual ``provider.auth.refresh``."""
     slug = (provider or "").strip().lower()
-    if newly_minted:
-        return make_health(slug, AuthHealthStatus.HEALTHY, profile=profile)
     entry = _PROVIDER_HANDLERS.get(slug)
     if entry is None:
         return make_health(slug, AuthHealthStatus.ABSENT, profile=profile)

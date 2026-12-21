@@ -268,19 +268,30 @@ def notify_failed_turn_result(result: object) -> None:
         notify_auth_surface_failure(surface)
 
 
-def report_provider_auth_restored(provider: str, *, newly_minted: bool = True) -> ProviderAuthHealth:
-    """Verify/restore *provider* and broadcast its new health across all listeners."""
+def report_provider_auth_restored(provider: str) -> ProviderAuthHealth:
+    """Verify/restore *provider* and broadcast its new health across all listeners.
+
+    If a newer state transition (e.g. a live 401) landed while verification was
+    in flight, the revision guard rejects the stale result and this function
+    returns the committed health record instead of the rejected probe result.
+    """
     slug = (provider or "").strip().lower()
     home_key, derived_prof = _register_watched_home()
+    state_key = (home_key, slug)
     with _state_lock:
-        rev_before = _state_rev_by_key.get((home_key, slug), 0)
-    health = verify_and_restore_provider_auth(slug, newly_minted=newly_minted, profile=derived_prof)
-    _publish_if_changed(
+        rev_before = _state_rev_by_key.get(state_key, 0)
+    health = verify_and_restore_provider_auth(slug, profile=derived_prof)
+    published = _publish_if_changed(
         home_key,
         health,
-        force=(not newly_minted and health.status == AuthHealthStatus.HEALTHY),
+        force=(health.status == AuthHealthStatus.HEALTHY),
         expected_rev=rev_before,
     )
+    if not published:
+        with _state_lock:
+            committed = _health_by_key.get(state_key)
+        if committed is not None:
+            return committed
     return health
 
 

@@ -72,7 +72,7 @@ def test_codex_manual_refresh_uses_real_signature_and_classifies_outcomes(
     )
     with patch("hermes_cli.auth_codex.resolve_codex_runtime_credentials", autospec=True, **resolve_kw) as resolve, \
          patch("hermes_cli.provider_auth_health._probe_codex_active", return_value=probe_result or ("accepted", "")):
-        health = verify_and_restore_provider_auth("openai-codex", newly_minted=False)
+        health = verify_and_restore_provider_auth("openai-codex")
     assert health.status is expected_status
     assert health.reason is expected_reason
     assert resolve.call_count == 1
@@ -163,9 +163,22 @@ def test_monitor_transitions_and_surface_failure_filtering():
         notify_auth_surface_failure({"layer": "auth", "auth_kind": "oauth", "provider": "anthropic"})  # deduped
         assert len(seen) == 1 and seen[0].status is AuthHealthStatus.STALE
 
-        report_provider_auth_restored("anthropic", newly_minted=True)
-        report_provider_auth_restored("anthropic", newly_minted=True)  # deduped while healthy
+        with patch(
+            "hermes_cli.provider_auth_monitor.verify_and_restore_provider_auth",
+            return_value=make_health("anthropic", AuthHealthStatus.HEALTHY),
+        ):
+            report_provider_auth_restored("anthropic")
         assert len(seen) == 2 and seen[1].status is AuthHealthStatus.HEALTHY
+
+        # Greptile P1: if a live 401 lands mid-probe, report_provider_auth_restored must return the committed STALE record.
+        def _probe_with_concurrent_401(slug: str, **_kw):
+            report_provider_auth_failure(slug, "HTTP 401")
+            return make_health(slug, AuthHealthStatus.HEALTHY)
+
+        with patch("hermes_cli.provider_auth_monitor.verify_and_restore_provider_auth", side_effect=_probe_with_concurrent_401):
+            returned = report_provider_auth_restored("anthropic")
+        assert returned.status is AuthHealthStatus.STALE
+        assert returned.reason is StaleReason.API_REJECTED_401
     finally:
         unsub()
 

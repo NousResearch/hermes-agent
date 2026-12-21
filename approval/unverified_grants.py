@@ -9,7 +9,9 @@ adds by hand after that is honoured again.
 
 Markers are keyed by the identity of the config file (``hermes_home_key()``, the resolved home), not by
 the governing-set bucket: the launch profile reached unscoped and the same home bound explicitly read
-one file. Every change happens under ``gate._lock``; callers pass the state they read under it.
+one file. Every change happens under ``gate._lock``; callers pass the state they read under it. Every
+mark, verification and settlement (always under ``gate._allowlist_write_lock``, a save's) advances the
+file's :data:`generation`, so a read that spans any of them is detectably not a settled view.
 """
 import itertools
 
@@ -17,6 +19,7 @@ from hermes_constants import hermes_home_key
 
 pending: dict[str, set] = {}  # file identity -> keys an in-flight save wrote, not yet re-read
 stale: dict[str, dict[str, int]] = {}  # file identity -> {key: stamp} a failed save may have left on disk
+generation: dict[str, int] = {}  # file identity -> count of marker changes a save made
 _stamps = itertools.count(1)
 
 
@@ -34,17 +37,27 @@ def hidden(ident: str) -> set:
     return pending.get(ident, set()) | set(stale.get(ident, ()))
 
 
-def snapshot(ident: str) -> tuple[set, dict]:
-    """Markers as a read starts, for :func:`visible`'s *since*."""
-    return set(pending.get(ident, ())), dict(stale.get(ident, {}))
+def snapshot(ident: str) -> tuple[set, dict, int]:
+    """Markers (and :data:`generation`) as a read starts, for :func:`visible`'s *since* and :func:`unchanged`."""
+    return set(pending.get(ident, ())), dict(stale.get(ident, {})), generation.get(ident, 0)
 
 
-def visible(ident: str, on_disk: set, since: tuple[set, dict] | None = None) -> set:
+def unchanged(ident: str, since: tuple[set, dict, int]) -> bool:
+    """No save marked, verified or settled a key since *since*: a read in between saw no marker's lifetime
+    begin or end, so hiding what was hidden at either end is enough."""
+    return generation.get(ident, 0) == since[2]
+
+
+def _changed(ident: str) -> None:
+    generation[ident] = generation.get(ident, 0) + 1
+
+
+def visible(ident: str, on_disk: set, since: tuple[set, dict, int] | None = None) -> set:
     """*on_disk* without every key hidden now, or (*since*) when the read began. A read of the file
     itself (not a :class:`FallbackAllowlist`) that lacks a stale key confirms it gone and retires it,
     but only a key marked by the same failure for the whole read and pending at neither end: a read
     that may predate that failure's write proves nothing."""
-    since_pending, since_stale = since if since is not None else (pending.get(ident, set()), stale.get(ident, {}))
+    since_pending, since_stale = since[:2] if since is not None else (pending.get(ident, set()), stale.get(ident, {}))
     now_pending, now_stale = pending.get(ident, set()), stale.get(ident, {})
     if not isinstance(on_disk, FallbackAllowlist):
         for key in [k for k, stamp in now_stale.items() if since_stale.get(k) == stamp and k not in on_disk
@@ -53,19 +66,31 @@ def visible(ident: str, on_disk: set, since: tuple[set, dict] | None = None) -> 
     return set(on_disk) - now_pending - set(now_stale) - since_pending - set(since_stale)
 
 
-def reloaded(ident: str, read: set, since: tuple[set, dict], baseline: set) -> set:
-    """What a bulk reload that read *read* may publish: :func:`visible`, plus a key hidden as the read began
-    whose save settled during it only if that save published it (*baseline*) and the read holds it."""
-    settled = (since[0] | set(since[1])) - hidden(ident)
-    return visible(ident, read, since) | (settled & read & baseline)
+def reload(ident: str, read, lock, write_lock, publish, *, settled: bool = False):
+    """``publish(keys)`` under *lock* for what a bulk reload may install: *read()* (taken outside *lock*, so
+    checks keep running) minus what was hidden as it began or is now. A read spanning any mark, verification
+    or settlement may hold a write whose whole unverified life fell inside it, invisible at both ends: it
+    proves nothing, and is redone under *write_lock* (``gate._allowlist_write_lock``), where no save runs."""
+    with lock:
+        since = snapshot(ident)
+    got = read()
+    with lock:
+        if settled or unchanged(ident, since):
+            return publish(visible(ident, got, since))
+    with write_lock:
+        return reload(ident, read, lock, write_lock, publish, settled=True)
 
 
 def mark_pending(ident: str, keys: set) -> None:
-    pending.setdefault(ident, set()).update(keys)
+    if keys:
+        _changed(ident)
+        pending.setdefault(ident, set()).update(keys)
 
 
 def verified(ident: str, keys: set) -> None:
     """A read of the file holds *keys* as this process meant them: stop hiding them."""
+    if keys & hidden(ident):
+        _changed(ident)
     pending.get(ident, set()).difference_update(keys)
     for key in keys:
         stale.get(ident, {}).pop(key, None)
@@ -74,6 +99,8 @@ def verified(ident: str, keys: set) -> None:
 def settle(ident: str, keys: set, present: set | None) -> None:
     """A save that wrote *keys* ends unverified: *present* (None: unknown, the read failed) stay hidden as
     stale, under a new stamp, and the save's pending marks end."""
+    if keys:
+        _changed(ident)
     pending.get(ident, set()).difference_update(keys)
     left = keys if present is None else keys & present
     if left:

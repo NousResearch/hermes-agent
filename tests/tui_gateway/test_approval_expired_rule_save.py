@@ -5,6 +5,7 @@ The approval wait times out unanswered and the command is refused. Saving the ru
 tool result stays a refusal, a late answer to the old request is still rejected, the record cannot
 be spent twice, and the next matching command runs under the new rule without a prompt.
 """
+import contextlib
 import sys
 import threading
 from collections import OrderedDict
@@ -966,3 +967,135 @@ def test_a_live_always_for_an_unconfirmed_key_saves_it_and_a_hand_removal_revoke
     assert not any(gate.unverified.stale.values())
     _set_rules([k for k in _saved_rules() if k != "recursive delete"])
     assert not _keys_active(["recursive delete"])
+
+
+def _reload_spanning(monkeypatch, *, scope=contextlib.nullcontext, write_raises=False, **faults):
+    """Run a require_written save of ``recursive delete`` (with *faults*, see :class:`_ConfigFaults`) across one
+    bulk reload's whole read window. The reload (under *scope*) takes its marker snapshot and pauses before it
+    reads; the save's first write of the key lets it read (*write_raises*: ``save_config`` then raises, the
+    write landed) and the reload pauses again until the save has settled and an ordinary check has run.
+    Returns ``(save result, check during the pause, reload result, reload reads)``."""
+    real_read = gate._read_permanent_allowlist
+    entered, may_read, did_read, may_publish = (threading.Event() for _ in range(4))
+    reads, result = [], []
+
+    def read(*args, **kwargs):
+        if threading.current_thread().name != "reload":
+            return real_read(*args, **kwargs)
+        reads.append(1)
+        first = len(reads) == 1
+        if first:
+            entered.set()  # the snapshot is taken: no marker yet
+            assert may_read.wait(10)
+        got = real_read(*args, **kwargs)
+        if first:
+            did_read.set()
+            assert may_publish.wait(10)
+        return got
+
+    def let_it_read(cfg):
+        if not may_read.is_set() and "recursive delete" in (cfg.get("command_allowlist") or []):
+            may_read.set()
+            assert did_read.wait(10)  # the reload's read holds the written, unverified key
+            if write_raises:
+                raise OSError("disk full after the write")
+
+    def reload():
+        with scope():
+            result.append(_bulk_reload())
+    monkeypatch.setattr(gate, "_read_permanent_allowlist", read)
+    thread = threading.Thread(name="reload", target=reload)
+    thread.start()
+    try:
+        assert entered.wait(10)
+        shims = _ConfigFaults(monkeypatch, thread=threading.current_thread(), after_save=let_it_read, **faults)
+        saved = gate.save_permanent_grants(["recursive delete"])
+        shims.restore()
+        during = _approval_check()  # not blocked behind the paused reload
+    finally:
+        may_read.set()
+        may_publish.set()
+        thread.join(10)
+    monkeypatch.setattr(gate, "_read_permanent_allowlist", real_read)
+    return saved, during, result, len(reads)
+
+
+@pytest.mark.parametrize("read_back_fails", [True, False], ids=["rolled-back", "verified"])
+def test_bulk_reload_spanning_a_whole_save_publishes_only_a_fresh_read(gateway_session, read_back_fails, monkeypatch):
+    """The reload's snapshot predates the save's marker and its publication follows the rollback that cleared
+    it: no marker is visible at either end, yet its read held the unverified write. It must not publish (or
+    return) the key; it reads again with saves held off. Control: after a verified save the key is published."""
+    published = not read_back_fails
+    saved, during, result, _ = _reload_spanning(monkeypatch, load_fails=_after(1) if read_back_fails else None)
+    assert saved is published and during == (published,) * 2
+    assert result == [(published,) * 2]
+    with gate._lock:
+        governing, key = gate._governing_set()
+        assert ("recursive delete" in governing) is published
+        assert ("recursive delete" in gate._permanent_baseline_by_home.get(key, set())) is published
+    assert ("recursive delete" in _saved_rules()) is published
+    assert _keys_active(["recursive delete"]) is published
+    assert not any(gate.unverified.pending.values()) and not any(gate.unverified.stale.values())
+
+
+def test_a_write_that_lands_then_raises_stays_hidden_from_a_spanning_reload(gateway_session, monkeypatch):
+    """``save_config`` writes the key and then raises: the confirming read finds it on disk, so it stays hidden
+    from a reload spanning the save, from checks and from coverage, until a retry verifies it."""
+    saved, during, result, _ = _reload_spanning(monkeypatch, write_raises=True)
+    assert saved is False and during == (False, False) and result == [(False, False)]
+    assert "recursive delete" in _saved_rules()
+    assert _approval_check() == (False, False) and _bulk_reload() == (False, False)
+    assert gate.permanently_covers(["recursive delete"]) is False
+    assert gate.save_permanent_grants(["recursive delete"]) is True
+    assert _keys_active(["recursive delete"]) and gate.permanently_covers(["recursive delete"])
+
+
+@pytest.mark.parametrize("read_back_fails", [True, False], ids=["rolled-back", "verified"])
+def test_reload_in_another_scope_with_an_older_baseline_publishes_only_the_outcome(gateway_session, monkeypatch,
+                                                                                    read_back_fails):
+    """The bound-scope bucket last synced while the key was on disk (its baseline still holds it); the operator
+    then removed it, seen only unscoped. An unscoped save writes it again and a bound-scope reload reads the
+    unverified write and pauses; the save rolls back. That older baseline is no evidence of the save's outcome:
+    the reload must not publish the key. Control: a verified save is published in the bound bucket too."""
+    published = not read_back_fails
+    _set_rules(["recursive delete"])
+    with _bound_to_launch_home():
+        assert _keys_active(["recursive delete"])
+    _set_rules([])
+    assert not _keys_active(["recursive delete"])
+    real_read, read_done, release, result = gate._read_permanent_allowlist, threading.Event(), threading.Event(), []
+
+    def read(*args, **kwargs):
+        got = real_read(*args, **kwargs)
+        if threading.current_thread().name == "reload" and not read_done.is_set():
+            read_done.set()
+            assert release.wait(10)
+        return got
+
+    def bound_reload():
+        with _bound_to_launch_home():
+            result.append(_bulk_reload())
+
+    def after_save(cfg):
+        if not result and "recursive delete" in (cfg.get("command_allowlist") or []):
+            result.append(threading.Thread(name="reload", target=bound_reload))
+            result[0].start()
+            assert read_done.wait(10)
+    faults = _ConfigFaults(monkeypatch, thread=threading.current_thread(), after_save=after_save,
+                           load_fails=_after(1) if read_back_fails else None)
+    monkeypatch.setattr(gate, "_read_permanent_allowlist", read)
+    try:
+        assert gate.save_permanent_grants(["recursive delete"]) is published
+        faults.restore()
+    finally:
+        release.set()
+        if result:
+            result[0].join(10)
+    assert result[1] == (published,) * 2
+    with _bound_to_launch_home(), gate._lock:
+        governing, key = gate._governing_set()
+        assert key and ("recursive delete" in governing) is published
+        assert ("recursive delete" in gate._permanent_baseline_by_home.get(key, set())) is published
+    with _bound_to_launch_home():
+        assert _keys_active(["recursive delete"]) is published
+

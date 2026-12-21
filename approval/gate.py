@@ -706,20 +706,19 @@ def _baseline_key() -> str:
 
 def load_permanent_allowlist() -> set:
     """Load ``command_allowlist`` into the approval state so is_approved() honours earlier 'always' choices."""
-    try:
-        with _lock:  # a key hidden when the read starts stays hidden even if its save settles mid-read
-            since = unverified.snapshot(ident := unverified.file_key())
-        read = _read_permanent_allowlist()
-        with _lock:
-            approved, key = _governing_set()
-            patterns = unverified.reloaded(ident, read, since, _permanent_baseline_by_home.get(key, set()))
-            unsaved = _unsaved_permanent_by_home.get(key, set()) & approved
-            load_permanent(patterns | unsaved)
-            _permanent_baseline_by_home[key] = set(patterns)
-        return patterns
+    try:  # a read that spans a save's marker change is redone with saves held off (``unverified.reload``)
+        return unverified.reload(unverified.file_key(), _read_permanent_allowlist, _lock, _allowlist_write_lock,
+                                 _publish_reload)
     except Exception as e:
         logger.warning("Failed to load permanent allowlist: %s", e)
         return set()
+
+
+def _publish_reload(patterns: set) -> set:
+    approved, key = _governing_set()  # under ``_lock``
+    load_permanent(patterns | (_unsaved_permanent_by_home.get(key, set()) & approved))
+    _permanent_baseline_by_home[key] = set(patterns)
+    return patterns
 
 
 def save_permanent_allowlist(patterns: set, *, require_written: bool = False) -> bool:

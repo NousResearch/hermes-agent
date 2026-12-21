@@ -199,11 +199,13 @@ While you hold control on a touch device, the Screen's header adds two buttons:
 Holding a finger still on the screen right-clicks the agent's desktop, in either
 mode, instead of opening a Hermes menu; with a mouse, a right-click does the same.
 **Full screen** (on any device) covers the window with the desktop and a small bar
-for the keyboard, the touchpad, Take over / Hand back and the way out.
+for the keyboard, the touchpad, Fit resolution, Take over / Hand back and the way
+out.
 
 While you hold control, the pointer you see is the agent's desktop's own cursor.
 Where that cursor is invisible (an app hid it, or none has arrived yet), a small
-dot shows where the pointer is.
+dot shows where the pointer is. While you only watch, your own pointer stays as it
+is over the screen, and the agent's cursor shows in the picture.
 
 **Fit resolution** (the ↔ button, while you hold control) gives the agent's
 desktop the shape of your view instead of scaling its own shape down to it, as

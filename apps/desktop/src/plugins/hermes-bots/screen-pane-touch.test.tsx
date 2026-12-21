@@ -282,6 +282,9 @@ it('turns touchpad mode on and off, and remembers it on this device', async () =
 
 it('shows a dot for an invisible remote cursor while this viewer drives the pointer, not while watching', async () => {
   const view = await held()
+  const host = view.container.querySelector<HTMLElement>('[data-remote-screen]')!
+  // While holding, noVNC's cursor is the pointer over the screen.
+  expect(host.className).not.toContain('cursor-default')
 
   // A desktop (a fine pointer, no touchpad mode): noVNC draws the remote cursor in place of this one.
   expect(view.container.querySelector('[data-slot="bot-screen-touchpad"]')!.getAttribute('aria-pressed')).toBe('false')
@@ -290,6 +293,29 @@ it('shows a dot for an invisible remote cursor while this viewer drives the poin
   act(() => setScreenLease(bot, { ...status.lease!, holder: 'agent', viewer_hash: null }))
   await waitFor(() => expect(rfbs[0].viewOnly).toBe(true))
   expect(rfbs[0].showDotCursor).toBe(false)
+  // A watcher keeps its own pointer: TigerVNC sends it an empty cursor, which noVNC would apply as `cursor: none`.
+  expect(host.className).toContain('[&_canvas]:cursor-default!')
+  view.unmount()
+})
+
+it('offers Fit resolution in full screen only while holding', async () => {
+  vi.mocked(displayRequest).mockResolvedValue({
+    ...status,
+    lease: { ...status.lease!, holder: 'agent', viewer_hash: null },
+    ticket: 'test-ticket',
+    viewer_id: 'this-viewer'
+  })
+  const view = render(<BotScreenPane bot={bot} />)
+  await waitFor(() => expect(rfbs).toHaveLength(1))
+  await waitFor(() => expect(view.getByText('Take over')).toBeTruthy())
+
+  fireEvent.click(view.container.querySelector('[data-slot="bot-screen-fullscreen"]')!)
+  const bar = await waitFor(() => view.container.querySelector('[data-slot="bot-screen-fullscreen-bar"]')!)
+  expect(bar.querySelector('[data-slot="bot-screen-fullscreen-take-over"]')).not.toBeNull()
+  expect(bar.querySelector('[data-slot="bot-screen-fullscreen-fit"]')).toBeNull()
+
+  act(() => setScreenLease(bot, status.lease!))
+  await waitFor(() => expect(bar.querySelector('[data-slot="bot-screen-fullscreen-fit"]')).not.toBeNull())
   view.unmount()
 })
 
@@ -375,6 +401,14 @@ it('goes full screen with the phone controls and a way out', async () => {
     fireEvent.click(bar.querySelector('[data-slot="bot-screen-keyboard"]')!)
     const input = view.container.querySelector<HTMLTextAreaElement>('[data-slot="bot-screen-keyboard-input"]')!
     expect(input.ownerDocument.activeElement).toBe(input)
+
+    // So does Fit resolution, remembered as from the header.
+    const fit = bar.querySelector<HTMLButtonElement>('[data-slot="bot-screen-fullscreen-fit"]')!
+    expect(fit.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(fit)
+    await waitFor(() => expect(fit.getAttribute('aria-pressed')).toBe('true'))
+    expect(localStorage.getItem('hermes.botScreen.fitResolution')).toBe('1')
+    await waitFor(() => expect(rfbs[0].resizeSession).toBe(true))
 
     // The exit button leaves both the pane's full screen and the browser's.
     fireEvent.click(bar.querySelector('[data-slot="bot-screen-exit-fullscreen"]')!)
@@ -700,6 +734,15 @@ it('keeps noVNC’s touch cursor to the pane: hidden while its tab is in the bac
     act(() => observed!([{ isIntersecting: false }]))
     expect(cursor.style.display).toBe('none')
     act(() => observed!([{ isIntersecting: true }]))
+    expect(cursor.style.display).toBe('')
+
+    // Only watching, a touch or a pointer drives nothing, so no cursor follows it (the server draws the real one
+    // into the picture). Holding again, it shows.
+    act(() => setScreenLease(bot, { ...status.lease!, holder: 'agent', viewer_hash: null }))
+    await waitFor(() => expect(rfbs[0].viewOnly).toBe(true))
+    expect(cursor.style.display).toBe('none')
+    act(() => setScreenLease(bot, status.lease!))
+    await waitFor(() => expect(rfbs[0].viewOnly).toBe(false))
     expect(cursor.style.display).toBe('')
   } finally {
     elsewhere.remove()

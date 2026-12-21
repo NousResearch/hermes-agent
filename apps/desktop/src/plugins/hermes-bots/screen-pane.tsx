@@ -205,13 +205,22 @@ function ScreenHolderBadge({
 const FULLSCREEN_BUTTON = 'size-8 rounded-full p-0 text-white hover:bg-white/15 hover:text-white'
 const FULLSCREEN_TEXT_BUTTON = 'h-8 rounded-full px-3 text-xs text-white hover:bg-white/15 hover:text-white'
 
+/** The remote screen's stage. A watcher keeps its own pointer over it: TigerVNC sends a viewer whose pointer is not
+ *  where the remote cursor is an empty cursor (and draws the real one into the picture), which noVNC applies to its
+ *  canvas as `cursor: none`. While holding, noVNC's cursor (the remote one, or its dot) is the pointer. */
+function stageClassName(holding: boolean): string {
+  return holding ? 'absolute inset-0' : 'absolute inset-0 [&_canvas]:cursor-default!'
+}
+
 /** Full screen hides the pane header; this small bar over the top of the remote screen keeps what a phone
- *  needs: its keyboard and touchpad, taking over and handing back, and the way out. */
+ *  needs: its keyboard and touchpad, Fit resolution, taking over and handing back, and the way out. */
 function ScreenFullscreenBar({
   canTakeOver,
+  fit,
   iHold,
   labels,
   onExit,
+  onFit,
   onHandBack,
   onKeyboard,
   onTakeOver,
@@ -221,9 +230,18 @@ function ScreenFullscreenBar({
   touchpad
 }: {
   canTakeOver: boolean
+  fit: boolean
   iHold: boolean
-  labels: { exitFullscreen: string; handBack: string; keyboard: string; takeOver: string; touchpad: string }
+  labels: {
+    exitFullscreen: string
+    fitResolution: string
+    handBack: string
+    keyboard: string
+    takeOver: string
+    touchpad: string
+  }
   onExit: () => void
+  onFit: () => void
   onHandBack: () => void
   onKeyboard: () => void
   onTakeOver: () => void
@@ -265,6 +283,20 @@ function ScreenFullscreenBar({
             <Codicon name="inspect" />
           </Button>
         </>
+      ) : null}
+      {iHold ? (
+        <Button
+          aria-label={labels.fitResolution}
+          aria-pressed={fit}
+          className={fit ? `${FULLSCREEN_BUTTON} bg-white/20` : FULLSCREEN_BUTTON}
+          data-slot="bot-screen-fullscreen-fit"
+          onClick={onFit}
+          size="sm"
+          title={labels.fitResolution}
+          variant="ghost"
+        >
+          <Codicon name="arrow-both" />
+        </Button>
       ) : null}
       {/* Taking over and handing back are the controls that matter most: words, not an icon to guess. */}
       {iHold ? (
@@ -487,7 +519,7 @@ export function BotScreenPane({ bot, paneId }: { bot: RosterRow; paneId?: string
   })
   const { syncCanvasFocus } = view
   const { enterFullscreen, exitFullscreen, fullscreen, paneRoot } = useScreenFullscreen(status?.running)
-  useScreenCursor({ canvasHost, fullscreen, live: conn === 'live', paneRoot, rfb, shown: paneShown })
+  useScreenCursor({ canvasHost, fullscreen, holding: iHold, live: conn === 'live', paneRoot, rfb, shown: paneShown })
   const streamSize = useStreamSize(canvasHost, conn === 'live')
 
   const refresh = useCallback(async () => {
@@ -967,7 +999,7 @@ export function BotScreenPane({ bot, paneId }: { bot: RosterRow; paneId?: string
             data-context-menu-skip: a right-click or a touch hold here is the remote desktop's (noVNC sends
             it there), never the app's or the pane's menu. */}
         <div
-          className="absolute inset-0"
+          className={stageClassName(iHold)}
           data-context-menu-skip=""
           data-remote-screen=""
           data-terminal=""
@@ -982,9 +1014,11 @@ export function BotScreenPane({ bot, paneId }: { bot: RosterRow; paneId?: string
         />
         <ScreenFullscreenBar
           canTakeOver={canTakeOver}
+          fit={view.fit}
           iHold={iHold}
           labels={t.screen}
           onExit={exitFullscreen}
+          onFit={view.toggleFit}
           onHandBack={() => void handBack()}
           onKeyboard={view.openKeyboard}
           onTakeOver={() => void takeOver()}

@@ -447,12 +447,15 @@ export function useScreenFullscreen(running: boolean | undefined) {
 
 /** noVNC's cursor on a touch device is a canvas on the page's body (screen-novnc.ts), drawn over everything, and
  *  the stream stays attached while the pane is hidden (an inactive tab stays mounted), so the cursor would stay over
- *  whatever replaces or covers the pane. It shows only while the pane is shown (`shown`: the active tab), in view,
- *  and not since left for a touch elsewhere. The next touch on the pane, or a pointer entering it, brings it back.
- *  In full screen, where the browser draws the pane alone, it moves into the pane. */
+ *  whatever replaces or covers the pane. It shows only while this viewer holds the screen (a watcher's touches and
+ *  pointer drive nothing; the server draws the real cursor into the picture for it), while the pane is shown
+ *  (`shown`: the active tab), in view, and not since left for a touch elsewhere. The next touch on the pane, or a
+ *  pointer entering it, brings it back. In full screen, where the browser draws the pane alone, it moves into the
+ *  pane. */
 export function useScreenCursor({
   canvasHost,
   fullscreen,
+  holding,
   live,
   paneRoot,
   rfb,
@@ -460,6 +463,7 @@ export function useScreenCursor({
 }: {
   canvasHost: RefObject<HTMLDivElement | null>
   fullscreen: boolean
+  holding: boolean
   live: boolean
   paneRoot: RefObject<HTMLDivElement | null>
   rfb: RefObject<object | null>
@@ -479,7 +483,7 @@ export function useScreenCursor({
     let here = true
 
     const update = () => {
-      canvas.style.display = shown && inView && here ? '' : 'none'
+      canvas.style.display = holding && shown && inView && here ? '' : 'none'
     }
 
     const onPointer = (event: PointerEvent) => {
@@ -511,7 +515,7 @@ export function useScreenCursor({
       doc.removeEventListener('pointerover', onPointer, options)
       view?.disconnect()
     }
-  }, [canvasHost, live, paneRoot, rfb, shown])
+  }, [canvasHost, holding, live, paneRoot, rfb, shown])
 
   useEffect(() => {
     const root = paneRoot.current

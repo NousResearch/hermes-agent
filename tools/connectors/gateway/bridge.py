@@ -276,6 +276,7 @@ def run_remote(
     try:
         available = (availability or connectors_available)()
     except Exception:
+        logger.debug("Connector availability check failed before dispatch", exc_info=True)
         available = False
     if not available:
         # Refused here before any request: says nothing about the account (no ``observe``, no retry).

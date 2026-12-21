@@ -738,8 +738,8 @@ fn validate_text_chars(
     allow_newline: bool,
 ) -> HermesResult<()> {
     let forbidden = value.chars().any(|character| {
-        (character.is_control() || is_bidi_control(character))
-            && !(allow_newline && character == '\n')
+        let allowed_multiline = allow_newline && matches!(character, '\n' | '\r' | '\t');
+        (character.is_control() || is_bidi_control(character)) && !allowed_multiline
     });
     if forbidden {
         return Err(HermesError::Validation(format!(
@@ -753,10 +753,11 @@ const fn is_bidi_control(character: char) -> bool {
     matches!(
         character,
         '\u{061C}'
-            | '\u{200E}'
-            | '\u{200F}'
+            | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'
             | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
     )
 }
 
@@ -774,10 +775,15 @@ fn validate_board(board: &KanbanBoard) -> HermesResult<()> {
 }
 
 fn validate_card(card: &KanbanCard) -> HermesResult<()> {
-    validate_chars("title", &card.title, MAX_TITLE_CHARS)?;
-    validate_chars("description", &card.description, MAX_DESCRIPTION_CHARS)?;
+    validate_text_chars("title", &card.title, MAX_TITLE_CHARS, false)?;
+    validate_text_chars(
+        "description",
+        &card.description,
+        MAX_DESCRIPTION_CHARS,
+        true,
+    )?;
     if let Some(assignee) = card.assignee.as_deref() {
-        validate_chars("assignee", assignee, MAX_ASSIGNEE_CHARS)?;
+        validate_text_chars("assignee", assignee, MAX_ASSIGNEE_CHARS, false)?;
     }
     if let Some(blocked_reason) = card.blocked_reason.as_deref() {
         validate_text_chars(
@@ -797,7 +803,7 @@ fn validate_card(card: &KanbanCard) -> HermesResult<()> {
         )));
     }
     for label in &card.labels {
-        validate_chars("label", label, MAX_LABEL_CHARS)?;
+        validate_text_chars("label", label, MAX_LABEL_CHARS, false)?;
     }
     Ok(())
 }
@@ -924,8 +930,12 @@ impl KanbanTool {
         &self.store
     }
 
-    /// Execute one JSON Kanban action directly (also invoked by [`Tool::execute`]).
-    pub fn execute_action(&self, args: &Value) -> HermesResult<ToolResult> {
+    /// Execute one JSON Kanban action without a secret scope.
+    ///
+    /// Test-only. Production callers run through [`Tool::execute`], which
+    /// threads the active [`SecretScope`] into redaction.
+    #[cfg(test)]
+    pub(crate) fn execute_action(&self, args: &Value) -> HermesResult<ToolResult> {
         self.execute_action_inner(args, None)
     }
 
@@ -1993,7 +2003,8 @@ mod tests {
     #[test]
     fn request_changes_records_note_and_complete_clears_it() {
         let dir = tempdir().unwrap();
-        let store = KanbanStore::open(dir.path().join("kanban.json")).unwrap();
+        let path = dir.path().join("kanban.json");
+        let store = KanbanStore::open(&path).unwrap();
         let card = store
             .create_card(
                 "Review me",
@@ -2015,6 +2026,16 @@ mod tests {
         );
         assert!(changed.updated_at >= card.updated_at);
 
+        let reloaded = KanbanStore::open(&path).unwrap();
+        assert_eq!(
+            reloaded.get_card(&card.id).unwrap().review_note.as_deref(),
+            Some("add coverage\nand docs")
+        );
+
+        for character in ['\0', '\u{1b}', '\u{202e}', '\u{200b}', '\u{feff}'] {
+            let note = format!("bad{character}note");
+            assert_validation(store.request_changes(&card.id, Some(note.as_str())));
+        }
         assert_validation(store.request_changes(&card.id, Some("bad\u{7}note")));
         let too_long = "x".repeat(MAX_REVIEW_NOTE_CHARS + 1);
         assert_validation(store.request_changes(&card.id, Some(too_long.as_str())));
@@ -2343,5 +2364,187 @@ mod tests {
             json!([target_id])
         );
         assert!(!linked.output.contains(secret));
+    }
+
+    #[test]
+    fn user_visible_fields_reject_control_and_bidi_characters() {
+        let dir = tempdir().unwrap();
+        let store = KanbanStore::open(dir.path().join("kanban.json")).unwrap();
+
+        for character in [
+            '\0', '\u{1b}', '\u{202e}', '\u{2060}', '\u{206a}', '\u{200b}', '\u{feff}',
+        ] {
+            assert_validation(store.create_card(
+                format!("bad{character}title"),
+                "",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                None,
+                Vec::new(),
+            ));
+            assert_validation(store.create_card(
+                "valid",
+                format!("bad{character}body"),
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                None,
+                Vec::new(),
+            ));
+            assert_validation(store.create_card(
+                "valid",
+                "",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                Some(format!("bad{character}assignee")),
+                Vec::new(),
+            ));
+            assert_validation(store.create_card(
+                "valid",
+                "",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                None,
+                vec![format!("bad{character}label")],
+            ));
+        }
+
+        assert_validation(store.create_card(
+            "line\nbreak",
+            "",
+            KanbanColumn::Backlog,
+            KanbanPriority::Medium,
+            None,
+            Vec::new(),
+        ));
+        assert_validation(store.create_card(
+            "valid",
+            "",
+            KanbanColumn::Backlog,
+            KanbanPriority::Medium,
+            Some("line\nbreak".to_owned()),
+            Vec::new(),
+        ));
+        assert_validation(store.create_card(
+            "valid",
+            "",
+            KanbanColumn::Backlog,
+            KanbanPriority::Medium,
+            None,
+            vec!["line\nbreak".to_owned()],
+        ));
+        assert_eq!(store.board().unwrap().cards.len(), 0);
+
+        let card = store
+            .create_card(
+                "valid title",
+                "line one\nline two",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                Some("alice".to_owned()),
+                vec!["backend".to_owned()],
+            )
+            .unwrap();
+        assert_eq!(card.description, "line one\nline two");
+
+        let updated = store
+            .update_card(
+                &card.id,
+                KanbanCardPatch {
+                    description: Some("first\nsecond".to_owned()),
+                    ..KanbanCardPatch::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.description, "first\nsecond");
+
+        assert_validation(store.update_card(
+            &card.id,
+            KanbanCardPatch {
+                title: Some("bad\u{202e}title".to_owned()),
+                ..KanbanCardPatch::default()
+            },
+        ));
+        assert_validation(store.update_card(
+            &card.id,
+            KanbanCardPatch {
+                assignee: Some(Some("bad\u{1b}assignee".to_owned())),
+                ..KanbanCardPatch::default()
+            },
+        ));
+        assert_validation(store.update_card(
+            &card.id,
+            KanbanCardPatch {
+                labels: Some(vec!["bad\0label".to_owned()]),
+                ..KanbanCardPatch::default()
+            },
+        ));
+        assert_validation(store.update_card(
+            &card.id,
+            KanbanCardPatch {
+                description: Some("bad\u{206a}description".to_owned()),
+                ..KanbanCardPatch::default()
+            },
+        ));
+    }
+
+    #[test]
+    fn legacy_description_tabs_and_crlf_reload_while_strict_fields_reject_controls() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("kanban.json");
+        let store = KanbanStore::open(&path).unwrap();
+        let description = "first\tcolumn\r\nsecond line";
+        let card = store
+            .create_card(
+                "Legacy body",
+                description,
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+        assert_eq!(card.description, description);
+
+        let body = "comment\tbody\r\nsecond line";
+        let commented = store.add_comment(&card.id, body, Some("alice")).unwrap();
+        assert_eq!(commented.comments.len(), 1);
+        assert_eq!(commented.comments[0].body, body);
+
+        let reloaded = KanbanStore::open(&path).unwrap();
+        let loaded = reloaded.get_card(&card.id).unwrap();
+        assert_eq!(loaded.description, description);
+        assert_eq!(loaded.comments.len(), 1);
+        assert_eq!(loaded.comments[0].body, body);
+
+        for character in ['\t', '\r', '\n'] {
+            assert_validation(reloaded.create_card(
+                format!("bad{character}title"),
+                "",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                None,
+                Vec::new(),
+            ));
+            assert_validation(reloaded.create_card(
+                "valid",
+                "",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                Some(format!("bad{character}assignee")),
+                Vec::new(),
+            ));
+            assert_validation(reloaded.create_card(
+                "valid",
+                "",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                None,
+                vec![format!("bad{character}label")],
+            ));
+            let reason = format!("bad{character}reason");
+            assert_validation(reloaded.block_card(&card.id, Some(reason.as_str())));
+            let target = format!("bad{character}id");
+            assert_validation(reloaded.link_cards(&card.id, target.as_str()));
+        }
     }
 }

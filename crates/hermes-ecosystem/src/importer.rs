@@ -15,6 +15,7 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use hermes_core::SecretScope;
 use hermes_core::error::{HermesError, HermesResult};
 use hermes_core::paths::ensure_private_dir;
 use hermes_security::outbound_safety::{OutboundSafetyPolicy, OutboundUploadScanner};
@@ -39,6 +40,9 @@ const MAX_WALK_DEPTH: usize = 16;
 const MAX_WALKED_ENTRIES: usize = 8_192;
 /// Replacement used for raw MCP environment credentials.
 const REDACTED_ENV_VALUE: &str = "${REDACTED_SECRET}";
+/// Maximum nesting depth for TOML inline tables and arrays. Deeper input fails
+/// closed instead of risking unbounded recursion on hostile configuration.
+const MAX_TOML_INLINE_DEPTH: usize = 32;
 /// Collision-checked sentinel opener used while protecting `${VAR}`
 /// placeholders. Generated tokens contain spaces after the opener so a token
 /// can never match the contiguous non-whitespace secret assignment value
@@ -264,6 +268,25 @@ impl HomeImporter {
         target_home: &Path,
         options: &ImportOptions,
     ) -> HermesResult<ImportPlan> {
+        Self::plan_with_secrets(source, source_root, target_home, options, None)
+    }
+
+    /// Inspect `source_root` with an optional active profile [`SecretScope`].
+    ///
+    /// Scoped secret values are treated as secret material by both the outbound
+    /// scanner and the redactor, so a credential that does not match a built-in
+    /// shape is still blocked (or scrubbed when redaction is requested).
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::plan`].
+    pub fn plan_with_secrets(
+        source: ImportSource,
+        source_root: &Path,
+        target_home: &Path,
+        options: &ImportOptions,
+        secrets: Option<&SecretScope>,
+    ) -> HermesResult<ImportPlan> {
         let options = (*options).bounded();
         let canonical_source = canonical_source_root(source_root)?;
         let target = TargetContext::inspect(target_home)?;
@@ -271,7 +294,8 @@ impl HomeImporter {
             [canonical_source.clone()],
             [canonical_source.join(".hermes")],
         );
-        let scanner = OutboundUploadScanner::with_max_bytes(&policy, None, options.scan_limit())?;
+        let scanner =
+            OutboundUploadScanner::with_max_bytes(&policy, secrets, options.scan_limit())?;
         let source_policy = PathPolicy::new(canonical_source.clone())?;
 
         let mut pending = Vec::new();
@@ -298,8 +322,15 @@ impl HomeImporter {
             let file_type = entry.file_type();
             if file_type.is_symlink() {
                 let (source_rel, path_reason) = relative_or_lossy(entry.path(), &canonical_source);
-                let kind =
-                    classify(source, &source_rel).unwrap_or(ImportArtifactKind::Instructions);
+                let classified = classify(source, &source_rel);
+                if classified.is_none() && !is_classified_ancestor(source, &source_rel) {
+                    // Unrelated project links (for example dependency-manager
+                    // shims) must not consume the bounded pending queue.
+                    continue;
+                }
+                let kind = classified
+                    .or_else(|| classify(source, &format!("{source_rel}/probe")))
+                    .unwrap_or(ImportArtifactKind::Instructions);
                 let reason =
                     path_reason.unwrap_or_else(|| "symbolic links are not imported".to_owned());
                 pending.push(PendingEntry {
@@ -355,6 +386,7 @@ impl HomeImporter {
                     &source_policy,
                     &options,
                     &scanner,
+                    secrets,
                 )?
                 .item
             };
@@ -386,8 +418,27 @@ impl HomeImporter {
         target_home: &Path,
         options: &ImportOptions,
     ) -> HermesResult<ImportApplyReport> {
+        Self::apply_with_secrets(source, source_root, target_home, options, None)
+    }
+
+    /// Apply an import with an optional active profile [`SecretScope`].
+    ///
+    /// Both planning and the re-scan performed immediately before each write
+    /// use the supplied scope, so scoped credentials are blocked or scrubbed
+    /// consistently.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::apply`].
+    pub fn apply_with_secrets(
+        source: ImportSource,
+        source_root: &Path,
+        target_home: &Path,
+        options: &ImportOptions,
+        secrets: Option<&SecretScope>,
+    ) -> HermesResult<ImportApplyReport> {
         let options = (*options).bounded();
-        let plan = Self::plan(source, source_root, target_home, &options)?;
+        let plan = Self::plan_with_secrets(source, source_root, target_home, &options, secrets)?;
         if options.dry_run {
             return Ok(ImportApplyReport {
                 source,
@@ -408,7 +459,8 @@ impl HomeImporter {
             [canonical_source.clone()],
             [canonical_source.join(".hermes")],
         );
-        let scanner = OutboundUploadScanner::with_max_bytes(&policy, None, options.scan_limit())?;
+        let scanner =
+            OutboundUploadScanner::with_max_bytes(&policy, secrets, options.scan_limit())?;
         let source_policy = PathPolicy::new(canonical_source.clone())?;
 
         let mut items = Vec::with_capacity(plan.items.len());
@@ -426,6 +478,7 @@ impl HomeImporter {
                         &source_policy,
                         &options,
                         &scanner,
+                        secrets,
                     )?;
 
                     if item.disposition == ImportDisposition::Planned
@@ -690,6 +743,7 @@ fn prepare_item(
     source_policy: &PathPolicy,
     options: &ImportOptions,
     scanner: &OutboundUploadScanner<'_>,
+    secrets: Option<&SecretScope>,
 ) -> HermesResult<PreparedArtifact> {
     let target_rel = target_rel_for(kind, source_rel);
     let target_disposition = target_disposition(&target.root, &target_rel, options.overwrite)?;
@@ -708,7 +762,7 @@ fn prepare_item(
 
     let scan_text = scan_safe_text(kind, &source_text);
     let scan_failed = scanner.scan_bytes(scan_text.as_bytes()).is_err();
-    let redactor_changed = Redactor::redact_text(&scan_text, None) != scan_text;
+    let redactor_changed = Redactor::redact_text(&scan_text, secrets) != scan_text;
     let mcp_findings = if kind == ImportArtifactKind::McpConfig {
         mcp_env_secret_count(&source_text, source_rel)
     } else {
@@ -741,7 +795,7 @@ fn prepare_item(
     } else {
         (working.clone(), Vec::new())
     };
-    working = restore_env_placeholders(Redactor::redact_text(&protected, None), &placeholders);
+    working = restore_env_placeholders(Redactor::redact_text(&protected, secrets), &placeholders);
 
     let post_scan_text = scan_safe_text(kind, &working);
     let post_scan_failed = scanner.scan_bytes(post_scan_text.as_bytes()).is_err();
@@ -944,10 +998,11 @@ fn is_forbidden_path_char(character: char) -> bool {
         || matches!(
             character,
             '\u{061c}'
-                | '\u{200e}'
-                | '\u{200f}'
+                | '\u{200b}'..='\u{200f}'
                 | '\u{202a}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}'
+                | '\u{2060}'
+                | '\u{2066}'..='\u{206f}'
+                | '\u{feff}'
         )
 }
 
@@ -1042,6 +1097,34 @@ fn classify(source: ImportSource, relative: &str) -> Option<ImportArtifactKind> 
     None
 }
 
+/// Return whether `relative` names a directory that can contain a classified
+/// import artifact. Used to keep unrelated project symlinks out of the pending
+/// queue while still reporting links that shadow an import root.
+fn is_classified_ancestor(source: ImportSource, relative: &str) -> bool {
+    let lower = relative.replace('\\', "/").to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if classify(source, &format!("{lower}/probe")).is_some()
+        || classify(source, &format!("{lower}/probe.md")).is_some()
+    {
+        return true;
+    }
+    let prefix = format!("{lower}/");
+    [
+        "skills",
+        "memories",
+        "memory",
+        ".claude",
+        ".cursor",
+        ".codex",
+        ".openclaw",
+        "mcp",
+    ]
+    .iter()
+    .any(|root| *root == lower.as_str() || root.starts_with(prefix.as_str()))
+}
+
 fn is_mcp_config(_source: ImportSource, lower: &str, file_name: &str, root_level: bool) -> bool {
     let named = matches!(
         file_name,
@@ -1080,36 +1163,33 @@ fn write_atomically(
     bytes: &[u8],
     overwrite: bool,
 ) -> HermesResult<WriteOutcome> {
-    let target = target_path(target_root, target_rel)?;
-    let parent = target.parent().ok_or_else(|| {
-        HermesError::Validation(format!("target has no parent directory: {target_rel}"))
-    })?;
-    ensure_private_dir(parent)?;
-    let canonical_parent = fs::canonicalize(parent)?;
-    if !canonical_parent.starts_with(target_root) {
+    // Validate the relative path and canonical root before touching any
+    // directory. `ensure_private_dir` must never see an unverified path.
+    let _ = target_path(target_root, target_rel)?;
+    let canonical_root = canonical_target_root(target_root)?;
+    let relative_parent = Path::new(target_rel)
+        .parent()
+        .unwrap_or_else(|| Path::new(""));
+    let canonical_parent = prepare_private_parent(&canonical_root, relative_parent)?;
+
+    let file_name = Path::new(target_rel)
+        .file_name()
+        .ok_or_else(|| HermesError::Validation("target has no file name".to_owned()))?;
+    let target = canonical_parent.join(file_name);
+    check_existing_target(&target)?;
+
+    // The parent was reached only through real directories; tightening its
+    // permissions cannot traverse a symlink at this point.
+    ensure_private_dir(&canonical_parent)?;
+    let canonical_parent = fs::canonicalize(&canonical_parent)?;
+    if !canonical_parent.starts_with(&canonical_root) {
         return Err(HermesError::Security(
             "target parent escaped the canonical target home".to_owned(),
         ));
     }
-    match fs::symlink_metadata(&target) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            return Err(HermesError::Security(format!(
-                "refusing symlink target: {}",
-                target.display()
-            )));
-        }
-        Ok(metadata) if metadata.is_dir() => {
-            return Err(HermesError::Validation(format!(
-                "target is a directory: {}",
-                target.display()
-            )));
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
+    let target = canonical_parent.join(file_name);
 
-    let temporary = unique_temp_path(parent);
+    let temporary = unique_temp_path(&canonical_parent);
     let result = (|| -> HermesResult<WriteOutcome> {
         let mut open_options = OpenOptions::new();
         open_options.write(true).create_new(true);
@@ -1127,12 +1207,151 @@ fn write_atomically(
             file.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
         drop(file);
+
+        // Re-verify both paths immediately before publication so a concurrent
+        // replacement cannot redirect the final write.
+        verify_private_parent(&canonical_root, &canonical_parent)?;
+        check_existing_target(&target)?;
         publish_temporary(&temporary, &target, overwrite)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     result
+}
+
+fn canonical_target_root(target_root: &Path) -> HermesResult<PathBuf> {
+    let metadata = fs::symlink_metadata(target_root)?;
+    if metadata.file_type().is_symlink() {
+        return Err(HermesError::Security(format!(
+            "refusing symlink target home: {}",
+            target_root.display()
+        )));
+    }
+    if !metadata.is_dir() {
+        return Err(HermesError::Validation(format!(
+            "target home is not a directory: {}",
+            target_root.display()
+        )));
+    }
+    let canonical = fs::canonicalize(target_root)?;
+    let metadata = fs::symlink_metadata(&canonical)?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(HermesError::Security(format!(
+            "refusing unsafe target home: {}",
+            canonical.display()
+        )));
+    }
+    Ok(canonical)
+}
+
+/// Walk and create each parent component beneath an already verified canonical
+/// root, refusing symbolic links before any directory is created or chmodded.
+fn prepare_private_parent(root: &Path, relative: &Path) -> HermesResult<PathBuf> {
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        let Component::Normal(part) = component else {
+            return Err(HermesError::Security(
+                "target parent contains an unsafe component".to_owned(),
+            ));
+        };
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(HermesError::Security(format!(
+                    "refusing symlink target parent: {}",
+                    current.display()
+                )));
+            }
+            Ok(metadata) if !metadata.is_dir() => {
+                return Err(HermesError::Validation(format!(
+                    "target parent is not a directory: {}",
+                    current.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                create_private_directory(&current)?;
+                let metadata = fs::symlink_metadata(&current)?;
+                if metadata.file_type().is_symlink() {
+                    return Err(HermesError::Security(format!(
+                        "refusing symlink target parent: {}",
+                        current.display()
+                    )));
+                }
+                if !metadata.is_dir() {
+                    return Err(HermesError::Validation(format!(
+                        "target parent is not a directory: {}",
+                        current.display()
+                    )));
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let canonical = fs::canonicalize(&current)?;
+        if !canonical.starts_with(root) {
+            return Err(HermesError::Security(
+                "target parent escaped the canonical target home".to_owned(),
+            ));
+        }
+        current = canonical;
+    }
+    Ok(current)
+}
+
+fn create_private_directory(path: &Path) -> HermesResult<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(path) {
+        Ok(()) => Ok(()),
+        // A concurrent creator may have won the race. The caller re-inspects
+        // the entry with `symlink_metadata` and still refuses a symlink.
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn verify_private_parent(root: &Path, parent: &Path) -> HermesResult<()> {
+    let metadata = fs::symlink_metadata(parent)?;
+    if metadata.file_type().is_symlink() {
+        return Err(HermesError::Security(format!(
+            "refusing symlink target parent: {}",
+            parent.display()
+        )));
+    }
+    if !metadata.is_dir() {
+        return Err(HermesError::Validation(format!(
+            "target parent is not a directory: {}",
+            parent.display()
+        )));
+    }
+    let canonical = fs::canonicalize(parent)?;
+    if !canonical.starts_with(root) || canonical.as_path() != parent {
+        return Err(HermesError::Security(
+            "target parent escaped the canonical target home".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_existing_target(target: &Path) -> HermesResult<()> {
+    match fs::symlink_metadata(target) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(HermesError::Security(format!(
+            "refusing symlink target: {}",
+            target.display()
+        ))),
+        Ok(metadata) if metadata.is_dir() => Err(HermesError::Validation(format!(
+            "target is a directory: {}",
+            target.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn publish_temporary(
@@ -1176,16 +1395,78 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// Standalone environment-variable names that always carry secret material.
+const SECRET_ENV_STANDALONE_NAMES: &[&str] = &[
+    "PASSWORD",
+    "PASSWD",
+    "SECRET",
+    "TOKEN",
+    "CREDENTIAL",
+    "CREDENTIALS",
+    "AUTHORIZATION",
+    "COOKIE",
+    "BEARER",
+    "APIKEY",
+    "API_KEY",
+    "PASSPHRASE",
+    "DSN",
+    "PRIVATE_KEY",
+];
+
+/// Suffixes that mark an environment-variable name as secret-bearing.
+const SECRET_ENV_NAME_SUFFIXES: &[&str] = &[
+    "_KEY",
+    "_TOKEN",
+    "_SECRET",
+    "_PASSWORD",
+    "_PASSWD",
+    "_CREDENTIAL",
+    "_CREDENTIALS",
+    "_PRIVATE_KEY",
+    "_APIKEY",
+    "APIKEY",
+    "_PASSPHRASE",
+    "_DSN",
+    "_CONNECTION_STRING",
+    "_CONN_STR",
+    "_AUTH",
+    "_JWT",
+    "_COOKIE",
+    "_BEARER",
+    "_WEBHOOK_URL",
+    "_DATABASE_URL",
+    "_REDIS_URL",
+    "_POSTGRES_URL",
+];
+
 fn is_secret_env_name(name: &str) -> bool {
     let upper = name.trim().to_ascii_uppercase();
-    upper.ends_with("_KEY")
-        || upper.ends_with("_TOKEN")
-        || upper.ends_with("_SECRET")
-        || upper.ends_with("_PASSWORD")
-        || upper.ends_with("_PASSWD")
-        || upper.ends_with("_CREDENTIAL")
-        || upper.ends_with("_CREDENTIALS")
-        || upper.ends_with("_PRIVATE_KEY")
+    if upper.is_empty() {
+        return false;
+    }
+    SECRET_ENV_STANDALONE_NAMES.contains(&upper.as_str())
+        || SECRET_ENV_NAME_SUFFIXES.iter().any(|suffix| {
+            upper.ends_with(*suffix) || upper.as_str() == suffix.trim_start_matches('_')
+        })
+}
+
+/// Return whether `name` is a valid POSIX environment-variable identifier.
+///
+/// Only `[A-Za-z_][A-Za-z0-9_]*` values of at most 128 bytes are treated as
+/// placeholders. Arbitrary token text wrapped in `${...}` must stay visible to
+/// the outbound scanner and redactor.
+fn is_posix_env_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > 128 {
+        return false;
+    }
+    let first = bytes[0];
+    if first != b'_' && !first.is_ascii_alphabetic() {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
 }
 
 fn is_env_placeholder(value: &str) -> bool {
@@ -1193,7 +1474,30 @@ fn is_env_placeholder(value: &str) -> bool {
         .trim()
         .strip_prefix("${")
         .and_then(|rest| rest.strip_suffix('}'))
-        .is_some_and(|name| !name.trim().is_empty())
+        .is_some_and(is_posix_env_name)
+}
+
+/// Detect URL userinfo with at least one non-empty credential side.
+///
+/// Both a blank username immediately before the colon and a blank password
+/// immediately after it leak the other half of a credential.
+fn contains_url_userinfo(value: &str) -> bool {
+    let mut rest = value;
+    while let Some(index) = rest.find("://") {
+        let after_scheme = &rest[index + 3..];
+        let authority_end = after_scheme
+            .find(['/', '?', '#', ' ', '\t', '\r', '\n'])
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..authority_end];
+        if let Some(at) = authority.rfind('@') {
+            let userinfo = &authority[..at];
+            if userinfo.len() > 1 && userinfo.contains(':') {
+                return true;
+            }
+        }
+        rest = after_scheme;
+    }
+    false
 }
 
 fn scan_safe_text(kind: ImportArtifactKind, text: &str) -> String {
@@ -1219,11 +1523,7 @@ fn protect_env_placeholders(text: &str) -> (String, Vec<(String, String)>) {
             continue;
         };
         let name = &after_open[..end];
-        if name.trim().is_empty()
-            || name.chars().any(|character| {
-                character.is_control() || character.is_whitespace() || character == '{'
-            })
-        {
+        if !is_posix_env_name(name) {
             output.push_str("${");
             rest = after_open;
             continue;
@@ -1265,22 +1565,51 @@ fn is_env_container(name: &str) -> bool {
     name.eq_ignore_ascii_case("env") || name.eq_ignore_ascii_case("environment")
 }
 
+fn scrub_env_entry_value(value: &mut Value, secret_named: bool, fail_closed: bool) -> usize {
+    match value {
+        Value::String(text) => {
+            if !is_env_placeholder(text)
+                && (fail_closed || secret_named || contains_url_userinfo(text))
+            {
+                REDACTED_ENV_VALUE.clone_into(text);
+                1
+            } else {
+                0
+            }
+        }
+        // Arrays are never a legitimate environment value shape. Fail closed
+        // by scrubbing every non-placeholder string anywhere inside them.
+        Value::Array(values) => values
+            .iter_mut()
+            .map(|child| scrub_env_entry_value(child, secret_named, true))
+            .sum(),
+        Value::Object(map) => map
+            .iter_mut()
+            .map(|(key, child)| {
+                scrub_env_entry_value(child, secret_named || is_secret_env_name(key), fail_closed)
+            })
+            .sum(),
+        _ => 0,
+    }
+}
+
 fn scrub_json_env_values(value: &mut Value) -> usize {
     match value {
         Value::Object(map) => {
             let mut count = 0;
             for (key, child) in map.iter_mut() {
-                if is_env_container(key)
-                    && let Value::Object(environment) = child
-                {
-                    for (name, candidate) in environment.iter_mut() {
-                        if is_secret_env_name(name)
-                            && let Value::String(text) = candidate
-                            && !is_env_placeholder(text)
-                        {
-                            REDACTED_ENV_VALUE.clone_into(text);
-                            count += 1;
+                if is_env_container(key) {
+                    if let Value::Object(environment) = child {
+                        for (name, candidate) in environment.iter_mut() {
+                            count +=
+                                scrub_env_entry_value(candidate, is_secret_env_name(name), false);
                         }
+                    } else if matches!(child, Value::Array(_)) {
+                        // Arrays are not a legitimate environment shape. Every
+                        // string inside them is redacted fail-closed.
+                        count += scrub_env_entry_value(child, true, true);
+                    } else {
+                        count += scrub_env_entry_value(child, false, false);
                     }
                 }
                 count += scrub_json_env_values(child);
@@ -1301,38 +1630,841 @@ fn mcp_env_secret_count(text: &str, source_rel: &str) -> usize {
         return serde_json::from_str::<Value>(text)
             .map_or(1, |mut value| scrub_json_env_values(&mut value));
     }
+    if is_toml(source_rel) {
+        return scrub_mcp_toml(text).1;
+    }
     scrub_mcp_env_lines(text).1
 }
 
 fn scrub_mcp_env_secrets(text: &str, source_rel: &str) -> (String, usize) {
     if is_yaml(source_rel) {
-        match serde_yaml_ng::from_str::<Value>(text) {
-            Ok(mut value) => {
-                let count = scrub_json_env_values(&mut value);
-                if count == 0 {
-                    return (text.to_owned(), 0);
-                }
-                if let Ok(serialized) = serde_yaml_ng::to_string(&value) {
-                    return (preserve_trailing_newline(text, serialized), count);
-                }
-            }
-            Err(_) => return (text.to_owned(), 1),
+        let Ok(mut value) = serde_yaml_ng::from_str::<Value>(text) else {
+            return (text.to_owned(), 1);
+        };
+        let count = scrub_json_env_values(&mut value);
+        if count == 0 {
+            return (text.to_owned(), 0);
         }
-    } else if is_json(source_rel) {
-        match serde_json::from_str::<Value>(text) {
-            Ok(mut value) => {
-                let count = scrub_json_env_values(&mut value);
-                if count == 0 {
-                    return (text.to_owned(), 0);
-                }
-                if let Ok(serialized) = serde_json::to_string_pretty(&value) {
-                    return (preserve_trailing_newline(text, serialized), count);
-                }
-            }
-            Err(_) => return (text.to_owned(), 1),
+        return serde_yaml_ng::to_string(&value).map_or_else(
+            |_| (text.to_owned(), 1),
+            |serialized| (preserve_trailing_newline(text, serialized), count),
+        );
+    }
+    if is_json(source_rel) {
+        // Unparseable JSON (including JSONC comments or trailing data) is
+        // fail-closed: never fall through to a line-based scan that could
+        // report zero findings for a one-line document holding raw secrets.
+        let Ok(mut value) = serde_json::from_str::<Value>(text) else {
+            return (text.to_owned(), 1);
+        };
+        let count = scrub_json_env_values(&mut value);
+        if count == 0 {
+            return (text.to_owned(), 0);
         }
+        return serde_json::to_string_pretty(&value).map_or_else(
+            |_| (text.to_owned(), 1),
+            |serialized| (preserve_trailing_newline(text, serialized), count),
+        );
+    }
+    if is_toml(source_rel) {
+        return scrub_mcp_toml(text);
     }
     scrub_mcp_env_lines(text)
+}
+
+/// Split a TOML line at the first `#` that starts a comment outside strings.
+fn split_toml_comment(text: &str) -> (&str, &str) {
+    let mut in_basic = false;
+    let mut in_literal = false;
+    let mut escaped = false;
+    for (index, character) in text.char_indices() {
+        if in_basic {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_basic = false;
+            }
+        } else if in_literal {
+            if character == '\'' {
+                in_literal = false;
+            }
+        } else {
+            match character {
+                '"' => in_basic = true,
+                '\'' => in_literal = true,
+                '#' => return (&text[..index], &text[index..]),
+                _ => {}
+            }
+        }
+    }
+    (text, "")
+}
+
+fn parse_toml_key_path(raw: &str) -> Result<Vec<String>, ()> {
+    let mut parts = Vec::new();
+    let mut rest = raw.trim();
+    if rest.is_empty() {
+        return Err(());
+    }
+    loop {
+        rest = rest.trim_start();
+        let (segment, remainder) = parse_toml_key_segment(rest)?;
+        parts.push(segment);
+        let remainder = remainder.trim_start();
+        if remainder.is_empty() {
+            return Ok(parts);
+        }
+        rest = remainder.strip_prefix('.').ok_or(())?;
+    }
+}
+
+fn parse_toml_key_segment(raw: &str) -> Result<(String, &str), ()> {
+    if let Some(rest) = raw.strip_prefix('"') {
+        let mut value = String::new();
+        let mut characters = rest.char_indices();
+        while let Some((index, character)) = characters.next() {
+            match character {
+                '\\' => {
+                    let (_, escaped) = characters.next().ok_or(())?;
+                    match escaped {
+                        'b' => value.push('\u{0008}'),
+                        't' => value.push('\t'),
+                        'n' => value.push('\n'),
+                        'f' => value.push('\u{000c}'),
+                        'r' => value.push('\r'),
+                        '"' => value.push('"'),
+                        '\\' => value.push('\\'),
+                        'u' => value.push(decode_toml_unicode_escape(&mut characters, 4)?),
+                        'U' => value.push(decode_toml_unicode_escape(&mut characters, 8)?),
+                        _ => return Err(()),
+                    }
+                }
+                '"' => return Ok((value, &rest[index + 1..])),
+                character if character.is_control() => return Err(()),
+                _ => value.push(character),
+            }
+        }
+        return Err(());
+    }
+    if let Some(rest) = raw.strip_prefix('\'') {
+        let end = rest.find('\'').ok_or(())?;
+        let value = &rest[..end];
+        if value.chars().any(char::is_control) {
+            return Err(());
+        }
+        return Ok((value.to_owned(), &rest[end + 1..]));
+    }
+    let end = raw
+        .find(|character: char| {
+            !(character.is_ascii_alphanumeric() || character == '_' || character == '-')
+        })
+        .unwrap_or(raw.len());
+    if end == 0 {
+        return Err(());
+    }
+    Ok((raw[..end].to_owned(), &raw[end..]))
+}
+
+fn find_toml_header_close(text: &str, double: bool) -> Option<usize> {
+    let mut in_basic = false;
+    let mut in_literal = false;
+    let mut escaped = false;
+    let bytes = text.as_bytes();
+    for (index, character) in text.char_indices() {
+        if in_basic {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_basic = false;
+            }
+        } else if in_literal {
+            if character == '\'' {
+                in_literal = false;
+            }
+        } else {
+            match character {
+                '"' => in_basic = true,
+                '\'' => in_literal = true,
+                ']' => {
+                    if !double {
+                        return Some(index);
+                    }
+                    if bytes.get(index + 1) == Some(&b']') {
+                        return Some(index);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn parse_toml_header(trimmed: &str) -> Result<Option<Vec<String>>, ()> {
+    let Some(rest) = trimmed.strip_prefix('[') else {
+        return Ok(None);
+    };
+    let (body, after) = if let Some(array) = rest.strip_prefix('[') {
+        let Some(end) = find_toml_header_close(array, true) else {
+            return Err(());
+        };
+        (&array[..end], &array[end + 2..])
+    } else {
+        let Some(end) = find_toml_header_close(rest, false) else {
+            return Err(());
+        };
+        (&rest[..end], &rest[end + 1..])
+    };
+    if !after.trim().is_empty() {
+        return Err(());
+    }
+    parse_toml_key_path(body).map(Some)
+}
+
+fn find_toml_assignment(code: &str) -> Option<usize> {
+    let mut in_basic = false;
+    let mut in_literal = false;
+    let mut escaped = false;
+    for (index, character) in code.char_indices() {
+        if in_basic {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_basic = false;
+            }
+        } else if in_literal {
+            if character == '\'' {
+                in_literal = false;
+            }
+        } else {
+            match character {
+                '"' => in_basic = true,
+                '\'' => in_literal = true,
+                '=' => return Some(index),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn skip_inline_whitespace(text: &str, mut index: usize) -> usize {
+    while text
+        .as_bytes()
+        .get(index)
+        .is_some_and(u8::is_ascii_whitespace)
+    {
+        index += 1;
+    }
+    index
+}
+
+fn find_inline_equals(text: &str) -> Option<usize> {
+    let mut in_basic = false;
+    let mut in_literal = false;
+    let mut escaped = false;
+    let mut depth = 0_usize;
+    for (index, character) in text.char_indices() {
+        if in_basic {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_basic = false;
+            }
+        } else if in_literal {
+            if character == '\'' {
+                in_literal = false;
+            }
+        } else {
+            match character {
+                '"' => in_basic = true,
+                '\'' => in_literal = true,
+                '{' | '[' => depth += 1,
+                '}' | ']' => {
+                    if depth == 0 {
+                        return None;
+                    }
+                    depth -= 1;
+                }
+                '=' if depth == 0 => return Some(index),
+                ',' if depth == 0 => return None,
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn find_toml_value_end(text: &str, start: usize) -> usize {
+    let mut in_basic = false;
+    let mut in_literal = false;
+    let mut escaped = false;
+    let mut depth = 0_usize;
+    for (offset, character) in text[start..].char_indices() {
+        let index = start + offset;
+        if in_basic {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_basic = false;
+            }
+        } else if in_literal {
+            if character == '\'' {
+                in_literal = false;
+            }
+        } else {
+            match character {
+                '"' => in_basic = true,
+                '\'' => in_literal = true,
+                '{' | '[' => depth += 1,
+                '}' | ']' => {
+                    if depth == 0 {
+                        return index;
+                    }
+                    depth -= 1;
+                }
+                ',' if depth == 0 => return index,
+                _ => {}
+            }
+        }
+    }
+    text.len()
+}
+
+fn find_toml_inline_table_close(text: &str) -> Option<usize> {
+    let mut in_basic = false;
+    let mut in_literal = false;
+    let mut escaped = false;
+    let mut depth = 0_usize;
+    for (index, character) in text.char_indices() {
+        if in_basic {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_basic = false;
+            }
+        } else if in_literal {
+            if character == '\'' {
+                in_literal = false;
+            }
+        } else {
+            match character {
+                '"' => in_basic = true,
+                '\'' => in_literal = true,
+                '{' => depth += 1,
+                '}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(index);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn find_toml_array_close(text: &str) -> Option<usize> {
+    let mut in_basic = false;
+    let mut in_literal = false;
+    let mut escaped = false;
+    let mut depth = 0_usize;
+    for (index, character) in text.char_indices() {
+        if in_basic {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_basic = false;
+            }
+        } else if in_literal {
+            if character == '\'' {
+                in_literal = false;
+            }
+        } else {
+            match character {
+                '"' => in_basic = true,
+                '\'' => in_literal = true,
+                '[' => depth += 1,
+                ']' => {
+                    if depth == 0 {
+                        return None;
+                    }
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(index);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// Find the end of one top-level array element. The returned flag is false when
+/// a nested delimiter or quoted string remains unclosed.
+fn find_toml_array_element_end(text: &str, start: usize) -> (usize, bool) {
+    let mut in_basic = false;
+    let mut in_literal = false;
+    let mut escaped = false;
+    let mut depth = 0_usize;
+    for (offset, character) in text[start..].char_indices() {
+        let index = start + offset;
+        if in_basic {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_basic = false;
+            }
+        } else if in_literal {
+            if character == '\'' {
+                in_literal = false;
+            }
+        } else {
+            match character {
+                '"' => in_basic = true,
+                '\'' => in_literal = true,
+                '{' | '[' => depth += 1,
+                '}' | ']' => {
+                    if depth == 0 {
+                        return (index, false);
+                    }
+                    depth -= 1;
+                }
+                ',' if depth == 0 => return (index, true),
+                _ => {}
+            }
+        }
+    }
+    (text.len(), depth == 0 && !in_basic && !in_literal)
+}
+
+/// Decode `\uXXXX` or `\UXXXXXXXX` TOML Unicode escape digits.
+///
+/// Returns `Err(())` for a truncated escape, non-hex digits, or a code point
+/// that is not a valid Unicode scalar value.
+fn decode_toml_unicode_escape(
+    characters: &mut impl Iterator<Item = (usize, char)>,
+    width: usize,
+) -> Result<char, ()> {
+    let mut digits = String::with_capacity(width);
+    for _ in 0..width {
+        let (_, digit) = characters.next().ok_or(())?;
+        if !digit.is_ascii_hexdigit() {
+            return Err(());
+        }
+        digits.push(digit);
+    }
+    let code = u32::from_str_radix(&digits, 16).map_err(|_| ())?;
+    char::from_u32(code).ok_or(())
+}
+
+/// Parse one TOML scalar and return its decoded text plus its source length.
+///
+/// Arrays, inline tables, and empty values return `Ok(None)`. Unterminated
+/// strings and invalid Unicode escapes fail so callers can fail closed.
+fn parse_toml_scalar(value: &str) -> Result<Option<(String, usize)>, ()> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if let Some(rest) = value.strip_prefix('"') {
+        let mut decoded = String::new();
+        let mut characters = rest.char_indices();
+        while let Some((index, character)) = characters.next() {
+            if character == '\\' {
+                let Some((_, escaped)) = characters.next() else {
+                    return Err(());
+                };
+                match escaped {
+                    'n' => decoded.push('\n'),
+                    't' => decoded.push('\t'),
+                    'r' => decoded.push('\r'),
+                    'u' => decoded.push(decode_toml_unicode_escape(&mut characters, 4)?),
+                    'U' => decoded.push(decode_toml_unicode_escape(&mut characters, 8)?),
+                    _ => decoded.push(escaped),
+                }
+            } else if character == '"' {
+                return Ok(Some((decoded, index + 2)));
+            } else {
+                decoded.push(character);
+            }
+        }
+        return Err(());
+    }
+    if let Some(rest) = value.strip_prefix('\'') {
+        let Some(end) = rest.find('\'') else {
+            return Err(());
+        };
+        return Ok(Some((rest[..end].to_owned(), end + 2)));
+    }
+    if value.starts_with('[') || value.starts_with('{') {
+        return Ok(None);
+    }
+    let end = value.find(char::is_whitespace).unwrap_or(value.len());
+    if end == 0 {
+        return Ok(None);
+    }
+    Ok(Some((value[..end].to_owned(), end)))
+}
+
+fn scrub_mcp_toml(text: &str) -> (String, usize) {
+    let mut output = Vec::new();
+    let mut in_env_section = false;
+    let mut count = 0;
+    let mut malformed = false;
+
+    for line in text.lines() {
+        let (code, comment) = split_toml_comment(line);
+        let trimmed = code.trim_start();
+        if trimmed.is_empty() {
+            output.push(line.to_owned());
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            match parse_toml_header(trimmed) {
+                Ok(Some(path)) => {
+                    in_env_section = path.iter().any(|segment| is_env_container(segment));
+                }
+                Ok(None) => {}
+                Err(()) => malformed = true,
+            }
+            output.push(line.to_owned());
+            continue;
+        }
+
+        let (rewritten, line_count, line_malformed) =
+            scrub_toml_assignment(code, in_env_section, 0);
+        count += line_count;
+        malformed |= line_malformed;
+        if line_count == 0 && !line_malformed {
+            output.push(line.to_owned());
+        } else {
+            let mut rebuilt = rewritten;
+            rebuilt.push_str(comment);
+            output.push(rebuilt);
+        }
+    }
+
+    if malformed && count == 0 {
+        count = 1;
+    }
+    let mut result = output.join("\n");
+    if text.ends_with('\n') {
+        result.push('\n');
+    }
+    (result, count)
+}
+
+fn scrub_toml_assignment(code: &str, in_env_section: bool, depth: usize) -> (String, usize, bool) {
+    if depth > MAX_TOML_INLINE_DEPTH {
+        return (code.to_owned(), 0, true);
+    }
+    let Some(equal) = find_toml_assignment(code) else {
+        return (code.to_owned(), 0, false);
+    };
+    let Ok(path) = parse_toml_key_path(&code[..equal]) else {
+        return (code.to_owned(), 0, true);
+    };
+    let Some(last) = path.last() else {
+        return (code.to_owned(), 0, true);
+    };
+    let parent_is_env = path[..path.len() - 1]
+        .iter()
+        .any(|segment| is_env_container(segment));
+    let env_scoped = in_env_section || parent_is_env;
+
+    let value_part = &code[equal + 1..];
+    let value_start = skip_inline_whitespace(value_part, 0);
+    let leading = &value_part[..value_start];
+    let value = &value_part[value_start..];
+    let mut result = String::with_capacity(code.len());
+    result.push_str(&code[..=equal]);
+    result.push_str(leading);
+
+    if value.starts_with('{') {
+        let inline_env_scope = env_scoped || is_env_container(last);
+        let (rewritten, count, malformed) =
+            scrub_toml_inline_table(value, inline_env_scope, depth + 1);
+        result.push_str(&rewritten);
+        return (result, count, malformed);
+    }
+
+    if value.starts_with('[') {
+        // Arrays under environment scope are not a legitimate shape and stay
+        // fail-closed. Other arrays are still parsed because they can contain
+        // inline tables with their own `env` tables.
+        if env_scoped || is_env_container(last) || is_secret_env_name(last) {
+            result.push_str(value);
+            return (result, 0, true);
+        }
+        let (rewritten, count, malformed) = scrub_toml_array(value, false, depth + 1);
+        result.push_str(&rewritten);
+        return (result, count, malformed);
+    }
+
+    let parsed = match parse_toml_scalar(value) {
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => {
+            result.push_str(value);
+            return (result, 0, false);
+        }
+        Err(()) => {
+            result.push_str(value);
+            return (result, 0, true);
+        }
+    };
+    let (decoded, token_len) = parsed;
+    let trailing = &value[token_len..];
+    let malformed = !trailing.trim().is_empty();
+    if (env_scoped || is_secret_env_name(last) || contains_url_userinfo(&decoded))
+        && !is_env_placeholder(&decoded)
+    {
+        result.push_str(&quote_redacted_env_value());
+        result.push_str(trailing);
+        return (result, 1, malformed);
+    }
+    result.push_str(value);
+    (result, 0, malformed)
+}
+
+fn scrub_toml_inline_table(text: &str, env_scope: bool, depth: usize) -> (String, usize, bool) {
+    if depth > MAX_TOML_INLINE_DEPTH {
+        return (text.to_owned(), 0, true);
+    }
+    let Some(close) = find_toml_inline_table_close(text) else {
+        return (text.to_owned(), 0, true);
+    };
+    let inner = &text[1..close];
+    let after = &text[close + 1..];
+    let (rewritten, count, mut malformed) = scrub_toml_inline_inner(inner, env_scope, depth);
+    if !after.trim().is_empty() {
+        malformed = true;
+    }
+    let mut output = String::with_capacity(text.len() + 1);
+    output.push('{');
+    output.push_str(&rewritten);
+    output.push('}');
+    output.push_str(after);
+    (output, count, malformed)
+}
+
+fn scrub_toml_inline_inner(inner: &str, env_scope: bool, depth: usize) -> (String, usize, bool) {
+    if depth > MAX_TOML_INLINE_DEPTH {
+        return (inner.to_owned(), 0, true);
+    }
+    let mut output = String::with_capacity(inner.len());
+    let mut cursor = 0;
+    let mut count = 0;
+    let mut malformed = false;
+
+    loop {
+        let whitespace_end = skip_inline_whitespace(inner, cursor);
+        output.push_str(&inner[cursor..whitespace_end]);
+        cursor = whitespace_end;
+        if cursor >= inner.len() {
+            break;
+        }
+        let Some(equal_offset) = find_inline_equals(&inner[cursor..]) else {
+            output.push_str(&inner[cursor..]);
+            malformed = true;
+            break;
+        };
+        let equal = cursor + equal_offset;
+        let Ok(path) = parse_toml_key_path(&inner[cursor..equal]) else {
+            output.push_str(&inner[cursor..]);
+            malformed = true;
+            break;
+        };
+        let Some(last) = path.last() else {
+            output.push_str(&inner[cursor..]);
+            malformed = true;
+            break;
+        };
+        let value_start = skip_inline_whitespace(inner, equal + 1);
+        let value_end = find_toml_value_end(inner, value_start);
+        output.push_str(&inner[cursor..value_start]);
+        let value_raw = &inner[value_start..value_end];
+        let trimmed_start = value_raw.trim_start();
+        let leading_len = value_raw.len() - trimmed_start.len();
+        let trailing_ws_start = trimmed_start.trim_end().len();
+        let value_trimmed = &trimmed_start[..trailing_ws_start];
+        let trailing = &trimmed_start[trailing_ws_start..];
+        output.push_str(&value_raw[..leading_len]);
+
+        let parent_is_env = path[..path.len() - 1]
+            .iter()
+            .any(|segment| is_env_container(segment));
+        let local_env_scope = env_scope || parent_is_env;
+
+        if value_trimmed.starts_with('{') {
+            let nested_env_scope = local_env_scope || is_env_container(last);
+            let (rewritten, nested_count, nested_malformed) =
+                scrub_toml_inline_table(value_trimmed, nested_env_scope, depth + 1);
+            count += nested_count;
+            malformed |= nested_malformed;
+            output.push_str(&rewritten);
+        } else if value_trimmed.starts_with('[') {
+            if local_env_scope || is_env_container(last) || is_secret_env_name(last) {
+                malformed = true;
+                output.push_str(value_trimmed);
+            } else {
+                let (rewritten, nested_count, nested_malformed) =
+                    scrub_toml_array(value_trimmed, false, depth + 1);
+                count += nested_count;
+                malformed |= nested_malformed;
+                output.push_str(&rewritten);
+            }
+        } else if value_trimmed.is_empty() {
+            malformed = true;
+        } else if let Ok(Some((decoded, token_len))) = parse_toml_scalar(value_trimmed) {
+            if (local_env_scope || is_secret_env_name(last) || contains_url_userinfo(&decoded))
+                && !is_env_placeholder(&decoded)
+            {
+                output.push_str(&quote_redacted_env_value());
+                count += 1;
+            } else {
+                output.push_str(value_trimmed);
+            }
+            if !value_trimmed[token_len..].trim().is_empty() {
+                malformed = true;
+            }
+        } else {
+            malformed = true;
+            output.push_str(value_trimmed);
+        }
+        output.push_str(trailing);
+        cursor = value_end;
+        if cursor >= inner.len() {
+            break;
+        }
+        if inner.as_bytes()[cursor] == b',' {
+            output.push(',');
+            cursor += 1;
+        } else {
+            malformed = true;
+            output.push_str(&inner[cursor..]);
+            break;
+        }
+    }
+
+    (output, count, malformed)
+}
+
+fn scrub_toml_array(text: &str, env_scope: bool, depth: usize) -> (String, usize, bool) {
+    if depth > MAX_TOML_INLINE_DEPTH || env_scope || !text.starts_with('[') {
+        return (text.to_owned(), 0, true);
+    }
+    let Some(close) = find_toml_array_close(text) else {
+        return (text.to_owned(), 0, true);
+    };
+    let inner = &text[1..close];
+    let after = &text[close + 1..];
+    let (rewritten, count, mut malformed) = scrub_toml_array_inner(inner, env_scope, depth);
+    if !after.trim().is_empty() {
+        malformed = true;
+    }
+    let mut output = String::with_capacity(text.len() + 1);
+    output.push('[');
+    output.push_str(&rewritten);
+    output.push(']');
+    output.push_str(after);
+    (output, count, malformed)
+}
+
+fn scrub_toml_array_inner(inner: &str, env_scope: bool, depth: usize) -> (String, usize, bool) {
+    let mut output = String::with_capacity(inner.len());
+    let mut cursor = 0;
+    let mut count = 0;
+    let mut malformed = false;
+
+    loop {
+        let whitespace_end = skip_inline_whitespace(inner, cursor);
+        output.push_str(&inner[cursor..whitespace_end]);
+        cursor = whitespace_end;
+        if cursor >= inner.len() {
+            break;
+        }
+        if inner.as_bytes()[cursor] == b',' {
+            malformed = true;
+            output.push(',');
+            cursor += 1;
+            continue;
+        }
+
+        let (value_end, balanced) = find_toml_array_element_end(inner, cursor);
+        if !balanced {
+            malformed = true;
+        }
+        let raw = &inner[cursor..value_end];
+        let trimmed_start = raw.trim_start();
+        let leading_len = raw.len() - trimmed_start.len();
+        let trailing_ws_start = trimmed_start.trim_end().len();
+        let value_trimmed = &trimmed_start[..trailing_ws_start];
+        let trailing = &trimmed_start[trailing_ws_start..];
+        output.push_str(&raw[..leading_len]);
+
+        if value_trimmed.is_empty() {
+            malformed = true;
+        } else if value_trimmed.starts_with('{') {
+            let (rewritten, nested_count, nested_malformed) =
+                scrub_toml_inline_table(value_trimmed, env_scope, depth + 1);
+            count += nested_count;
+            malformed |= nested_malformed;
+            output.push_str(&rewritten);
+        } else if value_trimmed.starts_with('[') {
+            let (rewritten, nested_count, nested_malformed) =
+                scrub_toml_array(value_trimmed, env_scope, depth + 1);
+            count += nested_count;
+            malformed |= nested_malformed;
+            output.push_str(&rewritten);
+        } else if let Ok(Some((decoded, token_len))) = parse_toml_scalar(value_trimmed) {
+            if contains_url_userinfo(&decoded) && !is_env_placeholder(&decoded) {
+                output.push_str(&quote_redacted_env_value());
+                count += 1;
+            } else {
+                output.push_str(value_trimmed);
+            }
+            if !value_trimmed[token_len..].trim().is_empty() {
+                malformed = true;
+            }
+        } else {
+            malformed = true;
+            output.push_str(value_trimmed);
+        }
+
+        output.push_str(trailing);
+        cursor = value_end;
+        if cursor >= inner.len() {
+            break;
+        }
+        if inner.as_bytes()[cursor] == b',' {
+            output.push(',');
+            cursor += 1;
+        } else {
+            malformed = true;
+            output.push_str(&inner[cursor..]);
+            break;
+        }
+    }
+
+    (output, count, malformed)
 }
 
 fn preserve_trailing_newline(original: &str, mut replacement: String) -> String {
@@ -1402,17 +2534,11 @@ fn is_env_header(trimmed: &str) -> bool {
 }
 
 fn is_toml_env_header(trimmed: &str) -> bool {
-    let Some(rest) = trimmed.strip_prefix('[') else {
-        return false;
-    };
-    let Some(end) = rest.find(']') else {
-        return false;
-    };
-    let section = rest[..end].trim_start_matches('[');
-    section
-        .rsplit('.')
-        .next()
-        .is_some_and(|leaf| is_env_container(leaf.trim().trim_matches('"').trim_matches('\'')))
+    let (code, _) = split_toml_comment(trimmed);
+    parse_toml_header(code.trim())
+        .ok()
+        .flatten()
+        .is_some_and(|path| path.iter().any(|segment| is_env_container(segment)))
 }
 
 fn scrub_env_line(trimmed: &str) -> Option<String> {
@@ -1463,6 +2589,13 @@ fn is_json(source_rel: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
 }
 
+fn is_toml(source_rel: &str) -> bool {
+    let lower = source_rel.to_ascii_lowercase();
+    Path::new(&lower)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -1494,6 +2627,44 @@ mod tests {
             "1234567890",
         ]
         .concat()
+    }
+
+    fn assert_mcp_secret_blocks_and_redacts(
+        source_kind: ImportSource,
+        source_rel: &str,
+        body: &str,
+        marker: &str,
+    ) {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source");
+        let target = temp.path().join("target");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        write_candidate(&source, source_rel, body);
+
+        let plan =
+            HomeImporter::plan(source_kind, &source, &target, &ImportOptions::default()).unwrap();
+        assert!(
+            plan.items.iter().any(|item| matches!(
+                &item.disposition,
+                ImportDisposition::BlockedSecret { finding_count } if *finding_count >= 1
+            )),
+            "expected {source_rel} to be blocked"
+        );
+
+        let options = ImportOptions {
+            dry_run: false,
+            redact_secrets: true,
+            ..ImportOptions::default()
+        };
+        let report = HomeImporter::apply(source_kind, &source, &target, &options).unwrap();
+        assert_eq!(report.written_count, 1);
+        assert_eq!(report.blocked_count, 0);
+
+        let target_rel = format!("mcp/{source_rel}");
+        let written = fs::read_to_string(target.join(target_rel)).unwrap();
+        assert!(!written.contains(marker));
+        assert!(written.contains(REDACTED_ENV_VALUE));
     }
 
     #[test]
@@ -1649,7 +2820,7 @@ mod tests {
         fs::create_dir_all(&target).unwrap();
         fs::write(&outside, "outside\n").unwrap();
         write_candidate(&source, "AGENTS.md", "# Instructions\n");
-        std::os::unix::fs::symlink(&outside, source.join("leak.md")).unwrap();
+        std::os::unix::fs::symlink(&outside, source.join("CLAUDE.md")).unwrap();
 
         let plan = HomeImporter::plan(
             ImportSource::HermesHome,
@@ -1915,5 +3086,736 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(error, HermesError::Security(_)));
+    }
+
+    #[test]
+    fn env_placeholder_protection_requires_posix_identifier() {
+        assert!(is_posix_env_name("_PRIVATE"));
+        assert!(is_posix_env_name("DEMO_API_KEY"));
+        assert!(!is_posix_env_name("1BAD"));
+        assert!(!is_posix_env_name("A-B"));
+        assert!(!is_posix_env_name(""));
+        assert!(!is_posix_env_name(&"A".repeat(129)));
+
+        assert!(is_env_placeholder("${DEMO_API_KEY}"));
+        assert!(!is_env_placeholder("${unit-test-secret-value}"));
+        assert!(!is_env_placeholder("${ A }"));
+        assert!(!is_env_placeholder("${}"));
+
+        let (protected, replacements) = protect_env_placeholders("${DEMO_API_KEY}");
+        assert_eq!(replacements.len(), 1);
+        assert_eq!(
+            restore_env_placeholders(protected, &replacements),
+            "${DEMO_API_KEY}"
+        );
+
+        let bypass = "${unit-test-secret-value}";
+        let (unprotected, none) = protect_env_placeholders(bypass);
+        assert_eq!(none, Vec::<(String, String)>::new());
+        assert_eq!(unprotected, bypass);
+    }
+
+    #[test]
+    fn non_posix_placeholder_cannot_bypass_mcp_secret_blocking() {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source");
+        let target = temp.path().join("target");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        let wrapped = concat!("unit", "-test", "-secret", "-value");
+        write_candidate(
+            &source,
+            ".mcp.json",
+            &format!(
+                "{{\"mcpServers\":{{\"demo\":{{\"env\":{{\"DEMO_API_KEY\":\"${{{wrapped}}}\"}}}}}}}}"
+            ),
+        );
+
+        let plan = HomeImporter::plan(
+            ImportSource::ClaudeCode,
+            &source,
+            &target,
+            &ImportOptions::default(),
+        )
+        .unwrap();
+        assert!(matches!(
+            &plan.items[0].disposition,
+            ImportDisposition::BlockedSecret { finding_count } if *finding_count >= 1
+        ));
+        assert_eq!(plan.items[0].bytes, 0);
+
+        let options = ImportOptions {
+            dry_run: false,
+            redact_secrets: true,
+            ..ImportOptions::default()
+        };
+        let report =
+            HomeImporter::apply(ImportSource::ClaudeCode, &source, &target, &options).unwrap();
+        assert_eq!(report.written_count, 1);
+        let written = fs::read_to_string(target.join("mcp/.mcp.json")).unwrap();
+        assert!(!written.contains(wrapped));
+        assert!(written.contains(REDACTED_ENV_VALUE));
+    }
+
+    #[test]
+    fn wrapped_token_shape_stays_visible_to_the_outbound_scanner() {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source");
+        let target = temp.path().join("target");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        let token = concat!("sk", "-", "unit", "test", "wrapped", "value", "123456");
+        let value = format!("${{{token}}}");
+        write_candidate(
+            &source,
+            ".mcp.json",
+            &format!("{{\"mcpServers\":{{\"demo\":{{\"env\":{{\"DEMO_VALUE\":\"{value}\"}}}}}}}}"),
+        );
+
+        let plan = HomeImporter::plan(
+            ImportSource::ClaudeCode,
+            &source,
+            &target,
+            &ImportOptions::default(),
+        )
+        .unwrap();
+        assert!(matches!(
+            &plan.items[0].disposition,
+            ImportDisposition::BlockedSecret { finding_count } if *finding_count >= 1
+        ));
+        assert_eq!(plan.items[0].bytes, 0);
+    }
+
+    #[test]
+    fn toml_inline_env_table_redacts_and_preserves_comments() {
+        let first = concat!("unit", "-inline", "-value");
+        let second = concat!("unit", "-inline", "-other");
+        let text = format!(
+            "[mcp_servers.demo]\nenv = {{ OPENAI_API_KEY = \"{first}\", OTHER = '{second}' }} # keep section note\n"
+        );
+        let (scrubbed, count) = scrub_mcp_env_secrets(&text, "mcp.toml");
+        assert_eq!(count, 2);
+        assert_eq!(mcp_env_secret_count(&text, "mcp.toml"), 2);
+        assert!(!scrubbed.contains(first));
+        assert!(!scrubbed.contains(second));
+        assert!(scrubbed.contains("[mcp_servers.demo]"));
+        assert!(scrubbed.contains("# keep section note"));
+        assert_eq!(scrubbed.matches(REDACTED_ENV_VALUE).count(), 2);
+    }
+
+    #[test]
+    fn toml_inline_env_table_handles_escaped_quotes() {
+        let value = concat!("unit", "-quoted", "-value");
+        let text = format!("[mcp_servers.demo]\nenv = {{ TOKEN = \"{value}\\\"tail\" }}\n");
+        let (scrubbed, count) = scrub_mcp_env_secrets(&text, "mcp.toml");
+        assert_eq!(count, 1);
+        assert!(!scrubbed.contains(value));
+        assert!(scrubbed.contains(REDACTED_ENV_VALUE));
+    }
+
+    #[test]
+    fn toml_inline_env_table_allows_posix_placeholder() {
+        let text = "[mcp_servers.demo]\nenv = { OPENAI_API_KEY = \"${OPENAI_API_KEY}\" }\n";
+        assert_eq!(mcp_env_secret_count(text, "mcp.toml"), 0);
+        let (scrubbed, count) = scrub_mcp_env_secrets(text, "mcp.toml");
+        assert_eq!(count, 0);
+        assert_eq!(scrubbed, text);
+    }
+
+    #[test]
+    fn toml_dotted_env_keys_are_redacted_under_any_header() {
+        let secrets = [
+            concat!("unit", "-dotted", "-key"),
+            concat!("unit", "-dotted", "-token"),
+            concat!("unit", "-dotted", "-table"),
+            concat!("unit", "-dotted", "-password"),
+            concat!("unit", "-dotted", "-database"),
+        ];
+        let text = format!(
+            "env.API_KEY = \"{}\"\nmcpServers.foo.env.TOKEN = \"{}\"\n[mcpServers.foo]\nenv.TOKEN = \"{}\"\nenvironment.PASSWORD = '{}'\ndatabase.password = \"{}\"\n",
+            secrets[0], secrets[1], secrets[2], secrets[3], secrets[4]
+        );
+        let (scrubbed, count) = scrub_mcp_env_secrets(&text, "mcp.toml");
+        assert_eq!(count, 5);
+        for secret in secrets {
+            assert!(!scrubbed.contains(secret));
+        }
+        assert!(scrubbed.contains("env.API_KEY"));
+        assert!(scrubbed.contains("database.password"));
+        assert_eq!(mcp_env_secret_count(&text, "mcp.toml"), 5);
+    }
+
+    #[test]
+    fn toml_env_section_with_comment_is_redacted() {
+        let value = concat!("unit", "-section", "-value");
+        let text = format!(
+            "[mcp_servers.demo.env] # section note\nDEMO_API_KEY = \"{value}\" # value note\n"
+        );
+        let (scrubbed, count) = scrub_mcp_env_secrets(&text, "mcp.toml");
+        assert_eq!(count, 1);
+        assert!(!scrubbed.contains(value));
+        assert!(scrubbed.contains("# section note"));
+        assert!(scrubbed.contains("# value note"));
+        assert!(scrubbed.contains(REDACTED_ENV_VALUE));
+    }
+
+    #[test]
+    fn malformed_toml_inline_env_table_fails_closed() {
+        let text = concat!(
+            "[mcp_servers.demo]\n",
+            "env = { OPENAI_API_KEY = \"unit-malformed-value\"\n"
+        );
+        assert!(mcp_env_secret_count(text, "mcp.toml") >= 1);
+        let (scrubbed, count) = scrub_mcp_env_secrets(text, "mcp.toml");
+        assert!(count >= 1);
+        assert_eq!(scrubbed, text);
+    }
+
+    #[test]
+    fn malformed_toml_inline_env_table_blocks_redacted_apply() {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source");
+        let target = temp.path().join("target");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        write_candidate(
+            &source,
+            "mcp.toml",
+            &format!(
+                "[mcp_servers.demo]\nenv = {{ OPENAI_API_KEY = \"{}\"\n",
+                concat!("unit", "-malformed", "-value")
+            ),
+        );
+        let options = ImportOptions {
+            dry_run: false,
+            redact_secrets: true,
+            ..ImportOptions::default()
+        };
+        let report =
+            HomeImporter::apply(ImportSource::HermesHome, &source, &target, &options).unwrap();
+        assert_eq!(report.written_count, 0);
+        assert_eq!(report.blocked_count, 1);
+        assert!(!target.join("mcp/mcp.toml").exists());
+    }
+
+    #[test]
+    fn jsonc_json_fails_closed_instead_of_claiming_zero_findings() {
+        let value = concat!("unit", "-jsonc", "-value");
+        let text = format!(
+            "{{\n  // opaque comment\n  \"mcpServers\": {{\"demo\": {{\"env\": {{\"DEMO_API_KEY\": \"{value}\"}}}}}}\n}}\n"
+        );
+        assert!(mcp_env_secret_count(&text, ".mcp.json") >= 1);
+        let (scrubbed, count) = scrub_mcp_env_secrets(&text, ".mcp.json");
+        assert_eq!(count, 1);
+        assert_eq!(scrubbed, text);
+    }
+
+    #[test]
+    fn jsonc_json_is_blocked_even_when_redaction_requested() {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source");
+        let target = temp.path().join("target");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        write_candidate(
+            &source,
+            ".mcp.json",
+            &format!(
+                "{{\n// comment\n\"mcpServers\":{{\"demo\":{{\"env\":{{\"DEMO_API_KEY\":\"{}\"}}}}}}\n}}",
+                concat!("unit", "-jsonc", "-blocked")
+            ),
+        );
+        let options = ImportOptions {
+            dry_run: false,
+            redact_secrets: true,
+            ..ImportOptions::default()
+        };
+        let report =
+            HomeImporter::apply(ImportSource::ClaudeCode, &source, &target, &options).unwrap();
+        assert_eq!(report.written_count, 0);
+        assert_eq!(report.blocked_count, 1);
+        assert!(!target.join("mcp/.mcp.json").exists());
+    }
+
+    #[test]
+    fn secret_scope_blocks_and_redacts_unshaped_env_values() {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source");
+        let target = temp.path().join("target");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        let value = concat!("unit", "-scoped", "-value");
+        write_candidate(
+            &source,
+            ".mcp.json",
+            &format!(
+                "{{\"mcpServers\":{{\"demo\":{{\"env\":{{\"DEMO_SETTING\":\"{value}\"}}}}}}}}"
+            ),
+        );
+
+        let without_scope = HomeImporter::plan(
+            ImportSource::ClaudeCode,
+            &source,
+            &target,
+            &ImportOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            without_scope.items[0].disposition,
+            ImportDisposition::Planned
+        );
+
+        let mut scope = SecretScope::in_memory();
+        scope.set("DEMO_SETTING", value).unwrap();
+        let with_scope = HomeImporter::plan_with_secrets(
+            ImportSource::ClaudeCode,
+            &source,
+            &target,
+            &ImportOptions::default(),
+            Some(&scope),
+        )
+        .unwrap();
+        assert!(matches!(
+            &with_scope.items[0].disposition,
+            ImportDisposition::BlockedSecret { .. }
+        ));
+
+        let options = ImportOptions {
+            dry_run: false,
+            redact_secrets: true,
+            ..ImportOptions::default()
+        };
+        let report = HomeImporter::apply_with_secrets(
+            ImportSource::ClaudeCode,
+            &source,
+            &target,
+            &options,
+            Some(&scope),
+        )
+        .unwrap();
+        assert_eq!(report.written_count, 1);
+        let written = fs::read_to_string(target.join("mcp/.mcp.json")).unwrap();
+        assert!(!written.contains(value));
+        assert!(written.contains("REDACTED"));
+    }
+
+    #[test]
+    fn expanded_secret_env_names_are_recognized() {
+        for name in [
+            "PASSWORD",
+            "PASSWD",
+            "SECRET",
+            "TOKEN",
+            "CREDENTIAL",
+            "CREDENTIALS",
+            "AUTHORIZATION",
+            "COOKIE",
+            "BEARER",
+            "APIKEY",
+            "API_KEY",
+            "PASSPHRASE",
+            "DSN",
+            "PRIVATE_KEY",
+            "DATABASE_URL",
+            "OPENAI_APIKEY",
+            "DEMO_CONNECTION_STRING",
+            "DEMO_CONN_STR",
+            "BASIC_AUTH",
+            "SESSION_JWT",
+            "WEB_COOKIE",
+            "API_BEARER",
+            "HOOK_WEBHOOK_URL",
+            "CACHE_REDIS_URL",
+            "DB_POSTGRES_URL",
+        ] {
+            assert!(is_secret_env_name(name), "{name}");
+        }
+        for name in ["PATH", "PORT", "DEMO_SETTING", "ENVIRONMENT"] {
+            assert!(!is_secret_env_name(name), "{name}");
+        }
+
+        let value = concat!("unit", "-env", "-value");
+        let json = format!(
+            "{{\"mcpServers\":{{\"demo\":{{\"env\":{{\"PASSWORD\":\"{value}\",\"DATABASE_URL\":\"{value}\",\"OPENAI_APIKEY\":\"{value}\"}}}}}}}}"
+        );
+        assert_eq!(mcp_env_secret_count(&json, ".mcp.json"), 3);
+        let (scrubbed, count) = scrub_mcp_env_secrets(&json, ".mcp.json");
+        assert_eq!(count, 3);
+        assert!(!scrubbed.contains(value));
+    }
+
+    #[test]
+    fn url_userinfo_values_are_sensitive_in_env_blocks() {
+        let value = concat!("postgres", "://unit", ":pass", "@db.example/app");
+        let redis = concat!("redis", "://user", ":pass", "@cache:6379/0");
+        let empty_user = concat!("redis", "://", ":pass", "@cache:6379/0");
+        let empty_password = concat!("postgres", "://user", ":", "@db.example/app");
+        assert!(contains_url_userinfo(value));
+        assert!(contains_url_userinfo(redis));
+        assert!(contains_url_userinfo(empty_user));
+        assert!(contains_url_userinfo(empty_password));
+        assert!(!contains_url_userinfo(concat!(
+            "redis",
+            "://",
+            ":",
+            "@cache:6379/0"
+        )));
+        assert!(!contains_url_userinfo(concat!(
+            "postgres",
+            "://db.example/app"
+        )));
+        assert!(!contains_url_userinfo(concat!(
+            "postgres",
+            "://user@db.example/app"
+        )));
+        assert!(!contains_url_userinfo("https://example.invalid"));
+
+        let userinfo = concat!("unit", ":pass");
+        let json = format!(
+            "{{\"mcpServers\":{{\"demo\":{{\"env\":{{\"DEMO_ENDPOINT\":\"{value}\"}}}}}}}}"
+        );
+        assert_eq!(mcp_env_secret_count(&json, ".mcp.json"), 1);
+        let (scrubbed, count) = scrub_mcp_env_secrets(&json, ".mcp.json");
+        assert_eq!(count, 1);
+        assert!(!scrubbed.contains(userinfo));
+
+        for endpoint in [empty_user, empty_password] {
+            let json = format!("{{\"env\":{{\"DEMO_ENDPOINT\":\"{endpoint}\"}}}}");
+            assert_eq!(mcp_env_secret_count(&json, ".mcp.json"), 1);
+            let (scrubbed, count) = scrub_mcp_env_secrets(&json, ".mcp.json");
+            assert_eq!(count, 1);
+            assert!(!scrubbed.contains('@'));
+        }
+
+        let toml = format!("[mcp_servers.demo]\nendpoint = \"{value}\"\n");
+        let (toml_scrubbed, toml_count) = scrub_mcp_env_secrets(&toml, "mcp.toml");
+        assert_eq!(toml_count, 1);
+        assert!(!toml_scrubbed.contains(userinfo));
+    }
+
+    #[test]
+    fn json_and_yaml_env_arrays_are_scrubbed_fail_closed() {
+        let first = concat!("unit", "-array", "-one");
+        let second = concat!("unit", "-array", "-two");
+        let json = format!(
+            "{{\"mcpServers\":{{\"demo\":{{\"env\":{{\"DEMO_SETTING\":[\"{first}\",42,{{\"nested\":\"{second}\"}}]}}}}}}}}"
+        );
+        assert_eq!(mcp_env_secret_count(&json, ".mcp.json"), 2);
+        let (scrubbed, count) = scrub_mcp_env_secrets(&json, ".mcp.json");
+        assert_eq!(count, 2);
+        assert!(!scrubbed.contains(first));
+        assert!(!scrubbed.contains(second));
+        assert_eq!(scrubbed.matches(REDACTED_ENV_VALUE).count(), 2);
+
+        let yaml = format!(
+            "mcpServers:\n  demo:\n    env:\n      DEMO_SETTING:\n        - {first}\n        - {second}\n"
+        );
+        assert_eq!(mcp_env_secret_count(&yaml, "mcp.yaml"), 2);
+        let (scrubbed, count) = scrub_mcp_env_secrets(&yaml, "mcp.yaml");
+        assert_eq!(count, 2);
+        assert!(!scrubbed.contains(first));
+        assert!(!scrubbed.contains(second));
+        assert_eq!(scrubbed.matches(REDACTED_ENV_VALUE).count(), 2);
+
+        let placeholder = "{\"env\":{\"DEMO_SETTING\":[\"${DEMO_TOKEN}\"]}}";
+        assert_eq!(mcp_env_secret_count(placeholder, ".mcp.json"), 0);
+        let (scrubbed, count) = scrub_mcp_env_secrets(placeholder, ".mcp.json");
+        assert_eq!(count, 0);
+        assert_eq!(scrubbed, placeholder);
+    }
+
+    #[test]
+    fn toml_env_array_values_fail_closed() {
+        let inline_value = concat!("unit", "-toml", "-inline-array");
+        let inline =
+            format!("[mcp_servers.demo]\nenv = {{ DEMO_API_KEY = [\"{inline_value}\"] }}\n");
+        assert_eq!(mcp_env_secret_count(&inline, "mcp.toml"), 1);
+        let (scrubbed, count) = scrub_mcp_env_secrets(&inline, "mcp.toml");
+        assert_eq!(count, 1);
+        assert_eq!(scrubbed, inline);
+
+        let dotted_value = concat!("unit", "-toml", "-dotted-array");
+        let dotted = format!("env.DEMO_API_KEY = [\"{dotted_value}\"]\n");
+        assert_eq!(mcp_env_secret_count(&dotted, "mcp.toml"), 1);
+        let (scrubbed, count) = scrub_mcp_env_secrets(&dotted, "mcp.toml");
+        assert_eq!(count, 1);
+        assert_eq!(scrubbed, dotted);
+
+        let section_value = concat!("unit", "-toml", "-section-array");
+        let section =
+            format!("[mcpServers.demo.env]\nDEMO_API_KEY = [\n  \"{section_value}\"\n]\n");
+        assert_eq!(mcp_env_secret_count(&section, "mcp.toml"), 1);
+        let (scrubbed, count) = scrub_mcp_env_secrets(&section, "mcp.toml");
+        assert_eq!(count, 1);
+        assert_eq!(scrubbed, section);
+    }
+
+    #[test]
+    fn toml_env_array_values_block_redacted_apply() {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source");
+        let target = temp.path().join("target");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        let value = concat!("unit", "-toml", "-array", "-blocked");
+        write_candidate(
+            &source,
+            "mcp.toml",
+            &format!("[mcp_servers.demo]\nenv = {{ DEMO_API_KEY = [\"{value}\"] }}\n"),
+        );
+        let options = ImportOptions {
+            dry_run: false,
+            redact_secrets: true,
+            ..ImportOptions::default()
+        };
+        let report =
+            HomeImporter::apply(ImportSource::HermesHome, &source, &target, &options).unwrap();
+        assert_eq!(report.written_count, 0);
+        assert_eq!(report.blocked_count, 1);
+        assert!(!target.join("mcp/mcp.toml").exists());
+    }
+
+    #[test]
+    fn toml_mcp_server_array_inline_env_is_detected_and_scrubbed() {
+        let marker = concat!("unit", "-wave20", "-array", "-marker");
+        let text = format!(
+            "mcpServers = [{{ env = {{ OPENAI_APIKEY = \"{marker}\" }} }}] # keep array note\n"
+        );
+        assert_eq!(mcp_env_secret_count(&text, "mcp.toml"), 1);
+        let (scrubbed, count) = scrub_mcp_env_secrets(&text, "mcp.toml");
+        assert_eq!(count, 1);
+        assert!(!scrubbed.contains(marker));
+        assert!(scrubbed.contains(REDACTED_ENV_VALUE));
+        assert!(scrubbed.contains("# keep array note"));
+        assert_mcp_secret_blocks_and_redacts(ImportSource::HermesHome, "mcp.toml", &text, marker);
+    }
+
+    #[test]
+    fn toml_unicode_escaped_env_keys_are_detected_and_scrubbed() {
+        let inline_marker = concat!("unit", "-wave20", "-unicode", "-inline");
+        let inline =
+            format!("\"\\u0065nv\" = {{ \"OPENAI_API\\u004bEY\" = \"{inline_marker}\" }}\n");
+        assert_eq!(
+            parse_toml_key_path("\"\\u0065nv\"").unwrap(),
+            vec!["env".to_owned()]
+        );
+        assert_eq!(mcp_env_secret_count(&inline, "mcp.toml"), 1);
+        let (scrubbed, count) = scrub_mcp_env_secrets(&inline, "mcp.toml");
+        assert_eq!(count, 1);
+        assert!(!scrubbed.contains(inline_marker));
+        assert!(scrubbed.contains(REDACTED_ENV_VALUE));
+        assert_mcp_secret_blocks_and_redacts(
+            ImportSource::HermesHome,
+            "mcp.toml",
+            &inline,
+            inline_marker,
+        );
+
+        let header_marker = concat!("unit", "-wave20", "-unicode", "-header");
+        let header = format!("[mcpServers.\"\\u0065nv\"]\nOPENAI_APIKEY = \"{header_marker}\"\n");
+        assert_eq!(mcp_env_secret_count(&header, "mcp.toml"), 1);
+        let (scrubbed, count) = scrub_mcp_env_secrets(&header, "mcp.toml");
+        assert_eq!(count, 1);
+        assert!(!scrubbed.contains(header_marker));
+        assert!(scrubbed.contains(REDACTED_ENV_VALUE));
+        assert_mcp_secret_blocks_and_redacts(
+            ImportSource::HermesHome,
+            "mcp.toml",
+            &header,
+            header_marker,
+        );
+
+        assert!(mcp_env_secret_count("\"\\uZZZZ\" = \"placeholder\"\n", "mcp.toml") >= 1);
+    }
+
+    #[test]
+    fn json_and_yaml_env_arrays_are_detected_and_scrubbed() {
+        let json_marker = concat!("unit", "-wave20", "-json", "-array");
+        let json = format!("{{\"env\":[{{\"OPENAI_APIKEY\":\"{json_marker}\"}}]}}");
+        assert_eq!(mcp_env_secret_count(&json, ".mcp.json"), 1);
+        let (scrubbed, count) = scrub_mcp_env_secrets(&json, ".mcp.json");
+        assert_eq!(count, 1);
+        assert!(!scrubbed.contains(json_marker));
+        assert!(scrubbed.contains(REDACTED_ENV_VALUE));
+        assert_mcp_secret_blocks_and_redacts(
+            ImportSource::ClaudeCode,
+            ".mcp.json",
+            &json,
+            json_marker,
+        );
+
+        let yaml_marker = concat!("unit", "-wave20", "-yaml", "-array");
+        let yaml = format!("env:\n  - OPENAI_APIKEY: {yaml_marker}\n");
+        assert_eq!(mcp_env_secret_count(&yaml, "mcp.yaml"), 1);
+        let (scrubbed, count) = scrub_mcp_env_secrets(&yaml, "mcp.yaml");
+        assert_eq!(count, 1);
+        assert!(!scrubbed.contains(yaml_marker));
+        assert!(scrubbed.contains(REDACTED_ENV_VALUE));
+        assert_mcp_secret_blocks_and_redacts(
+            ImportSource::HermesHome,
+            "mcp.yaml",
+            &yaml,
+            yaml_marker,
+        );
+    }
+
+    #[test]
+    fn toml_unicode_escapes_decode_before_url_userinfo_detection() {
+        let encoded = concat!("postgres", "\\u003a", "//user", ":pass", "@host.invalid/db");
+        let decoded_userinfo = concat!("user", ":pass");
+        let text = format!("[mcp_servers.demo]\nENDPOINT = \"{encoded}\"\n");
+        let (scrubbed, count) = scrub_mcp_env_secrets(&text, "mcp.toml");
+        assert_eq!(count, 1);
+        assert!(!scrubbed.contains(decoded_userinfo));
+        assert!(scrubbed.contains(REDACTED_ENV_VALUE));
+
+        let decoded = concat!("postgres", "://user", ":pass", "@host.invalid/db");
+        let parsed = parse_toml_scalar(&format!("\"{encoded}\""))
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.0, decoded);
+        assert!(contains_url_userinfo(&parsed.0));
+
+        let emoji = parse_toml_scalar("\"\\U0001F600\"").unwrap().unwrap();
+        assert_eq!(emoji.0, "\u{1F600}");
+        assert!(parse_toml_scalar("\"broken\\u12\"").is_err());
+        assert!(parse_toml_scalar("\"broken\\uZZZZ\"").is_err());
+        assert!(parse_toml_scalar("\"broken\\U0001F60\"").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomically_refuses_symlink_parent_before_creating_dirs() {
+        let temp = tempdir().unwrap();
+        let target = temp.path().join("target");
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&target).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&outside, target.join("skills")).unwrap();
+        let root_mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        let outside_mode = fs::metadata(&outside).unwrap().permissions().mode() & 0o777;
+
+        let error =
+            write_atomically(&target, "skills/demo/SKILL.md", b"# skill\n", false).unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)));
+        assert!(!outside.join("demo").exists());
+        assert_eq!(
+            fs::metadata(&outside).unwrap().permissions().mode() & 0o777,
+            outside_mode
+        );
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            root_mode
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomically_creates_private_nested_parents() {
+        let temp = tempdir().unwrap();
+        let target = temp.path().join("target");
+        fs::create_dir_all(&target).unwrap();
+        let outcome =
+            write_atomically(&target, "skills/demo/SKILL.md", b"# skill\n", false).unwrap();
+        assert_eq!(outcome, WriteOutcome::Written);
+        assert_eq!(
+            fs::metadata(target.join("skills"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(target.join("skills/demo"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(target.join("skills/demo/SKILL.md"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unrelated_symlink_flood_does_not_starve_skill_import() {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source");
+        let target = temp.path().join("target");
+        let outside = temp.path().join("outside.txt");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(&outside, "outside\n").unwrap();
+        write_candidate(&source, "AGENTS.md", "# Instructions\n");
+        write_candidate(&source, "skills/demo/SKILL.md", "# Demo skill\n");
+        for index in 0..40 {
+            std::os::unix::fs::symlink(&outside, source.join(format!("000-link-{index:02}")))
+                .unwrap();
+        }
+
+        let options = ImportOptions {
+            max_files: 4,
+            ..ImportOptions::default()
+        };
+        let plan =
+            HomeImporter::plan(ImportSource::HermesHome, &source, &target, &options).unwrap();
+        assert!(
+            plan.items
+                .iter()
+                .any(|item| item.source_rel == "skills/demo/SKILL.md")
+        );
+        assert!(
+            plan.items
+                .iter()
+                .all(|item| !item.source_rel.starts_with("000-link-"))
+        );
+    }
+
+    #[test]
+    fn zero_width_and_bidi_path_characters_are_forbidden() {
+        for character in [
+            '\u{200b}', '\u{200c}', '\u{200d}', '\u{200e}', '\u{200f}', '\u{202e}', '\u{2060}',
+            '\u{206a}', '\u{206f}', '\u{feff}',
+        ] {
+            assert!(is_forbidden_path_char(character), "{character:?}");
+        }
+        assert!(!is_forbidden_path_char('a'));
+        assert!(!is_forbidden_path_char('-'));
+
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source");
+        let target = temp.path().join("target");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        let hidden_characters = ['\u{200b}', '\u{2060}'];
+        for character in hidden_characters {
+            let hidden = format!("skills/demo/{character}SKILL.md");
+            write_candidate(&source, &hidden, "# Hidden skill\n");
+        }
+        let plan = HomeImporter::plan(
+            ImportSource::HermesHome,
+            &source,
+            &target,
+            &ImportOptions::default(),
+        )
+        .unwrap();
+        for character in hidden_characters {
+            assert!(plan.items.iter().any(|item| {
+                item.source_rel.contains(character)
+                    && matches!(
+                        &item.disposition,
+                        ImportDisposition::BlockedUnsafePath { .. }
+                    )
+            }));
+        }
     }
 }

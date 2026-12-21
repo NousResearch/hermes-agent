@@ -395,19 +395,20 @@ pub(crate) fn handle_import(
     arguments: &ImportArguments,
     printer: &mut Printer<'_>,
 ) -> HermesResult<()> {
-    let home = resolve_home(cli)?;
+    let environment = Environment::load(cli)?;
     let options = ImportOptions {
         dry_run: !arguments.apply,
         redact_secrets: arguments.redact_secrets,
         overwrite: arguments.overwrite,
         ..Default::default()
     };
-    let target_home = home.root();
-    let report = HomeImporter::apply(
+    let target_home = environment.home.root();
+    let report = HomeImporter::apply_with_secrets(
         arguments.from.as_ecosystem(),
         &arguments.source_dir,
         target_home,
         &options,
+        Some(environment.secrets.as_ref()),
     )?;
     let blocked_secrets = import_blocked_secret_count(&report.items);
 

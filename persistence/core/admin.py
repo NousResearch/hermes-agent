@@ -1,6 +1,6 @@
 """The physical admin capability: file-level operations outside the contracts.
 
-The assembly opens a handle with ``open_store_admin(target, *, read_only=True)`` (a profile's store or one database file) or ``open_profile_repair(scope, *, read_only)`` (crossed-profile repair on one profile's store); each handle acts on the one profile or file it was opened for. A backend without the capability answers either door with :class:`AdminUnsupported`, and ``PersistenceCapabilities.physical_admin`` says in advance which answer a backend gives: callers branch on the flag or on the result, never on a backend's name. Path-targeted operations (``verify_file``, ``recover_transcripts``, ``has_runtime_ledger_rows``, ``has_runtime_ledger_table``, ``schema_version_of``, ``table_names_of``) address a file with no live store behind it. Returns are plain dicts and tuples; errors are the typed family (``CorruptStoreError``, ``StoreReplaced``, ``StoreContention``, ``DeclarativeDrift``, ``SessionLedgered``).
+The assembly opens a handle with ``open_store_admin(target, *, read_only=True)`` (a profile's store or one database file) or ``open_profile_repair(scope, *, read_only)`` (crossed-profile repair on one profile's store); each handle acts on the one profile or file it was opened for. A backend without the capability answers either door with :class:`AdminUnsupported`, and ``PersistenceCapabilities.physical_admin`` says in advance which answer a backend gives: callers branch on the flag or on the result, never on a backend's name. Path-targeted operations (``verify_file``, ``recover_transcripts``, ``has_runtime_ledger_rows``, ``has_runtime_ledger_table``, ``schema_version_of``, ``table_names_of``, ``state_compat_facts``) address a file with no live store behind it. Returns are plain dicts and tuples; errors are the typed family (``CorruptStoreError``, ``StoreReplaced``, ``StoreContention``, ``DeclarativeDrift``, ``SessionLedgered``).
 """
 
 from __future__ import annotations
@@ -232,6 +232,11 @@ class StoreAdmin(Protocol):
     @staticmethod
     def table_names_of(path: Path, *, timeout_s: float) -> frozenset[str]:
         """The names of the tables the file at ``path`` holds, read on a read-only connection that waits at most ``timeout_s`` seconds for a lock; a missing, locked or unreadable file raises the typed store errors."""
+        ...
+
+    @staticmethod
+    def state_compat_facts(path: Path, *, timeout_s: float = 5.0) -> dict[str, Any]:
+        """Saved-state compatibility facts of the file at ``path`` (``declared``, ``schema_version``, ``writer_raw``, ``runtime_epoch``), read on one read-only connection waiting at most ``timeout_s`` seconds for a lock. Absent legacy tables yield empty markers and ``None`` values without creating or migrating the file; a missing, locked or unreadable file raises the typed store errors."""
         ...
 
     def change_stamp(self) -> Optional[int]:

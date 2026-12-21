@@ -3034,6 +3034,7 @@ export const jaOverrides = {
       noCriteria: '基準なし',
       goalDetailsTitle: 'ゴールの詳細',
       objectiveLabel: '目標',
+      goalChangedReopen: '開いた後にこの目標が変更されました。キャンセルして開き直し、現在の目標を編集してください。',
       contractOutcome: '成果',
       contractVerification: '検証',
       contractConstraints: '制約',

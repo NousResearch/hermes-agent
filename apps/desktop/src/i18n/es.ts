@@ -4435,6 +4435,7 @@ export const esOverrides = {
       noCriteria: 'Sin criterios',
       goalDetailsTitle: 'Detalles del objetivo',
       objectiveLabel: 'Objetivo',
+      goalChangedReopen: 'Este objetivo cambió desde que abriste esto. Cancela y vuelve a abrirlo para editar el objetivo actual.',
       contractOutcome: 'Resultado',
       contractVerification: 'Verificación',
       contractConstraints: 'Restricciones',

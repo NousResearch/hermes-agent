@@ -178,10 +178,15 @@ const clear = (t: Timer): null => {
   return null
 }
 
+const REASONING_OPEN = /^<(think|reasoning|thinking|thought|REASONING_SCRATCHPAD)>/i
+const REASONING_CLOSE = /<\/(think|reasoning|thinking|thought|REASONING_SCRATCHPAD)>/i
+
 class TurnController {
   bufRef = ''
   // Whether this turn/segment's visible text has painted yet (the first visible delta skips the batch timer).
   private visibleShown = false
+  // The buffer is a leading reasoning block with no close tag yet (its visible text is empty).
+  private inReasoning = false
   interrupted = false
   sealedInterrupt: null | SealedInterrupt = null
   lastStatusNote = ''
@@ -837,7 +842,7 @@ class TurnController {
     // — visible as overlapping coloured text and lost prose under
     // `display.final_response_markdown: render`.
     if (!this.bufRef) {
-      this.visibleShown = false
+      this.visibleShown = this.inReasoning = false
     }
 
     this.bufRef += text
@@ -849,7 +854,9 @@ class TurnController {
     // The first VISIBLE words of a turn/segment paint now (one commit with the
     // endReasoningPhase patch above → Ink's leading-edge frame); leading blank
     // lines or reasoning never use that up, and later deltas batch.
-    if (!this.visibleShown && this.visibleStream()) {
+    // Inside a leading reasoning block, only a delta with a `>` can close it: the others
+    // skip the whole-buffer split (a reasoning-only segment would rescan it per delta).
+    if (!this.visibleShown && !(this.inReasoning && !text.includes('>')) && this.visibleStream()) {
       this.paintStreaming()
     } else {
       this.scheduleStreaming()
@@ -1103,8 +1110,10 @@ class TurnController {
 
   private visibleStream() {
     const raw = this.bufRef.trimStart()
+    const visible = hasReasoningTag(raw) ? splitReasoning(raw).text : raw
+    this.inReasoning = !visible && REASONING_OPEN.test(raw) && !REASONING_CLOSE.test(raw)
 
-    return hasReasoningTag(raw) ? splitReasoning(raw).text : raw
+    return visible
   }
 
   private paintStreaming() {

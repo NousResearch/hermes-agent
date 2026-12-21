@@ -896,7 +896,7 @@ describe('ComposerStatusStack session-control UI', () => {
 
     const reopened = screen.getByRole<HTMLTextAreaElement>('textbox')
     expect(reopened.value).toBe(offlineText)
-    expect(document.activeElement).toBe(reopened)
+    expect(reopened.ownerDocument.activeElement).toBe(reopened)
     // Nothing was sent on its own across the outage or the reconnect.
     expect(mockRunSessionControlAction).not.toHaveBeenCalled()
 

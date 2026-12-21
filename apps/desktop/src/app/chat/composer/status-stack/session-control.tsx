@@ -15,7 +15,7 @@ export interface SessionControlSectionsProps {
    *  for the same session while resetting it when switching sessions. */
   displaySessionId: string | null
   /** The chat's stored session id: open goal dialogs outlive a runtime rebind under it. */
-  draftKey?: string
+  draftKey?: null | string
   entry: SessionControlEntry
   onSubmit?: (value: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
   /** A turn is running: a goal is never stale while it is being worked. */

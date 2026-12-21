@@ -25,16 +25,15 @@ import time
 import pytest
 
 from gateway.run import GatewayRunner
-from gateway.turn_setup_io import ExecutorShutdownError, run_compression_probe_io, run_setup_io
+from gateway.turn_setup_io import GATEWAY_POOL_ATTRS, ExecutorShutdownError, run_compression_probe_io, run_setup_io
+from tests.gateway.pool_helpers import _park_pool
 
 
 def _runner(cleanup=None, *, cleanup_timeout=0.5):
     runner = GatewayRunner.__new__(GatewayRunner)
     runner._executor_lock = threading.Lock()
-    runner._executor = None
-    runner._housekeeping_executor = None
-    runner._turn_setup_executor = None
-    runner._compression_probe_executor = None
+    for attr in GATEWAY_POOL_ATTRS:
+        setattr(runner, attr, None)
     runner._executor_closing = False
     runner._CLEANUP_TIMEOUT_S = cleanup_timeout
     if cleanup is not None:
@@ -148,8 +147,7 @@ def test_wedged_setup_pool_does_not_block_turn_or_housekeeping():
     runner = _runner()
     setup = runner._get_turn_setup_executor()
     try:
-        for _ in range(8):
-            setup.submit(wedge.wait, 60)
+        _park_pool(setup, wedge, timeout=60)
 
         async def main():
             turn = await asyncio.wait_for(runner._run_in_executor_with_context(lambda: "turn"), 5)
@@ -208,9 +206,7 @@ def test_wedged_compression_probe_pool_does_not_block_setup_turn_or_housekeeping
     runner = _runner()
     probes = runner._get_compression_probe_executor()
     try:
-        assert probes._max_workers == 2
-        for _ in range(probes._max_workers):
-            probes.submit(wedge.wait, 60)
+        _park_pool(probes, wedge, timeout=60)
 
         async def main():
             setup = await asyncio.wait_for(run_setup_io(runner, lambda: "setup"), 5)

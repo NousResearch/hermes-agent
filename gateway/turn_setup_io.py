@@ -11,14 +11,15 @@ GATEWAY_POOL_ATTRS = (
     "_compression_probe_executor", "_compression_decision_executor", "_hold_budget_executor",
 )
 
-# Keep the four lock readers split: a cancelled decision may still occupy
+# Keep lock reads separate: a cancelled decision may still occupy
 # its physical thread, so fresh turns must have capacity that decisions cannot borrow.
 DECISION_PROBE = ContextVar("gateway_decision_probe", default=False)
 
 
 def compression_pool(decision: bool) -> ThreadPoolExecutor:
     lane = "decision" if decision else "fresh"
-    return ThreadPoolExecutor(max_workers=2, thread_name_prefix=f"hermes-gateway-compress-{lane}")
+    # Fresh reads retain the default executor's capacity, without its background queue.
+    return ThreadPoolExecutor(max_workers=2 if decision else None, thread_name_prefix=f"hermes-gateway-compress-{lane}")
 
 
 def hold_budget_pool() -> ThreadPoolExecutor:

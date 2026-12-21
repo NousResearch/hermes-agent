@@ -5,6 +5,12 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 
+def _park_pool(pool, release, *, count=None, timeout=5):
+    """Queue blockers ahead of the operation under test, one per worker by default."""
+    for _ in range(pool._max_workers if count is None else count):
+        pool.submit(release.wait, timeout)
+
+
 @contextlib.asynccontextmanager
 async def _saturated_default_pool():
     """The running loop's default executor with every worker parked until the block exits. Yields a probe

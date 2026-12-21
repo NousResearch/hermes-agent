@@ -457,22 +457,33 @@ async def toggle_skill(body: SkillToggle, profile: Optional[str] = None):
 
 
 @router.get("/api/skills/content")
-async def get_skill_content(name: str, profile: Optional[str] = None):
-    """Raw SKILL.md text for the dashboard editor."""
-    from tools.skill_manager_tool import _find_skill
+async def get_skill_content(name: str, file: Optional[str] = None, profile: Optional[str] = None):
+    """Raw SKILL.md text for the editor, or with ``file`` one supporting file
+    (``references/…``, ``templates/…``, ``scripts/…``, ``assets/…``). Both carry ``files``,
+    the skill's editable supporting files, so the Desktop detail pane can list them."""
+    from tools.skill_manager_tool import (
+        MAX_SKILL_FILE_BYTES, _find_skill, _resolve_supporting_file, supporting_files)
 
     def _read():
         found = _find_skill(name)
         if not found:
             raise HTTPException(status_code=404, detail=f"Skill '{name}' not found.")
-        skill_md = found["path"] / "SKILL.md"
-        if not skill_md.exists():
-            raise HTTPException(status_code=404, detail=f"Skill '{name}' has no SKILL.md.")
+        skill_dir = found["path"]
+        target, err = _resolve_supporting_file(skill_dir, file) if file else (skill_dir / "SKILL.md", None)
+        if err:
+            raise HTTPException(status_code=400, detail=err.get("error", "Invalid file path."))
+        label = file or "SKILL.md"
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail=f"Skill '{name}' has no {label}.")
         try:
-            content = skill_md.read_text(encoding="utf-8-sig")
+            if target.stat().st_size > MAX_SKILL_FILE_BYTES:
+                raise HTTPException(status_code=413, detail=f"{label} is larger than the 1 MiB editor limit.")
+            content = target.read_text(encoding="utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=415, detail=f"{label} is not a text file.") from exc
         except OSError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
-        return {"name": name, "content": content, "path": str(skill_md)}
+        return {"name": name, "content": content, "path": str(target), "files": supporting_files(skill_dir)}
 
     return await scoped_to_thread(profile, _read)
 
@@ -494,10 +505,16 @@ async def create_skill(body: SkillCreate, profile: Optional[str] = None):
 
 @router.put("/api/skills/content")
 async def update_skill_content(body: SkillContentUpdate, profile: Optional[str] = None):
-    """Replace the SKILL.md of an existing skill (full rewrite) from the editor."""
-    from tools.skill_manager_tool import _edit_skill
+    """Replace the SKILL.md (or, with ``file_path``, one supporting file) of an existing skill
+    from the editor — the agent's ``skill_manage`` write path minus the approval gate."""
+    from tools.skill_manager_tool import _edit_skill, _write_file
 
-    result = await scoped_to_thread(body.profile or profile, lambda: _edit_skill(body.name, body.content))
+    def _run():
+        if body.file_path:
+            return _write_file(body.name, body.file_path, body.content)
+        return _edit_skill(body.name, body.content)
+
+    result = await scoped_to_thread(body.profile or profile, _run)
     if not result.get("success"):
         err = result.get("error", "Failed to update skill.")
         status = 404 if "not found" in str(err).lower() else 400

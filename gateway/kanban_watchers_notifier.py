@@ -13,12 +13,15 @@ import re
 from functools import partial
 from pathlib import Path
 import weakref
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from agent.i18n import t
 
 from gateway.kanban_watchers_common import _list_boards, _to_thread_process_service, logger
 from gateway.wake import session_owned_by_profile
+
+if TYPE_CHECKING:
+    from hermes_cli.kanban_db_notify import NotifySubscriptionReaders
 
 
 def _kbc():
@@ -245,7 +248,11 @@ def _adapter_for_subscription(runner: Any, platform: Any, sub: dict, owner_profi
 class _Collector:
     """One tick's claim state: which profiles/platforms this gateway serves and the GC gate."""
 
-    def __init__(self, runner: Any, kb: Any, *, notifier_profile: Optional[str], gc_due: bool, gc_retention_days: int) -> None:
+    def __init__(
+        self, runner: Any, kb: Any, *, notifier_profile: Optional[str], gc_due: bool,
+        gc_retention_days: int, readers: NotifySubscriptionReaders | None,
+    ) -> None:
+        self.readers = readers
         self.runner = runner
         self.kb = kb
         self.notifier_profile = notifier_profile
@@ -298,7 +305,9 @@ class _Collector:
         sidecars, checkpoints); a probe failure falls back to the writable open."""
         try:
             count = _kbn().count_notify_subs(
-                board=slug, notifier_profiles=self.notifier_profiles, include_unowned=self.include_unowned)
+                board=slug, notifier_profiles=self.notifier_profiles,
+                include_unowned=self.include_unowned, readers=self.readers,
+            )
         except Exception as exc:
             logger.debug("kanban notifier: read-only subscription probe failed "
                          "for board %s (%s); falling back to writable open", slug, exc)
@@ -372,16 +381,24 @@ class _Collector:
             conn.close()
 
 
-def _notifier_collect(runner: Any, kb: Any, *, notifier_profile: Optional[str], gc_due: bool, gc_retention_days: int) -> list[dict]:
+def _notifier_collect(
+    runner: Any, kb: Any, *, notifier_profile: Optional[str], gc_due: bool,
+    gc_retention_days: int, readers: NotifySubscriptionReaders | None = None,
+) -> list[dict]:
     """Claim unseen terminal events for every owned subscription on every board.
 
     Each gateway polls only subscriptions owned by profiles whose adapters it
     hosts; legacy rows without a profile stamp are visible only to the process
     holding the singleton dispatcher lock.
     """
-    return _Collector(
-        runner, kb, notifier_profile=notifier_profile, gc_due=gc_due, gc_retention_days=gc_retention_days,
-    ).collect()
+    try:
+        return _Collector(
+            runner, kb, notifier_profile=notifier_profile, gc_due=gc_due,
+            gc_retention_days=gc_retention_days, readers=readers,
+        ).collect()
+    finally:
+        if readers is not None:
+            readers.finish_tick()
 
 
 # --- Per-event message formatting: kind -> (msg, wake_handoff, wake_review_detail) ---

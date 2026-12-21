@@ -89,17 +89,21 @@ def _watched_for(request: ReadRequest) -> tuple[Optional[WatchAccount], Optional
     return None, f"The {app} account {request.account!r} is not watched; connector_read reads only watched accounts."
 
 
-# The watched accounts the current turn read successfully, when the caller collects them (a check-in
-# advances only those, ``awareness.checkin``). A context variable: tool calls inherit it from the turn
-# that runs them (the agent carries context into its tool workers, parallel ones too), so a read in
+# The watched accounts the current turn read, when the caller collects them: account key -> True while
+# every read of it worked, False once any failed (a check-in advances only the True ones,
+# ``awareness.checkin``). A failure always wins, whatever order parallel reads finish in: a success
+# only ever sets a key that is absent. A context variable: tool calls inherit it from the turn that
+# runs them (the agent carries context into its tool workers, parallel ones too), so a read in
 # another session, thread or process of the same profile is never counted for this turn.
-_TURN_READS: contextvars.ContextVar[Optional[set[str]]] = contextvars.ContextVar("connector_read_turn", default=None)
+_TURN_READS: contextvars.ContextVar[Optional[dict[str, bool]]] = contextvars.ContextVar("connector_read_turn",
+                                                                                        default=None)
 
 
 @contextmanager
-def collecting_reads() -> Iterator[set[str]]:
-    """The set the reads made inside the block (this context and the tool workers it starts) fill."""
-    reads: set[str] = set()
+def collecting_reads() -> Iterator[dict[str, bool]]:
+    """The map the reads made inside the block (this context and the tool workers it starts) fill:
+    account key -> whether every read of it worked."""
+    reads: dict[str, bool] = {}
     token = _TURN_READS.set(reads)
     try:
         yield reads
@@ -107,10 +111,16 @@ def collecting_reads() -> Iterator[set[str]]:
         _TURN_READS.reset(token)
 
 
+def _note_turn_failure(account: Optional[WatchAccount]) -> None:
+    if account is not None and (turn := _TURN_READS.get()) is not None:
+        turn[account.key] = False
+
+
 def handle_connector_read(args: Any, **kw: Any) -> str:
     """The read as JSON (the shared tool-result path bounds and saves large ones), or the refusal.
     A named MCP server is connected first: the awareness job may run in a worker that never
     connected it (a script-only job skips the agent's MCP setup)."""
+    account = None
     try:
         request = ReadRequest.parse(args)
         account, refusal = _watched_for(request)
@@ -126,9 +136,13 @@ def handle_connector_read(args: Any, **kw: Any) -> str:
             raise_failure(exc.failure, str(exc))
         note_read(account.key)  # per-account evidence: a read of it worked
         if (turn := _TURN_READS.get()) is not None:
-            turn.add(account.key)
+            turn.setdefault(account.key, True)  # never undoes another page's failure
     except ConnectorReadError as exc:
+        _note_turn_failure(account)
         return error_payload(exc)
+    except Exception:
+        _note_turn_failure(account)  # an unexpected error is a failed read too; the dispatcher reports it
+        raise
     # Each mail item says whether its sender is who it claims (a spoof of a known person says so).
     result = label_read(request.app, request.tool, request.account, request.mcp, result)
     return json.dumps(result, ensure_ascii=False, default=str)

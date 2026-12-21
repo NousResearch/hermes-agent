@@ -1,3 +1,4 @@
+import type * as childProcess from 'node:child_process'
 import { type ChildProcess, spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
@@ -7,12 +8,24 @@ import path from 'node:path'
 import type { AppAdapter } from 'electron-updater/out/AppAdapter'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { APPIMAGE_ROLLBACK_BACKUP_ENV, cleanupPendingAppImageRollback, spawnRelaunch } from '../relaunch-target'
+
 import { RelaunchingAppImageUpdater, relaunchUpdatedAppImage } from './appimage-client'
+
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof childProcess>()
+
+  return { ...actual, spawn: vi.fn(actual.spawn) }
+})
+
+const EXITING_PARENT = 'exec 4<&0; "$@" <&4 4<&- &'
 
 let dir: string
 let appImage: string | undefined
 
-beforeEach((): void => {
+beforeEach(async (): Promise<void> => {
+  const actual = await vi.importActual<typeof childProcess>('node:child_process')
+  vi.mocked(spawn).mockImplementation(actual.spawn)
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'appimage-install-'))
   appImage = process.env.APPIMAGE
 })
@@ -96,7 +109,11 @@ it('replaces an unversioned AppImage in place and relaunches it through Hermes, 
   expect(errors).toEqual([])
   expect(installed).toBe(true)
   expect(fs.readFileSync(old, 'utf8')).toBe('new build')
-  expect(relaunch).toHaveBeenCalledWith(old, expect.objectContaining({ APPIMAGE_SILENT_INSTALL: 'true' }))
+  expect(relaunch).toHaveBeenCalledWith(
+    old,
+    expect.objectContaining({ APPIMAGE_SILENT_INSTALL: 'true' }),
+    expect.objectContaining({ current: old, backup: expect.stringContaining('.hermes-rollback-') })
+  )
 })
 
 it('relaunches the new file when a versioned AppImage takes the new name', () => {
@@ -109,7 +126,11 @@ it('relaunches the new file when a versioned AppImage takes the new name', () =>
   expect(installed).toBe(true)
   expect(fs.existsSync(old)).toBe(false)
   expect(fs.readFileSync(renamed, 'utf8')).toBe('new build')
-  expect(relaunch).toHaveBeenCalledWith(renamed, expect.any(Object))
+  expect(relaunch).toHaveBeenCalledWith(
+    renamed,
+    expect.any(Object),
+    expect.objectContaining({ current: old, removeOnRestore: renamed })
+  )
 })
 
 it('installs over an APPIMAGE path spelled with ./ that already has the download name', () => {
@@ -119,7 +140,12 @@ it('installs over an APPIMAGE path spelled with ./ that already has the download
   expect(errors).toEqual([])
   expect(installed).toBe(true)
   expect(fs.readFileSync(old, 'utf8')).toBe('new build')
-  expect(relaunch).toHaveBeenCalledWith(process.env.APPIMAGE, expect.any(Object))
+  expect(relaunch).toHaveBeenCalledWith(
+    process.env.APPIMAGE,
+    expect.any(Object),
+    expect.objectContaining({ current: process.env.APPIMAGE })
+  )
+  expect(relaunch.mock.calls[0][2]).not.toHaveProperty('removeOnRestore')
 })
 
 it('keeps the previous AppImage when the cached download disappears before install', () => {
@@ -164,7 +190,11 @@ it('copies a download from another filesystem beside the AppImage, then swaps it
   expect(fs.statSync(old).mode & 0o111).toBe(0o111)
   expect(fs.existsSync(downloaded)).toBe(false)
   expect(fs.readdirSync(path.dirname(old))).toEqual(['Hermes.AppImage'])
-  expect(relaunch).toHaveBeenCalledWith(old, expect.any(Object))
+  expect(relaunch).toHaveBeenCalledWith(
+    old,
+    expect.any(Object),
+    expect.objectContaining({ current: old, backup: expect.stringContaining('.hermes-rollback-') })
+  )
 })
 
 it('keeps the AppImage whole when the disk fills while copying from another filesystem', () => {
@@ -300,12 +330,17 @@ it('rolls back through relaunchUpdatedAppImage when the relaunch helper fails to
 
   const missingBin = path.join(dir, 'missing-shell')
   const updater = new RelaunchingAppImageUpdater(
-    (target, env) =>
-      relaunchUpdatedAppImage(target, env, {
-        argv: ['hermes-desktop'],
-        execPath: old,
-        spawn: () => spawn(missingBin, [], { detached: true, stdio: 'ignore' })
-      }),
+    (target, env, rollback) =>
+      relaunchUpdatedAppImage(
+        target,
+        env,
+        {
+          argv: ['hermes-desktop'],
+          execPath: old,
+          spawn: () => spawn(missingBin, [], { detached: true, stdio: 'ignore' })
+        },
+        rollback
+      ),
     app()
   )
   const errors: Error[] = []
@@ -323,42 +358,215 @@ it('rolls back through relaunchUpdatedAppImage when the relaunch helper fails to
   expect(fs.readFileSync(downloaded, 'utf8')).toBe('#!/bin/sh\necho new\n')
 })
 
-it.each(['error', 'spawn'] as const)('retains rollback backup until an async relaunch child emits %s', outcome => {
-  const oldName = 'Hermes-0.99.0-linux-arm64.AppImage'
-  const newName = 'Hermes-0.99.1-linux-arm64.AppImage'
-  const old = path.join(dir, 'Applications', oldName)
-  const downloaded = path.join(dir, 'pending', newName)
-  const dest = path.join(dir, 'Applications', newName)
-  fs.mkdirSync(path.dirname(old), { recursive: true })
-  fs.mkdirSync(path.dirname(downloaded), { recursive: true })
-  fs.writeFileSync(old, 'old build', { mode: 0o755 })
-  fs.writeFileSync(downloaded, 'new build', { mode: 0o755 })
-  process.env.APPIMAGE = old
+it.each(['error', 'spawn-exit', 'spawn-sigkill'] as const)(
+  'retains rollback backup across spawn and rolls back on %s before handoff',
+  outcome => {
+    const oldName = 'Hermes-0.99.0-linux-arm64.AppImage'
+    const newName = 'Hermes-0.99.1-linux-arm64.AppImage'
+    const old = path.join(dir, 'Applications', oldName)
+    const downloaded = path.join(dir, 'pending', newName)
+    const dest = path.join(dir, 'Applications', newName)
+    fs.mkdirSync(path.dirname(old), { recursive: true })
+    fs.mkdirSync(path.dirname(downloaded), { recursive: true })
+    fs.writeFileSync(old, 'old build', { mode: 0o755 })
+    fs.writeFileSync(downloaded, 'new build', { mode: 0o755 })
+    process.env.APPIMAGE = old
 
-  const fakeChild = Object.assign(new EventEmitter(), { pid: 4242 }) as unknown as ChildProcess
-  const updater = new RelaunchingAppImageUpdater(() => fakeChild, app())
-  const errors: Error[] = []
-  const renamed: string[] = []
-  updater.on('error', (error: Error) => errors.push(error))
-  updater.on('appimage-filename-updated', (target: string) => renamed.push(target))
-  Object.assign(updater, { downloadedUpdateHelper: { file: downloaded, downloadedFileInfo: {} } })
+    const fakeChild = Object.assign(new EventEmitter(), { pid: 4242 }) as unknown as ChildProcess
+    const updater = new RelaunchingAppImageUpdater(() => fakeChild, app())
+    const errors: Error[] = []
+    const renamed: string[] = []
+    updater.on('error', (error: Error) => errors.push(error))
+    updater.on('appimage-filename-updated', (target: string) => renamed.push(target))
+    Object.assign(updater, { downloadedUpdateHelper: { file: downloaded, downloadedFileInfo: {} } })
 
-  expect(updater.install(false, true)).toBe(true)
-  expect(renamed).toEqual([])
-  expect(fs.readdirSync(path.dirname(old)).some(entry => entry.includes('.hermes-rollback-'))).toBe(true)
+    expect(updater.install(false, true)).toBe(true)
+    expect(renamed).toEqual([])
+    expect(fs.readdirSync(path.dirname(old)).some(entry => entry.includes('.hermes-rollback-'))).toBe(true)
 
-  if (outcome === 'error') {
-    fakeChild.emit('error', new Error('async spawn failure'))
+    if (outcome === 'error') {
+      fakeChild.emit('error', new Error('async spawn failure'))
+    } else {
+      fakeChild.emit('spawn')
+      expect(errors).toEqual([])
+      expect(renamed).toEqual([])
+      expect(fs.readdirSync(path.dirname(old)).some(entry => entry.includes('.hermes-rollback-'))).toBe(true)
+      expect(fs.readFileSync(dest, 'utf8')).toBe('new build')
+
+      if (outcome === 'spawn-exit') {
+        fakeChild.emit('exit', 1, null)
+      } else {
+        fakeChild.emit('exit', null, 'SIGKILL')
+      }
+    }
+
     expect(errors).toHaveLength(1)
     expect(renamed).toEqual([])
     expect(fs.readFileSync(old, 'utf8')).toBe('old build')
     expect(fs.readdirSync(path.dirname(old))).toEqual([oldName])
     expect(fs.readFileSync(downloaded, 'utf8')).toBe('new build')
-  } else {
-    fakeChild.emit('spawn')
+  }
+)
+
+it('does not roll back when an async relaunch child exits cleanly or after stdin closes', () => {
+  for (const [stdin, code] of [
+    [{ writableEnded: false }, 0],
+    [{ writableEnded: true }, 1]
+  ] as const) {
+    const sub = path.join(dir, `code-${code}`)
+    const old = path.join(sub, 'Applications', 'Hermes.AppImage')
+    const downloaded = path.join(sub, 'pending', 'Hermes-0.99.1-linux-arm64.AppImage')
+    fs.mkdirSync(path.dirname(old), { recursive: true })
+    fs.mkdirSync(path.dirname(downloaded), { recursive: true })
+    fs.writeFileSync(old, 'old build', { mode: 0o755 })
+    fs.writeFileSync(downloaded, 'new build', { mode: 0o755 })
+    process.env.APPIMAGE = old
+
+    const fakeChild = Object.assign(new EventEmitter(), { pid: 4242, stdin }) as unknown as ChildProcess
+    const updater = new RelaunchingAppImageUpdater(() => fakeChild, app())
+    const errors: Error[] = []
+    updater.on('error', (error: Error) => errors.push(error))
+    Object.assign(updater, { downloadedUpdateHelper: { file: downloaded, downloadedFileInfo: {} } })
+
+    expect(updater.install(false, true)).toBe(true)
+    fakeChild.emit('exit', code, null)
     expect(errors).toEqual([])
-    expect(renamed).toEqual([dest])
-    expect(fs.readdirSync(path.dirname(old))).toEqual([newName])
-    expect(fs.readFileSync(dest, 'utf8')).toBe('new build')
+    expect(fs.readFileSync(old, 'utf8')).toBe('new build')
+    expect(fs.readdirSync(path.dirname(old)).some(entry => entry.includes('.hermes-rollback-'))).toBe(true)
   }
 })
+
+it.skipIf(process.platform !== 'linux').each([
+  { label: 'bash', expectedShell: '/bin/bash', extraEnv: {} as NodeJS.ProcessEnv },
+  { label: 'sh', expectedShell: '/bin/sh', extraEnv: { BASHOPTS: '' } as NodeJS.ProcessEnv }
+])(
+  'restores on exec failure and preserves backup until startup cleanup via real $label trampoline',
+  async ({ expectedShell, extraEnv }) => {
+    const actualSpawn = (await vi.importActual<typeof childProcess>('node:child_process')).spawn
+    const corruptElf = Buffer.concat([Buffer.from('\x7fELF'), Buffer.alloc(128, 0xff)])
+    const failureCases = [
+      {
+        sub: "unversioned 'with' $pace",
+        oldName: 'Hermes.AppImage',
+        newName: 'Hermes-0.99.1-linux-arm64.AppImage',
+        payload: corruptElf,
+        chmodAfterSpawn: false
+      },
+      {
+        sub: 'noexec-after-spawn',
+        oldName: 'Hermes.AppImage',
+        newName: 'Hermes-0.99.1-linux-arm64.AppImage',
+        payload: Buffer.from('#!/bin/sh\necho new\n'),
+        chmodAfterSpawn: true
+      },
+      {
+        sub: 'versioned',
+        oldName: 'Hermes-0.99.0-linux-arm64.AppImage',
+        newName: 'Hermes-0.99.1-linux-arm64.AppImage',
+        payload: corruptElf,
+        chmodAfterSpawn: false
+      }
+    ]
+
+    for (const item of failureCases) {
+      const appsDir = path.join(dir, item.sub, 'Applications')
+      const pendingDir = path.join(dir, item.sub, 'pending')
+      const old = path.join(appsDir, item.oldName)
+      const downloaded = path.join(pendingDir, item.newName)
+      fs.mkdirSync(appsDir, { recursive: true })
+      fs.mkdirSync(pendingDir, { recursive: true })
+      fs.writeFileSync(old, '#!/bin/sh\necho old\n', { mode: 0o755 })
+      fs.writeFileSync(downloaded, item.payload, { mode: 0o755 })
+      process.env.APPIMAGE = old
+
+      let chosenShell: string | undefined
+      let helper: ChildProcess | undefined
+      vi.mocked(spawn).mockImplementationOnce((file, args, options) => {
+        chosenShell = file
+
+        return actualSpawn('/bin/sh', ['-c', EXITING_PARENT, 'sh', file, ...args], options)
+      })
+
+      const updater = new RelaunchingAppImageUpdater((target, env, rollback) => {
+        helper = relaunchUpdatedAppImage(
+          target,
+          { ...env, ...extraEnv },
+          { argv: ['hermes-desktop'], execPath: old, spawn: spawnRelaunch },
+          rollback
+        )
+
+        return helper
+      }, app())
+      Object.assign(updater, { downloadedUpdateHelper: { file: downloaded, downloadedFileInfo: {} } })
+      expect(updater.install(false, true)).toBe(true)
+      expect(chosenShell).toBe(expectedShell)
+
+      const installedPath = item.oldName === 'Hermes.AppImage' ? old : path.join(appsDir, item.newName)
+      if (item.chmodAfterSpawn) {
+        fs.chmodSync(installedPath, 0o644)
+      }
+
+      helper!.stdin!.end()
+      await vi.waitFor(
+        () => {
+          expect(fs.readdirSync(appsDir)).toEqual([item.oldName])
+          expect(fs.readFileSync(old, 'utf8')).toBe('#!/bin/sh\necho old\n')
+        },
+        { timeout: 5000 }
+      )
+      expect(fs.statSync(old).mode & 0o111).toBe(0o111)
+    }
+
+    // Valid executable launches, retains its backup until startup cleanup runs, and is not rolled back.
+    const okApps = path.join(dir, 'ok', 'Applications')
+    const okPending = path.join(dir, 'ok', 'pending')
+    const oldOk = path.join(okApps, 'Hermes-0.99.0-linux-arm64.AppImage')
+    const newNameOk = 'Hermes-0.99.1-linux-arm64.AppImage'
+    const newOk = path.join(okApps, newNameOk)
+    const downloadedOk = path.join(okPending, newNameOk)
+    const report = path.join(dir, 'ok', 'ran')
+    fs.mkdirSync(okApps, { recursive: true })
+    fs.mkdirSync(okPending, { recursive: true })
+    fs.writeFileSync(oldOk, '#!/bin/sh\necho old\n', { mode: 0o755 })
+    fs.writeFileSync(
+      downloadedOk,
+      `#!/bin/sh\nprintf '%s' "\${${APPIMAGE_ROLLBACK_BACKUP_ENV}-UNSET}" > "${report}.part"\nmv "${report}.part" "${report}"\n`,
+      { mode: 0o755 }
+    )
+    process.env.APPIMAGE = oldOk
+
+    let helperOk: ChildProcess | undefined
+    vi.mocked(spawn).mockImplementationOnce((file, args, options) =>
+      actualSpawn('/bin/sh', ['-c', EXITING_PARENT, 'sh', file, ...args], options)
+    )
+    const updaterOk = new RelaunchingAppImageUpdater((target, env, rollback) => {
+      helperOk = relaunchUpdatedAppImage(
+        target,
+        { ...env, ...extraEnv },
+        { argv: ['hermes-desktop'], execPath: oldOk, spawn: spawnRelaunch },
+        rollback
+      )
+
+      return helperOk
+    }, app())
+    Object.assign(updaterOk, { downloadedUpdateHelper: { file: downloadedOk, downloadedFileInfo: {} } })
+    expect(updaterOk.install(false, true)).toBe(true)
+
+    const backupName = fs.readdirSync(okApps).find(entry => entry.includes('.hermes-rollback-'))
+    expect(backupName).toBeDefined()
+    helperOk!.stdin!.end()
+    await vi.waitFor(() => expect(fs.existsSync(report)).toBe(true), { timeout: 5000 })
+    expect(fs.readFileSync(report, 'utf8')).toBe(backupName)
+    expect(fs.existsSync(path.join(okApps, backupName!))).toBe(true)
+
+    const mount = path.join(dir, '.mount_HermesNew')
+    const nextEnv: NodeJS.ProcessEnv = {
+      APPDIR: mount,
+      APPIMAGE: newOk,
+      [APPIMAGE_ROLLBACK_BACKUP_ENV]: backupName
+    }
+    expect(cleanupPendingAppImageRollback(path.join(mount, 'hermes'), nextEnv)).toBe(true)
+    expect(nextEnv).not.toHaveProperty(APPIMAGE_ROLLBACK_BACKUP_ENV)
+    expect(fs.readdirSync(okApps)).toEqual([newNameOk])
+  }
+)

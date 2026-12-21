@@ -6,7 +6,13 @@ import path from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { mountFreeEnv, ownAppImage, spawnRelaunch } from './relaunch-target'
+import {
+  APPIMAGE_ROLLBACK_BACKUP_ENV,
+  cleanupPendingAppImageRollback,
+  mountFreeEnv,
+  ownAppImage,
+  spawnRelaunch
+} from './relaunch-target'
 
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof childProcess>()
@@ -269,6 +275,88 @@ describe('spawnRelaunch', () => {
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('rejects relative or NUL-containing rollback paths before spawning', () => {
+    expect(() =>
+      spawnRelaunch('/apps/Hermes.AppImage', [], {}, '/mount/hermes', {
+        rollback: { backup: 'rel.bak', current: '/apps/Hermes.AppImage' }
+      })
+    ).toThrow('Invalid AppImage rollback path')
+    expect(() =>
+      spawnRelaunch('/apps/Hermes.AppImage', [], {}, '/mount/hermes', {
+        rollback: { backup: '/apps/.a', current: '/apps/b\0c' }
+      })
+    ).toThrow('Invalid AppImage rollback path')
+  })
+
+  it('preserves an inherited rollback backup env var when relaunching without new rollback state', () => {
+    let childEnv: NodeJS.ProcessEnv | undefined
+    vi.mocked(spawn).mockImplementationOnce(((_file: string, _args: string[], options: childProcess.SpawnOptions) => {
+      childEnv = options.env
+
+      return { on: () => undefined, unref: () => undefined } as unknown as ChildProcess
+    }) as typeof spawn)
+    const pending = '.Hermes.AppImage.hermes-rollback-11111111-1111-1111-1111-111111111111'
+
+    spawnRelaunch('/apps/Hermes.AppImage', [], { [APPIMAGE_ROLLBACK_BACKUP_ENV]: pending }, '/apps/Hermes.AppImage')
+    expect(childEnv?.[APPIMAGE_ROLLBACK_BACKUP_ENV]).toBe(pending)
+  })
+})
+
+describe('cleanupPendingAppImageRollback', () => {
+  it.skipIf(process.platform === 'win32')(
+    'unlinks only a sibling regular rollback file for ownAppImage and always clears the env var',
+    () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-rb-cleanup-'))
+      const apps = path.join(root, 'apps')
+      const mount = path.join(root, '.mount_HermesAb12')
+      const image = path.join(apps, 'Hermes.AppImage')
+      const exe = path.join(mount, 'hermes')
+      const uuid = '12345678-1234-1234-1234-123456789abc'
+      const validName = `.Hermes.AppImage.hermes-rollback-${uuid}`
+      const symlinkName = `.Link.AppImage.hermes-rollback-${uuid}`
+      const dirName = `.Dir.AppImage.hermes-rollback-${uuid}`
+      const outside = path.join(root, validName)
+      const victim = path.join(root, 'victim')
+      const regular = path.join(apps, validName)
+
+      try {
+        fs.mkdirSync(apps, { recursive: true })
+        fs.mkdirSync(path.join(apps, dirName))
+        fs.writeFileSync(image, 'app')
+        fs.writeFileSync(outside, 'outside')
+        fs.writeFileSync(victim, 'victim')
+        fs.writeFileSync(regular, 'backup')
+        fs.symlinkSync(victim, path.join(apps, symlinkName))
+
+        for (const bad of [`../${validName}`, 'Hermes.AppImage', symlinkName, dirName, `sub/${validName}`]) {
+          const env: NodeJS.ProcessEnv = { APPDIR: mount, APPIMAGE: image, [APPIMAGE_ROLLBACK_BACKUP_ENV]: bad }
+          expect(cleanupPendingAppImageRollback(exe, env)).toBe(false)
+          expect(env).not.toHaveProperty(APPIMAGE_ROLLBACK_BACKUP_ENV)
+        }
+
+        // Foreign APPIMAGE (exe outside APPDIR) is ignored.
+        const foreignEnv: NodeJS.ProcessEnv = {
+          APPDIR: path.join(root, '.mount_Other'),
+          APPIMAGE: image,
+          [APPIMAGE_ROLLBACK_BACKUP_ENV]: validName
+        }
+        expect(cleanupPendingAppImageRollback(exe, foreignEnv)).toBe(false)
+        expect(fs.existsSync(regular)).toBe(true)
+
+        // Matching sibling regular file is removed.
+        const okEnv: NodeJS.ProcessEnv = { APPDIR: mount, APPIMAGE: image, [APPIMAGE_ROLLBACK_BACKUP_ENV]: validName }
+        expect(cleanupPendingAppImageRollback(exe, okEnv)).toBe(true)
+        expect(okEnv).not.toHaveProperty(APPIMAGE_ROLLBACK_BACKUP_ENV)
+        expect(fs.existsSync(regular)).toBe(false)
+        expect(fs.existsSync(outside)).toBe(true)
+        expect(fs.existsSync(victim)).toBe(true)
+        expect(fs.existsSync(image)).toBe(true)
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true })
+      }
+    }
+  )
 })
 
 describe('mountFreeEnv', () => {

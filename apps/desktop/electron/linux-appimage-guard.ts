@@ -904,16 +904,16 @@ async function dispatchLinuxBundleComparison(
   runningVersion: string,
   env: NodeJS.ProcessEnv
 ): Promise<LinuxAppImageGuardResult> {
-  const cmp = compareBundleVersions(runningVersion, existing.version)
-
-  if (cmp === 0 && sameResolvedFile(existing.appImagePath, runningAppImage)) {
-    return await repairActiveGatewayService(deps, existing)
-  }
-
   const blocked = await verifyLinuxStateCompat(deps)
 
   if (blocked) {
     return blocked
+  }
+
+  const cmp = compareBundleVersions(runningVersion, existing.version)
+
+  if (cmp === 0 && sameResolvedFile(existing.appImagePath, runningAppImage)) {
+    return await repairActiveGatewayService(deps, existing)
   }
 
   if (cmp === null) {

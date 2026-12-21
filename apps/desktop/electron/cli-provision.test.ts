@@ -347,6 +347,58 @@ test(
       fs.unlinkSync(link)
       fs.symlinkSync(older, link)
       assert.equal(wouldReplaceBundledCliLink({ hermes: source }, binDir), true)
+
+      const errWithCode = (code: string): NodeJS.ErrnoException =>
+        Object.assign(new Error(`simulated ${code}`), { code })
+
+      // Non-ENOENT inspection errors fail closed so callers still run compatibility gating.
+      assert.equal(
+        wouldReplaceBundledCliLink({ hermes: source }, binDir, {
+          ...fs,
+          lstatSync: (() => {
+            throw errWithCode('EIO')
+          }) as typeof fs.lstatSync
+        }),
+        true
+      )
+      assert.equal(
+        wouldReplaceBundledCliLink({ hermes: source }, binDir, {
+          ...fs,
+          readlinkSync: (() => {
+            throw errWithCode('EACCES')
+          }) as typeof fs.readlinkSync
+        }),
+        true
+      )
+      assert.equal(
+        wouldReplaceBundledCliLink({ hermes: source }, binDir, {
+          ...fs,
+          statSync: (() => {
+            throw errWithCode('ELOOP')
+          }) as typeof fs.statSync
+        }),
+        true
+      )
+
+      // ENOENT means no link exists yet and does not force a replacement check.
+      assert.equal(
+        wouldReplaceBundledCliLink({ hermes: source }, binDir, {
+          ...fs,
+          lstatSync: (() => {
+            throw errWithCode('ENOENT')
+          }) as typeof fs.lstatSync
+        }),
+        false
+      )
+      assert.equal(
+        wouldReplaceBundledCliLink({ hermes: source }, binDir, {
+          ...fs,
+          readlinkSync: (() => {
+            throw errWithCode('ENOENT')
+          }) as typeof fs.readlinkSync
+        }),
+        false
+      )
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }

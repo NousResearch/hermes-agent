@@ -179,7 +179,11 @@ describe('AppImage strategy', () => {
     // Missing verifier fails closed without stopping the running backend.
     const omitted = fixture({ verifyStateCompat: undefined })
     const omittedRes = await omitted.strategy.apply()
-    expect(omittedRes).toMatchObject({ ok: false, error: 'state_compat_unverified', stopClass: 'state_compat_unverified' })
+    expect(omittedRes).toMatchObject({
+      ok: false,
+      error: 'state_compat_unverified',
+      stopClass: 'state_compat_unverified'
+    })
     expect(omitted.events).toEqual(['check', 'download'])
 
     // Throwing verifier fails closed and drops stale prepared entry when cached file is gone.

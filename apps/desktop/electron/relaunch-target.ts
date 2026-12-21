@@ -151,7 +151,7 @@ export function canRelaunch(
 // above 2 and then execs the target. POSIX only promises redirections on fds
 // 0-9 and dash exits on `exec 10<&-`, so higher numbers are closed where the
 // shell takes them (bash, busybox) and left in place under dash.
-const EXEC_AFTER_EXIT = `while read -r _; do :; done
+const EXEC_AFTER_EXIT_PREP = `while read -r _; do :; done
 n=0
 while [ $n -lt 600 ] && read -r _ _ _ cur _ </proc/self/stat && [ "$cur" = "$pp" ]; do
   sleep 0.05
@@ -168,8 +168,96 @@ for f in /proc/self/fd/*; do
     *) [ -n "$big" ] || continue ;;
   esac
   eval "exec $n<&-"
-done
-exec "$0" "$@"`
+done`
+
+/** Internal relaunch env carrying the rollback backup basename for the replacement AppImage to unlink once ready. */
+export const APPIMAGE_ROLLBACK_BACKUP_ENV = 'HERMES_APPIMAGE_ROLLBACK_BACKUP'
+
+const ROLLBACK_BACKUP_RE = /^\..+\.hermes-rollback-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export interface RelaunchRollback {
+  backup: string
+  current: string
+  removeOnRestore?: string
+}
+
+export interface SpawnRelaunchOptions {
+  rollback?: RelaunchRollback
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`
+}
+
+function validateRollback(rollback: RelaunchRollback): void {
+  for (const file of [rollback.backup, rollback.current, rollback.removeOnRestore]) {
+    if (file !== undefined && (!file || file.includes('\0') || !posix.isAbsolute(file))) {
+      throw new Error('Invalid AppImage rollback path')
+    }
+  }
+}
+
+// A successful exec replaces the shell before the EXIT trap runs; bash skips EXIT traps on
+// failed exec unless execfail is enabled, whereas dash runs them directly.
+function rollbackSnippet(rollback: RelaunchRollback): string {
+  const backup = shellQuote(rollback.backup)
+  const current = shellQuote(rollback.current)
+  const remove = rollback.removeOnRestore ? shellQuote(rollback.removeOnRestore) : null
+  const pathPrefix = 'PATH="${PATH:+$PATH:}/usr/bin:/bin"'
+  const removeLine = remove ? `\n    ${pathPrefix} rm -f -- ${remove}` : ''
+
+  return [
+    '_hermes_rb() {',
+    `  if [ -e ${backup} ] || [ -L ${backup} ]; then`,
+    `    ${pathPrefix} mv -f -- ${backup} ${current} || return${removeLine}`,
+    '  fi',
+    '}',
+    '[ -n "${BASH_VERSION-}" ] && shopt -s execfail 2>/dev/null || :',
+    'trap _hermes_rb EXIT'
+  ].join('\n')
+}
+
+/**
+ * Remove the rollback backup named by `APPIMAGE_ROLLBACK_BACKUP_ENV` next to this running AppImage
+ * and clear the env var. Validates the basename and rejects symlinks/directories so untrusted env
+ * values cannot unlink unrelated files.
+ */
+export function cleanupPendingAppImageRollback(
+  execPath: string = process.execPath,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  const name = env[APPIMAGE_ROLLBACK_BACKUP_ENV]
+
+  if (APPIMAGE_ROLLBACK_BACKUP_ENV in env) {
+    delete env[APPIMAGE_ROLLBACK_BACKUP_ENV]
+  }
+
+  if (!name || name.includes('/') || name.includes('\\') || name.includes('\0') || !ROLLBACK_BACKUP_RE.test(name)) {
+    return false
+  }
+
+  const runningImage = ownAppImage(execPath, env)
+
+  if (!runningImage || posix.basename(runningImage) === name) {
+    return false
+  }
+
+  const candidate = posix.join(posix.dirname(runningImage), name)
+
+  try {
+    const stat = fs.lstatSync(candidate, { throwIfNoEntry: false })
+
+    if (!stat?.isFile()) {
+      return false
+    }
+
+    fs.unlinkSync(candidate)
+
+    return true
+  } catch {
+    return false
+  }
+}
 
 /**
  * The root of the AppImage mount `execPath` runs from: APPDIR, or when that
@@ -252,8 +340,15 @@ export function spawnRelaunch(
   target: string,
   args: string[],
   env: NodeJS.ProcessEnv = process.env,
-  execPath: string = process.execPath
+  execPath: string = process.execPath,
+  options?: SpawnRelaunchOptions
 ): ChildProcess {
+  const rollback = options?.rollback
+
+  if (rollback) {
+    validateRollback(rollback)
+  }
+
   const shell = trampolineShell(env)
 
   if (shell.fallback) {
@@ -268,10 +363,14 @@ export function spawnRelaunch(
   // reached through a symlinked $TMPDIR) needs APPDIR/APPIMAGE, which no AppRun
   // restores, and another app's AppImage env is the user's, as app.relaunch kept it.
   const ownImage = env.APPIMAGE && posix.resolve(target) === posix.resolve(env.APPIMAGE)
-  const childEnv = ownImage ? withoutMountEntries(env, execPath) : env
+  const baseEnv = ownImage ? withoutMountEntries(env, execPath) : env
+  const childEnv = rollback ? { ...baseEnv, [APPIMAGE_ROLLBACK_BACKUP_ENV]: posix.basename(rollback.backup) } : baseEnv
 
   // This pid, not the shell's $PPID: if this process dies before the shell starts, $PPID is already the new parent.
-  const child = spawn(shell.file, [...shell.args, '-c', `pp=${process.pid}\n${EXEC_AFTER_EXIT}`, target, ...args], {
+  const script = rollback
+    ? `pp=${process.pid}\n${EXEC_AFTER_EXIT_PREP}\n${rollbackSnippet(rollback)}\nexec "$0" "$@"`
+    : `pp=${process.pid}\n${EXEC_AFTER_EXIT_PREP}\nexec "$0" "$@"`
+  const child = spawn(shell.file, [...shell.args, '-c', script, target, ...args], {
     detached: true,
     stdio: ['pipe', 'ignore', 'ignore'],
     env: childEnv

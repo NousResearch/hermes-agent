@@ -14,7 +14,13 @@ import feedContract from '../../update-feed.cjs'
 import { INSTALL_STAMP } from '../install-stamp'
 import { LAUNCHER_READY_FD_ENV } from '../linux-launcher-ready'
 import { restoreLaunchTmpdir } from '../linux-sandbox-relaunch'
-import { canRelaunch, mountFreeEnv, spawnRelaunch } from '../relaunch-target'
+import {
+  APPIMAGE_ROLLBACK_BACKUP_ENV,
+  canRelaunch,
+  mountFreeEnv,
+  type RelaunchRollback,
+  spawnRelaunch
+} from '../relaunch-target'
 import {
   checkAppImageArchiveStateCompat,
   resolveBundledPayloadSafely,
@@ -59,10 +65,12 @@ export interface RelaunchHost {
 export function relaunchUpdatedAppImage(
   target: string,
   env: NodeJS.ProcessEnv,
-  host: RelaunchHost = { argv: process.argv, execPath: process.execPath, spawn: spawnRelaunch }
+  host: RelaunchHost = { argv: process.argv, execPath: process.execPath, spawn: spawnRelaunch },
+  rollback?: RelaunchRollback
 ): ChildProcess {
   const childEnv: NodeJS.ProcessEnv = mountFreeEnv({ ...env }, target, host.execPath)
   delete childEnv[LAUNCHER_READY_FD_ENV]
+  delete childEnv[APPIMAGE_ROLLBACK_BACKUP_ENV]
   restoreLaunchTmpdir(childEnv)
 
   // A launch without FUSE (--appimage-extract-and-run) must start the new image the same way.
@@ -74,7 +82,11 @@ export function relaunchUpdatedAppImage(
     throw new Error(`Hermes was updated, but ${target} cannot be started. Start it yourself.`)
   }
 
-  return host.spawn(target, collectRelaunchArgs(host.argv.slice(1)), childEnv, host.execPath)
+  const args = collectRelaunchArgs(host.argv.slice(1))
+
+  return rollback
+    ? host.spawn(target, args, childEnv, host.execPath, { rollback })
+    : host.spawn(target, args, childEnv, host.execPath)
 }
 
 /**
@@ -215,9 +227,14 @@ function isRelaunchChild(value: unknown): value is ChildProcess {
 export class RelaunchingAppImageUpdater extends electronUpdater.AppImageUpdater {
   private readonly installedVersion: SemVer
   private lastRelaunchChild: ChildProcess | null = null
+  private pendingRollback: RelaunchRollback | undefined
 
   constructor(
-    private readonly relaunch: (target: string, env: NodeJS.ProcessEnv) => ChildProcess | void,
+    private readonly relaunch: (
+      target: string,
+      env: NodeJS.ProcessEnv,
+      rollback?: RelaunchRollback
+    ) => ChildProcess | void,
     app?: AppAdapter
   ) {
     super(undefined, app)
@@ -297,6 +314,7 @@ export class RelaunchingAppImageUpdater extends electronUpdater.AppImageUpdater 
     }
 
     this.lastRelaunchChild = null
+    this.pendingRollback = undefined
 
     try {
       if (destination === current) {
@@ -315,6 +333,13 @@ export class RelaunchingAppImageUpdater extends electronUpdater.AppImageUpdater 
       const env: NodeJS.ProcessEnv = { ...process.env, APPIMAGE_SILENT_INSTALL: 'true' }
 
       if (options.isForceRunAfter) {
+        this.pendingRollback = state.currentBackedUp
+          ? {
+              backup: state.backup,
+              current,
+              ...(path.resolve(destination) !== path.resolve(current) ? { removeOnRestore: destination } : {})
+            }
+          : undefined
         void this.spawnLog(destination, [], env)
       } else {
         execFileSync(destination, [], { env: { ...env, APPIMAGE_EXIT_AFTER_INSTALL: 'true' } })
@@ -323,12 +348,13 @@ export class RelaunchingAppImageUpdater extends electronUpdater.AppImageUpdater 
       const child = this.consumeRelaunchChild()
 
       if (child) {
-        this.settleRelaunchChild(child, state, commit)
+        this.settleRelaunchChild(child, state)
 
         return true
       }
     } catch (error) {
       this.lastRelaunchChild = null
+      this.pendingRollback = undefined
       throw combineRollbackError(current, error, rollbackAppImage(state))
     }
 
@@ -344,34 +370,51 @@ export class RelaunchingAppImageUpdater extends electronUpdater.AppImageUpdater 
     return child
   }
 
-  private settleRelaunchChild(child: ChildProcess, state: AppImageRollbackState, commit: () => void): void {
+  private settleRelaunchChild(child: ChildProcess, state: AppImageRollbackState): void {
     if (typeof child.pid !== 'number' || child.pid <= 0) {
       child.once('error', () => undefined)
       throw new Error(`Failed to start relaunch helper for ${state.destination}.`)
     }
 
-    let settled = false
-    child.once('spawn', () => {
-      if (settled) {
+    // Keep the backup across `spawn`: the trampoline waits for Desktop to exit before exec'ing
+    // the replacement AppImage, and restores the backup on exec failure; the new AppImage unlinks
+    // the backup once it reaches launch-guard completion.
+    let rolledBack = false
+    const rollbackOnce = (reason: Error, skipIfBackupMissing: boolean): void => {
+      if (rolledBack) {
         return
       }
 
-      settled = true
-      commit()
-    })
-    child.once('error', (spawnError: Error) => {
-      if (settled) {
-        return
+      rolledBack = true
+      let backupMissing = false
+
+      if (skipIfBackupMissing && state.currentBackedUp) {
+        try {
+          backupMissing = !fs.lstatSync(state.backup, { throwIfNoEntry: false })
+        } catch {
+          backupMissing = false
+        }
       }
 
-      settled = true
-      const combined = combineRollbackError(state.current, spawnError, rollbackAppImage(state))
+      const restoreError = backupMissing ? null : rollbackAppImage(state)
+      const combined = combineRollbackError(state.current, reason, restoreError)
       this.emit('error', combined instanceof Error ? combined : new Error(String(combined)))
+    }
+
+    child.once('error', (spawnError: Error) => rollbackOnce(spawnError, false))
+    child.once('exit', (code: number | null, signal: NodeJS.Signals | null) => {
+      if ((code !== 0 || signal !== null) && !child.stdin?.writableEnded) {
+        const detail = signal ? `signal ${signal}` : `code ${code}`
+        rollbackOnce(new Error(`Relaunch helper for ${state.destination} exited before handoff (${detail}).`), true)
+      }
     })
   }
 
   protected override spawnLog(command: string, _args?: string[], env?: NodeJS.ProcessEnv): Promise<boolean> {
-    const child = this.relaunch(command, env ?? process.env)
+    const rollback = this.pendingRollback
+    this.pendingRollback = undefined
+    const childEnv = env ?? process.env
+    const child = rollback ? this.relaunch(command, childEnv, rollback) : this.relaunch(command, childEnv)
     this.lastRelaunchChild = isRelaunchChild(child) ? child : null
 
     return Promise.resolve(true)
@@ -395,7 +438,7 @@ export function createAppImageStrategy(
   appImage: string,
   arch: string = process.arch,
   updater: InstanceType<typeof electronUpdater.AppImageUpdater> = new RelaunchingAppImageUpdater(
-    relaunchUpdatedAppImage
+    (target, env, rollback) => relaunchUpdatedAppImage(target, env, undefined, rollback)
   )
 ): UpdaterStrategy {
   const feed = feedContract.linuxFeed(deps.channel, arch)

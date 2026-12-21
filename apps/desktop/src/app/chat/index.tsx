@@ -342,12 +342,15 @@ export function ChatRuntimeBoundary({
   const tailState = storedId && transcriptTailStates ? transcriptTailState(storedId, tailProfile) : undefined
   const restBackfillAvailable = Boolean(tailState?.possiblyTruncated)
 
+  const historyPage = history.page
+  const revealOlder = history.revealOlder
+
   const expandWindow = useCallback(
     async (beforePrepend?: () => void) => {
       // A historical page is not the live tail: its older neighbours come from
       // the prompt range the rail already draws, never from store backfill.
-      if (history.page) {
-        return history.revealOlder(beforePrepend)
+      if (historyPage) {
+        return revealOlder(beforePrepend)
       }
 
       // The materialized window hides older store rows: reveal them, no I/O.
@@ -400,7 +403,7 @@ export function ChatRuntimeBoundary({
       // Do not leave the list waiting for a commit that will never arrive.
       return grew
     },
-    [runtimeId, storedId, tailProfile, view, history.page, history.revealOlder]
+    [runtimeId, storedId, tailProfile, view, historyPage, revealOlder]
   )
 
   // An open history page carries its own reach: its first prompt is the anchor,

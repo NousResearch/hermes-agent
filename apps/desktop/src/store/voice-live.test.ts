@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { VoiceLiveStatus } from '@/lib/voice-live'
+import type * as VoiceLiveModule from '@/lib/voice-live'
 import type * as GrantModule from '@/lib/voice-live-grant'
 
 const { fetches, request, requestAgent, route } = vi.hoisted(() => ({
@@ -20,13 +21,22 @@ vi.mock('@/store/gateway', () => ({
   requestGatewayForProfile: request
 }))
 
-vi.mock('@/lib/voice-live', async importOriginal => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  fetchVoiceLiveStatus: (scope?: unknown) =>
-    new Promise<null | VoiceLiveStatus>(resolve => {
-      fetches.push({ resolve, scope })
-    })
-}))
+// `viaTransport.on`: the real fetch, through the real GET coalescer, onto a stub transport.
+const viaTransport = vi.hoisted(() => ({ on: false }))
+
+vi.mock('@/lib/voice-live', async importOriginal => {
+  const real = await importOriginal<typeof VoiceLiveModule>()
+
+  return {
+    ...real,
+    fetchVoiceLiveStatus: (...args: Parameters<typeof real.fetchVoiceLiveStatus>) =>
+      viaTransport.on
+        ? real.fetchVoiceLiveStatus(...args)
+        : new Promise<null | VoiceLiveStatus>(resolve => {
+            fetches.push({ resolve, scope: args[0] })
+          })
+  }
+})
 
 const clearGrants = vi.hoisted(() => vi.fn())
 
@@ -53,7 +63,7 @@ const {
   signInForLiveEngine,
   voiceLiveStatusFor
 } = await import('./voice-live')
-const { $voiceLiveOwnerStatuses } = await import('./voice-live-owners')
+const { $voiceLiveOwnerStatuses, retainVoiceLiveOwner } = await import('./voice-live-owners')
 
 function status(mode: VoiceLiveStatus['mode'], extra: Partial<VoiceLiveStatus> = {}): VoiceLiveStatus {
   return {
@@ -145,30 +155,47 @@ describe('refreshVoiceLiveStatus', () => {
 })
 
 describe('voice status per chat owner (#137801)', () => {
-  it("keeps each owner's status and writes apart, and its newest read wins (A → B → A)", async () => {
+  it("keeps each owner's status and writes apart; a newer read always wins, through the real coalescer", async () => {
     const alpha = { connectionId: 'conn-a', profile: 'alpha' }
     const bot = { connectionId: 'conn-b', profile: 'bot' }
+    const sent: Array<{ profile?: string; resolve: (body: unknown) => void }> = []
+    const api = vi.fn(
+      (request: { profile?: string }) =>
+        new Promise(resolve => {
+          sent.push({ profile: request.profile, resolve })
+        })
+    )
+    const answer = (mode: string) => ({ available: true, engines: {}, mode, model: '', ok: true, selected: mode, voice: '' })
+    const reads = (profile: string) => sent.filter(request => request.profile === profile)
+    const previousWindow = (globalThis as { window?: unknown }).window
+    ;(globalThis as { window?: unknown }).window = { hermesDesktop: { api } }
+    viaTransport.on = true
+    const release = [retainVoiceLiveOwner(alpha), retainVoiceLiveOwner(bot)]
 
     try {
-      const reads = [refreshVoiceLiveStatus(alpha), refreshVoiceLiveStatus(bot), refreshVoiceLiveStatus(alpha)]
-      const pending = fetches.splice(0)
-      const alphaReads = pending.filter(fetch => (fetch.scope as { profile?: string })?.profile === 'alpha')
-      // The newest read for alpha answers first; any older one lands last and must not win.
-      alphaReads.at(-1)?.resolve(status('grok-live'))
-      alphaReads.slice(0, -1).forEach(fetch => fetch.resolve(status('chained')))
-      pending.find(fetch => (fetch.scope as { profile?: string })?.profile === 'bot')?.resolve(status('gemini-live'))
-      await Promise.all(reads)
-
+      // A → B → A: one read per owner in flight; an older reply for A lands last and loses.
+      const first = refreshVoiceLiveStatus(alpha)
+      const other = refreshVoiceLiveStatus(bot)
+      const again = refreshVoiceLiveStatus(alpha)
+      await vi.waitFor(() => expect(reads('bot').length * reads('alpha').length).toBeGreaterThan(0))
+      reads('alpha').at(-1)?.resolve(answer('grok-live'))
+      reads('alpha').slice(0, -1).forEach(request => request.resolve(answer('chained')))
+      reads('bot')[0].resolve(answer('gemini-live'))
+      await Promise.all([first, other, again])
       expect(voiceLiveStatusFor(alpha)?.mode).toBe('grok-live')
       expect(voiceLiveStatusFor(bot)?.mode).toBe('gemini-live')
       expect($voiceLiveStatus.get()).toBeNull()
 
+      // A read in flight when Bot's engine is picked answers for the old config: the post-write
+      // read is its own request, not that one handed back by the coalescer.
+      const stale = refreshVoiceLiveStatus(bot)
+      await vi.waitFor(() => expect(reads('bot')).toHaveLength(2))
       requestAgent.mockClear()
       const write = setVoiceChatMode('chained', bot)
-      await vi.waitFor(() => expect(fetches).toHaveLength(1))
-      expect(fetches[0].scope).toEqual(bot)
-      fetches.shift()?.resolve(status('chained'))
-      await write
+      await vi.waitFor(() => expect(reads('bot')).toHaveLength(3))
+      reads('bot')[2].resolve(answer('chained'))
+      reads('bot')[1].resolve(answer('gemini-live'))
+      await Promise.all([stale, write])
 
       expect(requestAgent).toHaveBeenCalledWith('conn-b', 'bot', 'config.set', {
         key: 'voice.voice_chat_mode',
@@ -177,8 +204,14 @@ describe('voice status per chat owner (#137801)', () => {
       })
       expect(voiceLiveStatusFor(bot)?.mode).toBe('chained')
       expect(voiceLiveStatusFor(alpha)?.mode).toBe('grok-live')
+
+      // Unmounting the last composer on an owner drops its entry.
+      release.forEach(drop => drop())
+      expect(voiceLiveStatusFor(alpha)).toBeNull()
     } finally {
-      await drainFetches()
+      release.forEach(drop => drop())
+      viaTransport.on = false
+      ;(globalThis as { window?: unknown }).window = previousWindow
       $voiceLiveOwnerStatuses.set({})
     }
   })

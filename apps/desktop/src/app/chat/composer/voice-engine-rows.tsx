@@ -12,6 +12,7 @@ import { ENGINE_COPY, engineShortName } from '@/lib/voice-live-copy'
 import { notifyError } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
 import { configuredVoiceChatMode, selectedVoiceChatMode, setVoiceChatMode, signInForLiveEngine } from '@/store/voice-live'
+import { voiceLiveOwnerKeysEditable } from '@/store/voice-live-owners'
 
 import { useVoiceLiveOwner, useVoiceLiveStatus } from './hooks/use-voice-live-status'
 
@@ -39,6 +40,7 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
   // This composer's agent: a split's other chat must never receive the pick.
   const owner = useVoiceLiveOwner()
   const status = useVoiceLiveStatus()
+  const keysEditable = voiceLiveOwnerKeysEditable(owner)
 
   if (status === null) {
     return null
@@ -85,7 +87,8 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
           </DropdownMenuRadioItem>
         ))}
       </DropdownMenuRadioGroup>
-      {missing.map(mode => (
+      {/* The Keys page edits the active route's agent: no shortcut for another agent's key. */}
+      {(keysEditable ? missing : []).map(mode => (
         <DropdownMenuItem
           className={dropdownMenuRow}
           key={mode}

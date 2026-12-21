@@ -106,6 +106,8 @@ async def send_animations(adapter: Any, chat_id: str, animations: list[tuple], m
             route_metadata = {**_without_thread(route_metadata), "thread_fallback": True,
                               "requested_thread_id": requested}
         elif raw.get("anchor_dropped"):
+            if thread_fallback is not None:
+                thread_fallback["anchor_dropped"] = True
             route_metadata = _without_anchor(route_metadata)
         uncertain = _uncertain(result)
         if not result.success and not uncertain:

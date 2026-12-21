@@ -22,7 +22,9 @@ from typing import Any, Awaitable, Callable, Optional
 
 from gateway.platforms.base import SendResult
 from plugins.platforms.telegram.telegram_media_budget import media_sources, scaled_budgets
-from plugins.platforms.telegram.telegram_media_retry import send_media_retrying, unconfirmed_media_result
+from plugins.platforms.telegram.telegram_media_retry import (
+    merge_thread_fallback_markers, send_media_retrying, unconfirmed_media_result,
+)
 
 logger = logging.getLogger("plugins.platforms.telegram.adapter")
 
@@ -140,25 +142,25 @@ class TelegramMediaFloodMixin:
                     reset_media=lambda: f.seek(0), thread_fallback=thread_fallback, **build_kwargs(f))
             return SendResult(success=True, message_id=str(msg.message_id), raw_response=thread_fallback_raw(thread_fallback))
         except Exception as e:  # health: allow BLE001 -- upload boundary: flood recovery or the caller's on_error (which logs) owns every failure
-            recovered = await self._media_flood_recover(e, chat_id, redo, what, source, metadata)
+            recovered = await self._media_flood_recover(
+                e, chat_id, redo, what, source, metadata, thread_fallback=thread_fallback)
             if recovered is not None:
                 return recovered
             # The request left and no answer came back: it may be in the chat, so no fallback
             # re-upload (photo -> document) and no failure notice (#62079).
-            unconfirmed = unconfirmed_media_result(e, what)
-            if unconfirmed is None:
-                return await on_error(e)
-            route_raw = thread_fallback_raw(thread_fallback)
-            if route_raw:  # the ladder dropped a dead route or anchor before the lost reply: keep it for later photos and cron
-                unconfirmed.raw_response = {**(unconfirmed.raw_response or {}), **route_raw}
-            return unconfirmed
+            unconfirmed = unconfirmed_media_result(e, what, thread_fallback=thread_fallback)
+            if unconfirmed is not None:
+                return unconfirmed
+            return await on_error(e)
 
     async def _media_flood_recover(
         self, error: Exception, chat_id, redo: Redo, what: str, source: Optional[str] = None, metadata=None,
+        *, thread_fallback: Optional[dict[str, Any]] = None,
     ) -> Optional[SendResult]:
         """Recover a media send refused by flood control. ``None``: not a flood, or recovery is
         exhausted (the caller then reports the failure; a deferred re-upload first sleeps out the
-        new window so that report can land)."""
+        new window so that report can land). ``thread_fallback``: the send ladder's tracker; any
+        route it dropped before the flood stays on the recovered result."""
         from plugins.platforms.telegram.adapter import _FLOOD_INLINE_WAIT_CAP_SECS, _flood_cap_result
         wait = flood_wait_seconds(error)
         if wait is None:
@@ -170,7 +172,9 @@ class TelegramMediaFloodMixin:
             await asyncio.sleep(wait)
             return None
         if isinstance(error, _KnownFloodWindow):  # refused locally: the window is already armed
-            return await self._defer_media_upload(redo, source, wait, _flood_cap_result(wait), what, (chat_id, metadata))
+            return merge_thread_fallback_markers(
+                await self._defer_media_upload(redo, source, wait, _flood_cap_result(wait), what, (chat_id, metadata)),
+                thread_fallback)
         if stage == 0 and wait <= _FLOOD_INLINE_WAIT_CAP_SECS:
             logger.warning("[%s] Telegram flood control on %s, retrying in %.1fs", self.name, what, wait)
             if wait > 0:  # siblings queued on the chat lock must not fire into the window this one waits out
@@ -178,11 +182,13 @@ class TelegramMediaFloodMixin:
             await asyncio.sleep(wait)
             token = _FLOOD_STAGE.set(1)
             try:
-                return await redo(source)
+                return merge_thread_fallback_markers(await redo(source), thread_fallback)
             finally:
                 _FLOOD_STAGE.reset(token)
         refused = self._record_send_flood_cooldown(chat_id, wait)
-        return await self._defer_media_upload(redo, source, wait, refused, what, (chat_id, metadata))
+        return merge_thread_fallback_markers(
+            await self._defer_media_upload(redo, source, wait, refused, what, (chat_id, metadata)),
+            thread_fallback)
 
     @contextlib.asynccontextmanager
     async def _media_send_slot(self, chat_id):

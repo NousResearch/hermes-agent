@@ -4890,7 +4890,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         except Exception as e:
             if (recovered := await self._media_flood_recover(e, chat_id, lambda p: self.send_voice(
                     chat_id, p or source_path, caption, reply_to, metadata, **kwargs), f"voice {os.path.basename(source_path)}",
-                    source_path, metadata) or _unconfirmed(e, f"voice {os.path.basename(source_path)}")):
+                    source_path, metadata, thread_fallback=thread_fallback)
+                    or _unconfirmed(e, f"voice {os.path.basename(source_path)}", thread_fallback=thread_fallback)):
                 return recovered  # a flood recovery, or an upload that may be in the chat (#62079): no fallback notice
             logger.error(
                 "[%s] Failed to send Telegram voice/audio, falling back to base adapter: %s", self.name,
@@ -4917,13 +4918,18 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         is_anim = lambda url: not url.startswith("file://") and self._is_animation_url(url)
         animations = [img for img in images if is_anim(img[0])]
         photos = [img for img in images if not is_anim(img[0])]
-        from plugins.platforms.telegram.telegram_album import _without_thread, send_animations, send_photo_album
+        from plugins.platforms.telegram.telegram_album import (
+            _without_anchor, _without_thread, send_animations, send_photo_album,
+        )
         gif_fallback: dict[str, Any] = {}
         delivered, ambiguous, linked = await send_animations(
             self, chat_id, animations, metadata, human_delay, thread_fallback=gif_fallback)  # a lost GIF receipt stays unknown
         fallback_raw = thread_fallback_raw(gif_fallback)
         if fallback_raw:
-            metadata = {**_without_thread(metadata), **fallback_raw}
+            if fallback_raw.get("thread_fallback"):
+                metadata = {**_without_thread(metadata), **fallback_raw}
+            elif fallback_raw.get("anchor_dropped"):
+                metadata = _without_anchor(metadata)
         if not photos:
             raw_response = dict(fallback_raw or {})
             if ambiguous:
@@ -5044,7 +5050,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         except Exception as e:
             def redo(_path=None):
                 return self.send_image(chat_id, image_url, caption, reply_to, metadata)
-            if (recovered := await self._media_flood_recover(e, chat_id, redo, "URL photo", metadata=metadata) or _unconfirmed(e, "URL photo", as_failure=True)):
+            if (recovered := await self._media_flood_recover(e, chat_id, redo, "URL photo", metadata=metadata, thread_fallback=thread_fallback)
+                    or _unconfirmed(e, "URL photo", as_failure=True, thread_fallback=thread_fallback)):
                 return recovered
             logger.warning(
                 "[%s] URL-based send_photo failed, trying file upload: %s", self.name, _redact_telegram_error_text(e), exc_info=True)
@@ -5061,7 +5068,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 return SendResult(success=True, message_id=str(msg.message_id),
                                   raw_response=thread_fallback_raw(thread_fallback))
             except Exception as e2:
-                if (recovered := await self._media_flood_recover(e2, chat_id, redo, "uploaded photo", metadata=metadata) or _unconfirmed(e2, "uploaded photo", as_failure=True)):
+                if (recovered := await self._media_flood_recover(e2, chat_id, redo, "uploaded photo", metadata=metadata, thread_fallback=thread_fallback)
+                        or _unconfirmed(e2, "uploaded photo", as_failure=True, thread_fallback=thread_fallback)):
                     return recovered  # the byte upload follows the same flood contract as the URL send
                 logger.error("[%s] File upload send_photo also failed: %s", self.name, e2, exc_info=True)
                 return await super().send_image(chat_id, image_url, caption, reply_to, metadata=metadata)
@@ -5072,8 +5080,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Send an animated GIF natively as a Telegram animation (auto-plays inline)."""
         if not self._bot:
             return SendResult(success=False, error="Not connected")
+        thread_fallback: dict[str, Any] = {}
         try:
-            thread_fallback: dict[str, Any] = {}
             msg = await self._send_media(
                 self._bot.send_animation, chat_id, reply_to, metadata, "animation", thread_fallback=thread_fallback,
                 animation=animation_url, caption=self._caption_1024(caption))
@@ -5081,8 +5089,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                               raw_response=thread_fallback_raw(thread_fallback))
         except Exception as e:
             if (recovered := await self._media_flood_recover(
-                    e, chat_id, lambda _p: self.send_animation(chat_id, animation_url, caption, reply_to, metadata), "animation", metadata=metadata)
-                    or _unconfirmed(e, "animation", as_failure=True)):
+                    e, chat_id, lambda _p: self.send_animation(chat_id, animation_url, caption, reply_to, metadata),
+                    "animation", metadata=metadata, thread_fallback=thread_fallback)
+                    or _unconfirmed(e, "animation", as_failure=True, thread_fallback=thread_fallback)):
                 return recovered
             logger.error(
                 "[%s] Failed to send Telegram animation, falling back to photo: %s", self.name,

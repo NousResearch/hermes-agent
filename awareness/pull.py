@@ -27,7 +27,7 @@ from hermes_time import now as _hermes_now
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
 from tools.connectors.reads import connector_read
 
-__all__ = ["READ_OK", "NoFeed", "TickResult", "WatcherBroken", "account_reader", "last_read", "note_read", "run_watch_tick"]
+__all__ = ["READ_OK", "NoFeed", "TickResult", "WatcherBroken", "account_reader", "definition_for", "last_read", "note_read", "run_watch_tick"]
 
 logger = logging.getLogger(__name__)
 
@@ -84,10 +84,11 @@ class _Reader:
         mcp = self.account.mcp_server is not None
         request = ReadRequest(app=self.account.mcp_server if mcp else self.app, tool=call.tool,
                               arguments={**_fill(call.args, values), **(extra or {})},
-                              account=self.account.account, mcp=mcp)
+                              account=self.account.account, mcp=mcp, connection_id=self.account.connection_id)
         try:
             response = connector_read(request, connect_mcp=True).get("response")
-            # Every read, not once per reader: the name may have moved to another connection mid-way.
+            # The read was pinned to the connection id (the gateway runs it on that account or refuses);
+            # this also confirms, after every read, that the name still reaches it before anything is kept.
             confirm_addressed(self.account)
         except (ConnectorReadError, AccountGone) as exc:
             raise WatcherBroken(exc.failure, str(exc)) from exc
@@ -104,7 +105,7 @@ def account_reader(account: WatchAccount) -> tuple[str, Callable[[str, Mapping[s
         account = readable(account)
     except AccountGone as exc:
         raise WatcherBroken(exc.failure, str(exc)) from exc
-    definition = _definition_for(account)
+    definition = definition_for(account)
     reader = _Reader(account=account, app=definition.app)
     return definition.app, lambda tool, arguments: reader.read(Call(tool, dict(arguments)), {})
 
@@ -120,7 +121,9 @@ def _fill(args: Mapping[str, Any], values: Mapping[str, Optional[str]]) -> dict[
     return filled
 
 
-def _definition_for(account: WatchAccount) -> WatcherDefinition:
+def definition_for(account: WatchAccount) -> WatcherDefinition:
+    """The watcher definition reading the account's change feed; :class:`NoFeed` when it has none (an MCP
+    server is connected first to tell)."""
     if account.app is not None:
         definition = DEFINITIONS.get(account.app)
         if definition is None:
@@ -423,7 +426,7 @@ def _highest(stamps: list[Optional[str]]) -> Optional[str]:
 
 def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> TickResult:
     """Read the account's changes since its cursor, filter them, queue them, advance the cursor."""
-    definition = _definition_for(account)
+    definition = definition_for(account)
     reader = _Reader(account=account, app=definition.app)
     started = now or _hermes_now()
     tick_start = started.isoformat(timespec="seconds")

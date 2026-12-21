@@ -41,7 +41,7 @@ from cron.builtin_jobs import builtin_script, check_run
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 
-__all__ = ["DIGEST_RUNNER", "TICK_RUNNER", "ensure_pipeline_jobs", "remove_pipeline_jobs",
+__all__ = ["DIGEST_RUNNER", "TICK_RUNNER", "ensure_pipeline_jobs", "ensure_retry_job", "remove_pipeline_jobs",
            "run_awareness_tick", "run_checkin_job", "run_digest", "run_digest_job", "run_tick_job"]
 
 logger = logging.getLogger(__name__)
@@ -501,12 +501,12 @@ def _within(seconds: float, work: Callable[[threading.Event], str]) -> Optional[
 
 def run_tick_job(job: dict, _argument: str) -> tuple[bool, str]:
     from awareness.consent import watched_accounts
-    from awareness.push import pending_withdrawals, retry_withdrawals
+    from awareness.push import outstanding, retry_withdrawals
 
-    if pending_withdrawals():
-        left = retry_withdrawals()
+    if outstanding():
+        retry_withdrawals()
         if not watched_accounts():
-            if not left:  # kept only to retry an unwatch the Portal had not confirmed: done now
+            if not outstanding():  # kept only to settle a watch request or an unwatch: done now
                 remove_pipeline_jobs()
             return True, ""
     sync_digest_schedule()
@@ -602,6 +602,16 @@ def ensure_pipeline_jobs() -> None:
         if _job(runner) is None:
             create_job(prompt=None, schedule=schedule, name=name, script=builtin_script(runner, ""),
                        no_agent=True, deliver=deliver)
+
+
+def ensure_retry_job() -> None:
+    """The Awareness tick alone, created when missing: after the last watch stopped it is what retries
+    a watch request or an unwatch the Portal has not settled (``run_tick_job``), then removes itself."""
+    from cron.jobs import create_job
+
+    if _job(TICK_RUNNER) is None:
+        create_job(prompt=None, schedule=TICK_SCHEDULE, name="Awareness", script=builtin_script(TICK_RUNNER, ""),
+                   no_agent=True, deliver=_deliver_value())
 
 
 def remove_pipeline_jobs() -> None:

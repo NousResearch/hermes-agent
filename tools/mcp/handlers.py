@@ -38,7 +38,8 @@ from tools.mcp.schema import (
     _truncate_mcp_text_result)
 from tools.mcp.errors import (
     _TOOL_CALL_REJECTIONS, _TOOL_CALL_STATUSES, _auth_error_detail, _http_rejection_detail, _is_auth_error,
-    _is_session_expired_error, _is_ts_session_gate_error, _mcp_call_failed_message)
+    _is_session_expired_error, _is_ts_session_gate_error, _iter_exception_nodes, _mcp_call_failed_message,
+    _optional_types)
 from tools.mcp.errors import liveness_for
 from awareness.sender_checks import label_mcp_result
 from tools.mcp.policy import (
@@ -89,6 +90,12 @@ _STDIO_DIED_AGAIN_MSG = (
 _STDIO_OUTCOME_UNCERTAIN_MSG = (
     "MCP server '{s}' lost its stdio subprocess after the tool call began. The operation may have completed, so "
     "Hermes did not replay it. Do NOT retry automatically; inspect the external state first.")
+_RETRY_OUTCOME_UNCERTAIN_MSG = (
+    "The connection to MCP server '{s}' was lost while this write-capable call was being retried after a "
+    "recovery, so the outcome is UNKNOWN — the operation may or may not have taken effect server-side. It was "
+    "NOT retried again to avoid a duplicate side effect. Verify whether the operation took effect (e.g. with a "
+    "read-only tool) before re-invoking it.")
+
 _SESSION_OUTCOME_UNCERTAIN_MSG = (
     "The MCP transport session to '{s}' expired while this write-capable call was in flight, so the outcome is "
     "UNKNOWN — the operation may or may not have taken effect server-side. It was NOT automatically retried to "
@@ -154,6 +161,27 @@ class _FinalAttempt:
     whose exception and recorded HTTP rejection belong together (the first attempt's may be another kind)."""
 
     exc: BaseException
+
+
+# mcp_types.CONNECTION_CLOSED: the code the SDK gives a request whose stream ended without an answer
+# (a literal, like errors._TS_SESSION_GATE_CODE, so this module does not import the optional SDK).
+_CONNECTION_CLOSED = -32000
+
+
+def _lost_in_flight(exc: BaseException, rejection: Optional[dict]) -> bool:
+    """The request went out and no answer came back: the SDK's synthesized ``CONNECTION_CLOSED``
+    (a stream that ended without a response) with no HTTP response recorded for it, or a transport
+    error from the stream itself. A recorded HTTP status (even with the same -32000 code, as the TS
+    session gate's 400) is the server's answer, and a failed connect never sent the request."""
+    if rejection is not None or _never_reached_server(exc):
+        return False
+    in_flight_types = tuple(
+        t for mod in ("httpx2", "httpx")
+        for t in _optional_types(mod, "ReadError", "WriteError", "RemoteProtocolError", "ReadTimeout"))
+    return any(
+        getattr(getattr(node, "error", None), "code", None) == _CONNECTION_CLOSED
+        or (in_flight_types and isinstance(node, in_flight_types))
+        for node in _iter_exception_nodes(exc)) or _is_session_expired_error(exc)
 
 
 def _retry_once(server_name: str, retry_call, op_description: str, what: str):
@@ -407,7 +435,7 @@ def _run_admitted(server_name: str, server: Any, call, tool_timeout: float):
 
 def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float, recoverers,
               on_final_failure: Callable[[BaseException], None], record_outcome: bool = False,
-              rejections: Optional[dict] = None) -> str:
+              rejections: Optional[dict] = None, call_may_have_side_effects: bool = False) -> str:
     """Mark the call started on *server* (doubles may lack ``mark_tool_call``), run coroutine function *call*
     on the MCP loop and, on failure, walk ``recoverers`` (``(server_name, exc, retry_call, op) -> Optional[str]``,
     None = not its kind; order matters). Unrecovered exceptions go through ``on_final_failure`` and become the
@@ -437,6 +465,11 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
                 return recovered
         on_final_failure(final)
         rejection = next(reversed(rejections.values()), None) if rejections else None
+        if call_may_have_side_effects and final is not exc and _lost_in_flight(final, rejection):
+            # A recovery's retry of a write went out and its answer was lost: like a session expiry on a
+            # write, the outcome is unknown, and it is not sent a third time.
+            return tool_error(_RETRY_OUTCOME_UNCERTAIN_MSG.format(s=server_name),
+                              outcome_uncertain=True, server=server_name)
         # The final attempt's recorded status rides as data, whatever body shape the server sent (an
         # opaque -32603 or a parsed JSON-RPC error), so a caller can class it (an auth or access refusal
         # is not an outage) without reading the text; the text keeps the opaque-only detail rule.
@@ -832,7 +865,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             text = _dispatch(
                 server_name, server, op, _call, tool_timeout,
                 (_handle_stdio_child_exited_and_retry, auth, session_expired),
-                _on_failure, record_outcome=True, rejections=rejections)
+                _on_failure, record_outcome=True, rejections=rejections, call_may_have_side_effects=not read_only)
         finally:
             if not reached_server:
                 for charge in booked:

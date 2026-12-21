@@ -22,7 +22,7 @@ from awareness.consent import WatchAccount, watched_accounts
 from awareness.filters import FILTERS, TickContext
 from awareness.pull import WatcherBroken, account_reader, item_key, summarize
 from awareness.queue import (Change, ChangeSource, advance_cursor, claim_interval, commit_tick, delete_state, read_cursor,
-                             read_state, write_state)
+                             read_state, state_keys, write_state)
 from awareness.watchers import DEFINITIONS, path_get
 from cron.builtin_jobs import check_run
 from hermes_time import now as _hermes_now
@@ -37,6 +37,7 @@ __all__ = [
     "forget_mirror",
     "ingest_events",
     "mirror_watch",
+    "outstanding",
     "owe_withdrawal",
     "pending_withdrawals",
     "retry_withdrawals",
@@ -186,6 +187,9 @@ def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
             return None
         prior = read_state(_mirrored_key(account.key))
         write_state(_mirrored_key(account.key), _MAYBE)  # may reach the gateway from here on
+        # Durable until reconciled (a crash included): it keeps the retry job alive (``outstanding``),
+        # and a retry finding it no longer consented owes the unwatch (``retry_withdrawals``).
+        write_state(_IN_FLIGHT + account.connection_id, account.key)
     mode, taken = _put_watch(account)
     with watch_change_lock():
         if _consented(account):
@@ -193,16 +197,35 @@ def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
                 write_state(_mirrored_key(account.key), mode)
             elif not taken:  # a definite "not watched": nothing reached the Portal to undo
                 _restore(_mirrored_key(account.key), prior)
+            delete_state(_IN_FLIGHT + account.connection_id)
             return mode
         # Stopped while the request was in flight: the stop found the intent and owes the unwatch;
-        # an answer that arrived after the stop's own DELETE owes it again.
+        # an answer that arrived after the stop's own DELETE owes it again. Owed before the in-flight
+        # mark goes, so the retry job always has one of them to keep it alive.
         owed = taken or mode is not None
         if owed:
             delete_state(_mirrored_key(account.key))
             write_state(_WITHDRAW + account.connection_id, account.key)
-    if owed:
-        withdraw_owed(account)
+        delete_state(_IN_FLIGHT + account.connection_id)
+    if owed and withdraw_owed(account) == UNCONFIRMED:
+        _keep_retrying()
     return None
+
+
+_IN_FLIGHT = "portal_watch_inflight:"  # a watch request sent, its answer not yet reconciled
+
+
+def outstanding() -> bool:
+    """A watch request not yet reconciled or an unwatch not yet confirmed: the Awareness tick stays
+    (and is recreated) until both settle, also after a restart (both are stored)."""
+    return bool(pending_withdrawals() or state_keys(_IN_FLIGHT))
+
+
+def _keep_retrying() -> None:
+    """The job that retries what is outstanding, created when missing (the last stop may have removed it)."""
+    from awareness.pipeline import ensure_retry_job  # health: allow PLC0415 -- awareness.pipeline imports this module
+
+    ensure_retry_job()
 
 
 def _consented(account: WatchAccount) -> bool:
@@ -319,8 +342,6 @@ def _withdraw(connection_id: str) -> str:
 
 
 def pending_withdrawals() -> list[str]:
-    from awareness.queue import state_keys
-
     return [key[len(_WITHDRAW):] for key in state_keys(_WITHDRAW)]
 
 
@@ -330,6 +351,16 @@ def retry_withdrawals() -> int:
     watch (:func:`cancel_withdrawal`), so one still pending here is always owed, never dropped."""
     from awareness.consent import watch_change_lock, watched_accounts
 
+    for key in state_keys(_IN_FLIGHT):
+        connection_id = key[len(_IN_FLIGHT):]
+        with watch_change_lock():
+            held = read_state(key)
+            if held is None or any(a.connection_id == connection_id for a in watched_accounts()):
+                continue  # reconciled meanwhile, or still consented: its own answer (or ensure_mirrored) settles it
+            # Stopped while its watch request was out, and never reconciled (the process died): the
+            # request may have reached the Portal, so the unwatch is owed.
+            write_state(_WITHDRAW + connection_id, held[0])
+            delete_state(key)
     left = 0
     for connection_id in pending_withdrawals():
         with watch_change_lock():
@@ -386,7 +417,9 @@ def _committable(running: frozenset[str]) -> dict[str, WatchAccount]:
 
 def _commit(events: list[dict[str, Any]], running: frozenset[str]) -> int:
     """Queue the events' items under their watched accounts whose watcher is running (a paused or
-    removed watcher's account takes nothing, as its own pull would not); returns how many rows were new."""
+    removed watcher's account takes nothing, as its own pull would not); returns how many rows were new.
+    Eligibility is read again right before the rows are written: shaping can take a while (a Calendar
+    delivery reads its event), and an account paused or an app turned off meanwhile takes nothing."""
     watched = _committable(running)
     now = _hermes_now()
     revisions = _Revisions()
@@ -412,8 +445,10 @@ def _commit(events: list[dict[str, Any]], running: frozenset[str]) -> int:
         kind = FILTERS[app](item, ctx)
         if kind:
             by_account.setdefault(key, {})[item_id] = Change(app=app, item_id=item_id, kind=kind, summary=summary)
+    check_run()
+    still = _committable(running)
     return sum(commit_tick(key, list(changes.values()), None, source=ChangeSource.push)
-               for key, changes in by_account.items())
+               for key, changes in by_account.items() if key in still)
 
 
 def ingest_events(running: frozenset[str], *, wait: int = _WAIT_SECONDS) -> int:

@@ -577,3 +577,51 @@ def test_a_server_restarted_during_the_read_still_says_why(monkeypatch):
         connector_read(ReadRequest(app="inbox", tool="GMAIL_GET_PROFILE", mcp=True))
     assert str(raised.value) == "Error executing tool GMAIL_GET_PROFILE: RuntimeError: token revoked"
     fresh[0].close()
+
+
+def test_a_pinned_hosted_read_is_sent_by_connection_id_and_never_reaches_the_names_new_owner(hosted, monkeypatch):
+    """A watched account's read carries its connection id as the execute call's top-level ``account``
+    and no ``connector_alias`` (the gateway prefers a name over the id). The gateway resolves that id
+    only to the caller's own live account, so after a reconnect moved the name to a new connection the
+    pinned read is refused with no call sent to it, while an unpinned read by the name reaches it."""
+    from tools.connectors.gateway.client import ConnectorClient
+
+    accounts = [{"id": "conn_1", "alias": "work", "retired": True}, {"id": "conn_2", "alias": "work"}]
+    executed: list[str] = []
+    sent: list[dict] = []
+
+    class Gateway:
+        def request(self, method, url, *, headers=None, json=None, timeout=None):
+            call = json["call"]
+            sent.append(call)
+            wanted = call["arguments"].get("connector_alias") or call.get("account")
+            live = [a for a in accounts if not a.get("retired")]
+            match = next((a for a in live if a["alias"] == wanted or a["id"] == wanted), None)
+            if match is None:
+                return SimpleNamespace(status_code=400, headers={}, json=lambda: {
+                    "code": "ALIAS_UNKNOWN", "message": f"No gmail account is named {wanted!r}."})
+            executed.append(match["id"])
+            return SimpleNamespace(status_code=200, headers={}, json=lambda: {
+                "result": {"connector": "gmail", "tool": call["tool"], "data": {"ok": True}, "account": match["alias"]}})
+
+    client = ConnectorClient(transport=Gateway(), endpoint_resolver=lambda: "https://gateway.test",
+                             header_provider=lambda _url: {"Authorization": "Bearer t"})
+
+    def handle(name, args, **_ids):
+        planned = list(partition_calls([{"name": name, "arguments": args}]).remote)
+        entry = run_remote(planned, None, availability=lambda: True, client_factory=lambda: client)[0]
+        return json.dumps(entry)
+
+    monkeypatch.setattr(tool_calls, "handle_function_call", handle)
+    pinned = ReadRequest(app="gmail", tool="GMAIL_FETCH_EMAILS", account="work", connection_id="conn_1")
+    with pytest.raises(ConnectorReadError):
+        connector_read(pinned)
+    assert executed == [] and sent[-1].get("account") == "conn_1" and "connector_alias" not in sent[-1]["arguments"]
+    assert connector_read(ReadRequest(app="gmail", tool="GMAIL_FETCH_EMAILS", account="work"))["response"] == {"ok": True}
+    assert executed == ["conn_2"]  # the control: by name, the call reaches the new connection
+    accounts[0]["retired"] = False
+    accounts[1]["alias"] = "other"
+    connector_read(pinned)
+    assert executed == ["conn_2", "conn_1"]
+    with pytest.raises(ConnectorReadError):  # a script cannot smuggle a pin past the account choice
+        ReadRequest.parse({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS", "arguments": {"connector_connection_id": "x"}})

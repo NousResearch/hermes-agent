@@ -138,3 +138,72 @@ def test_the_panel_says_checked_only_after_the_check_in_really_read_the_account(
     checked = row()
     assert (checked.coverage, checked.last_status, checked.check_every_minutes) == ("checkin", "ok", None)
     assert checked.last_check_at and checked.last_ok_at
+
+
+
+def test_watching_an_account_without_a_feed_promises_the_check_in_and_logs_no_traceback(monkeypatch, capsys, caplog):
+    """``hermes connectors watch`` describes the cadence the account actually gets: an MCP server with
+    no feed tool is checked in on at most four times a day, three hours apart, outside quiet hours (never
+    "every 5m"). Rebuilding who matters skips it quietly (no feed is not a failure), while an account that
+    fails to read is still logged with its traceback."""
+    import logging
+
+    from awareness import people_signals, pull
+    from hermes_cli import connectors_cmd
+
+    def no_feed(server):
+        raise pull.NoFeed(f"MCP server {server!r} has none of the change-feed tools Hermes watches.")
+
+    monkeypatch.setattr(pull, "_mcp_definition", no_feed)
+    # The CLI's own entry (`hermes connectors watch mcp:notes on`), the path the Desktop shares.
+    assert connectors_cmd._watch(SimpleNamespace(account="mcp:notes", state="on")) == 0
+    said = capsys.readouterr().out
+    assert "at most 4 times a day, at least 3 hours apart, outside your quiet hours" in said and "5m" not in said
+
+    def reader(account):
+        if account.mcp_server:
+            raise pull.NoFeed("no feed")
+        raise pull.WatcherBroken(pull.Failure.failed, "the app answered 500")
+
+    monkeypatch.setattr(pull, "account_reader", reader)
+    monkeypatch.setattr(people_signals, "_sessions", lambda store, now, out: None)
+    with caplog.at_level(logging.DEBUG, logger="awareness.people_signals"):
+        _out, failed = people_signals.collect(None, hermes_now(),
+                                              [WatchAccount.parse("mcp:notes"), WatchAccount.parse("linear/work@conn_7")])
+    assert failed == 1
+    traced = [r.getMessage() for r in caplog.records if r.exc_info]
+    assert traced == ["awareness people: linear@conn_7 could not be read"]
+
+
+def test_a_check_in_starts_where_the_last_finished_one_did_not_at_the_last_read(turns, main_chat, watch, monkeypatch):
+    """A one-item lookup (or the first read of a check-in that then failed) records a read for status,
+    but the next check-in still covers everything since the last check-in that finished."""
+    from awareness.pull import last_read, note_read
+
+    account = watch("linear/work@conn_7")
+    assert run_watch_job(ensure_watcher_job(account), account.key) == (True, "")
+    job = _checkin_job()
+    assert run_checkin_job(job, "") == (True, "")
+    first_since = _shown(turns.seen[0]["payload"])["accounts"][0]["since"]
+    covered = checkin.checked_through(account.key)
+    assert covered and covered > first_since
+
+    queue.write_state("checkin_last", (hermes_now() - timedelta(hours=4)).isoformat())  # due again
+    note_read(account.key)  # the user's own lookup of one issue
+    assert last_read(account.key) > covered
+    turns.reply = "[SILENT]"
+    assert run_checkin_job(job, "") == (True, "")
+    assert _shown(turns.seen[1]["payload"])["accounts"][0]["since"] == covered
+
+    queue.write_state("checkin_last", (hermes_now() - timedelta(hours=4)).isoformat())
+    through = checkin.checked_through(account.key)
+
+    def fails(*_a, **_k):
+        raise RuntimeError("Awareness wake failed: provider down")
+
+    monkeypatch.setattr("awareness.wake.run_turn", fails)
+    try:
+        run_checkin_job(job, "")
+    except RuntimeError:
+        pass
+    assert checkin.checked_through(account.key) == through  # a failed check-in covers nothing

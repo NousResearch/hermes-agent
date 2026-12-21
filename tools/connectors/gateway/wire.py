@@ -289,6 +289,10 @@ class ConnectorExecuteCall(_Wire):
     connector: str
     tool: str
     arguments: dict[str, Any] = Field(default_factory=dict)
+    # One of the caller's own account ids: the gateway runs the call on exactly that account (matched
+    # against its owned-account index, sent to the vendor by id, a retry re-resolving the same id), never
+    # another; a retired or unknown id is refused without a vendor call. Omitted: chosen by name.
+    account: Optional[str] = None
 
 
 class ConnectorExecuteRequest(_Wire):

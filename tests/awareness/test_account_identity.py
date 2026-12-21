@@ -4,6 +4,8 @@ ids existed is re-keyed (consent, cursor, rows, job) on the watcher's next read.
 
 from __future__ import annotations
 
+import pytest
+
 from awareness import accounts, pull
 from awareness.consent import WatchAccount, set_watching, watched_accounts
 from awareness.queue import commit_tick, read_cursor
@@ -190,20 +192,35 @@ def test_a_rename_and_a_new_watch_at_once_keep_both(monkeypatch):
 
 
 def test_a_name_moved_to_another_connection_mid_read_keeps_nothing_from_it(monkeypatch):
-    """The gateway addresses a read by name only: a reconnect that moves the name to a new connection
-    while a tick (or a people rebuild, or a pushed Calendar revision read) is reading means the answer
-    may be the new account's. Every read confirms the name still reaches the watched connection; one
-    that does not keeps nothing (no cursor move, no read evidence) and the watcher says why."""
+    """A reconnect moves the account's name to a new connection while a tick (or a people rebuild, or a
+    pushed Calendar read) is reading. Every read is pinned to the watched connection id, which the
+    gateway resolves only to that account (a retired one is refused without a vendor call), so nothing
+    is ever sent to the new connection; and a read whose name no longer reaches the watched connection
+    afterwards keeps nothing (no cursor move, no read evidence)."""
     from awareness.pull import WatcherBroken, account_reader, last_read
+    from tools.connectors.read_request import ConnectorReadError, Failure
 
     rows = [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}]
-    addressed = _portal(monkeypatch, rows)
-    swap = pull.connector_read
+    _portal(monkeypatch, rows)
+    executed: list[str] = []
 
-    def read_then_reconnect(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
-        answer = swap(request, connect_mcp=connect_mcp)
+    def gateway(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
+        """The gateway's account choice: a pinned id reaches only that live account, a name whoever holds it."""
+        live = [r for r in rows if not r.get("disabled")]
+        match = next((r for r in live if r["connectionId"] == request.connection_id), None) if request.connection_id \
+            else next((r for r in live if r["alias"] == request.account), None)
+        if match is None:
+            raise ConnectorReadError(Failure.not_signed_in, "ALIAS_UNKNOWN")
+        executed.append(match["connectionId"])
+        return {"response": {"data": {"history": [], "historyId": "11"}}}
+
+    def reconnect() -> None:
         rows[:] = [{"connector": "gmail", "connectionId": "conn_1", "alias": "work", "disabled": True},
                    {"connector": "gmail", "connectionId": "conn_2", "alias": "work"}]
+
+    def read_then_reconnect(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
+        answer = gateway(request)
+        reconnect()
         return answer
 
     monkeypatch.setattr(pull, "connector_read", read_then_reconnect)
@@ -212,14 +229,13 @@ def test_a_name_moved_to_another_connection_mid_read_keeps_nothing_from_it(monke
     job = ensure_watcher_job(account)
     commit_tick(account.key, [], "10")
     ok, output = run_watch_job(job, account.key)
-    assert not ok and "no longer reaches" in output and addressed == ["work"]
+    assert not ok and "no longer reaches" in output and executed == ["conn_1"]
     assert read_cursor(account.key) == "10" and last_read(account.key) == ""
 
     rows[:] = [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}]
+    monkeypatch.setattr(pull, "connector_read", gateway)
     _app, read = account_reader(account)  # resolved while the name still reached conn_1
-    try:
+    reconnect()  # then the name moved, before this reader's next call
+    with pytest.raises(WatcherBroken):
         read("GMAIL_LIST_HISTORY", {"start_history_id": "1"})
-    except WatcherBroken as exc:
-        assert "no longer reaches" in str(exc)
-    else:
-        raise AssertionError("a read answered by another connection was kept")
+    assert executed == ["conn_1"]  # nothing was sent to conn_2

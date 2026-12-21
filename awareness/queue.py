@@ -16,10 +16,11 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from email.utils import parseaddr
 from enum import Enum
 from pathlib import Path
-from typing import Iterator, Mapping, Optional, Sequence
+from typing import Any, Iterator, Mapping, Optional, Sequence
 
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
@@ -373,7 +374,6 @@ def advance_cursor(account: str, expected: Optional[str], cursor: str) -> bool:
 def claim_interval(key: str, now_iso: str, every_seconds: float) -> bool:
     """Whether the work keyed ``key`` is due (``every_seconds`` since the last claim) and, if so, claim
     it now, in one transaction: of several concurrent callers exactly one gets True."""
-    from datetime import datetime
 
     with _transaction() as conn:
         row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone()
@@ -544,29 +544,45 @@ _WATCH_SINCE = "evidence_since:"  # awareness_state: a retired watch's evidence 
 def latest_evidence() -> dict[str, dict]:
     """Per account, what actually happened last (never what was only set up): the newest change
     received (``received_at``, ``source`` push/pull, triage ``verdict``/``reason``), and the newest
-    tick that read it (``checked_at``). For status panels."""
-    # Only since the account's current watch began: a stopped watch's ticks and rows (kept for the
-    # day's counts and for deduplication) are never evidence for a later one (``retire_account``).
-    fresh = ("NOT EXISTS (SELECT 1 FROM awareness_state s WHERE s.key = '{mark}' || {col_account} "
-             "AND julianday({col_at}) < julianday(s.value))")
-    rows_fresh = fresh.format(mark=_WATCH_SINCE, col_account="account", col_at="received_at")
+    tick that read it (``checked_at``). For status panels.
+
+    Only since the account's current watch began: a stopped watch's ticks and rows (kept for the day's
+    counts and for deduplication) are never evidence for a later one (``retire_account``). Stamps are
+    compared as parsed instants, exactly (SQLite's julianday rounds to the millisecond)."""
     with _transaction() as conn:
-        changes = conn.execute(
-            "SELECT account, received_at, source, verdict, reason FROM awareness_changes c WHERE received_at = "
-            f"(SELECT MAX(received_at) FROM awareness_changes WHERE account = c.account AND {rows_fresh})").fetchall()
-        ticks = conn.execute("SELECT account, MAX(at) AS at FROM awareness_events WHERE kind = 'tick' AND account != '' "
-                             f"AND {fresh.format(mark=_WATCH_SINCE, col_account='account', col_at='at')} "
-                             "GROUP BY account").fetchall()
-        pushed = conn.execute("SELECT account, MAX(received_at) AS at FROM awareness_changes WHERE source = 'push' "
-                              f"AND {rows_fresh} GROUP BY account").fetchall()
-    out: dict[str, dict] = defaultdict(dict)
+        changes = conn.execute("SELECT account, received_at, source, verdict, reason FROM awareness_changes").fetchall()
+        ticks = conn.execute("SELECT account, at FROM awareness_events WHERE kind = 'tick' AND account != ''").fetchall()
+        marks = conn.execute("SELECT key, value FROM awareness_state WHERE substr(key, 1, ?) = ?",
+                             (len(_WATCH_SINCE), _WATCH_SINCE)).fetchall()
+    since = {row["key"][len(_WATCH_SINCE):]: datetime.fromisoformat(row["value"]) for row in marks}
+
+    def fresh(account: str, stamp: str) -> Optional[datetime]:
+        at = datetime.fromisoformat(stamp)
+        mark = since.get(account)
+        return at if mark is None or at > mark else None
+
+    newest: dict[str, tuple[datetime, Any]] = {}
+    pushed: dict[str, tuple[datetime, str]] = {}
+    checked: dict[str, tuple[datetime, str]] = {}
     for row in changes:
-        out[row["account"]].update(received_at=row["received_at"], source=row["source"],
-                                   verdict=row["verdict"] or "", reason=row["reason"] or "")
+        if (at := fresh(row["account"], row["received_at"])) is None:
+            continue
+        if row["account"] not in newest or at > newest[row["account"]][0]:
+            newest[row["account"]] = (at, row)
+        if row["source"] == "push" and (row["account"] not in pushed or at > pushed[row["account"]][0]):
+            pushed[row["account"]] = (at, row["received_at"])
     for row in ticks:
-        out[row["account"]]["checked_at"] = row["at"]
-    for row in pushed:
-        out[row["account"]]["pushed_at"] = row["at"]
+        if (at := fresh(row["account"], row["at"])) is not None and (
+                row["account"] not in checked or at > checked[row["account"]][0]):
+            checked[row["account"]] = (at, row["at"])
+    out: dict[str, dict] = defaultdict(dict)
+    for account, (_at, row) in newest.items():
+        out[account].update(received_at=row["received_at"], source=row["source"],
+                            verdict=row["verdict"] or "", reason=row["reason"] or "")
+    for account, (_at, stamp) in checked.items():
+        out[account]["checked_at"] = stamp
+    for account, (_at, stamp) in pushed.items():
+        out[account]["pushed_at"] = stamp
     return dict(out)
 
 
@@ -668,8 +684,9 @@ def rekey_account(old: str, new: str) -> None:
         conn.execute("UPDATE awareness_events SET account=? WHERE account=?", (new, old))
         conn.execute("UPDATE OR IGNORE awareness_state SET key=? WHERE key=?", (resume_key(new), resume_key(old)))
         conn.execute("DELETE FROM awareness_state WHERE key=?", (resume_key(old),))
-        conn.execute("UPDATE OR IGNORE awareness_state SET key=? WHERE key=?", (_WATCH_SINCE + new, _WATCH_SINCE + old))
-        conn.execute("DELETE FROM awareness_state WHERE key=?", (_WATCH_SINCE + old,))
+        for prefix in (_WATCH_SINCE, "checkin_through:"):
+            conn.execute("UPDATE OR IGNORE awareness_state SET key=? WHERE key=?", (prefix + new, prefix + old))
+            conn.execute("DELETE FROM awareness_state WHERE key=?", (prefix + old,))
 
 
 def retire_account(account: str) -> int:
@@ -683,7 +700,8 @@ def retire_account(account: str) -> int:
         # Its place in the feed too: watching it again starts from a fresh baseline, never from where
         # an earlier watch left off (whatever arrived while it was not watched is not the user's to see).
         conn.execute("DELETE FROM awareness_cursors WHERE account=?", (account,))
-        conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?)", ("read_ok:" + account, "no_feed:" + account))
+        conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?, ?)",
+                     ("read_ok:" + account, "no_feed:" + account, "checkin_through:" + account))
         # Its evidence too, without deleting the events the day's counts and costs are summed from.
         now = _hermes_now().isoformat()
         conn.execute("INSERT OR REPLACE INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)",

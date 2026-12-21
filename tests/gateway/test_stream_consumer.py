@@ -1,6 +1,7 @@
 """Tests for GatewayStreamConsumer — media directive stripping in streaming."""
 
 import asyncio
+import contextlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -1606,9 +1607,12 @@ async def test_finish_from_the_agent_thread_ends_the_run_without_waiting_out_a_p
     for _ in range(5):
         holder = {}
 
+        def finish():  # as the agent thread does
+            holder["finished"] = time.monotonic()
+            holder["consumer"].finish()
+
         async def send(**_kw):
-            holder["sent"] = time.monotonic()
-            threading.Thread(target=holder["consumer"].finish).start()  # as the agent thread does
+            threading.Thread(target=finish).start()
             return SimpleNamespace(success=True, message_id="m1")
 
         adapter = MagicMock()
@@ -1620,6 +1624,39 @@ async def test_finish_from_the_agent_thread_ends_the_run_without_waiting_out_a_p
             adapter, "chat", StreamConsumerConfig(edit_interval=0.01, buffer_threshold=5, cursor=""))
         consumer.on_delta("Hello there.")
         await asyncio.wait_for(consumer.run(), timeout=10)
-        lags.append(time.monotonic() - holder["sent"])
+        lags.append(time.monotonic() - holder["finished"])
     # Every turn on main waits out the 50 ms tick; the best of five must not.
     assert min(lags) < 0.03, lags
+
+
+def test_a_consumed_finish_wake_never_spins_a_loop_that_keeps_polling():
+    """A drain that cannot end on ``_DONE`` (an oversized whitespace-only buffered reply loses it to the
+    overflow retry) keeps polling: the woken tick must still sleep between polls, never busy-spin the
+    gateway's event loop (other coroutines keep running)."""
+    import threading
+
+    progress = []
+
+    async def scenario():
+        adapter = MagicMock()
+        adapter.REQUIRES_EDIT_FINALIZE = False
+        adapter.MAX_MESSAGE_LENGTH = 1000
+        adapter.send = AsyncMock(return_value=SimpleNamespace(success=True, message_id="m1"))
+        adapter.edit_message = AsyncMock(return_value=SimpleNamespace(success=True, message_id="m1"))
+        consumer = GatewayStreamConsumer(adapter, "chat", StreamConsumerConfig(buffer_only=True, cursor=""))
+        consumer.on_delta(" " * 1100)
+        task = asyncio.create_task(consumer.run())
+        await asyncio.sleep(0)  # the consumer starts and drains its first tick
+        await asyncio.to_thread(consumer.finish)
+        for _ in range(20):  # other coroutines on this loop must keep getting turns, past the retry's 50 ms
+            await asyncio.sleep(0.01)  # health: allow HX013 -- the elapsed time IS the behaviour: the loop must keep yielding across ticks
+            progress.append(1)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    runner = threading.Thread(target=lambda: asyncio.run(scenario()), daemon=True)
+    runner.start()
+    runner.join(timeout=10)
+    assert not runner.is_alive(), "the consumer's loop spun and starved every other coroutine"
+    assert len(progress) == 20

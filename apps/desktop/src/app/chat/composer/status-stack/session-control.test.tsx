@@ -272,7 +272,12 @@ describe('ComposerStatusStack session-control UI', () => {
     const owner = { connectionId: 'mini', profile: 'research' }
     const resumeSession = vi.fn(async () => undefined)
     const search = '?connection=mini&profile=research'
-    function Chat({ cached, route, runtime }: { cached?: string; route: string; runtime: null | string }) {
+    function Chat({ cached, offline, route, runtime }: {
+      cached?: string
+      offline?: boolean
+      route: string
+      runtime: null | string
+    }) {
       const settings = route === 'settings'
       const selected = settings ? 'incoming' : route
       useRouteResume({
@@ -281,14 +286,14 @@ describe('ComposerStatusStack session-control UI', () => {
         creatingSessionRef: { current: false },
         currentView: settings ? 'settings' : 'chat',
         freshDraftReady: false,
-        gatewayState: 'open',
+        gatewayState: offline ? 'closed' : 'open',
         locationPathname: `/${route}`,
         locationSearch: settings ? '' : search,
         resumeExhaustedSessionId: null,
         resumeFailedSessionId: null,
         resumeSession,
         routedSessionId: settings ? null : route,
-        runtimeIdByStoredSessionIdRef: { current: new Map([[cached ?? selected, SID]]) },
+        runtimeIdByStoredSessionIdRef: { current: new Map([[cached ?? selected, route === 'other' ? 'other-rt' : SID]]) },
         selectedStoredSessionId: selected,
         selectedStoredSessionIdRef: { current: selected },
         sessionResumeRequest: $sessionResumeRequest.get(),
@@ -359,9 +364,30 @@ describe('ComposerStatusStack session-control UI', () => {
       expect(resumeSession).toHaveBeenCalledTimes(1)
       fireEvent.click(screen.getByRole('button', { name: /Goal active/ }))
       expectGoalActionsDisabled(false)
+      // Lose the runtime before any sidebar row links the successor to its root.
+      view.rerender(<Chat offline route="tip" runtime={null} />)
+      view.rerender(<Chat route="tip" runtime={null} />)
+      expect(resumeSession).toHaveBeenLastCalledWith('tip', true, owner)
+      view.rerender(<Chat route="tip" runtime={SID} />)
       act(() => setSessions([{ id: 'tip', _lineage_root_id: 'incoming' } as never]))
       expectGoalActionsDisabled(false)
+      // A warm selection can skip dispatch. It must still end the old visit.
+      act(() => {
+        $sessionStates.set({ 'other-rt': { storedSessionId: 'other', owner } as never })
+        setSelectedStoredSessionId('other')
+      })
+      view.rerender(<Chat route="other" runtime="other-rt" />)
+      view.rerender(<Chat offline route="other" runtime={null} />)
       view.rerender(<Chat route="other" runtime={null} />)
+      expect(resumeSession).toHaveBeenLastCalledWith('other', true, { connectionId: 'mini', profile: 'dev' })
+      act(() => {
+        $sessionStates.set({ [SID]: { storedSessionId: 'tip', owner } as never })
+        setSelectedStoredSessionId('tip')
+      })
+      view.rerender(<Chat route="tip" runtime={SID} />)
+      view.rerender(<Chat offline route="tip" runtime={null} />)
+      view.rerender(<Chat route="tip" runtime={null} />)
+      expect(resumeSession).toHaveBeenLastCalledWith('tip', true, { connectionId: 'mini', profile: 'dev' })
       view.rerender(<Chat route="incoming" runtime={null} />)
       expect(resumeSession).toHaveBeenLastCalledWith('incoming', true, { connectionId: 'mini', profile: 'dev' })
       expect(screen.queryByRole('button', { name: /Goal active/ })).toBeNull()

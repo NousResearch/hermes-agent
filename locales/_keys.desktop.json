@@ -1772,6 +1772,7 @@
     "desktop.branchNoText",
     "desktop.branchStopCurrent",
     "desktop.branchTitle",
+    "desktop.chatReconnecting",
     "desktop.chatUpdatesPaused",
     "desktop.clipboard",
     "desktop.clipboardPasteFailed",

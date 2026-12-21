@@ -5,9 +5,12 @@ A dispatch-local idempotency key permits one execute retry; connections are neve
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+from http.cookiejar import DefaultCookiePolicy
 import logging
 import os
 import re
+import threading
 import time
 from urllib.parse import urlsplit
 import uuid
@@ -16,6 +19,7 @@ from typing import Any, Callable, Mapping, Optional, Protocol, Sequence
 
 import httpx
 import requests
+from requests.adapters import HTTPAdapter
 from urllib3.exceptions import MaxRetryError, NewConnectionError, ProxyError as _UrllibProxyError
 from pydantic import ValidationError
 
@@ -224,6 +228,18 @@ class Transport(Protocol):
     ) -> Any: ...
 
 
+class _RejectAllCookies(DefaultCookiePolicy):
+    def set_ok(self, cookie: Any, request: Any) -> bool:
+        return False
+
+    def return_ok(self, cookie: Any, request: Any) -> bool:
+        return False
+
+
+_SHARED_SESSION: Optional[requests.Session] = None
+_SHARED_SESSION_LOCK = threading.Lock()
+
+
 def _public_storage_client() -> httpx.Client:
     return create_ssrf_safe_client(public_only=True, trust_env=False, follow_redirects=False)
 
@@ -246,6 +262,21 @@ def _is_execute(url: str) -> bool:
     return urlsplit(url).path.endswith("/" + wire.CONNECTOR_EXECUTE_PATH)
 
 
+def _shared_session() -> requests.Session:
+    global _SHARED_SESSION
+    if _SHARED_SESSION is not None:
+        return _SHARED_SESSION
+    with _SHARED_SESSION_LOCK:
+        if _SHARED_SESSION is None:
+            session = requests.Session()
+            session.cookies.set_policy(_RejectAllCookies())
+            adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+            session.mount("https://", adapter)
+            session.mount("http://", adapter)
+            _SHARED_SESSION = session
+    return _SHARED_SESSION
+
+
 class _RequestsTransport:
     """The production transport. Each request is exactly one transmission: an execute redirect is
     returned as its 3xx, never followed (a 307/308 would resend the POST past the account check).
@@ -259,21 +290,21 @@ class _RequestsTransport:
         timeout: Optional[float] = None,
     ) -> Any:
         answered: list[Any] = []
-        with requests.Session() as session:
-            try:
-                response = session.request(method, url, headers=headers, json=json, timeout=timeout,
-                                           allow_redirects=not _is_execute(url), stream=True,
-                                           hooks={"response": lambda answer, **_: answered.append(answer)})
-                response.content  # noqa: B018 -- reads the body while the status is in hand
-            except Exception as exc:
-                if not answered:
-                    raise
-                response = answered[-1]
-                response.close()
-                raise requests.ConnectionError(
-                    f"response failed after HTTP {response.status_code}: {type(exc).__name__}: {exc}",
-                    response=response) from exc
-            return response
+        session = _shared_session()
+        try:
+            response = session.request(method, url, headers=headers, json=json, timeout=timeout,
+                                       allow_redirects=not _is_execute(url), stream=True,
+                                       hooks={"response": lambda answer, **_: answered.append(answer)})
+            response.content  # noqa: B018 -- reads the body while the status is in hand
+        except Exception as exc:
+            if not answered:
+                raise
+            response = answered[-1]
+            response.close()
+            raise requests.ConnectionError(
+                f"response failed after HTTP {response.status_code}: {type(exc).__name__}: {exc}",
+                response=response) from exc
+        return response
 
 
 def _default_transport() -> Transport:
@@ -403,12 +434,26 @@ class ConnectorClient:
                            idempotency_key=str(uuid.uuid4()))
         return self._checked(wire.ConnectorFileStageResponse, reply, "connector stage")
 
-    def put_file(self, url: str, headers: Mapping[str, str], body: Any) -> None:
+    def storage_session(self) -> httpx.Client:
+        """One pooled storage client for a multi-file upload or download batch."""
+        return self._storage_client()
+
+    def put_file(
+        self, url: str, headers: Mapping[str, str], body: Any, *, storage_client: Optional[httpx.Client] = None,
+    ) -> None:
         try:
-            with self._storage_client() as client, client.stream(
+            ctx = nullcontext(storage_client) if storage_client is not None else self._storage_client()
+            with ctx as client, client.stream(
                 "PUT", url, headers=headers, content=body, timeout=STORAGE_TIMEOUT_SECONDS,
             ) as response:
                 status = response.status_code
+                if 200 <= status < 300:
+                    # Drain small 2xx bodies (e.g. empty R2/S3 PUT replies) so httpx returns the socket to the pool.
+                    drained = 0
+                    for chunk in response.iter_bytes(chunk_size=_STORAGE_CHUNK_BYTES):
+                        drained += len(chunk)
+                        if drained > _STORAGE_CHUNK_BYTES:
+                            break
         except (SSRFConnectionBlocked, httpx.InvalidURL) as exc:
             log_connector_outcome(_STORAGE_PUT_ROUTE, None, code="FILE_NOT_ALLOWED", call=self._call)
             raise ToolGatewayError("Invalid storage address.", code="FILE_NOT_ALLOWED") from exc
@@ -420,13 +465,17 @@ class ConnectorClient:
         if failed:
             raise ToolGatewayError(f"storage upload answered {status}", code=f"HTTP_{status}", status=status)
 
-    def get_file(self, url: str, sink: Callable[[bytes], None], *, max_bytes: int, deadline: float) -> None:
+    def get_file(
+        self, url: str, sink: Callable[[bytes], None], *, max_bytes: int, deadline: float,
+        storage_client: Optional[httpx.Client] = None, cancel: Optional[threading.Event] = None,
+    ) -> None:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise ToolGatewayError("download deadline exceeded", code="DOWNLOAD_FAILED")
         status = None
         try:
-            with self._storage_client() as client, client.stream(
+            ctx = nullcontext(storage_client) if storage_client is not None else self._storage_client()
+            with ctx as client, client.stream(
                 "GET", url, headers={"Accept-Encoding": "identity"}, timeout=min(remaining, STORAGE_TIMEOUT_SECONDS),
             ) as response:
                 status = response.status_code
@@ -435,6 +484,8 @@ class ConnectorClient:
                     raise ToolGatewayError(f"download answered {status}", code=f"HTTP_{status}", status=status)
                 received = 0
                 for chunk in response.iter_bytes(chunk_size=_STORAGE_CHUNK_BYTES):
+                    if cancel is not None and cancel.is_set():
+                        raise ToolGatewayError("download cancelled", code="DOWNLOAD_FAILED", status=status)
                     if time.monotonic() > deadline:
                         raise ToolGatewayError("download deadline exceeded", code="DOWNLOAD_FAILED")
                     received += len(chunk)
@@ -442,7 +493,13 @@ class ConnectorClient:
                         log_connector_outcome(_STORAGE_GET_ROUTE, status, code="TOO_LARGE", call=self._call)
                         raise ToolGatewayError(f"file is larger than {max_bytes // (1024 * 1024)} MiB",
                                                code="TOO_LARGE", status=status)
-                    sink(chunk)
+                    try:
+                        sink(chunk)
+                    except ToolGatewayError as exc:
+                        if exc.code == "TOO_LARGE":
+                            exc.status = status
+                            log_connector_outcome(_STORAGE_GET_ROUTE, status, code="TOO_LARGE", call=self._call)
+                        raise
         except (SSRFConnectionBlocked, httpx.InvalidURL) as exc:
             log_connector_outcome(_STORAGE_GET_ROUTE, None, code="FILE_NOT_ALLOWED", call=self._call)
             raise ToolGatewayError("Invalid storage address.", code="FILE_NOT_ALLOWED") from exc

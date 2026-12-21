@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import socket
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,10 +15,14 @@ import pytest
 from gateway.control_socket import (
     CONTROL_PROTOCOL_VERSION,
     GatewayControlServer,
+    _read_peer_access,
     build_status_payload,
+    query_gateway_control,
+    query_gateway_control_checked,
     resolve_client_socket_path,
 )
 from gateway.drain_control import (
+    _parse_drain_principal,
     drain_notification_suppressed,
     drain_request_path,
     drain_requested,
@@ -25,6 +30,7 @@ from gateway.drain_control import (
 )
 from gateway.runtime_bootstrap import TicketStore
 from gateway.status import _get_runtime_status_path
+from gateway.status_report.public import merge_profile_gateway_platforms
 from hermes_cli import isolated_scope, web_server_gateway
 from hermes_cli.dashboard_auth.registry import clear_providers, register_global_provider
 from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
@@ -446,3 +452,196 @@ def test_bootstrap_drain_verbs_auth_validation_and_roundtrip(home: Path, monkeyp
             await server.stop()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.platforms("posix")
+def test_bundled_client_preserves_empty_params_and_omits_none(home: Path, monkeypatch):
+    from gateway.run_bootstrap import _start_gateway_start_control_socket
+
+    monkeypatch.setattr(web_server_gateway, "_load_configured_gateway_platforms", set)
+    _write_state(home, {"gateway_state": "running", "active_agents": 0, "platforms": {}})
+
+    async def scenario():
+        server = await _start_gateway_start_control_socket(_boot_runner(home))
+        assert server is not None
+        seen_wire: list[dict] = []
+        orig_handle = server.handle_request_line
+
+        def _capture(raw: bytes, peer_subject: str | None = None) -> bytes:
+            seen_wire.append(json.loads(raw.decode("utf-8")))
+            return orig_handle(raw, peer_subject)
+
+        monkeypatch.setattr(server, "handle_request_line", _capture)
+        loop = asyncio.get_running_loop()
+        try:
+            status_plain = await loop.run_in_executor(
+                None, lambda: query_gateway_control(home, "status", params=None, timeout=5.0),
+            )
+            assert isinstance(status_plain, dict)
+            assert "params" not in seen_wire[-1]
+
+            status_checked, reached = await loop.run_in_executor(
+                None, lambda: query_gateway_control_checked(home, "status", timeout=5.0),
+            )
+            assert reached is True and isinstance(status_checked, dict)
+            assert "params" not in seen_wire[-1]
+
+            started = await loop.run_in_executor(
+                None, lambda: query_gateway_control(home, "drain-request", params={}, timeout=5.0),
+            )
+            assert seen_wire[-1]["params"] == {}
+            assert started is not None and started["ok"] is True and started["draining"] is True
+            assert drain_request_path(home).exists()
+
+            cancelled, reached = await loop.run_in_executor(
+                None, lambda: query_gateway_control_checked(home, "drain-cancel", params={}, timeout=5.0),
+            )
+            assert reached is True
+            assert seen_wire[-1]["params"] == {}
+            assert cancelled == {"ok": True, "action": "cancel", "was_draining": True}
+            assert not drain_request_path(home).exists()
+
+            started_checked, reached = await loop.run_in_executor(
+                None, lambda: query_gateway_control_checked(home, "drain-request", params={}, timeout=5.0),
+            )
+            assert reached is True and started_checked is not None and started_checked["draining"] is True
+            assert drain_request_path(home).exists()
+
+            cancelled_plain = await loop.run_in_executor(
+                None, lambda: query_gateway_control(home, "drain-cancel", params={}, timeout=5.0),
+            )
+            assert cancelled_plain == {"ok": True, "action": "cancel", "was_draining": True}
+            assert not drain_request_path(home).exists()
+        finally:
+            await server.stop()
+
+    asyncio.run(scenario())
+
+
+def test_status_portal_projects_stopped_and_startup_failed_platforms(home: Path, monkeypatch):
+    monkeypatch.setattr(web_server_gateway, "_load_configured_gateway_platforms", lambda: {"telegram", "discord"})
+
+    _write_state(home, {
+        "gateway_state": "stopped",
+        "platforms": {
+            "telegram": {"state": "connected"},
+            "discord": {"state": "fatal", "error_code": "auth_failed"},
+        },
+    })
+    assert build_status_payload({"portal": True})["gateway_platforms"] == {}
+
+    _write_state(home, {
+        "gateway_state": "startup_failed",
+        "platforms": {
+            "telegram": {"state": "connected"},
+            "discord": {"state": "fatal", "error_code": "auth_failed"},
+        },
+    })
+    assert build_status_payload({"portal": True})["gateway_platforms"] == {
+        "discord": {"state": "fatal", "error_code": "auth_failed"},
+    }
+
+
+def test_merge_profile_platforms_falls_back_to_default_on_oserror(home: Path, monkeypatch):
+    from starlette.testclient import TestClient
+
+    import hermes_cli.web_server as ws
+    from hermes_cli import profiles as profiles_mod
+
+    def _boom() -> str:
+        raise OSError("broken symlink")
+
+    monkeypatch.setattr(profiles_mod, "get_active_profile_name", _boom)
+    profile_platforms = {
+        "default": {"slack": {"state": "connected"}},
+        "alpha": {"discord": {"state": "fatal", "error_code": "auth_failed"}},
+    }
+
+    merged = merge_profile_gateway_platforms({"telegram": {"state": "connected"}}, profile_platforms)
+    assert merged == {
+        "telegram": {"state": "connected"},
+        "alpha:discord": {"state": "fatal", "error_code": "auth_failed"},
+    }
+
+    monkeypatch.setattr(web_server_gateway, "_load_configured_gateway_platforms", lambda: {"telegram"})
+    monkeypatch.setattr(
+        web_server_gateway,
+        "_collect_profile_gateway_topology",
+        lambda: {
+            "profiles": ["default", "alpha"],
+            "gateway_mode": "multiple",
+            "gateways": [],
+            "profile_platforms": profile_platforms,
+        },
+    )
+    _write_state(home, {"gateway_state": "running", "platforms": {"telegram": {"state": "connected"}}})
+
+    portal = build_status_payload({"portal": True})
+    assert portal["gateway_platforms"] == {
+        "telegram": {"state": "connected"},
+        "alpha:discord": {"state": "fatal", "error_code": "auth_failed"},
+    }
+
+    web_server_gateway._TOPOLOGY_CACHE.update(ts=0.0, data=None, fn=None)
+    monkeypatch.setattr(ws, "_GATEWAY_HEALTH_URL", None)
+    resp = TestClient(ws.app).get("/api/status")
+    assert resp.status_code == 200
+    http_platforms = resp.json()["gateway_platforms"]
+    assert "default:slack" not in http_platforms
+    assert http_platforms["alpha:discord"]["state"] == "fatal"
+
+
+def test_status_portal_peer_access_degrades_to_zero_on_errors(home: Path, monkeypatch):
+    from hermes_cli.dashboard_auth import peer_pass
+
+    monkeypatch.setattr(web_server_gateway, "_load_configured_gateway_platforms", set)
+    _write_state(home, {"gateway_state": "running", "platforms": {}})
+
+    monkeypatch.setattr(peer_pass, "peer_access_contract", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert _read_peer_access() == 0
+    assert build_status_payload({"portal": True})["peer_access"] == 0
+
+    monkeypatch.setitem(sys.modules, "hermes_cli.dashboard_auth.peer_pass", None)
+    assert _read_peer_access() == 0
+    assert build_status_payload({"portal": True})["peer_access"] == 0
+
+
+@pytest.mark.parametrize("bad", ["portal\u0085forged", "portal\u202eforged"])
+def test_parse_drain_principal_rejects_unicode_nonprintable(bad: str):
+    with pytest.raises(ValueError, match="printable"):
+        _parse_drain_principal({"principal": bad}, "fallback")
+
+
+def test_parse_drain_principal_trims_printable_spaces():
+    assert _parse_drain_principal({"principal": "  ops-bot  "}, "fallback") == "ops-bot"
+    assert _parse_drain_principal({"principal": "ops bot"}, "fallback") == "ops bot"
+
+
+def test_http_gateway_drain_route_delegates_drain_and_cancel(home: Path):
+    from hermes_cli.web_routers.actions import gateway_drain
+
+    async def _call(body: dict, principal: str | None = "token-ops") -> dict:
+        async def _json() -> dict:
+            return body
+
+        tok = SimpleNamespace(principal=principal) if principal is not None else None
+        req = SimpleNamespace(json=_json, state=SimpleNamespace(token_principal=tok))
+        return await gateway_drain(req)  # type: ignore[arg-type]
+
+    started = asyncio.run(_call({"action": "drain", "suppress_notification": True}))
+    assert started["ok"] is True
+    assert started["action"] == "drain"
+    assert started["draining"] is True
+    assert started["suppress_notification"] is True
+    assert drain_request_path(home).exists()
+    body = read_drain_request(home=home)
+    assert body is not None
+    assert body["principal"] == "token-ops"
+    assert body["suppress_notification"] is True
+
+    cancelled = asyncio.run(_call({"action": "cancel"}))
+    assert cancelled == {"ok": True, "action": "cancel", "was_draining": True}
+    assert not drain_request_path(home).exists()
+
+    cancelled_again = asyncio.run(_call({"action": "cancel"}))
+    assert cancelled_again == {"ok": True, "action": "cancel", "was_draining": False}

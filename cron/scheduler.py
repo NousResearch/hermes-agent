@@ -526,7 +526,7 @@ from cron.jobs import (
     _ensure_cron_dir, advance_next_runs, claim_dispatch, claim_job_for_fire, fire_claim_fence,
     clear_run_claim, get_due_jobs, heartbeat_fire_claim, heartbeat_run_claim, mark_job_run,
     save_job_output, self_removal_delivery_allowed, self_removal_delivery_scope, use_cron_store)
-from cron import job_args as _job_args, store_health
+from cron import catch_up_notice, job_args as _job_args, store_health
 from cron.execution_identity import enter_cron_execution, exit_cron_execution
 from cron.executions import (
     FIRER_FINISHED_STATES, _TERMINAL_STATES, HANDOFF_ADOPTION_GRACE_SECONDS, create_execution, finish_execution,
@@ -2629,6 +2629,7 @@ def run_one_job(
     note_cron_execution(job)
     external_owner = os.environ.get("_HERMES_CRON_EXTERNAL_WORKER") == execution_id
     if not external_owner:
+        catch_up_notice.announce_catch_up_start(job, adapters=adapters, loop=loop)
         try:
             handed_off = _launch_external_cron_worker(job)
         except Exception as handoff_error:
@@ -3002,7 +3003,6 @@ def _deliver_crash_failure(
     if delivery_outcome in ("delivered", "not_configured"):
         _mark_incident_alerted(failure_incident_id)
     return delivery_error, delivery_outcome
-
 
 
 def _install_fire_secret_scope() -> tuple[contextvars.Token, Optional[contextvars.Token]]:

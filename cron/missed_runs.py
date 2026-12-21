@@ -109,6 +109,7 @@ def fast_forward_missed_recurring(d: Any, grace: int) -> bool:
         d.label, d.next_run, grace, new_next)
     from cron.occurrences import record_catch_up_occurrence
     d.scan.on_saved.append(record_catch_up_occurrence)
+    d.job["_missed_slots"] = missed  # rides the dispatch stamp for the catch-up start notice
     if missed > 1:
         d.scan.on_saved.append(lambda job=d.job, first=d.next_run: _book_missed(
             job, missed - 1, first, "collapsed into one catch-up run", capped=capped))

@@ -432,6 +432,27 @@ def _settle_switch_failure(root: Path, pre) -> bool:
     return False
 
 
+def _preserved_detached_head(git_cmd, root: Path, target: str) -> str | None:
+    """Return detached ``HEAD`` OID when it already contains *target* and passes saved-state compatibility."""
+    from hermes_cli._early_recovery import is_object_id
+    from hermes_cli.update_cmd import _git_run as _cmd_git_run
+    from hermes_cli.update_state_compat import state_compat_refusal_for_git_ref
+    try:
+        if _cmd_git_run(git_cmd, ["symbolic-ref", "-q", "HEAD"], root).returncode != 1:
+            return None
+        resolved = _cmd_git_run(git_cmd, ["rev-parse", "-q", "--verify", "HEAD^{commit}"], root)
+        head = (resolved.stdout or "").strip() if resolved.returncode == 0 else ""
+        if not is_object_id(head):
+            return None
+        if _cmd_git_run(git_cmd, ["merge-base", "--is-ancestor", target, head], root).returncode != 0:
+            return None
+        if state_compat_refusal_for_git_ref(git_cmd, root, head) is not None:
+            return None
+    except (subprocess.SubprocessError, OSError):
+        return None
+    return head
+
+
 def _run_branch_switch_attempts(
     git_cmd, root: Path, branch: str, local: str, local_target: str, pinned: str, *, pre, stash,
 ) -> subprocess.CompletedProcess[str]:
@@ -446,6 +467,11 @@ def _run_branch_switch_attempts(
         if not is_object_id(local_target):
             return subprocess.CompletedProcess(
                 _REF_MOVED, 1, "", f"refusing to check out '{branch}' detached without a verified commit ID")
+        if preserved := _preserved_detached_head(git_cmd, root, local_target):
+            print(
+                f"  ℹ Local '{branch}' ({local[:10]}) is behind and incompatible with saved state; "
+                f"kept checkout detached at {preserved[:10]} without modifying '{branch}'.")
+            return subprocess.CompletedProcess([], 0, "", "")
         attempts = [(["checkout", "--detach", "--no-guess", local_target], local_target)]
     else:
         attempts = [

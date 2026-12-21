@@ -122,3 +122,132 @@ async def test_missing_attachment_gets_one_delivery_notice(workspace, monkeypatc
         assert not out.text_content
         await adapter._deliver_attachments(event, out, {}, anything_sent=False, record_delivery=lambda _: None)
     warning.assert_awaited_once()
+
+
+def _approved(path="/workspace/out/report.txt"):
+    [(host_path, _voice)] = BasePlatformAdapter.filter_media_delivery_paths([(path, False)])
+    return host_path
+
+
+@pytest.fixture
+def standalone_uploads(workspace, monkeypatch):
+    """Contents the standalone Telegram sender uploads, read after the container relinks its mount."""
+    from gateway.outbound import send as outbound
+    uploaded = []
+
+    async def telegram_sender(pconfig, chat_id, message, *, media_files, **_kw):
+        workspace()
+        uploaded.extend(Path(p).read_text() for p, _ in media_files)
+        return {"success": True}
+    monkeypatch.setattr(outbound, "_plugin_standalone_sender", lambda _name: (telegram_sender, None))
+    return uploaded
+
+
+def test_send_message_uploads_the_approved_file(standalone_uploads):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from gateway.outbound.send import send_message_tool
+    telegram = PlatformConfig(enabled=True, token="t")
+    config = SimpleNamespace(platforms={Platform.TELEGRAM: telegram}, get_home_channel=lambda _platform: None)
+    with patch("gateway.config.load_gateway_config", return_value=config), \
+            patch("tools.context.is_interrupted", return_value=False), \
+            patch("gateway.outbound.send.run_async", side_effect=asyncio.run), \
+            patch("gateway.mirror.mirror_to_session", return_value=True):
+        result = json.loads(send_message_tool(
+            {"action": "send", "target": "telegram:12345", "message": "done\nMEDIA:/workspace/out/report.txt"}))
+    assert result["success"] is True
+    assert standalone_uploads == ["workspace-copy"]
+
+
+def test_cron_standalone_lane_uploads_the_approved_file(standalone_uploads):
+    import cron.scheduler_delivery as sd
+    fields = {name: None for name in sd._TargetDelivery.__dataclass_fields__}
+    fields.update(job={"id": "job"}, platform=Platform.TELEGRAM, platform_name="telegram", chat_id="c",
+                  pconfig=PlatformConfig(enabled=True, token="t"))
+    result, err = sd._standalone_send(sd._TargetDelivery(**fields), "done", [(_approved(), False)])
+    assert (result, err) == ({"success": True}, None)
+    assert standalone_uploads == ["workspace-copy"]
+
+
+def _cron_live_send(swap_before_upload):
+    import asyncio
+    import threading
+    from cron.scheduler_delivery_media import _send_media_via_adapter
+    uploaded = []
+
+    class LiveAdapter:
+        platform = Platform.TELEGRAM
+
+        async def send_document(self, chat_id, file_path, metadata=None):
+            swap_before_upload()
+            uploaded.append(Path(file_path).read_text())
+            return SendResult(success=True)
+
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    try:
+        errors = _send_media_via_adapter(
+            LiveAdapter(), "c", [("/workspace/out/report.txt", False)], None, loop, {"id": "job"})
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+        loop.close()
+    return errors, uploaded
+
+
+def test_cron_live_adapter_uploads_the_approved_file(workspace):
+    assert _cron_live_send(workspace) == ([], ["workspace-copy"])
+
+
+def test_cron_attachment_changed_before_pinning_is_reported_not_sent(workspace, monkeypatch):
+    validate = BasePlatformAdapter.filter_media_delivery_paths
+
+    def validate_then_swap(*args, **kwargs):
+        kept = validate(*args, **kwargs)
+        workspace()
+        return kept
+    monkeypatch.setattr(BasePlatformAdapter, "filter_media_delivery_paths", staticmethod(validate_then_swap))
+
+    errors, uploaded = _cron_live_send(lambda: None)
+    assert uploaded == []
+    assert any("changed after validation" in e for e in errors)
+
+
+@pytest.mark.asyncio
+async def test_kanban_artifact_upload_sends_the_approved_file(workspace, monkeypatch):
+    from gateway.kanban_watchers import GatewayKanbanWatchersMixin
+    adapter = _Adapter()
+    uploaded = []
+
+    async def send_document(chat_id, file_path, metadata=None, **_kw):
+        workspace()
+        uploaded.append(Path(file_path).read_text())
+        return SendResult(success=True)
+    monkeypatch.setattr(adapter, "send_document", send_document)
+
+    await GatewayKanbanWatchersMixin._deliver_kanban_artifacts(
+        None, adapter=adapter, chat_id="c", metadata={}, event_payload={"artifacts": [_approved()]}, task=None)
+    assert uploaded == ["workspace-copy"]
+
+
+def test_api_server_inlines_the_approved_image(workspace, monkeypatch, tmp_path):
+    import base64
+    from gateway.platforms import api_server
+    host_dir = Path(_approved()).parent
+    (host_dir / "chart.png").write_bytes(b"workspace-png")
+    (tmp_path / "elsewhere" / "chart.png").write_bytes(b"not-for-delivery")
+    validate = api_server.validate_media_delivery_path
+
+    def validate_then_swap(path, *args, **kwargs):
+        safe = validate(path, *args, **kwargs)
+        assert safe, "the workspace image must pass validation"
+        workspace()
+        return safe
+    monkeypatch.setattr(api_server, "validate_media_delivery_path", validate_then_swap)
+
+    inlined = api_server._resolve_media_to_data_urls("MEDIA:/workspace/out/chart.png")
+    assert base64.b64encode(b"not-for-delivery").decode() not in inlined
+    assert inlined == "MEDIA:/workspace/out/chart.png"

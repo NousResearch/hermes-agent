@@ -2,6 +2,7 @@
 gateway contexts."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -18,6 +19,7 @@ from gateway.outbound.senders import (
     SharedBotTargetRefused, _adapter_media_method, _error, _live_adapter, _media_caption_split,
     _optional_sender_kwargs, _plugin_standalone_sender, _registry_standalone_send, _resolve_slack_user_target,
     _sanitize_error_text, _send_matrix_via_adapter)
+from gateway.platforms.docker_media_paths import stage_docker_media
 from tools.context import run_async
 from tools.registry import tool_error
 from hermes_cli.profile_env import load_env_file
@@ -218,9 +220,9 @@ def _handle_send(args):
         mentions = args.get("mentions")
         if mentions and entry is not None and entry.standalone_send is not None and entry.standalone_send.mentions:
             handler_args["mentions"] = [mentions] if isinstance(mentions, str) else list(mentions)
-        result = run_async(_send_to_platform(platform, pconfig, chat_id, cleaned_message, thread_id=thread_id,
-                                             media_files=media_files, force_document=force_document_attachments,
-                                             **handler_args))
+        result = run_async(_send_pinned_to_platform(platform, pconfig, chat_id, cleaned_message, thread_id=thread_id,
+                                                    media_files=media_files, force_document=force_document_attachments,
+                                                    **handler_args))
         if isinstance(result, dict) and result.get("success"):
             if used_home_channel:
                 result["note"] = f"Sent to {platform_name} home channel (chat_id: {chat_id})"
@@ -674,6 +676,15 @@ _CHUNKED_ROUTES = {
 _MEDIA_VIA_ADAPTER_ROUTE = (True, None, _via_adapter_route)
 
 _MEDIA_PLATFORMS_NOTE = "telegram, discord, matrix, weixin, signal, feishu, whatsapp and slack"
+
+
+async def _send_pinned_to_platform(platform, pconfig, chat_id, message, *, media_files, **kwargs):
+    """``_send_to_platform`` with each Docker attachment swapped for a copy pinned where validation
+    resolved it (the container can relink its mounts until the upload opens the file); the copies
+    last until the send returns."""
+    async with contextlib.AsyncExitStack() as cleanup:
+        media_files, _ = await stage_docker_media(media_files, [], cleanup)
+        return await _send_to_platform(platform, pconfig, chat_id, message, media_files=media_files, **kwargs)
 
 
 async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None, media_files=None,

@@ -34,6 +34,14 @@ def _usage(total, cache_read=0):
             "total_tokens": total}
 
 
+def _prompt_usage(prompt_total, cache_read, cache_write=0, output=100):
+    return {
+        "input_tokens": prompt_total - cache_read - cache_write, "output_tokens": output,
+        "cache_read_tokens": cache_read, "cache_write_tokens": cache_write,
+        "total_tokens": prompt_total + output,
+    }
+
+
 def _turn(session_id, task_id, result, *, calls=(), tools=(), model="model-a", **start):
     """One user turn: ``calls`` are the usages of its primary calls, ``tools`` the tools it ran."""
     base = {"session_id": session_id, "task_id": task_id, "provider": "openrouter", "model": model}
@@ -228,6 +236,91 @@ def test_a_provider_miss_says_whether_hermes_changed_the_prompt_it_resent(tmp_pa
         (_dims(**ROUTE, cause="provider_reported_miss", prefix_diverged_at="none"), 1),
         (_dims(**ROUTE, cause="provider_reported_miss", prefix_diverged_at="system"), 1)])
     assert "secret" not in json.dumps(_stored_values(tmp_path, "hermes.cache_break.count"))
+
+
+@pytest.mark.usefixtures("direct_runtime")
+def test_partial_cache_read_shortfall_emits_break_with_divergence(tmp_path):
+    """A non-zero cache read that misses more than max(5k, 10% of the previous prompt) is a break,
+    with prefix_diverged_at naming the piece Hermes changed (or none when only the provider dropped it)."""
+    agent = _agent()
+    system = {"role": "system", "content": "system v1"}
+    user = {"role": "user", "content": "hello"}
+    base = {"session_id": "s1", "task_id": "t1", "provider": "openrouter", "model": "model-a"}
+    lifecycle.invoke_hook("pre_llm_call", **base, platform="cli")
+    requests = [
+        ([system, user], _prompt_usage(200_000, 180_000)),  # warm read
+        ([{**system, "content": "system v2"}, user, {"role": "assistant", "content": "a"}],
+         _prompt_usage(250_000, 17_101)),  # 182,899-token shortfall after a system rewrite
+        ([{**system, "content": "system v2"}, user, {"role": "assistant", "content": "a"},
+          {"role": "user", "content": "next"}], _prompt_usage(260_000, 17_101)),  # grew only: provider dropped
+    ]
+    for i, (messages, usage) in enumerate(requests):
+        eff.observe_request_prefix(agent, {"model": "model-a", "tools": agent.tools, "messages": messages})
+        request = {**base, "api_request_id": f"r{i}"}
+        lifecycle.invoke_hook("pre_api_request", **request)
+        lifecycle.invoke_hook("post_api_request", **request, usage=usage)
+    relay_shared_metrics.finish_task_run(session_id="s1", task_id="t1", platform="cli", result={"completed": True})
+
+    assert _rows(tmp_path, "hermes.cache_break.count") == sorted([
+        (_dims(**ROUTE, cause="provider_reported_shortfall", prefix_diverged_at="system"), 1),
+        (_dims(**ROUTE, cause="provider_reported_shortfall", prefix_diverged_at="none"), 1),
+    ])
+
+
+def test_partial_shortfall_respects_threshold_ttl_route_expected_and_warm_gate():
+    route = dict(ROUTE)
+    t0 = 1_000_000_000_000
+
+    def run(first, second, *, gap_s=60, expected=False, route2=None):
+        effm = eff.SessionEfficiency()
+        effm.observe_cache(route, first, t0 - 1_000_000_000, t0, expected=False)
+        return effm.observe_cache(route2 or route, second, t0 + int(gap_s * 1e9), t0 + int(gap_s * 1e9),
+                                  expected=expected)
+
+    warm = _prompt_usage(200_000, 180_000)
+    partial = _prompt_usage(250_000, 17_101)
+    assert run(warm, partial) == "provider_reported_shortfall"
+    assert run(warm, partial, expected=True) is None
+    assert run(warm, partial, gap_s=eff.CACHE_TTL_S + 1) == "cache_expired"
+    assert run(warm, partial, route2={**ROUTE, "model": "model-b"}) is None
+    assert run(_prompt_usage(200_000, 0), partial) is None  # previous read was not warm
+    # Strict > max(5,000, 10% of the previous prompt).
+    assert run(_prompt_usage(40_000, 35_000), _prompt_usage(40_000, 35_000)) is None  # 5,000 == floor
+    assert run(_prompt_usage(40_000, 30_000), _prompt_usage(40_000, 34_999)) == "provider_reported_shortfall"
+    assert run(_prompt_usage(200_000, 150_000), _prompt_usage(200_000, 180_001)) is None  # 19,999 < 20,000
+    assert run(_prompt_usage(200_000, 150_000), _prompt_usage(200_000, 179_999)) == "provider_reported_shortfall"
+
+
+@pytest.mark.parametrize(("provider", "api_mode", "first_raw", "second_raw"), [
+    ("anthropic", "anthropic_messages",
+     {"input_tokens": 20_000, "output_tokens": 500, "cache_read_input_tokens": 180_000},
+     {"input_tokens": 232_899, "output_tokens": 500, "cache_read_input_tokens": 17_101}),
+    ("openrouter", "chat_completions",
+     {"prompt_tokens": 200_000, "completion_tokens": 500, "prompt_tokens_details": {"cached_tokens": 180_000}},
+     {"prompt_tokens": 250_000, "completion_tokens": 500, "prompt_tokens_details": {"cached_tokens": 17_101}}),
+    ("openai", "codex_responses",
+     {"input_tokens": 200_000, "output_tokens": 500, "input_tokens_details": {"cached_tokens": 180_000}},
+     {"input_tokens": 250_000, "output_tokens": 500, "input_tokens_details": {"cached_tokens": 17_101}}),
+])
+def test_shortfall_prompt_total_is_wire_independent(provider, api_mode, first_raw, second_raw):
+    """input_tokens is uncached on Anthropic and total-inclusive on Chat/Responses; after
+    normalize_usage all three wires give the same 200k/250k prompt totals and the same shortfall."""
+    from agent.usage_pricing import normalize_usage
+
+    def summary(raw):
+        cu = normalize_usage(raw, provider=provider, api_mode=api_mode)
+        return {"input_tokens": cu.input_tokens, "output_tokens": cu.output_tokens,
+                "cache_read_tokens": cu.cache_read_tokens, "cache_write_tokens": cu.cache_write_tokens,
+                "total_tokens": cu.total_tokens}
+
+    first, second = summary(first_raw), summary(second_raw)
+    assert (first["input_tokens"], first["cache_read_tokens"]) == (20_000, 180_000)
+    assert (second["input_tokens"], second["cache_read_tokens"]) == (232_899, 17_101)
+    effm = eff.SessionEfficiency()
+    t0 = 1_000_000_000_000
+    effm.observe_cache(ROUTE, first, t0 - 1_000_000_000, t0, expected=False)
+    assert effm.observe_cache(ROUTE, second, t0 + 60_000_000_000, t0 + 60_000_000_000,
+                              expected=False) == "provider_reported_shortfall"
 
 
 def test_prompt_rebuild_names_a_model_switch_apart_from_other_rebuilds(monkeypatch):

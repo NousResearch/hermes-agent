@@ -38,6 +38,10 @@ _SCHEMA_TOKEN_THRESHOLDS = (
 _TASK_COST_OUTCOMES = {"success": "completed", "cancelled": "interrupted"}
 # Anthropic's default prompt-cache TTL: a cold read after this idle gap is expiry, not a bug.
 CACHE_TTL_S = 300.0
+# A partial cache read is a break when the previous prompt's read shortfall exceeds this floor
+# or this fraction of that prompt (whichever is larger).
+_SHORTFALL_MIN_TOKENS = 5_000
+_SHORTFALL_FRACTION = 0.10
 # Per-session memory of spent turns an /undo or /retry can still reach.
 _SPENT_TURNS_KEPT = 64
 _PENDING_OUTPUTS_ATTR = "_shared_metrics_tool_outputs"
@@ -67,6 +71,15 @@ def schema_tokens_bucket(tokens: int) -> str:
 def _int(value: Any) -> int | None:
     number = _non_negative_number(value)
     return None if number is None else int(number)
+
+
+def _prompt_total(usage: Any) -> int | None:
+    """Prompt tokens of one normalized usage dict: uncached input plus cache reads/writes.
+    None when the dict carries none of the three buckets."""
+    if not isinstance(usage, dict):
+        return None
+    parts = [_int(usage.get(key)) for key in ("input_tokens", "cache_read_tokens", "cache_write_tokens")]
+    return sum(p for p in parts if p is not None) if any(p is not None for p in parts) else None
 
 
 def call_tokens(usage: Any) -> int | None:
@@ -176,6 +189,7 @@ class SessionEfficiency:
     tools: ToolUsage = field(default_factory=ToolUsage)
     tools_key: tuple[int, int, int] | None = None
     cache_read: int = 0
+    cache_prompt: int | None = None
     cache_route: dict[str, str] | None = None
     cache_ended_ns: int = 0
     # Piece digests of the last answered primary request, and of the one in flight.
@@ -224,17 +238,29 @@ class SessionEfficiency:
     def observe_cache(
         self, route: dict[str, str], usage: Any, started_ns: int, ended_ns: int, *, expected: bool,
     ) -> str | None:
-        """A cold primary read after a warm one on the same route is a break Hermes did not announce
-        (``expected``: Hermes already counted the cause); a gap past the cache TTL is plain expiry."""
+        """A primary read short of the previous prompt on the same route is a break Hermes did not
+        announce (``expected``: Hermes already counted the cause). A read of zero is a miss; a
+        non-zero read whose shortfall exceeds max(5k, 10% of the previous prompt) is a partial
+        rewrite; a gap past the cache TTL is plain expiry."""
         read = _int(usage.get("cache_read_tokens")) if isinstance(usage, dict) else None
         if read is None:
             return None
-        prev_read, prev_route, prev_ended = self.cache_read, self.cache_route, self.cache_ended_ns
-        self.cache_read, self.cache_route, self.cache_ended_ns = read, route, ended_ns
-        if expected or read or not prev_read or prev_route != route:
+        prompt = _prompt_total(usage)
+        prev_read, prev_prompt = self.cache_read, self.cache_prompt
+        prev_route, prev_ended = self.cache_route, self.cache_ended_ns
+        self.cache_read, self.cache_prompt = read, prompt
+        self.cache_route, self.cache_ended_ns = route, ended_ns
+        if expected or not prev_read or prev_route != route:
             return None
         idle_s = (started_ns - prev_ended) / 1e9
-        return "cache_expired" if idle_s >= CACHE_TTL_S else "provider_reported_miss"
+        if read == 0:
+            return "cache_expired" if idle_s >= CACHE_TTL_S else "provider_reported_miss"
+        if prev_prompt is None or prompt is None:
+            return None
+        shortfall = prev_prompt - read
+        if shortfall <= max(_SHORTFALL_MIN_TOKENS, prev_prompt * _SHORTFALL_FRACTION):
+            return None
+        return "cache_expired" if idle_s >= CACHE_TTL_S else "provider_reported_shortfall"
 
 
 def cache_break_row(

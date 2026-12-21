@@ -672,12 +672,13 @@ TOOLSET_NAMES = BUILTIN_TOOLSET_NAMES | RETIRED_TOOLSET_NAMES | {"custom"}
 # compression is the expected cause; the rest are Hermes invalidating a warm prefix (bugs or
 # user-driven), or the provider reporting a cold read Hermes did not cause.
 CACHE_BREAK_CAUSES = frozenset({
-    "cache_expired", "compression", "model_switch", "provider_reported_miss", "system_prompt_rebuild",
-    "toolset_change",
+    "cache_expired", "compression", "model_switch", "provider_reported_miss",
+    "provider_reported_shortfall", "system_prompt_rebuild", "toolset_change",
 })
-# A cold read (provider_reported_miss, cache_expired): the kind of the first prompt piece that differed
-# from the previous answered request (agent/prompt_cache_lifecycle/divergence.py); none = Hermes resent
-# it all. A cause Hermes announced itself is not_measured.
+# A cold or partial read (provider_reported_miss, provider_reported_shortfall, cache_expired): the
+# kind of the first prompt piece that differed from the previous answered request
+# (agent/prompt_cache_lifecycle/divergence.py); none = Hermes resent it all. A cause Hermes announced
+# itself is not_measured.
 PREFIX_DIVERGENCE_POINTS = frozenset({
     "assistant", "model", "none", "not_measured", "other", "system", "tool", "tools", "truncated", "unknown",
     "user",

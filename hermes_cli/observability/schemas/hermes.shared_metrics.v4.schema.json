@@ -3898,6 +3898,7 @@
                 "compression",
                 "model_switch",
                 "provider_reported_miss",
+                "provider_reported_shortfall",
                 "system_prompt_rebuild",
                 "toolset_change"
               ]
@@ -3927,7 +3928,7 @@
               ]
             }
           },
-          "description": "A prompt-cache break mid-conversation: a cause Hermes knows (compression is expected), or a cold provider read after a warm one on the same route. prefix_diverged_at (optional: rows recorded before it omit it): on a cold read (provider_reported_miss, cache_expired), the kind of the first prompt piece that differed from the previous answered request (tools, system, a message role, truncated when the request got shorter, none when Hermes resent the whole previous prompt, unknown with nothing to compare); not_measured on causes Hermes announced. Never content."
+          "description": "A prompt-cache break mid-conversation: a cause Hermes knows (compression is expected), or a cold or partial provider read after a warm one on the same route. prefix_diverged_at (optional: rows recorded before it omit it): on a cold or partial read (provider_reported_miss, provider_reported_shortfall, cache_expired), the kind of the first prompt piece that differed from the previous answered request (tools, system, a message role, truncated when the request got shorter, none when Hermes resent the whole previous prompt, unknown with nothing to compare); not_measured on causes Hermes announced. Never content."
         },
         "value": {
           "type": "integer",

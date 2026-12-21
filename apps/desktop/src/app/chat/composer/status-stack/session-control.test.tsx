@@ -361,6 +361,12 @@ describe('ComposerStatusStack session-control UI', () => {
       expect(mockRefreshSessionControl).toHaveBeenCalledWith(SID)
       expect(screen.getByRole('button', { name: /Tasks 0\/1/ })).toBeTruthy()
 
+      // Goal dialogs belong to the visit's owner (research), never the window pin (dev).
+      fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+      expect(Object.keys($goalDialogDrafts.get())).toEqual([JSON.stringify(['mini', 'research', 'incoming'])])
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect($goalDialogDrafts.get()).toEqual({})
+
       // The picker queues a resume even when it just fronts an existing tile.
       act(() => requestSessionResume('other-tile'))
       view.rerender(<Chat route="incoming" runtime={SID} />)
@@ -1103,7 +1109,9 @@ describe('ComposerStatusStack session-control UI', () => {
     // a further refusal is final (goal.edit never goes out unguarded).
     mockRunSessionControlAction.mockReset()
     mockRunSessionControlAction
-      .mockRejectedValueOnce(refusal === 'bare' ? canonicalBareRefusal() : canonicalUnknownKeys('args.expected_created_at'))
+      .mockRejectedValueOnce(
+        refusal === 'bare' ? canonicalBareRefusal() : canonicalUnknownKeys('args.expected_created_at')
+      )
       .mockRejectedValueOnce(canonicalBareRefusal())
     fireEvent.click(saveButton())
     await waitFor(() => expect(mockRunSessionControlAction).toHaveBeenCalledTimes(2))

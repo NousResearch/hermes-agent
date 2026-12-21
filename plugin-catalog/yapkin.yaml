@@ -1,0 +1,23 @@
+name: yapkin
+repo: https://github.com/constantinginga/yapkin-mcp
+sha: 48787cce6a0cc36fe9de6b1bcffe6695daea2b07
+description: >-
+  Save words and phrases you are learning to your Yapkin language flashcards, list your
+  deck and see how many cards are due to review, through the official hosted Yapkin
+  Streamable HTTP MCP server plus one usage skill. Portable Agent Plugins v1 package
+  (plugin.json + mcp.json + skills/), no plugin code. Requires a Yapkin account (free
+  works, with a weekly save limit) and browser OAuth consent (add the server with
+  auth: oauth, then hermes mcp login yapkin); no API key or client secret is stored in
+  the plugin. Disclosure: hosted-only connector; the words, phrases and meanings you
+  save are sent to mcp.yapkin.app and stored in your Yapkin account.
+maintainer: Yapkin
+tier: community
+category: tools
+docs_url: https://yapkin.app/developers
+version: "0.1.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

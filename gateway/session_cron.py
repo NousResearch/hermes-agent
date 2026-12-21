@@ -167,8 +167,8 @@ def _bound_chat(store, session_id):
 async def _owed_intro_target(authority, actor, session_id):
     """The ref an existing chat's owed intro is admitted on (one found by its title after a refused intro
     or a restart), restored as the async owner paths restore a receipt: the compression catch-up commits
-    in a tracked worker (``adopt_before_restore``), the receipt reads run in a worker, and only publication
-    and authorization (of the now live session: no storage read) run on the owner loop."""
+    in a tracked worker (``adopt_before_restore``) and receipt preparation runs in a worker. Publication
+    and authorization stay on the owner loop, where route repair can still consult storage."""
     from gateway.session_local_adoption import adopt_before_restore
     from gateway.session_local_recovery import prepare_local_session, publish_local_session
     chat_id = await asyncio.to_thread(_bound_chat, authority_persistence(authority), session_id)

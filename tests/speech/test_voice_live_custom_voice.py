@@ -24,6 +24,8 @@ def _voice(config):
 def test_a_custom_voice_id_is_sent_as_an_object_and_a_named_voice_as_a_string(live_section, raw):
     live_section["voice"] = raw
     assert _voice(voice_live.build_session_config()) == {"id": raw.strip()}
+    # Status reports exactly the voice the request sends.
+    assert voice_live.gpt_live_status({})["voice"] == raw.strip()
 
     live_section["voice"] = "marin"
     assert _voice(voice_live.build_session_config()) == "marin"

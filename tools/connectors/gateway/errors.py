@@ -76,19 +76,21 @@ def proven_unanswered(exc: BaseException) -> bool:
     return isinstance(exc, GatewayNoResponse) and exc.status is None and not isinstance(exc, GatewayAuthError)
 
 
-# Codes that report a gateway answer although no status rides on them: a transport failure not proven
-# silent (it may have cut off an answer), and a schema lookup's answer that this account does not list
-# the tool (or did not say).
-_ANSWER_CODES = frozenset({"TRANSPORT_ERROR", "TOOL_NOT_ALLOWED", "POLICY_UNAVAILABLE"})
+# Only known local refusals or storage-only failures can preserve a pending card without proof
+# of a failed connection. A gateway response with the same code still carries an HTTP status.
+_LOCAL_FAILURES = frozenset({
+    "NO_ORIGIN", "not_set_up", "FILE_NOT_ALLOWED", "FILE_TOO_LARGE", "TREE_TOO_LARGE",
+    "FILE_TYPE_NOT_ALLOWED", "PULL_TARGET_NOT_ALLOWED", "PULL_TARGET_NOT_EMPTY", "FILE_UPLOAD_FAILED",
+})
 
 
 def carries_gateway_answer(exc: ToolGatewayError) -> bool:
     """Whether a call's failure may carry what the gateway answered, which may speak for the account the
     call runs as. Not a request proven unanswered (:func:`proven_unanswered`), nor a refusal Hermes made
     on this computer before any answer (a path, size or type check, no gateway origin, no Nous identity
-    yet): those carry no status. A status, even one Hermes stamped on a refusal it sent nothing for, or
-    an answer code counts, so an unclassified failure is treated as answered."""
-    return not proven_unanswered(exc) and (exc.status is not None or exc.code in _ANSWER_CODES)
+    yet): those carry no status. Treat unknown failures conservatively, including a mismatch
+    detected after receiving a staging manifest."""
+    return not proven_unanswered(exc) and (exc.status is not None or exc.code not in _LOCAL_FAILURES)
 
 
 class SendRefused(Exception):

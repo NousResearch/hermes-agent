@@ -83,7 +83,7 @@ def _scan_v4a_patch(patch: str, path: str = "") -> list[tuple[str, str]]:
     path, so path-gated rules (Python-only, not-docs, workflow files) see the real file type and a line
     the patch removes is not reported. Text the parser rejects or finds no file operation in is scanned
     whole against the call's top-level ``path``, as before."""
-    from tools.patch_parser import parse_v4a_patch
+    from tools.builtin.files.v4a import parse_v4a_patch
 
     operations, error = parse_v4a_patch(patch)
     if error or not operations:

@@ -41,7 +41,8 @@ import {
   refreshVoiceLiveStatus,
   selectedVoiceChatMode,
   setLiveEngineAuth,
-  signInForLiveEngine
+  signInForLiveEngine,
+  voiceLiveStatusFor
 } from '@/store/voice-live'
 import {
   retainVoiceAction,
@@ -67,7 +68,6 @@ import { useAutoSpeakReplies } from './use-auto-speak-replies'
 import { useVoiceConversation } from './use-voice-conversation'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
 import { chatLiveHistory } from './use-voice-live-prewarm'
-import { voiceLiveStatusOf } from './use-voice-live-status'
 import { useVoiceRecorder } from './use-voice-recorder'
 import { useVoiceSpokenLineBinding } from './use-voice-spoken-line-binding'
 
@@ -444,7 +444,7 @@ export function useComposerVoice({
   // read is a pending start: a teardown meanwhile, a disabled composer or another owner drops it.
   const activateConversation = useCallback(() => {
     const owner = voiceOwnerRef.current
-    const status = voiceLiveStatusOf(owner)
+    const status = voiceLiveStatusFor(owner)
 
     if (status !== null || !voiceLiveOwnerKey(owner)) {
       beginConversation(status, owner)
@@ -523,7 +523,7 @@ export function useComposerVoice({
     // The call's own agent, pinned when it started: the composer may show another one by now.
     const pin = callOwnerRef.current ?? snapshotVoiceOwner(voiceActionHost)
     const owner = pin.owner
-    const status = voiceLiveStatusOf(owner)
+    const status = voiceLiveStatusFor(owner)
 
     if (configuredVoiceChatMode(status) !== 'auto') {
       return reportRefusedSubscription(error, refused)
@@ -584,7 +584,7 @@ export function useComposerVoice({
     // shows that agent.
     const pin = callOwnerRef.current ?? snapshotVoiceOwner(voiceActionHost)
     const owner = pin.owner
-    const engine = engineStatusFor(voiceLiveStatusOf(owner), refused)
+    const engine = engineStatusFor(voiceLiveStatusFor(owner), refused)
     const signIn = LIVE_ENGINE_SIGN_IN[refused]
 
     // auto with a key or Nous credits: those were tried after the plan, so the failure is theirs (the

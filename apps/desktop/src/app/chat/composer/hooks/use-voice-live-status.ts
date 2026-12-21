@@ -15,13 +15,6 @@ export function useVoiceLiveOwner(): OwnerScope {
   return useMemo(() => ({ connectionId: connectionId ?? null, profile: profile ?? null }), [connectionId, profile])
 }
 
-/** `owner`'s voice-live status now (callbacks): its own entry, or the ambient one without a profile. */
-export function voiceLiveStatusOf(owner: null | OwnerScope): null | VoiceLiveStatus {
-  const key = voiceLiveOwnerKey(owner)
-
-  return key ? ($voiceLiveOwnerStatuses.get()[key] ?? null) : $voiceLiveStatus.get()
-}
-
 /** The voice-live status of this composer's chat owner (a split's Bot chat reads the Bot's). */
 export function useVoiceLiveStatus(): null | VoiceLiveStatus {
   const owner = useVoiceLiveOwner()

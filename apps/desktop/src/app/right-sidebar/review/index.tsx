@@ -51,10 +51,12 @@ import { ReviewShipBar } from './ship-bar'
 // the rest of the app's icon-action rows.
 const ACTION_BTN = 'size-5'
 
-/** Classic caps the selected diff under the tree, as on main; the redesign's tool panel gives it
- *  the larger share. */
+/** Classic gives the selected diff an explicit share under the tree; the redesign's tool panel
+ *   gives it the larger share. The classic height must be explicit, not a max-height cap: with
+ *  `max-h-*` + `shrink-0` the section collapses to its header, the virtualized FileDiffPanel
+ *  measures a zero-height box, and no diff rows mount (#167275). */
 function useReviewDiffSize(): string {
-  return usePortalShell() ? 'min-h-0 flex-[2]' : 'max-h-[55%] shrink-0'
+  return usePortalShell() ? 'min-h-0 flex-[2]' : 'h-[45%] min-h-0 shrink-0'
 }
 
 export function ReviewPane() {

@@ -57,9 +57,10 @@ describe('ReviewPane header gating', () => {
     $reviewScope.set('uncommitted')
   })
 
-  // Main caps the selected file's diff at 55% under the tree; the redesign's panel gives it 2/3.
+  // Classic gives the selected file's diff an explicit 45% height under the tree (a max-height
+  // cap collapses the virtualized diff to zero height, #167275); the redesign's panel gives it 2/3.
   it.each([
-    [false, ['max-h-[55%]', 'shrink-0']],
+    [false, ['h-[45%]', 'min-h-0', 'shrink-0']],
     [true, ['flex-[2]', 'min-h-0']]
   ])('sizes the selected diff as each shell does (redesign=%s)', (redesign, classes) => {
     $shellChoice.set(redesign)

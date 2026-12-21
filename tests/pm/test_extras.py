@@ -23,6 +23,19 @@ def test_extra_supported_ungated_extra_is_true():
     assert extras.extra_supported("no-such-gate-for-this-one") is True
 
 
+def test_a_gate_lookup_under_another_tree_never_ungates_this_checkout(monkeypatch, tmp_path):
+    # A test (or builder) that points repo_root at a tree without the table used to
+    # cache {} for the whole process, so later lookups called every gated extra supported.
+    import pm.paths
+
+    monkeypatch.setattr(extras, "_PLATFORM_GATES", None)
+    win_arm = {"sys_platform": "win32", "platform_machine": "ARM64"}
+    with monkeypatch.context() as patched:
+        patched.setattr(pm.paths, "repo_root", lambda: tmp_path)
+        assert extras.extra_supported("google-chat", environment=win_arm, importable=lambda _: False) is True
+    assert extras.extra_supported("google-chat", environment=win_arm, importable=lambda _: False) is False
+
+
 def test_ensure_import_raises_on_gated_off_extra(monkeypatch, synced):
     from packaging.markers import default_environment
 

@@ -970,7 +970,7 @@ describe('useRouteResume bounded auto-retry after a failed resume', () => {
       )
 
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-      expect(resumeSession).toHaveBeenLastCalledWith('m1', true)
+      expect(resumeSession).toHaveBeenLastCalledWith('m1', true, undefined, { fresh: true })
       unmount()
 
       // Browser Webapp pins manual Retry to the relayed secondary pop-out URL owner.
@@ -984,7 +984,7 @@ describe('useRouteResume bounded auto-retry after a failed resume', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
 
-      expect(resumeSession).toHaveBeenLastCalledWith('m1', true, { connectionId: 'mini', profile: 'research' })
+      expect(resumeSession).toHaveBeenLastCalledWith('m1', true, { connectionId: 'mini', profile: 'research' }, { fresh: true })
     } finally {
       delete window.document.documentElement.dataset.hermesDesktopHost
       _resetSessionOwnerHintsForTests({ storage: true })

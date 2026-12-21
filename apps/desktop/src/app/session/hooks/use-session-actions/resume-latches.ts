@@ -5,6 +5,8 @@ export interface ResumeAttemptOptions {
   authoritativeSnapshot?: boolean
   // use-resume-reattach's quiet retry of a chat that already shows its history.
   reattach?: boolean
+  // Replace a resume flight that stopped answering instead of joining it.
+  fresh?: boolean
 }
 
 /**

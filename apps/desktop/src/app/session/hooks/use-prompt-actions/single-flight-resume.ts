@@ -38,10 +38,14 @@ const _inFlightResumeByStoredSessionId = new Map<string, SessionResumeFlight>()
 export function singleFlightSessionResume<T>(
   storedSessionId: string,
   run: () => Promise<T>,
-  options?: { requiresMessages?: boolean; scope?: ProfileScope }
+  options?: { fresh?: boolean; requiresMessages?: boolean; scope?: ProfileScope }
 ): Promise<T> {
   const flightKey = JSON.stringify([flightConnectionId(options?.scope), storedSessionId])
-  const existing = _inFlightResumeByStoredSessionId.get(flightKey)
+  // A `fresh` caller is replacing a flight that stopped answering (stalled
+  // re-attach or a manual Retry): joining it, or queueing behind it, would
+  // wait out the same hung request. It starts its own and becomes the flight
+  // later callers join; the stale one's late answer is dropped by its caller.
+  const existing = options?.fresh ? undefined : _inFlightResumeByStoredSessionId.get(flightKey)
 
   if (existing && (!options?.requiresMessages || existing.includesMessages)) {
     return existing.promise as Promise<T>

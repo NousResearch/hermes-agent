@@ -4274,11 +4274,16 @@ async fn serve_websocket(
                             drop(preauth_permit.take());
                             continue;
                         }
+                        // Live dispatch executes turns immediately rather than
+                        // queueing them for a successor owner, so `prompt.submit`
+                        // is refused during a drain even though upstream's
+                        // restart-wait allowlist keeps it open.
                         if let Some(method) = value.get("method").and_then(Value::as_str)
                             && value.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
-                            && crate::drain_control::ws_method_refused_while_draining(
+                            && crate::drain_control::ws_method_refused_in_live_drain(
                                 state.drain_requested(),
                                 method,
+                                false,
                             )
                         {
                             let response_id = match value.get("id") {
@@ -12260,6 +12265,65 @@ mod security_hardening_tests {
         assert!(crate::drain_control::cancel_drain_request(home.path()).unwrap());
         let health = ws_rpc_call(&mut socket, &mut pending, 5, "health", json!({})).await;
         assert_eq!(health["result"]["status"], "ok", "{health}");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn drain_marker_refuses_live_prompt_submit_without_running_turns_and_allows_ping() {
+        let home = tempfile::tempdir().unwrap();
+        crate::drain_control::write_drain_request(home.path(), "ws-test", false).unwrap();
+        let turn_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"hs-test-pairing").unwrap()));
+        let (router, _store, _controls) = build_router_for_test_with_options(
+            Arc::new(CountingAgent(Arc::clone(&turn_calls))),
+            pairing,
+            TestRouterOptions {
+                hermes_home: Some(home.path().to_path_buf()),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let (mut socket, head, mut pending) = ws_handshake(addr, &addr.to_string(), "").await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+
+        let ping = ws_rpc_call(&mut socket, &mut pending, 1, "ping", json!({})).await;
+        assert_eq!(ping["result"]["ok"], true, "{ping}");
+        assert_eq!(ping["result"]["pong"], true, "{ping}");
+
+        let response = ws_rpc_call(
+            &mut socket,
+            &mut pending,
+            2,
+            "prompt.submit",
+            json!({
+                "session_id": "drain-guard-session",
+                "text": "must not execute while draining"
+            }),
+        )
+        .await;
+        assert_eq!(response["error"]["code"], 4001, "{response}");
+        assert_eq!(
+            response["error"]["message"], "runtime_draining",
+            "{response}"
+        );
+        assert_eq!(
+            response["error"]["data"]["reason"], "runtime_draining",
+            "{response}"
+        );
+        assert!(response.get("result").is_none(), "{response}");
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            turn_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "prompt.submit during an active drain must execute zero agent turns"
+        );
         server.abort();
     }
 

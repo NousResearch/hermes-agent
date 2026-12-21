@@ -124,6 +124,23 @@ pub fn ws_method_refused_while_draining(draining: bool, method: &str) -> bool {
     draining && !RESTART_WAIT_WS_METHODS.contains(&method)
 }
 
+/// True when an interactive WebSocket verb must be refused during a live drain.
+///
+/// [`ws_method_refused_while_draining`] preserves upstream
+/// `gateway/drain_control.py` semantics, where `prompt.submit` stays allowed
+/// during a restart wait because the successor owner queues new turns. This
+/// runtime executes turns immediately rather than queueing them for a successor
+/// owner, so live dispatch must also refuse `prompt.submit` while draining
+/// unless `supports_queued_successor_turns` is true.
+pub fn ws_method_refused_in_live_drain(
+    draining: bool,
+    method: &str,
+    supports_queued_successor_turns: bool,
+) -> bool {
+    ws_method_refused_while_draining(draining, method)
+        || (draining && !supports_queued_successor_turns && method == "prompt.submit")
+}
+
 /// Identity of this container/VM instantiation (`"<boot_id>:<pid1_start>"`).
 ///
 /// Stable for the life of PID 1 (a gateway-only respawn keeps honouring an
@@ -181,11 +198,29 @@ pub fn evaluate_drain_marker(
     {
         return DrainMarkerState::INACTIVE;
     }
-    let suppress_notification =
-        matches!(body.get("suppress_notification"), Some(Value::Bool(true)));
+    let suppress_notification = body
+        .get("suppress_notification")
+        .is_some_and(json_value_is_truthy);
     DrainMarkerState {
         active: true,
         suppress_notification,
+    }
+}
+
+/// Python `bool(...)` truthiness for a parsed JSON value.
+fn json_value_is_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number
+            .as_i64()
+            .map(|value| value != 0)
+            .or_else(|| number.as_u64().map(|value| value != 0))
+            .or_else(|| number.as_f64().map(|value| value != 0.0))
+            .unwrap_or(false),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
     }
 }
 
@@ -513,5 +548,74 @@ fn month_from_number(number: u8) -> Option<Month> {
         11 => Some(Month::November),
         12 => Some(Month::December),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn suppress_notification_uses_python_truthiness() {
+        let now = OffsetDateTime::now_utc();
+        for value in [
+            json!(true),
+            json!(1),
+            json!(-1),
+            json!(i64::MIN),
+            json!(u64::MAX),
+            json!(0.5),
+            json!("yes"),
+            json!([1]),
+            json!({"a": 1}),
+        ] {
+            let raw = json!({ "suppress_notification": value }).to_string();
+            let state = evaluate_drain_marker(Some(&raw), "", now);
+            assert!(state.active, "{raw}");
+            assert!(state.suppress_notification, "{raw}");
+        }
+        for value in [
+            json!(false),
+            json!(0),
+            json!(0.0),
+            json!(-0.0),
+            json!(""),
+            json!([]),
+            json!({}),
+            Value::Null,
+        ] {
+            let raw = json!({ "suppress_notification": value }).to_string();
+            let state = evaluate_drain_marker(Some(&raw), "", now);
+            assert!(state.active, "{raw}");
+            assert!(!state.suppress_notification, "{raw}");
+        }
+        let missing = evaluate_drain_marker(Some("{}"), "", now);
+        assert!(missing.active);
+        assert!(!missing.suppress_notification);
+    }
+
+    #[test]
+    fn live_drain_refuses_prompt_submit_unless_queued_successor_turns_supported() {
+        assert!(ws_method_refused_in_live_drain(
+            true,
+            "prompt.submit",
+            false
+        ));
+        assert!(!ws_method_refused_in_live_drain(
+            true,
+            "prompt.submit",
+            true
+        ));
+        assert!(!ws_method_refused_in_live_drain(
+            false,
+            "prompt.submit",
+            false
+        ));
+        assert!(ws_method_refused_in_live_drain(true, "config.set", false));
+        assert!(ws_method_refused_in_live_drain(true, "config.set", true));
+        for allowed in ["ping", "session.interrupt", "approval.respond"] {
+            assert!(!ws_method_refused_in_live_drain(true, allowed, false));
+        }
     }
 }

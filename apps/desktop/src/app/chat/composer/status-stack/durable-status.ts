@@ -201,7 +201,9 @@ export function useStatusBinding(sessionId: null | string): StatusBinding {
       }
       const owner = statusRouteOwner(routedId, search, bound ? sessionId : null)
       const anchor = popoutSuccessorAnchor(storedSessionId, sessionId, owner)
-      return anchor && (routedId === storedSessionId || routedId === anchor) ? anchor : storedSessionId
+      // During rotation the URL can still name any verified part of this visit.
+      const onVisit = routedId === storedSessionId || activePopoutVisit(routedId, owner)?.inLineage
+      return anchor && onVisit ? anchor : storedSessionId
     }
   )
 

@@ -1005,14 +1005,17 @@ describe('ComposerStatusStack session-control UI', () => {
         expect(editor.value).toBe('Keep this selection')
         expect([editor.selectionStart, editor.selectionEnd]).toEqual([5, 9])
       }
-      act(() => {
-        $sessionStates.set({ [SID]: { storedSessionId: 'successor', owner } as never })
-        setSelectedStoredSessionId('successor')
-      })
-      checkEditor()
-      await act(async () => navigate(`/successor${search}`))
-      checkEditor()
-      act(() => rememberResumeRuntime('successor', SID, owner))
+      // Selection advances before the URL, including on subsequent rotations.
+      for (const tip of ['first-tip', 'second-tip', 'successor']) {
+        act(() => {
+          $sessionStates.set({ [SID]: { storedSessionId: tip, owner } as never })
+          setSelectedStoredSessionId(tip)
+        })
+        checkEditor()
+        await act(async () => navigate(`/${tip}${search}`))
+        checkEditor()
+        act(() => rememberResumeRuntime(tip, SID, owner))
+      }
       view.rerender(stack(null))
       checkEditor()
       expect(saveButton().disabled).toBe(true)

@@ -21,6 +21,8 @@ from contextlib import suppress
 from enum import Enum, auto
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, Iterator, List, Optional, Tuple
+
+from agent.secret_scope import get_secret_str
 from hermes_cli.auth_constants import (
     _decode_jwt_claims, AUTH_LOCK_TIMEOUT_SECONDS, AuthError,
     CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, CODEX_OAUTH_CLIENT_ID, CODEX_OAUTH_TOKEN_URL,
@@ -641,11 +643,60 @@ def _resolve_rejected_grant(
     return pool_fallback(exclude_access_token=dead_access)
 
 
+def read_codex_singleton_token() -> Optional[str]:
+    """The profile's auth.json Codex access token (expired JWTs skipped), else None."""
+    try:
+        from hermes_cli.auth import _read_codex_tokens
+        access_token = _read_codex_tokens().get("tokens", {}).get("access_token")
+        if not isinstance(access_token, str) or not access_token.strip():
+            return None
+        # Expired JWTs would block the auto chain and prevent fallback to working providers.
+        try:
+            import base64
+            payload = access_token.split(".")[1]
+            payload += "=" * (-len(payload) % 4)
+            exp = json.loads(base64.urlsafe_b64decode(payload)).get("exp", 0)
+            if exp and time.time() > exp:
+                logger.debug("Codex access token expired (exp=%s), skipping", exp)
+                return None
+        except (ValueError, IndexError, TypeError, AttributeError):
+            pass  # Non-JWT token or decode error — use as-is
+        return access_token.strip()
+    except Exception as exc:
+        logger.debug("Could not read Codex auth for auxiliary client: %s", exc, exc_info=True)
+        return None
+
+
+def _codex_access_token_env_backend_compatible(token: str) -> bool:
+    """Return whether an env token is valid for the ChatGPT Codex backend."""
+    if not token or "." not in token:
+        return False
+    try:
+        import base64
+        payload = token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload.encode("ascii")).decode("utf-8"))
+    except (ValueError, UnicodeError, IndexError):
+        return False
+    if not isinstance(claims, dict):
+        return False
+    aud = claims.get("aud")
+    audiences = {aud} if isinstance(aud, str) else {str(item) for item in aud} if isinstance(aud, list) else set()
+    exp = claims.get("exp")
+    return isinstance(exp, (int, float)) and exp > time.time() and "https://api.openai.com/v1" in audiences
+
+
+def _read_codex_access_token_env() -> str:
+    """Return an explicit, unexpired backend-compatible Codex token from env."""
+    token = get_secret_str("CODEX_ACCESS_TOKEN").strip()
+    return token if _codex_access_token_env_backend_compatible(token) else ""
+
+
 def resolve_codex_runtime_credentials(
     *, force_refresh: bool = False, refresh_if_expiring: bool = True,
     refresh_skew_seconds: int = CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
     read_only: bool = False) -> dict[str, Any]:
-    """Resolve runtime credentials from Hermes's own Codex token store.
+    """Resolve runtime credentials for the ChatGPT Codex backend.
 
     ``read_only=True`` (status / doctor / pickers) reports the stored state as-is: no Codex CLI
     adoption, no token refresh, no auth-store write — and it wins over ``force_refresh``. A
@@ -661,6 +712,17 @@ def resolve_codex_runtime_credentials(
     backup — gets a bare HTTP 401 ``Missing Authentication header`` from the wire instead of a usable
     credential. See issue #32992.
     """
+    access_token_env = _read_codex_access_token_env()
+    if access_token_env:
+        return {
+            "provider": "openai-codex",
+            "base_url": _codex_base_url(),
+            "api_key": access_token_env,
+            "source": "codex-access-token-env",
+            "last_refresh": None,
+            "auth_mode": "access_token",
+        }
+
     from hermes_cli.auth import (
         _auth_store_lock, _codex_access_token_is_expiring, _probe_codex_quota_restored,
         _read_codex_tokens)

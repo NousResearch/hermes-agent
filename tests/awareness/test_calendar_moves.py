@@ -872,15 +872,15 @@ def test_a_moved_series_supersedes_only_its_older_regular_occurrences(cal, mode)
 
 def test_a_series_shifted_inside_the_window_then_moved_out_moves_from_its_current_first_slot(cal, portal):
     """A pushed master shifts the weekly meeting later inside the window; its old first slot's
-    cancellation is superseded (not queued), so that slot stays saved. When the series later moves past
-    the window, the move says where its current first occurrence was, never the slot the earlier master
-    already dropped."""
+    cancellation is superseded (not queued) and the slot is no longer saved. When the series later moves
+    past the window, the move says where its current first occurrence was, never the slot the earlier
+    master already dropped."""
     cal.set_series("weekly", 1)
     _tick()
     shifted = cal.set_series("weekly", 24, tombstones="start")
     _push(portal, {"event_id": "weekly", "updated_at": shifted["updated"]})
     _tick()  # the window feed lists the old slots' cancellations and the new occurrences
-    assert "weekly_24" in _stored()
+    assert "weekly_24" in _stored() and "weekly_1" not in _stored()  # the slot the shift dropped is gone
     moved = cal.set_series("weekly", FAR)
     _tick()
     assert _moved()[f"weekly:{moved['updated']}"] == cal.at(24)

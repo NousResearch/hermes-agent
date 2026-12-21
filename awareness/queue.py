@@ -421,14 +421,10 @@ def _series_moved_out(known: Mapping[str, EventStart], occurrences: Mapping[str,
     before this run (so its old occurrences' cancellations listed earlier in the run change nothing):
     the earliest start of its regular occurrences that were upcoming inside that window, and their ids
     (no longer there: forgotten). A regular occurrence is one of this series (its own
-    ``recurringEventId``) still at its original slot and not before the first start of the master held
-    before this run (unless saved newer than it); an exception (moved on its own, e.g. pulled into
+    ``recurringEventId``) still at its original slot; an exception (moved on its own, e.g. pulled into
     the window from past it) is no evidence and is kept, as is one this run makes an exception
     (``exceptions``, :func:`_fresh_exceptions`). (None, []) when there is none."""
     now, horizon = datetime.fromisoformat(now_iso), datetime.fromisoformat(revision.moved_out_of)
-    held = known.get(revision.event_id)  # the master held before this run: its first start
-    held_start, held_updated = held[:2] if held is not None else ("", "")
-    held_first = _as_time(held_start, now.tzinfo) if held_updated else None
     regular: list[tuple[datetime, str]] = []
     for event_id, (series, original) in occurrences.items():
         saved = known.get(event_id)
@@ -436,9 +432,6 @@ def _series_moved_out(known: Mapping[str, EventStart], occurrences: Mapping[str,
             continue
         when = _as_time(saved[0], now.tzinfo)
         slot = _as_time(original, now.tzinfo) if original else when
-        if held_first is not None and slot is not None and slot < held_first \
-                and not revision_newer(saved[1], held_updated):
-            continue  # a slot the held master already dropped (its cancellation was superseded)
         if when is not None and slot == when and now <= when <= horizon:
             regular.append((when, event_id))
     if not regular:
@@ -569,12 +562,22 @@ def _superseded(known: Mapping[str, EventStart], occurrences: Mapping[str, Occur
     the series, and any occurrence of a series with no known revision are never superseded. Bounded
     by the saved starts: the series' own entry is the version kept."""
     held = (masters.get(revision.series) or known.get(revision.series)) if revision.series else None
-    slot = _as_time(revision.original_start, UTC)
-    if held is None or not held[1] or slot is None or revision_newer(revision.updated, held[1]) \
-            or _exception(occurrences, known, revision):
+    return not _exception(occurrences, known, revision) and \
+        _slot_superseded(held, revision.original_start, revision.start, revision.updated)
+
+
+def _slot_superseded(master: Optional[EventStart], original: str, start: str, updated: str) -> bool:
+    """Whether an occurrence at ``start`` (none: a cancellation without one) of revision ``updated``,
+    whose series put it at ``original``, is a regular slot its series ``master`` no longer has: at that
+    slot, the slot before the master's first start, and no newer than the master (``revision_newer``:
+    none is older than any). False for an exception (off its slot), a newer edit, or an unknown master."""
+    if master is None or not master[1]:
         return False
-    first, start = _as_time(held[0], UTC), _as_time(revision.start, UTC)
-    return first is not None and slot < first and start in (None, slot)
+    slot = _as_time(original, UTC)
+    if slot is None or revision_newer(updated, master[1]):
+        return False
+    first, when = _as_time(master[0], UTC), _as_time(start, UTC)
+    return first is not None and slot < first and when in (None, slot)
 
 
 def _exception(occurrences: Mapping[str, Occurrence], known: Mapping[str, EventStart], revision: EventRevision) -> bool:
@@ -597,9 +600,12 @@ def _note(known: dict[str, EventStart], occurrences: dict[str, Occurrence], revi
 def _save_starts(conn: sqlite3.Connection, account: str, known: Mapping[str, EventStart],
                  occurrences: Mapping[str, Occurrence], now_iso: str) -> None:
     """Upcoming events only (a day of slack), at most ``EVENT_STARTS_KEEP`` (the soonest), each as the
-    three-field list every version reads; the kept occurrences' series beside them."""
+    three-field list every version reads; the kept occurrences' series beside them. A regular slot its
+    saved series no longer has (:func:`_slot_superseded`) is never kept: it neither takes the cap nor
+    is evidence of a later series move."""
     horizon = _day_before(now_iso)
-    kept = sorted(((k, v) for k, v in known.items() if _start_after(v[0], horizon)),
+    kept = sorted(((k, v) for k, v in known.items() if _start_after(v[0], horizon) and not (
+        k in occurrences and _slot_superseded(known.get(occurrences[k][0]), occurrences[k][1], v[0], v[1]))),
                   key=lambda kv: (kv[1][0], kv[0]))[:EVENT_STARTS_KEEP]
     series = {k: list(occurrences[k]) for k, _v in kept if k in occurrences}
     for key, value in ((event_starts_key(account), {k: list(v) for k, v in kept}), (event_series_key(account), series)):

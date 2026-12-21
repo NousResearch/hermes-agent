@@ -50,6 +50,7 @@ vi.mock('@/lib/voice-live-grant', async importOriginal => {
 })
 
 const { $desktopOnboarding } = await import('@/store/onboarding')
+const { $apiRequestScope } = await import('@/api/client')
 
 const {
   $voiceLiveStatus,
@@ -63,7 +64,7 @@ const {
   signInForLiveEngine,
   voiceLiveStatusFor
 } = await import('./voice-live')
-const { $voiceLiveOwnerStatuses, retainVoiceLiveOwner } = await import('./voice-live-owners')
+const { $voiceLiveOwnerStatuses, retainVoiceAction, retainVoiceLiveOwner } = await import('./voice-live-owners')
 
 function status(mode: VoiceLiveStatus['mode'], extra: Partial<VoiceLiveStatus> = {}): VoiceLiveStatus {
   return {
@@ -182,6 +183,7 @@ describe('voice status per chat owner (#137801)', () => {
       reads('alpha').slice(0, -1).forEach(request => request.resolve(answer('chained')))
       reads('bot')[0].resolve(answer('gemini-live'))
       await Promise.all([first, other, again])
+      const alphaCount = reads('alpha').length
       expect(voiceLiveStatusFor(alpha)?.mode).toBe('grok-live')
       expect(voiceLiveStatusFor(bot)?.mode).toBe('gemini-live')
       expect($voiceLiveStatus.get()).toBeNull()
@@ -216,12 +218,48 @@ describe('voice status per chat owner (#137801)', () => {
         value: 'auto'
       })
 
-      // Unmounting the last composer on an owner drops its entry.
+      // Unmounting the last composer on an owner drops its entry, and a read still in flight then
+      // neither recreates it nor is joined by the remounted composer's read.
+      const late = refreshVoiceLiveStatus(alpha)
+      await vi.waitFor(() => expect(reads('alpha').length).toBeGreaterThan(alphaCount))
       release.forEach(drop => drop())
       expect(voiceLiveStatusFor(alpha)).toBeNull()
+      reads('alpha').at(-1)?.resolve(answer('gemini-live'))
+      await late
+      expect(voiceLiveStatusFor(alpha)).toBeNull()
+      release.push(retainVoiceLiveOwner(alpha))
+      const before = reads('alpha').length
+      void refreshVoiceLiveStatus(alpha)
+      await vi.waitFor(() => expect(reads('alpha')).toHaveLength(before + 1))
+      reads('alpha').at(-1)?.resolve(answer('chained'))
+
+      // A retained action (a notice button, a pending start) runs only while its composer is
+      // mounted and still resolves to the agent it was made for, ambient and profile-only too.
+      const ran: string[] = []
+      const host = (owner: null | { connectionId: null | string; profile: null | string }, mounted = { on: true }) => ({
+        mounted: () => mounted.on,
+        owner: () => owner
+      })
+      const ambient = retainVoiceAction(host({ connectionId: null, profile: null }), () => ran.push('ambient'))
+      const partial2 = retainVoiceAction(host({ connectionId: null, profile: 'bot' }), () => ran.push('partial'))
+      const life = { on: true }
+      const closed = retainVoiceAction(host(alpha, life), () => ran.push('closed'))
+      let eligible = true
+      const gated = retainVoiceAction(host(alpha), () => ran.push('gated'), () => eligible)
+      $apiRequestScope.set({ connectionId: 'conn-z', profile: 'home' })
+      life.on = false
+      eligible = false
+      ambient()
+      partial2()
+      closed()
+      gated()
+      eligible = true
+      gated()
+      expect(ran).toEqual(['gated'])
     } finally {
       release.forEach(drop => drop())
       viaTransport.on = false
+      $apiRequestScope.set({ connectionId: null, profile: null })
       ;(globalThis as { window?: unknown }).window = previousWindow
       $voiceLiveOwnerStatuses.set({})
     }

@@ -43,7 +43,12 @@ import {
   setLiveEngineAuth,
   signInForLiveEngine
 } from '@/store/voice-live'
-import { retainVoiceLiveOwner, sameVoiceLiveOwner, voiceLiveOwnerKey, voiceLiveOwnerKeysEditable } from '@/store/voice-live-owners'
+import {
+  retainVoiceAction,
+  retainVoiceLiveOwner,
+  voiceLiveOwnerKey,
+  voiceLiveOwnerKeysEditable
+} from '@/store/voice-live-owners'
 import { $voiceOwner, claimVoice, conversationElsewhere, mintVoiceToken, releaseVoice } from '@/store/voice-owner'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { answerVoicePrompt, pendingVoicePrompt, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
@@ -127,18 +132,23 @@ export function useComposerVoice({
     () => ({ connectionId: ownerConnectionId ?? null, profile: ownerProfile ?? null }),
     [ownerConnectionId, ownerProfile]
   )
-  // Read when a deferred voice action acts: it acts for the composer's CURRENT owner only, and is
-  // dropped when that is no longer the owner it was made for.
+  // Every action that runs later (a notice's button, a start waiting on status) goes through
+  // `retained`: it runs only while this composer is mounted and still on the agent it was made for.
   const voiceOwnerRef = useRef(voiceOwner)
   voiceOwnerRef.current = voiceOwner
-  useEffect(() => retainVoiceLiveOwner(voiceOwner), [voiceOwner])
-  const forOwner =
-    (owner: OwnerScope, act: () => void): (() => void) =>
-    () => {
-      if (sameVoiceLiveOwner(owner, voiceOwnerRef.current)) {
-        act()
-      }
+  const mountedRef = useRef(false)
+  useLayoutEffect(() => {
+    mountedRef.current = true
+
+    return () => {
+      mountedRef.current = false
     }
+  }, [])
+  const voiceActionHost = useMemo(
+    () => ({ mounted: () => mountedRef.current, owner: () => voiceOwnerRef.current }),
+    []
+  )
+  useEffect(() => retainVoiceLiveOwner(voiceOwner), [voiceOwner])
   // Where the voice's spoken lines are shown (store/voice-spoken-lines.ts): display only, they never
   // become a message, a submit or model input.
   const { beginSpokenLine, endSpokenLines, sendSpokenAside, submitFromVoice } = useVoiceSpokenLineBinding(
@@ -409,7 +419,7 @@ export function useComposerVoice({
             ...(signIn && {
               action: {
                 label: t.composer.voiceEngineSignIn(signIn.account),
-                onClick: forOwner(owner, () => signInForLiveEngine(signIn.provider, owner))
+                onClick: retainVoiceAction(voiceActionHost, held => signInForLiveEngine(signIn.provider, held ?? undefined))
               }
             })
           })
@@ -421,7 +431,7 @@ export function useComposerVoice({
       setVoiceConversationActive(true)
       recordFeatureUse('voice_conversation')
     },
-    [t]
+    [t, voiceActionHost]
   )
 
   // A press (click, shortcut, reconnect) before this chat's own agent has answered reads that
@@ -443,31 +453,28 @@ export function useComposerVoice({
 
     const token = Symbol()
     handoffRef.current = token
+    const start = retainVoiceAction(
+      voiceActionHost,
+      (held, read: null | VoiceLiveStatus) => beginConversation(read, held ?? {}),
+      () => handoffRef.current === token && !callAgainBlockedRef.current
+    )
     void refreshVoiceLiveStatus(owner)
       .catch(() => null)
       .then(read => {
-        if (handoffRef.current !== token) {
-          return
-        }
+        start(read)
 
-        handoffRef.current = null
-
-        if (!callAgainBlockedRef.current && sameVoiceLiveOwner(owner, voiceOwnerRef.current)) {
-          beginConversation(read, owner)
+        if (handoffRef.current === token) {
+          handoffRef.current = null
         }
       })
-  }, [beginConversation])
+  }, [beginConversation, voiceActionHost])
 
-  // "Call again" on a retained end notice: only for the agent whose call ended, and only while
-  // this composer still shows that agent.
-  const callAgain = useMemo(
-    () =>
-      forOwner(voiceOwner, () => {
-        if (!callAgainBlockedRef.current) {
-          activateConversation()
-        }
-      }),
-    [activateConversation, voiceOwner]
+  // "Call again" on a retained end notice: made each render, so the notice holds the agent its
+  // call ended on.
+  const callAgain = retainVoiceAction(
+    voiceActionHost,
+    () => activateConversation(),
+    () => !callAgainBlockedRef.current
   )
 
   const chainedConversation = useVoiceConversation({
@@ -521,7 +528,7 @@ export function useComposerVoice({
       ...(voiceLiveOwnerKeysEditable(owner) && {
         action: {
           label: t.notifications.actions.openKeys,
-          onClick: forOwner(owner, () => requestRoute(engineKeyRoute(refused)))
+          onClick: retainVoiceAction(voiceActionHost, () => requestRoute(engineKeyRoute(refused)), voiceLiveOwnerKeysEditable)
         }
       }),
       detail: error instanceof Error ? error.message : undefined,
@@ -562,8 +569,8 @@ export function useComposerVoice({
     const action = hasKey
       ? {
           label: t.notifications.voice.useApiKey(LIVE_ENGINE_VENDOR[refused]),
-          onClick: forOwner(owner, () => {
-            void setLiveEngineAuth(refused, 'api_key', owner).catch(err =>
+          onClick: retainVoiceAction(voiceActionHost, held => {
+            void setLiveEngineAuth(refused, 'api_key', held).catch(err =>
               notifyError(err, t.composer.voiceEngineChangeFailed)
             )
           })
@@ -571,7 +578,11 @@ export function useComposerVoice({
       : voiceLiveOwnerKeysEditable(owner)
         ? {
             label: t.notifications.actions.openKeys,
-            onClick: forOwner(owner, () => requestRoute(engineKeyRoute(refused)))
+            onClick: retainVoiceAction(
+              voiceActionHost,
+              () => requestRoute(engineKeyRoute(refused)),
+              voiceLiveOwnerKeysEditable
+            )
           }
         : undefined
     notify({

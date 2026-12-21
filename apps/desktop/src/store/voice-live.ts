@@ -19,7 +19,13 @@ import { clearLiveGrants } from '@/lib/voice-live-grant'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { activeGatewayConnectionId, activeGatewayProfileKey, requestGatewayForAgent } from '@/store/gateway'
 import { $desktopOnboarding, startManualProviderOAuth } from '@/store/onboarding'
-import { $voiceLiveOwnerStatuses, retainedVoiceLiveOwners, voiceLiveOwnerKey } from '@/store/voice-live-owners'
+import {
+  $voiceLiveOwnerStatuses,
+  retainedVoiceLiveOwners,
+  voiceLiveOwnerGeneration,
+  voiceLiveOwnerKey,
+  voiceLiveOwnerRetained
+} from '@/store/voice-live-owners'
 
 /**
  * `voice.voice_chat_mode` as the backend resolves it (`auto` → the first live
@@ -37,7 +43,7 @@ let writeEpoch = 0
 // One in-flight read per status slot (an owner's entry, or the ambient route).
 // Only the slot's newest flight publishes: a switch away and back (A → B → A)
 // or a write strands the older read instead of letting it land last.
-const inflight = new Map<string, { epoch: number; promise: Promise<null | VoiceLiveStatus> }>()
+const inflight = new Map<string, { epoch: number; generation: number; promise: Promise<null | VoiceLiveStatus> }>()
 
 function ambientSlot(): string {
   return `ambient:${backendScopeKey(activeGatewayConnectionId(), activeGatewayProfileKey())}`
@@ -61,13 +67,16 @@ export async function refreshVoiceLiveStatus(owner?: null | OwnerScope): Promise
   const ownerKey = voiceLiveOwnerKey(owner)
   const slot = statusSlot(owner)
   const current = inflight.get(slot)
+  // An owner entry released by its last composer strands its reads: a remount must not join one.
+  const generation = ownerKey ? voiceLiveOwnerGeneration(ownerKey) : 0
 
-  if (current?.epoch === writeEpoch) {
+  if (current?.epoch === writeEpoch && current.generation === generation) {
     return current.promise
   }
 
   const flight = {
     epoch: writeEpoch,
+    generation,
     // Fresh, not joined onto a GET already in flight: that one may predate a write or a sign-in.
     promise: fetchVoiceLiveStatus(ownerKey ? { connectionId: owner?.connectionId, profile: owner?.profile } : undefined, {
       fresh: true
@@ -77,7 +86,10 @@ export async function refreshVoiceLiveStatus(owner?: null | OwnerScope): Promise
         // newer read of its slot, nor the ambient status of another route.
         if (inflight.get(slot) === flight) {
           if (ownerKey) {
-            $voiceLiveOwnerStatuses.set({ ...$voiceLiveOwnerStatuses.get(), [ownerKey]: status })
+            // Only for an owner a mounted composer still shows, in the generation the read began.
+            if (voiceLiveOwnerRetained(ownerKey) && voiceLiveOwnerGeneration(ownerKey) === generation) {
+              $voiceLiveOwnerStatuses.set({ ...$voiceLiveOwnerStatuses.get(), [ownerKey]: status })
+            }
           } else if (ambientSlot() === slot) {
             $voiceLiveStatus.set(status)
           }

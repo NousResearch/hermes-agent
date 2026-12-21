@@ -83,10 +83,13 @@ hermes mcp add plane --url https://mcp.plane.so/http/api-key/mcp \
   --header 'Authorization: Bearer <token>' --header 'X-Workspace-slug: my-workspace'
 ```
 
-A credential header (`Authorization`, `X-API-Key`-style, `Cookie`) keeps its value in
+A credential header (`Authorization`, `Cookie`, or any name containing `api-key`,
+`token`, `secret`, `password` or `auth`, such as `X-Acme-API-Key`) keeps its value in
 `~/.hermes/.env` as `MCP_<NAME>_<HEADER>` with only a `${VAR}` reference in
 `config.yaml`; any other header is saved as given. Giving `Authorization` here
-skips the bearer-token prompt.
+skips the bearer-token prompt. Adding a credential header also sets
+`strict_redirect_headers: true` on the server, so the configured headers are
+dropped when the server redirects to another origin.
 
 If the server cannot be reached, Hermes offers to save it disabled so you can
 fix the problem and run `hermes mcp test <name>` later. Start a new session,

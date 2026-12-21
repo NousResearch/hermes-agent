@@ -542,6 +542,9 @@ class MemoryStore:
 
         An earlier queued removal can free space before this write is approved.
         """
+        if verb in ("add", "replace") and content and (error := _scan_memory_content(content)):
+            return _error(error, "scan_blocked")
+
         def _resolve(entries, limit):
             matched = None
             if verb != "add":

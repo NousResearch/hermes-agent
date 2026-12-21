@@ -143,7 +143,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const busy = useStore(view.$busy)
   const previews = useSessionSlice($previewStatusBySession, sessionId)
   const controlEntry = useSessionValue($sessionControlBySession, displaySessionId)
-  const goalOwnerKey = useGoalDialogOwner(storedSessionId, actionSessionId).ownerKey
+  const goalOwnerKey = useGoalDialogOwner(storedSessionId, actionSessionId, binding.ownerRouteKey).ownerKey
 
   const surfaceId = useComposerSurfaceId()
   const scrollSessionId = sessionId ?? surfaceId
@@ -377,7 +377,11 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   return (
     <>
       {/* Above the transient goal card: its dialogs stay open while the runtime is unbound. */}
-      <GoalDialogsHost runtimeId={actionSessionId} storedSessionId={storedSessionId} />
+      <GoalDialogsHost
+        ownerRouteKey={binding.ownerRouteKey}
+        runtimeId={actionSessionId}
+        storedSessionId={storedSessionId}
+      />
       <StatusTray
         outputs={previewRows.length > 0}
         scrolledUp={scrolledUp}

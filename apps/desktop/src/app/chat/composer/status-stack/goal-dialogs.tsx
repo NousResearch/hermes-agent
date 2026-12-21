@@ -48,6 +48,8 @@ import { useSessionValue } from './session-control-utils'
 type Ctrl = ReturnType<typeof useI18n>['t']['statusStack']['control']
 
 interface GoalDialogsHostProps {
+  /** `useStatusBinding().ownerRouteKey`: the routed owner of this pane's chat. */
+  ownerRouteKey?: string
   /** The chat's live runtime, null while a reconnect or cold resume has it unbound. */
   runtimeId: null | string
   /** The selected chat's stored id: stable across that gap. */
@@ -80,12 +82,19 @@ function ownerRows(sessions: readonly SessionInfo[], scope: string): SessionInfo
  * never waits on a runtime, so it holds still through a reconnect. The lineage root resolves from this
  * owner's rows only, and a root once learned stays, so a row leaving the list moves nothing.
  */
-export function useGoalDialogOwner(storedSessionId: null | string, runtimeId: null | string): GoalDialogOwner {
+export function useGoalDialogOwner(
+  storedSessionId: null | string,
+  runtimeId: null | string,
+  ownerRouteKey = ''
+): GoalDialogOwner {
   const scope = useComposerScope()
   const activeProfile = useStore($activeGatewayProfile)
   useAmbientOwnerConnectionId() // re-key when the window's machine changes
-  const connectionId = scope.connectionId ?? null
-  const profile = scope.profile ?? activeProfile
+  // The chat's routed owner (a pop-out visit's explicit profile, not the window pin) when the route
+  // names one; else the surface's scope, else the window's own machine and profile.
+  const [routeConnection, routeProfile] = ownerRouteKey ? (JSON.parse(ownerRouteKey) as [string, string]) : []
+  const connectionId = scope.connectionId ?? routeConnection ?? null
+  const profile = scope.profile ?? routeProfile ?? activeProfile
   const ownerScope = sessionOwnerKey({ connection_id: connectionId ?? undefined, id: '', profile }, '')
 
   const resolved = useStoreSelector($sessions, sessions =>
@@ -361,9 +370,9 @@ async function commitGoalDialog(runtimeId: string, owner: () => null | string, o
  * and only an explicit Save, after a fresh read of the reconnected owner shows the same goal round,
  * writes anything. A fresh read showing the goal cleared or finished takes its dialogs with it.
  */
-export function GoalDialogsHost({ runtimeId, storedSessionId }: GoalDialogsHostProps) {
+export function GoalDialogsHost({ ownerRouteKey, runtimeId, storedSessionId }: GoalDialogsHostProps) {
   const { t } = useI18n()
-  const owner = useGoalDialogOwner(storedSessionId, runtimeId)
+  const owner = useGoalDialogOwner(storedSessionId, runtimeId, ownerRouteKey)
   const ownerRef = useRef(owner.ownerKey)
   ownerRef.current = owner.ownerKey
   const { ownerKey } = owner

@@ -55,6 +55,8 @@ export function durableStatusTarget(
 interface StatusBinding {
   actionSessionId: null | string
   displaySessionId: null | string
+  /** `JSON.stringify([connectionId, profile])` of the routed owner, or '' when the route names none. */
+  ownerRouteKey: string
   durableId: null | string
   previewTodos: boolean
   storedBound: boolean
@@ -179,10 +181,18 @@ export function useStatusBinding(sessionId: null | string): StatusBinding {
     Boolean(!bound && id && hasActiveGoal(id))
   )
   const displaySessionId = previewTodos || previewGoal ? id : actionSessionId
+  // The owner this pane's chat is routed to (a pop-out visit's explicit profile wins over the
+  // window pin); goal dialogs key and route on it. Kept as a string so the selector stays stable.
+  const ownerRouteKey = useStoresSelector([$sessions, $sessionResumeRequest, $resumeVisit], () => {
+    const owner = routedId ? statusRouteOwner(routedId, search, bound ? sessionId : null) : null
+
+    return owner ? JSON.stringify([owner.connectionId, owner.profile]) : ''
+  })
 
   return {
     actionSessionId,
     displaySessionId,
+    ownerRouteKey,
     durableId,
     previewTodos,
     storedBound: sameStoredConversation,

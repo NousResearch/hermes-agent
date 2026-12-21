@@ -208,9 +208,10 @@ export async function setLiveEngineAuth(
 async function writeVoiceConfig(key: string, value: string, owner?: null | OwnerScope): Promise<null | VoiceLiveStatus> {
   // The profile rides in the params too: on a backend shared by several
   // profiles an unscoped write edits its launch profile.
+  // An owner without a connection is on the active one: the same gateway its status was read from.
   const ownerProfile = owner?.profile?.trim()
   const profile = ownerProfile || activeGatewayProfileKey()
-  const connectionId = ownerProfile ? owner?.connectionId?.trim() || null : null
+  const connectionId = ownerProfile ? owner?.connectionId?.trim() || activeGatewayConnectionId() : null
   const params = { key, profile, value }
   await (connectionId
     ? requestGatewayForAgent(connectionId, profile, 'config.set', params)

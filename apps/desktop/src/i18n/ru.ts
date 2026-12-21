@@ -361,7 +361,7 @@ export const ruOverrides = {
       'composer.reasoningUp': 'Повысить уровень размышлений',
       'composer.reasoningDown': 'Понизить уровень размышлений',
       'view.toggleSidebar': 'Показать / скрыть панель сеансов',
-      'view.toggleRightSidebar': 'Показать / скрыть браузер файлов',
+      'view.toggleRightSidebar': 'Показать / скрыть правую панель',
       'view.toggleReview': 'Показать / скрыть панель ревью',
       'view.toggleStatusbar': 'Показать / скрыть строку состояния',
       'view.toggleTabStrip': 'Показать / скрыть вкладки',
@@ -659,6 +659,9 @@ export const ruOverrides = {
       backdropDesc: 'Блёклый силуэт позади диалога.',
       edgeHoverRevealTitle: 'Показывать скрытые боковые панели при наведении на край',
       edgeHoverRevealDesc: 'Наведение на край окна выдвигает скрытую боковую панель или панель файлов. Если выключено, они остаются закрытыми до нажатия кнопки или сочетания клавиш.',
+      composerAutopredictTitle: 'Автоподсказки в поле ввода',
+      composerAutopredictDesc:
+        'Показывать при вводе призрачные дополнения из прошлых запросов и подсказки для следующего сообщения.',
       userBubbleTitle: 'Пузырь сообщения',
       userBubbleDesc: 'Насколько прозрачны ваши сообщения. 0 — сплошная заливка, 100 — остаётся только контур.',
       textDirectionTitle: 'Направление текста',
@@ -746,6 +749,7 @@ export const ruOverrides = {
     },
     fieldLabels: defineFieldCopy({
       'voice.voiceChatMode': 'Тип звонка',
+      'voice.gptLive.model': 'Модель GPT-Live',
       'voice.gptLive.voice': 'Голос GPT-Live',
       'voice.gptLive.instructions': 'Персона GPT-Live',
       'voice.clientDirect': 'Обращаться к голосовым провайдерам напрямую',
@@ -953,6 +957,8 @@ export const ruOverrides = {
         'Показывает текст, пока вы говорите (OpenAI, xAI, ElevenLabs). При любой ошибке используется запись.',
       'voice.gptLive.instructions':
         'Дополнительные предложения для персоны живого голоса (тон, темп, язык). Hermes сохраняет свой системный промпт.',
+      'voice.gptLive.model':
+        'Живая голосовая модель OpenAI. Оставьте пустым, чтобы использовать gpt-live-1.2 на кредитах Nous и gpt-live-1.1 с ключом API OpenAI; вход через ChatGPT всегда использует собственную модель. gpt-live-1 устарела.',
       'voice.gptLive.voice': 'Голос для режима GPT-Live. Можно указать ID собственного голоса.',
       'voice.voiceChatMode':
         '«Авто» выбирает первый живой голос ниже, который может запуститься (GPT-Live, затем Grok Voice, затем Gemini Live), иначе — цепочку. Цепочка превращает вашу речь в текст для Hermes, а ответ зачитывает через провайдеров ниже. GPT-Live, Grok Voice и Gemini Live разговаривают через одну живую голосовую модель, которая передаёт настоящие задачи Hermes. GPT-Live работает по входу ChatGPT или по API-ключу OpenAI ($0.05 в минуту за голосовой слой), Grok Voice — по входу SuperGrok / X Premium+ или по API-ключу xAI, Gemini Live — по API-ключу Gemini; аккаунты ниже определяют, что использует каждый. ElevenLabs Realtime включается только вручную: он использует ваш API-ключ ElevenLabs и кредиты плана ($0.08 в минуту плюс токены модели).',
@@ -1394,6 +1400,7 @@ export const ruOverrides = {
         'Hermes не установлен на удалённой машине. Установите его там (curl -fsSL https://hermes-agent.nousresearch.com/install.sh | sh) или задайте путь к Hermes.',
       sshErrPlatform:
         'Неподдерживаемая удалённая платформа. SSH-режим Hermes Desktop поддерживает удалённые хосты Linux, macOS и Windows.',
+      sshRetryPaused: (seconds: number) => `Повторная попытка приостановлена на ${seconds} с.`,
       sshErrTimeout: 'SSH-соединение истекло. Хост может быть недоступен или «спит».',
       sshErrUpdateRequired: 'Перед подключением через SSH обновите Hermes на удалённой машине.',
       sshErrInteractiveAuth:
@@ -1402,6 +1409,11 @@ export const ruOverrides = {
     },
     // Edit saved item. Other vault strings: overlay-gaps.json.
     vault: {
+      sources: {
+        unlockedDesc:
+          'Остаётся разблокированным, пока вы не нажмёте «Заблокировать» или Hermes не завершит работу. Задачи по расписанию и чаты сохраняют доступ. Интерактивные сеансы 1Password могут истечь раньше.',
+        lock: 'Заблокировать'
+      },
       editAction: 'Изменить сохранённый элемент',
       editTitle: 'Изменить сохранённый элемент',
       editDescription:
@@ -1559,9 +1571,28 @@ export const ruOverrides = {
       clearDirFailed: 'Не удалось очистить папку по умолчанию'
     },
     backup: {
-      restoreUnknown:
-        'Не удалось выяснить, завершилось ли восстановление. Агент остаётся зарезервированным. «Проверить снова» запрашивает статус, не запуская восстановление заново.',
       sourceChanged: 'Адрес источника изменился или его не удалось проверить. Начните заново, чтобы подтвердить источник перед переносом.',
+      allowAccessTitle: 'Разрешить доступ к вашим машинам Hermes Cloud',
+      allowAccessHelp: 'Вы уже вошли в Nous Portal. Один раз разрешите этому Hermes открывать ваши машины Hermes Cloud, и они появятся здесь.',
+      allowAccess: 'Разрешить доступ к вашим машинам Hermes Cloud',
+      machinesNotListed: 'Пока не удалось получить список ваших облачных машин.',
+      newAgentTitle: 'Новая облачная машина',
+      pitchTitle: 'Зачем переходить в Hermes Cloud?',
+      pitchPoints: [
+        'Всегда на связи: ваши агенты работают, отвечают и выполняют рутины, даже когда этот компьютер спит или выключен.',
+        'Удобно в мобильном приложении: общайтесь с теми же агентами, вместе с историей, со своего телефона.',
+        'Одни и те же агенты везде: компьютер, веб и телефон обращаются к одному месту.',
+        'Компьютер остаётся как есть: агенты копируются, а не переносятся отсюда.'
+      ],
+      agentsTitle: 'Агенты для копирования',
+      collision: (cloud, name) => `На ${cloud} уже есть агент с именем ${name}. Выберите для этого новое имя.`,
+      invalidName: 'Используйте строчные буквы, цифры, - и _ (не «default»).',
+      duplicateName: 'Это имя уже выбрано для другого агента.',
+      renameLabel: agent => `Новое имя для ${agent}`,
+      copyAgents: (count, cloud) => `Скопировать агентов (${count}) на ${cloud}`,
+      doneAgents: (count, cloud) => `Агенты (${count}) теперь на ${cloud}, рядом с теми, что там уже были.`,
+      signInsAgain: (providers, cloud) => `Войдите снова на ${cloud} в ${providers}: данные входа никогда не покидают этот компьютер.`,
+      notAdded: (name, error) => `Не добавлен: ${name}. ${error}`,
       unavailableHere:
         'Недоступно для этого агента: его настройки хранятся в удалённой конфигурации, а не в файле настроек на его машине, а резервная копия и перенос копируют этот файл.'
     },
@@ -2843,8 +2874,6 @@ export const ruOverrides = {
       statusNeedsInput: 'Нужен ввод',
       statusDelegatingSimple: count => `${count} в работе`,
       statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'субагент' : 'субагентов'}`,
-      statusBackgroundSimple: 'Выполняется',
-      statusBackgroundAdvanced: 'Фоновая задача',
       popoverWorkingSimple: count => `Пишет ответ · ${count} ${count === 1 ? 'задача' : 'задач'} в работе`,
       popoverWorkingAdvanced: count => `Пишет ответ · ${count} ${count === 1 ? 'субагент' : 'субагентов'} в работе`,
       popoverDelegatingSimple: count => `Завершается · осталось ${count}`,
@@ -2900,6 +2929,7 @@ export const ruOverrides = {
     placeholderStarting: 'Запуск Hermes...',
     placeholderReconnecting: 'Переподключение к Hermes…',
     placeholderFollowUp: 'Отправить продолжение',
+    useSuggestion: 'Использовать подсказку',
     browseAllSessions: 'Все сеансы…',
     newSessionPlaceholders: [
       'Что будем делать?',
@@ -3098,6 +3128,15 @@ export const ruOverrides = {
     queueSend: 'Отправить',
     queueDelete: 'Удалить',
     queueLostNote: 'Ход потерян при перезапуске',
+    workerChecking: 'Проверяем предыдущий запуск',
+    workerPaused: 'Чат приостановлен. Предыдущая задача, возможно, ещё выполняется.',
+    workerStillPaused: 'Чат всё ещё на паузе. Предыдущая задача, возможно, ещё выполняется.',
+    workerCheckAgain: 'Проверить снова',
+    workerInspect: 'Посмотреть ход работы',
+    workerLeavePaused: 'Оставить на паузе',
+    workerCheckFailed: 'Не удалось проверить предыдущий запуск. Чат остаётся на паузе.',
+    workerNoProgress: 'Пока нет сохранённых данных.',
+    workerReadFailed: 'Не удалось прочитать сохранённые данные.',
     restoreImageDraft: 'Восстановить черновик с изображением',
     queueCancelFailed: 'Не удалось удалить ход из очереди',
     queueLostDiscard: 'Отбросить',
@@ -3180,6 +3219,9 @@ export const ruOverrides = {
       goalDoneTurns: turns => `${turns} ходов`,
       goalTurn: turn => `Ход ${turn}`,
       goalActions: 'Действия с целью',
+      copyGoal: 'Копировать цель',
+      editGoal: 'Изменить цель',
+      stopGoal: 'Остановить цель',
       viewDetails: 'Подробнее',
       addCriterion: 'Добавить критерий',
       addCriterionDialogTitle: 'Добавить критерий',
@@ -3937,6 +3979,7 @@ export const ruOverrides = {
     zoneMenuLabel: title => `Параметры зоны для ${title}`,
     lastTabKeptTitle: 'Последняя вкладка остаётся',
     resizePanes: 'Изменить размер панелей',
+    closePane: 'Закрыть панель и сохранить вкладки',
     lastTabKeptBody:
       'В этой зоне нужна хотя бы одна видимая вкладка. Сначала покажите другую вкладку или сверните всю боковую панель.',
     toggleStripTab: title => `Переключить вкладку ${title}`,
@@ -4060,6 +4103,11 @@ export const ruOverrides = {
       moreActions: 'Ещё действия',
       branchNewChat: 'Ветка в новый чат',
       react: 'Реакция',
+      reply: 'Ответить',
+      replyingTo: author => `Ответ: ${author}`,
+      replyTargetUser: 'Вы',
+      replyTargetAgent: 'Hermes',
+      cancelReply: 'Отменить ответ',
       dismissError: 'Скрыть ошибку',
       ...ruErrorCard,
       filesChanged: count => `${count} ${RU_PLURAL(count, 'файл изменён', 'файла изменено', 'файлов изменено')}`,
@@ -4301,8 +4349,8 @@ export const ruOverrides = {
     promptFailed: 'Промпт не удался',
     providerCredentialRequired: 'Добавьте учётные данные провайдера перед отправкой первого сообщения.',
     emptySlashCommand: 'пустая слэш-команда',
-    steerAttachmentsIgnoredBody:
-      'Направление не может содержать вложения; используйте /queue или отправьте после завершения хода.',
+    slashCommandIgnoredTitle: 'Вложения не отправлены',
+    slashCommandIgnoredBody: 'Эта команда не отправила вложения. Они остались в черновике.',
     desktopCommands: 'Команды desktop',
     skillCommandsAvailable: count =>
       `${count} ${RU_NOUN(count, 'команда навыка', 'команды навыка', 'команд навыка')} доступно.`,
@@ -4322,10 +4370,15 @@ export const ruOverrides = {
     sttCheckFailed: 'Не удалось проверить, включено ли распознавание речи для этого агента. Попробуйте ещё раз.',
     stopFailed: 'Остановка не удалась',
     stopRetry: 'Повторить',
+    stopHoldNotStored: 'Остановлено, но паузу очереди не удалось сохранить: после перезапуска Hermes сообщения из очереди будут отправлены.',
     regenerateFailed: 'Повторная генерация не удалась',
     editFailed: 'Изменение не удалось',
     editTurnUnavailable: 'Этого хода больше нет в истории сервера (возможно, он был сжат).',
     resumeFailed: 'Возобновление не удалось',
+    machineUnreachable: machine => (machine ? `Нет связи с ${machine}` : 'Нет связи с машиной'),
+    chatUpdatesPaused: 'Обновления и отправка приостановлены',
+    chatReconnecting: 'Переподключение этого чата…',
+    sessionReconnectFailed: 'Не удалось переподключиться к этому сеансу',
     resumeStrandedTitle: 'Не удалось загрузить этот сеанс',
     resumeStrandedBody:
       'Соединение с этим сеансом оборвалось, и автоматические повторные попытки исчерпаны. Проверьте, что шлюз работает, и попробуйте снова.',

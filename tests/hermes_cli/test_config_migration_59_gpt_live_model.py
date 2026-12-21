@@ -35,22 +35,22 @@ def _migrate(home, model):
 
 def test_a_fresh_home_never_calls_the_model_this_migration_retires(tmp_path):
     """The migration drops the old default, so the default it falls back to must not be it."""
-    from hermes_cli.config import DEFAULT_CONFIG
+    from speech.voice import live
 
     (tmp_path / "config.yaml").write_text("voice:\n  voice_chat_mode: gpt-live\n", encoding="utf-8")
-    assert _session_model(tmp_path) == DEFAULT_CONFIG["voice"]["gpt_live"]["model"] != "gpt-live-1"
+    assert _session_model(tmp_path) == live.DEFAULT_LIVE_MODEL != "gpt-live-1"
 
 
 def test_the_saved_old_default_follows_the_current_model(tmp_path):
-    from hermes_cli.config import DEFAULT_CONFIG
+    from speech.voice import live
 
     home = tmp_path / "seeded"
     section = _migrate(home, "gpt-live-1")
     assert "model" not in section and section["voice"] == "cedar"
-    assert _session_model(home) == DEFAULT_CONFIG["voice"]["gpt_live"]["model"]
+    assert _session_model(home) == live.DEFAULT_LIVE_MODEL
 
 
-@pytest.mark.parametrize("model", ["gpt-live-1.1", "my-azure-live-deployment"])
+@pytest.mark.parametrize("model", ["gpt-live-1.2", "my-azure-live-deployment"])
 def test_a_model_the_user_picked_survives(tmp_path, model):
     home = tmp_path / "pinned"
     assert _migrate(home, model)["model"] == model

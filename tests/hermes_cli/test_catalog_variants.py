@@ -27,6 +27,12 @@ def budget(vram_gib: float, ram_gib: float = 64) -> HardwareBudget:
 _MAKER_COMPRESSED = {
     "nemotron-3.5-bolt-74b-a9b": "NVIDIA ships Bolt only as its own 2-bit compression of Super",
 }
+# A 3-bit build for a memory tier where no Q4-class build of the model fits at the floor
+# window, admitted once agent evaluations ran that build. It ranks below every Q4 entry.
+_TESTED_BELOW_Q4 = {
+    "inkling-2-mini": "the smallest Q4-class build is 14.65 GiB; the hardware vendor's agent "
+                      "evaluations ran UD-IQ3_XXS on 16 GB",
+}
 
 
 def test_every_entry_ships_exactly_one_q4_build():
@@ -34,14 +40,16 @@ def test_every_entry_ships_exactly_one_q4_build():
     ships it, XL elsewhere, and the 4-bit IQ4_XS where a vendor recipe
     sized the build to a memory class) — the quant class current engines
     optimize for. Nothing below 4-bit ships, except a maker's own
-    compression listed above. Validation status is explicit per variant in
+    compression or a tested build for a tier no Q4 build fits, both listed
+    above. Validation status is explicit per variant in
     catalog.json; unvalidated builds are permitted (day-0 entries) and
     surface as unbadged rows in the pane."""
     for entry in CATALOG:
         assert len(entry.variants) == 1, (
             f"{entry.id}: {len(entry.variants)} variants — expected exactly one")
         build = entry.variants[0]
-        assert entry.id in _MAKER_COMPRESSED or build.quant.startswith(("UD-Q4", "Q4", "UD-IQ4", "IQ4")), (
+        below_q4 = entry.id in _MAKER_COMPRESSED or entry.id in _TESTED_BELOW_Q4
+        assert below_q4 or build.quant.startswith(("UD-Q4", "Q4", "UD-IQ4", "IQ4")), (
             f"{entry.id}: ships {build.quant}, not a Q4-class build")
         for asset in entry.download_files(build):
             assert asset.size_bytes > 0, f"{entry.id}: no size on {asset.path}"
@@ -151,8 +159,7 @@ def test_catalog_and_preset_agree_on_identical_model_facts(tmp_path, monkeypatch
     from types import SimpleNamespace
 
     from hermes_cli.local_runtime import bootstrap, catalog, presets
-    from hermes_cli.local_runtime.context_policy import (
-        RUNTIME_OVERHEAD_BYTES, posture_profile, ub_logits_bytes)
+    from hermes_cli.local_runtime.context_policy import posture_profile, ub_logits_bytes
     from hermes_cli.local_runtime.estimator import ctx_bytes
     from hermes_cli.web_routers.local_models import _catalog_row
 
@@ -183,11 +190,10 @@ def test_catalog_and_preset_agree_on_identical_model_facts(tmp_path, monkeypatch
                 assert row["start_window"] == preset.window
                 assert row["spilled"] == preset.spilled
                 mtp = entry.mtp_capable
-                overhead = (RUNTIME_OVERHEAD_BYTES + entry.companion_bytes
-                            + ub_logits_bytes(profile.n_vocab, mtp_capable=mtp,
-                                              mtp_prefill=preset.keys.get("ubatch-size") == "2048" and mtp))
-                posture = posture_profile(profile, mtp_capable=mtp,
-                                          mtp_prefill=preset.keys.get("ubatch-size") == "2048" and mtp)
+                prefill = preset.keys.get("ubatch-size") == "2048"
+                overhead = (entry.runtime_overhead + entry.companion_bytes
+                            + ub_logits_bytes(profile.n_vocab, mtp_capable=mtp, prefill=prefill))
+                posture = posture_profile(profile, mtp_capable=mtp, prefill=prefill)
                 need = profile.weights_bytes + ctx_bytes(posture, preset.window) + overhead
                 assert preset.spilled == (need > machine.usable_vram_bytes)
                 assert need <= machine.usable_vram_bytes + machine.ram_available_bytes

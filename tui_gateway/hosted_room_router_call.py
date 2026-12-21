@@ -57,6 +57,28 @@ def _recent_messages(
              "text": str(event["payload"].get("text") or "")} for event in rows[-router.ROUTER_RECENT_MESSAGES:]]
 
 
+def _router_handles(room: Mapping[str, Any], homes: Mapping[str, Path]) -> dict[str, str]:
+    """Primary handles plus unambiguous local aliases (e.g. ``@hermes`` / ``@default`` for a renamed default)."""
+    from gateway.hosted_room_discussion import DiscussionValidationError, validate_roster
+
+    raw_members = room.get("members") or ()
+    handles = {str(m["handle"]).casefold(): str(m["member_id"]) for m in raw_members}
+    try:
+        validated = validate_roster(list(raw_members), local_profiles=tuple(homes))
+    except DiscussionValidationError:
+        return handles
+    alias_owners: dict[str, list[str]] = {}
+    for member in validated:
+        for alias in member.aliases:
+            key = alias.casefold()
+            if key not in handles:
+                alias_owners.setdefault(key, []).append(member.member_id)
+    for key, owners in alias_owners.items():
+        if len(owners) == 1:
+            handles[key] = owners[0]
+    return handles
+
+
 def ask_router(*, root: Path, store: Persistence, placement: HostedPlacement, room: Mapping[str, Any],
                discussion: Mapping[str, Any], context: Mapping[str, str],
                homes: Mapping[str, Path]) -> tuple[str, ...] | None:
@@ -71,7 +93,7 @@ def ask_router(*, root: Path, store: Persistence, placement: HostedPlacement, ro
         roster=_member_roster(room, homes), recent=_recent_messages(store, placement, room, int(discussion["seq"])),
         message=str(payload.get("text") or ""),
         attachments=[str(item.get("name") or "file") for item in payload.get("attachments") or ()])
-    handles = {str(m["handle"]).casefold(): str(m["member_id"]) for m in room.get("members") or ()}
+    handles = _router_handles(room, homes)
     try:
         with _profile_runtime_scope(root):
             response = call_llm(

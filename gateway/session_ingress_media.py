@@ -41,6 +41,11 @@ _lease_scope = ContextVar('native_media_lease_scope', default=None)
 # release began. Its held set is read in a write that ends before its unlinks, so an admission
 # committed in between is only seen through its lease.
 _releases = {}
+# Unadmitted captures (``/steer``, side agents, ``/review``/``/refine`` files): no admission row holds
+# them, and their consumer can outlive the request (a background reviewer), so each path is held
+# against every release until main's media age passes (path -> expiry). ``sweep_settled_media``'s
+# orphan pass collects them once that age passes and nothing names them.
+_holds = {}
 
 
 def _touch(path):
@@ -88,6 +93,28 @@ def drop_capture_lease(paths=None, *, scope=None):
             _leases[path] -= 1
             if _leases[path] <= 0:
                 del _leases[path]
+
+
+def hold_unadmitted_media(paths, *, now=None):
+    """Hold *paths* (captured inside the caller's ``capture_lease``, which must still be open) against
+    every release for ``MEDIA_CACHE_MAX_AGE_HOURS``: no admission will ever hold them, but an agent
+    reads them after the capture lease ends. Taken under the lease lock before that lease drops, so a
+    concurrent release never sees them unheld."""
+    import time
+    from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
+    now = time.time() if now is None else now
+    expiry = now + MEDIA_CACHE_MAX_AGE_HOURS * 3600
+    with _lease_lock:
+        for path in [path for path, until in _holds.items() if until <= now]:
+            del _holds[path]
+        for path in paths:
+            _holds[str(path)] = max(_holds.get(str(path), 0), expiry)
+            _touch(str(path))
+
+
+def _held_unadmitted(path):
+    import time
+    return _holds.get(path, 0) > time.time()
 
 
 async def abandon_capture(scope):
@@ -522,7 +549,37 @@ def sweep_settled_media(store, *, now=None):
                     stale[reference['path']] = reference
             except OSError:
                 continue
-    return release_unheld_media(store, list(stale.values()), retain_history=False) if stale else 0
+    released = release_unheld_media(store, list(stale.values()), retain_history=False) if stale else 0
+    return released + _sweep_unadmitted_media(store, cutoff, settled=stale)
+
+
+def _sweep_unadmitted_media(store, cutoff, *, settled):
+    """Aged retained files no settled admission lists (an unadmitted ``/steer``/side/command capture,
+    or a capture whose admission never committed): released only when no live admission, transcript
+    row, lease or hold names them, so hosted documents and anything a transcript still tells an agent
+    to open stay. API images keep their own collector. Enumerates the ACTIVE home's media root, so a
+    store of another profile collects nothing (``collect_unheld_api_images``)."""
+    from hermes_constants import get_hermes_home
+    if store.scope.profile_dir != get_hermes_home().resolve():
+        return 0
+    root = native_inputs_store()
+    orphans = []
+    try:
+        # Compare before enumeration: resolving first would silently adopt another profile's tree.
+        if root.resolve() != root:
+            return 0
+        for path in (root.glob('*/*') if root.is_dir() else ()):
+            if (str(path) in settled or not _SHA256_NAME.fullmatch(path.parent.name)
+                    or _API_IMAGE_NAME.fullmatch(path.name)):
+                continue
+            try:
+                if path.stat(follow_symlinks=False).st_mtime < cutoff:
+                    orphans.append({'path': str(path), 'sha256': path.parent.name})
+            except OSError:
+                continue
+    except OSError:
+        return 0
+    return release_unheld_media(store, orphans) if orphans else 0
 
 
 def collect_unheld_api_images(store):
@@ -569,6 +626,7 @@ def _unlink_unheld(references, held, identities, touched):
         try:
             with _lease_lock:
                 if (reference['path'] in _leases or reference['path'] in touched
+                        or _held_unadmitted(reference['path'])
                         or path.parent.resolve() != path.parent
                         or _file_identity(path) in identities):
                     continue

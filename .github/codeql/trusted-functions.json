@@ -17,7 +17,7 @@
       "file": "hermes_constants.py",
       "name": "PROFILE_ID_RE",
       "trusted_for": "Anchored pattern with no path separator or dot; the check get_profile_dir relies on.",
-      "sha256": "d43a1bbd8d09b52912eb58badb916063d62e8d996ec011321fecf399ea51f067"
+      "sha256": "ebdeaa460d29ab52d439ccb8a8a28b309840423e2ae880db54e435593dfdaf13"
     },
     {
       "file": "hermes_cli/profiles.py",

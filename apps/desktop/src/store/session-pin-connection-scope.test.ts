@@ -18,7 +18,7 @@ vi.mock('@/hermes', () => ({
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $sessions, setConnection } from '@/store/session'
+import { $connection, $sessions, setConnection } from '@/store/session'
 
 import { resetSessionPinMirror, watchSessionPins } from './session-pin-sync'
 
@@ -186,6 +186,19 @@ describe('desktop pin list is connection-scoped, not profile-scoped', () => {
     } finally {
       $activeGatewayProfile.set('default')
     }
+  })
+
+  it('does not push the bare list while a new connection is published but not yet rescoped', async () => {
+    // setConnection publishes $connection before rescopeConnectionScopedStores
+    // repoints the connection-scoped stores. A reconcile that lands in that gap
+    // would read $pinnedSessionIds still holding the previous scope's list and
+    // push it to the new gateway, re-pinning chats unpinned there.
+    $connection.set(remote('default', 'https://other-gw.example'))
+    $sessions.set([row('stale-pin', { pinned: false, profile: 'default' })])
+    $pinnedSessionIds.set(['stale-pin'])
+    await flush()
+
+    expect(patch).not.toHaveBeenCalledWith('stale-pin', true, expect.anything())
   })
 })
 

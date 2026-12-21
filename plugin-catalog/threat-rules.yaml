@@ -1,0 +1,24 @@
+name: threat-rules
+title: Threat Rules
+repo: https://github.com/1nc0gn30/hermes-threat-rules
+sha: 5f237376c7e02a43f79458966fefd438afcbd949
+description: "Offline YARA/YARA-X (with strict modifier, module-import, and reserved-keyword lints) and Sigma (with structured MITRE ATT&CK tactic/technique extraction) threat-detection rule validator, deterministic SIEM query translator (Splunk SPL, Microsoft Sentinel KQL, Elastic Lucene, grep), budgeted structured log event evaluator with unseen-field blind-spot reporting, and opt-in passive post_tool_call IOC watch observer with /threat-rules slash command (status, stats, targets, help; 4 tools, 1 hook, 1 skill; stdlib-only, offline). Disclosure — Offline. Event evaluation may start a short-lived local Python regex worker. The agent can request redacted matched event snapshots. Optional monitoring checks tool arguments and results against a local watchlist; matches.json stores counts plus the last 50 matches with times, tool names, keyword labels and up to 160 characters of redacted preview. Redaction may miss sensitive text."
+maintainer: 1nc0gn30
+tier: community
+category: tools
+requires_hermes: ">=0.23.2"
+docs_url: https://github.com/1nc0gn30/hermes-threat-rules#readme
+image: https://raw.githubusercontent.com/1nc0gn30/hermes-threat-rules/5f237376c7e02a43f79458966fefd438afcbd949/docs/banner.png
+version: "1.2.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - threat_validate_yara
+    - threat_validate_sigma
+    - threat_sigma_translate
+    - threat_eval_events
+  provides_hooks:
+    - post_tool_call
+  provides_middleware: []
+  requires_env: []

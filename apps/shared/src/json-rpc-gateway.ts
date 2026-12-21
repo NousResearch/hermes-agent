@@ -262,6 +262,7 @@ export class JsonRpcGatewayClient {
   /** Bounds the wait for the ready frame on a generation armed for the fold. */
   private deferredReplayTimer: ReturnType<typeof setTimeout> | null = null
   private readonly stateHandlers = new Set<(state: ConnectionState) => void>()
+  private readonly capabilityHandlers = new Set<() => void>()
   private readonly options: Required<
     Omit<GatewayClientOptions, 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest' | 'socketFactory'>
   > &
@@ -273,6 +274,19 @@ export class JsonRpcGatewayClient {
    */
   protected isDesktopLocal(): boolean {
     return false
+  }
+
+  /** Synchronously known client identity included in `client.hello.capabilities`; none by default. */
+  protected clientIdentitySync(): CanonicalClientIdentity | null {
+    const identity = this.clientIdentity()
+
+    if (identity && typeof (identity as PromiseLike<unknown>).then === 'function') {
+      void Promise.resolve(identity).catch(() => undefined)
+
+      return null
+    }
+
+    return identity as CanonicalClientIdentity | null
   }
 
   /** Which client this is, announced once per connection on its first `gateway.ready` (`JsonRpcRequestChannelOptions.clientIdentity`); none by default. */
@@ -324,6 +338,11 @@ export class JsonRpcGatewayClient {
         onResult: result => this.applyHelloFold(result),
         onUnsupported: () => this.fanOutDeferredReplay(),
         timeoutMs: REPLAY_REQUEST_TIMEOUT_MS
+      },
+      onCapabilitiesChange: () => {
+        for (const handler of this.capabilityHandlers) {
+          handler()
+        }
       },
       onEvent: event => this.handleEvent(event),
       onHeartbeatFailure: error => this.invalidate(error.message),
@@ -620,6 +639,13 @@ export class JsonRpcGatewayClient {
     return this.channel.onRequest(handler)
   }
 
+  /** Notify when `clientActivity` or `clientActivityConnection` flips to `true` after a handshake answer. */
+  onCapabilitiesChange(handler: () => void): () => void {
+    this.capabilityHandlers.add(handler)
+
+    return () => this.capabilityHandlers.delete(handler)
+  }
+
   onState(handler: (state: ConnectionState) => void): () => void {
     this.stateHandlers.add(handler)
     handler(this.state)
@@ -885,8 +911,10 @@ export class JsonRpcGatewayClient {
       }
     }
 
+    const client = this.clientIdentitySync()
+
     return {
-      capabilities: { server_requests: true },
+      capabilities: { server_requests: true, ...(client ? { client } : {}) },
       watermarks,
       ...(this.replayEpoch ? { replay_epoch: this.replayEpoch } : {}),
       ...(Object.keys(epochs).length > 0 ? { session_epochs: epochs } : {}),

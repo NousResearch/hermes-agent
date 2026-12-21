@@ -165,7 +165,7 @@ def _managed(tmp_path, monkeypatch, text):
     scope = {'profile_id': str(tmp_path), 'session_id': 'sid', 'execution_id': 'x', 'generation': 1,
              'pid': 1, 'birth': 0, 'secret': 's', 'epoch': 1}
 
-    async def _tracked(_authority, write):
+    async def _tracked(_authority, write, *_args, **_kwargs):
         return scope if not sent else None
 
     monkeypatch.setattr(managed, '_worker_env', lambda authority: None)

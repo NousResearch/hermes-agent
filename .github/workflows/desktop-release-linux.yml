@@ -157,7 +157,7 @@ jobs:
           persist-credentials: false
 
       # The bootstrap scripts need Python >= 3.11; PM probes run node (libatomic)
-      # and cua-driver (X11, xkbcommon) while staging the payload. Preparation's
+      # and cua-driver (X11, XTest, xkbcommon) while staging the payload. Preparation's
       # native probe starts the downloaded Electron, which loads GTK, NSS, GBM
       # and ALSA even as node; 24.04 renamed ALSA's package libasound2t64.
       # Warm-cache runs take 0.4-4.3 min; x64 rebuilds its userland image on a cold cache, which
@@ -173,7 +173,7 @@ jobs:
           apt-get update -qq -o Acquire::Retries=5
           apt-get install -o Acquire::Retries=5 -y -qq --no-install-recommends \
             ca-certificates git build-essential rustc cmake file xz-utils zstd \
-            libatomic1 libx11-dev libxi-dev libxkbcommon0 \
+            libatomic1 libx11-dev libxi-dev libxtst6 libxkbcommon0 \
             libgtk-3-0 libnss3 libgbm1 "$ALSA_PACKAGE" "$BOOTSTRAP_PYTHON"
           ln -sf "/usr/bin/$BOOTSTRAP_PYTHON" /usr/local/bin/python3
           ln -sf "/usr/bin/$BOOTSTRAP_PYTHON" /usr/local/bin/python

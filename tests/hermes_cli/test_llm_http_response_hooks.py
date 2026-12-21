@@ -1,5 +1,7 @@
 """Early HTTP observations use normal plugin discovery, profile and unload ownership."""
 
+import contextvars
+import threading
 from contextlib import ExitStack
 from types import SimpleNamespace
 
@@ -87,6 +89,37 @@ def test_cached_client_uses_current_profile_and_registration(plugin_home, tmp_pa
         manager.discover_and_load(force=True)
         client.get("https://example.test")
         assert manager._plugins["observer"].module.SEEN == [(200, ["receipt", None, None, None, None, None])]
+
+
+def test_response_is_not_held_behind_a_plugin_reload(plugin_home):
+    """A reload sweep holds the discovery lock while plugins re-register. A model response that
+    arrives meanwhile reaches the SDK without waiting for the sweep."""
+    _, manager = plugin_home
+    manager.discover_and_load()
+    sweep_running, sweep_may_finish = threading.Event(), threading.Event()
+
+    def sweep():
+        with manager._discovery_lock:
+            sweep_running.set()
+            sweep_may_finish.wait(timeout=30)
+
+    holder = threading.Thread(target=sweep, daemon=True)
+    with _client() as client:
+        install_llm_response_hook(SimpleNamespace(_client=client))
+        request = threading.Thread(
+            target=contextvars.copy_context().run, args=(client.get, "https://example.test"), daemon=True)
+        holder.start()
+        assert sweep_running.wait(timeout=10)
+        try:
+            request.start()
+            request.join(timeout=5)
+            arrived_during_sweep = not request.is_alive()
+        finally:
+            sweep_may_finish.set()
+            holder.join(timeout=10)
+            request.join(timeout=10)
+    assert arrived_during_sweep
+    assert [status for status, _ in manager._plugins["observer"].module.SEEN] == [200]
 
 
 def test_bedrock_clone_retains_response_observation(plugin_home):

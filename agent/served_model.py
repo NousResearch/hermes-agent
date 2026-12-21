@@ -39,7 +39,7 @@ def _notify_response(response: httpx.Response) -> None:
     from hermes_cli import plugins
 
     try:
-        plugins.discover_plugins()
+        # has_hook discovers lazily and takes no lock once plugins are loaded, so a reload never holds a response.
         if plugins.has_hook("llm_http_response"):
             plugins.invoke_hook("llm_http_response", **_response_metadata(response))
     except Exception as exc:  # health: allow BLE001 -- optional observers must not alter SDK response handling

@@ -593,8 +593,6 @@ class GatewayTurnPersistenceMixin:
         from gateway.response_filters import persisted_user_metadata_for_event
         display_metadata = {**({"gateway_input_owner": prepared.persistence_owner} if prepared.persistence_owner else {}),
                             **persisted_user_metadata_for_event(event)}
-        from session_rules.display_kinds import declare_user_presentation
-        display_metadata = declare_user_presentation(prepared.persist_user_display_kind, display_metadata)
         if display_metadata:
             _user_entry["display_metadata"] = display_metadata
         if getattr(event, "message_id", None):

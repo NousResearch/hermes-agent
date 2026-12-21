@@ -27,9 +27,11 @@ def notice_presentation(metadata: dict | None = None) -> dict:
     return {**(metadata or {}), PRESENTATION_KEY: NOTICE_PRESENTATION}
 
 
-def declare_user_presentation(display_kind: str | None, metadata: dict | None) -> dict | None:
+def declare_user_presentation(display_kind: object, metadata: object) -> object:
     """A prompt row's metadata with its presentation declared: a row no producer typed is a person's
     words. A producer's own declaration, or a producer kind, is left as it is."""
-    if display_kind or (metadata or {}).get(PRESENTATION_KEY) in (NOTICE_PRESENTATION, USER_PRESENTATION):
+    if display_kind or (metadata is not None and not isinstance(metadata, dict)):
+        return metadata
+    if (metadata or {}).get(PRESENTATION_KEY) in (NOTICE_PRESENTATION, USER_PRESENTATION):
         return metadata
     return {**(metadata or {}), PRESENTATION_KEY: USER_PRESENTATION}

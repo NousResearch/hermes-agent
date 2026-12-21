@@ -147,7 +147,7 @@ _DIFF_GUARDS = {
 _CHECKS = (*_GUARDS, *_DIFF_GUARDS, "ruff", "health")
 # Run whole even in the changed scope: they judge a diff themselves (ty narrows its own head scan
 # with --changed), or reading the whole tree costs less than deciding what to skip.
-_WHOLE_IN_CHANGED_SCOPE = frozenset({"blob-size", "ty", "health", "case-collisions", "profile-archives"})
+_WHOLE_IN_CHANGED_SCOPE = frozenset({*_DIFF_GUARDS, "health", "case-collisions", "profile-archives"})
 
 
 @dataclass

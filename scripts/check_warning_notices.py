@@ -26,12 +26,25 @@ import io
 import json
 import re
 import subprocess
+import sys
 import tokenize
 from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+if __name__ == '__main__':
+    sys.path.insert(0, str(ROOT))
+
+from scripts.code_health import gitio
+
+
+def _default_base(root: Path, head: str | None) -> str:
+    # An index snapshot is a tree: derive its merge base from HEAD, but scan the tree itself.
+    tip = gitio.commit_or_none(root, head) if head else None
+    return gitio.default_base(root, tip or 'HEAD')
+
+
 FIX_HINT = ('Use emit_warning / warning_text, DiagnosticText / present_notification, or gate the reply '
             'with warning_notifications_enabled(event.source.platform); for a requested result use '
             '# warning-policy: requested-outcome <reason>.')
@@ -433,7 +446,7 @@ def diff_findings(root: Path, base: str, head: str | None) -> list[Finding]:
 
 def main(argv: list[str] | None = None, *, root: Path = ROOT) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--base', default='origin/main')
+    parser.add_argument('--base', help='base revision (default: merge base with origin/main or main)')
     parser.add_argument('--head', default=None, help='head ref (default: working tree)')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--files', nargs='+', help='scan whole files instead of a diff')
@@ -447,8 +460,9 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT) -> int:
             findings = [f for rel in paths if lint_path(rel)
                         for f in scan_text(rel, reader(rel) or '', reader=reader)]
         else:
-            findings = diff_findings(root, args.base, args.head)
-    except (OSError, SyntaxError, subprocess.SubprocessError) as exc:
+            base = args.base if args.base is not None else _default_base(root, args.head)
+            findings = diff_findings(root, base, args.head)
+    except (OSError, SyntaxError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f'warning-policy: scan failed: {exc}')
         return 2
     if args.json:

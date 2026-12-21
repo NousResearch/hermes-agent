@@ -152,7 +152,7 @@ def test_constant_only_diff_cannot_hide_behind_an_unchanged_importer(tmp_path):
 def test_git_diff_clean_then_new_warning_fails(tmp_path, capsys):
     def git(*args):
         return subprocess.run(['git', *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
-    git('init')
+    git('init', '-b', 'main')
     git('config', 'user.email', 'guard@example.invalid')
     git('config', 'user.name', 'Guard Fixture')
     path = tmp_path / 'gateway' / 'example.py'
@@ -163,6 +163,13 @@ def test_git_diff_clean_then_new_warning_fails(tmp_path, capsys):
     assert guard.main(['--base', 'HEAD', '--head', 'HEAD'], root=tmp_path) == 0
     path.write_text('def reply():\n    return "⚠️ failed"\n', encoding='utf-8')
     assert guard.main(['--base', 'HEAD'], root=tmp_path) == 1
+    # A local pre-commit hook passes a tree, not a commit, and may have no remote.
+    assert guard.main(['--head', git('write-tree').strip()], root=tmp_path) == 0
+    git('add', 'gateway/example.py')
+    staged = git('write-tree').strip()
+    path.write_text('def reply():\n    return "hello"\n', encoding='utf-8')
+    assert guard.main(['--head', staged], root=tmp_path) == 1
+    assert guard.main(['--base', 'missing', '--head', staged], root=tmp_path) == 2
     output = capsys.readouterr().out
     assert 'gateway/example.py:2' in output
     assert 'emit_warning' in output

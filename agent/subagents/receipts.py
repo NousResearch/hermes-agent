@@ -164,12 +164,15 @@ def _paired(messages: list[Any]) -> list[dict[str, Any]]:
     Calls wait in order under their durable uid and under their provider id (an id repeated inside one response
     shares both, and its results arrive in call order). A result row answers the oldest open call under its uid; a
     uid this transcript has never seen, or no uid, falls back to the provider id. A row whose uid is known but has
-    no open call left is a replay and answers nothing. A call left without a result keeps ``_UNANSWERED``.
+    no open call left is a replay and answers nothing. Results follow their own assistant row, so a new assistant
+    row closes every call still open: a call left without a result keeps ``_UNANSWERED`` and can never take a later
+    turn's result for a reused id.
     """
     from agent.message_metadata import TOOL_CALL_UID
     from session_rules.turns import TOOL_CALL_UIDS, ordered_tool_call_uids
 
     waiting: dict[tuple[str, str], deque[dict[str, Any]]] = {}
+    seen_uids: set[str] = set()
     records: list[dict[str, Any]] = []
 
     def oldest_open(kind: str, key: Any) -> dict[str, Any] | None:
@@ -182,8 +185,11 @@ def _paired(messages: list[Any]) -> list[dict[str, Any]]:
         if not isinstance(msg, dict):
             continue
         if msg.get("role") == "assistant":
+            waiting.clear()
             calls = [c for c in msg.get("tool_calls") or [] if isinstance(c, dict)]
             for call, uid in zip(calls, ordered_tool_call_uids(calls, msg.get(TOOL_CALL_UIDS))):
+                if isinstance(uid, str) and uid:
+                    seen_uids.add(uid)
                 fn = call.get("function") if isinstance(call.get("function"), dict) else {}
                 record = {"at": index, "name": str(fn.get("name") or ""), "args": _json(fn.get("arguments")) or {}, "result": _UNANSWERED}
                 records.append(record)
@@ -192,8 +198,7 @@ def _paired(messages: list[Any]) -> list[dict[str, Any]]:
                         waiting.setdefault((kind, key), deque()).append(record)
         elif msg.get("role") == "tool":
             uid = msg.get(TOOL_CALL_UID)
-            known_uid = isinstance(uid, str) and ("uid", uid) in waiting
-            record = oldest_open("uid", uid) if known_uid else oldest_open("id", msg.get("tool_call_id"))
+            record = oldest_open("uid", uid) if isinstance(uid, str) and uid in seen_uids else oldest_open("id", msg.get("tool_call_id"))
             if record is not None:
                 record.update(at=index, result=_json(msg.get("content")))
     return sorted(records, key=lambda r: r["at"])

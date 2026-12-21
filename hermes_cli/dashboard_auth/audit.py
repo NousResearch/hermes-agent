@@ -100,17 +100,21 @@ def audit_log(event: AuditEvent, **fields: Any) -> None:
     (``_MAX_BYTES`` with ``_BACKUP_COUNT`` backups). Write failures are logged at WARNING
     but never raise — auth must not fail because the audit logger broke."""
     try:
-        entry = {
-            "ts": _dt.datetime.now(_dt.UTC).isoformat(),
-            "event": event.value,
-            **{k: _bounded_value(v) for k, v in fields.items() if k not in _REDACTED_FIELDS}}
-        line = json.dumps(entry, separators=(",", ":")) + "\n"
-        line_bytes = line.encode("utf-8")
-        path = _resolve_log_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with _write_lock:
-            _rotate_if_needed(path, len(line_bytes))
-            with open(path, "ab") as f:
-                f.write(line_bytes)
-    except Exception as e:
+        append_audit_line(_resolve_log_path(), event.value, fields)
+    except Exception as e:  # health: allow BLE001 -- auth must not fail because the audit log broke (unchanged)
         _log.warning("dashboard-auth audit log write failed: %s", e)
+
+
+def append_audit_line(path: Path, event: str, fields: dict[str, Any]) -> None:
+    """Append one ``{"ts", "event", **fields}`` JSON line to *path* with the same redaction, bounds
+    and rotation as the dashboard-auth log. Raises on a failed write; callers decide whether to."""
+    entry = {
+        "ts": _dt.datetime.now(_dt.UTC).isoformat(),
+        "event": event,
+        **{k: _bounded_value(v) for k, v in fields.items() if k not in _REDACTED_FIELDS}}
+    line_bytes = (json.dumps(entry, separators=(",", ":")) + "\n").encode("utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _write_lock:
+        _rotate_if_needed(path, len(line_bytes))
+        with open(path, "ab") as f:
+            f.write(line_bytes)

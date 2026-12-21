@@ -64,7 +64,7 @@ def test_foreign_writer_yields_local_mutex_before_retry(tmp_path, monkeypatch):
         assert child.exitcode == 0
         pending.result(timeout=5)
         assert calls == [10000]
-        assert waits and all(high <= 0.025 for _, high in waits)
+        assert waits and set(waits) == {db._WAL_BEGIN_RETRY_S}
         assert db.get_meta("phase") == "after"
 
 
@@ -107,3 +107,20 @@ def test_failed_restore_preserves_begin_error_and_discards_writer(tmp_path, busy
         db.set_meta("reuse", "fresh")
         assert db.get_meta("reuse") == "fresh"
         assert db._conn is not conn
+
+
+def test_restore_interrupt_wins_over_busy_begin():
+    class InterruptedRestore(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql == "BEGIN IMMEDIATE":
+                raise sqlite3.OperationalError("database is locked")
+            if sql == "PRAGMA busy_timeout=1000":
+                raise KeyboardInterrupt
+            return super().execute(sql, *args)
+
+    with closing(sqlite3.connect(":memory:", timeout=1, factory=InterruptedRestore)) as conn:
+        holder = SimpleNamespace(_wal_active=True, _close_writer_locked=conn.close)
+        with pytest.raises(KeyboardInterrupt):
+            WriteAttempt().begin(holder, conn, 0)
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            conn.execute("SELECT 1")

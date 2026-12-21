@@ -959,10 +959,8 @@ class StoreHolder:
             )
 
     def _reopen_after_close_locked(self, context: str = "write") -> sqlite3.Connection:
-        """Reopen the writer after ``close()`` raced a live caller (a teardown owner
-        set ``_conn = None`` while a worker still had a transcript flush to land).
-        Loud (WARNING) and bounded (only after an explicit close()). Caller holds
-        ``self._lock``. No _init_schema: no DDL races with siblings during teardown."""
+        """Reopen after teardown or a failed writer cleanup. Caller holds ``self._lock``.
+        No _init_schema: no DDL races with siblings during teardown."""
         if self.read_only:
             raise sqlite3.ProgrammingError(
                 f"SessionDB for {self.db_path} was closed (read-only handle); "
@@ -977,10 +975,13 @@ class StoreHolder:
                 "after close(). "
             )
         self._halt_if_db_generation_changed()
-        logger.warning(
-            "state.db connection for %s was closed while a %s was still in "
-            "flight — reopening (teardown/worker race, #94736)", self.db_path, context,
-        )
+        if self._read_conns_closed:
+            logger.warning(
+                "state.db connection for %s was closed while a %s was still in "
+                "flight — reopening (teardown/worker race, #94736)", self.db_path, context,
+            )
+        else:
+            logger.warning("Reopening discarded state.db writer for %s (%s)", self.db_path, context)
         try:
             conn = self._open_writer_conn()
             self._conn = conn
@@ -1440,7 +1441,7 @@ class StoreHolder:
 
     def _sleep_before_write_retry(self, deadline: float, patience_s: float, *, wal_begin: bool = False) -> bool:
         """Sleep one jitter interval if the budget allows; True = retry, False = deadline passed. Small
-        jitter for the first _WRITE_RETRY_SLOW_AFTER_S, then slow; never overshoots the deadline."""
+        jitter for sliced WAL acquisition; other retries slow down after _WRITE_RETRY_SLOW_AFTER_S."""
         now = time.monotonic()
         if now >= deadline:
             return False

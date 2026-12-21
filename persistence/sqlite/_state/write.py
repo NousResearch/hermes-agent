@@ -260,11 +260,19 @@ class WriteAttempt:
         finally:
             try:
                 conn.execute(f"PRAGMA busy_timeout={previous}")
-            except BaseException:
-                # Never reuse the shortened policy. Close under the same mutex, using
-                # the normal WAL generation guards. Preserve a pending BEGIN error.
-                holder._close_writer_locked()
-                if not failed:
+            except BaseException as restore_error:
+                # Guarded close fences a lost WAL generation before attempting capture.
+                # Capture failure must propagate and retain the handle for close() to retry.
+                try:
+                    if conn.in_transaction:
+                        conn.rollback()
+                except sqlite3.Error:
+                    logger.warning("Rollback failed while discarding state.db writer", exc_info=True)
+                finally:
+                    holder._close_writer_locked()
+                # Only a SQLite restore error yields to a pending BEGIN failure, never
+                # an interrupt or shutdown request.
+                if not failed or not isinstance(restore_error, sqlite3.Error):
                     raise
 
 

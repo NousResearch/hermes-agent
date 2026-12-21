@@ -1,4 +1,4 @@
-"""tests/conftest.py::_shut_down_pools_started_since: shut runner pools, never process singletons.
+"""tests/_fixtures/turn_pool_teardown.py::_shut_down_pools_started_since: shut runner pools, never process singletons.
 
 Self-contained: each test snapshots threads, starts its own pools, and calls the helper the
 autouse ``_shut_down_leaked_turn_executors`` teardown calls.
@@ -9,7 +9,7 @@ import threading
 import pytest
 
 from gateway.turn_executor import _UnboundedThreadExecutor
-from tests.conftest import LeakedTurnPoolWedgedWarning, _shut_down_pools_started_since
+from tests._fixtures.turn_pool_teardown import LeakedTurnPoolWedgedWarning, _shut_down_pools_started_since
 
 
 def test_teardown_shuts_a_runner_pool_and_leaves_a_singleton_pool_usable():

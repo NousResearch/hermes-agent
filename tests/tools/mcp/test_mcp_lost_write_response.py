@@ -332,6 +332,67 @@ def test_stdio_counts_the_loop_timeout_or_the_sdks_closure_after_dispatch() -> N
     assert handlers._answer_lost(_McpError("Connection closed", -32000), unsent) is False
 
 
+
+STDIO_RETRY = [
+    # (retry attempt, write, uncertain, error text): the child was dead before dispatch, then respawned
+    ("hang", True, True, "sent again after a recovery"),  # the loop's timeout after the write went out
+    ("closed", True, True, "sent again after a recovery"),  # the SDK's closure: the child's output ended
+    ("server-32000", True, False, "Validation failed"),  # the server's own answer
+    ("pre-send", True, False, "after respawning the stdio subprocess"),  # never dispatched
+    ("hang", False, False, "after respawning the stdio subprocess"),  # reads keep the ordinary failure
+    ("died-in-flight", True, True, "lost its stdio subprocess after the tool call began"),
+    ("died-again", True, False, "exited again immediately"),
+]
+
+
+@pytest.mark.parametrize(("retry", "write", "uncertain", "text"), STDIO_RETRY)
+def test_a_write_retried_after_a_stdio_respawn_is_uncertain_when_its_answer_is_lost(
+        monkeypatch, strikes, retry, write, uncertain, text) -> None:
+    """The respawn retry is a final attempt like any other: a write the new child took and never answered
+    is ``outcome_uncertain``; the child's own exits and a retry that never went out keep their errors."""
+    from tools.mcp.policy import _StdioChildExited, _never_reached_server
+
+    sent: list[str] = []
+    attempts = iter([None, retry])
+
+    async def _call_tool(*_a, **_k):
+        sent.append("tools/call")
+        kind = "dead" if len(sent) == 1 else retry
+        if kind == "dead":
+            raise _StdioChildExited("child exited before the call", in_flight=False)
+        if kind == "hang":
+            await asyncio.Event().wait()
+        raise {"closed": _McpError("Connection closed", -32000), "server-32000": SERVER_SAYS,
+               "died-in-flight": _StdioChildExited("exited mid-call", in_flight=True),
+               "died-again": _StdioChildExited("exited again", in_flight=False)}[kind]
+
+    def _admission(_server):
+        if next(attempts) == "pre-send":
+            raise RuntimeError("admission refused before dispatch")
+
+    server = SimpleNamespace(name="stdio", _is_http=lambda: False)
+    safety = handlers.RetrySafety.UNSAFE_NO_REPLAY if write else handlers.RetrySafety.SAFE_READ_ONLY
+    monkeypatch.setattr(handlers, "classify_retry_safety", lambda *_a, exc=None, **_k: (
+        handlers.RetrySafety.PRE_DISPATCH if exc is not None and _never_reached_server(exc) else safety))
+    monkeypatch.setattr(handlers, "_trust_gate_check", lambda *a, **k: None)
+    monkeypatch.setattr(handlers, "_check_circuit_breaker", lambda name: None)
+    monkeypatch.setattr(handlers, "_acquire_call_server", lambda name, timeout: (server, None))
+    monkeypatch.setattr(handlers, "_tool_call_scope", _noop)
+    monkeypatch.setattr(handlers, "_track_inflight_rpc", _noop)
+    monkeypatch.setattr(handlers, "_check_call_admission", _admission)
+    monkeypatch.setattr(handlers, "_call_tool_racing_stdio_death", _call_tool)
+    monkeypatch.setattr(handlers, "_lookup_reconnectable_server", lambda *_a, **_k: server)
+    monkeypatch.setattr(handlers, "_mcp_loop_running", lambda: True)
+    monkeypatch.setattr(handlers._loop, "_signal_reconnect_and_wait", lambda *_a, **_k: True)
+    monkeypatch.setattr(handlers, "_run_admitted",
+                        lambda name, srv, call, timeout: asyncio.run(asyncio.wait_for(call(), 0.3)))
+
+    payload = json.loads(handlers._make_tool_handler("stdio", "write_item", 5.0)({}))
+    assert bool(payload.get("outcome_uncertain")) is uncertain, payload
+    assert text in payload["error"], payload
+    assert sent == ["tools/call"] * (1 if retry == "pre-send" else 2)  # one retry, never a third send
+    assert strikes == ["stdio"]
+
 RESULT = b'event: message\ndata: {"jsonrpc":"2.0","id":3,"result":{"content":[]}}\n\n'
 
 

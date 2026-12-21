@@ -162,9 +162,11 @@ def _lookup_reconnectable_server(server_name: str, require_loop: bool = False):
 @dataclass(frozen=True)
 class _FinalAttempt:
     """A recoverer's answer when its retry raised: stop recovering and report THIS attempt's failure,
-    whose exception and recorded HTTP rejection belong together (the first attempt's may be another kind)."""
+    whose exception and recorded HTTP rejection belong together (the first attempt's may be another kind).
+    ``message`` replaces the generic failure text when the outcome is not uncertain."""
 
     exc: BaseException
+    message: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -406,7 +408,9 @@ def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry
         return _strike(server_name, _STDIO_DIED_AGAIN_MSG.format(s=server_name))
     except Exception as retry_exc:
         logger.warning("MCP %s/%s retry after stdio respawn failed: %s", server_name, op_description, retry_exc)
-        return _strike(server_name, _sanitize_error(
+        # ``_dispatch`` decides this attempt like any final one: a write the respawned child took and
+        # never answered (the loop's timeout, the SDK's closure) is uncertain; anything else keeps this text.
+        return _FinalAttempt(retry_exc, _sanitize_error(
             f"MCP call failed after respawning the stdio subprocess for '{server_name}': "
             f"{type(retry_exc).__name__}: {_exc_str(retry_exc)}"))
 
@@ -493,6 +497,7 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
         return tool_error("MCP call interrupted: user sent a new message")
     except Exception as exc:
         final = exc  # the failure reported: the last attempt's (each attempt resets ``rejections``)
+        final_message = None
         for recover in recoverers:
             recovered = recover(server_name, exc, call_once, op)
             if isinstance(recovered, _FinalAttempt):
@@ -500,6 +505,7 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
                 # recoverer would re-send a call the server refused (403, 429) or, for a write, report it
                 # as an uncertain outcome.
                 final = recovered.exc
+                final_message = recovered.message
                 break
             if recovered is not None:
                 return recovered
@@ -518,7 +524,8 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
         # The final attempt's recorded status rides as data, whatever body shape the server sent (an
         # opaque -32603 or a parsed JSON-RPC error), so a caller can class it (an auth or access refusal
         # is not an outage) without reading the text; the text keeps the opaque-only detail rule.
-        return tool_error(_mcp_call_failed_message(final, rejection), **({"http_status": status} if status else {}))
+        return tool_error(final_message or _mcp_call_failed_message(final, rejection),
+                          **({"http_status": status} if status else {}))
 
 
 @asynccontextmanager

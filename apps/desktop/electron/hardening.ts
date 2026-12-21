@@ -976,12 +976,45 @@ async function resolveReadableFileForIpc(
     automatic?: boolean
     blockSensitive?: boolean
     maxBytes?: number
+    workspaceRoot?: string
   } = {}
 ) {
   const purpose = String(options.purpose || 'File read')
   const resolvedPath = resolveRequestedPathForIpc(filePath, { baseDir: options.baseDir, purpose })
 
-  return validateReadableResolvedPathForIpc(resolvedPath, options)
+  const file = await validateReadableResolvedPathForIpc(resolvedPath, options)
+
+  if (options.workspaceRoot !== undefined) {
+    const root = await fs.promises.realpath(resolveRequestedPathForIpc(options.workspaceRoot, { purpose }))
+    if (!file.realPath.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) {
+      throw ipcPathError('EACCES', 'Text preview is outside the workspace.')
+    }
+  }
+
+  return file
+}
+
+export async function openTextPreviewForIpc(filePath: string, workspaceRoot?: string, automatic = false) {
+  const file = await resolveReadableFileForIpc(filePath, {
+    automatic: automatic || workspaceRoot !== undefined,
+    maxBytes: TEXT_PREVIEW_SOURCE_MAX_BYTES,
+    purpose: 'Text preview',
+    workspaceRoot
+  })
+  // Keep the requested name for display, but read the checked file through one handle.
+  const handle = await fs.promises.open(workspaceRoot === undefined ? file.resolvedPath : file.realPath, 'r')
+  try {
+    if (workspaceRoot !== undefined) {
+      const opened = await handle.stat()
+      if (opened.dev !== file.stat.dev || opened.ino !== file.stat.ino) {
+        throw ipcPathError('EACCES', 'Text preview changed while opening.')
+      }
+    }
+    return { ...file, handle }
+  } catch (error) {
+    await handle.close()
+    throw error
+  }
 }
 
 async function readFileDataUrlForIpc(

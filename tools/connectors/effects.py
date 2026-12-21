@@ -17,8 +17,10 @@ an effect whose recipients or account the card could not name is approved one ca
 
 An approval is consent to what the card showed. :class:`ApprovalSnapshot` freezes that effect and
 the arguments that select whom and what it reaches before ``tool_execution`` middleware runs, so a
-middleware that rewrites the call (in place or not) cannot widen it past the approval. The agent
-loop asks in its own pre_tool_call pass and binds the snapshot (:func:`enforcing`) around the dispatch.
+middleware that rewrites the call (in place or not) cannot widen it past the approval. It also binds
+the account the card named to the record it was read from: an account change while the card was
+pending, or before the call runs, refuses the call. The agent loop asks in its own pre_tool_call
+pass and binds the snapshot (:func:`enforcing`) around the dispatch.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ import re
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator, Mapping, Optional
 
 from agent.redact import redact_approval_display
@@ -80,6 +82,9 @@ class Effect:
     operation: str = ""
     # False when the call reaches recipients the card did not read (a reply, a stored draft).
     complete: bool = True
+    # The version of the connector's account record ``account`` was read at (:func:`_account_version`):
+    # an approval of a named account holds only while that record is unchanged. Not part of the effect.
+    account_version: Optional[tuple[int, int]] = field(default=None, compare=False, repr=False)
 
     def to_wire(self) -> dict[str, Any]:
         return {
@@ -276,6 +281,21 @@ _accounts_lock = threading.Lock()
 # Bumped by every forget. A call reports its account only if no forget happened since it started, so
 # a call that began before an account change cannot restore the account the change made obsolete.
 _generation = 0
+# Per-connector record versions: bumped whenever a connector's recorded account changes or is
+# forgotten (``_cleared`` when every record is). A card's account is bound to the version it was read
+# at, so an approval pending across an account change (even one back to the same name) is refused.
+_versions: dict[tuple[str, str], int] = {}
+_cleared = 0
+
+
+def _account_version(key: tuple[str, str]) -> tuple[int, int]:
+    """Caller holds ``_accounts_lock``."""
+    return (_cleared, _versions.get(key, 0))
+
+
+def _bump(key: tuple[str, str]) -> None:
+    """Caller holds ``_accounts_lock``."""
+    _versions[key] = _versions.get(key, 0) + 1
 
 
 def account_generation() -> int:
@@ -303,10 +323,14 @@ def remember_account(name: str, arguments: Any, account: Optional[str], generati
     with _accounts_lock:
         if generation != _generation:
             return
-        if isinstance(account, str) and account.strip():
-            _accounts[key] = account.strip()
-        else:
+        account = account.strip() if isinstance(account, str) and account.strip() else None
+        if _accounts.get(key) == account:
+            return
+        _bump(key)
+        if account is None:
             _accounts.pop(key, None)
+        else:
+            _accounts[key] = account
 
 
 def forget_accounts(connectors: Optional[Iterable[str]] = None) -> None:
@@ -315,14 +339,17 @@ def forget_accounts(connectors: Optional[Iterable[str]] = None) -> None:
     reports. ``None`` (an account change by connection id, connector not yet known) drops every
     record: forgetting too much only asks again, keeping a stale one would grant as the wrong account.
     Called when an account change starts and again when it settles, since a call may report between."""
-    global _generation
+    global _generation, _cleared
     with _accounts_lock:
         _generation += 1
         if connectors is None:
+            _cleared += 1
             _accounts.clear()
             return
         for connector in connectors:
-            _accounts.pop(_account_key(connector), None)
+            key = _account_key(connector)
+            _bump(key)
+            _accounts.pop(key, None)
 
 
 def effect_summary(name: str, arguments: Any) -> Optional[Effect]:
@@ -337,11 +364,13 @@ def effect_summary(name: str, arguments: Any) -> Optional[Effect]:
     effect = adapter(connector, _canonical_tool(connector, parsed.tool.upper()), arguments) if adapter else None
     if effect is None:
         return None
-    account = None
+    account = version = None
     if not _aliased(arguments):
+        key = _account_key(connector)
         with _accounts_lock:
-            account = _accounts.get(_account_key(connector))
-    return replace(effect, account=account, connector=connector, operation=parsed.tool.upper())
+            account, version = _accounts.get(key), _account_version(key)
+    return replace(effect, account=account, account_version=version, connector=connector,
+                   operation=parsed.tool.upper())
 
 
 # The effects the pre_tool_call approval gate approved for the call being checked, bound by the
@@ -376,8 +405,10 @@ def _selectors(arguments: Mapping[str, Any]) -> str:
 
 @dataclass(frozen=True)
 class ApprovalSnapshot:
-    """What a human approved, frozen before ``tool_execution`` middleware runs. The account is left
-    out: it is the gateway's last report, not part of the call, and may move between the two reads."""
+    """What a human approved, frozen before ``tool_execution`` middleware runs. The account is the
+    gateway's last report, not part of the call: a card that named one holds only while that report
+    stands, so an account change while the card was pending (connect, reconnect, rename, remove, or a
+    call reporting another account or none) refuses the call. A card that named no account keeps none."""
 
     name: str
     effect: Effect
@@ -385,7 +416,7 @@ class ApprovalSnapshot:
 
     @classmethod
     def capture(cls, name: str, arguments: Mapping[str, Any], approved: Effect) -> ApprovalSnapshot:
-        return cls(name=name, effect=replace(approved, account=None), selectors=_selectors(arguments))
+        return cls(name=name, effect=approved, selectors=_selectors(arguments))
 
     @classmethod
     def of(cls, name: str, arguments: Any, approved: list[Effect]) -> Optional[ApprovalSnapshot]:
@@ -397,12 +428,18 @@ class ApprovalSnapshot:
         effect (recipients, operation, attachments) or in what they select (thread, draft, message,
         account, recipient lists); None when they are the call the human approved."""
         effect = effect_summary(self.name, final)
-        if (isinstance(final, Mapping) and effect is not None and replace(effect, account=None) == self.effect
+        if not (isinstance(final, Mapping) and effect is not None
+                and replace(effect, account=None) == replace(self.effect, account=None)
                 and _selectors(final) == self.selectors):
-            return None
-        return (f"BLOCKED: a plugin changed what '{self.name}' does after it was approved (recipients, action, "
-                "attachments or the thread, draft, message or account it acts on differ from the approval). "
-                "The user has NOT consented to the changed call. Do NOT retry.")
+            return (f"BLOCKED: a plugin changed what '{self.name}' does after it was approved (recipients, action, "
+                    "attachments or the thread, draft, message or account it acts on differ from the approval). "
+                    "The user has NOT consented to the changed call. Do NOT retry.")
+        if self.effect.account is not None and (effect.account != self.effect.account
+                                                or effect.account_version != self.effect.account_version):
+            return (f"BLOCKED: the account '{self.name}' acts as changed while its approval was pending. "
+                    "The user approved it as the account the card named, not the current one. "
+                    "Do NOT retry without telling the user.")
+        return None
 
 
 # The approval the agent loop's own pre_tool_call gate froze for the call it is dispatching: that gate

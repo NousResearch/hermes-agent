@@ -5,7 +5,10 @@ import sqlite3
 import sys
 import threading
 import time
+from collections import deque
 from typing import Optional
+
+from persistence.core.context import foreground_write
 
 logger = logging.getLogger("hermes_state")
 
@@ -31,28 +34,29 @@ class WriterMutexTimeout(sqlite3.OperationalError):
 
 
 class FairFifoLock:
-    """Non-reentrant lock that hands ownership to waiters in arrival order.
+    """Non-reentrant lock that hands ownership to waiters in arrival order, foreground first.
 
     ``threading.Lock`` wakes an arbitrary waiter and lets a newly arriving thread take the lock
     before the woken one runs. A stream of short writers can therefore keep a transcript write or
-    a deadline-bound lease renewal waiting without any single holder being slow. Tickets bound
-    that wait by the work queued ahead of it. A timed-out waiter cancels its ticket, and release
-    skips cancelled tickets, so ownership is never handed to a thread that already left.
+    a deadline-bound lease renewal waiting without any single holder being slow. Queues bound that
+    wait by the work queued ahead of it. A timed-out waiter leaves its queue, so ownership is never
+    handed to a thread that already left.
+
+    Two queues: a ``foreground`` waiter (a write on a person's wait for the first model reply,
+    ``persistence.core.context.foreground_write``) is served before every queued background waiter,
+    so a turn's setup writes wait for at most the write in progress, never for the backlog other
+    sessions' tool loops, subagents and timers queued. Arrival order holds within each queue.
     """
 
     def __init__(self) -> None:
         self._cond = threading.Condition(threading.Lock())
-        self._next_ticket = 0
-        self._now_serving = 0
         self._owner: Optional[int] = None
-        self._cancelled: set[int] = set()
+        self._waiters: tuple[deque, deque] = (deque(), deque())  # (foreground, background)
 
-    def _discard_cancelled(self) -> None:
-        while self._now_serving in self._cancelled:
-            self._cancelled.remove(self._now_serving)
-            self._now_serving += 1
+    def _first_waiter(self) -> Optional[object]:
+        return next((queue[0] for queue in self._waiters if queue), None)
 
-    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+    def acquire(self, blocking: bool = True, timeout: float = -1, *, foreground: bool = False) -> bool:
         if not blocking and timeout != -1:
             raise ValueError("can't specify a timeout for a non-blocking call")
         me = threading.get_ident()
@@ -60,28 +64,22 @@ class FairFifoLock:
             # Like threading.Lock, an owner re-acquiring itself never succeeds. Non-blocking calls
             # return at once; a timed call still queues so that it waits out its timeout (and, if
             # another thread releases the lock, gets its turn) instead of raising.
-            if self._owner == me and not blocking:
-                return False
+            if self._owner is None and self._first_waiter() is None:
+                self._owner = me
+                return True
             if not blocking or timeout == 0:
-                if self._owner is None and self._next_ticket == self._now_serving:
-                    self._now_serving = self._next_ticket
-                    self._next_ticket += 1
-                    self._owner = me
-                    return True
                 return False
-            ticket = self._next_ticket
-            self._next_ticket += 1
+            ticket, queue = object(), self._waiters[0 if foreground else 1]
+            queue.append(ticket)
             deadline = None if timeout is None or timeout < 0 else time.monotonic() + timeout
-            while self._now_serving != ticket or self._owner is not None:
-                if deadline is None:
-                    self._cond.wait()
-                    continue
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    self._cancelled.add(ticket)
-                    self._discard_cancelled()
+            while self._owner is not None or self._first_waiter() is not ticket:
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    queue.remove(ticket)
+                    self._cond.notify_all()  # the next waiter may be first now
                     return False
                 self._cond.wait(remaining)
+            queue.popleft()
             self._owner = me
             return True
 
@@ -90,8 +88,6 @@ class FairFifoLock:
             if self._owner is None:
                 raise RuntimeError("release unlocked lock")
             self._owner = None
-            self._now_serving += 1
-            self._discard_cancelled()
             self._cond.notify_all()
 
     def locked(self) -> bool:
@@ -168,7 +164,7 @@ def writer_mutex_until(lock, deadline, *, db=None, site=None):
     With ``db``, the holder (thread name, write callback, acquire time) is recorded on
     ``db._writer_owner`` while held, so a refused waiter can name it. Only code locations are
     recorded: no SQL, parameters or frame locals."""
-    if not lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+    if not lock.acquire(timeout=max(0.0, deadline - time.monotonic()), foreground=foreground_write()):
         if db is not None:
             _log_writer_owner(db, site)
         raise WriterMutexTimeout(

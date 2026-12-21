@@ -19,6 +19,8 @@ from collections import OrderedDict
 from contextvars import ContextVar
 from typing import Any, Dict, List, Optional
 
+from persistence.core.context import FOREGROUND_TURN
+
 logger = logging.getLogger(__name__)
 
 # Lowercased upstream headers captured per attempt for post-hoc analysis.
@@ -151,7 +153,9 @@ def api_timing_field(agent: Any) -> str:
 _TURN_HOPS = ("received", "admitted", "claimed", "inbound", "resolved", "session_loaded", "prepared", "worker_start",
               "agent_ready", "prompt_start", "prompt_built", "http_send", "headers", "first_chunk", "first_delta")
 # The turn's trace rides the turn's context (copied into its executor thread); None outside a turn.
-TURN_TRACE: ContextVar[Optional[TurnTrace]] = ContextVar("turn_trace", default=None)
+# It is also the persistence layer's foreground marker: until its first output (``awaiting_reply``)
+# the turn's state.db writes are served ahead of queued background writes.
+TURN_TRACE: ContextVar[Optional[TurnTrace]] = FOREGROUND_TURN
 _parked: OrderedDict[str, TurnTrace] = OrderedDict()  # admission id -> trace, until its turn claims it
 _PARKED_MAX = 512
 
@@ -165,6 +169,11 @@ class TurnTrace:
         self.t0 = time.monotonic() if t0 is None else t0
         self.session_id, self.marks, self.notes, self.logged = session_id, {"received": self.t0}, {}, False
         self.owner: Any = None  # weakref to the agent whose conversation this turn is (bind_turn_trace)
+
+    @property
+    def awaiting_reply(self) -> bool:
+        """True until the turn's first visible output (``note_first_output`` logs the line)."""
+        return not self.logged
 
     def mark(self, hop: str, **notes: Any) -> TurnTrace:
         self.marks.setdefault(hop, time.monotonic())

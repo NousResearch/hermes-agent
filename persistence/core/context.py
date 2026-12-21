@@ -7,10 +7,23 @@ from __future__ import annotations
 
 import os
 import stat
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
-__all__ = ["ProfileScope", "canonical_home_key"]
+__all__ = ["FOREGROUND_TURN", "ProfileScope", "canonical_home_key", "foreground_write"]
+
+#: The turn a person is waiting on for its first model reply (``agent.stream_diag.TurnTrace``, its trace).
+#: Writes made in its context (its admission, its setup, its user message) are foreground: a store serves
+#: them before queued background writes, while the bound object's ``awaiting_reply`` is true. Unset (timers,
+#: token flushes, a turn's tool loop after its first output, subagents) is background.
+FOREGROUND_TURN: ContextVar[Any] = ContextVar("persistence_foreground_turn", default=None)
+
+
+def foreground_write() -> bool:
+    """Whether a write made here sits on a person's wait for a first model reply (``FOREGROUND_TURN``)."""
+    return bool(getattr(FOREGROUND_TURN.get(), "awaiting_reply", False))
 
 #: ``abspath`` -> (``(st_dev, st_ino)`` the path led to, resolved). The change watcher builds scopes for
 #: the same homes every 0.5 s and ``resolve`` stats every component (11 % of an idle Windows gateway,

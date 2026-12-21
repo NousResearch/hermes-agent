@@ -329,7 +329,7 @@ class _CaptureMixin:
         return result.capture
 
     def read_ax(self, *, pid: int, window_id: int, query: str | None = None,
-                since: str | None = None) -> AXRead:
+                since: str | None = None, include_screenshot: bool = False) -> AXRead:
         """Exact-window AX read. Only fresh, complete, token-bearing projections can arm input.
 
         Native diffs invalidate even unchanged tokens and omit unchanged rows. Request a new
@@ -339,7 +339,7 @@ class _CaptureMixin:
         if any(type(i) is not int or i <= 0 for i in (pid, window_id)):
             raise ValueError("AX read requires an exact pid and window_id")
         target = {"pid": pid, "window_id": window_id}
-        args = {**self._gws_args(), **target, "include_screenshot": False}
+        args = {**self._gws_args(), **target, "include_screenshot": include_screenshot}
         if args.get("tree_format") != "elements":
             raise ValueError("Structured AX reads are unavailable")
         for key, value in (("query", query), ("since", since)):

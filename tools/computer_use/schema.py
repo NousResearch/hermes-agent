@@ -201,7 +201,7 @@ def program_schema() -> dict[str, Any]:
             "Held drag([[x,y],...]) and virtual move(x,y) require foreground permission. "
             "live(function*(){click(80,210); yield refresh('Search'); const r=find(/^Search$/); "
             "if(r.length===1) press(r[0].index)}). Each yield runs approved inputs then refreshes ax/tree/find "
-            "in-place. refresh() reads now; refresh(label) waits for exact text or stops. Use fresh rows only. "
+            "in-place. refresh() reads now; refresh(label) requires one exact label in a complete scan. Use fresh rows only. "
             "Max 4 yields, 16 inputs total. Never replay earlier inputs."
         )},
         "delivery_mode": {**props["delivery_mode"], "description": "Foreground for programs, background otherwise."},

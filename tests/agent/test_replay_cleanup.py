@@ -137,6 +137,24 @@ def test_resume_keeps_unknown_action_with_completed_sibling(tmp_path, order, adj
         db.close()
 
 
+@pytest.mark.parametrize("field", ["codex_message_items", "codex_reasoning_items"])
+def test_partial_responses_batch_keeps_sidecars_and_marks_unknown_effect(field):
+    from session_rules.recovery import project_partial_batches
+
+    batch = _assistant_tc("terminal")
+    batch["tool_calls"].append(dict(batch["tool_calls"][0], id="c2"))
+    items = [{"type": "message", "phase": "commentary"}] if field == "codex_message_items" else [{"type": "reasoning"}]
+    batch.update(_db_persisted=True, finish_reason="tool_calls", **{field: items})
+    receipt = dict(_tool("done"), _db_persisted=True)
+    rows, count = project_partial_batches([batch, receipt])
+    assert count == 1 and rows[:2] == [batch, receipt] and rows[0][field] == items
+    assert rows[2]["tool_call_id"] == "c2" and rows[2]["effect_disposition"] == "unknown"
+    assert rows[2]["_projected_orphan"]
+    for history in ([batch], [batch, receipt, dict(receipt, tool_call_id="c2")],
+                    [dict(batch, _db_persisted=False), receipt], [dict(batch, finish_reason="incomplete"), receipt]):
+        assert project_partial_batches(history) == (history, 0)
+
+
 @pytest.mark.parametrize("live", [None, "batch", "receipt"])
 def test_adjacent_assistant_projects_only_persisted_batches(live):
     from session_rules.turns import repair_message_sequence

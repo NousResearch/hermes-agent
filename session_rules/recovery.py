@@ -70,15 +70,16 @@ def ordered_results(calls, results):
 def project_partial_batches(messages: list[dict]) -> tuple[list[dict], int]:
     """Check the original batch before an assistant fold invalidates its persistence stamp."""
     from session_rules.turns import (
-        _DB_PERSISTED_MARKER, _is_codex_interim, tool_call_id_variants, tool_result_id_variants,
+        _DB_PERSISTED_MARKER, tool_call_id_variants, tool_result_id_variants,
     )
 
     projected = []
     repairs = 0
     cursor = 0
     for i, msg in enumerate(messages):
+        # Completed Responses batches can also carry commentary or reasoning items.
         if not (isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get(_DB_PERSISTED_MARKER)
-                and msg.get("tool_calls") and not _is_codex_interim(msg)):
+                and msg.get("tool_calls") and msg.get("finish_reason") != "incomplete"):
             continue
         calls = msg["tool_calls"]
         answered, count = immediate_results(messages, i + 1)

@@ -667,6 +667,58 @@ def test_a_quote_that_is_no_request_for_a_job_goes_to_the_card(monkeypatch, mess
     assert smart.smart_job_review(message, "job") == "escalate"
 
 
+@pytest.mark.parametrize("message, quote", [
+    # The review quotes a fragment that reads as a request; the user's whole clause is not one.
+    ("Do not remind me tomorrow", "remind me tomorrow"),
+    ("Don\u2019t remind me tomorrow", "remind me tomorrow"),
+    ("I watch the news every evening", "watch the news every evening"),
+    ("My schedule tomorrow is packed", "schedule tomorrow"),
+    ("Don\u2019t remind me tomorrow. Remind me Friday at 9.", "remind me tomorrow"),
+])
+def test_a_quote_cut_from_a_clause_that_asks_for_nothing_goes_to_the_card(monkeypatch, message, quote):
+    """The quote only finds the user's clause; the whole clause is judged (independent review of f10783ca)."""
+    from agent import auxiliary_client
+    from approval import smart
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=f'APPROVE "{quote}"'))])
+    monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: reply)
+    assert smart.smart_job_review(message, "job") == "escalate"
+
+
+_NEGATIONS = ("Do not", "Don't", "Don\u2019t", "DON\u2019T", "Dont", "Please don't", "Never", "No need to",
+              "I don't want you to", "You don't need to", "Stop")
+_ASKS = ("remind me tomorrow", "remind me tomorrow at 9", "ping me every evening", "let me know at 5pm",
+         "check back in an hour", "set up a daily reminder")
+_MENTIONS = ("I watch the news every evening", "My schedule tomorrow is packed", "I fly every Thursday",
+             "everything is due Friday", "She will remind me tomorrow", "My boss said he'd remind me tomorrow",
+             "I monitor the deploy daily", "I usually check back in an hour", "They notify me daily")
+
+
+def _every_fragment(message: str) -> set[str]:
+    words = message.split()
+    return {" ".join(words[i:j]) for i in range(len(words)) for j in range(i + 1, len(words) + 1)}
+
+
+def test_no_fragment_of_a_negated_or_descriptive_message_counts_as_the_user_asking():
+    """Every contiguous fragment of every generated negated ask and of every mention fails the check."""
+    from approval.smart import _quoted_request
+    messages = [f"{neg} {ask}." for neg in _NEGATIONS for ask in _ASKS] + list(_MENTIONS)
+    passed = [(m, f) for m in messages for f in _every_fragment(m) if _quoted_request(f'APPROVE "{f}"', m)]
+    assert passed == []
+
+
+@pytest.mark.parametrize("message, quote", [
+    ("remind me tomorrow at 9 to call the bank", None), ("Please remind me tomorrow", None),
+    ("Hey Hermes, ping me at 5pm", None), ("Tomorrow at 9, remind me to call mom", None),
+    ("Could you remind me in 2 hours?", None), ("I want you to remind me tomorrow at 9", None),
+    ("I'm busy now but remind me tonight", None), ("明天提醒我打电话", None),
+    ("Please remind me tomorrow at 9 to call the bank", "remind me tomorrow"),
+    ("Thanks! Remind me Friday at 9.", "Friday at 9"),
+])
+def test_a_real_ask_still_counts_whole_or_quoted_in_part(message, quote):
+    from approval.smart import _quoted_request
+    assert _quoted_request(f'APPROVE "{quote or message}"', message)
+
+
 def test_a_job_proposed_in_a_local_chat_nobody_is_watching_is_declined_at_once(cron_store, monkeypatch):
     """A teammate bot's message in a local Bot Chat with nobody attached: the job is declined at once,
     never saved silently and never parked on a card that holds the chat for the whole timeout

@@ -11,6 +11,7 @@ Inspired by OpenAI Codex's Smart Approvals guardian subagent.
 import logging
 import re
 import time
+import unicodedata
 from approval import context as _ctx
 from approval.detection.patterns import _scan_shell
 
@@ -271,24 +272,35 @@ _JOB_REVIEW_PROMPT = (
     "for this job, copied from <user_message> in double quotes, e.g. APPROVE \"remind me at 9 to call the bank\"."
 )
 
-# What "the user asked" must show in their own words, checked in code on the review's quote: a verb or phrase
-# that requests a reminder, check or alert. A missing quote, one not in the message, or one with none of
-# these escalates, so the skip never rests on a model's reading alone (#158289 demo: an implicit Lisbon/tax
-# mention passed the review). Missing a language's phrasing only costs a card, never a silent save.
-# A request to Hermes, not a mention: "remind me", "let me know", an imperative "check back" or
-# "monitor ..." at the start of a clause, "set up a reminder". A bare cadence ("every evening", "daily")
-# or a verb about someone else ("I watch the news every evening") is no request, and neither is a
-# negated one ("don't remind me"): those make the code check fail, so the job gets its card.
+# "The user asked" is checked in code, so the skip never rests on a model's reading alone (#158289 demo: an
+# implicit Lisbon/tax mention passed the review). A missing quote or one not in the message escalates.
+# A request to Hermes, not a mention, judged on the user's own clause, never on the review's quote: the
+# quote only finds the clause. That clause must open with the ask ("remind me", "let me know", "check back
+# in", "set up a reminder"), after nothing but politeness or a time ("please", "can you", "tomorrow at 9,"),
+# say when, and carry no negation anywhere in it. "Do not remind me tomorrow" quoted as "remind me
+# tomorrow", "I watch the news every evening" quoted as "watch the news every evening" and "My schedule
+# tomorrow is packed" quoted as "schedule tomorrow" all fail, so the job gets its card. Missing a phrasing
+# only costs a card, never a silent save.
 _REQUEST_CUES = re.compile(
-    r"\b(?:remind|ping|nudge|wake|alert|notify|tell|text|message|email|warn|update|send)\s+(?:me|us)\b"
-    r"|\blet\s+(?:me|us)\s+know\b"
-    r"|\b(?:set|schedule|create|add|make|book)\s+(?:up\s+)?(?:(?:a|an|the|my|this|that|one|daily|weekly)\s+)*"
+    r"(?:remind|ping|nudge|wake|alert|notify|tell|text|message|email|warn|update|send)\s+(?:me|us)\b"
+    r"|let\s+(?:me|us)\s+know\b"
+    r"|(?:set|schedule|create|add|make|book)\s+(?:up\s+)?(?:(?:a|an|the|my|this|that|one|daily|weekly)\s+)*"
     r"(?:reminders?|alarms?|timers?|jobs?|routines?|check-?ins?)\b"
-    r"|(?:^|[.!?;:,]\s*|\b(?:please|pls|can you|could you|would you|will you)\s+)"
-    r"(?:check\s+(?:on|back|again|in)|follow\s+up|monitor|watch|track|keep\s+an\s+eye\s+on|schedule|remind)\b"
-    r"|提醒我|叫我|通知我|recu[eé]rdame|av[ií]same|rappelle[- ]moi|pr[eé]viens[- ]moi|erinnere\s+mich|напомни"
-    r"|リマインドして|알려\s?줘",
+    r"|(?:check\s+(?:on|back|again|in)|follow\s+up|monitor|watch|track|keep\s+an\s+eye\s+on|remind)\b"
+    r"|recu[eé]rdame|av[ií]same|rappelle[- ]moi|pr[eé]viens[- ]moi|erinnere\s+mich|напомни",
     re.IGNORECASE)
+# Scripts without spaces have no clause opening to anchor; their ask may sit anywhere in an unnegated clause.
+_CJK_REQUEST_CUES = re.compile(r"提醒我|叫我|通知我|リマインドして|알려\s?줘")
+# What may come before the ask in its clause: politeness, an address, or a time ("tomorrow at 9,").
+_LEAD_WORDS = frozenset((
+    "please pls plz hey hi hello hermes ok okay so and also then oh can could would will you u "
+    "por favor bitte s'il te plait plaît every each tomorrow tonight today this "
+    "morning evening night afternoon at in on by next the a an am pm noon midnight hour hours minute minutes "
+    "min mins day days week weeks month months monday tuesday wednesday thursday friday saturday sunday "
+    "weekday weekdays").split())
+_LEAD_TIME = re.compile(r"^\d{1,2}(?::\d\d)?(?:am|pm|h)?$")
+# "I want you to remind me": the one lead-in that starts with "I", taken as a phrase so "I watch" stays out.
+_ASK_PREFIX = re.compile(r"^(?:i\s+(?:want|need|would\s+like)|i'd\s+like)\s+you\s+to\s+")
 # ...and it says when: a time, a day, a cadence or a condition. A request with no time in it ("tell me what
 # you think") is not a request for a job, so it is left to the card too.
 _WHEN_CUES = re.compile(
@@ -299,18 +311,56 @@ _WHEN_CUES = re.compile(
     r"|\d{1,2}/\d{1,2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d)"
     r"|明天|今天|今晚|每天|每周|每晚|点|分钟|小时|後|后|morgen|demain|mañana|manana|завтра|明日|毎日|내일|매일",
     re.IGNORECASE)
-_NEGATED = re.compile(r"\b(?:don'?t|do\s+not|dont|never|no\s+need|stop|not)\b|不要|别|不用", re.IGNORECASE)
+_NEGATED = re.compile(
+    r"\b(?:do\s+not|dont|never|no|not|nor|stop|cancel|without|nothing|none|nobody|neither|no\s+longer"
+    r"|nicht|kein\w*|pas|jamais|nunca|не|нет)\b|\w+n't\b|不要|别|不用|没|しないで|ないで|하지\s?마",
+    re.IGNORECASE)
+# Clause ends: sentence punctuation, a line break, or "but" (which starts a new thought).
+_CLAUSE_END = re.compile(r"[.!?;\n。！？；]+|\s+but\s+", re.IGNORECASE)
+_APOSTROPHES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u02bc": "'", "\u2032": "'", "`": "'", "\u00b4": "'",
+                              "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u00ab": '"', "\u00bb": '"'})
+
+
+def _normalized(text: str) -> str:
+    """Lower case, one space, plain apostrophes and quotes: "Don’t" and "Don't" read alike."""
+    return " ".join(unicodedata.normalize("NFKC", text).translate(_APOSTROPHES).lower().split())
+
+
+def _clauses_around(message: str, start: int, end: int) -> list[str]:
+    """Every whole clause of *message* that ``[start, end)`` touches, each from clause end to clause end."""
+    begin = max((m.end() for m in _CLAUSE_END.finditer(message, 0, start) if m.end() <= start), default=0)
+    after = _CLAUSE_END.search(message, end)
+    region = message[begin:after.start() if after else len(message)]
+    return [c.strip(" ,:-\"'") for c in _CLAUSE_END.split(region) if c.strip(" ,:-\"'")]
+
+
+def _clause_asks(clause: str) -> bool:
+    """*clause* is the user asking Hermes, unnegated, for something at a time."""
+    if not clause or _NEGATED.search(clause) or not _WHEN_CUES.search(clause):
+        return False
+    if _CJK_REQUEST_CUES.search(clause):
+        return True
+    cue = _REQUEST_CUES.search(clause)
+    if cue is None:
+        return False
+    lead = [w.strip(",:'\"") for w in _ASK_PREFIX.sub("", clause[:cue.start()]).split()]
+    return all(not w or w in _LEAD_WORDS or _LEAD_TIME.match(w) for w in lead)
 
 
 def _quoted_request(answer: str, user_message: str) -> bool:
-    """The review's APPROVE quote is the user's own text and asks Hermes, unnegated, for something at a
-    time. Anything short of that is ambiguous and gets the card."""
-    quote = re.search(r'"([^"]{3,})"', answer)
+    """The review's APPROVE quote is the user's own text, and every clause of the user's message it comes
+    from asks Hermes, unnegated, for something at a time. The quote only locates the clause; the clause is
+    judged whole, so a fragment cut out of a negated or descriptive sentence does not pass. Anything short
+    of that is ambiguous and gets the card."""
+    quote = re.search(r'"([^"]{3,})"', _normalized(answer))
     if quote is None:
         return False
-    words = " ".join(quote.group(1).lower().split())
-    return (words in " ".join(user_message.lower().split()) and bool(_REQUEST_CUES.search(words))
-            and bool(_WHEN_CUES.search(words)) and not _NEGATED.search(words))
+    words, message = quote.group(1).strip(), _normalized(user_message)
+    spans = [m.start() for m in re.finditer(re.escape(words), message)] if len(words) >= 3 else []
+    clauses = [_clauses_around(message, i, i + len(words)) for i in spans]
+    # Every place the quote occurs: no clause it touches is negated, and one of them asks.
+    return bool(spans) and all(not any(_NEGATED.search(c) for c in cs) and any(_clause_asks(c) for c in cs)
+                               for cs in clauses)
 
 
 def smart_job_review(user_message: str, job: str) -> str:

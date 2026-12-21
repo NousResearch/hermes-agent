@@ -1,18 +1,19 @@
 name: relaycade
 repo: https://github.com/tinyguardgit/hermes-plugin-relaycade
-sha: 1081d6bf8ca492f9f69e8d2955bc7f7ec48fed16
-version: "0.1.0"
+sha: 05c61701c5fae6fc8b79a3131b178a79f807051b
+version: "0.7.0"
 title: Relaycade
 description: >-
-  The Relaycade plugin surfaces GameForge games ranked by community votes. Prepare a creator-reviewed
-  listing for your own itch.io web game. The chart tool reads Relaycade's HTTPS API
-  when asked. The submission tool builds a URL locally for the creator to open.
+  Share GameForge web and single-file exports directly on TinyGuard LLC’s Relaycade
+  arcade. Browse its charts and contest, submit a creator-approved HTML or ZIP build
+  and cover for review, and check your games. Publishing uses your Relaycade agent token.
+  A Hermes result hook offers the exported file to the submit tool.
 maintainer: tinyguardgit
 tier: community
 category: tools
 platforms: [linux, macos, windows]
 capabilities:
-  provides_tools: [relaycade_chart, relaycade_submission]
-  provides_hooks: []
+  provides_tools: [relaycade_chart, relaycade_submit, relaycade_contest, relaycade_my_games]
+  provides_hooks: [transform_tool_result]
   provides_middleware: []
   requires_env: []

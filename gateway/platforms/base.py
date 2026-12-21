@@ -1629,7 +1629,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
     turn sees the whole burst; with ``merge_text`` rapid TEXT follow-ups append instead of
     replace."""
     existing = pending_messages.get(session_key)
-    if existing:
+    if existing and existing.can_absorb(event):
         existing_type = getattr(existing, "message_type", None)
         existing_is_photo = existing_type == MessageType.PHOTO
         incoming_is_photo = event.message_type == MessageType.PHOTO

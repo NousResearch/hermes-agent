@@ -13,6 +13,7 @@ from acp_adapter.tools import build_tool_complete, build_tool_start, coerce_tool
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.turn_failure_copy import (
     CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE)
+from session_rules.machinery_kind import is_plugin_notice
 from session_rules.turns import _may_carry_paraphrased_handoff
 
 
@@ -89,6 +90,17 @@ def _history_message_chunk(role: str, message: dict[str, Any]) -> UserMessageChu
     )
 
 
+def _display_metadata(message: dict[str, Any]) -> Any:
+    """The row's ``display_metadata``, decoded when a store hands it over as JSON text."""
+    meta = message.get("display_metadata")
+    if isinstance(meta, str):
+        try:
+            return json.loads(meta)
+        except (ValueError, TypeError):
+            return None
+    return meta
+
+
 def _content_refused_notice(message: dict[str, Any]) -> str | None:
     """The stored refusal notice when *message* is a retained ``content_refused`` display row, else
     ``None``. The row keeps the user's own refused ask VISIBLE but is gone from the MODEL context
@@ -96,12 +108,7 @@ def _content_refused_notice(message: dict[str, Any]) -> str | None:
     does. Falls back to the shared notice when the row predates a stored one."""
     if message.get("display_kind") != CONTENT_REFUSED_DISPLAY_KIND:
         return None
-    meta = message.get("display_metadata")
-    if isinstance(meta, str):
-        try:
-            meta = json.loads(meta)
-        except (ValueError, TypeError):
-            meta = None
+    meta = _display_metadata(message)
     entry = meta.get(CONTENT_REFUSED_METADATA_KEY) if isinstance(meta, dict) else None
     notice = entry.get("notice") if isinstance(entry, dict) else None
     return notice if isinstance(notice, str) and notice.strip() else CONTENT_REFUSED_NOTICE
@@ -111,7 +118,10 @@ def _user_history_updates(message: dict[str, Any]):
     """Replay a persisted user row. A retained ``content_refused`` row keeps the user's ask visible
     (tagged ``hermes.contentRefused`` so a client can grey it) and is followed by the refusal notice
     as an agent message. ``GatewayACPAgent._resume`` passes unarchived rows only, and a refused turn's row
-    is archived, so a reopened editor does not get it today. A plain user row replays unchanged."""
+    is archived, so a reopened editor does not get it today. A plugin's machine notice is no person's
+    message and replays as nothing. A plain user row replays unchanged."""
+    if is_plugin_notice(message.get("display_kind"), _display_metadata(message)):
+        return
     notice = _content_refused_notice(message)
     if notice is not None:
         if (text := _flatten_history_text(message.get("content"))):

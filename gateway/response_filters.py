@@ -12,6 +12,7 @@ from typing import Any, Optional
 
 from agent.i18n import t
 from agent.turn_explainers import TurnExplainersMixin
+from gateway.session_display import HIDDEN, PLUGIN_DISPLAY_METADATA, admission_display, admission_plugin_notice
 
 # Only these machinery kinds may vanish on a bare silence marker.
 from session_rules.display_kinds import (
@@ -24,6 +25,7 @@ from session_rules.display_kinds import (
     USER_PRESENTATION,
     identity_producer,
 )
+from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
 
 # Exact whole-response markers meaning "the agent intentionally chose not to
 # reply". Keep small and explicit; arbitrary empty output remains an
@@ -324,15 +326,25 @@ def display_kind_for_event(event: Any) -> str | None:
     by the gateway poller, never inferred from inbound text), but it deliberately stays
     non-internal so authorization and the emergency stop still apply to it.
     """
-    from gateway.session_display import admission_display
     if kind := admission_display(event).get("kind"):
         # A canonical admission committed hidden (Desktop widget intent): never a user bubble.
         return kind
+    if hidden_plugin_event(event):
+        return HIDDEN
     if getattr(event, "internal", False) and _producer_card(event):
         return event.metadata["display_kind"]
     if getattr(event, "internal", False) or getattr(event, "_heartbeat_session_id", None):
         return INTERNAL_NOTIFICATION_DISPLAY_KIND
     return None
+
+
+def hidden_plugin_event(event: Any) -> bool:
+    """True for an internal plugin event the host built with the hidden opt-in
+    (``inject_message(display_kind="hidden")``) on the standalone messaging path. An authority-admitted
+    plugin notice is classified by its committed row instead (``session_display.admission_plugin_notice``)."""
+    metadata = getattr(event, "metadata", None) or {}
+    return (getattr(event, "internal", False) is True and metadata.get("hermes_plugin_injection") is True
+            and metadata.get(PLUGIN_DISPLAY_METADATA) == HIDDEN)
 
 
 def _producer_card(event: Any) -> dict:
@@ -363,12 +375,14 @@ def _presentation(event: Any) -> dict:
 
 def display_metadata_for_event(event: Any) -> dict:
     """``{"display_text": ...}`` for an internal event whose producer named an async-result card, plus the
-    ``title_preview`` (titler-only) a canonical admission committed for this exact event."""
-    from gateway.session_display import admission_display
+    ``title_preview`` (titler-only) a canonical admission committed for this exact event, plus the
+    plugin-notice marker of a plugin notice's hidden row (machinery, not a person's hidden send)."""
     display = admission_display(event)
     preview = display.get("title_preview")
+    notice = hidden_plugin_event(event) or admission_plugin_notice(event)
     return {**_producer_card(event), **_presentation(event), **({"title_preview": preview} if preview else {}),
-            **({"reply_to": display["reply_to"]} if display.get("reply_to") else {})}
+            **({"reply_to": display["reply_to"]} if display.get("reply_to") else {}),
+            **({PLUGIN_NOTICE_METADATA_KEY: True} if notice else {})}
 
 
 def persisted_user_metadata_for_event(event: Any) -> dict:

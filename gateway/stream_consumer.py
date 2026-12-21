@@ -151,6 +151,10 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         self._max_fallback_flood_retry_seconds = 5.0
 
         self._queue: queue.Queue = queue.Queue()
+        # finish() wakes the run loop's tick sleep: the turn's cleanup awaits this task, so the
+        # reply's terminal frame must not wait out a whole poll interval.
+        self._done_wake = asyncio.Event()
+        self._run_loop_ref: asyncio.AbstractEventLoop | None = None
         # Every real preview id on screen this response (fresh-final deletes them all);
         # the per-segment set holds only the active segment so failure recovery never
         # deletes an earlier finalized preamble/commentary.
@@ -573,10 +577,19 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         if final_text is not None:
             self._queue.put((_FINAL_TEXT, final_text))
         self._queue.put(_DONE)
+        if (loop := self._run_loop_ref) is not None:
+            with contextlib.suppress(RuntimeError):  # the loop already closed: nothing waits on the tick
+                loop.call_soon_threadsafe(self._done_wake.set)
+
+    async def _tick(self) -> None:
+        """The poll interval between drains, cut short by ``finish()``."""
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._done_wake.wait(), 0.05)
 
     async def run(self) -> None:
         """Async task that drains the queue and edits the platform message. Its sends are pieces of
         one reply the consumer counts itself, so the adapter never files one on its own."""
+        self._run_loop_ref = asyncio.get_running_loop()
         with reply_file_off():
             await self._run_loop()
 
@@ -665,7 +678,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                 if tick.got_flush:
                     self._signal_flush(tick.flush_event)
 
-                await asyncio.sleep(0.05)  # Small yield to not busy-loop
+                await self._tick()  # Small yield to not busy-loop
 
         except asyncio.CancelledError:
             await self._on_cancelled()

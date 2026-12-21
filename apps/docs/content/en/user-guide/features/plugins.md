@@ -736,8 +736,9 @@ separate design, and has not shipped.
 
 `hermes plugins search <term>` searches the **Hermes plugin catalog** — the
 curated, SHA-pinned catalog maintained in the hermes-agent repository
-(`plugin-catalog/`). Matching covers entry names, descriptions, and declared
-tools:
+(`plugin-catalog/`). Every word of the term must appear in an entry's name or
+title, or as a whole word in its declared tools or description. Name and title
+matches are listed first, then tool matches, then description matches:
 
 ```bash
 hermes plugins search telegram    # search the catalog

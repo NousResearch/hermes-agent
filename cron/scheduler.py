@@ -1441,96 +1441,6 @@ def _resolve_job_workdir(job: dict, job_id: str) -> Optional[str]:
     return workdir
 
 
-def _run_no_agent_job(
-    job: dict, job_id: str, job_name: str, cancel_event,
-) -> tuple[bool, str, str, Optional[str]]:
-    """no_agent short-circuit — the script IS the job (no AIAgent, no tokens). stdout → delivered
-    verbatim; empty stdout or wakeAgent=false → silent success; non-zero exit/timeout → error alert.
-    """
-    prepare_no_agent_delivery(job, job_id)  # .env + delivery code loaded before the script runs
-    script_path = job.get("script")
-    # Legacy/hand-edited no_agent job without a script: pause it, or it re-fires every tick.
-    if not str(script_path or "").strip():
-        from cron.jobs_invariants import NO_AGENT_WITHOUT_SCRIPT_ERROR
-
-        return _block_and_pause_job(job_id, job_name, NO_AGENT_WITHOUT_SCRIPT_ERROR)
-
-    # Pass workdir as subprocess cwd; never os.chdir() (leaks into concurrent gateway sessions).
-    _job_workdir = _resolve_job_workdir(job, job_id)
-    try:
-        ok, output = _run_job_script_with_claim_heartbeat(
-            job, script_path, workdir=_job_workdir, cancel_event=cancel_event)
-    except Exception as exc:
-        logger.exception("Job '%s': script execution raised unexpectedly", job_id)
-        ok, output = False, f"Script execution failed: {exc}"
-
-    now_iso = _hermes_now().strftime("%Y-%m-%d %H:%M:%S")
-    header = _job_doc_header(job_name, job_id, now_iso, "no_agent (script)")
-
-    if not ok:
-        # Deliver the error: a silently broken watchdog is the worst-case outcome.
-        alert = (
-            f"⚠ Cron watchdog '{job_name}' script failed\n\n"
-            f"{output}\n\n"
-            f"Time: {now_iso}"
-        )
-        return False, f"{header}**Status:** script failed\n\n{output}\n", alert, output
-
-    # wakeAgent=false is a silent signal, same as empty stdout.
-    if not _parse_wake_gate(output):
-        logger.info("Job '%s' (no_agent): wakeAgent=false gate — silent run", job_id)
-        note_quiet(job, "script_gate")
-        return True, f"{header}**Status:** silent (wakeAgent=false)\n", SILENT_MARKER, None
-
-    if not output.strip():
-        logger.info("Job '%s' (no_agent): empty stdout — silent run", job_id)
-        note_quiet(job, "script_empty")
-        return True, f"{header}**Status:** silent (empty output)\n", SILENT_MARKER, None
-
-    return True, f"{header}\n---\n\n{output}\n", output, None
-
-
-def _apply_monitor_gate(
-    job: dict, job_id: str, job_name: str, extra_prompt: Optional[str], staged: Optional[list] = None,
-) -> tuple[Optional[tuple], Optional[str], Optional[str]]:
-    """Monitor gate (hash-suppressed change detection). Must run BEFORE any agent machinery so an
-    unchanged tick costs no LLM/delivery. Returns ``(early_result | None, extra_prompt,
-    monitor_context)``. Monitor context is runtime data and must remain distinct from a
-    user-authored ``extra_prompt`` so the prompt scanner keeps its strict user-input boundary.
-    """
-    from cron.monitor import check_monitor, job_has_monitor
-
-    if not job_has_monitor(job):
-        return None, extra_prompt, None
-    _mon = check_monitor(job, commit=staged is None)  # ``staged``: observe only, hand the new state back
-    if staged is not None and _mon.staged is not None:
-        staged.append(_mon.staged)
-    _mon_now = _hermes_now().strftime("%Y-%m-%d %H:%M:%S")
-    header = _job_doc_header(job_name, job_id, _mon_now, "monitor")
-    if not _mon.ok:
-        # Source failure is an ERROR, never a change: alert so a broken monitor can't silently
-        # stop watching. Stored hash untouched.
-        logger.error("Job '%s': monitor source failed: %s", job_id, _mon.error)
-        _mon_alert = (
-            f"⚠ Cron monitor '{job_name}' source failed\n\n"
-            f"{_mon.error}\n\n"
-            f"Time: {_mon_now}"
-        )
-        return (
-            False, f"{header}**Status:** monitor source failed\n\n{_mon.error}\n", _mon_alert, _mon.error,
-        ), extra_prompt, None
-    if not _mon.changed:
-        # Unchanged: silent no_change tick (ledger doc kept; SILENT_MARKER blocks delivery).
-        logger.info("Job '%s': monitor output unchanged — suppressing agent run", job_id)
-        note_quiet(job, "monitor_unchanged")
-        return (
-            True, f"{header}**Status:** no_change (agent run suppressed)\n", SILENT_MARKER, None,
-        ), extra_prompt, None
-    # Changed (or first run): pass monitor output through the runtime-data seam. Keep any manual
-    # per-run prompt separate: it remains user input and is therefore still strict-scanned.
-    return None, extra_prompt, _mon.context_block
-
-
 @dataclass
 class _CronJobConfig:
     """Config-derived inputs for one agent-backed cron run."""
@@ -4201,6 +4111,7 @@ from cron.scheduler_prompt import (
     _RESPONSE_TERMINATOR, _block_and_pause_job, _build_job_prompt, _guard_job_credential_exfil,
     _job_doc_header, _parse_wake_gate,
 )
+from cron.scheduler_pregate import _apply_monitor_gate, _run_no_agent_job
 from cron.scheduler_preflight import (
     BLOCKED_CONFIG_MARKER, BLOCKED_CONFIG_SILENT_MARKER, _cron_preflight_enabled,
     _empty_requested_mcp_toolsets, _is_transient_provider_resolve_error, _preflight_job_config,

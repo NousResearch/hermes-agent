@@ -6,7 +6,6 @@ the Anthropic adapter turn it into provider-specific image tool content)."""
 from __future__ import annotations
 
 import atexit
-import base64
 import contextlib
 import hashlib
 import json
@@ -27,7 +26,9 @@ from hermes_constants import get_hermes_home_override
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from approval import preapproved
 from tools.computer_use import observation, program
-from tools.computer_use.backend import MAC_EMPTY_CAPTURE_HINT, ActionResult, CaptureResult, ComputerUseBackend, UIElement
+from tools.computer_use.backend import (
+    MAC_EMPTY_CAPTURE_HINT, ActionResult, CaptureResult, ComputerUseBackend, UIElement, capture_frame, decode_screenshot,
+)
 from tools.computer_use.cua_backend_parse import _parse_key_combo, _positive_int
 from tools.computer_use.notebook import Dialog, Notebook, binding, lookup
 
@@ -689,6 +690,7 @@ def _do_scroll(backend, action, args, **delivery):
     return backend.scroll(direction=args.get("direction", "down"), amount=int(args.get("amount", 3)),
                           element=args.get("element"), **_scroll_xy(args), modifiers=args.get("modifiers"), **delivery)
 
+@capture_frame()
 def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_):
     app = args.get("app")
     if isinstance(getattr(backend, "notebook", None), Notebook):
@@ -1406,7 +1408,7 @@ def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:
     ``dims_omitted`` an image below the provider minimum."""
     visible, dims = cap.elements[:max_elements], None
     with contextlib.suppress(Exception):  # (width, height) of the inline PNG/JPEG screenshot, else the backend's
-        dims = image_dimensions_from_bytes(base64.b64decode(cap.png_b64, validate=False)) if cap.png_b64 else None
+        dims = image_dimensions_from_bytes(decode_screenshot(cap.png_b64)) if cap.png_b64 else None
     width, height = dims or (cap.width, cap.height)
     scale, note = _bounds_hints(visible, width, height)
     # Capped labels / capped element array: spill the complete tree for on-demand reads.
@@ -1458,8 +1460,10 @@ def _text_capture_payload(v: SimpleNamespace, summary: str, extra: Optional[dict
     })
 
 def _capture_digest(cap: CaptureResult) -> str:
-    return hashlib.sha256((str(cap.image_mime_type or "") + ":").encode("utf-8")
-                          + (cap.png_b64 or "").encode("ascii", "ignore")).hexdigest()
+    # Feed the same digest without concatenating a second frame-sized buffer.
+    digest = hashlib.sha256((str(cap.image_mime_type or "") + ":").encode("utf-8"))
+    digest.update((cap.png_b64 or "").encode("ascii", "ignore"))
+    return digest.hexdigest()
 
 def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEMENTS,
                       session_id: Optional[str] = None) -> Any:
@@ -1511,18 +1515,19 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
     # No follow-up capture after a failed action: a normal-looking screenshot would suggest success.
     if not do_capture or not res.ok:
         return _text_response(res)
-    try:
-        # Recapture the exact window when known: on Linux several unrelated windows may share an app name, so
-        # app-only recapture can switch targets.
-        exact = {k: (getattr(backend, "_last_target", None) or {}).get(k) for k in ("pid", "window_id")}
-        cap = backend.capture(mode=_capture_after_mode(), **(exact if None not in exact.values()
-                                                            else {"app": getattr(backend, "_last_app", None)}))
-    except Exception as e:
-        logger.warning("follow-up capture failed: %s", e)
-        return _text_response(res)
-    fence()  # a frame taken after a takeover never reaches the dedup cache nor the model
-    _remember_capture(backend, cap)
-    resp, payload = _capture_response(cap, session_id=session_id), _action_payload(res)
+    with capture_frame():
+        try:
+            # Recapture the exact window when known: on Linux several unrelated windows may share an app name, so
+            # app-only recapture can switch targets.
+            exact = {k: (getattr(backend, "_last_target", None) or {}).get(k) for k in ("pid", "window_id")}
+            cap = backend.capture(mode=_capture_after_mode(), **(exact if None not in exact.values()
+                                                                else {"app": getattr(backend, "_last_app", None)}))
+        except Exception as e:
+            logger.warning("follow-up capture failed: %s", e)
+            return _text_response(res)
+        fence()  # a frame taken after a takeover never reaches the dedup cache nor the model
+        _remember_capture(backend, cap)
+        resp, payload = _capture_response(cap, session_id=session_id), _action_payload(res)
     if isinstance(resp, dict) and resp.get("_multimodal"):
         # Keep the evidence/verdict contract visible alongside the image — it governs whether input may repeat.
         resp["content"][0]["text"] = resp["text_summary"] = json.dumps(payload) + "\n\n" + resp["text_summary"]
@@ -1621,7 +1626,7 @@ def _persist_capture_image(cap: CaptureResult) -> Optional[str]:
     return _write_cache_file(
         "screenshot persistence", "cache/images", "image_cache", f"computer_use_{uuid.uuid4().hex}{_capture_image_format(cap)[1]}",
         "computer_use_*.*", _MAX_CAPTURE_FILES,
-        lambda p: _write_private_bytes(p, base64.b64decode(png_b64, validate=False)),
+        lambda p: _write_private_bytes(p, decode_screenshot(png_b64)),
     )
 
 def _spill_elements_to_file(cap: CaptureResult) -> Optional[str]:
@@ -1705,7 +1710,7 @@ def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visib
         from tools.context import run_async  # health: allow PLC0415 -- this module must import on a host without fcntl, and tools.context imports utils
         from tools.vision_tools import vision_analyze_tool
         problem = "failed to decode capture base64"
-        raw = base64.b64decode(cap.png_b64, validate=False)
+        raw = decode_screenshot(cap.png_b64)
         problem = None  # from here on failures are loud (warning)
         ext = _capture_image_format(cap)[1]
         temp_image_path = _cache_file("cache/vision", "temp_vision_images", f"computer_use_{uuid.uuid4().hex}{ext}")

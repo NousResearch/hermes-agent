@@ -14,6 +14,8 @@ with the sentinel split + no-elements guidance note.
 from __future__ import annotations
 
 import base64
+import json
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -159,6 +161,56 @@ class TestFullScreenLane:
         # The 8×8 PNG's real dimensions win over structuredContent.
         assert (cap.width, cap.height) == (8, 8)
         assert cap.png_bytes_len == len(base64.b64decode(_PNG_B64))
+
+    @pytest.mark.parametrize("route", ["native", "aux", "capture_after"])
+    def test_one_decode_per_screenshot(self, route, tmp_path, monkeypatch):
+        """Metrics, the saved original and optional vision input share one frame."""
+        import hermes_constants
+        from tools import vision_tools
+        from tools.computer_use import tool
+        from tools.computer_use.backend import ActionResult
+
+        decode = base64.b64decode
+        original = decode(_PNG_B64)
+        decodes = 0
+
+        def count_frame(data, *args, **kwargs):
+            nonlocal decodes
+            if data == _PNG_B64:
+                decodes += 1
+            return decode(data, *args, **kwargs)
+
+        async def analyze(path, prompt):
+            assert Path(path).read_bytes() == original
+            return json.dumps({"analysis": "desktop"})
+
+        monkeypatch.setattr(hermes_constants, "get_hermes_dir", lambda *a, **k: tmp_path)
+        monkeypatch.setattr(tool, "_should_route_through_aux_vision", lambda: route == "aux")
+        monkeypatch.setattr(vision_tools, "vision_analyze_tool", analyze)
+        monkeypatch.setattr(base64, "b64decode", count_frame)
+        backend = _make_backend(_FakeSession())
+        if route == "capture_after":
+            backend._last_app = "screen"
+            monkeypatch.setattr(tool, "_capture_after_mode", lambda: "vision")
+            result = tool._maybe_follow_capture(backend, ActionResult(ok=True, action="click"), True)
+            assert result["action_result"]["ok"]
+        else:
+            result = tool._dispatch(backend, "capture", {"mode": "vision", "app": "screen"})
+
+        if route == "aux":
+            meta = json.loads(result)
+            assert meta["vision_analysis"] == "desktop"
+        else:
+            meta = result["meta"]
+            assert meta["png_bytes"] == len(original)
+            assert result["content"][1]["image_url"]["url"] == f"data:image/png;base64,{_PNG_B64}"
+        assert (meta["width"], meta["height"]) == (8, 8)
+        assert Path(meta["screenshot_path"]).read_bytes() == original
+        assert decodes == 1
+
+        # Even if the driver returns the same string object, each capture owns its bytes.
+        tool._dispatch(backend, "capture", {"mode": "vision", "app": "screen"})
+        assert decodes == 2
 
     def test_exact_pid_window_target_bypasses_full_screen_lane(self):
         session = _FakeSession()

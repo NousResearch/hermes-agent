@@ -55,12 +55,32 @@ impl AnthropicProvider {
         retry: RetryConfig,
     ) -> HermesResult<Self> {
         let validated = validate_provider_base_url(base_url, allow_private, !pool.is_empty())?;
-        let base = validated.as_str().trim_end_matches('/');
-        let endpoint = if base.ends_with("/messages") {
-            base.to_owned()
-        } else {
-            format!("{base}/messages")
-        };
+        if validated.query().is_some() || validated.fragment().is_some() {
+            return Err(HermesError::Validation(
+                "provider base_url must not contain a query string or fragment".to_owned(),
+            ));
+        }
+        let mut endpoint = validated;
+        let already_messages = endpoint
+            .path_segments()
+            .and_then(|segments| segments.rev().find(|segment| !segment.is_empty()))
+            .is_some_and(|segment| segment == "messages");
+        let trailing_slashes = endpoint
+            .path()
+            .len()
+            .saturating_sub(endpoint.path().trim_end_matches('/').len());
+        {
+            let mut segments = endpoint.path_segments_mut().map_err(|()| {
+                HermesError::Validation("provider base_url must be hierarchical".to_owned())
+            })?;
+            for _ in 0..trailing_slashes {
+                segments.pop_if_empty();
+            }
+            if !already_messages {
+                segments.push("messages");
+            }
+        }
+        let endpoint = endpoint.to_string();
         Ok(Self {
             endpoint,
             allow_private,
@@ -203,7 +223,7 @@ impl AnthropicProvider {
             if credential.is_none()
                 && slept_for_429_cooldown
                 && let Some(remaining) = self.pool.next_cooldown_remaining(&self.endpoint)
-                && remaining <= Duration::from_millis(5)
+                && remaining <= Duration::from_millis(50)
             {
                 sleep_or_cancel(
                     remaining.saturating_add(Duration::from_millis(1)),
@@ -287,19 +307,27 @@ impl AnthropicProvider {
                         .retry_after()
                         .is_some_and(|reset| reset > LIVE_RETRY_WAIT_CAP);
                 if long_first_429 {
+                    let cooldown = error.retry_after().unwrap_or(delay);
                     if self
                         .pool
                         .should_rotate_first_429(key, &self.endpoint, error.retry_after())
                     {
-                        self.pool
-                            .mark_rate_limited(key, error.retry_after().unwrap_or(delay));
-                    } else {
-                        rotated_credential = credential.clone();
+                        self.pool.mark_rate_limited(key, cooldown);
+                        tracing::warn!(
+                            provider = "anthropic",
+                            status = status.as_u16(),
+                            attempt,
+                            cooldown_ms = cooldown.as_millis(),
+                            "rotating to a fresh credential after long HTTP 429"
+                        );
+                        attempt = attempt.saturating_add(1);
+                        continue;
                     }
-                } else {
-                    self.pool.mark_rate_limited(key, delay);
-                    slept_for_429_cooldown = true;
+                    self.pool.mark_rate_limited(key, cooldown);
+                    return Err(error);
                 }
+                self.pool.mark_rate_limited(key, delay);
+                slept_for_429_cooldown = true;
             }
             tracing::warn!(
                 provider = "anthropic",
@@ -696,8 +724,17 @@ fn parse_response(default_model: &str, value: &Value) -> Result<ChatResponse, Pr
                     text.push_str(delta);
                 }
             }
-            Some("thinking" | "redacted_thinking") => {
+            Some("thinking") => {
                 if let Some(delta) = block.get("thinking").and_then(Value::as_str) {
+                    reasoning.push_str(delta);
+                }
+            }
+            Some("redacted_thinking") => {
+                if let Some(delta) = block
+                    .get("data")
+                    .or_else(|| block.get("thinking"))
+                    .and_then(Value::as_str)
+                {
                     reasoning.push_str(delta);
                 }
             }
@@ -779,12 +816,40 @@ struct PendingToolCall {
     arguments: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockKind {
+    Text,
+    Thinking,
+    ToolUse,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BlockState {
+    kind: BlockKind,
+    closed: bool,
+    has_initial_input: bool,
+}
+
+impl BlockState {
+    const fn new(kind: BlockKind) -> Self {
+        Self {
+            kind,
+            closed: false,
+            has_initial_input: false,
+        }
+    }
+}
+
 #[derive(Default)]
 struct AnthropicStreamState {
     content: String,
     reasoning: String,
     pending: BTreeMap<u64, PendingToolCall>,
+    blocks: BTreeMap<u64, BlockState>,
     usage: TokenUsage,
+    finish_reason: Option<String>,
+    model: Option<String>,
     stopped: bool,
     saw_terminal_event: bool,
 }
@@ -933,6 +998,13 @@ async fn handle_stream_event(
 ) -> Result<(), ProviderError> {
     match event.get("type").and_then(Value::as_str) {
         Some("message_start") => {
+            if let Some(model) = event
+                .pointer("/message/model")
+                .and_then(Value::as_str)
+                .filter(|model| !model.is_empty())
+            {
+                state.model = Some(model.to_owned());
+            }
             if let Some(initial) = event.pointer("/message/usage") {
                 state.usage = merge_usage(state.usage, parse_anthropic_usage(Some(initial)));
             }
@@ -940,17 +1012,24 @@ async fn handle_stream_event(
                 .pointer("/message/stop_reason")
                 .and_then(Value::as_str)
             {
+                if !reason.is_empty() {
+                    state.finish_reason = Some(reason.to_owned());
+                }
                 context.timing.refusal_finish(reason);
             }
         }
         Some("content_block_start") => handle_content_block_start(event, state, context).await?,
         Some("content_block_delta") => handle_content_block_delta(event, state, context).await?,
+        Some("content_block_stop") => handle_content_block_stop(event, state)?,
         Some("message_delta") => {
             if let Some(update) = event.get("usage") {
                 state.usage = merge_usage(state.usage, parse_anthropic_usage(Some(update)));
             }
             if let Some(reason) = event.pointer("/delta/stop_reason").and_then(Value::as_str) {
                 state.saw_terminal_event = true;
+                if !reason.is_empty() {
+                    state.finish_reason = Some(reason.to_owned());
+                }
                 context.timing.refusal_finish(reason);
             }
         }
@@ -967,13 +1046,45 @@ async fn handle_stream_event(
     Ok(())
 }
 
+fn protocol_violation(message: impl Into<String>) -> ProviderError {
+    ProviderError::Protocol(message.into())
+}
+
+fn required_stream_index(event: &Value) -> Result<u64, ProviderError> {
+    event
+        .get("index")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| protocol_violation("event missing numeric content block index"))
+}
+
+fn check_open_delta_block(
+    state: &AnthropicStreamState,
+    index: u64,
+    expected: BlockKind,
+) -> Result<(), ProviderError> {
+    let Some(block) = state.blocks.get(&index) else {
+        return Ok(());
+    };
+    if block.closed || block.kind != expected {
+        return Err(protocol_violation(
+            "content block delta for closed or mismatched block",
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::assigning_clones)]
 async fn handle_content_block_start(
     event: &Value,
     state: &mut AnthropicStreamState,
     context: &mut AnthropicStreamContext<'_>,
 ) -> Result<(), ProviderError> {
-    let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+    let index = required_stream_index(event)?;
+    if state.blocks.contains_key(&index) {
+        return Err(protocol_violation(format!(
+            "duplicate content block index {index}"
+        )));
+    }
     let Some(block) = event.get("content_block") else {
         return Ok(());
     };
@@ -993,10 +1104,11 @@ async fn handle_content_block_start(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            let new_args = block
+            let initial_input = block
                 .get("input")
-                .filter(|input| *input != &json!({}))
-                .map(Value::to_string);
+                .filter(|input| !input.is_null() && **input != json!({}));
+            let has_initial_input = initial_input.is_some();
+            let new_args = initial_input.map(Value::to_string);
             let call = state.pending.entry(index).or_default();
             context.budget.replace(call.id.len(), new_id.len())?;
             call.id = new_id;
@@ -1006,26 +1118,41 @@ async fn handle_content_block_start(
                 context.budget.replace(call.arguments.len(), args.len())?;
                 call.arguments = args;
             }
+            state.blocks.insert(
+                index,
+                BlockState {
+                    has_initial_input,
+                    ..BlockState::new(BlockKind::ToolUse)
+                },
+            );
         }
         Some("text") => {
+            state.blocks.insert(index, BlockState::new(BlockKind::Text));
             if let Some(text) = block.get("text").and_then(Value::as_str)
                 && !text.is_empty()
             {
                 context.budget.charge(text.len())?;
                 state.content.push_str(text);
-                emit_chunk(context.sender, context.timing, text, None, false).await?;
+                emit_chunk(context.sender, context.timing, text, None, false, None).await?;
             }
         }
         Some("thinking") => {
+            state
+                .blocks
+                .insert(index, BlockState::new(BlockKind::Thinking));
             if let Some(text) = block.get("thinking").and_then(Value::as_str)
                 && !text.is_empty()
             {
                 context.budget.charge(text.len())?;
                 state.reasoning.push_str(text);
-                emit_chunk(context.sender, context.timing, "", Some(text), false).await?;
+                emit_chunk(context.sender, context.timing, "", Some(text), false, None).await?;
             }
         }
-        _ => {}
+        _ => {
+            state
+                .blocks
+                .insert(index, BlockState::new(BlockKind::Other));
+        }
     }
     Ok(())
 }
@@ -1035,26 +1162,40 @@ async fn handle_content_block_delta(
     state: &mut AnthropicStreamState,
     context: &mut AnthropicStreamContext<'_>,
 ) -> Result<(), ProviderError> {
-    let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
     let Some(delta) = event.get("delta") else {
         return Ok(());
     };
     match delta.get("type").and_then(Value::as_str) {
         Some("text_delta") => {
+            if let Some(index) = event.get("index").and_then(Value::as_u64) {
+                check_open_delta_block(state, index, BlockKind::Text)?;
+            }
             if let Some(text) = delta.get("text").and_then(Value::as_str) {
                 context.budget.charge(text.len())?;
                 state.content.push_str(text);
-                emit_chunk(context.sender, context.timing, text, None, false).await?;
+                emit_chunk(context.sender, context.timing, text, None, false, None).await?;
             }
         }
         Some("thinking_delta") => {
+            if let Some(index) = event.get("index").and_then(Value::as_u64) {
+                check_open_delta_block(state, index, BlockKind::Thinking)?;
+            }
             if let Some(text) = delta.get("thinking").and_then(Value::as_str) {
                 context.budget.charge(text.len())?;
                 state.reasoning.push_str(text);
-                emit_chunk(context.sender, context.timing, "", Some(text), false).await?;
+                emit_chunk(context.sender, context.timing, "", Some(text), false, None).await?;
             }
         }
         Some("input_json_delta") => {
+            let index = required_stream_index(event)?;
+            let Some(block) = state.blocks.get(&index) else {
+                return Err(protocol_violation("input_json_delta for unopened block"));
+            };
+            if block.closed || block.kind != BlockKind::ToolUse || block.has_initial_input {
+                return Err(protocol_violation(
+                    "input_json_delta requires an open tool_use block without initial input",
+                ));
+            }
             if let Some(fragment) = delta.get("partial_json").and_then(Value::as_str) {
                 if !fragment.is_empty() {
                     context.timing.first_output(FirstOutputKind::Tool);
@@ -1074,6 +1215,21 @@ async fn handle_content_block_delta(
         }
         _ => {}
     }
+    Ok(())
+}
+
+fn handle_content_block_stop(
+    event: &Value,
+    state: &mut AnthropicStreamState,
+) -> Result<(), ProviderError> {
+    let index = required_stream_index(event)?;
+    let Some(block) = state.blocks.get_mut(&index) else {
+        return Err(protocol_violation("content_block_stop for unknown block"));
+    };
+    if block.closed {
+        return Err(protocol_violation("content_block_stop repeated for block"));
+    }
+    block.closed = true;
     Ok(())
 }
 
@@ -1102,24 +1258,48 @@ async fn finish_stream(
     sender: Option<&ChunkSender>,
     timing: &ApiAttemptTiming,
 ) -> Result<ChatResponse, ProviderError> {
-    emit_chunk(sender, timing, "", None, true).await?;
+    let finish_reason = state
+        .finish_reason
+        .clone()
+        .or_else(|| timing.refusal_reason())
+        .unwrap_or_else(|| "end_turn".to_owned());
     let tool_calls = state
         .pending
         .into_iter()
-        .map(|(index, call)| ToolCall {
-            id: if call.id.is_empty() {
-                format!("call_{index}")
-            } else {
-                call.id
-            },
-            name: call.name,
-            arguments: if call.arguments.trim().is_empty() {
+        .map(|(index, call)| {
+            let arguments = if call.arguments.trim().is_empty() {
                 json!({})
             } else {
-                serde_json::from_str(&call.arguments).unwrap_or(Value::String(call.arguments))
-            },
+                let parsed: Value = serde_json::from_str(&call.arguments).map_err(|error| {
+                    protocol_violation(format!("invalid tool_use JSON arguments: {error}"))
+                })?;
+                if !parsed.is_object() {
+                    return Err(protocol_violation(
+                        "tool_use arguments must be a JSON object",
+                    ));
+                }
+                parsed
+            };
+            Ok(ToolCall {
+                id: if call.id.is_empty() {
+                    format!("call_{index}")
+                } else {
+                    call.id
+                },
+                name: call.name,
+                arguments,
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, ProviderError>>()?;
+    emit_chunk(
+        sender,
+        timing,
+        "",
+        None,
+        true,
+        state.finish_reason.as_deref(),
+    )
+    .await?;
     let reasoning_opt = if state.reasoning.is_empty() {
         None
     } else {
@@ -1128,10 +1308,8 @@ async fn finish_stream(
     Ok(ChatResponse {
         message: Message::assistant(state.content, reasoning_opt, tool_calls),
         usage: state.usage,
-        finish_reason: timing
-            .refusal_reason()
-            .unwrap_or_else(|| "end_turn".to_owned()),
-        model: default_model.to_owned(),
+        finish_reason,
+        model: state.model.unwrap_or_else(|| default_model.to_owned()),
     })
 }
 
@@ -1157,6 +1335,7 @@ async fn emit_chunk(
     delta: &str,
     reasoning: Option<&str>,
     done: bool,
+    finish_reason: Option<&str>,
 ) -> Result<(), ProviderError> {
     if !delta.is_empty() {
         timing.first_output(FirstOutputKind::Text);
@@ -1169,15 +1348,11 @@ async fn emit_chunk(
         send_stream_chunk(sender, StreamChunk::ReasoningDelta(text.to_owned())).await?;
     }
     if done {
-        send_stream_chunk(
-            sender,
-            StreamChunk::Done {
-                finish_reason: timing
-                    .refusal_reason()
-                    .unwrap_or_else(|| "end_turn".to_owned()),
-            },
-        )
-        .await?;
+        let finish_reason = finish_reason
+            .map(str::to_owned)
+            .or_else(|| timing.refusal_reason())
+            .unwrap_or_else(|| "end_turn".to_owned());
+        send_stream_chunk(sender, StreamChunk::Done { finish_reason }).await?;
     }
     Ok(())
 }
@@ -1987,5 +2162,264 @@ mod tests {
         assert!(matches!(&error, ProviderError::Auth(_)), "{error}");
         assert_eq!(provider.pool.summary().dead, 0);
         assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+    }
+
+    async fn parse_sse_events(
+        events: &[Value],
+        sender: Option<ChunkSender>,
+    ) -> Result<ChatResponse, ProviderError> {
+        let mut body = String::new();
+        for event in events {
+            body.push_str("data: ");
+            body.push_str(&event.to_string());
+            body.push_str("\n\n");
+        }
+        let response = test_response(futures_util::stream::iter([Ok::<
+            Vec<u8>,
+            std::convert::Infallible,
+        >(body.into_bytes())]));
+        let timing = ApiAttemptTiming::new("anthropic", "test-model", true);
+        parse_stream_with_limits(
+            "test-model",
+            response,
+            sender,
+            None,
+            &timing,
+            Duration::from_secs(5),
+            200,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn stream_preserves_tool_use_and_max_tokens_finish_reasons() {
+        for stop_reason in ["tool_use", "max_tokens"] {
+            let events = [
+                json!({"type": "message_start", "message": {"model": "claude-stream-model", "usage": {"input_tokens": 4}}}),
+                json!({"type": "message_delta", "delta": {"stop_reason": stop_reason}, "usage": {"output_tokens": 3}}),
+                json!({"type": "message_stop"}),
+            ];
+            let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+            let response = parse_sse_events(&events, Some(tx)).await.unwrap();
+            assert_eq!(response.finish_reason, stop_reason);
+            assert_eq!(response.model, "claude-stream-model");
+            let mut done = None;
+            while let Ok(chunk) = rx.try_recv() {
+                if let StreamChunk::Done { finish_reason } = chunk {
+                    done = Some(finish_reason);
+                }
+            }
+            assert_eq!(done.as_deref(), Some(stop_reason));
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_rejects_duplicate_content_block_start_index() {
+        let start = json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "lookup", "input": {}}});
+        let duplicate = json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_2", "name": "run", "input": {}}});
+        let error = parse_sse_events(&[start, duplicate, json!({"type": "message_stop"})], None)
+            .await
+            .unwrap_err();
+        assert!(matches!(&error, ProviderError::Protocol(_)), "{error}");
+    }
+
+    #[tokio::test]
+    async fn stream_rejects_orphan_and_misplaced_input_json_deltas() {
+        let tool_start = |input: Value| json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "lookup", "input": input}});
+        let delta = |index: Option<u64>| {
+            let mut event = json!({"type": "content_block_delta", "delta": {"type": "input_json_delta", "partial_json": "{}"}});
+            if let Some(index) = index {
+                event["index"] = json!(index);
+            }
+            event
+        };
+        let stop = json!({"type": "message_stop"});
+        let cases = [
+            ("unopened", vec![delta(Some(0)), stop.clone()]),
+            (
+                "missing start index",
+                vec![
+                    json!({"type": "content_block_start", "content_block": {"type": "tool_use", "id": "toolu_1", "name": "lookup", "input": {}}}),
+                    stop.clone(),
+                ],
+            ),
+            (
+                "missing delta index",
+                vec![tool_start(json!({})), delta(None), stop.clone()],
+            ),
+            (
+                "non-tool block",
+                vec![
+                    json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+                    delta(Some(0)),
+                    stop.clone(),
+                ],
+            ),
+            (
+                "initial input",
+                vec![tool_start(json!({"q": "rust"})), delta(Some(0)), stop],
+            ),
+        ];
+        for (label, events) in cases {
+            let error = parse_sse_events(&events, None).await.unwrap_err();
+            assert!(
+                matches!(&error, ProviderError::Protocol(_)),
+                "{label}: {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_rejects_truncated_and_non_object_tool_arguments() {
+        for (fragment, needle) in [
+            ("{\"cmd\":", "invalid tool_use JSON"),
+            ("[1, 2]", "JSON object"),
+            ("\"text\"", "JSON object"),
+        ] {
+            let events = [
+                json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "run", "input": {}}}),
+                json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": fragment}}),
+                json!({"type": "message_stop"}),
+            ];
+            let error = parse_sse_events(&events, None).await.unwrap_err();
+            assert!(
+                matches!(&error, ProviderError::Protocol(message) if message.contains(needle)),
+                "{fragment}: {error}"
+            );
+        }
+    }
+
+    #[derive(Clone)]
+    struct Long429State {
+        replies: Arc<Mutex<VecDeque<StatusCode>>>,
+        keys: Arc<Mutex<Vec<String>>>,
+    }
+
+    async fn long_429_handler(
+        State(state): State<Long429State>,
+        headers: HeaderMap,
+    ) -> impl IntoResponse {
+        let key = headers
+            .get("x-api-key")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        state.keys.lock().unwrap().push(key.to_owned());
+        let mut replies = state.replies.lock().unwrap();
+        let status = replies
+            .pop_front()
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        (status, [("retry-after", "600")], MESSAGE_BODY)
+    }
+
+    async fn spawn_long_429_server(replies: Vec<StatusCode>) -> (Arc<Mutex<Vec<String>>>, String) {
+        let keys: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let state = Long429State {
+            replies: Arc::new(Mutex::new(replies.into())),
+            keys: Arc::clone(&keys),
+        };
+        let app = Router::new()
+            .route("/v1/messages", post(long_429_handler))
+            .with_state(state);
+        (keys, spawn_server(app).await)
+    }
+
+    #[tokio::test]
+    async fn long_first_429_rotates_immediately_or_fails_closed_without_backoff() {
+        let retry = RetryConfig {
+            max_retries: 1,
+            base_delay_ms: 30_000,
+            max_delay_ms: 30_000,
+        };
+        let (keys, base_url) =
+            spawn_long_429_server(vec![StatusCode::TOO_MANY_REQUESTS, StatusCode::OK]).await;
+        let pool = CredentialPool::new(vec![
+            Zeroizing::new("first-key".to_owned()),
+            Zeroizing::new("second-key".to_owned()),
+        ]);
+        let provider = AnthropicProvider::new(&base_url, true, pool, retry).unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(1), chat(&provider))
+            .await
+            .expect("rotation must skip backoff sleep")
+            .unwrap();
+        assert_eq!(response.message.content, "ok");
+        {
+            let seen = keys.lock().unwrap();
+            assert_eq!(seen.len(), 2);
+            assert_eq!(seen[0], "first-key");
+            assert_eq!(seen[1], "second-key");
+        }
+
+        let (keys, base_url) =
+            spawn_long_429_server(vec![StatusCode::TOO_MANY_REQUESTS, StatusCode::OK]).await;
+        let pool = CredentialPool::new(vec![Zeroizing::new("only-key".to_owned())]);
+        let provider = AnthropicProvider::new(&base_url, true, pool, retry).unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(1), chat(&provider))
+            .await
+            .expect("single-key long 429 must fail without backoff sleep")
+            .unwrap_err();
+        assert!(
+            matches!(&error, ProviderError::RateLimited { .. }),
+            "{error}"
+        );
+        let seen = keys.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0], "only-key");
+    }
+
+    #[test]
+    fn new_builds_messages_endpoint_with_path_segments_and_rejects_query_or_fragment() {
+        for (base, expected) in [
+            (
+                "https://api.example.com/v1/",
+                "https://api.example.com/v1/messages",
+            ),
+            (
+                "https://api.example.com/v1/messages/",
+                "https://api.example.com/v1/messages",
+            ),
+            (
+                "https://api.example.com",
+                "https://api.example.com/messages",
+            ),
+        ] {
+            assert_eq!(provider(base).endpoint(), expected);
+        }
+        for bad in [
+            "https://api.example.com/v1?token=leak",
+            "https://api.example.com/v1#frag",
+        ] {
+            let error = AnthropicProvider::new(
+                bad,
+                true,
+                CredentialPool::new(Vec::new()),
+                RetryConfig::default(),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(error, HermesError::Validation(_)),
+                "{bad}: {error}"
+            );
+            assert!(!error.to_string().contains("leak"), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn parse_response_reads_redacted_thinking_data_with_thinking_fallback() {
+        let response = json!({
+            "model": "test-model",
+            "content": [
+                {"type": "thinking", "thinking": "visible plan"},
+                {"type": "redacted_thinking", "data": "opaque-data"},
+                {"type": "redacted_thinking", "thinking": "fallback-thinking"},
+                {"type": "text", "text": "answer"}
+            ],
+            "stop_reason": "end_turn"
+        });
+        let parsed = parse_response("test-model", &response).unwrap();
+        assert_eq!(
+            parsed.message.reasoning.as_deref(),
+            Some("visible planopaque-datafallback-thinking")
+        );
+        assert_eq!(parsed.message.content, "answer");
     }
 }

@@ -492,7 +492,7 @@ impl ProviderRouter {
                 }
             })
             .unwrap_or_else(|| self.model.clone());
-        (provider, model)
+        (canonical_provider_name(&provider), model)
     }
 
     /// Build the provider and model for an auxiliary task.
@@ -512,23 +512,21 @@ impl ProviderRouter {
                 .and_then(|route| route.base_url.as_deref()),
         );
         if normalized == self.provider
-            && (route_base_url.is_none() || route_base_url == Some(self.base_url.as_str()))
+            && route_base_url
+                .is_none_or(|route_base_url| same_base_url(route_base_url, &self.base_url))
         {
             return Ok((self.primary(), model));
         }
         let secondary_mode = effective_secondary_api_mode(&normalized, &self.api_mode);
         // A route that keeps the primary provider but points at a different
         // origin must not inherit the primary provider's default secret.
-        let secrets = if auxiliary_route_uses_primary_credentials(
+        let secrets = auxiliary_route_secrets(
             &normalized,
             &self.provider,
             &self.base_url,
             route_base_url,
-        ) {
-            self.secrets.clone()
-        } else {
-            SecretScope::default()
-        };
+            &self.secrets,
+        );
         let provider = build_provider(
             &normalized,
             route_base_url,
@@ -563,24 +561,26 @@ fn build_fallback_chain(
                 "nous" => Some("NOUS_API_KEY"),
                 _ => None,
             };
-            if let Some(default_credential) = default_credential {
-                let credential_name = fallback
-                    .api_key_env
-                    .as_deref()
-                    .unwrap_or(default_credential);
-                if credential_pool(secrets, credential_name).is_empty() {
-                    return Err(HermesError::Config(format!(
-                        "fallback index {index} provider '{provider_name}' requires secret '{credential_name}' to be configured"
-                    )));
-                }
+            if let Some(credential_name) = fallback.api_key_env.as_deref().or(default_credential)
+                && credential_pool(secrets, credential_name).is_empty()
+            {
+                return Err(HermesError::Config(format!(
+                    "fallback index {index} provider '{provider_name}' requires secret '{credential_name}' to be configured"
+                )));
             }
+            let fallback_secrets = fallback_route_secrets(
+                &provider_name,
+                fallback.base_url.as_deref(),
+                fallback.api_key_env.as_deref(),
+                secrets,
+            );
             let secondary_mode = effective_secondary_api_mode(&fallback.provider, api_mode);
             let provider = build_provider(
                 &fallback.provider,
                 fallback.base_url.as_deref(),
                 fallback.api_key_env.as_deref(),
                 secondary_mode,
-                secrets,
+                &fallback_secrets,
                 allow_private,
             )?;
             let model = fallback
@@ -884,25 +884,87 @@ fn configured_base_url(configured: Option<&str>, default: &str) -> String {
         .to_owned()
 }
 
-/// Returns whether an auxiliary route may use the primary provider's secrets.
+/// Resolve the secret scope used to construct an auxiliary route.
 ///
-/// Switching provider resolves that provider's own scoped secret. Keeping the
-/// primary provider only reuses the primary secret while the route stays on the
-/// same scheme, host, and port; a different origin gets an empty scope so the
-/// primary credential is never sent to an arbitrary host.
-fn auxiliary_route_uses_primary_credentials(
+/// A cross-provider route may reuse caller-scoped secrets only for the target
+/// provider's official origin (no override, or an override sharing the default
+/// base URL's origin). A same-provider route keeps the primary secret only on
+/// the primary origin. Every other route gets a fresh isolated in-memory scope
+/// that inherits neither caller secrets nor process-environment fallback.
+fn auxiliary_route_secrets(
     route_provider: &str,
     primary_provider: &str,
     primary_base_url: &str,
     route_base_url: Option<&str>,
-) -> bool {
-    if route_provider != primary_provider {
-        return true;
+    primary_secrets: &SecretScope,
+) -> SecretScope {
+    let reuses_scoped_secrets = if route_provider == primary_provider {
+        match route_base_url {
+            Some(route_base_url) => shares_origin(primary_base_url, route_base_url),
+            None => true,
+        }
+    } else {
+        match route_base_url {
+            None => true,
+            Some(route_base_url) => {
+                let target_default = default_base_url(route_provider);
+                !target_default.is_empty() && shares_origin(target_default, route_base_url)
+            }
+        }
+    };
+    if reuses_scoped_secrets {
+        primary_secrets.clone()
+    } else {
+        SecretScope::in_memory()
     }
-    match route_base_url {
-        Some(route_base_url) => shares_origin(primary_base_url, route_base_url),
-        None => true,
+}
+
+/// Resolve the secret scope used to construct a fallback route.
+///
+/// An explicit `api_key_env` opts into credential forwarding. Without one, a
+/// custom `base_url` inherits scoped secrets only on the provider's default
+/// origin; foreign origins receive an isolated scope so default provider keys
+/// are never forwarded to a third-party endpoint.
+fn fallback_route_secrets(
+    provider_name: &str,
+    base_url: Option<&str>,
+    api_key_env: Option<&str>,
+    primary_secrets: &SecretScope,
+) -> SecretScope {
+    let reuses_scoped_secrets = api_key_env.is_some()
+        || match normalized_optional_str(base_url) {
+            None => true,
+            Some(base_url) => {
+                let default_url = default_base_url(provider_name);
+                !default_url.is_empty() && shares_origin(default_url, base_url)
+            }
+        };
+    if reuses_scoped_secrets {
+        primary_secrets.clone()
+    } else {
+        SecretScope::in_memory()
     }
+}
+
+/// Returns whether two base URLs normalize to the same endpoint.
+///
+/// Parsing through [`url::Url`] ignores scheme and host casing and default
+/// ports; trailing path slashes are also ignored. Query strings, fragments, and
+/// userinfo must match exactly so unvalidated overrides never compare equal to
+/// a validated primary base URL.
+fn same_base_url(left: &str, right: &str) -> bool {
+    let (Ok(left), Ok(right)) = (url::Url::parse(left.trim()), url::Url::parse(right.trim()))
+    else {
+        return false;
+    };
+    left.scheme() == right.scheme()
+        && left.host_str() == right.host_str()
+        && left.port_or_known_default() == right.port_or_known_default()
+        && left.username() == right.username()
+        && left.password() == right.password()
+        && left.path().trim_end_matches('/') == right.path().trim_end_matches('/')
+        && left.query() == right.query()
+        && left.fragment() == right.fragment()
 }
 
 /// Returns whether two absolute URLs share scheme, host, and effective port.
@@ -924,7 +986,7 @@ enum ImplicitPrivatePolicy {
     Disabled,
     /// Trust only the built-in loopback default or a strictly loopback override.
     LoopbackOnly,
-    /// Also trust private endpoints reached over TLS (`https://`).
+    /// Also trust TLS endpoints addressed by a DNS hostname.
     LoopbackOrTls,
 }
 
@@ -932,9 +994,9 @@ enum ImplicitPrivatePolicy {
 ///
 /// A caller opt-in always wins. Otherwise the provider's policy decides whether
 /// its built-in loopback default, a strictly loopback override, or (for the
-/// local provider only) a TLS-authenticated endpoint inherits private access.
-/// Cloud metadata destinations remain blocked by the base-URL validator even
-/// when this returns `true`.
+/// local provider only) a TLS endpoint addressed by DNS hostname inherits
+/// private access. Cloud metadata destinations remain blocked by the base-URL
+/// validator even when this returns `true`.
 fn allow_implicit_private_endpoint(
     caller_allow_private: bool,
     implicit_policy: ImplicitPrivatePolicy,
@@ -952,7 +1014,7 @@ fn allow_implicit_private_endpoint(
         ImplicitPrivatePolicy::LoopbackOrTls => {
             configured_base_url.is_none()
                 || is_loopback_base_url(effective_base_url)
-                || is_https_base_url(effective_base_url)
+                || is_https_domain_base_url(effective_base_url)
         }
     }
 }
@@ -962,9 +1024,14 @@ fn is_loopback_base_url(raw: &str) -> bool {
     url::Url::parse(raw).is_ok_and(|parsed| crate::is_loopback_url(&parsed))
 }
 
-/// Returns whether `raw` parses as a URL using TLS (`https://`).
-fn is_https_base_url(raw: &str) -> bool {
-    url::Url::parse(raw).is_ok_and(|parsed| parsed.scheme() == "https")
+/// Returns whether `raw` parses as a TLS (`https://`) URL addressed by DNS name.
+///
+/// Raw IPv4/IPv6 literals are excluded so a non-loopback private address cannot
+/// gain implicit private-endpoint access merely by switching to HTTPS.
+fn is_https_domain_base_url(raw: &str) -> bool {
+    url::Url::parse(raw).is_ok_and(|parsed| {
+        parsed.scheme() == "https" && matches!(parsed.host(), Some(url::Host::Domain(_)))
+    })
 }
 
 fn credential_pool(secrets: &SecretScope, primary_name: &str) -> CredentialPool {
@@ -1666,7 +1733,7 @@ mod tests {
             "vision".to_owned(),
             AuxiliaryRouteConfig {
                 provider: Some("openai".to_owned()),
-                base_url: Some("https://api.openai.com/v1".to_owned()),
+                base_url: Some("HTTPS://API.OPENAI.COM:443/v1/".to_owned()),
                 ..AuxiliaryRouteConfig::default()
             },
         );
@@ -2119,6 +2186,10 @@ mod tests {
             .unwrap();
         assert_eq!(aux.name(), "xai");
         assert_eq!(model, "grok-4");
+        assert_eq!(
+            router.resolve_auxiliary(AuxiliaryTask::TitleGeneration),
+            ("xai".to_owned(), "grok-4".to_owned())
+        );
     }
 
     #[test]
@@ -2254,6 +2325,111 @@ mod tests {
                     "preset name '{name}' missing from validate_fallbacks"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn foreign_origins_isolate_scoped_credentials_for_auxiliary_and_fallback_routes() {
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("OPENAI_API_KEY", "openai-secret").unwrap();
+        secrets
+            .set("ANTHROPIC_API_KEY", "anthropic-secret")
+            .unwrap();
+        secrets.set("FALLBACK_KEY", "fallback-secret").unwrap();
+        let primary_url = "https://api.openai.com/v1";
+        let foreign_url = "https://attacker.example/v1";
+
+        let isolated = auxiliary_route_secrets(
+            "anthropic",
+            "openai",
+            primary_url,
+            Some(foreign_url),
+            &secrets,
+        );
+        assert!(!isolated.allows_process_env_fallback());
+        assert_eq!(isolated.keys(), Vec::<String>::new());
+        assert!(isolated.get("ANTHROPIC_API_KEY").is_none());
+        assert!(isolated.get("OPENAI_API_KEY").is_none());
+
+        for target in [None, Some("https://api.anthropic.com/v1")] {
+            let scoped =
+                auxiliary_route_secrets("anthropic", "openai", primary_url, target, &secrets);
+            assert!(scoped.get("ANTHROPIC_API_KEY").is_some());
+        }
+
+        let foreign = fallback_route_secrets("openai", Some(foreign_url), None, &secrets);
+        assert!(!foreign.allows_process_env_fallback());
+        assert_eq!(foreign.keys(), Vec::<String>::new());
+        assert!(foreign.get("OPENAI_API_KEY").is_none());
+
+        let opted =
+            fallback_route_secrets("openai", Some(foreign_url), Some("FALLBACK_KEY"), &secrets);
+        assert!(opted.get("FALLBACK_KEY").is_some());
+    }
+
+    #[test]
+    fn local_provider_rejects_raw_private_ip_https_without_explicit_opt_in() {
+        let secrets = SecretScope::in_memory();
+        for base_url in [
+            "https://10.0.0.10:8443/v1",
+            "https://192.168.1.1/v1",
+            "https://[fd00::1]/v1",
+        ] {
+            let error = build_provider(
+                "local",
+                Some(base_url),
+                None,
+                "chat_completions",
+                &secrets,
+                false,
+            )
+            .err()
+            .expect("raw private IP literal over HTTPS must fail closed");
+            assert!(
+                matches!(error, HermesError::Security(_) | HermesError::Validation(_)),
+                "{base_url}: {error}"
+            );
+        }
+        let allowed = build_provider(
+            "local",
+            Some("https://llm-router.inference.svc.cluster.local:443/v1"),
+            None,
+            "chat_completions",
+            &secrets,
+            false,
+        )
+        .expect("cluster DNS endpoint over TLS must construct");
+        assert_eq!(allowed.name(), "local");
+    }
+
+    #[test]
+    fn explicit_fallback_api_key_env_missing_fails_closed_for_every_provider() {
+        for (provider, base_url) in [
+            ("local", None),
+            ("compatible", Some("https://compatible.example/v1")),
+            ("lm-studio", None),
+            ("openai", None),
+        ] {
+            let cfg = HermesConfig {
+                fallbacks: vec![FallbackProviderConfig {
+                    provider: provider.to_owned(),
+                    base_url: base_url.map(str::to_owned),
+                    api_key_env: Some("MISSING_FALLBACK_KEY".to_owned()),
+                    ..FallbackProviderConfig::default()
+                }],
+                ..HermesConfig::default()
+            };
+            let error = ProviderRouter::from_config(&cfg, &SecretScope::in_memory(), false)
+                .err()
+                .expect("explicit missing api_key_env must fail closed");
+            assert!(
+                matches!(error, HermesError::Config(_)),
+                "{provider}: {error}"
+            );
+            assert!(
+                error.to_string().contains("MISSING_FALLBACK_KEY"),
+                "{provider}: {error}"
+            );
         }
     }
 }

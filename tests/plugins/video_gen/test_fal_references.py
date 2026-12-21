@@ -88,11 +88,15 @@ def test_reference_jobs_use_the_reference_endpoint_and_the_routes_field_names(mo
             continue
         covered += 1
         refs = _full_refs(limits, spec.max_total)
-        result = provider.generate("@Image1 walks along a pier", model=family_id, duration=5, resolution="720p",
+        options = {"frame_indices": list(range(len(refs["image"])))} if family_id == "flux-3" else None
+        result = provider.generate("@Image1 walks along a pier", model=family_id, duration=5, resolution="720p", model_options=options,
                                    **{references.TOOL_KEYS[k]: v for k, v in refs.items()})
         assert result["success"] is True and result["modality"] == "reference", (family_id, result)
         endpoint, payload = jobs.pop()
         assert endpoint == spec.endpoint, family_id
+        if family_id == "flux-3":
+            assert payload["keyframes"] == [{"frame_index": i, "image_url": url} for i, url in enumerate(refs["image"])]
+            continue
         keys = references.TOOL_KEYS if managed else spec.keys
         assert {keys[k]: len(v) for k, v in refs.items()} == {k: len(payload[k]) for k in keys.values() if k in payload}, family_id
         assert not {"image_url", "start_image_url", "end_image_url"} & set(payload), family_id

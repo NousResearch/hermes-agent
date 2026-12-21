@@ -189,7 +189,9 @@ export function registerNativeNotifications({
       }
 
       // The toast is transient; flash the taskbar/dock entry until the window is focused.
-      requestAttention(targetWindow())
+      if (platform !== 'darwin' || payload?.dockBounce !== false) {
+        requestAttention(targetWindow())
+      }
 
       // Peers share the actual outcome, including pending/failed Linux delivery.
       const result = await Promise.resolve(notification.show())

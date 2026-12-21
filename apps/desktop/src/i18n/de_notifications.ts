@@ -4,6 +4,8 @@ export const deNotifications = {
   intro: 'OS-Benachrichtigungen (keine In-App-Toasts). Pro Gerät.',
   enableAll: 'Benachrichtigungen aktivieren',
   enableAllDesc: 'Aus schaltet jede Benachrichtigung unten stumm.',
+  dockBounce: 'Dock-Symbol hüpfen lassen',
+  dockBounceDesc: 'Das Hermes-Symbol hüpft bei Mitteilungen, wenn die App im Hintergrund ist.',
   focusedHint: 'Abschluss-Alerts feuern nur, während Hermes im Hintergrund ist.',
   kinds: {
     approval: {

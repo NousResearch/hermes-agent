@@ -135,6 +135,26 @@ it('delivers plugin callbacks to their source and falls back only for navigation
   )
 })
 
+it.each([
+  ['darwin', undefined, true],
+  ['darwin', true, true],
+  ['darwin', false, false],
+  ['win32', false, true]
+] as const)('on %s, dockBounce=%s affects attention (%s) but not delivery', async (platform, dockBounce, flashes) => {
+  const source = windowStub(false)
+  host.fromWebContents.mockReturnValue(source)
+  const focusWindow = vi.fn()
+  registerNativeNotifications({ getMainWindow: () => null, focusWindow, platform })
+  const notify = host.handle.mock.calls[0][1]
+  const payload = { kind: 'turnDone', title: 'Done', ...(dockBounce === undefined ? {} : { dockBounce }) }
+
+  expect(await notify({ sender: source.webContents }, payload)).toBe(true)
+  expect(host.shown).toHaveLength(1)
+  expect(source.flashFrame.mock.calls).toEqual(flashes ? [[true]] : [])
+  host.shown[0].emit('click')
+  expect(focusWindow).toHaveBeenCalledWith(source)
+})
+
 it('flashes an unfocused source window until it regains focus, and leaves a focused one alone', async () => {
   const source = windowStub(false)
   host.fromWebContents.mockReturnValue(source)

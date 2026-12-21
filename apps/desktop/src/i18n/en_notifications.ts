@@ -4,6 +4,8 @@ export const enNotifications = {
   intro: 'OS notifications (not in-app toasts). Per device.',
   enableAll: 'Enable notifications',
   enableAllDesc: 'Off silences every notification below.',
+  dockBounce: 'Bounce Dock icon',
+  dockBounceDesc: 'Bounce the Hermes icon when a notification arrives while the app is in the background.',
   focusedHint: 'Completion alerts only fire while Hermes is in the background.',
   kinds: {
     approval: {

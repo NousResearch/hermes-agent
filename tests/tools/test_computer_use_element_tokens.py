@@ -272,6 +272,25 @@ class TestForegroundElementMovedSinceCapture:
         capture, reread = self.reads
         assert capture["query"] == "Save" and capture["timeout_ms"] == 4000 and reread == capture
 
+    def test_replaced_tokenless_sibling_cannot_be_clicked_or_dragged(self):
+        from tools.computer_use.backend import UIElement
+        from tools.computer_use.cua_backend import CuaDriverBackend
+        from tools.computer_use.cua_backend_input import _matching_rows
+
+        original = {i: UIElement(i, "button", label, bounds) for i, (label, bounds) in enumerate(
+            [("A", self.LEFT), ("B", self.RIGHT), ("Row6", (0, 0, 0, 0))])}
+        current = {**original, 1: UIElement(1, "button", "Delete", self.RIGHT)}
+        matches = _matching_rows(original, current, None, None)
+        assert set(matches) == {0, 2}
+        backend = CuaDriverBackend()
+        backend._set_active_target({"pid": 9, "window_id": 1})
+        backend._invalidated_indices = original.keys() - matches.keys()
+        assert backend.click(element=1).code == "stale_element"
+        for start, end in [(0, 1), (1, 0)]:
+            assert backend.drag(from_element=start, to_element=end).code == "stale_element"
+        backend._set_active_target({"pid": 9, "window_id": 1})
+        assert not backend._invalidated_indices
+
     def test_unpositioned_control_keeps_the_driver_element_action(self):
         """A row with no on-screen bounds (scrolled out) is acted on by the driver itself, never at a point: it goes
         with the capture token and no re-read, as before (live on cua-driver 0.76.3: ax_fg path)."""

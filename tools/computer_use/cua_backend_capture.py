@@ -13,7 +13,6 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 
 from tools.computer_use.backend import MAC_EMPTY_CAPTURE_HINT, ActionResult, CaptureResult, UIElement
-from tools.computer_use.cua_backend_input import _BTF_UNSUPPORTED_MSG
 from tools.computer_use.cua_backend_parse import (
     _apps_from_windows, _image_dimensions_from_bytes, _image_from_tool_result, _ingest_windows, _is_placeholder_id,
     _is_real_app_window, _parse_elements_from_structured, _parse_elements_from_tree, _parse_xprop_net_active_window,
@@ -114,6 +113,17 @@ def _tree_and_title(out: dict[str, Any]) -> tuple[str, str]:
     if not isinstance(title, str) or not title:
         title = match.group(1) if (match := re.search(r'AXWindow\s+"([^"]+)"', tree)) else ""
     return tree, title
+
+_BTF_UNSUPPORTED_MSG = "The connected cua-driver does not advertise the standalone bring_to_front tool."
+
+
+def _window_elements(out: dict[str, Any]) -> list[UIElement]:
+    """Capture and input verification must interpret legacy and structured rows identically."""
+    rows = (out.get("structuredContent") or {}).get("elements")
+    if isinstance(rows, list) and rows:
+        return _parse_elements_from_structured(rows)
+    return _parse_elements_from_tree(_tree_and_title(out)[0])
+
 
 def _gws_is_empty(out: dict[str, Any]) -> bool:
     """True when a get_window_state result carries neither a screenshot nor a parseable tree. Modern
@@ -409,16 +419,14 @@ class _CaptureMixin:
             "get_window_state", gws_args, 30.0, "get_window_state", _gws_is_empty,
             "cua-driver get_window_state returned an empty result over MCP (pid=%s window_id=%s); re-fetching via CLI "
             "transport", self._active_pid, self._active_window_id)
-        tree, window_title = _tree_and_title(gws_out)
+        _, window_title = _tree_and_title(gws_out)
         # Prefer the canonical structuredContent.elements (real frames); the markdown regex fallback yields
         # (0,0,0,0) bounds.
         # Surface 2 of NousResearch/hermes-agent#47072: prefer the canonical structuredContent.elements
         # array (trycua/cua#1961). Falls back to markdown regex parsing for cua-driver builds that didn't
         # carry the structured shape — those bounds come back (0,0,0,0); the structured path preserves real
         # frames.
-        sc_elements = (gws_out.get("structuredContent") or {}).get("elements")
-        elements = (_parse_elements_from_structured(sc_elements) if isinstance(sc_elements, list) and sc_elements
-                    else _parse_elements_from_tree(tree) if tree else [])
+        elements = _window_elements(gws_out)
         # Elements-only responses omit the Markdown that previously supplied the title.
         window_title = window_title or next((e.label for e in elements if e.role == "AXWindow"), "")
         # Tokens are tied to this snapshot: overwrite the whole map (and clear it when the new capture carries none).

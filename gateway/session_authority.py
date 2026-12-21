@@ -32,7 +32,7 @@ from gateway.session_busy_controls import accept_person_input
 from gateway.session_runtime_workers import track_mutation, tracked_write
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
 from gateway.user_device_bridge import note_connection as note_device_connection, release_if_not_local
-from agent.stream_diag import TURN_TRACE, TurnTrace, park_turn_trace
+from agent.stream_diag import TurnTrace, park_turn_trace
 from hermes_cli.observability.shared_metrics_busy import busy_row_settled
 from persistence.authority.admissions import AdmissionHold, GateRefusal
 from persistence.authority.vocabulary import STEERING
@@ -869,7 +869,7 @@ class SessionAuthority:
         stamp_moa_turn(event, payload['native_text_v1'])
         self._require_admission_open()
         source = restore_native_source(payload)  # no re-hash of the just-captured media on the loop
-        ref = self._publish_route(source, *await tracked_write(self, partial(self._reserve_route, source)))
+        ref = self._publish_route(source, *await tracked_write(self, partial(self._reserve_route, source), foreground=True))
         identity = json.dumps([source.profile, source.platform.value, source.chat_id,
                                source.thread_id, source.user_id], separators=(',', ':'))
         request_id = str(payload['native_text_v1']['event']['message_id'] or uuid.uuid4().hex)
@@ -1105,7 +1105,6 @@ class SessionAuthority:
                 'profile_id': self.profile_id, 'session_id': request.ref.session_id,
                 'principal_id': actor.subject}
         def admit():
-            TURN_TRACE.set(_trace)  # this worker's own context: a person's input commits as a foreground write
             decision = AdmissionHold()  # the store's release decision, from this write: a second read could fail
             try:
                 row, created = store.admissions.admit(

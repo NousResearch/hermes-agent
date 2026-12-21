@@ -5,25 +5,43 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import stat
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, TypeVar
 
-__all__ = ["FOREGROUND_TURN", "ProfileScope", "canonical_home_key", "foreground_write"]
+__all__ = ["FOREGROUND_TURN", "ProfileScope", "canonical_home_key", "foreground", "foreground_write"]
+
+T = TypeVar("T")
 
 #: The turn a person is waiting on for its first model reply (``agent.stream_diag.TurnTrace``, its trace).
-#: Writes made in its context (its admission, its setup, its user message) are foreground: a store serves
-#: them before queued background writes, while the bound object's ``awaiting_reply`` is true. Unset (timers,
-#: token flushes, a turn's tool loop after its first output, subagents) is background.
+#: Writes made in its context (its setup, its user message) are foreground: a store serves them before
+#: queued background writes, while the bound object's ``awaiting_reply`` is true. Unset (timers, token
+#: flushes, a turn's tool loop after its first output, subagents) is background.
 FOREGROUND_TURN: ContextVar[Any] = ContextVar("persistence_foreground_turn", default=None)
+_FOREGROUND_CALL: ContextVar[bool] = ContextVar("persistence_foreground_call", default=False)
 
 
 def foreground_write() -> bool:
-    """Whether a write made here sits on a person's wait for a first model reply (``FOREGROUND_TURN``)."""
-    return bool(getattr(FOREGROUND_TURN.get(), "awaiting_reply", False))
+    """Whether a write made here sits on a person's wait for a first model reply."""
+    return _FOREGROUND_CALL.get() or bool(getattr(FOREGROUND_TURN.get(), "awaiting_reply", False))
+
+
+def foreground(write: Callable[..., T]) -> Callable[..., T]:
+    """``write`` as a foreground write, for one a person waits on before any turn exists (the chat they
+    are opening, the message they just sent). Binds only for the call, so a worker thread keeps nothing."""
+    @functools.wraps(write)
+    def run(*args: Any, **kwargs: Any) -> T:
+        token = _FOREGROUND_CALL.set(True)
+        try:
+            return write(*args, **kwargs)
+        finally:
+            _FOREGROUND_CALL.reset(token)
+    return run
+
 
 #: ``abspath`` -> (``(st_dev, st_ino)`` the path led to, resolved). The change watcher builds scopes for
 #: the same homes every 0.5 s and ``resolve`` stats every component (11 % of an idle Windows gateway,

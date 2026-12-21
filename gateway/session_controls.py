@@ -692,8 +692,8 @@ class AuthorityConnection:
                 # The creation commit runs off the owner loop: a held writer must not freeze
                 # every session behind one new chat (N50).
                 receipt = ref
-                await tracked_write(self.authority, partial(
-                    commit_local_session, store, epoch=self.authority.epoch, receipt=receipt))
+                await tracked_write(self.authority, partial(  # a person is opening this chat: foreground
+                    commit_local_session, store, epoch=self.authority.epoch, receipt=receipt), foreground=True)
                 ref = restore_local_session(self.authority, receipt['session_id'])
             # `--accept-hooks`: record this launch's consent; ``resume`` below registers the hooks.
             if params.get('accept_hooks') is True:

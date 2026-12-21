@@ -60,10 +60,12 @@ class CallTrace:
     # then failed (returned, raised, or a result slot left empty). That failure licenses no fresh-key
     # fallback (``refuse_fresh_request``) and renders as an unknown outcome (:func:`settle`).
     earlier_may_have_run: bool = False
-    # The request's final transmission may have run the call and no answer to it could be read: its
-    # status (anything but 4xx) arrived and the rest was lost, it failed in transport after it may have
-    # connected, its 2xx body did not parse, or the parsed answer held no result for the call. A
-    # failure read whole (a returned error, a refused sign-in, a 4xx or 5xx) leaves it clear.
+    # The request's final transmission may have run the call and no answer to it said how it ended:
+    # its status (anything but 4xx) arrived and the rest was lost, it failed in transport after it may
+    # have connected, its 2xx body did not parse, the parsed answer held no result for the call, or
+    # its failure, read whole, does not settle the call (``wire.failure_settles_call``: a timeout, a
+    # gateway failure, a proxy's 5xx, a redirect). A settling failure (a 4xx, a product rejection, the
+    # provider's own error) leaves it clear.
     final_unresolved: bool = False
     # REFUSED_SEND or UNANSWERED_SEND when the result says nothing about the account; None otherwise.
     account_unreported: Optional[str] = None
@@ -172,8 +174,8 @@ def render_remote_entry(planned: PlannedCall, remote: Mapping[str, Any]) -> dict
 
 def settle(entry: dict[str, Any], trace: CallTrace) -> dict[str, Any]:
     """The terminal-result policy every remote entry passes before it leaves the bridge. A failure
-    whose *trace* says a transmission may have run the call (an earlier one, or the final one whose
-    answer could not be read) renders as :func:`~tools.connectors.gateway.errors.uncertain_outcome`
+    whose *trace* says a transmission may have run the call (an earlier one, or the final one, whose
+    answer did not say how it ended) renders as :func:`~tools.connectors.gateway.errors.uncertain_outcome`
     for this turn's connection surface, whatever its code: a gateway may spell any code,
     ``OUTCOME_UNKNOWN`` included, so only the trace (provenance the wire cannot carry) decides. Hermes's own stopped-replay entries get a fresh trace,
     so their wording is kept. A success is authoritative and kept, as is the account the call

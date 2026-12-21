@@ -59,6 +59,9 @@ _TERMINALS = {
     "legacy-raised-5xx": (_EXHAUSTED_5XX, True, "UNAVAILABLE", False),
 }
 _REPEAT_WORDS = ("retry the call", "then retry", "retry with", "please retry", "retry later")
+# Terminals whose whole answer still carries no upstream outcome (a 5xx with no settled failure), so
+# the final transmission is unresolved as well and the final-send wording is used.
+_UNSETTLED_TERMINALS = {"raised-exhausted-5xx", "legacy-raised-5xx"}
 
 
 def _terminal_after(monkeypatch, first, terminal, surface=None):
@@ -87,7 +90,9 @@ def test_a_failure_after_a_send_that_may_have_run_never_asks_for_it_again(monkey
     _, _, code, repair = _TERMINALS[terminal]
     assert len(wire.executes) == 2 and len(wire.outcomes) == 1  # the send and its same-key retry; nothing more
     assert wire.keys[0] and wire.keys == [wire.keys[0]] * 2 and wire.executes[0] == wire.executes[1]
-    message = errors.EARLIER_SEND_UNCERTAIN_MESSAGE.format(failed=f" ({code})")
+    wording = errors.FINAL_SEND_UNCERTAIN_MESSAGE if terminal in _UNSETTLED_TERMINALS else (
+        errors.EARLIER_SEND_UNCERTAIN_MESSAGE)
+    message = wording.format(failed=f" ({code})")
     if repair:
         assert out == {"error": {
             "code": "OUTCOME_UNKNOWN", "message": message, "connect_url": _LINK, "connector": "outlook",
@@ -158,19 +163,19 @@ def test_an_expired_connection_after_proof_nothing_ran_keeps_ordinary_recovery(m
 
 
 @pytest.mark.parametrize("first", list(_PROVEN_FIRSTS))
-@pytest.mark.parametrize("terminal", ["explicit-retry-hint", "alias-choice-details", "raised-exhausted-5xx"])
+@pytest.mark.parametrize("terminal", ["explicit-retry-hint", "alias-choice-details"])
 def test_other_failures_after_proof_nothing_ran_keep_their_own_guidance(monkeypatch, first, terminal):
+    """A provider's own failure and a product rejection settle the call. An exhausted 5xx that does
+    not is an unknown outcome (``test_a_whole_answer_without_the_upstream_outcome_is_an_unknown_outcome``)."""
     wire, out = _terminal_after(monkeypatch, _PROVEN_FIRSTS[first], terminal)
     error = out["error"]
     assert len(wire.executes) == 2 and set(out) == {"error"} and error["code"] != "OUTCOME_UNKNOWN"
     if terminal == "explicit-retry-hint":
         assert error == {"code": "PROVIDER_ERROR", "message": "upstream failed, please retry", "hint": "Retry the call.",
                          "family": "backend"}
-    elif terminal == "alias-choice-details":
+    else:
         assert error["details"] == {"kind": "account_choice", "accounts": ["work", "home"]}
         assert error["hint"] == "Retry with connector_alias."
-    else:
-        assert error == {"code": "PROVIDER_ERROR", "message": "The connector gateway request failed: busy, retry later"}
 
 
 def test_a_refused_sign_in_in_a_batch_keeps_the_uncertainty_of_its_own_call(monkeypatch):
@@ -259,37 +264,26 @@ _GATEWAY_UNKNOWN = {
 
 
 @pytest.mark.parametrize("form", list(_GATEWAY_UNKNOWN))
-@pytest.mark.parametrize("first", list(_UNCERTAIN_FIRSTS))
-def test_a_gateway_outcome_unknown_after_an_uncertain_send_is_rendered_by_hermes(monkeypatch, first, form):
-    """The same-key retry is answered with a gateway failure spelled OUTCOME_UNKNOWN (an unknown code a
-    newer gateway may send) carrying retry guidance. Only the trace decides, never the spelling: the
-    model gets Hermes's own unknown-outcome rendering, not the gateway's message or hint."""
+@pytest.mark.parametrize("first", [None, *_UNCERTAIN_FIRSTS], ids=["first-answer", *_UNCERTAIN_FIRSTS])
+def test_a_gateway_outcome_unknown_is_rendered_by_hermes(monkeypatch, first, form):
+    """The final answer is a gateway failure spelled OUTCOME_UNKNOWN carrying retry guidance, alone or
+    after an uncertain send. The gateway says it does not know how the call ended, so the final
+    transmission is unresolved whatever came before; the model gets Hermes's own final-send rendering,
+    never the gateway's message or hint."""
     from tools.connectors.gateway import errors
 
     answer, legacy = _GATEWAY_UNKNOWN[form]
-    wire = _Wire(_UNCERTAIN_FIRSTS[first](), answer, _sent())
+    wire = _Wire(*([_UNCERTAIN_FIRSTS[first]()] if first else []), answer, _sent())
     _real_client(monkeypatch, wire, legacy=legacy)
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
     out = _approved_send(monkeypatch)
-    assert len(wire.executes) == 2 and len(wire.outcomes) == 1 and wire.keys == [wire.keys[0]] * 2
-    assert out == {"error": {"code": "OUTCOME_UNKNOWN", "message": errors.EARLIER_SEND_UNCERTAIN_MESSAGE.format(
+    sends = 2 if first else 1
+    assert len(wire.executes) == sends and len(wire.outcomes) == 1 and wire.keys == [wire.keys[0]] * sends
+    assert out == {"error": {"code": "OUTCOME_UNKNOWN", "message": errors.FINAL_SEND_UNCERTAIN_MESSAGE.format(
         failed=" (OUTCOME_UNKNOWN)"), "hint": errors.REPLAY_STOPPED_HINT}}
     rendered = json.dumps(out).lower()
     assert "retry the call" not in rendered and "resubmit if unsure" not in rendered and "family" not in rendered
     assert _recorded() is None
-
-
-@pytest.mark.parametrize("form", list(_GATEWAY_UNKNOWN))
-def test_a_gateway_outcome_unknown_with_nothing_earlier_keeps_the_gateways_answer(monkeypatch, form):
-    """The control: the first transmission is the one answered, so nothing Hermes knows says an earlier
-    one ran; the gateway's own answer is passed on as for any code."""
-    answer, legacy = _GATEWAY_UNKNOWN[form]
-    wire = _Wire(answer, _sent())
-    _real_client(monkeypatch, wire, legacy=legacy)
-    _remember(_OUTLOOK_SEND, {}, "a@example.com")
-    out = _approved_send(monkeypatch)
-    assert len(wire.executes) == 1
-    assert out == {"error": {**_GATEWAY_UNKNOWN_TEXT, **({} if legacy else {"family": "backend"})}}
 
 
 @pytest.mark.parametrize("first", [None, *_UNCERTAIN_FIRSTS], ids=["first-answer", *_UNCERTAIN_FIRSTS])
@@ -405,24 +399,139 @@ def test_a_definitive_legacy_expiry_after_a_proven_pre_connect_failure_keeps_ord
     assert out == {"error": _LEGACY_EXPIRED_TEXT} and _recorded() is None
 
 
+_SUCCESS_FIRSTS = {**_PROVEN_FIRSTS, "proxy-504": lambda: _PROXY_504}
+
+
 @pytest.mark.parametrize("legacy", [False, True], ids=["single-call", "legacy"])
-@pytest.mark.parametrize("first", list(_PROVEN_FIRSTS))
-def test_a_definitive_success_after_a_proven_pre_connect_failure_is_kept(monkeypatch, first, legacy):
-    wire, out = _send_through(monkeypatch, [_PROVEN_FIRSTS[first], lambda: _legacy() if legacy else _sent()], legacy)
+@pytest.mark.parametrize("first", list(_SUCCESS_FIRSTS))
+def test_a_definitive_success_after_a_failed_first_send_is_kept(monkeypatch, first, legacy):
+    """The authoritative-success control, after a send proven never to connect or a proxy's 504 the
+    same-key retry answered: the success and its account stand."""
+    wire, out = _send_through(monkeypatch, [_SUCCESS_FIRSTS[first], lambda: _legacy() if legacy else _sent()], legacy)
     assert len(wire.executes) == 2 and len(wire.outcomes) == 1 and wire.keys == [wire.keys[0]] * 2
     assert out == {"response": {"id": "m1"}, "account": "a@example.com"} and _recorded() == "a@example.com"
 
 
-@pytest.mark.parametrize("legacy", [False, True], ids=["single-call", "legacy"])
-@pytest.mark.parametrize("spelled", ["TRANSPORT_ERROR", "INVALID_RESPONSE"])
-def test_a_whole_answer_spelling_a_transport_code_is_still_authoritative(monkeypatch, spelled, legacy):
-    """Typed evidence, not wire names: after a proven pre-connect failure, a 500 read whole whose body
-    names a transport-looking code is the gateway's definitive answer, shown as the ordinary failure."""
-    answer = _Response(500, {"error": {"code": spelled, "message": "upstream sent junk"}})
-    wire, out = _send_through(monkeypatch, [effect_tests._refused_connect, lambda: answer], legacy)
+def _proxy_page(status, text):
+    """A complete answer from a proxy in front of the gateway: an HTML page, no execute result."""
+    return _Response(status, f"<html><body>{text}</body></html>")
+
+
+_PROXY_504 = _proxy_page(504, "504 Gateway Time-out. Please retry the call.")
+_PROXY_502 = _proxy_page(502, "502 Bad Gateway. Please retry the call.")
+_PROVIDER_TIMEOUT = _Response(504, {"code": "PROVIDER_TIMEOUT", "message": "outlook did not answer, please retry",
+                                    "family": "backend", "hint": "Retry the call."})
+_GATEWAY_FAILED = _Response(500, {"code": "GATEWAY_ERROR", "message": "internal error, retry later",
+                                  "family": "backend", "hint": "Retry the call."})
+_ROUTE_500 = _Response(500, {"error": {"code": "INTERNAL", "message": "something broke, retry later"}})
+_REDIRECT = _Response(307, {"error": {"code": "MOVED", "message": "retry the call at the new address"}},
+                      {"Location": f"{_GATEWAY}/v1/connectors/execute"})
+_LEGACY_TIMEOUT = _legacy_failure({"code": "PROVIDER_TIMEOUT", "message": "outlook did not answer, retry the call",
+                                   "hint": "Retry the call."})
+_LEGACY_GATEWAY_FAILED = _legacy_failure({"code": "GATEWAY_ERROR", "message": "internal error, retry the call"})
+
+
+def _answer(response):
+    return lambda: response
+
+
+# name -> (the execute outcomes, legacy origin, the quoted code, the account the legacy slot reports).
+# Each final answer arrived whole, yet none says how the call ended: an intermediary timeout or bad
+# gateway page, the gateway's own PROVIDER_TIMEOUT or GATEWAY_ERROR (single-call or per legacy slot),
+# a route-level 5xx, or a redirect. Everything before it was proven never to connect or was a 429.
+_OUTCOME_MISSING = {
+    "refused-then-proxy-504": ((effect_tests._refused_connect, _answer(_PROXY_504)), False, "HTTP_504", None),
+    "connect-timeout-then-provider-timeout": ((effect_tests._connect_timeout, _answer(_PROVIDER_TIMEOUT)), False,
+                                              "PROVIDER_TIMEOUT", None),
+    "429-then-proxy-504": ((_answer(_RATE_LIMITED_SHORT), _answer(_PROXY_504)), False, "HTTP_504", None),
+    "proxy-504-then-proxy-504": ((_answer(_PROXY_504), _answer(_PROXY_504)), False, "HTTP_504", None),
+    "refused-then-proxy-502": ((effect_tests._refused_connect, _answer(_PROXY_502)), False, "HTTP_502", None),
+    "refused-then-exhausted-503": ((effect_tests._refused_connect, _answer(_EXHAUSTED_5XX)), False, "UNAVAILABLE",
+                                   None),
+    "lone-route-500": ((_answer(_ROUTE_500),), False, "INTERNAL", None),
+    "lone-gateway-error": ((_answer(_GATEWAY_FAILED),), False, "GATEWAY_ERROR", None),
+    "refused-then-500-spelling-transport": (
+        (effect_tests._refused_connect, _answer(_Response(500, {"error": {"code": "TRANSPORT_ERROR",
+                                                                          "message": "upstream sent junk"}}))),
+        False, "TRANSPORT_ERROR", None),
+    "lone-whole-redirect": ((_answer(_REDIRECT),), False, "MOVED", None),
+    "legacy-refused-then-proxy-504": ((effect_tests._refused_connect, _answer(_PROXY_504)), True, "HTTP_504", None),
+    "legacy-connect-timeout-then-slot-timeout": ((effect_tests._connect_timeout, _answer(_LEGACY_TIMEOUT)), True,
+                                                 "PROVIDER_TIMEOUT", None),
+    "legacy-lone-slot-timeout-reporting-b": ((_answer(_legacy_failure(dict(_LEGACY_TIMEOUT._body["results"][0]["error"]),
+                                                                      account="b@example.com")),),
+                                             True, "PROVIDER_TIMEOUT", "b@example.com"),
+    "legacy-refused-then-proxy-502": ((effect_tests._refused_connect, _answer(_PROXY_502)), True, "HTTP_502", None),
+    "legacy-refused-then-route-500": ((effect_tests._refused_connect, _answer(_ROUTE_500)), True, "INTERNAL", None),
+    "legacy-lone-slot-gateway-error": ((_answer(_LEGACY_GATEWAY_FAILED),), True, "GATEWAY_ERROR", None),
+    "legacy-lone-whole-redirect": ((_answer(_REDIRECT),), True, "MOVED", None),
+}
+
+
+@pytest.mark.parametrize("case", list(_OUTCOME_MISSING))
+def test_a_whole_answer_without_the_upstream_outcome_is_an_unknown_outcome(monkeypatch, case):
+    """A complete HTTP answer is not an execution outcome: a 504 page from a proxy, the gateway's
+    PROVIDER_TIMEOUT (whose contract status is 504), a bad-gateway page, a gateway failure or a redirect
+    says the gateway, or something in front of it, got no answer from upstream, and the call may have
+    run. The same answer on an earlier attempt already counted as "may have run"; as the final answer
+    it is reported as an unknown outcome too, with no retry guidance and no further send of any kind."""
+    from tools.connectors.gateway import errors
+
+    outcomes, legacy, code, reported = _OUTCOME_MISSING[case]
+    wire, out = _send_through(monkeypatch, outcomes, legacy)
+    assert len(wire.executes) == len(outcomes) and len(wire.outcomes) == 1  # no fallback, no fresh request
+    assert wire.keys[0] and wire.keys == [wire.keys[0]] * len(outcomes)  # one request, one idempotency key
+    assert all(("tools" if legacy else "call") in body for body in wire.executes)
+    error = {"code": "OUTCOME_UNKNOWN", "message": errors.FINAL_SEND_UNCERTAIN_MESSAGE.format(failed=f" ({code})"),
+             "hint": errors.REPLAY_STOPPED_HINT}
+    assert out == ({"error": error, "account": reported} if reported else {"error": error})
+    rendered = json.dumps(out).lower()
+    assert not any(word in rendered for word in _REPEAT_WORDS) and "family" not in rendered
+    assert "gateway time-out" not in rendered and "bad gateway" not in rendered and "did not answer" not in rendered
+    assert "account_unreported" not in rendered
+    assert _recorded() == reported  # an answer naming no account drops A; a reported account is recorded
+
+
+_INVALID_ARGUMENTS = _Response(422, {"code": "INVALID_ARGUMENTS", "message": "to_email is not an address",
+                                     "family": "product", "hint": "Fix to_email, then retry the call."})
+_POLICY_DOWN = _Response(503, {"code": "POLICY_UNAVAILABLE", "message": "policy check unavailable, retry later",
+                               "family": "backend"})
+_PROVIDER_LIMITED = _Response(429, {"code": "PROVIDER_RATE_LIMITED", "message": "outlook is rate limiting, retry later",
+                                    "family": "backend"})
+# name -> (the final answer after a proven pre-connect failure, legacy origin, the exact rendered error)
+_SETTLED = {
+    "product-rejection": (_INVALID_ARGUMENTS, False, {
+        "code": "INVALID_ARGUMENTS", "message": "to_email is not an address",
+        "hint": "Fix to_email, then retry the call.", "family": "product"}),
+    "policy-unavailable": (_POLICY_DOWN, False, {
+        "code": "POLICY_UNAVAILABLE", "message": "policy check unavailable, retry later", "family": "backend"}),
+    "provider-rate-limited": (_PROVIDER_LIMITED, False, {
+        "code": "PROVIDER_RATE_LIMITED", "message": "outlook is rate limiting, retry later", "family": "backend"}),
+    "route-4xx-spelling-transport": (_Response(422, {"error": {"code": "TRANSPORT_ERROR", "message": "bad body"}}),
+                                     False, {"code": "PROVIDER_ERROR",
+                                             "message": "The connector gateway request failed: bad body"}),
+    "legacy-slot-provider-error": (_legacy_failure({"code": "PROVIDER_ERROR", "message": "outlook refused, retry later"}),
+                                   True, {"code": "PROVIDER_ERROR", "message": "outlook refused, retry later",
+                                          "family": "backend"}),
+    "legacy-slot-unknown-code": (_legacy_failure({"code": "MAILBOX_FULL", "message": "the mailbox is full"}), True,
+                                 {"code": "MAILBOX_FULL", "message": "the mailbox is full"}),
+    "legacy-route-4xx-spelling-timeout": (_Response(422, {"error": {"code": "INVALID_BODY",
+                                                                    "message": "timeout must be a number"}}),
+                                          True, {"code": "PROVIDER_ERROR",
+                                                 "message": "The connector gateway request failed: timeout must be a number"}),
+}
+
+
+@pytest.mark.parametrize("case", list(_SETTLED))
+def test_a_whole_answer_that_settles_the_call_keeps_its_own_guidance(monkeypatch, case):
+    """The controls: after a send proven never to connect, a product rejection, a provider's own failure
+    or rate limit, the policy check failing before the call ran, or a 4xx refusing the request (spelling
+    a transport-looking code included) says how the call ended. Its own message and hint stand."""
+    answer, legacy, error = _SETTLED[case]
+    wire, out = _send_through(monkeypatch, [effect_tests._refused_connect, _answer(answer)], legacy)
     assert len(wire.executes) == 2 and len(wire.outcomes) == 1 and wire.keys == [wire.keys[0]] * 2
-    assert out == {"error": {"code": "PROVIDER_ERROR", "message": "The connector gateway request failed: upstream sent junk"}}
-    assert _recorded() is None
+    assert out == {"error": error}
+    assert _recorded() is None  # an answered failure naming no account drops the record
 
 
 def test_a_short_429_is_a_definitive_answer_to_the_legacy_form(monkeypatch):
@@ -434,18 +543,32 @@ def test_a_short_429_is_a_definitive_answer_to_the_legacy_form(monkeypatch):
     assert _recorded() is None
 
 
-@pytest.mark.parametrize(("outcomes", "earlier", "final"), [
-    ((effect_tests._refused_connect, _lost_200), False, True),
-    ((effect_tests._connect_timeout, _read_timeout), False, True),
-    ((lambda: _RATE_LIMITED_SHORT, _lost_200), False, True),
-    ((lambda: _MALFORMED_200,), False, True),
-    ((effect_tests._refused_connect, effect_tests._refused_connect), False, False),
-    ((_read_timeout, _lost_200), True, True),           # prior uncertainty stays, the final adds its own
-    ((_read_timeout, lambda: _EXPIRED), True, False),   # a whole answer: only the earlier send is uncertain
-    ((effect_tests._refused_connect, lambda: _EXPIRED), False, False),
+def _raising(name):
+    from tools.connectors.gateway import errors
+
+    return getattr(errors, name)
+
+
+# (outcomes, the exception the request raises or None when it returns, earlier, final)
+@pytest.mark.parametrize(("outcomes", "raises", "earlier", "final"), [
+    ((effect_tests._refused_connect, _lost_200), "ToolGatewayError", False, True),
+    ((effect_tests._connect_timeout, _read_timeout), "ToolGatewayError", False, True),
+    ((lambda: _RATE_LIMITED_SHORT, _lost_200), "ToolGatewayError", False, True),
+    ((lambda: _MALFORMED_200,), "ToolGatewayError", False, True),
+    ((effect_tests._refused_connect, effect_tests._refused_connect), "GatewayNoResponse", False, False),
+    ((_read_timeout, _lost_200), "ToolGatewayError", True, True),  # prior uncertainty stays, the final adds its own
+    ((_read_timeout, lambda: _EXPIRED), None, True, False),        # a settling answer: only the earlier send
+    ((effect_tests._refused_connect, lambda: _EXPIRED), None, False, False),
+    ((effect_tests._refused_connect, lambda: _PROXY_504), "ToolGatewayError", False, True),  # whole, no outcome
+    ((effect_tests._connect_timeout, lambda: _PROVIDER_TIMEOUT), None, False, True),      # returned, no outcome
+    ((lambda: _REDIRECT,), "ToolGatewayError", False, True),
+    ((effect_tests._refused_connect, lambda: _INVALID_ARGUMENTS), None, False, False),
 ], ids=["refused-lost-200", "connect-timeout-read-timeout", "429-lost-200", "malformed-200", "two-refused",
-        "read-timeout-lost-200", "read-timeout-expired", "refused-expired"])
-def test_the_trace_keeps_the_earlier_and_the_final_evidence_apart(monkeypatch, outcomes, earlier, final):
+        "read-timeout-lost-200", "read-timeout-expired", "refused-expired", "refused-proxy-504",
+        "connect-timeout-provider-timeout", "whole-redirect", "refused-product-rejection"])
+def test_the_trace_keeps_the_earlier_and_the_final_evidence_apart(monkeypatch, outcomes, raises, earlier, final):
+    """At the client: each row raises exactly the expected error, or returns, so an unrelated early
+    failure cannot satisfy a negative row."""
     from tools.connectors.gateway import client as client_mod, merge
 
     wire = _Wire(*(outcome() for outcome in outcomes))
@@ -454,10 +577,14 @@ def test_the_trace_keeps_the_earlier_and_the_final_evidence_apart(monkeypatch, o
                                         header_provider=lambda url: {"Authorization": "Bearer synthetic"})
     planned = merge.partition_calls([{"name": _OUTLOOK_SEND, "arguments": {}}]).remote
     traces = [merge.CallTrace()]
-    try:
-        client.execute(planned, traces=traces)
-    except Exception:
-        pass
+    if raises is None:
+        results = client.execute(planned, traces=traces)
+        assert len(results) == 1 and results[0]["error"] is not None
+    else:
+        with pytest.raises(_raising(raises)) as caught:
+            client.execute(planned, traces=traces)
+        assert type(caught.value) is _raising(raises)
+    assert len(wire.executes) == len(outcomes) and not wire.outcomes
     assert (traces[0].earlier_may_have_run, traces[0].final_unresolved) == (earlier, final)
     assert traces[0].may_have_run is (earlier or final)
 

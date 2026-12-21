@@ -87,3 +87,38 @@ def test_execute_failure_validates_account_choice_and_drops_unknown_or_misplaced
     ):
         with pytest.raises(ValidationError):
             wire.ConnectorExecuteFailure.model_validate(bad)
+
+
+# Every contract execute code at its contract status: whether the failure says how the call ended.
+_SETTLES = {"TOOL_NOT_ALLOWED": True, "CONNECTION_REQUIRED": True, "CONNECTION_EXPIRED": True, "ALIAS_REQUIRED": True,
+            "ALIAS_UNKNOWN": True, "INVALID_ARGUMENTS": True, "TOOL_NOT_FOUND": True, "PROVIDER_ERROR": True,
+            "PROVIDER_RATE_LIMITED": True, "POLICY_UNAVAILABLE": True, "PROVIDER_TIMEOUT": False, "GATEWAY_ERROR": False}
+
+
+def test_every_contract_execute_code_is_classified_for_its_outcome():
+    """A code added to the contract table must be placed here on purpose; a backend code that does not
+    say how the call ended (a timeout, the gateway's own failure) never settles it, at its contract
+    status or inside a legacy slot."""
+    assert set(_SETTLES) == set(wire.EXECUTE_ERROR_CODES)
+    for code, (family, status) in wire.EXECUTE_ERROR_CODES.items():
+        assert wire.failure_settles_call(code, family, status) is _SETTLES[code], code
+        assert wire.failure_settles_call(code, None, None) is _SETTLES[code], code
+
+
+@pytest.mark.parametrize(("code", "family", "status", "settles"), [
+    ("HTTP_504", None, 504, False),            # a proxy's timeout page
+    ("HTTP_502", None, 502, False),
+    ("UNAVAILABLE", None, 503, False),         # a route-level 5xx
+    ("HTTP_307", None, 307, False),            # a redirect read whole
+    ("NEW_BACKEND_CODE", "backend", 502, False),
+    ("OUTCOME_UNKNOWN", "backend", 500, False),
+    ("OUTCOME_UNKNOWN", None, None, False),    # a legacy slot saying it does not know
+    ("PROVIDER_TIMEOUT", None, 400, False),    # the code wins over a 4xx
+    ("NEW_BACKEND_CODE", "backend", None, False),
+    ("RATE_LIMITED", None, 429, True),         # a 4xx refuses the request itself
+    ("TRANSPORT_ERROR", None, 422, True),
+    ("NEW_PRODUCT_CODE", "product", 502, True),
+    ("MAILBOX_FULL", None, None, True),        # a legacy slot's own failure
+])
+def test_a_whole_failure_settles_the_call_only_with_an_outcome(code, family, status, settles):
+    assert wire.failure_settles_call(code, family, status) is settles

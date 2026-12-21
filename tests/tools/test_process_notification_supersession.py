@@ -1,11 +1,11 @@
 """Delayed process results defer to current conversation instructions."""
 
-from tools.process_registry_notifications import format_process_notification
+from agent.completion_notices.rendering import format_process_notification
 
 
 def test_completion_notification_carries_supersession_context(monkeypatch):
     """Delayed completions must defer to newer conversation instructions."""
-    monkeypatch.setattr("tools.process_registry_notifications.time.time", lambda: 1300.0)
+    monkeypatch.setattr("agent.completion_notices.rendering.time.time", lambda: 1300.0)
 
     text = format_process_notification({
         "type": "completion",
@@ -39,7 +39,7 @@ def test_legacy_completion_without_timing_still_carries_supersession_context():
 
 def test_watch_notification_carries_supersession_context(monkeypatch):
     """Delayed watch matches have the same precedence contract as completions."""
-    monkeypatch.setattr("tools.process_registry_notifications.time.time", lambda: 1300.0)
+    monkeypatch.setattr("agent.completion_notices.rendering.time.time", lambda: 1300.0)
 
     text = format_process_notification({
         "type": "watch_match",

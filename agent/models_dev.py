@@ -8,6 +8,7 @@ pass ``allow_network=False`` and never do I/O. A corrupt/empty disk cache is
 quarantined, never served as ``{}``. ``models_dev.url`` in config.yaml = mirror."""
 
 import contextlib
+import copy
 import json
 import logging
 import re
@@ -572,30 +573,45 @@ def _get_provider_models(
 
 
 _OPENROUTER_CATALOG_PROVIDERS = frozenset({"openrouter"})
+_VERTEX_CATALOG_PROVIDERS = frozenset({"vertex", "google-vertex"})
+_ANTHROPIC_CATALOG_PROVIDERS = frozenset({"anthropic"})
+# Match dotted Claude version tokens (e.g. ``claude-opus-4.8`` -> ``claude-opus-4-8``) so
+# catalog lookup mirrors ``anthropic_message_convert.normalize_model_name`` on direct Anthropic.
+_ANTHROPIC_VERSION_DOT_RE = re.compile(r"(\d)\.(\d)")
 
 
-def _openrouter_catalog_lookup_base(provider: str, model: str) -> Optional[str]:
-    """Return the base id to retry a catalog lookup with, or ``None``.
+def _catalog_lookup_aliases(provider: str, model: str) -> list[str]:
+    """Provider-scoped alias IDs to retry after exact/case-insensitive catalog lookup misses.
 
-    OpenRouter's ``:nitro`` / ``:floor`` / ``:exacto`` / ``:online`` are
-    request-time routing modifiers: they change which endpoint serves the
-    request, never which model runs. ``/models`` and models.dev list only the
-    base id, so a routed id must resolve to the base model's metadata.
-
-    Scoped to OpenRouter so a genuine ``model:tag`` on another provider (an
-    Ollama tag, a ``:cloud`` catalog key) is never rewritten.
-
-    Deliberately excludes ``:free``, ``:batch``, ``:extended``, and
-    ``:thinking``: those are REAL catalog SKUs with their own entries and
-    their own — sometimes different — context windows. Stripping them would
-    report a window LARGER than the model actually has. Their real entries
-    are found by the exact/case-insensitive passes above, and a genuinely
-    absent SKU must miss so ``model_overrides`` ``_default`` fill-gap
-    semantics still apply.
+    Scoped per provider so a real SKU suffix on another provider is never rewritten:
+    - ``openrouter``: request-time routing modifiers (``:nitro``/``:floor``/``:exacto``/``:online``)
+      that change which endpoint serves the request, never which model runs. Deliberately
+      excludes ``:free``, ``:batch``, ``:extended``, and ``:thinking`` — those are real catalog
+      SKUs with their own entries and sometimes different context windows; stripping them would
+      over-report a window and break ``model_overrides`` ``_default`` fill-gap semantics.
+    - ``vertex``: Hermes's OpenAI-compat picker prefixes Gemini IDs with ``google/`` while
+      models.dev keys ``google-vertex`` without it.
+    - ``anthropic``: ``anthropic/`` prefix and dotted versions (``claude-opus-4.8``) that
+      Anthropic wire normalization maps onto the hyphenated catalog slug (``claude-opus-4-8``).
     """
-    if provider not in _OPENROUTER_CATALOG_PROVIDERS:
-        return None
-    return openrouter_variant_base(model)
+    candidates: list[str] = []
+    prov = (provider or "").strip().lower()
+    if prov in _OPENROUTER_CATALOG_PROVIDERS:
+        if (routed_base := openrouter_variant_base(model)) is not None:
+            candidates.append(routed_base)
+    elif prov in _VERTEX_CATALOG_PROVIDERS:
+        if model.lower().startswith("google/") and "/" in model:
+            bare = model.split("/", 1)[1]
+            if bare and bare != model:
+                candidates.append(bare)
+    elif prov in _ANTHROPIC_CATALOG_PROVIDERS:
+        bare = model.split("/", 1)[1] if model.lower().startswith("anthropic/") else model
+        if bare.lower().startswith("claude-"):
+            hyphenated = _ANTHROPIC_VERSION_DOT_RE.sub(r"\1-\2", bare)
+            for alt in (bare, hyphenated):
+                if alt and alt != model and alt not in candidates:
+                    candidates.append(alt)
+    return candidates
 
 
 def _iter_model_entries(
@@ -607,9 +623,9 @@ def _iter_model_entries(
     stale OpenRouter metadata and trips the 64k minimum-context guard. Every consumer shares this
     order so a suffix-keyed catalog model counts as KNOWN for ``model_overrides`` fill-gap ``_default``.
 
-    ``provider`` enables the OpenRouter routing-variant fallback as a LAST
-    resort — after exact, case-insensitive, and ``:cloud`` matching — so a
-    real catalog SKU always wins over its base.
+    ``provider`` enables provider-scoped alias retries as a LAST resort — after
+    exact, case-insensitive, and ``:cloud`` matching — so a real catalog SKU
+    always wins over its normalized base.
     """
     for name in ([model] + [model + suffix for suffix in (":cloud", "-cloud")] if suffix_fallback else [model]):
         entry = models.get(name)
@@ -619,12 +635,10 @@ def _iter_model_entries(
         for mid, mdata in models.items():
             if mid.lower() == name_lower and isinstance(mdata, dict):
                 yield mid, mdata
-    routed_base = _openrouter_catalog_lookup_base(provider, model)
-    if routed_base is not None:
-        # Recursion is bounded: the base never carries a recognized variant suffix,
-        # and provider is cleared so the retry cannot loop.
+    for alias in _catalog_lookup_aliases(provider, model):
+        # Recursion is bounded: provider is cleared so the retry cannot loop.
         yield from _iter_model_entries(
-            models, routed_base, suffix_fallback=suffix_fallback, provider=""
+            models, alias, suffix_fallback=suffix_fallback, provider=""
         )
 
 
@@ -689,6 +703,13 @@ _DEEPSEEK_FLASH_VISION: dict[str, Any] = {
 }
 
 _BUILTIN_MODEL_METADATA: dict[tuple[str, str], dict[str, Any]] = {
+    # https://developers.openai.com/api/docs/models/gpt-6.2-astra (Sol shares these limits).
+    **{("openai", slug): {
+        "limit": {"context": 1_050_000, "input": 922_000, "output": 128_000},
+        "modalities": {"input": ["text", "image"], "output": ["text"]},
+        "tool_call": True, "reasoning": True, "structured_output": True,
+        "temperature": False, "family": "gpt-6",
+    } for slug in ("gpt-6.2-astra", "gpt-6.2-sol")},
     ("openai", "gpt-6-astra"): {
         "limit": {"context": 1_050_000, "output": 128_000},
         "modalities": {"input": ["text", "image"], "output": ["text"]},
@@ -707,16 +728,37 @@ _BUILTIN_MODEL_METADATA: dict[tuple[str, str], dict[str, Any]] = {
 }
 
 
+_worker_overrides_lock = threading.Lock()
+_worker_overrides_policy = None
+_worker_overrides_cache: dict[str, Any] = {}
+
+
 def _load_model_overrides(*, config: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """The ``model_overrides`` config section ({} on any failure). Deliberately not memoized:
-    ``load_config_readonly()`` is already (mtime, size)-cached upstream, and an ``id(cfg)``-keyed
-    layer can serve stale overrides after a reload when CPython reuses the dict address."""
-    overrides = (
-        _cfg_get("model_overrides", default={}, config=config)
-        if config is not None
-        else _cfg_get("model_overrides", default={})
-    )
-    return _dict_or_empty(overrides)
+    """Load live overrides, or memoize a detached section for a bound frozen worker."""
+    from agent.model_metadata_http import offline_config
+    config = config if config is not None else offline_config()  # an offline read of a session's own config
+    if config is not None:
+        return _dict_or_empty(_cfg_get("model_overrides", default={}, config=config))
+
+    try:
+        from agent.safe_worker_policy import _current_policy
+        policy = _current_policy()  # raises for a policy inherited across fork
+    except Exception:  # health: allow BLE001 -- the live loader also returns {} here
+        return {}
+    if policy is None:
+        return _dict_or_empty(_cfg_get("model_overrides", default={}))
+
+    global _worker_overrides_policy, _worker_overrides_cache
+    with _worker_overrides_lock:
+        if _worker_overrides_policy is not policy:
+            try:
+                from hermes_cli.config import cfg_get, load_config_readonly
+                overrides = cfg_get(load_config_readonly(), "model_overrides", default={})
+                _worker_overrides_cache = copy.deepcopy(_dict_or_empty(overrides))
+                _worker_overrides_policy = policy
+            except Exception:  # health: allow BLE001 -- match _cfg_get fallback without caching failures
+                return {}
+        return copy.deepcopy(_worker_overrides_cache)
 
 
 def _provider_override_section(provider: str, *, config: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
@@ -734,24 +776,58 @@ def _provider_override_section(provider: str, *, config: Optional[dict[str, Any]
     return next((section for section in (overrides.get(key) if key else None for key in candidates) if isinstance(section, dict)), None)
 
 
-def _explicit_model_override(provider: str, model: str, *, config: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
-    """Explicit per-provider+model override dict (exact, then case-insensitive skipping the ``_default`` sentinel), or None."""
-    model_key = (model or "").strip()
-    section = _provider_override_section(provider, config=config) if model_key else None
-    if section is None:
+def _alias_override_section(
+    override_provider: Optional[str], *, config: Optional[dict[str, Any]] = None,
+) -> Optional[dict[str, Any]]:
+    """Exact ``model_overrides`` section for a raw provider alias, or None."""
+    alias_key = (override_provider or "").strip()
+    if not alias_key:
+        return None
+    overrides = _load_model_overrides(config=config) if config is not None else _load_model_overrides()
+    section = overrides.get(alias_key) if overrides else None
+    return section if isinstance(section, dict) else None
+
+
+def _override_entry_in_section(section: Optional[dict[str, Any]], model_key: str) -> Optional[dict[str, Any]]:
+    """Exact, then case-insensitive per-model override dict inside one section (skipping ``_default``)."""
+    if section is None or not model_key:
         return None
     entry = section.get(model_key)
     if isinstance(entry, dict):
         return entry
     model_lower = model_key.lower()
-    return next((mdata for mid, mdata in section.items() if mid != "_default" and mid.lower() == model_lower and isinstance(mdata, dict)), None)
+    return next(
+        (mdata for mid, mdata in section.items() if isinstance(mid, str) and mid != "_default" and mid.lower() == model_lower and isinstance(mdata, dict)),
+        None,
+    )
 
 
-def _default_model_override(provider: str, *, config: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
-    """Fill-gap ``_default`` override: per-provider first, then global; or None."""
-    section = _provider_override_section(provider, config=config)
-    if section is not None and isinstance(section.get("_default"), dict):
-        return section["_default"]
+def _explicit_model_override(
+    provider: str, model: str, *, config: Optional[dict[str, Any]] = None, override_provider: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Explicit per-provider+model override dict (exact, then case-insensitive skipping the ``_default`` sentinel), or None."""
+    model_key = (model or "").strip()
+    if not model_key:
+        return None
+    canon = _override_entry_in_section(_provider_override_section(provider, config=config), model_key)
+    alias = _override_entry_in_section(_alias_override_section(override_provider, config=config), model_key)
+    if canon is not None and alias is not None:
+        return {**canon, **alias}
+    return alias if alias is not None else canon
+
+
+def _default_model_override(
+    provider: str, *, config: Optional[dict[str, Any]] = None, override_provider: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Fill-gap ``_default`` override: raw-alias layered over canonical provider, else global; or None."""
+    canon_section = _provider_override_section(provider, config=config)
+    canon_default = canon_section.get("_default") if canon_section is not None and isinstance(canon_section.get("_default"), dict) else None
+    alias_section = _alias_override_section(override_provider, config=config)
+    alias_default = alias_section.get("_default") if alias_section is not None and isinstance(alias_section.get("_default"), dict) else None
+    if canon_default is not None and alias_default is not None:
+        return {**canon_default, **alias_default}
+    if alias_default is not None or canon_default is not None:
+        return alias_default if alias_default is not None else canon_default
     overrides = (
         _load_model_overrides(config=config)
         if config is not None
@@ -763,10 +839,13 @@ def _default_model_override(provider: str, *, config: Optional[dict[str, Any]] =
 
 def _override_for(
     provider: str, model: str, *, catalog_hit: bool, config: Optional[dict[str, Any]] = None,
+    override_provider: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """Explicit override if any; else the ``_default`` only on a catalog miss."""
-    explicit = _explicit_model_override(provider, model, config=config)
-    return explicit if explicit is not None or catalog_hit else _default_model_override(provider, config=config)
+    explicit = _explicit_model_override(provider, model, config=config, override_provider=override_provider)
+    if explicit is not None or catalog_hit:
+        return explicit
+    return _default_model_override(provider, config=config, override_provider=override_provider)
 
 
 def _override_int(override: dict[str, Any], key: str) -> Optional[int]:
@@ -874,8 +953,58 @@ def _provider_model_capabilities(provider: str, model: str) -> dict[str, Any]:
     return profile.model_capabilities.get(model, {}) if profile is not None else {}
 
 
+# Providers whose native/bare or vendor-prefixed Claude 3+ slugs support image input.
+_CLAUDE_BARE_OR_PREFIXED_PROVIDERS = frozenset({
+    "anthropic", "commandcode-anthropic",
+    "bedrock", "amazon-bedrock",
+    "vertex", "google-vertex",
+    "azure-foundry",
+    "opencode-zen", "opencode-go", "opencode",
+})
+# Multi-vendor aggregators where Anthropic Claude IDs always carry the ``anthropic/`` vendor prefix.
+_CLAUDE_PREFIXED_PROVIDERS = frozenset({"openrouter", "ai-gateway", "vercel", "kilocode", "kilo"})
+_BEDROCK_ANTHROPIC_PREFIX_RE = re.compile(r"^(?:[a-z]{2,6}\.)?anthropic\.")
+# Named Bedrock model ARNs embed the underlying model id after ``foundation-model/`` or
+# system-defined ``inference-profile/``; opaque ``application-inference-profile/`` ARNs do not.
+_BEDROCK_NAMED_ARN_RE = re.compile(r"^arn:[^:]+:bedrock:[^:]*:[^:]*:(?:foundation-model|inference-profile)/")
+# Claude 3+ and named Claude 4+/5+/Fable/Mythos families all accept native image input;
+# retired text-only Claude 1/2/instant slugs are deliberately excluded.
+_CLAUDE_MULTIMODAL_SLUG_RE = re.compile(
+    r"^claude-(?:[3-9](?:[-.]|$)|opus-|sonnet-|haiku-|fable-|mythos(?:[-.]|$))"
+)
+
+
+def _is_claude_vision_fill_gap(
+    provider: str, model: str, *, config: Optional[dict[str, Any]] = None,
+) -> bool:
+    """True when *provider* + *model* names a modern Claude 3+ multimodal slug for capability
+    fill-gap on a catalog miss (cold/offline cache, dated snapshots, ``-fast``/``:thinking`` SKUs,
+    Bedrock named ARNs, or newly launched releases; HADESK-6 / #128928). Applied only to
+    ``get_model_capabilities`` so ``get_model_info`` never fabricates a synthetic model record."""
+    raw_provider = (provider or "").strip().lower()
+    mdev_provider = (_models_dev_id(provider, config=config) or "").strip().lower()
+    slug = (model or "").strip().lower()
+    if not slug:
+        return False
+    if raw_provider in _CLAUDE_BARE_OR_PREFIXED_PROVIDERS or mdev_provider in _CLAUDE_BARE_OR_PREFIXED_PROVIDERS:
+        if raw_provider in {"bedrock", "amazon-bedrock"} or mdev_provider == "amazon-bedrock":
+            slug = _BEDROCK_NAMED_ARN_RE.sub("", slug)
+        if slug.startswith("anthropic/"):
+            slug = slug.split("/", 1)[1]
+        else:
+            slug = _BEDROCK_ANTHROPIC_PREFIX_RE.sub("", slug)
+    elif raw_provider in _CLAUDE_PREFIXED_PROVIDERS or mdev_provider in _CLAUDE_PREFIXED_PROVIDERS:
+        if not slug.startswith("anthropic/"):
+            return False
+        slug = slug.split("/", 1)[1]
+    else:
+        return False
+    return bool(_CLAUDE_MULTIMODAL_SLUG_RE.match(slug))
+
+
 def _apply_overrides(
     provider: str, model: str, entry: Optional[dict[str, Any]], *, config: Optional[dict[str, Any]] = None,
+    override_provider: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """Catalog/builtin metadata, patched by the plugin's declaration, then by the explicit user override.
     ``_UNKNOWN_MODEL_BASE`` is the base on a catalog miss; a fill-gap ``_default`` applies only when no
@@ -885,7 +1014,9 @@ def _apply_overrides(
     declared = _provider_model_capabilities(provider, model)
     if declared:
         base = _merge_catalog_entry_with_override(base if base is not None else _UNKNOWN_MODEL_BASE, declared)
-    override = _override_for(provider, model, catalog_hit=base is not None, config=config)
+    override = _override_for(
+        provider, model, catalog_hit=base is not None, config=config, override_provider=override_provider,
+    )
     if base is None:
         base = _relay_vision_marker_metadata(provider, model)
     return base if override is None else _merge_catalog_entry_with_override(base if base is not None else _UNKNOWN_MODEL_BASE, override)
@@ -900,6 +1031,7 @@ def _entry_supports_vision(entry: dict[str, Any]) -> bool:
 
 def get_model_capabilities(
     provider: str, model: str, *, allow_network: bool = False, config: Optional[dict[str, Any]] = None,
+    override_provider: Optional[str] = None,
 ) -> Optional[ModelCapabilities]:
     """Capability metadata from the models.dev cache, or None if unresolvable. EXPLICIT ``model_overrides``
     patch catalog fields; ``_default`` fills the gap only for models the catalog does not know. Unspecified
@@ -916,16 +1048,28 @@ def get_model_capabilities(
         entry is None
         and _builtin_model_metadata(provider, model, config=config) is None
     )
-    raw = _apply_overrides(provider, model, entry, config=config)
+    raw = _apply_overrides(provider, model, entry, config=config, override_provider=override_provider)
     if raw is None:
+        if _is_claude_vision_fill_gap(provider, model, config=config):
+            return ModelCapabilities(
+                supports_tools=bool(_UNKNOWN_MODEL_BASE.get("tool_call", False)),
+                supports_vision=True,
+                supports_reasoning=None,
+                context_window=_extract_limit(_UNKNOWN_MODEL_BASE, "context") or 200000,
+                max_output_tokens=None,
+                model_family="",
+            )
         return None
+    supports_vision: Optional[bool] = (
+        None
+        if unknown_base and "attachment" not in raw and "modalities" not in raw
+        else _entry_supports_vision(raw)
+    )
+    if supports_vision is None and _is_claude_vision_fill_gap(provider, model, config=config):
+        supports_vision = True
     return ModelCapabilities(
         supports_tools=bool(raw.get("tool_call", False)),
-        supports_vision=(
-            None
-            if unknown_base and "attachment" not in raw and "modalities" not in raw
-            else _entry_supports_vision(raw)
-        ),
+        supports_vision=supports_vision,
         supports_reasoning=None if unknown_base and "reasoning" not in raw else bool(raw.get("reasoning", False)),
         context_window=_extract_limit(raw, "context") or 200000,
         max_output_tokens=_extract_limit(raw, "output"),

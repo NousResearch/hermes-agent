@@ -1,0 +1,17 @@
+name: boundless
+title: Boundless
+repo: https://github.com/boundless-xyz/hermes-boundless
+sha: af23bb2648b6a689f06547ae784b76392afe0e0f
+description: "Boundless inference as Hermes model providers, one per region: `boundless` (US, https://api.inference.boundless.network/v1) and `boundless-eu` (EU, https://api.eu.inference.boundless.network/v1), grouped in the provider picker. Open-weight models (including abliterated variants) and frontier models, with a live model list filtered to what your key can use and context windows from the public Boundless catalog. Submitted by Boundless, the operator of the service. Disclosure — Hermes sends prompts, images, tool schemas and results to the selected US or EU Boundless gateway and bills that account. Model discovery sends the regional key to the gateway and separately fetches public metadata without a key, cached for an hour. BOUNDLESS_BASE_URL or BOUNDLESS_EU_BASE_URL redirects API traffic; BOUNDLESS_CONSOLE or BOUNDLESS_EU_CONSOLE changes the public catalog. Boundless reports no retention for open models; frontier providers may retain data."
+maintainer: Boundless (boundless-xyz)
+tier: community
+category: models
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/boundless-xyz/hermes-boundless#readme
+version: "0.2.0"
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

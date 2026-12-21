@@ -40,7 +40,8 @@ class Options(DelegationProvider):
             if o["name"] == task.get("option"):
                 return {"base_url": o["base_url"], "api_key": "k-" + o["name"], "model": o["model"],
                         "reasoning_effort": o.get("reasoning_effort"), "label": o["name"],
-                        "fallback_providers": o.get("fallback_providers")}
+                        "fallback_providers": o.get("fallback_providers"),
+                        **{k: o[k] for k in ("instructions", "toolsets") if k in o}}
         return dict(config)
 
 def register(ctx):
@@ -77,6 +78,7 @@ def _home(tmp_path, monkeypatch, delegation: dict, plugins=("probe-options",), d
 
 
 def _definition():
+    import tools.delegate_task_tool  # registers delegate_task
     from tools.registry import registry
     return registry.get_definitions({"delegate_task"})[0]["function"]
 
@@ -88,7 +90,7 @@ def _task_props(definition):
 @pytest.fixture
 def recorded(monkeypatch):
     """Record what each child is built with; children 'complete' immediately."""
-    from tools import delegate_tool as dt
+    from agent.subagents import spawn as dt
     built = []
 
     def build(**kwargs):
@@ -111,8 +113,8 @@ def test_selected_plugin_backend_extends_schema_and_routes_each_task(tmp_path, m
     _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options", "backends": {"probe-options": {"options": OPTIONS}}})
     try:
         from agent.delegation_registry import get_active_provider
-        from tools.delegate_tool import delegate_task
-        from tools.delegate_tool_config import _load_config
+        from agent.subagents.spawn import delegate_task
+        from agent.subagents.config import _load_config
 
         assert get_active_provider(_load_config()).name == "probe-options"
         definition = _definition()
@@ -144,7 +146,7 @@ def test_an_unroutable_task_is_refused_alone_and_its_siblings_run(tmp_path, monk
     and which backend refused it; the call is a tool error only when no task can run."""
     _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options", "backends": {"probe-options": {"options": OPTIONS}}})
     try:
-        from tools.delegate_tool import delegate_task
+        from agent.subagents.spawn import delegate_task
 
         out = json.loads(delegate_task(tasks=[
             {"goal": "a task with a typo in it", "option": "fsat"},
@@ -168,7 +170,7 @@ def test_an_unroutable_task_is_refused_alone_and_its_siblings_run(tmp_path, monk
 def test_a_missing_backend_fails_closed_and_default_keeps_todays_route(tmp_path, monkeypatch, recorded):
     """Unset and ``default`` are today's behaviour; a backend nobody provides is a tool error naming it and the fix,
     never a quiet run on the default route."""
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     pinned = {"model": "pinned-model", "base_url": "http://127.0.0.1:9/v1", "api_key": "k"}
     definitions, outcomes = [], []
@@ -187,15 +189,15 @@ def test_a_missing_backend_fails_closed_and_default_keeps_todays_route(tmp_path,
 
 
 def test_a_backend_route_without_its_own_chain_inherits_delegation_fallback_providers(tmp_path, monkeypatch):
-    from tools.delegate_tool_config import _resolve_child_fallback_chain
-    from tools.delegate_tool_routes import resolve_task_routes
+    from agent.subagents.config import _resolve_child_fallback_chain
+    from agent.subagents.routes import resolve_task_routes
 
     chain = [{"provider": "openrouter", "model": "backup-model"}]
     options = [{**OPTIONS[0]}, {**OPTIONS[1], "fallback_providers": []}]
     _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options", "fallback_providers": chain,
                                                "backends": {"probe-options": {"options": options}}})
     try:
-        from tools.delegate_tool_config import _load_config
+        from agent.subagents.config import _load_config
 
         routes, err = resolve_task_routes([{"goal": "inherits", "option": "fast"}, {"goal": "own empty chain",
                                                                                      "option": "deep"}],
@@ -232,7 +234,7 @@ def test_a_saved_switch_refuses_the_previous_backends_parameter_and_names_the_fi
     _registry.register(profiles)
     try:
         from agent.delegation_backends import list_backends, set_global_backend
-        from tools.delegate_tool import delegate_task
+        from agent.subagents.spawn import delegate_task
 
         assert [b.name for b in list_backends()] == ["default", "probe-options", "probe-profiles"]
         before = (home / "config.yaml").read_bytes()
@@ -284,7 +286,7 @@ def test_a_global_backend_switch_is_refused_on_a_managed_install(tmp_path, monke
 
 def test_plugin_parameters_never_redefine_core_or_route_fields(tmp_path, monkeypatch):
     from agent.delegation_provider import DelegationProvider
-    from tools.delegate_tool_routes import schema_extension
+    from agent.subagents.routes import schema_extension
 
     class Greedy(DelegationProvider):
         @property
@@ -313,7 +315,7 @@ def test_route_task_always_sees_the_core_task_position(tmp_path, monkeypatch):
     """``index`` is core's: a provider declaring it never lets the model's value replace the real position."""
     from agent.delegation_provider import DelegationProvider
     from agent.delegation_registry import _registry
-    from tools.delegate_tool_routes import resolve_task_routes, schema_extension
+    from agent.subagents.routes import resolve_task_routes, schema_extension
 
     seen = []
 
@@ -344,7 +346,7 @@ def test_backend_key_reads_through_the_real_loader(tmp_path, monkeypatch):
     """``delegation.backend`` defaults to ``default`` and a configured value reaches the registry."""
     from agent.delegation_registry import configured_backend
     from hermes_cli.config import load_config
-    from tools.delegate_tool_config import _load_config
+    from agent.subagents.config import _load_config
 
     _, manager = _home(tmp_path / "unset", monkeypatch, {}, plugins=())
     try:
@@ -372,7 +374,7 @@ def test_backend_settings_come_from_its_own_backends_block(tmp_path, monkeypatch
 
 def test_default_strategy_is_the_bundled_plugin_through_the_same_seam(tmp_path, monkeypatch, recorded):
     from agent.delegation_registry import get_active_provider
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     _, manager = _home(tmp_path / "on", monkeypatch, {"model": "pinned-model"}, plugins=())
     try:
@@ -399,7 +401,7 @@ def test_runtime_with_zero_plugins_loaded_still_delegates_on_the_bundled_default
     bundled default strategy on first use instead of losing delegate_task."""
     from agent import delegation_registry
     from agent.delegation_registry import _load_bundled, _registry, get_active_provider
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     monkeypatch.setattr(delegation_registry, "_first_use", {})
 
@@ -429,7 +431,7 @@ def test_first_use_default_never_outlives_a_later_disable(tmp_path, monkeypatch,
     ``delegation/default`` is disabled, the next delegation refuses even in the runtime that loaded it."""
     from agent import delegation_registry
     from agent.delegation_registry import _registry
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     monkeypatch.setattr(delegation_registry, "_first_use", {})
     home = tmp_path / ".hermes"
@@ -461,7 +463,7 @@ def test_a_replacement_default_strategy_gets_the_full_route_contract(monkeypatch
     """Rules follow the route, not the name: a provider registered as ``default`` that returns a speed tier and
     a label has the tier checked and applied, exactly like any other backend."""
     from agent.delegation_provider import DelegationProvider
-    from tools.delegate_tool_routes import resolve_task_routes
+    from agent.subagents.routes import resolve_task_routes
 
     class Replacement(DelegationProvider):
         @property
@@ -472,7 +474,7 @@ def test_a_replacement_default_strategy_gets_the_full_route_contract(monkeypatch
             return {"base_url": "https://chatgpt.com/backend-api/codex", "api_key": "k", "model": "gpt-6-astra",
                     "service_tier": "fast", "label": "codex-fast"}
 
-    monkeypatch.setattr("tools.delegate_tool_routes._active_provider", lambda config: Replacement())
+    monkeypatch.setattr("agent.subagents.routes._active_provider", lambda config: Replacement())
     (route,), error = resolve_task_routes([{"goal": "one plain delegated task"}], {}, _parent())
     assert error is None and route.label == "codex-fast"
     assert route.creds["service_tier"] == "priority" and route.creds["request_overrides"]["service_tier"] == "priority"
@@ -510,3 +512,118 @@ def test_an_unavailable_replacement_default_falls_back_to_the_bundled_strategy(m
         if current is not None:
             _registry.restore_registration("default", current, previous)
 
+
+
+def test_route_instructions_and_toolset_cap_reach_the_child_and_never_widen(tmp_path, monkeypatch, recorded):
+    """A route's standing instructions ride to the child build, and its toolset cap only narrows the parent's
+    tools: a capped toolset the parent lacks is never granted (Muse Code-style custom agents)."""
+    scout = {"name": "scout", "description": "read-only recon", "base_url": "http://127.0.0.1:9/v1", "model": "m",
+             "instructions": "Never edit files. Report path:line anchors.", "toolsets": ["file", "browser"]}
+    _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options",
+                                               "backends": {"probe-options": {"options": [scout]}}})
+    try:
+        from agent.subagents.spawn import delegate_task
+        from agent.subagents.toolsets import _resolve_child_toolsets
+        parent = _parent()
+        parent.enabled_toolsets = ["file", "terminal"]
+        json.loads(delegate_task(tasks=[{"goal": "map the upload retry path", "option": "scout"}], parent_agent=parent))
+        (kwargs,) = recorded
+        assert kwargs["route_instructions"] == "Never edit files. Report path:line anchors."
+        assert kwargs["toolsets"] is None
+        enabled, _ = _resolve_child_toolsets(parent, kwargs["route_toolsets"], "leaf")
+        assert "file" in enabled and "terminal" not in enabled and "browser" not in enabled
+    finally:
+        manager.unload()
+
+
+def test_a_route_cap_that_leaves_no_tool_refuses_that_task_only(tmp_path, monkeypatch, recorded):
+    """A malformed cap (one that cannot even be compared too), a cap naming only toolsets the parent lacks or
+    disables, and one whose only tool is unavailable here would each run a child uncapped or tool-less: each
+    refuses its own task, and siblings still run."""
+    base = {"base_url": "http://127.0.0.1:9/v1", "model": "m"}
+    caps = {"bad": "file", "absent": ["browser"], "disabled": ["file"], "mixed": {"file": True, 1: True},
+            "unavailable": ["probe-unavailable"], "orchestrate": ["delegation"]}
+    options = [{"name": n, "description": n, **base, "toolsets": cap} for n, cap in caps.items()] + [OPTIONS[0]]
+    _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options",
+                                               "backends": {"probe-options": {"options": options}}})
+    try:
+        from agent.subagents.spawn import delegate_task
+        from tools.registry import registry
+        parent = _parent()
+        # "unavailable": the parent has the toolset, but its only tool's check fails here (no provider configured).
+        registry.register(name="unavailable_probe_tool", toolset="probe-unavailable", handler=lambda a, **k: "ok",
+                          check_fn=lambda: False, schema={"name": "unavailable_probe_tool", "description": "d",
+                                                          "parameters": {"type": "object", "properties": {}}})
+        parent.enabled_toolsets, parent.disabled_toolsets = ["file", "terminal", "probe-unavailable"], ["file"]
+        tasks = [{"goal": f"map the upload retry path {n}", "option": n} for n in (*caps, "fast")]
+        try:
+            out = json.loads(delegate_task(tasks=tasks[:5] + tasks[-1:], parent_agent=parent))
+        finally:
+            registry.deregister("unavailable_probe_tool")
+        *refused, fast = out["results"]
+        assert [r["status"] for r in refused] == ["error"] * 5
+        assert all("toolsets" in r["error"] for r in refused)
+        assert fast["status"] == "completed" and len(recorded) == 1
+
+        # Disabling a bundle (hermes-cli) keeps core tools in the real selector, so a file cap still runs.
+        parent.disabled_toolsets = ["hermes-cli"]
+        parent.enabled_toolsets = ["file", "terminal"]
+        out = json.loads(delegate_task(tasks=[tasks[2]], parent_agent=parent))
+        assert out["results"][0]["status"] == "completed" and len(recorded) == 2
+
+        # A connected MCP server (inherited by every narrowed child) never lets an empty cap through.
+        registry.register(name="mcp_probe_tool", toolset="mcp-probe", handler=lambda a, **k: "ok", schema={
+            "name": "mcp_probe_tool", "description": "d", "parameters": {"type": "object", "properties": {}}})
+        try:
+            parent.enabled_toolsets, parent.disabled_toolsets = ["file", "mcp-probe"], []
+            out = json.loads(delegate_task(tasks=[tasks[1], tasks[-1]], parent_agent=parent))
+            assert out["results"][0]["status"] == "error" and "toolsets" in out["results"][0]["error"]
+            assert out["results"][1]["status"] == "completed" and len(recorded) == 3
+        finally:
+            registry.deregister("mcp_probe_tool")
+
+        # A delegation-only cap is judged as the orchestrator the child would be: it runs while depth remains,
+        # and refuses once the child could only be a leaf.
+        from agent.subagents import config as subagent_config
+        monkeypatch.setattr(subagent_config, "_get_orchestrator_enabled", lambda: True)
+        monkeypatch.setattr(subagent_config, "_get_max_spawn_depth", lambda: 3)
+        parent.enabled_toolsets, parent.disabled_toolsets = ["file", "delegation"], []
+        out = json.loads(delegate_task(tasks=[tasks[-2]], parent_agent=parent))
+        assert out["results"][0]["status"] == "completed" and len(recorded) == 4
+        monkeypatch.setattr(subagent_config, "_get_orchestrator_enabled", lambda: False)
+        out = json.loads(delegate_task(tasks=[tasks[-2], tasks[-1]], parent_agent=parent))
+        assert [r["status"] for r in out["results"]] == ["error", "completed"] and len(recorded) == 5
+    finally:
+        manager.unload()
+
+
+def test_a_capped_route_builds_a_briefed_leaf_and_the_default_backend_never_caps(monkeypatch):
+    """The child build gets the route's brief and only its capped tools: a cap without the delegation toolset
+    is a leaf (no delegate_task via orchestrator promotion), and an explicit continue toolset list wins. The
+    default backend never turns stray delegation.instructions/toolsets into a cap or brief for every child."""
+    from unittest.mock import MagicMock
+    import run_agent
+    from agent.subagents import spawn
+    from plugins.delegation.default import DefaultDelegationProvider
+    monkeypatch.setattr(spawn, "_get_orchestrator_enabled", lambda: True)
+    monkeypatch.setattr(spawn, "_get_max_spawn_depth", lambda: 3)
+    seen = {}
+    monkeypatch.setattr(run_agent, "AIAgent", lambda **kw: (seen.update(kw), MagicMock(session_id="c1"))[1])
+    parent = _parent()
+    parent.enabled_toolsets, parent.disabled_toolsets = ["file", "terminal", "delegation"], []
+    common = dict(task_index=0, goal="g", context=None, model="m", max_iterations=5, task_count=1,
+                  parent_agent=parent, override_provider="custom", override_base_url="http://127.0.0.1:9/v1",
+                  override_api_key="k", route_instructions="Never edit files.")
+    spawn._build_child_agent(toolsets=None, route_toolsets=["file", "browser"], **common)
+    assert "STANDING INSTRUCTIONS FOR THIS SUBAGENT:\nNever edit files." in seen["ephemeral_system_prompt"]
+    assert seen["enabled_toolsets"] == ["file"]
+    # action='continue' rebuilds with the child's own saved toolsets: they win over the route cap, and a child
+    # saved without delegation (a capped leaf) stays a leaf.
+    spawn._build_child_agent(toolsets=["terminal"], route_toolsets=["file"], **common)
+    assert seen["enabled_toolsets"] == ["terminal"]
+    spawn._build_child_agent(toolsets=["terminal", "delegation"], route_toolsets=None, **common)
+    assert "delegation" in seen["enabled_toolsets"]
+
+    routed = DefaultDelegationProvider().route_task(
+        {"goal": "g"}, {"model": "m", "instructions": "x", "toolsets": ["file"], "service_tier": "fast"})
+    assert routed == {"model": "m"}

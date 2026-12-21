@@ -1,11 +1,15 @@
 """Resolve explicit model changes using the existing source model switch pipeline."""
 import asyncio
 import json
+import logging
 from dataclasses import asdict, replace
 from typing import NamedTuple
 
 from gateway.session_route_identity import ROUTE_BOUND_KEYS
-from hermes_state_runtime import RuntimeStoreError
+from hermes_cli.runtime_provider_missing_key import switch_probe_key
+from persistence.core.errors import AuthorityRefusal
+
+logger = logging.getLogger(__name__)
 
 
 class _Route(NamedTuple):
@@ -13,6 +17,16 @@ class _Route(NamedTuple):
     model: str
     base_url: str
     api_key: object  # a callable bearer (Azure Entra) stays callable
+    api_mode: str = ''
+
+
+def refuse_persistent(effort, provider, model, base_url, api_mode, field):
+    """GPT-6.3 Astra's ``persistent`` level is refused (before anything is pinned) on a route that
+    does not offer it, as typed ``/reasoning`` and ``/model --reasoning`` refuse it."""
+    from hermes_cli.reasoning_persistent import persistent_rejection
+    refusal = persistent_rejection(effort, provider, model, base_url, api_mode)
+    if refusal is not None:
+        raise AuthorityRefusal('invalid_params', field=field, detail=refusal)
 
 
 def _current_route(authority, live, old):
@@ -23,8 +37,8 @@ def _current_route(authority, live, old):
     runtime's whole tuple (``tui_gateway.model_switch._current_model_runtime``). The provider is
     the configured name: a named ``providers:`` entry resolves to the bare ``custom`` class, and a
     pick on the same entry must not read as a route change. Only the session's own route counts:
-    a fallback is where a turn lands, not what the user switches from. A route that cannot
-    authenticate here must not block leaving it: like main's agent-less ``--provider`` path, the
+    a fallback is where a turn lands, not what the user switches from. A route that cannot be
+    resolved here must not block leaving it: like main's agent-less ``--provider`` path, the
     pick then switches from the configured provider alone and resolves its own target.
     """
     from gateway.session_policy import profile_read_scope
@@ -35,20 +49,49 @@ def _current_route(authority, live, old):
         try:
             model, runtime = authority.runner._resolve_session_agent_runtime(
                 source=live.source, session_key=live.route, fallback=False)
-        except AuthError:
+        except (AuthError, ValueError) as exc:
+            # A stopped local model server raises ValueError here. The session still has to be
+            # able to leave that route (#146253).
+            logger.debug("session model switch: current route unresolvable (%s); switching from "
+                         "the configured provider instead", exc)
             return config, _Route(block.get('provider') or '', old.current_model(authority) or '',
-                                  block.get('base_url') or '', '')
+                                  block.get('base_url') or '', '', block.get('api_mode') or '')
     return config, _Route(block.get('provider') or runtime.get('provider') or '', model or '',
-                          runtime.get('base_url') or '', runtime.get('api_key') or '')
+                          runtime.get('base_url') or '', runtime.get('api_key') or '',
+                          runtime.get('api_mode') or block.get('api_mode') or '')
+
+
+def resolve_model_pick(**kwargs):
+    """Off-loop for both session types. Even a same-provider switch can reuse an expired route.
+
+    Judged by the resolved route's own credential: an ``anthropic`` route on Azure Foundry that
+    resolved ``model.api_key``/``key_env`` works beside a dead Anthropic OAuth row."""
+    from hermes_cli.model_switch import switch_model
+    from hermes_cli.model_switch_providers import expired_oauth_pools
+    from hermes_cli.providers import normalize_provider, overlay_profile_id
+
+    result = switch_model(**kwargs)
+    slug = result.target_provider or overlay_profile_id(normalize_provider(kwargs['explicit_provider']))
+    if slug and (expiry := expired_oauth_pools(slug).get(slug)) and expiry.blocks(
+            result.api_key if result.success else ''):
+        raise AuthorityRefusal('provider_reauth_required', field=slug, detail=expiry.message())
+    if not result.success:
+        raise AuthorityRefusal('model_resolution_failed', detail=result.error_message)
+    return result
 
 
 async def prepare_model(authority, live, payload, prepared):
     from gateway.session_policy import restore_policy, bind_launch_key, bound_route_holds, route_launch_key
     from gateway.session_policy_credentials import recover_config_secrets
-    from hermes_cli.model_switch import apply_model_selection, switch_model
+    from hermes_cli.model_switch import apply_model_selection
     from hermes_cli.config import get_compatible_custom_providers
     old = restore_policy(prepared['snapshot']['receipt']['policy'])
     config, current = _current_route(authority, live, old)
+    reset = is_model_reset(payload)
+    if reset:
+        payload = await asyncio.to_thread(_reset_payload, authority, old, current)
+        if 'status' in payload:
+            return payload
     # A pick is an explicit user action: it resolves against the owning profile's CURRENT named
     # providers, as CLI/TUI ``/model`` do (#139740). A following session's ``config`` already is
     # the profile's current read; every other session keeps ``config`` for its own route below.
@@ -56,16 +99,20 @@ async def prepare_model(authority, live, payload, prepared):
         _provider_resolution_config, authority, config, old.ignore_user_config)
 
     def switch(**kwargs):
-        result = switch_model(**kwargs)
+        result = resolve_model_pick(**kwargs)
         return result, _alias_credential(authority, result)
     result, alias_credential = await asyncio.to_thread(switch, raw_input=payload['model'],
         current_provider=current.provider, current_model=current.model, current_base_url=current.base_url,
         current_api_key=current.api_key, explicit_provider=payload.get('provider', ''),
         is_global=False, user_providers=resolution.get('providers'),
         custom_providers=get_compatible_custom_providers(resolution))
-    if not result.success:
-        raise RuntimeStoreError('model_resolution_failed')
-    refusal = await _selection_guard_refusal(authority, live, payload, prepared['snapshot'], current, result)
+    if 'reasoning' in payload:
+        # Measured on the resolved TARGET route (typed, picked or deferred), before any commit.
+        refuse_persistent(payload['reasoning'], result.target_provider, result.new_model,
+                          result.base_url, result.api_mode, 'payload.reasoning')
+    # The configured default is the user's own choice: a reset is never held behind a cost ask.
+    refusal = None if reset else await _selection_guard_refusal(
+        authority, live, payload, prepared['snapshot'], current, result)
     if refusal is not None:
         return refusal
     frozen = old.config()
@@ -98,11 +145,11 @@ async def prepare_model(authority, live, payload, prepared):
     if old.follows_profile:
         # A committed /model holds while the profile still targets what it targets now (main's
         # composer_override_profile); a later profile edit supersedes it.
-        from pathlib import Path
         from gateway.run import _load_gateway_config
+        from gateway.session_persistence import authority_persistence
         from gateway.session_policy import present_sections, profile_target
-        live = await asyncio.to_thread(
-            lambda: _load_gateway_config(Path(authority.db.db_path).resolve().parent / 'config.yaml'))
+        home = authority_persistence(authority).scope.profile_dir
+        live = await asyncio.to_thread(lambda: _load_gateway_config(home / 'config.yaml'))
         frozen['model']['selection_profile'] = list(profile_target(present_sections(live)))
     # A direct alias's own credential is part of the selection (never ``result.api_key``, which the
     # switch resolved for its probe): its env pointer is committed and re-read every turn; a literal
@@ -146,17 +193,56 @@ async def prepare_model(authority, live, payload, prepared):
     return dict(prepared, policy=asdict(policy))
 
 
+def is_model_reset(payload):
+    """``/model reset`` as a ``model`` mutation; with any other selection field it is refused, as on
+    every surface (``parse_model_switch_args``)."""
+    from hermes_cli.model_switch import (
+        MODEL_SWITCH_ERR_RESET_WITH_FLAGS, MODEL_SWITCH_ERROR_TEXT, MODEL_SWITCH_RESET_TOKEN)
+    if payload['model'].strip().lower() != MODEL_SWITCH_RESET_TOKEN:
+        return False
+    if set(payload) - {'model', 'confirm'}:
+        raise AuthorityRefusal('invalid_params', field='payload',
+                                detail=MODEL_SWITCH_ERROR_TEXT[MODEL_SWITCH_ERR_RESET_WITH_FLAGS])
+    return True
+
+
+def configured_default(authority):
+    """``(model, provider)`` the owning profile's config.yaml names now (``auto`` reads as no provider)."""
+    from gateway.run import _resolve_gateway_model
+    from gateway.session_policy import profile_config
+    profile = profile_config(authority)
+    block = profile.get('model')
+    if not block:
+        return '', ''
+    provider = str(block.get('provider') or '') if isinstance(block, dict) else ''
+    return _resolve_gateway_model(profile), '' if provider.lower() == 'auto' else provider
+
+
+def _reset_payload(authority, old, current):
+    """``/model reset``: the pick becomes the owning profile's configured model, read fresh, so the
+    session runs (and, when following, keeps following) its profile again; history is kept. Returns a
+    ``noop`` report when the session already runs that model. A safe-mode session never read the
+    profile, so it has no configured default to return to."""
+    from agent.i18n import t
+    model, provider = ('', '') if old.ignore_user_config else configured_default(authority)
+    if not model:
+        raise AuthorityRefusal('invalid_params', field='payload.model', detail=t('cli.model.reset_no_default'))
+    if model == current.model and provider in ('', current.provider):
+        return {'status': 'noop', 'model': model, 'note': t('cli.model.reset_none', model=model)}
+    return {'model': model, **({'provider': provider} if provider else {})}
+
+
 def _provider_resolution_config(authority, config, bypass=False):
     """*config* with the owning profile's CURRENT named providers over its frozen ones, used only to
     resolve and freeze a pick. Reads this owner's own config.yaml (never another profile's); a
     frozen entry the profile no longer declares stays resolvable. A session that bypasses the
     profile (``ignore_user_config``, implied by safe mode) resolves only its own frozen config.
     ``${VAR}`` refs expand against the profile's CURRENT ``.env``, not the daemon's start env."""
-    from pathlib import Path
     from gateway.session_local import load_profile_config
+    from gateway.session_persistence import authority_persistence
     if bypass:
         return config
-    current = load_profile_config(Path(authority.db.db_path).resolve().parent)
+    current = load_profile_config(authority_persistence(authority).scope.profile_dir)
     if not isinstance(current, dict):
         return config
     resolved = dict(config)
@@ -255,11 +341,11 @@ def _alias_credential(authority, result):
     endpoint, read from THIS owner's config.yaml: the file a restarted owner re-reads, never the
     process-global alias cache another served profile may refill after the switch. A raw
     ``api_key: "${VAR}"`` is the pointer ``VAR``; ``(None, None, None)`` when it declares none."""
-    from pathlib import Path
     from gateway.run import _load_gateway_config
+    from gateway.session_persistence import authority_persistence
     from hermes_cli.config import _env_ref_var_name, read_user_config_raw
     name = result.resolved_via_alias if result.success else ''
-    path = Path(authority.db.db_path).resolve().parent / 'config.yaml'
+    path = authority_persistence(authority).scope.profile_dir / 'config.yaml'
     raw = read_user_config_raw(path) if name else {}
     for section in (('model_aliases',), ('model', 'aliases')):
         model = raw.get('model')  # `model: name` (a scalar) is valid config and declares no aliases
@@ -277,16 +363,19 @@ def _alias_credential(authority, result):
             for part in (*section, written, 'api_key'):
                 value = value.get(part) if isinstance(value, dict) else None
             if not value:
-                raise RuntimeStoreError('model_resolution_failed')
+                raise AuthorityRefusal('model_resolution_failed')
             return None, (*section, written, 'api_key'), value
     return None, None, None
 
 
 def _persisted_selection_context(authority, snapshot, current):
     from agent.usage_anchor import persisted_anchor_tokens
+    from gateway.session_persistence import authority_persistence
     from hermes_cli.model_selection_guards import SelectionContext
     target = snapshot.get('target') or snapshot['receipt']['session_id']
-    tokens = persisted_anchor_tokens(authority.db, target, authority.db.get_messages_as_conversation(target))
+    store = authority_persistence(authority)
+    history = [m.as_openai_message() for m in store.messages.read_conversation(target)]
+    tokens = persisted_anchor_tokens(store, target, history, persistence=store)
     return SelectionContext(context_tokens=tokens, current_model=current.model or None) if tokens else None
 
 
@@ -312,7 +401,7 @@ async def _selection_guard_refusal(authority, live, payload, snapshot, current, 
     # Off-loop: pricing lookups may hit models.dev on a cache miss.
     warnings = await asyncio.to_thread(
         selection_warnings, result.new_model, provider=result.target_provider,
-        base_url=result.base_url or current.base_url, api_key=result.api_key or current.api_key,
+        base_url=result.base_url or current.base_url, api_key=switch_probe_key(result, current.api_key, current.base_url),
         model_info=result.model_info, selection_context=context)
     if not warnings:
         return None

@@ -26,7 +26,7 @@ def _parts(env):
 
 def test_terminal_run_env_starts_from_the_sessions_toolchain(daemon_env):
     from agent.session_client_env import client_env_scope
-    from tools.environments.local import _make_run_env
+    from terminal_backends.local import _make_run_env
     with client_env_scope(CLIENT):
         env = _make_run_env({})
         assert '/client/venv/bin' in _parts(env) and '/daemon/bin' not in _parts(env)
@@ -46,8 +46,8 @@ def test_tool_envs_carry_the_behaviour_values_the_session_uses(daemon_env, monke
     import sys
     from agent.session_client_env import BEHAVIOUR_ENV, client_env_scope
     from tools.code_execution_env import _build_child_env
-    from tools.environments.local import _make_run_env
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.local import _make_run_env
+    from terminal_backends.process_registry import ProcessRegistry
     daemon = {name: f'daemon-{name}' for name in BEHAVIOUR_ENV}
     for name, value in daemon.items():
         monkeypatch.setenv(name, value)
@@ -67,7 +67,7 @@ def test_tool_envs_carry_the_behaviour_values_the_session_uses(daemon_env, monke
 
 def test_background_process_env_starts_from_the_sessions_toolchain(daemon_env):
     from agent.session_client_env import client_env_scope
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
     with client_env_scope(CLIENT):
         env = ProcessRegistry._spawn_env({})
     assert '/client/venv/bin' in _parts(env) and env['NVM_DIR'] == '/client/.nvm'
@@ -149,7 +149,7 @@ async def _owner(home, monkeypatch):
     monkeypatch.setattr(run, '_hermes_home', home)
     monkeypatch.setenv('HERMES_HOME', str(home))
     store = SessionStore(home / 'sessions', GatewayConfig())
-    runner = SimpleNamespace(session_store=store, _session_db=store._db, adapters={}, _draining=False,
+    runner = SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
                              _cached_agent_for=lambda route: None, _adapter_for_source=lambda source: None,
                              _evict_cached_agent=lambda route: None)
     owner = await initialize_session_authority(runner, profile_id=str(home), instance_id='fixture')
@@ -161,7 +161,6 @@ async def test_a_sessions_terminal_runs_with_its_clients_path(tmp_path, monkeypa
     """Two CLI sessions on one gateway: each terminal command sees its own client's PATH and venv."""
     from gateway.session_local import create_local_session
     from gateway.session_policy import restore_policy
-    from hermes_state_local import local_receipt
     home = tmp_path / 'home'
     home.mkdir()
     (home / 'config.yaml').write_text(
@@ -180,7 +179,7 @@ async def test_a_sessions_terminal_runs_with_its_clients_path(tmp_path, monkeypa
                 'client_env': {'PATH': f'{path}{os.pathsep}/usr/bin{os.pathsep}/bin', 'NVM_DIR': str(path.parent),
                                'MY_TOOLCHAIN_HOME': f'/opt/{name}', 'MY_API_TOKEN': 'secret', 'UNLISTED': 'x'}},
                 client_local=True)  # attached through the gateway's own ticket
-            policies[name] = restore_policy(local_receipt(owner.db, ref.session_id)['policy'])
+            policies[name] = restore_policy(owner.persistence.bindings.receipt(ref.session_id).policy)
         # Listed toolchain names travel; a credential-looking name never lands in the stored policy.
         assert set(policies['alpha'].client_env()) == {'PATH', 'NVM_DIR', 'MY_TOOLCHAIN_HOME'}
         outputs = await asyncio.to_thread(_overlapping_terminal_turns, owner, policies)
@@ -190,10 +189,10 @@ async def test_a_sessions_terminal_runs_with_its_clients_path(tmp_path, monkeypa
                 assert str(bins[name]) in path.split(os.pathsep) and '/daemon/bin' not in path.split(os.pathsep)
                 assert nvm == str(bins[name].parent) and toolchain == f'/opt/{name}'
     finally:
-        from tools.terminal_tool_lifecycle import cleanup_all_environments
+        from terminal_backends.lifecycle import cleanup_all_environments
         cleanup_all_environments()
         await connection.close()
-        owner.db.close()
+        owner.persistence.close()
 
 
 def _overlapping_terminal_turns(owner, policies):

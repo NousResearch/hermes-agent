@@ -19,7 +19,8 @@ from fastapi import APIRouter, HTTPException
 from hermes_cli.web_deps import late
 from hermes_cli.web_models import DelegationBackendSelect, DelegationModelMapUpdate, DelegationProfileRoutesUpdate
 from hermes_cli.web_routers._common import (
-    _profile_scope, config_write_scope, is_redacted_credential_preview, redacted_credential_preview,
+    _profile_scope, config_write_allowed_or_409, config_write_scope,
+    is_redacted_credential_preview, redacted_credential_preview,
 )
 
 router = APIRouter()
@@ -36,13 +37,6 @@ _OPTION_TEXT_KEYS = ("name", "description", "provider", "model", "base_url", "ap
 
 def _bad_request(detail: str) -> HTTPException:
     return HTTPException(status_code=400, detail=detail)
-
-
-def _managed_install(message: str) -> HTTPException:
-    """A package-manager-managed install's config.yaml is not ours to write (``save_config`` would skip it and
-    report nothing): 409 with core's one-line reason, which the page shows as the error. Not 403, which the
-    Desktop transport reads as an auth rejection and answers with a re-login."""
-    return HTTPException(status_code=409, detail=" ".join(message.split()))
 
 
 def _mapping(parent: Any, key: str) -> dict:
@@ -129,8 +123,8 @@ async def select_delegation_backend(body: DelegationBackendSelect, profile: Opti
             discover_plugins()
             try:
                 set_global_backend(name)
-            except PermissionError as exc:
-                raise _managed_install(str(exc)) from exc
+            except PermissionError as exc:  # core refuses a backend this profile cannot run
+                raise HTTPException(status_code=409, detail=" ".join(str(exc).split())) from exc
             except ValueError as exc:
                 raise _bad_request(str(exc)) from exc
 
@@ -150,12 +144,13 @@ def _check_default(default: Optional[str], names: list[str], what: str) -> Optio
     return value or None
 
 
-def _clean_model_option(index: int, entry: dict, stored: dict[str, dict]) -> dict[str, Any]:
+def _clean_model_option(index: int, entry: dict, stored: dict[str, dict],
+                        declared: tuple[str, ...] = ()) -> dict[str, Any]:
     from agent.delegation_provider import ROUTE_KEYS
     from agent.fast_mode import STATIC_TIERS, parse_exact_service_tier
     from hermes_constants import VALID_REASONING_EFFORTS, parse_reasoning_effort
 
-    row = {key: _text(entry, key) for key in _OPTION_TEXT_KEYS if _text(entry, key)}
+    row: dict[str, Any] = {key: _text(entry, key) for key in _OPTION_TEXT_KEYS if _text(entry, key)}
     label = f"Route {index + 1}"
     if not row.get("name"):
         raise _bad_request(f"{label} needs a name.")
@@ -188,11 +183,23 @@ def _clean_model_option(index: int, entry: dict, stored: dict[str, dict]) -> dic
     for field in sorted(ROUTE_KEYS - validated):
         if entry.get(field) not in (None, "", [], {}):
             row[field] = entry[field]
+    # The backend's own keys (DelegationProvider.route_keys, e.g. a ``daybreak`` opt-in) are kept as sent; the
+    # backend validates them. Presence decides, not the value: null is a value, absent = the editor turned it off.
+    for field in declared:
+        if field not in row and field not in ROUTE_KEYS and field in entry:
+            row[field] = entry[field]
+    # A route the renderer came from (a rename names it in original_name; once that save landed, it is stored
+    # under its new name).
+    source = stored.get(_text(entry, "original_name")) or stored.get(row["name"]) or {}
+    # Any other key the stored route carries (hand-written, or declared by a backend that is not loaded now)
+    # survives an untouched round-trip, so a save never silently drops a setting; a key nobody stored is dropped.
+    for field, value in source.items():
+        if (field not in row and field not in ROUTE_KEYS and field != "api_key"
+                and field in entry and entry[field] == value):
+            row[field] = value
     key = entry.get("api_key")
     if is_redacted_credential_preview(key):
-        # The renderer only ever saw a preview: keep the stored key of the route it came from (a rename names
-        # it in original_name; once that save landed, the route is stored under its new name).
-        source = stored.get(_text(entry, "original_name")) or stored.get(row["name"]) or {}
+        # The renderer only ever saw a preview: keep the stored key of the route it came from.
         key = source.get("api_key")
     if isinstance(key, str) and key.strip():
         row["api_key"] = key.strip()
@@ -200,10 +207,8 @@ def _clean_model_option(index: int, entry: dict, stored: dict[str, dict]) -> dic
 
 
 def _write_backend_block(profile: Optional[str], backend: str, build: Callable[[dict], dict]) -> dict:
-    from hermes_cli.config import format_managed_message, is_managed
-    if is_managed():
-        raise _managed_install(format_managed_message(f"save delegation.backends.{backend}"))
     with config_write_scope(profile):
+        config_write_allowed_or_409(f"save delegation.backends.{backend}")
         config = load_config()
         blocks = _section(_section(config, "delegation"), "backends")
         block = build(_mapping(blocks, backend))
@@ -217,7 +222,8 @@ async def save_model_routes(body: DelegationModelMapUpdate, profile: Optional[st
     """Replace ``delegation.backends.model_map`` (``options`` + ``default``) after validating every route."""
     def _build(current: dict) -> dict:
         stored = {_text(o, "name"): o for o in current.get("options") or [] if isinstance(o, dict)}
-        options = [_clean_model_option(i, dict(o), stored) for i, o in enumerate(body.options)]
+        declared = next((tuple(b.get("route_keys") or ()) for b in _registered_backends() if b["name"] == MODEL_MAP), ())
+        options = [_clean_model_option(i, dict(o), stored, declared) for i, o in enumerate(body.options)]
         names = [o["name"] for o in options]
         duplicate = next((n for n in names if names.count(n) > 1), None)
         if duplicate:

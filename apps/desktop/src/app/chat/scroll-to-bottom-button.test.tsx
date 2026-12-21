@@ -94,6 +94,19 @@ describe('ScrollToBottomButton', () => {
     expect(screen.queryByRole('button')).toBeNull()
   })
 
+  it('mounts idle instead of replaying the exit animation after a session switch', () => {
+    setThreadAtBottom(false, 'sess-a')
+    const view = render(<ScrollToBottomButton sessionId="sess-a" />)
+    const pill = () => window.document.querySelector('.thread-jump-button')
+
+    expect(pill()?.getAttribute('data-state')).toBe('in')
+
+    view.rerender(<ScrollToBottomButton sessionId="sess-b" />)
+
+    expect(pill()?.getAttribute('data-state')).toBe('idle')
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
   it('shows the messages below the viewport when scrolled up with no approval', () => {
     setThreadAtBottom(false, 'sess-1')
     publishThreadMessagesBelow(12, { paneVisible: true, sessionId: 'sess-1' })

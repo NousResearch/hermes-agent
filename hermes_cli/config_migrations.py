@@ -1085,9 +1085,10 @@ def _migrate_to_59(config: dict[str, Any], results: dict[str, Any], quiet: bool)
     if live.get("model") != "gpt-live-1":
         return
     del live["model"]
-    _record(results, quiet, "removed voice.gpt_live.model=gpt-live-1 (now gpt-live-1.1)",
-            "  ✓ GPT-Live now uses gpt-live-1.1 (voice.gpt_live.model was the old default gpt-live-1, "
-            "which OpenAI deprecated). Set voice.gpt_live.model: gpt-live-1 to pin the old model.")
+    _record(results, quiet, "removed voice.gpt_live.model=gpt-live-1 (now per credential)",
+            "  ✓ GPT-Live left the deprecated gpt-live-1 (the old default): it now uses gpt-live-1.2 on "
+            "Nous credits and gpt-live-1.1 on an OpenAI key. Set voice.gpt_live.model: gpt-live-1 to pin the "
+            "old model.")
 
 
 def _migrate_to_61(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:

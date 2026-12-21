@@ -123,6 +123,18 @@ class TestCLIStatusBar:
         # stale prompt/input cells visible after resize.
         assert cli_mod._estimate_tui_input_height(["abcdef"], "⚔ ", 3) == 3
 
+    def test_input_height_reserves_the_cursor_cell_on_each_line(self):
+        height = cli_mod._estimate_tui_input_height
+        assert height(["a", "abc"], "> ", 4) == 2
+        assert height(["ab", "abcd"], "> ", 4) == 4
+
+    def test_input_height_counts_unused_cells_before_wide_characters(self):
+        # Same cells, different order: only the first leaves a gap before the opening bracket.
+        height = cli_mod._estimate_tui_input_height
+        assert height(["a（）"], "> ", 4) == 3
+        assert height(["（a）"], "> ", 4) == 2
+        assert height(["a（）"], "> ", 4, max_height=2) == 2
+
 
 
 

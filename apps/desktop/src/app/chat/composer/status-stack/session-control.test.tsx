@@ -1035,7 +1035,7 @@ describe('ComposerStatusStack session-control UI', () => {
     )
   })
 
-  it('falls back for an older gateway only on its bare parameter refusal, after re-checking the owner', async () => {
+  it.each(['canonical', 'tui'])('re-checks the owner after an older %s gateway refuses Add', async gateway => {
     const title = 'Execute complete work order'
     $selectedStoredSessionId.set('stored-goal')
     $sessionControlBySession.set({ 'rt-1': goalEntry(title) })
@@ -1057,7 +1057,7 @@ describe('ComposerStatusStack session-control UI', () => {
     const reads = mockReadFresh.mock.calls.length
     mockRunSessionControlAction.mockReset()
     mockRunSessionControlAction
-      .mockRejectedValueOnce(tuiUnknownKey('expected_created_at'))
+      .mockRejectedValueOnce(gateway === 'canonical' ? canonicalBareRefusal() : tuiUnknownKey('expected_created_at'))
       .mockRejectedValueOnce(canonicalBareRefusal())
       .mockResolvedValueOnce({ type: 'exec' })
     fireEvent.click(add())
@@ -1085,7 +1085,7 @@ describe('ComposerStatusStack session-control UI', () => {
     expect(mockRunSessionControlAction).toHaveBeenCalledTimes(1)
   })
 
-  it('edits through an older gateway that only knows expected_title, never dropping that guard', async () => {
+  it.each(['bare', 'fields'])('keeps expected_title on edit after a %s refusal', async refusal => {
     const title = 'Ship the release'
     $selectedStoredSessionId.set('stored-goal')
     $sessionControlBySession.set({ 'rt-1': goalEntry(title) })
@@ -1103,7 +1103,7 @@ describe('ComposerStatusStack session-control UI', () => {
     // a further refusal is final (goal.edit never goes out unguarded).
     mockRunSessionControlAction.mockReset()
     mockRunSessionControlAction
-      .mockRejectedValueOnce(canonicalUnknownKeys('args.expected_created_at'))
+      .mockRejectedValueOnce(refusal === 'bare' ? canonicalBareRefusal() : canonicalUnknownKeys('args.expected_created_at'))
       .mockRejectedValueOnce(canonicalBareRefusal())
     fireEvent.click(saveButton())
     await waitFor(() => expect(mockRunSessionControlAction).toHaveBeenCalledTimes(2))

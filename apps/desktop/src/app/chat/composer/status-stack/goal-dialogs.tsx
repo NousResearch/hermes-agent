@@ -252,8 +252,8 @@ type GuardField = 'expected_created_at' | 'expected_title'
  * True only when a gateway predating the guard *field* refused exactly that key before touching the
  * goal: the TUI gateway's admission (`registry.py::validate_params`, 4000 naming `args.<field>`), the
  * canonical dispatcher's contract check (`invalid_params` whose `fields` are exactly that key), or
- * the main-era canonical handler that refused `expected_title` on `subgoal.add` with a bare
- * `invalid_params` (no fields, no detail). Anything else (a replaced goal carries a detail) is final.
+ * the older canonical handler that refuses either extra guard before dispatch with a bare 4001
+ * `invalid_params`. Anything else (a replaced goal carries a detail) is final.
  */
 function refusedGuardField(error: unknown, field: GuardField): boolean {
   if (!(error instanceof JsonRpcGatewayError)) {
@@ -274,7 +274,7 @@ function refusedGuardField(error: unknown, field: GuardField): boolean {
     return data.fields.length === 1 && data.fields[0] === `args.${field}`
   }
 
-  return field === 'expected_title' && error.message === 'invalid_params'
+  return error.code === 4001 && error.message === 'invalid_params' && Object.keys(data).length === 1
 }
 
 interface Commit {

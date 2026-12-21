@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 
-from hermes_cli.plugin_host_wire import PluginHostUnavailable, decode, signature_from
+from hermes_cli.plugin_host_wire import PluginHostUnavailable, Record, declared_return, decode, restore, signature_from
 from hermes_cli._startup_fast import project_root_str
 
 logger = logging.getLogger(__name__)
@@ -138,13 +138,16 @@ def _extract(plugin_dir: Path, module_name: str) -> dict[str, Any]:
         return {"error": f"profile extraction exited {done.returncode}: {' | '.join(tail)}"}
 
 
-def _host_call(plugin_dir: str, module_name: str, profile: str, attr: str) -> Callable[..., Any]:
+def _host_call(plugin_dir: str, module_name: str, profile: str, attr: str, *, returns: Any = None) -> Callable[..., Any]:
     def call(*args: Any, **kwargs: Any) -> Any:
         from hermes_cli.plugin_isolation import user_plugin_host
         host = user_plugin_host()
         if host is None:
             raise PluginHostUnavailable("plugins.isolation is no longer 'host'; restart Hermes")
-        return host.profile_call(plugin_dir, module_name, profile, attr, args, kwargs)
+        result = host.profile_call(plugin_dir, module_name, profile, attr, args, kwargs)
+        if returns is None or (isinstance(result, Record) and result.wire_type != "PoolRuntimeCredential"):
+            return result  # only the pool credential type is restored; a look-alike record stays plain
+        return restore(result, returns)
     return call
 
 
@@ -153,8 +156,11 @@ def _profile_proxy(base: type, plugin_dir: str, module_name: str, entry: dict[st
     namespace: dict[str, Any] = {"__module__": __name__,
                                  "__repr__": lambda self_: f"<plugin-host profile {name!r}>"}
     fields = {key: decode(value) for key, value in (entry.get("fields") or {}).items()}
+    if "credential_pool_base_urls" in fields:
+        fields["credential_pool_base_urls"] = restore(fields["credential_pool_base_urls"], tuple[str, ...])
     for attr, meta in (entry.get("calls") or {}).items():
-        call = _host_call(plugin_dir, module_name, name, attr)
+        pool_hook = attr in {"prepare_pool_entry", "refresh_pool_runtime_credentials"}  # typed pool results
+        call = _host_call(plugin_dir, module_name, name, attr, returns=declared_return(base, attr) if pool_hook else None)
         if meta.get("async"):
             sync_call = call
 

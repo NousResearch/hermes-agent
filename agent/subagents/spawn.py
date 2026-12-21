@@ -215,6 +215,7 @@ def _build_child_agent(
     override_base_url: Optional[str] = None,
     override_api_key: Optional[str] = None,
     override_api_mode: Optional[str] = None,
+    override_requested_provider: Optional[str] = None,  # the bundle's spelling (a separate account's alias)
     override_request_overrides: Optional[dict[str, Any]] = None,
 
     # ACP transport overrides from trusted delegation config.
@@ -293,7 +294,7 @@ def _build_child_agent(
             parent_agent, delegation_cfg, parent_api_key, model=model, override_provider=override_provider,
             override_base_url=override_base_url, override_api_key=override_api_key, override_api_mode=override_api_mode,
             override_acp_command=override_acp_command,
-            override_acp_args=override_acp_args,
+            override_acp_args=override_acp_args, override_requested_provider=override_requested_provider,
             routing_cfg=routing_cfg, override_reasoning_effort=override_reasoning_effort,
         )
         # An inherited route re-resolves from the parent, which may have switched provider since: its transcript
@@ -500,6 +501,7 @@ def _credential_overrides(creds: dict[str, Any], routing_cfg: dict[str, Any]) ->
     return {
         "override_provider": creds["provider"], "override_base_url": creds["base_url"],
         "override_api_key": creds["api_key"], "override_api_mode": creds["api_mode"],
+        "override_requested_provider": creds.get("requested_provider"),
         "override_request_overrides": creds.get("request_overrides"),
         "override_acp_command": creds.get("command"),
         "override_acp_args": creds.get("args"),

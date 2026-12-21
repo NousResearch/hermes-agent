@@ -202,6 +202,20 @@ class LazyHeaders(dict[str, str]):
         dict.update(self._resolved(), *args, **kwargs)
 
 
+@dataclass(frozen=True)
+class PoolRuntimeCredential:
+    """A key, and optionally its endpoint, derived for one selected pool row; never persisted."""
+
+    api_key: str = field(repr=False)
+    base_url: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.api_key, str):
+            raise TypeError("api_key must be a string")
+        if self.base_url is not None and not isinstance(self.base_url, str):
+            raise TypeError("base_url must be a string or None")
+
+
 @dataclass
 class ProviderProfile:
     """Base provider profile — subclass or instantiate with overrides."""
@@ -768,9 +782,25 @@ class ProviderProfile:
         """Credential-derived endpoint; None defers to bundled, then generic."""
         return None
 
-    def prepare_pool_entry(self, entry: Any, api_key: str) -> str:
-        """Turn the selected pool row's secret into the runtime key (may update ``entry``); default as-is."""
+    # Exact HTTPS origins a derived pool credential may name and be sent to (besides ``base_url``).
+    credential_pool_base_urls: tuple[str, ...] = field(default=(), kw_only=True)
+
+    def prepare_pool_entry(self, entry: Any, api_key: str) -> str | PoolRuntimeCredential:
+        """Turn the selected pool row's durable secret into the key a request sends; default as-is.
+
+        ``entry`` is a copy of the row: nothing written to it is kept, so a derived key never replaces
+        the grant. Return a string, or a ``PoolRuntimeCredential`` whose ``base_url`` (``None`` keeps
+        the row's endpoint) is one of ``credential_pool_base_urls``; core holds it in memory only.
+        """
         return api_key
+
+    def refresh_pool_runtime_credentials(self, entry: Any, *, reason: str) -> PoolRuntimeCredential | None:
+        """Renew the derived credential of the selected row whose request failed, or ``None`` to decline.
+
+        ``reason`` is ``unauthorized`` (401) or ``stale``; ``entry`` is a copy of that row. Core never
+        falls back to ambient credentials when this declines.
+        """
+        return None
 
     def seed_pool_credentials(self, *, suppressed_sources: frozenset[str],
                               explicitly_configured: bool) -> list[dict] | None:

@@ -108,10 +108,12 @@ def raise_init_provider_unresolved(agent, refused) -> NoReturn:
     # so name it even when no fallback entries are configured.
     _pool_exhausted = False
     _pool = None
+    _pool_key = _explicit  # the pool the spelling owns (``runtime_pool_owner``): an alias's is its profile's
     if _explicit and _explicit != "auto":
         with suppress(Exception):
-            from agent.credential_pool import load_pool
-            _pool = load_pool(_explicit)
+            from agent.credential_pool import load_pool, runtime_pool_owner
+            _pool_key = runtime_pool_owner(_explicit)
+            _pool = load_pool(_pool_key)
             _pool_exhausted = _pool.has_credentials() and not _pool.has_available(model=agent.model)
     if _refused_entries or _pool_exhausted:
         # Neutral wording: the explicit-provider branch below raises the provider-specific
@@ -137,7 +139,7 @@ def raise_init_provider_unresolved(agent, refused) -> NoReturn:
         )
         _exhausted_message = (
             pool_billing_message(_explicit, model=agent.model, pool=_pool)
-            or pool_cooldown_message(_explicit)
+            or pool_cooldown_message(_pool_key)
         )
         if _exhausted_message:
             raise ProviderCredentialsExhaustedError(_exhausted_message, provider=_explicit)

@@ -121,16 +121,17 @@ def _blank_key(key: Any) -> bool:
     return not (key.strip() if isinstance(key, str) else key)
 
 
-def _prepared_pool_key(provider: Any, entry: Any, api_key: str) -> str:
-    """The key a rotation installs, prepared as a first pick prepares it (``runtime_provider.choose_pool_key``).
-
-    A provider profile may exchange the row's secret and move ``entry.base_url`` to the account's own
-    endpoint (an Enterprise Copilot seat); skipping it pairs the token with the row's stale public URL (#61746)."""
-    if not api_key or not provider or provider == "nous":  # Nous rows are refreshed by the pool itself
-        return api_key
+def _preparing_profile(agent: Any) -> Any:
+    """The profile whose preparation hook derives a rotated row's key and endpoint, as a first pick does
+    (``runtime_provider.choose_pool_key``; an Enterprise Copilot seat moves to its own endpoint, #61746).
+    None for Nous (its pool refreshes rows) and for providers that send the row as stored."""
+    provider = getattr(agent, "provider", None)
+    if not provider or provider == "nous":
+        return None
+    from agent.credential_pool.runtime import has_preparation_hook
     from providers import get_provider_profile
     profile = get_provider_profile(str(provider))
-    return profile.prepare_pool_entry(entry, api_key) if profile is not None else api_key
+    return profile if has_preparation_hook(profile) else None
 
 
 def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb_base_url: str, fb_api_mode: str) -> None:
@@ -962,7 +963,10 @@ class ClientLifecycleMixin:
     def _try_refresh_provider_runtime_credentials(self, *, reason: str) -> bool:
         """Re-mint the live credential through the provider profile's ``refresh_runtime_credentials``
         and rebuild the shared client (caller enforces the single-shot guard). ``reason``:
-        ``unauthorized`` (401) or ``stale`` (a non-auth error the profile reads as a stale credential)."""
+        ``unauthorized`` (401) or ``stale`` (a non-auth error the profile reads as a stale credential).
+        Never for a derived pool key: it renews only through its own row (``credential_pool.dispatch``)."""
+        if getattr(getattr(self, "_credential_route", None), "provenance", "") == "pool_derived":
+            return False
         from agent.conversation_loop import _credential_refresh_profile
         from agent.provider_route_hooks import ask_on_error_path
         profile = _credential_refresh_profile(self)
@@ -1216,12 +1220,18 @@ class ClientLifecycleMixin:
         """Adopt *entry* as the live credential. Returns False, changing nothing, when the entry's
         route cannot serve this conversation's model (a conversation's model is never rewritten by a
         rotation; the caller treats a refused swap as "no entry")."""
-        runtime_key = getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")
-        runtime_key = _prepared_pool_key(getattr(self, "provider", None), entry, runtime_key)
-        if _blank_key(runtime_key):  # an exchange that yielded nothing must not install an empty bearer
+        route = None
+        if (profile := _preparing_profile(self)) is not None:  # the one producer: key and endpoint together (#154360)
+            from agent.credential_pool.runtime import PoolRouteRefused, prepare_route
+            with suppress(PoolRouteRefused):
+                route = prepare_route(entry, provider=str(getattr(self, "provider", "")), pool=getattr(self, "_credential_pool", None),
+                                      profile=profile)
+        runtime_key = route.key if route else getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")
+        if _blank_key(runtime_key) or (profile is not None and route is None):  # never an empty bearer
             logger.info("Credential %s skipped: no usable key after preparation", getattr(entry, "id", "?"))
             return False
-        runtime_base = getattr(entry, "runtime_base_url", None) or getattr(entry, "base_url", None) or self.base_url
+        runtime_base = (route.base_url if route else None) or getattr(entry, "runtime_base_url", None) or getattr(
+            entry, "base_url", None) or self.base_url
         if getattr(self, "provider", None) == "xai-oauth":
             from hermes_cli.runtime_provider import pool_row_route_override
             runtime_base = pool_row_route_override("xai-oauth", runtime_base) or runtime_base
@@ -1246,6 +1256,7 @@ class ClientLifecycleMixin:
             if hasattr(self, "_transport_cache"):
                 self._transport_cache.clear()
         self._credential_pool_entry_id = getattr(entry, "id", None)
+        self._credential_route = route if route is not None and route.provenance == "pool_derived" else None
         route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(runtime_base)
         old_key = getattr(self, "api_key", None)
         if self.api_mode == "anthropic_messages":

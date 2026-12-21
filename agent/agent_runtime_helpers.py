@@ -25,6 +25,7 @@ from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, to
 from agent.cache_bounds import publish_lru
 from agent.agent_init_session import agent_interface
 from agent.voice_turn_route import spoken_steer_row
+from agent.credential_pool.dispatch import sync_credential_pool_entry_id  # moved there; importers keep the name
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
@@ -451,19 +452,6 @@ def strip_think_blocks(agent, content: str) -> str:
     return content
 
 
-def sync_credential_pool_entry_id(agent) -> None:
-    """Rebind ``agent._credential_pool_entry_id`` from the current pool + key. OAuth refreshes
-    can replace the token before recovery runs, so the key alone cannot attribute a failure;
-    the stable entry ID can. Cleared when no pool is bound."""
-    pool = getattr(agent, "_credential_pool", None)
-    try:
-        agent._credential_pool_entry_id = (
-            pool.entry_id_for_api_key(getattr(agent, "api_key", None)) if pool is not None else None
-        )
-    except Exception:
-        agent._credential_pool_entry_id = None
-
-
 _STATUS_TO_FAILOVER_REASON = {
     402: FailoverReason.billing, 429: FailoverReason.rate_limit, 401: FailoverReason.auth,
     403: FailoverReason.auth,
@@ -558,7 +546,7 @@ def _recover_rate_limit(pool, *, has_retried_429, error_context, api_key_hint, c
 def recover_with_credential_pool(
     agent, *, status_code: Optional[int], has_retried_429: bool,
     classified_reason: Optional[FailoverReason] = None,
-    error_context: Optional[dict[str, Any]] = None, billing_unverified: bool = False,
+    error_context: Optional[dict[str, Any]] = None, billing_unverified: bool = False, dispatch: Any = None,
 ) -> tuple[bool, bool]:
     """Attempt credential recovery via pool rotation; returns (recovered, has_retried_429).
     Rate limits: retry once, then rotate. Billing: rotate immediately. Auth: refresh before
@@ -588,6 +576,9 @@ def recover_with_credential_pool(
         )
         return False, has_retried_429
     api_key_hint, credential_id = _failed_credential_identity(agent, pool)
+    from agent.credential_pool.dispatch import failed_identity, recover_dispatched
+    from agent.credential_pool.runtime import prepare_quietly
+    scoped, api_key_hint, credential_id = failed_identity(agent, dispatch, api_key_hint, credential_id)  # #154360
     effective_reason = classified_reason
     if effective_reason is None:
         effective_reason = _STATUS_TO_FAILOVER_REASON.get(status_code)
@@ -613,6 +604,8 @@ def recover_with_credential_pool(
         next_entry = pool.mark_exhausted_and_rotate(**kwargs)
         if next_entry is None:
             return False
+        if scoped:  # a derived key's endpoint is its route's: prepare before asking where it serves
+            prepare_quietly(agent, pool, next_entry)
         if not credential_pool_entry_serves_endpoint(next_entry, getattr(agent, "base_url", None)):
             # Mixed same-provider pool (#68237): the entry serves another endpoint and _swap_credential
             # would rebind this session to it. Treat as no recovery, like a rotation that yields nothing.
@@ -672,6 +665,8 @@ def recover_with_credential_pool(
         # benched for this model; None once every entry rejected it, so the caller falls
         # through to the single-credential handling in _mark_entitlement_rejected_model (#71970).
         return _rotate_and_swap(400, "model entitlement"), has_retried_429
+    if effective_reason == FailoverReason.auth and scoped and not _is_entitlement_403(agent, status_code, error_context):  # never the ambient login or OAuth refresh
+        return recover_dispatched(agent, dispatch, reason="unauthorized", bench=lambda: _rotate_and_swap(401, "auth", bench=True)), has_retried_429
     if effective_reason == FailoverReason.auth:
         return _recover_auth_failure(
             agent, pool, status_code=status_code, has_retried_429=has_retried_429,
@@ -886,6 +881,8 @@ def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matc
                 "Restore could not reload primary credential pool for %s: %s", primary_provider, exc
             )
     agent._credential_pool_entry_id = None
+    from agent.credential_pool.dispatch import reload_scoped_pool  # a snapshot's derived key needs its row (#154360)
+    reload_scoped_pool(agent, lambda: prefetched_pool if prefetched else load_primary_pool())
     pool = getattr(agent, "_credential_pool", None)
     entry = pool.select(model=primary_model or None, endpoint_url=getattr(agent, "base_url", None) or None) if pool is not None and pool.has_available(model=primary_model or None) else None
     if entry is None or not (getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")):

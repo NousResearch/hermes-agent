@@ -96,6 +96,11 @@ def perform_api_call(
     _use_streaming = _should_stream(agent)
 
     def _perform_api_call(next_api_kwargs):
+        from agent.credential_pool.dispatch import tag_dispatched_route
+        with tag_dispatched_route(agent):  # a rejected request names the pool route it carried
+            return _send(next_api_kwargs)
+
+    def _send(next_api_kwargs):
         if agent.api_mode == "codex_responses":
             from agent.codex_responses_adapter import drops_replay_item_ids
 

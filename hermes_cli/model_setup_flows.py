@@ -1013,6 +1013,11 @@ def _plugin_flow_oauth(provider_id: str, profile) -> tuple[str, str] | None:
                  f"  {status.get('hint') or f'Run `hermes auth add {provider_id}` to sign in.'}")
             return None
     from agent.credential_pool import load_pool
+    from agent.credential_pool.runtime import hooked
+    if hooked(provider_id):  # its row goes out only through the producer, where its route goes (#154360)
+        from agent.credential_pool_plugin import pool_row_key
+        _present, key, url = pool_row_key(provider_id)
+        return str(url or status.get("base_url") or profile.base_url or ""), key
     entry = load_pool(provider_id).select()
     base_url = (entry.runtime_base_url if entry else "") or status.get("base_url") or profile.base_url or ""
     return str(base_url), (entry.runtime_api_key if entry else "") or ""

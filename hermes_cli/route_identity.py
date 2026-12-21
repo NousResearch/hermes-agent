@@ -1,9 +1,13 @@
-"""Fail-closed URL identity normalization for model/provider routes."""
+"""Fail-closed URL identity normalization for model/provider routes, and the ``CredentialRoute`` a
+provider spelling's credentials follow."""
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
+
+from hermes_cli.urllib_security import require_tls_or_loopback
 
 
 # ``model.*`` keys bound to one endpoint: an inline credential and a credential pointer. A route
@@ -175,3 +179,60 @@ def drop_credentials_of_other_route(model_cfg: dict[str, Any], prior_model_cfg: 
     if not same_route:
         clear_model_endpoint_credentials(model_cfg, clear_api_mode=False)
     return model_cfg
+
+
+@dataclasses.dataclass(frozen=True)
+class CredentialRoute:
+    """Which account a session's spelling of a registry API-key provider draws on, and where the
+    provider's saved key may go for it.
+
+    ``owner`` is the pool key holding the spelling's credentials. A ``separate`` account (an alias the
+    user entered rows for) never has the provider's own key resolver or pool stand in for it: the
+    provider's saved ``key`` (read from ``key_source``) is bound to ``base_url``, the endpoint the route
+    calls, spelled as configured and completed as requests reach it. Any other spelling leaves them empty
+    and resolves as the provider.
+    """
+
+    provider: str
+    owner: str
+    separate: bool = False
+    base_url: str = ""
+    key: str = dataclasses.field(default="", repr=False)
+    key_source: str = ""
+    # A pool row's derived credential (#154360): ``provenance`` "pool" (a string preparation hook's
+    # result) or "pool_derived" (a typed PoolRuntimeCredential, whose key never leaves ``origins``,
+    # the provider's declared endpoints). ``credential_id`` is the row; ``generation`` is opaque and
+    # changes on every install and renewal.
+    provenance: str = ""
+    origins: frozenset = frozenset()
+    credential_id: Optional[str] = None
+    generation: str = ""
+
+    def admits(self, url: Any) -> bool:
+        """Whether the saved key may be sent to ``url``: TLS (plaintext only to loopback), no userinfo,
+        and this route's own endpoint, origin and path however either spells them
+        (``normalize_route_base_url``); a derived pool key only inside its declared ``origins``."""
+        try:
+            parts = urlsplit(require_tls_or_loopback(str(url or "")))
+        except ValueError:
+            return False
+        return (bool(self.base_url) and parts.username is None and parts.password is None
+                and normalize_route_base_url(url) == normalize_route_base_url(self.base_url)
+                and (self.provenance != "pool_derived" or self.declares(url)))
+
+    def declares(self, url: Any) -> bool:
+        """Whether ``url``'s origin is one of the provider's declared ``origins``."""
+        return bool(url) and route_origin(url) in {route_origin(origin) for origin in self.origins}
+
+
+def route_origin(url: Any) -> str:
+    """``scheme://host[:port]`` of ``url`` as ``normalize_route_base_url`` spells it."""
+    parts = urlsplit(normalize_route_base_url(url))
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def carry_credential_route(runtime: Any, kwargs: dict) -> dict:
+    """``kwargs`` copied by hand from a resolved ``runtime``, with the runtime's credential route."""
+    if isinstance(runtime, dict) and runtime.get("credential_route") is not None:
+        kwargs["credential_route"] = runtime["credential_route"]
+    return kwargs

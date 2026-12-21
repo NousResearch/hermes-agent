@@ -226,6 +226,12 @@ class PooledCredential:
 
     @property
     def runtime_api_key(self) -> str:
+        """The key a request sends: the row's held derived key (``credential_pool.runtime``), else its own."""
+        from agent.credential_pool.runtime import held_route
+        route = held_route(self)
+        return route.key if route is not None else self.durable_runtime_api_key()
+
+    def durable_runtime_api_key(self) -> str:
         if self.provider == "nous":
             # Nous stores the runtime inference credential in agent_key for
             # compatibility. It must be a NAS invoke JWT.
@@ -246,6 +252,12 @@ class PooledCredential:
 
     @property
     def runtime_base_url(self) -> Optional[str]:
+        """Where a request goes: the held derived route's endpoint, else the row's own."""
+        from agent.credential_pool.runtime import held_route
+        route = held_route(self)
+        return route.base_url if route is not None else self.durable_runtime_base_url()
+
+    def durable_runtime_base_url(self) -> Optional[str]:
         if self.provider == "nous":
             return self.inference_base_url or self.base_url
         if self.provider in ("openai-codex", "openrouter", "xai-oauth"):

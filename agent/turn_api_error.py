@@ -365,16 +365,17 @@ def settle_unrecovered_error(
         # Provider self-heal BEFORE fallback: some providers surface a stale credential as a
         # non-auth error (the profile's ``is_stale_credential_error``), not a 401. Fresh
         # credential + client rebuild, one retry, SAME provider.
+        from agent.credential_pool.dispatch import renew_stale, stale_profile  # a derived key: its own provider and row
         if (
             not _retry.provider_stale_refresh_attempted
-            and (profile := _credential_refresh_profile(agent)) is not None
+            and (profile := stale_profile(agent) or _credential_refresh_profile(agent)) is not None
             and ask_on_error_path(
                 profile, "is_stale_credential_error", False,
                 status_code=status_code, message=str(getattr(api_error, "message", "") or api_error),
             )
         ):
             _retry.provider_stale_refresh_attempted = True
-            if agent._try_refresh_provider_runtime_credentials(reason="stale"):
+            if renew_stale(agent, api_error) or agent._try_refresh_provider_runtime_credentials(reason="stale"):
                 agent._buffer_vprint("🔐 " + (ask_on_error_path(profile, "credential_refresh_notice", "", reason="stale") or (
                     f"{profile.display_name or profile.name} credential renewed after a "
                     "stale-credential error. Retrying request...")))
@@ -482,11 +483,12 @@ def settle_unrecovered_error(
 
 
 def recover_with_pool_unless_declined(
-    agent: Any, classified: Any, has_retried_429: bool, *, status_code: Any, error_context: Any,
+    agent: Any, classified: Any, has_retried_429: bool, *, status_code: Any, error_context: Any, api_error: Any = None,
 ) -> tuple[bool, bool]:
     """Pool rotation unless a provider error-classifier hook explicitly declined rotation."""
     if (getattr(classified, "error_context", None) or {}).get("hook_declines_rotation"):
         return False, has_retried_429
+    from agent.credential_pool.dispatch import dispatched_route
     return agent._recover_with_credential_pool(
         status_code=status_code, has_retried_429=has_retried_429, classified_reason=classified.reason,
-        error_context=error_context, billing_unverified=classified.billing_unverified)
+        error_context=error_context, billing_unverified=classified.billing_unverified, dispatch=dispatched_route(api_error))

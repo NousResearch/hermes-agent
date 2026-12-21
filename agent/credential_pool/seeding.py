@@ -33,6 +33,7 @@ from agent.credential_pool.pool import (
     _profile_owns_pool_provider,
 )
 from agent.credential_pool.providers import (
+    _declared_alias_owner,
     _get_custom_provider_config,
     _load_config_safe,
     _norm_url,
@@ -606,8 +607,11 @@ def hydrate_pool_rows(provider: str, entries: list[PooledCredential], disk_ids: 
         changed, sources = _seed_custom_pool(provider, entries)
         return changed | _prune_stale_seeded_entries(entries, sources), None
 
-    changed, sources = _seed_from_singletons(provider, entries)
-    env_changed, env_sources = _seed_from_env(provider, entries)
+    # A pool keyed by a profile's declared alias holds only the rows the user entered under it (another
+    # account): the profile's env keys and ambient logins seed the profile's own pool, never the alias's.
+    alias = bool(_declared_alias_owner(provider))
+    changed, sources = (False, set()) if alias else _seed_from_singletons(provider, entries)
+    env_changed, env_sources = (False, set()) if alias else _seed_from_env(provider, entries)
     changed |= env_changed
     owns_provider = _profile_owns_pool_provider(provider) if uses_single_use_refresh_grants(provider) and disk_ids else None
     # Root rows belong to the root's singleton files, invisible here. Only the
@@ -632,7 +636,11 @@ def load_pool(provider: str) -> CredentialPool:
         isinstance(payload, dict) and sanitize_borrowed_credential_payload(payload, provider) != payload
         for payload in raw_entries
     )
-    entries = [PooledCredential.from_dict(provider, payload) for payload in raw_entries]
+    # A pool keyed by a declared alias holds only the rows the user entered under it: a borrowed row an earlier
+    # version seeded there (a copy of the profile's env key) keeps its label and status, never its token.
+    alias_pool = bool(_declared_alias_owner(provider))
+    entries = [PooledCredential.from_dict(provider, sanitize_borrowed_credential_payload(payload, provider)
+                                          if alias_pool else payload) for payload in raw_entries]
     reordered = _normalize_pool_priorities(provider, list(entries))  # the stored order itself needs fixing
     raw_needs_auth_normalization = any(
         isinstance(payload, dict)

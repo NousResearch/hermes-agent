@@ -380,9 +380,10 @@ def test_seed_and_refresh_ignore_active_hook(monkeypatch, tmp_path, path):
 
 @pytest.mark.parametrize("provider", ["kimi-coding", "kimi-coding-cn", "zai", "lmstudio", "actual"])
 def test_pool_choice_keeps_resolver_key(monkeypatch, provider):
+    from hermes_cli.route_identity import CredentialRoute
     from hermes_cli.runtime_provider import PoolChoice
     monkeypatch.setattr("hermes_cli.runtime_provider.load_pool", lambda *a: pytest.fail("pool loaded"))
-    assert PoolChoice().choose(provider, provider, None, "https://example.test") is None
+    assert PoolChoice().choose(CredentialRoute(provider, provider), None, "https://example.test") is None
 
 
 def test_lmstudio_finalization_uses_bundled_profile_after_reregistration(monkeypatch):

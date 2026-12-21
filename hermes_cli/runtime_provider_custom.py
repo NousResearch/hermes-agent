@@ -756,6 +756,26 @@ def owned_config_url_credential(
     return _owning_entry_credential(rp, base_url)
 
 
+def owned_endpoint_credential(base_url: str, provider: str) -> tuple[bool, Any]:
+    """``_owning_entry_credential`` for a URL a separate account's route calls: an entry that owns the URL and
+    declares a credential supplies that key, never the provider's saved key. The entry spelling the URL as called
+    owns it, else the one entry equal to it normalized (``normalize_route_base_url``). Without an exact owner, two
+    or more normalized matches veto the key: the URL counts as owned and no key goes out. The built-in's own
+    canonical endpoint is no entry's to own."""
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.route_identity import normalize_route_base_url
+    rp, target = _rp(), normalize_route_base_url(base_url)
+    spellings = [entry["base_url"] for entry in rp.get_compatible_custom_providers(rp._FROZEN_RUNTIME_CONFIG.get())
+                 if target and normalize_route_base_url(entry.get("base_url")) == target]
+    builtin = PROVIDER_REGISTRY.get(provider)
+    if not spellings or (builtin and normalize_route_base_url(builtin.inference_base_url) == target):
+        return False, ""
+    exact = _owning_entry(rp, base_url) is not None
+    if exact or len(spellings) == 1:
+        return _owning_entry_credential(rp, base_url if exact else spellings[0])
+    return True, ""
+
+
 def declared_endpoint_key(provider: str, base_url: str, config: dict[str, Any]) -> str | None:
     """No declaration returns None. Ambiguous or unusable declarations veto automatic reads."""
     from hermes_cli.config_providers import get_compatible_custom_providers

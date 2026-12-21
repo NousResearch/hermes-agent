@@ -26,14 +26,17 @@ def resolve_plugin_oauth_client(req: Any) -> tuple[Any, Any]:
     An explicit key from the main runtime wins, so aux shares the session's bearer.
     """
     from agent import auxiliary_client as aux
+    from agent.credential_pool.runtime import hooked
+    from agent.credential_pool_plugin import pool_row_key
 
     provider = req.provider
-    api_key = aux._normalize_api_key(req.explicit_api_key)
-    entry = None
-    if not api_key:
+    api_key, base_url, entry = aux._normalize_api_key(req.explicit_api_key), req.explicit_base_url, None
+    if not api_key and hooked(provider):  # a hooked row only through the producer, where its route goes (#154360)
+        _present, api_key, base_url = pool_row_key(provider, req.model, base_url)
+    elif not api_key:
         _exists, entry = aux._select_pool_entry(provider, req.model)
         api_key = str(getattr(entry, "runtime_api_key", "") or "") if entry is not None else ""
-    base_url = (req.explicit_base_url or str(getattr(entry, "runtime_base_url", "") or "")
+    base_url = (base_url or str(getattr(entry, "runtime_base_url", "") or "")
                 or _configured_endpoint(provider)).strip().rstrip("/")
     client = aux._api_key_profile_supplied_client(provider, api_key=api_key, base_url=base_url) if api_key else None
     if client is None:

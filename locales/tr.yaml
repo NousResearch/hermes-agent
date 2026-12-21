@@ -114,6 +114,7 @@ gateway:
     kept_some_jobs: "{total} işten {kept} tanesi tutuldu: {names}."
     no_such_jobs: "Bu kartta {numbers} numaralı iş yok; hiçbir şey yanıtlanmadı."
     suggestion_waiting: "Bir iş önerisi hâlâ bekliyor: /approve jobs (veya /approve 1,3) işleri tutar, /deny jobs öneriyi kapatır."
+    choose_card: "Bir komut onayı ve bir iş önerisi birlikte bekliyor, bu yüzden hiçbir şey onaylanmadı. Hangisi olduğunu söyleyin: komut için /approve command (veya komut kartının düğmeleri), işler için /approve jobs ya da /approve 1,3. /deny yine komutu reddeder."
     once_singular: "✅ Komut onaylandı. Ajan devam ediyor..."
     once_plural: "✅ Komutlar onaylandı ({count} komut). Ajan devam ediyor..."
     session_singular: "✅ Komut onaylandı (desen bu oturum için onaylandı). Ajan devam ediyor..."

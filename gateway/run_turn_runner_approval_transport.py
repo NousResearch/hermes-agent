@@ -57,5 +57,5 @@ def approval_transport(turn):
     platform = getattr(getattr(ctx.source, "platform", None), "value", "")
     if str(platform or "") not in NON_MESSAGING_SESSION_SURFACES and not local_viewer_turn(turn):
         notify.background_notify = background_notify
-        notify.after_reply = after_reply
+        notify.after_reply = after_reply  # ty: ignore[missing-attribute]  # read by tools/cronjob_turn_proposals.py
     return notify

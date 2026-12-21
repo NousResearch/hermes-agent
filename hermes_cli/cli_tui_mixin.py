@@ -47,12 +47,12 @@ from prompt_toolkit.widgets import TextArea
 from typing import Optional
 
 from hermes_cli import cli_enter_burst as _enter_burst
-from hermes_cli.cli_approval_kinds import approval_card, approval_choice_label as _approval_choice_label, typing_past_suggestion
+from hermes_cli.cli_approval_kinds import approval_card, approval_choice_label as _approval_choice_label
 from hermes_cli.cli_enter_burst import RAPID_INPUT_ENTER_WINDOW_S as _RAPID_INPUT_ENTER_WINDOW_S
 from hermes_cli.cli_footer_split import FooterSplit
 from hermes_cli.cli_modal_mixin import ClarifyLine
 from hermes_cli.cli_panel import _Panel
-from hermes_cli.cli_approval_panel import approval_panel_layout
+from hermes_cli.cli_approval_panel import approval_digit, approval_enter, approval_panel_layout
 from hermes_cli.cli_tui.inline_commands import enter_inline_command
 from hermes_cli.cli_tui_wrap import _num_prefix, _prefix_wrapped_rows, _wrap_rows
 from hermes_cli.gateway_connection import stop_newest_wait
@@ -1237,29 +1237,7 @@ class CLITuiMixin:
         return handler
 
     def _tui_make_approval_number_handler(self, idx):
-        def handler(event):
-            state = self._approval_state
-            buf = getattr(event.app, "current_buffer", None)
-            if typing_past_suggestion(state, getattr(buf, "text", "")):  # a digit of the message being typed
-                return buf.insert_text(str((idx + 1) % 10))
-            if state and state.get("jobs"):
-                # A batched schedule card: 1-9 keep or drop that job of the page shown, 0 turns the page
-                # (a card can list more jobs than there are digits); Enter answers.
-                from hermes_cli.cli_approval_kinds import jobs_page
-                page = state.get("page", 0)
-                shown = jobs_page(state["jobs"], page, state.get("page_size", 9))  # the rows the panel shows
-                if idx == 9:
-                    if len(shown) < len(state["jobs"]):
-                        state["page"] = page + 1
-                elif idx < len(shown):
-                    state["kept"].symmetric_difference_update({shown[idx].index})
-                event.app.invalidate()
-                return
-            if self._approval_state and idx < len(self._approval_state["choices"]):
-                self._approval_state["selected"] = idx
-                self._handle_approval_selection()
-                event.app.invalidate()
-        return handler
+        return lambda event: approval_digit(self, idx, event)  # keys: hermes_cli/cli_approval_panel.py
 
     def _tui_make_slash_confirm_number_handler(self, idx):
         def handler(event):
@@ -1519,14 +1497,9 @@ class CLITuiMixin:
             event.app.invalidate()
             return True
         if self._approval_state:
-            dismissed = typing_past_suggestion(self._approval_state, buf.text)
-            if dismissed:  # the suggestion is dismissed, and the message below goes out like any other
-                self._approval_state["response_queue"].put("deny")
-                self._approval_state = None
-            else:
-                self._handle_approval_selection()
+            answered = approval_enter(self, buf)  # False: a job suggestion gave way to the message typed
             event.app.invalidate()
-            return not dismissed
+            return answered
         if self._slash_confirm_state:
             # Typed choice wins over the highlighted one.
             text = buf.text.strip()

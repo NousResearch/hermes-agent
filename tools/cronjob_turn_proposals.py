@@ -281,6 +281,7 @@ def _next(route: str) -> None:
         if head is None or not head.ready or head.running:
             return
         head.running = True
+    # health: allow HX012 -- _run enters the suggestion's own captured context (the proposing turn's), not ours
     threading.Thread(target=_run, args=(head,), daemon=True, name="cronjob-suggestion").start()
 
 

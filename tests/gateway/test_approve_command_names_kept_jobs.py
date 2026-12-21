@@ -157,33 +157,54 @@ def test_a_command_approval_keeps_its_open_grammar(monkeypatch):
     assert entry.result == "once"
 
 
-def test_a_suggestion_left_open_never_takes_an_answer_meant_for_a_required_approval(monkeypatch):
-    """A messaging chat's job suggestion stays open across turns; a later turn then blocks on a command.
-    A bare ``/approve`` / ``/deny`` (or a typed yes) answers the command, never the suggestion, and says the
-    suggestion still waits; job numbers or ``jobs`` answer the suggestion and leave the command open."""
+def _suggestion_and_command(monkeypatch):
+    """A messaging chat's job suggestion left open across turns, and a later turn blocked on a command."""
     from tests.gateway.test_approval_answer_slash_gate import _raise_approval
     runner, suggestion = _job_card(monkeypatch)
     suggestion.data["pattern_key"] = "cron_create"  # Hermes's own suggestion: an optional card
     key = runner._session_key_for_source(_event(ADMIN, "").source)
-    command = _raise_approval(key, "telegram")
-    reply = asyncio.run(runner._handle_approve_command(_event(ADMIN, "/approve")))
-    assert command.result == "once" and suggestion.result is None, reply
-    assert "/approve jobs" in reply, reply
-    command = _raise_approval(key, "telegram")
+    return runner, suggestion, _raise_approval(key, "telegram")
+
+
+@pytest.mark.parametrize("typed", ["/approve", "/approve all", "/approve session", "yes", "/approve jobs command"])
+def test_an_answer_naming_no_card_never_authorizes_the_command_while_a_suggestion_also_waits(monkeypatch, typed):
+    """Both wait: a bare ``/approve`` or ``yes`` could be meant for either card, so it approves nothing and
+    says how to name one; the command and the suggestion both stay open."""
+    runner, suggestion, command = _suggestion_and_command(monkeypatch)
+    event = _event(ADMIN, typed)
+    if typed.startswith("/"):
+        reply = asyncio.run(runner._handle_approve_command(event))
+    else:  # a plain-text yes while the turn is busy goes through the same handler
+        assert asyncio.run(runner._route_plaintext_approval_while_busy(event, runner._session_key_for_source(event.source)))
+        reply = str(runner._delivery_adapter_for(event.source)._send_with_retry.await_args)
+    assert command.result is None and suggestion.result is None, reply
+    assert "/approve command" in reply and "/approve jobs" in reply, reply
+
+
+def test_naming_the_card_answers_it_and_denials_of_the_command_still_work(monkeypatch):
+    runner, suggestion, command = _suggestion_and_command(monkeypatch)
+    reply = asyncio.run(runner._handle_approve_command(_event(ADMIN, "/approve command")))
+    assert command.result == "once" and suggestion.result is None and "/approve jobs" in reply, reply
     reply = asyncio.run(runner._handle_approve_command(_event(ADMIN, "/approve 2")))
-    assert suggestion.result == "once" and suggestion.include == [2] and command.result is None, reply
-    runner, suggestion = _job_card(monkeypatch, "r3")
-    suggestion.data["pattern_key"] = "cron_create"
+    assert suggestion.result == "once" and suggestion.include == [2], reply
+    runner, suggestion, command = _suggestion_and_command(monkeypatch)
+    asyncio.run(runner._handle_deny_command(_event(ADMIN, "/deny")))  # a refusal is never unsafe: the command
+    assert command.result == "deny" and suggestion.result is None
     asyncio.run(runner._handle_deny_command(_event(ADMIN, "/deny jobs not now")))
-    assert suggestion.result == "deny" and suggestion.reason == "not now" and command.result is None
+    assert suggestion.result == "deny" and suggestion.reason == "not now"
 
 
-def test_ordinary_text_is_never_eaten_by_a_suggestion_alone(monkeypatch):
-    """With only a suggestion open, a conversational "yes" sent while the next turn runs is that turn's
-    input, not the card's answer (the card has its buttons and ``/approve jobs``)."""
-    runner, suggestion = _job_card(monkeypatch)
-    suggestion.data["pattern_key"] = "cron_create"
-    event = _event(ADMIN, "yes")
-    assert event.allow_gateway_control
-    asyncio.run(runner._route_plaintext_approval_while_busy(event, runner._session_key_for_source(event.source)))
+def test_ordinary_text_and_a_single_card_work_as_before(monkeypatch):
+    """Ordinary words are never taken as an answer, with or without a collision; and with ONE card waiting,
+    a bare ``/approve`` answers it as it always did (the suggestion alone, or the command alone)."""
+    runner, suggestion, command = _suggestion_and_command(monkeypatch)
+    for text in ("what does that command do?", "thanks"):
+        event = _event(ADMIN, text)
+        assert not asyncio.run(runner._route_plaintext_approval_while_busy(event, runner._session_key_for_source(event.source)))
+    assert command.result is None and suggestion.result is None
+    asyncio.run(runner._handle_deny_command(_event(ADMIN, "/deny command")))
+    event = _event(ADMIN, "yes")  # only the suggestion is left: a conversational yes is the turn's input
+    assert not asyncio.run(runner._route_plaintext_approval_while_busy(event, runner._session_key_for_source(event.source)))
     assert suggestion.result is None
+    reply = asyncio.run(runner._handle_approve_command(_event(ADMIN, "/approve")))
+    assert suggestion.result == "once" and "/approve jobs" not in reply, reply

@@ -48,17 +48,28 @@ def dismiss_optional_cards(session_key: str, request_ids=None, cause: str = DISM
     return sum(withdraw_gateway_approval(session_key, rid, cause) for rid in ids if rid)
 
 
-def typed_answer_targets(session_key: str, *, jobs: bool, resolve_all: bool) -> list[str]:
-    """The request ids a typed ``/approve`` / ``/deny`` (or a bare yes/no) answers, oldest first. With
-    *jobs* (job numbers or the word ``jobs``) only the suggestion and cards listing jobs. Otherwise required
-    approvals only while any waits, so a suggestion left open from an earlier turn never takes an answer
-    meant for the command a running turn is blocked on; the suggestion is the target only when nothing
-    else waits."""
+def typed_answer_targets(session_key: str, *, target: str | None, resolve_all: bool,
+                         approve: bool = True) -> list[str] | None:
+    """The request ids a typed ``/approve`` / ``/deny`` (or a bare yes/no) answers, oldest first.
+
+    *target* ``jobs`` (job numbers, or the word ``jobs``): only the suggestion and cards listing jobs;
+    ``command``: only required approvals (commands, jobs that act outward, edits). With no target it is
+    unambiguous unless a required approval and a suggestion both wait: then an approve answers nothing
+    (None), so an answer meant for the suggestion can never authorize the command, and the person is asked
+    to name one. A deny (*approve* false) still denies the required approval there: refusing is never
+    unsafe, and a suggestion left open never blocks denying a command."""
     with _lock:
         entries = list(_gateway_queues.get(session_key, []))
     optional = [e for e in entries if is_optional_card(e.data)]
     required = [e for e in entries if not is_optional_card(e.data)]
-    picked = [e for e in entries if e in optional or e.data.get("jobs")] if jobs else (required or optional)
+    if target == "jobs":
+        picked = [e for e in entries if e in optional or e.data.get("jobs")]
+    elif target == "command":
+        picked = required
+    elif approve and required and optional:
+        return None
+    else:
+        picked = required or optional
     return [str(e.data.get("request_id")) for e in (picked if resolve_all else picked[:1])]
 
 

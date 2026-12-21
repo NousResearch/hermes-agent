@@ -114,6 +114,7 @@ gateway:
     kept_some_jobs: "작업 {total}개 중 {kept}개를 유지했습니다: {names}."
     no_such_jobs: "이 카드에는 작업 {numbers}이(가) 없습니다. 아무것도 응답하지 않았습니다."
     suggestion_waiting: "작업 제안이 아직 대기 중입니다: /approve jobs(또는 /approve 1,3)로 작업을 유지하고, /deny jobs로 닫습니다."
+    choose_card: "명령 승인과 작업 제안이 모두 대기 중이라 아무것도 승인하지 않았습니다. 어느 쪽인지 지정하세요: 명령은 /approve command(또는 명령 카드의 버튼), 작업은 /approve jobs 또는 /approve 1,3. /deny는 여전히 명령을 거부합니다."
     once_singular: "✅ 명령이 승인되었습니다. 에이전트가 재개됩니다..."
     once_plural: "✅ 명령이 승인되었습니다 ({count}개). 에이전트가 재개됩니다..."
     session_singular: "✅ 명령이 승인되었습니다 (이 세션 동안 패턴 승인됨). 에이전트가 재개됩니다..."

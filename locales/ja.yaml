@@ -114,6 +114,7 @@ gateway:
     kept_some_jobs: "{total} 件中 {kept} 件のジョブを保持しました: {names}。"
     no_such_jobs: "このカードにジョブ {numbers} はありません。何も回答していません。"
     suggestion_waiting: "ジョブの提案がまだ待機中です: /approve jobs(または /approve 1,3)でジョブを残し、/deny jobs で取り下げます。"
+    choose_card: "コマンドの承認とジョブの提案が両方待機中のため、何も承認していません。どちらか指定してください: コマンドは /approve command(またはコマンドカードのボタン)、ジョブは /approve jobs または /approve 1,3。/deny は引き続きコマンドを拒否します。"
     once_singular: "✅ コマンドを承認しました。エージェントを再開しています..."
     once_plural: "✅ コマンドを承認しました ({count} 件)。エージェントを再開しています..."
     session_singular: "✅ コマンドを承認しました (このセッション中はパターンを許可)。エージェントを再開しています..."

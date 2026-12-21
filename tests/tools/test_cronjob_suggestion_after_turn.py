@@ -152,3 +152,30 @@ def test_where_the_card_cannot_outlive_the_turn_the_reply_comes_first_and_new_in
         gate.unregister_gateway_notify("chat")
         gate.clear_session("chat")
         next(gen, None)
+
+
+@pytest.mark.asyncio
+async def test_a_message_the_desktop_composer_queues_reaches_the_owner_and_dismisses_the_suggestion(tmp_path, monkeypatch):
+    """Desktop's composer, with an approval card open on its session, sends a typed message as a queued
+    ``prompt.submit`` (``use-composer-submit.ts::submitWhileBusy`` -> ``queueCurrentDraft`` -> the canonical
+    FIFO). That admission is the owner's signal: the open job suggestion is withdrawn (the turn ends and the
+    message runs next), and a required approval shown beside it stays open."""
+    from approval import gate
+    from approval.gateway_wait import _ApprovalEntry
+    from approval.schedule_card import DISMISSED_BY_INPUT
+    from tests.gateway.test_session_authority_cancel_settlement import _authority, _submit
+    db, authority = _authority(tmp_path, monkeypatch)
+    monkeypatch.setattr(authority, "_schedule", lambda ref: None)
+    suggestion = _ApprovalEntry({"command": "<cronjob_manage>", "kind": "schedule", "pattern_key": "cron_create",
+                                 "request_id": "jobs"})
+    command = _ApprovalEntry({"command": "rm -rf /srv/data", "request_id": "cmd"})
+    gate._gateway_queues["route"] = [suggestion, command]
+    authority.sessions["s"].controls.pending.update({"jobs": ("route", {}), "cmd": ("route", {})})
+    try:
+        with db:
+            receipt = await _submit(authority, "typed-while-the-card-shows", "and book a taxi too")
+        assert receipt.admission_id  # admitted to the FIFO: nothing typed is lost
+        assert suggestion.event.is_set() and suggestion.cancelled == DISMISSED_BY_INPUT and suggestion.result is None
+        assert not command.event.is_set() and gate.list_gateway_approvals("route") == [command.data]
+    finally:
+        gate._gateway_queues.pop("route", None)

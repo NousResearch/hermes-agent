@@ -114,6 +114,7 @@ gateway:
     kept_some_jobs: "Mantidas {kept} de {total} tarefas: {names}."
     no_such_jobs: "Esse cartão não tem a tarefa {numbers}; nada foi respondido."
     suggestion_waiting: "Ainda há uma sugestão de tarefas à espera: /approve jobs (ou /approve 1,3) mantém tarefas, /deny jobs descarta-a."
+    choose_card: "Uma aprovação de comando e uma sugestão de tarefas estão ambas à espera, por isso nada foi aprovado. Indique qual: /approve command (ou os botões do cartão do comando) para o comando, /approve jobs ou /approve 1,3 para as tarefas. /deny continua a recusar o comando."
     once_singular: "✅ Comando aprovado. O agente está a retomar..."
     once_plural: "✅ Comandos aprovados ({count} comandos). O agente está a retomar..."
     session_singular: "✅ Comando aprovado (padrão aprovado para esta sessão). O agente está a retomar..."

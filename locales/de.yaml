@@ -114,6 +114,7 @@ gateway:
     kept_some_jobs: "{kept} von {total} Aufgaben behalten: {names}."
     no_such_jobs: "Die Karte hat keine Aufgaben {numbers}; nichts wurde beantwortet."
     suggestion_waiting: "Ein Aufgabenvorschlag wartet noch: /approve jobs (oder /approve 1,3) behält Aufgaben, /deny jobs verwirft ihn."
+    choose_card: "Eine Befehlsfreigabe und ein Aufgabenvorschlag warten beide, daher wurde nichts freigegeben. Sag, welches: /approve command (oder die Tasten der Befehlskarte) für den Befehl, /approve jobs oder /approve 1,3 für die Aufgaben. /deny lehnt weiterhin den Befehl ab."
     once_singular: "✅ Befehl genehmigt. Der Agent wird fortgesetzt..."
     once_plural: "✅ Befehle genehmigt ({count} Befehle). Der Agent wird fortgesetzt..."
     session_singular: "✅ Befehl genehmigt (Muster für diese Sitzung genehmigt). Der Agent wird fortgesetzt..."

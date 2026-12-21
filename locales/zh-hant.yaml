@@ -114,6 +114,7 @@ gateway:
     kept_some_jobs: "已保留 {total} 項中的 {kept} 項工作：{names}。"
     no_such_jobs: "這張卡片沒有第 {numbers} 項工作；未作任何回覆。"
     suggestion_waiting: "仍有一則工作建議待回覆：/approve jobs（或 /approve 1,3）保留工作，/deny jobs 將其關閉。"
+    choose_card: "指令核准與工作建議都在等待回覆，因此未核准任何項目。請指明：指令用 /approve command（或指令卡片的按鈕），工作用 /approve jobs 或 /approve 1,3。/deny 仍會拒絕該指令。"
     once_singular: "✅ 指令已批准。代理正在恢復…"
     once_plural: "✅ 指令已批准（{count} 條指令）。代理正在恢復…"
     session_singular: "✅ 指令已批准（本次工作階段內允許該模式）。代理正在恢復…"

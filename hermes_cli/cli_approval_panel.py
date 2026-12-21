@@ -1,4 +1,4 @@
-"""Row layout of the classic CLI approval panel (moved from ``cli_tui_mixin``).
+"""Row layout and keys of the classic CLI approval panel (moved from ``cli_tui_mixin``).
 
 One computation serves both the drawing (``CLITuiMixin._get_approval_display_fragments``) and the
 callback's decision to print a schedule card's job to scrollback first
@@ -12,7 +12,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from agent.i18n import t
-from hermes_cli.cli_approval_kinds import JOBS_PAGE, approval_card, batch_checklist, batch_full_text, jobs_page
+from hermes_cli.cli_approval_kinds import (JOBS_PAGE, approval_card, batch_checklist, batch_full_text, jobs_page,
+                                           typing_past_suggestion)
 from hermes_cli.cli_tui_wrap import _num_prefix, _wrap_rows
 
 
@@ -130,3 +131,42 @@ def _batch_layout(state: dict, available: int, card, title: str) -> ApprovalPane
         notice = card.truncated_key if state.get("body_printed") else "cli.approval.schedule_truncated_enlarge"
         body += wrap(t(notice), width)[:room]
     return ApprovalPanelLayout(title, box_width, body, choice_rows, [], compact, body_cut)
+
+
+# ---- keys ----------------------------------------------------------------------------------------
+
+def approval_digit(cli, idx: int, event) -> None:
+    """Digit key *idx* (0-8 for 1-9, 9 for 0) on the open panel. While a job suggestion's panel has a
+    message being typed, the digit is part of the message. On a batched card 1-9 keep or drop that job of
+    the page shown and 0 turns the page (Enter answers); on any other card the digit picks that choice."""
+    state = cli._approval_state
+    buf = getattr(event.app, "current_buffer", None)
+    if buf is not None and typing_past_suggestion(state, buf.text):
+        buf.insert_text(str((idx + 1) % 10))
+        return
+    if state and state.get("jobs"):
+        shown = jobs_page(state["jobs"], state.get("page", 0), state.get("page_size", JOBS_PAGE))  # rows drawn
+        if idx == 9:
+            if len(shown) < len(state["jobs"]):
+                state["page"] = state.get("page", 0) + 1
+        elif idx < len(shown):
+            state["kept"].symmetric_difference_update({shown[idx].index})
+        event.app.invalidate()
+        return
+    if state and idx < len(state["choices"]):
+        state["selected"] = idx
+        cli._handle_approval_selection()
+        event.app.invalidate()
+
+
+def approval_enter(cli, buf) -> bool:
+    """Enter on the open panel: answer it with the highlighted choice (True). A job suggestion with a
+    message typed under it is dismissed instead (nothing saved) and False tells the caller to send the
+    message like any other input; a required card always answers."""
+    state = cli._approval_state
+    if typing_past_suggestion(state, buf.text):
+        state["response_queue"].put("deny")
+        cli._approval_state = None
+        return False
+    cli._handle_approval_selection()
+    return True

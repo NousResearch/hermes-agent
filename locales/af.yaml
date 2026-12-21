@@ -114,6 +114,7 @@ gateway:
     kept_some_jobs: "{kept} van {total} take behou: {names}."
     no_such_jobs: "Die kaart het nie take {numbers} nie; niks is beantwoord nie."
     suggestion_waiting: "’n Taakvoorstel wag nog: /approve jobs (of /approve 1,3) hou take, /deny jobs wys dit af."
+    choose_card: "’n Opdraggoedkeuring en ’n taakvoorstel wag albei, so niks is goedgekeur nie. Sê watter een: /approve command (of die opdragkaart se knoppies) vir die opdrag, /approve jobs of /approve 1,3 vir die take. /deny weier steeds die opdrag."
     once_singular: "✅ Opdrag goedgekeur. Die agent gaan voort..."
     once_plural: "✅ Opdragte goedgekeur ({count} opdragte). Die agent gaan voort..."
     session_singular: "✅ Opdrag goedgekeur (patroon goedgekeur vir hierdie sessie). Die agent gaan voort..."

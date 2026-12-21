@@ -119,6 +119,7 @@ gateway:
     kept_some_jobs: "{kept} tâches sur {total} conservées : {names}."
     no_such_jobs: "Cette carte n’a pas de tâche {numbers} ; rien n’a été répondu."
     suggestion_waiting: "Une suggestion de tâches attend encore : /approve jobs (ou /approve 1,3) garde des tâches, /deny jobs l’écarte."
+    choose_card: "Une approbation de commande et une suggestion de tâches attendent toutes deux, donc rien n’a été approuvé. Précisez laquelle : /approve command (ou les boutons de la carte de commande) pour la commande, /approve jobs ou /approve 1,3 pour les tâches. /deny refuse toujours la commande."
     once_singular: "✅ Commande approuvée. L'agent reprend..."
     once_plural: "✅ Commandes approuvées ({count} commandes). L'agent reprend..."
     session_singular: "✅ Commande approuvée (modèle approuvé pour cette session). L'agent reprend..."

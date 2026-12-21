@@ -114,6 +114,7 @@ gateway:
     kept_some_jobs: "Coinníodh {kept} as {total} jab: {names}."
     no_such_jobs: "Níl jab {numbers} ar an gcárta sin; níor freagraíodh aon rud."
     suggestion_waiting: "Tá moladh jab fós ag fanacht: coimeádann /approve jobs (nó /approve 1,3) jabanna, diúltaíonn /deny jobs é."
+    choose_card: "Tá ceadú ordaithe agus moladh jab ag fanacht araon, mar sin níor ceadaíodh aon rud. Abair cé acu: /approve command (nó cnaipí chárta an ordaithe) don ordú, /approve jobs nó /approve 1,3 do na jabanna. Diúltaíonn /deny don ordú i gcónaí."
     once_singular: "✅ Ordú ceadaithe. Tá an gníomhaire ag atosú..."
     once_plural: "✅ Orduithe ceadaithe ({count} ordú). Tá an gníomhaire ag atosú..."
     session_singular: "✅ Ordú ceadaithe (patrún ceadaithe don seisiún seo). Tá an gníomhaire ag atosú..."

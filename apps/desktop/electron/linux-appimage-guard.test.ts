@@ -852,4 +852,78 @@ describe('guardLinuxAppImageLaunch', () => {
       stopClass: 'incompatible_saved_state'
     })
   })
+
+  it('checks state-compat before already-active repair for same-version same-path when buildKey differs or is unset', async () => {
+    const blocked = {
+      ok: false as const,
+      stopClass: 'incompatible_saved_state' as const,
+      status: 'incompatible_upgrade',
+      reason: 'default (incompatible_upgrade: rebuild_feat)',
+      explanation: { message: 'Hermes kept your install', detail: 'Remedy.' },
+      blockedProfiles: []
+    }
+
+    for (const runningBuildKey of ['0.25.0-rebuild', null] as const) {
+      const repairGatewayService = vi.fn(async () => true)
+      const checkStateCompat = vi.fn(async () => blocked)
+      const { deps, appImagePath } = makeDeps({
+        runningBuildKey,
+        repairGatewayService,
+        checkStateCompat,
+        detectInstalledBundle: async () => ({
+          version: '0.25.0',
+          buildKey: '0.25.0-original',
+          payloadDir: '/home/u/.local/share/hermes/bundles/0.25.0-original/agent-payload',
+          appImagePath,
+          source: 'bundle-store'
+        })
+      })
+
+      await expect(guardLinuxAppImageLaunch(deps)).resolves.toMatchObject({
+        action: 'exit',
+        reason: 'state-compat-blocked',
+        stopClass: 'incompatible_saved_state'
+      })
+      expect(checkStateCompat).toHaveBeenCalledTimes(1)
+      expect(repairGatewayService).not.toHaveBeenCalled()
+    }
+
+    // Compatible same-version rebuild at the same path proceeds to repair and already-active.
+    const repairOk = vi.fn(async () => true)
+    const allowed = makeDeps({ runningBuildKey: '0.25.0-rebuild', repairGatewayService: repairOk })
+    allowed.deps.detectInstalledBundle = async () => ({
+      version: '0.25.0',
+      buildKey: '0.25.0-original',
+      payloadDir: '/home/u/.local/share/hermes/bundles/0.25.0-original/agent-payload',
+      appImagePath: allowed.appImagePath,
+      source: 'bundle-store'
+    })
+    await expect(guardLinuxAppImageLaunch(allowed.deps)).resolves.toEqual({
+      action: 'continue',
+      reason: 'already-active'
+    })
+    expect(repairOk).toHaveBeenCalledTimes(1)
+
+    // Matching build key skips checkStateCompat and proceeds directly to repair.
+    const checkMatching = vi.fn(compatOk)
+    const repairMatching = vi.fn(async () => true)
+    const matching = makeDeps({
+      runningBuildKey: '0.25.0-same',
+      checkStateCompat: checkMatching,
+      repairGatewayService: repairMatching
+    })
+    matching.deps.detectInstalledBundle = async () => ({
+      version: '0.25.0',
+      buildKey: '0.25.0-same',
+      payloadDir: '/home/u/.local/share/hermes/bundles/0.25.0-same/agent-payload',
+      appImagePath: matching.appImagePath,
+      source: 'bundle-store'
+    })
+    await expect(guardLinuxAppImageLaunch(matching.deps)).resolves.toEqual({
+      action: 'continue',
+      reason: 'already-active'
+    })
+    expect(checkMatching).not.toHaveBeenCalled()
+    expect(repairMatching).toHaveBeenCalledTimes(1)
+  })
 })

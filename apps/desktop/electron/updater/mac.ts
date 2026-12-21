@@ -98,7 +98,7 @@ export class MacStrategy implements UpdaterStrategy {
     }
 
     const run = (async (): Promise<{ version: string } | null> => {
-      const outcome = await this.prepareRelease()
+      const outcome = await this.prepareRelease(false)
 
       return outcome.kind === 'ready' ? { version: outcome.version } : null
     })()
@@ -114,7 +114,9 @@ export class MacStrategy implements UpdaterStrategy {
     }
   }
 
-  private async prepareRelease(): Promise<
+  private async prepareRelease(
+    emitProgress: boolean
+  ): Promise<
     { kind: 'ready'; version: string; files: string[] } | { kind: 'up-to-date' } | { kind: 'read-only'; reason: string }
   > {
     const readOnly = this.deps.bundlePath ? macReadOnlyBundleReason(this.deps.bundlePath, this.deps.access) : null
@@ -135,9 +137,19 @@ export class MacStrategy implements UpdaterStrategy {
       this.prepared = null
       const files = await this.deps.updater.downloadUpdate()
       await this.deps.verifyDownload?.(files)
-      // Defer nativeUpdater.checkForUpdates() until apply() after D7b passes so an incompatible
-      // update is never handed to Squirrel.Mac for installation on ordinary app exit.
-      this.prepared = { version, files, nativePrepared: false }
+
+      if (this.deps.light) {
+        if (emitProgress) {
+          this.deps.emitProgress({ stage: 'prepare', message: 'Verifying the signed macOS update.', percent: null })
+        }
+
+        await this.deps.prepareInstall()
+        this.prepared = { version, files, nativePrepared: true }
+      } else {
+        // Defer nativeUpdater.checkForUpdates() until apply() after D7b passes so an incompatible
+        // update is never handed to Squirrel.Mac for installation on ordinary app exit.
+        this.prepared = { version, files, nativePrepared: false }
+      }
     }
 
     return { kind: 'ready', version, files: this.prepared.files }
@@ -203,7 +215,7 @@ export class MacStrategy implements UpdaterStrategy {
           emitProgress: this.deps.emitProgress
         },
         async (stop: () => Promise<void>): Promise<UpdaterApplyResultWire> => {
-          const outcome = await this.prepareRelease()
+          const outcome = await this.prepareRelease(true)
 
           if (outcome.kind === 'read-only') {
             throw new Error(outcome.reason)

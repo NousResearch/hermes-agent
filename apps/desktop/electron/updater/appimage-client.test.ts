@@ -28,6 +28,8 @@ vi.mock('electron-updater', () => ({
   }
 }))
 
+import { APPIMAGE_ROLLBACK_BACKUP_ENV } from '../relaunch-target'
+
 import { createAppImageStrategy, type RelaunchHost, relaunchUpdatedAppImage } from './appimage-client'
 
 let resources: string | undefined
@@ -177,10 +179,12 @@ describe('relaunchUpdatedAppImage', () => {
       PATH: `${mount}/usr/bin:/usr/bin`,
       LD_LIBRARY_PATH: `${mount}/usr/lib`,
       HERMES_DESKTOP_READY_FD: '5',
+      [APPIMAGE_ROLLBACK_BACKUP_ENV]: '.stale.hermes-rollback-11111111-1111-1111-1111-111111111111',
       APPIMAGE_SILENT_INSTALL: 'true'
     })
 
     expect(spawn).toHaveBeenCalledTimes(1)
+    expect(spawn.mock.calls[0]).toHaveLength(4)
     const [file, args, env] = spawn.mock.calls[0]
     expect(file).toBe(target)
     expect(args).toEqual(['--no-sandbox', 'hermes://open'])
@@ -188,6 +192,7 @@ describe('relaunchUpdatedAppImage', () => {
     expect(env).not.toHaveProperty('APPDIR')
     expect(env).not.toHaveProperty('LD_LIBRARY_PATH')
     expect(env).not.toHaveProperty('HERMES_DESKTOP_READY_FD')
+    expect(env).not.toHaveProperty(APPIMAGE_ROLLBACK_BACKUP_ENV)
     expect(env).not.toHaveProperty('APPIMAGE_EXTRACT_AND_RUN')
   })
 
@@ -211,5 +216,25 @@ describe('relaunchUpdatedAppImage', () => {
       )
     ).toThrow('cannot be started')
     expect(spawn).not.toHaveBeenCalled()
+  })
+
+  it('forwards rollback options as the 5th spawn argument only when supplied', () => {
+    const dir: string = fs.mkdtempSync(path.join(os.tmpdir(), 'appimage-relaunch-rb-'))
+    const target: string = path.join(dir, 'Hermes-0.99.1-linux-arm64.AppImage')
+    fs.writeFileSync(target, '#!/bin/sh\n', { mode: 0o755 })
+    const spawn = vi.fn() as unknown as RelaunchHost['spawn']
+    const rollback = { backup: path.join(dir, '.bak'), current: IMAGE, removeOnRestore: target }
+
+    try {
+      relaunchUpdatedAppImage(
+        target,
+        { APPIMAGE: IMAGE, APPDIR: mount },
+        { argv: [`${mount}/hermes`], execPath: `${mount}/hermes`, spawn },
+        rollback
+      )
+      expect(spawn).toHaveBeenCalledWith(target, [], expect.any(Object), `${mount}/hermes`, { rollback })
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

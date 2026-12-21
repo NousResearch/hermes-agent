@@ -288,4 +288,32 @@ describe('native signature verification', () => {
     expect(verifyDownload).toHaveBeenCalledTimes(2)
     expect(deps.prepareInstall).toHaveBeenCalledTimes(2)
   })
+
+  it('verifies Light builds with Squirrel during prepare() and refuses to advertise rejected archives', async () => {
+    const rejected = fixture()
+    vi.mocked(rejected.deps.prepareInstall).mockRejectedValueOnce(new Error('bad light signature'))
+    const rejectedStrategy = new MacStrategy({ ...rejected.deps, light: true, verifyStateCompat: undefined })
+
+    await expect(rejectedStrategy.prepare()).rejects.toThrow('bad light signature')
+    expect(rejected.deps.prepareInstall).toHaveBeenCalledTimes(1)
+    expect(rejectedStrategy.preparedVersion()).toBeUndefined()
+    expect((await rejectedStrategy.check()).preparedVersion).toBeUndefined()
+
+    const { deps, events } = fixture()
+    const lightStrategy = new MacStrategy({ ...deps, light: true, verifyStateCompat: undefined })
+    expect(await lightStrategy.prepare()).toEqual({ version: '0.29.0' })
+    expect(events).toEqual(['check', 'download', 'verify'])
+    expect(lightStrategy.preparedVersion()).toBe('0.29.0')
+    expect(deps.emitProgress).not.toHaveBeenCalled()
+
+    events.length = 0
+    expect(await lightStrategy.apply()).toEqual({
+      ok: true,
+      bundled: true,
+      handedOff: true,
+      mechanism: 'electron-updater'
+    })
+    expect(events).toEqual(['check', 'stop', 'install'])
+    expect(deps.prepareInstall).toHaveBeenCalledTimes(1)
+  })
 })

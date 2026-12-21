@@ -54,7 +54,7 @@ import { resolveMacAppBundle } from './mac-bundle-location'
 import { readMacLiveLockOwnerBundle } from './mac-lock-owner'
 import { bundledPayload, type PayloadInfo, payloadPycacheEnv, runnableBundledPayload } from './payload-backend'
 import { hasClosePreviewFlag } from './preview-guest-escape'
-import { mountFreeEnv, ownAppImage } from './relaunch-target'
+import { cleanupPendingAppImageRollback, mountFreeEnv, ownAppImage } from './relaunch-target'
 import { removeStaleSingletonLock } from './singleton-lock'
 import {
   guardSourceToBundleMigration,
@@ -979,6 +979,10 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
         suppressCliProvision: true
       }
     }
+  }
+
+  if (process.platform === 'linux') {
+    cleanupPendingAppImageRollback()
   }
 
   void scheduleSourceShortcutRepair(deps, sourceMigrationResult, userDataDir)

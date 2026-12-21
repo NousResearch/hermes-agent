@@ -920,20 +920,41 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
       fs.symlinkSync(oldCmd, link)
 
       // Blocked switch keeps oldCmd symlink intact.
+      const blockedCompat = {
+        ok: false as const,
+        stopClass: 'incompatible_saved_state' as const,
+        status: 'incompatible_upgrade',
+        reason: 'blocked',
+        explanation: { message: 'Hermes kept your install', detail: 'detail' },
+        blockedProfiles: []
+      }
       const blocked = await maybeProvisionBundledCliLinks(payload, false, line => logs.push(line), {
         binDir,
         hermesHome: path.join(root, '.hermes'),
-        checkStateCompat: async () => ({
-          ok: false,
-          stopClass: 'incompatible_saved_state',
-          status: 'incompatible_upgrade',
-          reason: 'blocked',
-          explanation: { message: 'Hermes kept your install', detail: 'detail' },
-          blockedProfiles: []
-        })
+        checkStateCompat: async () => blockedCompat
       })
       expect(blocked).toMatchObject({ ok: false, stopClass: 'incompatible_saved_state' })
       expect(fs.readlinkSync(link)).toBe(oldCmd)
+
+      // A transient readlink error during inspection still gates before provisionCliLinks retries.
+      const realReadlink = fs.readlinkSync
+      const readlinkSpy = vi.spyOn(fs, 'readlinkSync').mockImplementationOnce(() => {
+        throw Object.assign(new Error('transient EIO'), { code: 'EIO' })
+      })
+      try {
+        const transientCheck = vi.fn(async () => blockedCompat)
+        const transientRes = await maybeProvisionBundledCliLinks(payload, false, line => logs.push(line), {
+          binDir,
+          hermesHome: path.join(root, '.hermes'),
+          checkStateCompat: transientCheck
+        })
+        expect(readlinkSpy).toHaveBeenCalledTimes(1)
+        expect(transientCheck).toHaveBeenCalledTimes(1)
+        expect(transientRes).toMatchObject({ ok: false, stopClass: 'incompatible_saved_state' })
+        expect(realReadlink(link)).toBe(oldCmd)
+      } finally {
+        readlinkSpy.mockRestore()
+      }
 
       // Missing hermesHome without custom checker fails closed.
       const unverified = await maybeProvisionBundledCliLinks(payload, false, line => logs.push(line), { binDir })
@@ -976,6 +997,7 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
       const origEnv = {
         APPDIR: process.env.APPDIR,
         APPIMAGE: process.env.APPIMAGE,
+        HERMES_APPIMAGE_ROLLBACK_BACKUP: process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP,
         XDG_DATA_HOME: process.env.XDG_DATA_HOME,
         CI: process.env.CI,
         GITHUB_ACTIONS: process.env.GITHUB_ACTIONS,
@@ -1057,6 +1079,74 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
         expect(res.suppressCliProvision).toBe(true)
         expect(res.linuxGuardResult).toMatchObject({ action: 'exit', reason: 'state-compat-blocked' })
         expect(exit).toHaveBeenCalledWith(0)
+
+        // Rollback backup stays untouched when a launch guard blocks startup, and is cleared when startup proceeds.
+        const backupName = '.Hermes-0.24.0.AppImage.hermes-rollback-12345678-1234-1234-1234-123456789abc'
+        const backupPath = path.join(root, backupName)
+        fs.writeFileSync(backupPath, 'backup')
+        process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP = backupName
+
+        const blockedRes = await runBundleLaunchGuards({
+          app: {
+            getPath: () => root,
+            getVersion: () => '0.25.0',
+            isInApplicationsFolder: () => true,
+            moveToApplicationsFolder: () => false,
+            exit
+          } as never,
+          dialog: { showMessageBox } as never,
+          appName: 'Hermes Agent',
+          isPackaged: true,
+          installStamp: {
+            schemaVersion: 1,
+            distribution: 'desktop-app',
+            payload: 'bundled',
+            source: 'build',
+            tag: 'v0.25.0',
+            commit: 'abc1234',
+            commitDate: 1700000000,
+            branch: 'main',
+            builtAt: '2026-12-20T00:00:00Z',
+            dirty: false,
+            baseVersion: '0.25.0',
+            displayVersion: '0.25.0',
+            distance: 0,
+            updateMechanism: 'electron-updater'
+          },
+          hermesHome: path.join(root, '.hermes'),
+          resourcesPath: path.join(root, 'resources'),
+          checkStateCompat: async () => ({
+            ok: false,
+            stopClass: 'incompatible_saved_state',
+            status: 'incompatible_upgrade',
+            reason: 'blocked',
+            explanation: { message: 'Hermes kept your install', detail: 'detail' },
+            blockedProfiles: []
+          }),
+          log: () => undefined
+        })
+        expect(blockedRes.shouldStopStartup).toBe(true)
+        expect(fs.existsSync(backupPath)).toBe(true)
+
+        const okRes = await runBundleLaunchGuards({
+          app: {
+            getPath: () => root,
+            getVersion: () => '0.25.0',
+            isInApplicationsFolder: () => true,
+            moveToApplicationsFolder: () => false,
+            exit
+          } as never,
+          dialog: { showMessageBox } as never,
+          appName: 'Hermes Agent',
+          isPackaged: false,
+          installStamp: null,
+          hermesHome: path.join(root, '.hermes'),
+          resourcesPath: path.join(root, 'resources'),
+          log: () => undefined
+        })
+        expect(okRes.shouldStopStartup).toBe(false)
+        expect(fs.existsSync(backupPath)).toBe(false)
+        expect(process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP).toBeUndefined()
       } finally {
         for (const [k, v] of Object.entries(origEnv)) {
           if (v === undefined) {

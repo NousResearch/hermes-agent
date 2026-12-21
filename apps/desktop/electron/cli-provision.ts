@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import * as fs from 'node:fs'
+import fs from 'node:fs'
 import path from 'node:path'
 
 import { compareBundleVersions } from './mac-applications-guard'
@@ -129,7 +129,8 @@ function isOwnedBundledLinkTarget(destination: string, name: string): boolean {
 
 /**
  * True when `provisionCliLinks` would replace an existing bundled CLI symlink pointing at a
- * different build (either a superseded live link or a dangling bundled link).
+ * different build (either a superseded live link or a dangling bundled link), or when
+ * inspection fails with an error other than `ENOENT` (fail closed so callers still gate).
  */
 export function wouldReplaceBundledCliLink(
   commands: Readonly<Record<string, string>>,
@@ -156,8 +157,12 @@ export function wouldReplaceBundledCliLink(
       if (!resolves(io, target) || supersededBuild(destination, source, io, () => undefined)) {
         return true
       }
-    } catch {
-      continue
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        continue
+      }
+
+      return true
     }
   }
 

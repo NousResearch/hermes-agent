@@ -983,15 +983,22 @@ def expand_direct_api_alias(provider: Optional[str], existing_base: Optional[str
 _DIRECT_API_PROVIDERS: dict[str, str] = {"openai": "openai-api"}
 
 
-def direct_alias_provider(alias: Optional[str], base_url: Any) -> str:
+def direct_alias_provider(alias: Optional[str], base_url: Any, api_key: Any) -> str:
     """The provider a runtime resolved through a direct alias reports: the registered provider when the
-    alias landed on that provider's own host (``openai`` at api.openai.com is ``openai-api``, so
-    first-party gates such as /fast see it), else ``custom`` (a proxy from ``OPENAI_BASE_URL``)."""
-    from utils import base_url_hostname
-    key = _clean(alias).lower()
-    registered, public = _DIRECT_API_PROVIDERS.get(key), _DIRECT_API_BASE_URLS.get(key)
-    host = base_url_hostname(str(base_url or ""))
-    return registered if registered and host and host == base_url_hostname(public) else "custom"
+    route IS that provider (``openai`` on OpenAI's own host family, regional hosts included, with the
+    key ``openai-api`` itself resolves from its env vars), so first-party gates such as /fast see it
+    and a resumed session re-resolves the same credential. Otherwise ``custom``: a proxy from
+    ``OPENAI_BASE_URL``, an endpoint a configured custom entry owns, or a key the route took from
+    ``model.key_env`` / an explicit launch key, which only the alias path finds again."""
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.providers import is_official_openai_host
+    registered = _DIRECT_API_PROVIDERS.get(_clean(alias).lower())
+    pconfig = PROVIDER_REGISTRY.get(registered or "")
+    url, key = str(base_url or ""), api_key.strip() if isinstance(api_key, str) else ""
+    if pconfig is None or not key or not is_official_openai_host(url) or find_custom_provider_identity(url):
+        return "custom"
+    own_keys = {get_secret_str(name, "").strip() for name in pconfig.api_key_env_vars}
+    return pconfig.id if key in own_keys else "custom"
 
 
 def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Optional[str],

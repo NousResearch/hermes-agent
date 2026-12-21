@@ -1429,7 +1429,11 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
                                   explicit_api_key=explicit_api_key)
     if requested_alias != requested_provider and runtime.get("provider") == "custom":
         # The alias's own endpoint is that provider, not an anonymous custom route (cached agents report it).
-        runtime["provider"] = direct_alias_provider(requested_alias, runtime.get("base_url"))
+        # Both names move together: a ``custom`` requested_provider beside a built-in provider reads as a
+        # custom route to the pool and header lookups (``agent.custom_entry_pool._custom_identity``).
+        provider = direct_alias_provider(requested_alias, runtime.get("base_url"), runtime.get("api_key"))
+        if provider != "custom":
+            runtime["provider"] = runtime["requested_provider"] = provider
     return runtime
 
 

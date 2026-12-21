@@ -61,8 +61,36 @@ def test_openai_runtime_codex_app_server_survives_the_openai_to_custom_alias_exp
 
     resolved = rp.resolve_runtime_provider(requested="openai", explicit_api_key="sk-explicit")
 
-    assert resolved["provider"] == "openai-api"  # the alias on api.openai.com reports the registered provider
+    assert resolved["provider"] == "custom"  # the alias expansion itself is unchanged
     assert resolved["api_mode"] == "codex_app_server"
+
+
+@pytest.mark.parametrize(("openai_base_url", "key_env", "expected"), [
+    ("", None, "openai-api"),
+    ("https://eu.api.openai.com/v1", None, "openai-api"),  # OpenAI's regional host family
+    ("https://gateway.example/v1", None, "custom"),  # a proxy stays anonymous
+    ("", "WORK_KEY", "custom"),  # a key only the alias path finds: a resumed openai-api would lose it
+])
+def test_openai_alias_reports_one_provider_for_its_endpoint(monkeypatch, openai_base_url, key_env, expected):
+    """``provider: openai`` is ``openai-api`` when it IS that route (OpenAI's host, ``openai-api``'s own
+    key), in both runtime fields, and that label is what the turn's fast overrides are built from."""
+    from hermes_cli.models import resolve_fast_mode_overrides
+    model_cfg = {"provider": "openai", "default": "gpt-6.1-sol",
+                 **({"key_env": key_env, "base_url": "https://api.openai.com/v1"} if key_env else {})}
+    monkeypatch.setattr(rp, "_get_model_config", lambda: model_cfg)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("WORK_KEY", "sk-work")
+    if openai_base_url:
+        monkeypatch.setenv("OPENAI_BASE_URL", openai_base_url)
+    else:
+        monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+
+    resolved = rp.resolve_runtime_provider(requested="openai")
+
+    assert (resolved["provider"], resolved["requested_provider"]) == (expected, expected)
+    priority = resolve_fast_mode_overrides("gpt-6.1-sol", provider=resolved["provider"],
+                                           base_url=resolved["base_url"], tier="priority")
+    assert priority == ({"service_tier": "priority"} if expected == "openai-api" else None)
 
 
 # ── #116055: ``provider: openai`` means the same thing on both auxiliary paths ──────────────────

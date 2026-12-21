@@ -61,6 +61,10 @@ def resolve_aux_extra_body_reasoning(
         k: v for k, v in merged.items()
         if str(k).strip().lower() in PROFILE_REASONING_KEYS and str(k).strip().lower() != "reasoning"
     }
+    # Match the main request: an explicit template mapping replaces the generated
+    # one as a unit (it can contain unrelated template variables as well).
+    if "chat_template_kwargs" in projection_reasoning_extra and "chat_template_kwargs" in merged:
+        vendor_overrides["chat_template_kwargs"] = merged["chat_template_kwargs"]
     merged.update(projection_body)
     merged.update(projection_reasoning_extra)
     merged.update(vendor_overrides)

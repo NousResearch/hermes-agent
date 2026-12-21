@@ -266,6 +266,15 @@ def test_a_chat_template_reasoning_model_gets_its_thinking_controls_in_chat_temp
     assert extra_body.get("chat_template_kwargs") == expected
     assert "reasoning_effort" not in top_level
 
+    from agent.auxiliary_client import _build_call_kwargs
+
+    args = dict(provider="custom", model="OpenVINO/Qwen3-8B-int4-ov", messages=[],
+                base_url=base_url, reasoning_config=reasoning)
+    assert _build_call_kwargs(**args)["extra_body"]["chat_template_kwargs"] == expected
+    override = {"enable_thinking": False, "other": "keep"}
+    result = _build_call_kwargs(**args, extra_body={"chat_template_kwargs": dict(override)})
+    assert result["extra_body"]["chat_template_kwargs"] == override
+
 
 def test_an_undeclared_model_keeps_top_level_reasoning_effort(custom_profile):
     base_url = "http://127.0.0.1:8000/v3"

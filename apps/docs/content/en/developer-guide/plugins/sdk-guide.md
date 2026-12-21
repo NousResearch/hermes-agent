@@ -56,7 +56,7 @@ If `attach_note` receives `draft` and the assistant replies `Ready`, the user se
 
 - If an SDK hook requests the hold, each transform sees the previous edit.
 - When only legacy hooks request it, every hook sees the original reply and the first nonempty rewrite wins.
-- Hermes withholds a held reply if an SDK transform fails, or if a legacy transform fails and no hook supplies a rewrite.
+- Hermes withholds a held reply if an SDK transform declared with `hold_stream=True` fails, or if any other transform fails and no hook supplies a rewrite.
 
 An output hook is not a delivery receipt. This example stores one note per session in memory and loses pending notes on reload.
 
@@ -130,7 +130,7 @@ describes the parent process even when your code runs in a plugin host.
 | Fetch data | `services.http.request` | The host checks destinations and applies declared authentication. |
 | Store plugin state | `services.state` ([`StateService`](./sdk/services.md#state-service)) | JSON key-value store separate from `data_dir` files. |
 
-Use `services.skills()` for installed skill folders and `services.host_settings.get(key)` for
+For `services.state` and `services.settings`, pass `None` or another JSON value as a `get()` default — `object()` sentinel identity is not preserved in host mode. Use `services.skills()` for installed skill folders and `services.host_settings.get(key)` for
 `display.language` or `terminal.backend`. `services.secrets.set` accepts only required names
 and respects administrator pins. A plugin cannot use it to write another plugin's settings.
 
@@ -238,8 +238,8 @@ takes a synchronous receiver. Return `True` to request another chunk.
 
 `services.inventory()` lists registered plugins and tools for this profile.
 `ctx.session.cron` identifies the current cron execution, or returns `None` outside one.
-A missing legacy settings block allows defaults. If `plugins.<id>` is present but
-not a mapping, a lookup that reaches it raises `ValueError`.
+A missing or empty (`null`) legacy settings block allows defaults. If `plugins.<id>` is set to another
+non-mapping value, a lookup that reaches it raises `ValueError`.
 
 Use `hermes_sdk.context` for turn snapshots and compaction events, and
 `hermes_sdk.memory.MemoryStore` for the history bound to a session.

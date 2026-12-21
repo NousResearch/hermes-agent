@@ -294,7 +294,9 @@ def report_enabled(ctx: ToolCall):
             return json.loads(handle_function_call("report_enabled", {}))
 
         assert report() == {"enabled": True}
-        for value in ("null", "false", "[]"):
+        config.write_text(base + "  reporter: null\n")
+        assert report() == {"enabled": True}
+        for value in ("false", "[]"):
             config.write_text(base + f"  reporter: {value}\n")
             assert "plugins.reporter" in report()["error"]
         config.write_text(base + "  reporter: null\n  entries: {reporter: {settings: {enabled: false}}}\n")

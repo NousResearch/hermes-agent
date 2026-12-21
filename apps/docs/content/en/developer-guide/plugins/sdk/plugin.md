@@ -464,7 +464,7 @@ Report an expected failure to the model. `details` adds JSON fields beside `erro
 `from hermes_sdk import ToolError`
 
 ```python
-ToolError(message: str, details: Mapping[str, str | int | float | bool | None] = MappingProxyType({}))
+ToolError(message: str, details: Mapping[str, str | int | float | bool | None] = (lambda: MappingProxyType({}))())
 ```
 
 ## ToolParams [#tool-params]

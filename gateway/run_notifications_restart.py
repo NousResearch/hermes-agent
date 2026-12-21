@@ -21,7 +21,7 @@ import contextvars
 import json
 import logging
 import time
-from typing import Any, Callable, Optional
+from typing import Optional
 
 from agent.i18n import t
 from gateway.config import Platform

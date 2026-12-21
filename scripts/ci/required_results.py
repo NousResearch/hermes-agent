@@ -54,6 +54,7 @@ NEEDS_JSON_OUTPUT = "needs-json"
 _UPDATE_CONSUMER_LANES = {
     "tests": ("python", "e2e", "e2e_upgrade"),
     "tests-os": ("python", "desktop_updater", "windows_arm64", "e2e", "e2e_upgrade"),
+    "e2e-desktop-core": ("e2e_desktop_core", "desktop_core_deflake"),
     "e2e-desktop-update": ("e2e_desktop_update",),
     "remote-backends": ("remote_backends",),
     "catalog-tests": ("catalog",),

@@ -44,6 +44,22 @@ def settle_home_online_notice_debt(runner) -> None:
     runner._home_notice_loop_checked = False
 
 
+def served_home_adapters(runner, profile, platform, home) -> dict:
+    """Keep even disconnected bots exclusive. Otherwise lend only a routed bot or the shared Relay."""
+    from cron.scheduler_preflight import routed_primary_adapter
+    from gateway.config import Platform
+
+    adapters = (getattr(runner, "_profile_adapters", None) or {}).get(profile) or {}
+    if platform in adapters or platform in ((getattr(runner, "_profile_bot_platforms", None) or {}).get(profile) or ()):
+        return adapters
+    primary = runner._primary_adapters()
+    relay = primary.get(Platform.RELAY)
+    lent = routed_primary_adapter(primary, getattr(runner.config, "profile_routes", None), profile, platform,
+                                  {"chat_id": home.chat_id, "thread_id": home.thread_id})
+    return {**({Platform.RELAY: relay} if relay is not None else {}),
+            **({platform: lent} if lent is not None else {}), **adapters}
+
+
 def online_notice_sender(profile: Optional[str], platform, transport, primary: dict) -> tuple:
     """WHO a home notice actually leaves through, typed so that no legal profile name (``relay``
     included) can equal the process Relay: one connector identity, whichever served profile it carries.

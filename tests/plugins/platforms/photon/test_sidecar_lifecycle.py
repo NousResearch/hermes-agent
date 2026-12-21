@@ -84,6 +84,27 @@ async def test_reap_noop_when_port_free(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("custom", [False, True])
+async def test_old_node_refused_before_install(monkeypatch: pytest.MonkeyPatch, custom: bool) -> None:
+    selected = "/custom/node" if custom else "/pm/node"
+    monkeypatch.setenv("PHOTON_NODE_BIN", selected if custom else "")
+    adapter = _make_adapter(monkeypatch)
+
+    def version(cmd, **kwargs):
+        assert cmd == [selected, "--version"]
+        return subprocess.CompletedProcess(cmd, 0, "v23.11.0\n")
+
+    async def unexpected_install():
+        pytest.fail("must reject unsupported Node before installing dependencies")
+
+    monkeypatch.setattr(photon_adapter.subprocess, "run", version)
+    monkeypatch.setattr(adapter, "_ensure_sidecar_deps", unexpected_install)
+    with pytest.raises(photon_adapter.PhotonSidecarStartupError, match="Node 24.*PHOTON_NODE_BIN") as err:
+        await adapter._start_sidecar()
+    assert not err.value.retryable
+
+
+@pytest.mark.asyncio
 async def test_start_sidecar_spawns_with_stdin_pipe(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
@@ -110,6 +131,10 @@ async def test_start_sidecar_spawns_with_stdin_pipe(
         stderr = ""
 
     def _fake_run(cmd: list[str], **kwargs: Any) -> _PatchResult:
+        if cmd[-1] == "--version":
+            result = _PatchResult()
+            result.stdout = "v24.0.0\n"
+            return result
         spawned["patch_cmd"] = cmd
         spawned["patch_kwargs"] = kwargs
         return _PatchResult()
@@ -180,6 +205,8 @@ async def test_spectrum_patch_runs_off_the_event_loop(
     monkeypatch.setattr(adapter, "_reap_stale_sidecar", _no_reap)
 
     def _fake_run(*a: Any, **k: Any) -> Any:
+        if a[0][-1] == "--version":
+            return subprocess.CompletedProcess(a[0], 0, "v26.12.1\n")
         seen["thread"] = threading.current_thread()
 
         class _Done:

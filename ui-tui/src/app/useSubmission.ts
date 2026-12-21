@@ -164,7 +164,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
   const shellExec = useCallback(
     (cmd: string, destination = captureDestination(), item?: QueueItem) => {
       const focused = () => isCurrentDestination(destination)
-      appendMessage({ role: 'user', text: `!${cmd}` })
+      appendMessage({ role: 'user', text: `!${cmd}`, userSource: 'shell' })
       patchUiState({ busy: true, status: 'running…' })
 
       gw.request<ShellExecResponse>('shell.exec', { command: cmd, session_id: destination.sid })
@@ -556,6 +556,11 @@ export function useSubmission(opts: UseSubmissionOptions) {
       }
 
       if (!value.trim() && !composerState.inputBuf.length) {
+        // An image-only rewind has no text until its first chip lands.
+        if (composerRefs.deferRestoreSubmit?.current?.(value)) {
+          return
+        }
+
         cancelPendingRewind(sys)
         const live = getUiState()
         const now = Date.now()
@@ -566,8 +571,11 @@ export function useSubmission(opts: UseSubmissionOptions) {
           // Force-send: keep busy when a message is queued so the settle edge
           // drains it once (no race). Empty queue = plain Stop → 'ready'.
           const hasQueued = composerRefs.queueRef.current.length > 0
+          // A confirmed admission has already left the local queue. Double Enter still
+          // advances the owner's FIFO in that case, rather than stopping automation.
+          const userStop = !hasQueued && !live.info?.pending_submissions?.some(row => row.status === 'queued')
 
-          return turnController.interruptTurn({ appendMessage, gw, sid: live.sid, sys }, { keepBusy: hasQueued })
+          return turnController.interruptTurn({ appendMessage, gw, sid: live.sid, sys }, { keepBusy: hasQueued, userStop })
         }
 
         if (doubleTap && live.sid && composerRefs.queueRef.current.length) {
@@ -593,7 +601,13 @@ export function useSubmission(opts: UseSubmissionOptions) {
         return composerActions.setInput('')
       }
 
-      dispatchSubmission([...composerState.inputBuf, value].join('\n'))
+      const full = [...composerState.inputBuf, value].join('\n')
+
+      if (!/^[/!]/.test(full.trimStart()) && composerRefs.deferRestoreSubmit?.current?.(value)) {
+        return
+      }
+
+      dispatchSubmission(full)
     },
     [appendMessage, composerActions, composerRefs, composerState, dispatchSubmission, gw, sys]
   )

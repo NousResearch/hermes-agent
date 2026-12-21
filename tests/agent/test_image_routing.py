@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 
 
+from agent.model_metadata_auth import ProbeAuth
 from agent.image_routing import (
     _coerce_capability_bool,
     _coerce_mode,
@@ -613,7 +614,7 @@ class TestProbeApiKeyForwarding:
                 "custom:remote": {"base_url": "https://x/v1", "api_key": key}
             },
         }
-        assert _resolve_inference_api_key(cfg, "custom:remote") == key
+        assert _resolve_inference_api_key(cfg, "custom:remote") == ProbeAuth(key, {})
 
     def test_resolve_inference_api_key_custom_providers_list(self):
         from agent.image_routing import _resolve_inference_api_key
@@ -625,7 +626,7 @@ class TestProbeApiKeyForwarding:
                 {"name": "remote", "base_url": "https://x/v1", "api_key": key}
             ],
         }
-        assert _resolve_inference_api_key(cfg, "remote") == key
+        assert _resolve_inference_api_key(cfg, "remote") == ProbeAuth(key, {})
 
     def test_resolve_inference_api_key_absent(self):
         from agent.image_routing import _resolve_inference_api_key
@@ -649,6 +650,91 @@ class TestProbeApiKeyForwarding:
         ) as detect:
             _lookup_supports_vision("custom", "llava", {"model": {"api_key": key}})
         assert detect.call_args.kwargs.get("api_key") == key
+
+
+class TestProbeEndpointCredentialPairing:
+    """Before a runtime route is bound, the server-type probe reads the endpoint and key from
+    config: the key must belong to the entry whose URL is probed, and an ``enabled: false``
+    entry contributes neither."""
+
+    @staticmethod
+    def _probed(cfg):
+        with patch("agent.models_dev.get_model_capabilities", return_value=None), \
+             patch("agent.process_transport.is_local_server", return_value=True), \
+             patch("agent.model_metadata.detect_local_server_type", return_value=None) as detect:
+            _lookup_supports_vision("openai", "some-model", cfg)
+        return [(c.args[0], c.kwargs.get("api_key")) for c in detect.call_args_list]
+
+    def test_disabled_entry_is_skipped_for_its_enabled_case_twin(self):
+        cfg = {
+            "model": {"provider": "openai"},
+            "providers": {
+                "openai": {"base_url": "http://b.test/v1", "api_key": _fake_key("off"), "enabled": False},
+                "OpenAI": {"base_url": "http://a.test/v1", "api_key": _fake_key("on")},
+            },
+        }
+        assert self._probed(cfg) == [("http://a.test/v1", ProbeAuth(_fake_key("on"), {}))]
+
+    def test_model_key_is_not_sent_to_a_disabled_entry_url(self):
+        cfg = {
+            "model": {"provider": "openai", "api_key": _fake_key("model")},
+            "providers": {"openai": {"base_url": "http://b.test/v1", "enabled": False}},
+        }
+        assert self._probed(cfg) == []
+
+    def test_key_comes_from_the_entry_whose_url_is_probed(self):
+        cfg = {
+            "model": {"provider": "openai", "api_key": _fake_key("model")},
+            "providers": {"openai": {"base_url": "http://b.test/v1"}},
+            "custom_providers": [{"name": "openai", "base_url": "http://c.test/v1", "api_key": _fake_key("c")}],
+        }
+        assert self._probed(cfg) == [("http://b.test/v1", ProbeAuth("", {}))]
+
+    @pytest.mark.parametrize("port,key,headers", [
+        (19842, "", {}), (19843, "", {"X-Account": "chosen"}), (19844, _fake_key("chosen"), {}),
+    ])
+    def test_shared_url_probes_use_only_owner_auth(self, port, key, headers):
+        import httpx
+        from hermes_cli.config import save_config
+
+        url = f"http://127.0.0.1:{port}/v1"
+        cfg = {
+            "model": {"provider": "openai", "api_key": _fake_key("model")},
+            "providers": {"openai": {"base_url": url, "extra_headers": headers, **({"api_key": key} if key else {})}},
+            "custom_providers": [{"name": "openai", "base_url": url, "api_key": _fake_key("old"),
+                                  "extra_headers": {"X-Account": "old"}}],
+        }
+        save_config(cfg)
+        seen = {}
+
+        def respond(request):
+            path = request.url.path
+            seen[path] = (request.headers.get("authorization"), request.headers.get("X-Account"))
+            if path == "/api/tags":
+                return httpx.Response(200, json={"models": []})
+            if path == "/api/show":
+                return httpx.Response(200, json={"capabilities": ["vision"]})
+            return httpx.Response(404)
+
+        client = httpx.Client
+        with patch("agent.models_dev.get_model_capabilities", return_value=None), \
+             patch("httpx.Client", lambda **kw: client(transport=httpx.MockTransport(respond), **kw)):
+            assert _lookup_supports_vision("openai", "some-model", cfg) is True
+        assert {"/api/tags", "/api/show"} <= seen.keys()
+        assert set(seen.values()) == {(f"Bearer {key}" if key else None, headers.get("X-Account"))}
+
+    def test_another_providers_runtime_key_is_not_sent_to_a_config_entry_url(self):
+        from agent import auxiliary_client
+
+        cfg = {"providers": {"openai": {"base_url": "http://b.test/v1", "api_key": _fake_key("b")}}}
+        token = auxiliary_client.set_runtime_main(
+            "anthropic", "some-model", base_url="https://runtime.test", api_key=_fake_key("runtime"),
+        )
+        try:
+            probed = self._probed(cfg)
+        finally:
+            auxiliary_client.reset_runtime_main(token)
+        assert probed == [("http://b.test/v1", ProbeAuth(_fake_key("b"), {}))]
 
 
 class TestCodexContextVariantVisionLookup:

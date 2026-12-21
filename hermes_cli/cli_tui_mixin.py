@@ -17,6 +17,13 @@ import time
 
 from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
+from hermes_cli.cli_modal_mixin import (
+    CONNECTION_MAX_LAUNCH_ROWS,
+    connection_page_launch,
+    connection_primary_label,
+    connection_render_layout,
+)
+from hermes_cli import prompt_suggestion
 from hermes_cli.commands_completion import SlashCommandAutoSuggest, cli_slash_completer
 from pathlib import Path
 from prompt_toolkit.filters import Condition
@@ -263,7 +270,9 @@ class CLITuiMixin:
 
     def _audio_level_bar(self) -> str:
         """One-char audio level indicator from the recorder's current RMS."""
-        rec = getattr(self, "_voice_recorder", None)
+        rec = getattr(self, "_voice_rt_session", None)
+        if rec is None or not rec.alive:
+            rec = getattr(self, "_voice_recorder", None)
         if rec is None:
             return ""
         # RMS 0-32767 → index 0-7; typical speech is 500-5000, display caps at ~8000.
@@ -594,7 +603,7 @@ class CLITuiMixin:
             current = ("none" if isinstance(rc, dict) and rc.get("enabled") is False
                        else (rc or {}).get("effort", "medium") if isinstance(rc, dict) else "medium")
             choices = [t("cli.tui.picker_current_labeled", label=label) if value == current else label
-                       for value, label in _picker_reasoning_rows()]
+                       for value, label in _picker_reasoning_rows(result)]
             choices += [t("cli.shared.back"), t("cli.shared.cancel")]
             hint = t("cli.tui.picker_effort_hint")
         else:
@@ -691,23 +700,22 @@ class CLITuiMixin:
 
     def _get_connection_display_fragments(self):
         state = self._connection_state
-        lines = self._connection_render_lines()
+        lines, field_offset = connection_render_layout(state)
         if not state or not lines:
             return []
         body_lines = lines[1:]
         styles = ['class:sudo-text'] * len(body_lines)
         phase = state.get("phase")
         fields = state.get("fields") or []
-        instructions_offset = 1 if state.get("target", {}).get("instructions") else 0
+        target = state.get("target") or {}
         if phase in {"form", "failed"}:
-            field_offset = instructions_offset + (1 if phase == "failed" else 0)
             field_index = state.get("field_index", 0)
             if 0 <= field_index < len(fields):
                 styles[field_offset + field_index] = 'class:clarify-selected'
             elif body_lines:
                 action_index = len(body_lines) - 1
                 styles[action_index] = 'class:clarify-selected'
-                choices = [t("cli.tui.connection_connect"), t("cli.shared.cancel")]
+                choices = [connection_primary_label(target, fallback_key="cli.tui.connection_connect"), t("cli.shared.cancel")]
                 selected = min(1, max(0, state.get("selected", 0)))
                 body_lines[action_index] = "    ".join(
                     f"▸ {choice}" if i == selected else choice for i, choice in enumerate(choices)
@@ -771,7 +779,10 @@ class CLITuiMixin:
 
     def _tui_placeholder_text(self):
         if self._voice_recording:  # live STT partial text (stt.streaming) replaces the hint
-            return self._voice_live_text or t("cli.tui.placeholder_recording", shortcut=self._voice_record_key_label())
+            key = self._voice_record_key_label()
+            if self._voice_live_listening():  # ty: ignore[missing-attribute]  # HermesCLI status-bar mixin
+                return self._voice_live_text or t("cli.voice.realtime.record_key_hint", shortcut=key)
+            return self._voice_live_text or t("cli.tui.placeholder_recording", shortcut=key)
         if self._voice_processing:
             return self._voice_live_text or t("cli.tui.placeholder_transcribing")
         if self._sudo_state:
@@ -805,6 +816,13 @@ class CLITuiMixin:
             _stash_hint = ""
         if _stash_hint:
             return _stash_hint
+        if prompt_suggestion.painted_suggestion(self):
+            from hermes_cli.cli_render import _cells
+            from hermes_cli.cli_status_bar_mixin import CLIStatusBarMixin
+            suggested = prompt_suggestion.placeholder(
+                self, CLIStatusBarMixin._get_tui_terminal_width() - _cells(self._get_tui_prompt_text()) - 1)
+            if suggested:
+                return suggested
         # Idle + empty composer: a task-oriented example chosen once per session
         # (self._composer_placeholder) so it stays stable while being read, not flickering.
         return getattr(self, "_composer_placeholder", "") or ""
@@ -825,6 +843,9 @@ class CLITuiMixin:
         """
         from cli import _DIM, _RST, _cprint, logger
         if not self._voice_mode:
+            return
+        # Realtime: the key toggles pause/resume of the always-on listener.
+        if self._voice_realtime_handle_record_key(event.app):  # ty: ignore[missing-attribute]
             return
         if self._voice_recording:
             # Always allow STOPPING (even while the agent runs); manual stop ends continuous
@@ -941,6 +962,11 @@ class CLITuiMixin:
         overlay_cleared = self._tui_clear_blocking_overlays(event)
         if overlay_cleared and not (self._agent_running and self.agent):
             return
+        # Realtime voice session: Ctrl+C ends the voice chat, not Hermes. Skipped when
+        # this press already cleared an overlay (that press falls through to the
+        # agent interrupt, #14026).
+        if not overlay_cleared and self._voice_realtime_handle_ctrl_c(event.app):  # ty: ignore[missing-attribute]
+            return
         if self._agent_running and self.agent and not (event.app.current_buffer.text or self._attached_images):
             if now - self._last_ctrl_c_time < 2.0:
                 print("\n" + t("cli.tui.force_exiting"))
@@ -1042,7 +1068,7 @@ class CLITuiMixin:
             buf.apply_completion(completion)
         elif buf.suggestion and buf.suggestion.text:
             buf.insert_text(buf.suggestion.text)
-        else:
+        elif not prompt_suggestion.accept(self, buf):
             buf.start_completion()
 
     def _tui_handle_double_escape(self, event):
@@ -1195,6 +1221,10 @@ class CLITuiMixin:
     def _tui_connection_down(self, event):
         self._tui_connection_move(event, 1)
 
+    def _tui_connection_page(self, event, delta: int) -> None:
+        if connection_page_launch(self._connection_state, delta):
+            event.app.invalidate()
+
     def _tui_connection_side(self, event):
         state = self._connection_state
         if not state:
@@ -1216,7 +1246,7 @@ class CLITuiMixin:
             max_idx = len(state.get("providers") or [])
         elif state.get("stage") == "reasoning":
             from hermes_cli.cli_model_switch_mixin import _picker_reasoning_rows
-            max_idx = len(_picker_reasoning_rows()) + 1  # + Back + Cancel
+            max_idx = len(_picker_reasoning_rows(state.get("switch_result"))) + 1  # + Back + Cancel
         else:
             # +1 for "← Back" and Cancel over the filtered visible rows.
             _fp = state.get("_filtered_pairs")
@@ -1423,13 +1453,13 @@ class CLITuiMixin:
     def _tui_submit_buffer(self, event, buf):
         """Submit the composer: inline commands, busy routing or ``_pending_input``."""
         from cli import _looks_like_slash_command
-        text = buf.text.strip()
+        from hermes_cli.cli_loops_mixin import SubmittedPrompt
+        text = SubmittedPrompt(buf.text.strip())
         has_images = bool(self._attached_images)
         if not (text or has_images):
             return
         if self._tui_enter_inline_command(event, text, has_images):
             return
-        # Snapshot and clear attached images; bundle text + images as a tuple when present.
         images = list(self._attached_images)
         self._attached_images.clear()
         event.app.invalidate()
@@ -1452,12 +1482,10 @@ class CLITuiMixin:
         return enter_inline_command(self, event, text, has_images)
 
     def _tui_enter_while_busy(self, text: str, images: list, payload, mode: str | None = None) -> None:
-        """Route a submission typed while the agent runs, per ``busy_input_mode``.
-
-        steer → agent.steer(text) mid-run (images can't ride along; a missing/rejecting steer() falls back
-        to queue). interrupt → agent.redirect() when supported, else the legacy interrupt queue. queue →
-        next turn: text-only on the gateway's session is a ``/queue`` FIFO admission (#134889 N5)."""
+        """Route busy input per ``busy_input_mode``: steer (provably undelivered falls back to queue;
+        consumed/unconfirmed never re-queue), interrupt (redirect or interrupt queue), or queue (#134889 N5)."""
         from cli import CLI_CONFIG, _ACCENT, _DIM, _RST, _cprint, _hermes_home
+        from hermes_cli.gateway_agent import CONSUMED_CORRECTIONS
         _effective_mode = mode or self.busy_input_mode
         redirected = False
         if _effective_mode == "steer":
@@ -1471,7 +1499,7 @@ class CLITuiMixin:
                 except Exception as exc:
                     _cprint(f"  {_DIM}{t('cli.tui.steer_failed_queued', error=exc)}{_RST}")
                     accepted = False
-                if accepted == "voice_stopped":  # TUI-26: consumed as a voice stop; nothing to queue
+                if accepted in CONSUMED_CORRECTIONS:  # consumed or outcome unknown; never re-queue
                     return
                 if accepted:
                     preview = text[:80] + ("..." if len(text) > 80 else "")
@@ -1495,7 +1523,7 @@ class CLITuiMixin:
                         redirected = self.agent.redirect(text)
                 except Exception:
                     redirected = False
-            if redirected == "voice_stopped":  # TUI-26: consumed as a voice stop; nothing to queue
+            if redirected in CONSUMED_CORRECTIONS:  # consumed or outcome unknown; never re-queue
                 return
             if redirected:
                 preview = text[:80] + ("..." if len(text) > 80 else "")
@@ -1851,6 +1879,7 @@ class CLITuiMixin:
         self._voice_barge_capture = threading.Event()  # barge monitor is capturing the interruption
         self._voice_last_tts_text = ""  # most recently spoken TTS text (echo guard, #75780)
         self._voice_barge_phase = None  # "generation" or "playback" phase of the last barge trip
+        self._init_voice_realtime_state()  # ty: ignore[missing-attribute]
 
         if os.environ.get("HERMES_DEFER_AGENT_STARTUP") != "1":
             self._install_tool_callbacks()
@@ -1948,6 +1977,9 @@ class CLITuiMixin:
         )
         kb.add('escape', filter=_stash_panel_filter, eager=True)(self._tui_handle_stash_panel_close)
         kb.add('tab', eager=True)(self._tui_handle_tab)
+        # Right on the empty composer takes the painted next-prompt suggestion; otherwise it moves the caret.
+        kb.add('right', filter=Condition(lambda: prompt_suggestion.painted_suggestion(self) is not None))(
+            lambda event: prompt_suggestion.accept(self, event.current_buffer))
 
     def _tui_bind_overlay_navigation(self, kb) -> None:
         """Clarify / approval / slash-confirm / model picker / command palette navigation keys."""
@@ -1959,6 +1991,8 @@ class CLITuiMixin:
         kb.add('down', filter=_connection_nav)(self._tui_connection_down)
         kb.add('left', filter=_connection_nav)(self._tui_connection_side)
         kb.add('right', filter=_connection_nav)(self._tui_connection_side)
+        kb.add('pageup', filter=_connection_nav)(lambda e: self._tui_connection_page(e, -CONNECTION_MAX_LAUNCH_ROWS))
+        kb.add('pagedown', filter=_connection_nav)(lambda e: self._tui_connection_page(e, CONNECTION_MAX_LAUNCH_ROWS))
         # Multi-select: Space toggles the checkbox under the cursor.
         kb.add('space', filter=Condition(
             lambda: bool(self._clarify_state) and not self._clarify_freetext

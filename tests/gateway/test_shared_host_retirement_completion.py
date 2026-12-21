@@ -59,10 +59,10 @@ async def test_real_reconnect_keeps_claim_until_its_disconnect_finishes(tmp_path
             ended.set()
 
     async def factory(*args):
-        return Rebuilding()
+        return Rebuilding(), True
 
     monkeypatch.setattr("hermes_cli.profiles.get_profile_dir", lambda name: home)
-    monkeypatch.setattr(runner, "_create_adapter_off_loop_deps", factory)
+    monkeypatch.setattr(runner, "_create_adapter_off_loop_probed", factory)
     monkeypatch.setattr(runner, "_configure_profile_adapter", lambda *a: None)
     monkeypatch.setattr(runner, "_run_in_executor_with_context", asyncio.to_thread)
     monkeypatch.setattr(runner, "_schedule_platform_reconcile", lambda *a: settled.append(a))
@@ -126,10 +126,10 @@ async def test_wedged_reconnect_disconnect_detaches_but_keeps_claim(tmp_path, mo
             ended.set()
 
     async def factory(*args):
-        return Wedged()
+        return Wedged(), True
 
     monkeypatch.setattr("hermes_cli.profiles.get_profile_dir", lambda name: home)
-    monkeypatch.setattr(runner, "_create_adapter_off_loop_deps", factory)
+    monkeypatch.setattr(runner, "_create_adapter_off_loop_probed", factory)
     monkeypatch.setattr(runner, "_configure_profile_adapter", lambda *a: None)
     monkeypatch.setattr(runner, "_run_in_executor_with_context", asyncio.to_thread)
     monkeypatch.setattr(runner, "_schedule_platform_reconcile", lambda *a: None)

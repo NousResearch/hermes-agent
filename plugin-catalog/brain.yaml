@@ -1,0 +1,18 @@
+name: brain
+title: Brain Memory
+repo: https://github.com/omelas-tech/brain
+sha: 9edde6c4b081f7c4014c75c999f47b76d3f06c49
+subdir: integrations/hermes/plugins/memory/brain
+version: "1.2.1"
+description: "Local Markdown memory, one store per Hermes profile, optionally shared with Claude Code, Codex, OpenCode and OpenClaw: recall before each turn by keywords (BM25), strength that fades or grows with use, and linked memories, plus tools to recall, store and reinforce. No API key. Disclosure — runs the separately installed, unpinned brain CLI (npm install -g brain-memory@0.13.0, Node.js) as a subprocess, passing Brain settings, proxy settings and SSH agent access; an ambient BRAIN_DIR can be shared by profiles; reads and writes HERMES_HOME/brain by default, or ~/.brain (shared with other AI tools and profiles) or BRAIN_DIR if the user chooses that, and profiles that used a version before 1.2.0 keep ~/.brain; adds pinned and recalled memories to the model's context; stores a session entry (session ID, times, topic words extracted from user messages, memory IDs) and a copy of each entry added to MEMORY.md / USER.md, which stays if the original is removed; cron jobs and subagents write only through explicit tool calls. It does not separate people: anyone who can message the agent shares the same store. Nothing leaves the machine through the CLI unless sync_on_memorize is on or the model asks for sync, and then only to the Brain Cloud account or Git remote the user set up."
+maintainer: omelas-tech
+tier: community
+category: memory
+requires_hermes: ">=0.18.0"
+docs_url: https://github.com/omelas-tech/brain/tree/main/integrations/hermes
+platforms: [linux, macos]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -41,6 +41,15 @@ def _fresh_prompt_cache_misses(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_network_probe_tables(monkeypatch):
+    """Turns share one probe per hop and count reconnects per hop for the whole process; a check or a
+    release window left by one test must not answer or stagger the next test's wait on the same hop."""
+    from agent import turn_recovery_autorecover
+    monkeypatch.setattr(turn_recovery_autorecover, "_PROBES", {})
+    monkeypatch.setattr(turn_recovery_autorecover, "_RELEASES", {})
+
+
+@pytest.fixture(autouse=True)
 def _fast_retry_backoff(request, monkeypatch):
     """Short-circuit retry backoff for all tests in this directory.
 
@@ -68,6 +77,9 @@ def fake_pool_store(monkeypatch):
     def _read(provider=None):
         return dict(store) if provider is None else list(store.get(provider, []))
 
+    monkeypatch.setattr("agent.credential_pool.pool.write_credential_pool", _write)
+    monkeypatch.setattr("agent.credential_pool.pool.read_credential_pool", _read)
+    monkeypatch.setattr("agent.credential_pool.seeding.read_credential_pool", _read)
+    monkeypatch.setattr("agent.credential_pool.providers.read_credential_pool", _read)
     monkeypatch.setattr("agent.credential_pool.write_credential_pool", _write)
-    monkeypatch.setattr("agent.credential_pool.read_credential_pool", _read)
     return store

@@ -1,6 +1,6 @@
 # hermes_cli/ + cli.py — CLI, slash commands, config, skins, updater, profiles
 
-Applies on top of the root `AGENTS.md`. Long-form: `website/docs/developer-guide/cli-internals.md`.
+Applies on top of the root `AGENTS.md`. Long-form: `apps/docs/content/en/developer-guide/cli-internals.md`.
 
 ## CLI architecture
 
@@ -35,7 +35,14 @@ Rules: all interactive menu-pickers use curses (`hermes_cli/curses_ui.py`; examp
 `hermes_cli/tools_config.py`). Never emit `\033[K` (ANSI erase-to-EOL) in spinner/display code —
 it leaks as literal `?[K` under prompt_toolkit's `patch_stdout`; space-pad instead:
 `f"\r{line}{' ' * pad}"`. Wrapper CLIs extend via the protected hooks in `cli_tui_mixin.py`
-(`website/docs/developer-guide/extending-the-cli.md`), not by overriding `run()`.
+(`apps/docs/content/en/developer-guide/extending-the-cli.md`), not by overriding `run()`.
+
+## Webapp startup and Cloud sign-in
+
+**Warm-pool claims bypass interactive sign-in and do not rerun `web_server_app.http_lifespan`.**
+When adding owner-dependent work to either path, share it with `gateway/pool_claim/apply.py`.
+Verify the effect before opening a page that could trigger it (e.g. Machines). See
+`gateway/AGENTS.md` § Gateway lifecycle and `tests/gateway/test_pool_claim_lifecycle.py`.
 
 ## Slash command registry (`hermes_cli/commands.py`)
 
@@ -121,13 +128,13 @@ from `default`). Built-ins in `_BUILTIN_SKINS`: `default`, `ares`, `mono`, `slat
 (banner border/title/accent/dim/text, response_border), `spinner.*` (waiting/thinking faces,
 thinking_verbs, wings), `tool_prefix`, `tool_emojis`, `branding.*` (agent_name, welcome,
 response_label, prompt_symbol). Consumers: `banner.py`, `display.py`, `cli.py`. Key-by-key table
-and YAML template: `website/docs/user-guide/features/skins.md`.
+and YAML template: `apps/docs/content/en/user-guide/features/skins.md`.
 
 ## Update pipeline (`hermes update`)
 
 Transactional, `plan → snapshot → apply → restart-per-kind → verify → report`; every stage guards a
 real field failure (fleet campaign #91277), and a PR that weakens a stage answers for that class.
-The stage-by-stage contract: `website/docs/developer-guide/cli-internals.md` § Update pipeline.
+The stage-by-stage contract: `apps/docs/content/en/developer-guide/cli-internals.md` § Update pipeline.
 
 - Snapshots cover EVERY profile with one identical file set (never partial or tiered); they are
   file-loss recovery, `--backup` owns rollback.

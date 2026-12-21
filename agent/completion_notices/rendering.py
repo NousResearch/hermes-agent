@@ -13,6 +13,7 @@ from agent.conversation_compression_scaffolding import HOOK_WAKE_PREFIX
 
 from agent.error_classifier_missing_model import names_missing_model
 from agent.subagents import config as delegate_tool_config
+from agent.subagents.review import review_held, review_lines
 
 _DONE = ("completed", "success")
 _REASON_STATUS = {"lost": "marked lost because the process backend disappeared"}
@@ -313,12 +314,13 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
         idx, r_truncated = r.get("task_index", 0), _is_truncated(r)
         r_status, r_summary, r_error = r.get("status", "?"), r.get("summary"), r.get("error")
         r_goal = goals[idx] if idx < len(goals) else r.get("goal", "")
-        icon = "⚠" if r_truncated else ("✓" if r_status in _DONE else "✗")
+        icon = "⚠" if r_truncated or review_held(r) else ("✓" if r_status in _DONE else "✗")
         header = (f"--- {icon} TASK {idx + 1}/{n}" + (f": {r_goal}" if r_goal else "") + f"  (status={r_status}"
+                  + (f", review={r['review'].get('verdict')}" if isinstance(r.get("review"), dict) else "")
                   + (f", api_calls={r['api_calls']}" if r.get("api_calls") else "")
                   + (f", {r['duration_seconds']}s" if r.get("duration_seconds") is not None else "")
                   + (", TRUNCATED: hit max_iterations — work may be incomplete" if r_truncated else ""))
-        lines += ["", header + ") ---"]
+        lines += ["", header + ") ---", *review_lines(r)]
         if r_status in _DONE and r_summary:
             if r_truncated:
                 lines.append(_TRUNCATED_SUMMARY_NOTE)
@@ -396,6 +398,10 @@ def _format_async_delegation(evt: dict) -> str:
     return "\n".join(lines)
 
 
+# A finished reviewer's title names its verdict: "Completed" alone reads as an approval.
+_REVIEW_LABELS = {"approve": "Approved", "request_changes": "Changes Requested", "needs_review": "Needs Review"}
+
+
 def async_delegation_display_text(evt: dict) -> str:
     """Compact UI title; the separate model notification retains all task evidence."""
     raw_results = evt.get("results")
@@ -408,7 +414,8 @@ def async_delegation_display_text(evt: dict) -> str:
                      "unknown": "Unknown", "rejected": "Failed"}
     for result in results:
         status = result.get("status") or ("failed" if result.get("error") else "completed")
-        label = ("Incomplete" if _is_truncated(result) else "Completed") if status in _DONE else (
+        label = ("Incomplete" if _is_truncated(result) else _REVIEW_LABELS.get(
+            (result.get("review") or {}).get("verdict"), "Completed")) if status in _DONE else (
             status_labels.get(status, "Incomplete"))
         labels.append(label)
         index = result.get("task_index", 0)

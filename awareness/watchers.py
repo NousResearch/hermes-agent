@@ -79,12 +79,17 @@ class WatcherDefinition:
     # newer than ``CATCH_UP`` are queued (``awareness.filters.caught_up``).
     item_time: tuple[Path, ...] = ()
     # A feed bounded to the window (Calendar's ``timeMax``) never lists an event moved past it, so a
-    # meeting postponed out of the window would go unseen. With a cursor, this second listing reads the
-    # items changed since it that now lie past the window (same ``items`` path and paging), oldest change
-    # first (``moved_out_stamp`` ascending, so an unfinished listing resumes from its last stamp); they
-    # are only candidates, queued when they moved out of the window (``filters.calendar_moved_out``).
+    # meeting postponed out of the window would go unseen. Once the account has a cursor, this second
+    # listing reads the items changed since its own cursor that now lie past the window (same ``items``
+    # path and paging). It keeps its own cursor and, when a tick's pages run out, its own page token
+    # with its query frozen (``awareness.pull._moved_out``); its items are only candidates, queued when
+    # they moved out of the window (``filters.calendar_moved_out``).
     moved_out_feed: Optional[Call] = None
-    moved_out_stamp: Path = ()
+    # The window rolls forward each tick, and an event nobody edits never reaches an ``updatedMin``
+    # feed: this listing reads the slice that entered the window since the last one (``{from}`` to
+    # ``{horizon}``), only to note where those events are (no row, nothing told), so a later move of
+    # one out of the window says where it was. Resumable like ``moved_out_feed``.
+    window_slice_feed: Optional[Call] = None
 
 
 # How much of a mail's own text its summary keeps (``awareness.pull.body_excerpt``).
@@ -138,13 +143,18 @@ DEFINITIONS: Mapping[str, WatcherDefinition] = MappingProxyType({
         next_page=("nextPageToken",), page_arg="pageToken",
         cursor_from=CursorFrom.tick_start,
         window_days=14,
-        # Changed since the cursor and ending past the window: unexpanded (a recurring series is one
-        # item, a moved occurrence its own exception item with the occurrence's id), so the listing is
-        # as long as the edits, never every future occurrence of every series.
+        # Changed since its cursor and ending past the window: unexpanded (a recurring series is one
+        # item, carrying ``recurrence``; a moved occurrence is its own exception item with the
+        # occurrence's id and ``recurringEventId``), so the listing is as long as the edits, never
+        # every future occurrence of every series.
         moved_out_feed=Call("GOOGLECALENDAR_EVENTS_LIST", {
             "calendarId": "primary", "updatedMin": "{cursor}", "timeMin": "{horizon}",
-            "singleEvents": False, "orderBy": "updated", "maxResults": 100}),
-        moved_out_stamp=("updated",),
+            "singleEvents": False, "maxResults": 100}),
+        # Starting in [from, horizon): occurrences expanded (each is what a later move is judged by),
+        # bounded by the slice the window rolled over since the last tick.
+        window_slice_feed=Call("GOOGLECALENDAR_EVENTS_LIST", {
+            "calendarId": "primary", "timeMin": "{from}", "timeMax": "{horizon}",
+            "singleEvents": True, "maxResults": 100}),
         item_time=(("updated",),),
         # One row per revision: a later edit of the same event is a new change.
         item_id=((("id",),), (("updated",),)),

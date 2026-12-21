@@ -34,6 +34,12 @@ class TickContext:
     now: datetime
     window_days: int
     cursor: Optional[str]
+    # The window's end exactly as the listing asked for it (a whole second, frozen with a resumed query),
+    # so what the request bounded and what the filter judges never differ; None: ``now + window_days``.
+    horizon: Optional[datetime] = None
+
+    def window_end(self) -> datetime:
+        return self.horizon if self.horizon is not None else self.now + timedelta(days=self.window_days)
 
 
 def _headers(item: Mapping[str, Any]) -> dict[str, str]:
@@ -93,7 +99,7 @@ def _calendar(item: Mapping[str, Any], ctx: TickContext) -> Optional[str]:
     if times is None:
         return None
     start, end = times
-    if start > ctx.now + timedelta(days=ctx.window_days) or end < ctx.now:
+    if start >= ctx.window_end() or end < ctx.now:
         return None
     return "event_cancelled" if item.get("status") == "cancelled" else "event"
 
@@ -107,7 +113,7 @@ def calendar_moved_out(item: Mapping[str, Any], ctx: TickContext) -> Optional[st
     times = _calendar_times(item, ctx)
     if times is None or item.get("status") == "cancelled":
         return None
-    horizon = ctx.now + timedelta(days=ctx.window_days)
+    horizon = ctx.window_end()
     return horizon.isoformat() if times[0] >= horizon else None
 
 

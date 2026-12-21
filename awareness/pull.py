@@ -7,16 +7,17 @@ cursor in one transaction, so a failed tick never skips changes.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import re
 import time
-from itertools import pairwise
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from awareness.accounts import AccountGone, confirm_addressed, readable
+from awareness.calendar_listings import SideRead, frozen_horizon, moved_out_changes, read_side_listings
 from awareness.consent import WatchAccount
 from awareness.filters import CATCH_UP, FILTERS, TickContext, automated_mail, calendar_moved_out, caught_up
 from awareness.people_signals import sent_from_watcher
@@ -302,7 +303,12 @@ def event_revision(item: Mapping[str, Any], item_id: Optional[str], moved_out_of
     if not isinstance(event_id, str) or not event_id:
         return None
     start = path_get(item, ("start", "dateTime")) or path_get(item, ("start", "date"))
+    original = path_get(item, ("originalStartTime", "dateTime")) or path_get(item, ("originalStartTime", "date"))
+    series = item.get("recurringEventId")
     return EventRevision(event_id=event_id, start=start if isinstance(start, str) else "",
+                         series=series if isinstance(series, str) else "",
+                         recurring=bool(item.get("recurrence")) and not series,
+                         original_start=original if isinstance(original, str) else "",
                          updated=str(item.get("updated") or ""), cancelled=item.get("status") == "cancelled",
                          item_id=item_id, moved_out_of=moved_out_of if item_id else "")
 
@@ -470,69 +476,20 @@ def _highest(stamps: list[Optional[str]]) -> Optional[str]:
     return max(present, key=_as_number) if present else None
 
 
-def _when(stamp: str) -> Optional[datetime]:
-    try:
-        parsed = datetime.fromisoformat(stamp)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
-
-
-@dataclass(frozen=True)
-class _MovedOut:
-    """The moved-out listing of one tick (``WatcherDefinition.moved_out_feed``): its items not already
-    in the window's listing, and the cursor it allows (None: no limit, it was read to the end)."""
-
-    items: list[Mapping[str, Any]]
-    limit: Optional[str] = None
-
-
-def _moved_out(reader: _Reader, definition: WatcherDefinition, account: str, values: Mapping[str, Optional[str]],
-               listed: set[str]) -> _MovedOut:
-    """Read the items changed since the cursor that now lie past the window. Only with a cursor: the
-    first tick reads the window alone (``updatedMin`` would be dropped and the listing unbounded). A
-    listing cut by the page or detail budget limits the cursor to its last stamp read in full when its
-    stamps came in ascending order (the request's ``orderBy``), else to the cursor itself: what was not
-    read is read on a later tick, never skipped."""
-    cursor = values.get("cursor")
-    if definition.moved_out_feed is None or not cursor:
-        return _MovedOut([])
-    listing = _fetch(reader, definition.moved_out_feed, definition.items, definition, values, scoped=True)
-    items, handled = _with_details(reader, definition, account, listing.items, values)
-    items = items[:handled]
-    fresh = [item for item in items if item_key(definition, item) not in listed]
-    if listing.complete and handled == len(listing.items):
-        return _MovedOut(fresh)
-    read = [_when(str(path_get(item, definition.moved_out_stamp) or "")) for item in items]
-    stamps = [s for s in read if s is not None]
-    ascending = len(stamps) == len(read) and all(a <= b for a, b in pairwise(stamps))
-    floor = _when(cursor)
-    if not (ascending and stamps and floor is not None and stamps[-1] > floor):
-        return _MovedOut(fresh, cursor)
-    # Inclusive (``updatedMin``): the items at the last stamp are read again, and deduplicated.
-    return _MovedOut(fresh, stamps[-1].isoformat())
-
-
-def _moved_out_candidates(definition: WatcherDefinition, beyond: list[Mapping[str, Any]], ctx: TickContext,
-                          changes: dict[str, Change], moved_out: dict[str, str]) -> list[Mapping[str, Any]]:
-    """Add the moved-out listing's candidates to ``changes``/``moved_out`` and return them. Past the
-    window only a move out of it may be queued (judged where the rows commit); anything else there (a
-    series' master, an event never upcoming) is dropped and counted as filtered."""
-    candidates = []
-    for item in beyond:
-        item_id = item_key(definition, item)
-        if item_id and item_id not in changes and (out := calendar_moved_out(item, ctx)):
-            changes[item_id] = Change(app=definition.app, item_id=item_id, kind="event", summary=summarize(definition, item))
-            moved_out[item_id] = out
-            candidates.append(item)
-    return candidates
-
-
-def _earlier(cursor: Optional[str], limit: Optional[str]) -> Optional[str]:
-    if limit is None or cursor is None:
-        return cursor if limit is None else limit
-    a, b = _when(cursor), _when(limit)
-    return limit if a is None or b is None or b < a else cursor
+def _side_reader(reader: _Reader, definition: WatcherDefinition, account: str) -> SideRead:
+    """How a side listing reads (``awareness.calendar_listings``): the feed's own paging and detail
+    budget; a failed read is None (logged there), so it never blocks the window feed."""
+    def read(call: Call, values: dict[str, Any], page: Optional[str]):
+        try:
+            listing = _fetch(reader, call, definition.items, definition, values, scoped=True, page=page)
+            items, handled = _with_details(reader, definition, account, listing.items, values)
+        except WatcherBroken as exc:
+            logger.info("Watcher %s: a side listing failed: %s", account, exc)
+            return None
+        if handled < len(listing.items):  # cut by the detail budget: this tick's pages again
+            return items[:handled], False, page
+        return items, listing.complete, listing.next_page
+    return read
 
 
 def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> TickResult:
@@ -559,13 +516,17 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
         listing = _fetch(reader, definition.feed, definition.items, definition, query_values, scoped=True,
                          page=first_page)
     items, handled = _with_details(reader, definition, account.key, listing.items, values)
-    beyond = _moved_out(reader, definition, account.key, values,
-                        {key for key in (item_key(definition, item) for item in items) if key})
+    side = read_side_listings(definition, _side_reader(reader, definition, account.key), account.key, cursor,
+                              started, values)
+    window_keys = {key for key in (item_key(definition, item) for item in items) if key}
+    beyond = dataclasses.replace(side.moved_out, items=[
+        item for item in side.moved_out.items if item_key(definition, item) not in window_keys])
     if definition.app == "gmail":
         sent_from_watcher(items, started)  # the user's own mail is never queued, but says who matters
     complete = listing.complete and handled == len(listing.items)
     rule = FILTERS[definition.app]
-    ctx = TickContext(now=started, window_days=definition.window_days, cursor=cursor)
+    ctx = TickContext(now=started, window_days=definition.window_days, cursor=cursor,
+                      horizon=frozen_horizon(values) if definition.window_days else None)
     # The first tick of a new watch is a baseline: its cursor is the watermark at the newest existing
     # item, and of what already exists only the last CATCH_UP is new; older mail never wakes anyone.
     # The cutoff rides in the saved backlog, so a first scan longer than one tick keeps it to the end.
@@ -585,9 +546,15 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
             kind, moved_out[item_id] = "event", out
         if item_id and kind:
             changes[item_id] = Change(app=definition.app, item_id=item_id, kind=kind, summary=summarize(definition, item))
-    noted = [*items, *_moved_out_candidates(definition, beyond.items, ctx, changes, moved_out)]
+    noted = [*items, *moved_out_changes(
+        definition, beyond, cursor, lambda item: item_key(definition, item),
+        lambda item, kind: Change(app=definition.app, item_id=str(item_key(definition, item)), kind=kind,
+                                  summary=summarize(definition, item)), changes, moved_out)]
+    listed = {key for key in (item_key(definition, item) for item in noted) if key}
     # Every listed event is noted, queued or not (filtered, the first baseline's older ones), so a later
-    # move can say where it was; commit_tick judges stale revisions and moves in its transaction.
+    # move can say where it was; commit_tick judges stale revisions and moves in its transaction. The
+    # slice the window rolled over comes last and only seeds events never seen (no row; a change of one
+    # is judged when the window feed reads it, never taken over by the slice's look at it).
     revisions: list[EventRevision] = []
     if definition.app == "googlecalendar":
         for item in noted:
@@ -595,6 +562,9 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
             if (revision := event_revision(item, item_id if item_id in changes else None,
                                            moved_out.get(item_id or "", ""))) is not None:
                 revisions.append(revision)
+        revisions += [dataclasses.replace(revision, seed_only=True) for item in side.window_slice.items
+                      if item_key(definition, item) not in listed
+                      and (revision := event_revision(item, None)) is not None]
     high = _highest([backlog.high if backlog else None, *(str(i.get("_stamp") or "") for i in listing.items)])
     resume: Optional[_Backlog] = None
     if start_response is not None:
@@ -613,19 +583,19 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
         new_cursor, resume = cursor, _Backlog(page=page, values=dict(values), high=high, low=low, stalled=stalled)
     else:
         new_cursor = _partial_cursor(definition, listing.items, handled, cursor)
-    new_cursor = _earlier(new_cursor, beyond.limit)
     check_run()
-    queued = commit_tick(account.key, list(changes.values()), new_cursor, event_revisions=revisions)
-    # A moved-out candidate counts as kept only when its row exists (commit_tick drops one that never
-    # was upcoming); everything else seen and not changed was filtered.
+    dropped: set[str] = set()
+    queued = commit_tick(account.key, list(changes.values()), new_cursor, event_revisions=revisions, dropped=dropped)
+    # Filtered: everything the window and moved-out listings read that is no change, or a change the
+    # commit judged stale or never upcoming (the slice's notes are not changes and are not counted).
     seen = len(items) + len(beyond.items)
-    kept = len(changes) - len(moved_out) + len(known_item_ids(account.key, list(moved_out)))
-    filtered = seen - kept
+    filtered = seen - (len(changes) - len(dropped))
     # Saved only after the items are committed: a crash in between re-reads them, never skips them.
     if resume is not None:
         resume.save(account.key)
     elif backlog is not None:
         delete_state(resume_key(account.key))
+    side.save(account.key)
     record_event("tick", account=account.key, items=seen, filtered=filtered)
     if automated:  # clear machine mail sorted without a model call: counts among the items sorted
         record_event(EVENT_SORTED_IN_CODE, account=account.key, items=automated)

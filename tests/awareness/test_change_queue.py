@@ -15,6 +15,25 @@ def _mail(item_id: str) -> Change:
     return Change(app="gmail", item_id=item_id, kind="email", summary={"subject": f"hello {item_id}"})
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_rekey_keeps_calendar_starts_and_series_together(existing):
+    old, new = "googlecalendar/work", "googlecalendar@conn_1"
+    starts, series = queue.event_starts_key, queue.event_series_key
+    queue.write_state(starts(old), '{"slot":"2027-01-03"}')
+    queue.write_state(series(old), '{"slot":["weekly","2027-01-03"]}')
+    if existing:
+        queue.write_state(starts(new), '{"slot":"2027-02-04"}')  # older format without series
+    queue.rekey_account(old, new)
+    queue.rekey_account(old, new)  # interrupted migration replay
+    assert queue.read_state(starts(old)) is None and queue.read_state(series(old)) is None
+    if existing:
+        assert queue.read_state(starts(new))[0] == '{"slot":"2027-02-04"}'
+        assert queue.read_state(series(new)) is None
+    else:
+        assert queue.read_state(starts(new))[0] == '{"slot":"2027-01-03"}'
+        assert queue.read_state(series(new))[0] == '{"slot":["weekly","2027-01-03"]}'
+
+
 def test_insert_is_idempotent_per_account_and_item():
     assert commit_tick("gmail/work", [_mail("m1"), _mail("m2")], "100") == 2
     # The next tick re-reads m2 (overlapping pages) and finds m3.

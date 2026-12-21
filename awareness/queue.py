@@ -16,7 +16,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
 from enum import Enum
 from pathlib import Path
@@ -41,6 +41,7 @@ __all__ = [
     "count_changes_since",
     "delete_state",
     "drain_changes",
+    "event_series_key",
     "events_since",
     "has_rows_in_flight",
     "hold_untriaged",
@@ -49,6 +50,7 @@ __all__ = [
     "latest_of_app",
     "list_changes",
     "list_in_states",
+    "moved_out_key",
     "prune",
     "read_cursor",
     "read_state",
@@ -61,6 +63,7 @@ __all__ = [
     "set_states",
     "take_for_triage",
     "transaction",
+    "window_slice_key",
     "write_state",
 ]
 
@@ -330,25 +333,46 @@ def event_starts_key(account: str) -> str:
     return f"event_starts:{account}"
 
 
-# An event as last seen: (start, revision ``updated``, cancelled). A cancelled event is kept (at its
-# start, for pruning) so an edit from before the cancellation, delivered late, is still known as older.
+# An event as last seen: (start, revision ``updated``, cancelled), stored as a JSON list of those three
+# (the format every version reads). A cancelled event is kept (at its start, for pruning) so an edit
+# from before the cancellation, delivered late, is still known as older.
 EventStart = tuple[str, str, bool]
+# An occurrence of a series as last seen: (its ``recurringEventId``, its ``originalStartTime``), the
+# provider's provenance (never parsed from an id), stored beside the starts (``event_series_key``) so the
+# starts keep the format earlier versions read.
+Occurrence = tuple[str, str]
 
 
-def _load_starts(raw: Optional[str]) -> dict[str, EventStart]:
+def event_series_key(account: str) -> str:
+    """The awareness_state key of which series each saved occurrence belongs to, and its original slot."""
+    return f"event_series:{account}"
+
+
+def _load_starts(raw: Optional[str], series_raw: Optional[str] = None
+                 ) -> tuple[dict[str, EventStart], dict[str, Occurrence]]:
+    """The saved starts (a start alone, or a list of two or three fields; a fourth, the series, as one
+    development build wrote) and the saved occurrences."""
+    known: dict[str, EventStart] = {}
+    occurrences: dict[str, Occurrence] = {}
+    for event_id, value in _json_dict(raw).items():
+        if isinstance(value, str) and value:  # the first format: a start alone
+            known[str(event_id)] = (value, "", False)
+        elif isinstance(value, list) and len(value) in (2, 3, 4) and isinstance(value[0], str) and value[0]:
+            known[str(event_id)] = (value[0], str(value[1] or ""), bool(value[2]) if len(value) >= 3 else False)
+            if len(value) == 4 and isinstance(value[3], str) and value[3]:
+                occurrences[str(event_id)] = (value[3], "")
+    for event_id, value in _json_dict(series_raw).items():
+        if isinstance(value, list) and len(value) == 2 and isinstance(value[0], str) and value[0]:
+            occurrences[str(event_id)] = (value[0], str(value[1] or ""))
+    return known, occurrences
+
+
+def _json_dict(raw: Optional[str]) -> dict:
     try:
         data = json.loads(raw) if raw else {}
     except (TypeError, ValueError):
         return {}
-    if not isinstance(data, dict):
-        return {}
-    known: dict[str, EventStart] = {}
-    for event_id, value in data.items():
-        if isinstance(value, str) and value:  # the first format: a start alone
-            known[str(event_id)] = (value, "", False)
-        elif isinstance(value, list) and len(value) in (2, 3) and isinstance(value[0], str) and value[0]:
-            known[str(event_id)] = (value[0], str(value[1] or ""), bool(value[2]) if len(value) == 3 else False)
-    return known
+    return data if isinstance(data, dict) else {}
 
 
 def revision_newer(updated: str, than: str) -> bool:
@@ -377,41 +401,154 @@ class EventRevision:
     # Set (the filter window's end, ISO) on a revision whose new start is past the window: its row is
     # inserted only when it moved an event last seen starting before then (``filters.calendar_moved_out``).
     moved_out_of: str = ""
+    # An occurrence's ``recurringEventId``; ``recurring``: the item is a series itself (it carries a
+    # recurrence, no ``recurringEventId``), whose start is its first occurrence's.
+    series: str = ""
+    recurring: bool = False
+    # An occurrence's ``originalStartTime``: where the series put it. Used as where a moved-out
+    # occurrence was only when Hermes never saw it (the provider's own record, never a guess), and to
+    # tell a regular occurrence (at its slot) from an exception (moved on its own).
+    original_start: str = ""
+    # Only a first sighting (the rolling window's slice): saved for an event Hermes never saw, never
+    # over what it last saw, and never judged (a change is judged when the change feed reads it).
+    seed_only: bool = False
 
 
-def _judge_revisions(known: dict[str, EventStart], revisions: Sequence[EventRevision]
-                     ) -> tuple[dict[str, str], set[str]]:
-    """Inside the committing transaction, against the account's events as last committed (``known``,
-    updated in place, in order): the earlier start of each queued revision that moved an event Hermes had
-    seen at another start, by item key, and the item keys of revisions older than one already seen
-    (never queued: the calendar has moved past them). The same revision again is neither stale nor a
-    move, and never takes back the move an earlier copy of it in the same run already found."""
-    moves: dict[str, str] = {}
-    stale: set[str] = set()
+def _series_moved_out(known: Mapping[str, EventStart], occurrences: Mapping[str, Occurrence],
+                      revision: EventRevision, now_iso: str, exceptions: frozenset[str] = frozenset()
+                      ) -> tuple[Optional[str], list[str]]:
+    """For a series revision whose first start is past the window, judged against the starts saved
+    before this run (so its old occurrences' cancellations listed earlier in the run change nothing):
+    the earliest start of its regular occurrences that were upcoming inside that window, and their ids
+    (no longer there: forgotten). A regular occurrence is one of this series (its own
+    ``recurringEventId``) still at its original slot; an exception (moved on its own, e.g. pulled into
+    the window from past it) is no evidence and is kept, as is one this run makes an exception
+    (``exceptions``, :func:`_fresh_exceptions`). (None, []) when there is none."""
+    now, horizon = datetime.fromisoformat(now_iso), datetime.fromisoformat(revision.moved_out_of)
+    regular: list[tuple[datetime, str]] = []
+    for event_id, (series, original) in occurrences.items():
+        saved = known.get(event_id)
+        if series != revision.event_id or saved is None or saved[2] or event_id in exceptions:
+            continue
+        when = _as_time(saved[0], now.tzinfo)
+        slot = _as_time(original, now.tzinfo) if original else when
+        if when is not None and slot == when and now <= when <= horizon:
+            regular.append((when, event_id))
+    if not regular:
+        return None, []
+    return known[min(regular)[1]][0], [event_id for _when, event_id in regular]
+
+
+def _fresh_exceptions(known: Mapping[str, EventStart], revisions: Sequence[EventRevision]) -> frozenset[str]:
+    """The occurrences this run leaves as exceptions (start off their ``originalStartTime``), whatever
+    the order their revisions and their series' come in: each occurrence's latest revision in the run
+    that is not older than the one it holds (saved, or earlier in the run), as the judging's stale
+    guard has it. A seed-only look and a cancellation never make one."""
+    latest: dict[str, tuple[str, bool]] = {}
     for revision in revisions:
+        if revision.seed_only or not revision.series:
+            continue
+        held = latest[revision.event_id][0] if revision.event_id in latest else \
+            (known[revision.event_id][1] if revision.event_id in known else "")
+        if held and revision.updated != held and not revision_newer(revision.updated, held):
+            continue  # older than what it holds: never its state
+        start, original = _as_time(revision.start, UTC), _as_time(revision.original_start, UTC)
+        latest[revision.event_id] = (revision.updated, not revision.cancelled and start is not None
+                                     and original is not None and start != original)
+    return frozenset(event_id for event_id, (_updated, exception) in latest.items() if exception)
+
+
+def _prior_start(before: Optional[EventStart], revision: EventRevision) -> str:
+    """Where the event was: its last seen start, or, for an occurrence moved past the window that
+    Hermes never saw, its ``originalStartTime``; "" when neither (a cancelled one has no move)."""
+    if before is not None:
+        return before[0] if not before[2] and revision.start else ""
+    return revision.original_start if revision.series and revision.moved_out_of and revision.start else ""
+
+
+@dataclass
+class _Judged:
+    """What judging a run's revisions found: the earlier start of each move by item key, the item keys
+    not to queue (stale, or a moved series' own cancelled occurrences), and the series so moved."""
+
+    moves: dict[str, str]
+    skip: set[str]
+    moved_series: set[str]
+
+
+def _judge_revisions(known: dict[str, EventStart], occurrences: dict[str, Occurrence],
+                     revisions: Sequence[EventRevision], now_iso: str) -> _Judged:
+    """Inside the committing transaction, against the account's events as last committed (``known`` and
+    ``occurrences``, updated in place, in order): the earlier start of each queued revision that moved
+    an event Hermes had seen at another start, by item key, and the item keys of revisions older than
+    one already seen (never queued: the calendar has moved past them). The same revision again is
+    neither stale nor a move, and never takes back the move an earlier copy of it in the same run
+    already found. A series moved past the window moves from its earliest saved regular occurrence,
+    judged against the starts as saved before this run; that series' old occurrences cancelled in the
+    same run are that one move, not rows of their own. A seed-only revision only fills in an event
+    never seen."""
+    before_run, occurrences_before_run = dict(known), dict(occurrences)
+    fresh = _fresh_exceptions(before_run, revisions)
+    judged = _Judged({}, set(), set())
+    gone: set[str] = set()  # a moved series' regular occurrences
+    for revision in revisions:
+        if revision.seed_only:
+            if revision.event_id not in known and revision.start:
+                _note(known, occurrences, revision)
+            continue
         before = known.get(revision.event_id)
         if before is not None and before[1] and revision.updated != before[1] \
                 and not revision_newer(revision.updated, before[1]):
             if revision.item_id:
-                stale.add(revision.item_id)  # an older revision delivered late
+                judged.skip.add(revision.item_id)  # an older revision delivered late
             continue
-        if (revision.item_id and before is not None and before[0] and not before[2] and revision.start
-                and revision.start != before[0] and not revision.cancelled and revision.updated != before[1]):
-            moves.setdefault(revision.item_id, before[0])
-        if not revision.start:
-            known.pop(revision.event_id, None)  # nothing to keep it by
-        else:
-            known[revision.event_id] = (revision.start, revision.updated, revision.cancelled)
-    return moves, stale
+        if revision.item_id and revision.recurring and revision.moved_out_of and not revision.cancelled \
+                and revision.item_id not in judged.moves:
+            first, regular = _series_moved_out(before_run, occurrences_before_run, revision, now_iso, fresh)
+            if first:
+                judged.moves[revision.item_id] = first
+                judged.moved_series.add(revision.event_id)
+                gone.update(regular)  # dropped at the end of the run: a late revision still meets its saved one
+        elif revision.item_id and (prior := _prior_start(before, revision)) and revision.start != prior \
+                and not revision.cancelled and (before is None or revision.updated != before[1]):
+            judged.moves.setdefault(revision.item_id, prior)
+        _note(known, occurrences, revision)
+    for event_id in gone:  # a cancellation listed before the series kept it as cancelled: gone too
+        known.pop(event_id, None)
+        occurrences.pop(event_id, None)
+    judged.skip |= {r.item_id for r in revisions if r.item_id and r.cancelled and (
+        r.event_id in gone or (r.series in judged.moved_series and not _exception(occurrences_before_run, before_run, r)))}
+    return judged
 
 
-def _save_starts(conn: sqlite3.Connection, account: str, known: Mapping[str, EventStart], now_iso: str) -> None:
-    """Upcoming events only (a day of slack), at most ``EVENT_STARTS_KEEP`` (the soonest)."""
+def _exception(occurrences: Mapping[str, Occurrence], known: Mapping[str, EventStart], revision: EventRevision) -> bool:
+    """Whether the occurrence was, as last saved, an exception (its start off its original slot)."""
+    saved, occurrence = known.get(revision.event_id), occurrences.get(revision.event_id)
+    if saved is None or occurrence is None or not occurrence[1]:
+        return False
+    return _as_time(saved[0], UTC) != _as_time(occurrence[1], UTC)
+
+
+def _note(known: dict[str, EventStart], occurrences: dict[str, Occurrence], revision: EventRevision) -> None:
+    if not revision.start:
+        known.pop(revision.event_id, None)  # nothing to keep it by
+        return
+    known[revision.event_id] = (revision.start, revision.updated, revision.cancelled)
+    if revision.series:
+        occurrences[revision.event_id] = (revision.series, revision.original_start)
+
+
+def _save_starts(conn: sqlite3.Connection, account: str, known: Mapping[str, EventStart],
+                 occurrences: Mapping[str, Occurrence], now_iso: str) -> None:
+    """Upcoming events only (a day of slack), at most ``EVENT_STARTS_KEEP`` (the soonest), each as the
+    three-field list every version reads; the kept occurrences' series beside them."""
     horizon = _day_before(now_iso)
-    kept = sorted(((k, v) for k, v in known.items() if _start_after(v[0], horizon)), key=lambda kv: (kv[1][0], kv[0]))
-    value = json.dumps({k: list(v) for k, v in kept[:EVENT_STARTS_KEEP]}, sort_keys=True)
-    conn.execute("INSERT OR REPLACE INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)",
-                 (event_starts_key(account), value, now_iso))
+    kept = sorted(((k, v) for k, v in known.items() if _start_after(v[0], horizon)),
+                  key=lambda kv: (kv[1][0], kv[0]))[:EVENT_STARTS_KEEP]
+    series = {k: list(occurrences[k]) for k, _v in kept if k in occurrences}
+    for key, value in ((event_starts_key(account), {k: list(v) for k, v in kept}), (event_series_key(account), series)):
+        conn.execute("INSERT OR REPLACE INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)",
+                     (key, json.dumps(value, sort_keys=True), now_iso))
 
 
 def _was_upcoming(start: Optional[str], horizon_iso: str, now_iso: str) -> bool:
@@ -420,6 +557,14 @@ def _was_upcoming(start: Optional[str], horizon_iso: str, now_iso: str) -> bool:
     if not start or not _start_after(start, _day_before(now_iso)):
         return False
     return not _start_after(start, datetime.fromisoformat(horizon_iso) + timedelta(microseconds=1))
+
+
+def _as_time(start: str, tz: Any) -> Optional[datetime]:
+    try:
+        when = datetime.fromisoformat(start)
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=tz)
 
 
 def _day_before(now_iso: str) -> datetime:
@@ -439,6 +584,18 @@ def _start_after(start: str, horizon: datetime) -> bool:
     return when >= horizon
 
 
+def moved_out_key(account: str) -> str:
+    """The awareness_state key of an account's listing past the window (``awareness.pull._moved_out``):
+    its own cursor and, while unfinished, its page token and frozen query."""
+    return f"moved_out:{account}"
+
+
+def window_slice_key(account: str) -> str:
+    """The awareness_state key of the account's rolling-window slice listing (where the window's end
+    was last read to, and, while unfinished, its page token and frozen query)."""
+    return f"window_slice:{account}"
+
+
 def resume_key(account: str) -> str:
     """The awareness_state key of an account's unfinished backlog (where its next tick resumes)."""
     return f"resume:{account}"
@@ -452,7 +609,7 @@ def read_cursor(account: str) -> Optional[str]:
 
 def commit_tick(account: str, changes: Sequence[Change], cursor: Optional[str], *,
                 source: ChangeSource = ChangeSource.pull,
-                event_revisions: Sequence[EventRevision] = ()) -> int:
+                event_revisions: Sequence[EventRevision] = (), dropped: Optional[set[str]] = None) -> int:
     """Insert ``changes``, judge and note ``event_revisions`` (calendar events as this run saw them,
     queued or not) and then store ``cursor``, in ONE transaction; returns how many were new. A run
     stopped before this leaves all three as they were, so its retry sees the same moves.
@@ -463,23 +620,29 @@ def commit_tick(account: str, changes: Sequence[Change], cursor: Optional[str], 
     stale revision's row is not inserted; a moved one's summary carries ``moved_from``.
 
     An item already queued for this account is skipped (idempotent on ``(account, item_id)``). The
-    cursor is written only after every insert succeeded; ``None`` leaves the stored cursor alone."""
+    cursor is written only after every insert succeeded; ``None`` leaves the stored cursor alone.
+    ``dropped`` (when given) collects the changes judged here not to queue: stale, or past the window
+    without having moved out of it, so a caller counts them as filtered."""
     now = _hermes_now().isoformat()
     added = 0
     with _transaction() as conn:
         moves: dict[str, str] = {}
         stale: set[str] = set()
         if event_revisions:
-            row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (event_starts_key(account),)).fetchone()
-            known = _load_starts(row["value"] if row else None)
-            moves, stale = _judge_revisions(known, event_revisions)
-            _save_starts(conn, account, known, now)
+            saved = {key: row["value"] for key in (event_starts_key(account), event_series_key(account))
+                     if (row := conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone())}
+            known, occurrences = _load_starts(saved.get(event_starts_key(account)), saved.get(event_series_key(account)))
+            judged = _judge_revisions(known, occurrences, event_revisions, now)
+            moves, stale = judged.moves, judged.skip
+            _save_starts(conn, account, known, occurrences, now)
         moved_out = {r.item_id: r.moved_out_of for r in event_revisions if r.item_id and r.moved_out_of}
         for change in changes:
-            if change.item_id in stale:
+            if change.item_id in stale or (change.item_id in moved_out and not _was_upcoming(
+                    moves.get(change.item_id), moved_out[change.item_id], now)):
+                # Stale, or past the window and not moved out of it: as filtered as any distant event.
+                if dropped is not None:
+                    dropped.add(change.item_id)
                 continue
-            if change.item_id in moved_out and not _was_upcoming(moves.get(change.item_id), moved_out[change.item_id], now):
-                continue  # past the window and not moved out of it: as filtered as any distant event
             summary = {k: v for k, v in change.summary.items() if k != "moved_from"} if event_revisions \
                 else dict(change.summary)
             if change.item_id in moves:
@@ -824,8 +987,17 @@ def rekey_account(old: str, new: str) -> None:
         conn.execute("UPDATE OR IGNORE awareness_cursors SET account=? WHERE account=?", (new, old))
         conn.execute("DELETE FROM awareness_cursors WHERE account=?", (old,))
         conn.execute("UPDATE awareness_events SET account=? WHERE account=?", (new, old))
-        conn.execute("UPDATE OR IGNORE awareness_state SET key=? WHERE key=?", (resume_key(new), resume_key(old)))
-        conn.execute("DELETE FROM awareness_state WHERE key=?", (resume_key(old),))
+        # A series index describes one snapshot of starts. Never attach it to a
+        # different snapshot, including a destination saved before indexes existed.
+        moved = conn.execute("UPDATE OR IGNORE awareness_state SET key=? WHERE key=?",
+                             (event_starts_key(new), event_starts_key(old)))
+        if moved.rowcount:
+            conn.execute("DELETE FROM awareness_state WHERE key=?", (event_series_key(new),))
+            conn.execute("UPDATE awareness_state SET key=? WHERE key=?", (event_series_key(new), event_series_key(old)))
+        conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?)", (event_starts_key(old), event_series_key(old)))
+        for key in (resume_key, moved_out_key, window_slice_key):
+            conn.execute("UPDATE OR IGNORE awareness_state SET key=? WHERE key=?", (key(new), key(old)))
+            conn.execute("DELETE FROM awareness_state WHERE key=?", (key(old),))
         for prefix in (_WATCH_SINCE, "checkin_through:"):
             conn.execute("UPDATE OR IGNORE awareness_state SET key=? WHERE key=?", (prefix + new, prefix + old))
             conn.execute("DELETE FROM awareness_state WHERE key=?", (prefix + old,))
@@ -838,13 +1010,14 @@ def retire_account(account: str) -> int:
     with _transaction() as conn:
         cur = conn.execute("DELETE FROM awareness_changes WHERE account=? AND state IN "
                            "('new', 'drained', 'wake', 'digest')", (account,))
-        conn.execute("DELETE FROM awareness_state WHERE key=?", (resume_key(account),))
+        conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?, ?)",
+                     (resume_key(account), moved_out_key(account), window_slice_key(account)))
         # Its place in the feed too: watching it again starts from a fresh baseline, never from where
         # an earlier watch left off (whatever arrived while it was not watched is not the user's to see).
         conn.execute("DELETE FROM awareness_cursors WHERE account=?", (account,))
-        conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?, ?, ?)",
+        conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?, ?, ?, ?)",
                      ("read_ok:" + account, "no_feed:" + account, "checkin_through:" + account,
-                      event_starts_key(account)))
+                      event_starts_key(account), event_series_key(account)))
         # Its evidence too, without deleting the events the day's counts and costs are summed from.
         now = _hermes_now().isoformat()
         conn.execute("INSERT OR REPLACE INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)",

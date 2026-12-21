@@ -34,7 +34,7 @@ import {
   noteRuntimeAlive,
   resetBackgroundPollingGuard as resetRuntimeGoneGuard
 } from './runtime-gone'
-import { $sessions, lineageAliases, ownerLookupSessionRows, sessionOwnerRouteFromRow } from './session'
+import { $sessions, lineageAliases, sessionOwnerRouteFromRow } from './session'
 import { ambientRequestFor, sessionRebindCount } from './session-gone-latch'
 import { sessionOwnerMatchesRoute } from './session-request-router'
 import { runtimeSessionOwner } from './session-runtime-owners'
@@ -496,12 +496,19 @@ function backgroundOwner(runtimeId: string) {
   return runtimeSessionOwner(runtimeId) ?? knownOwnerForSession(runtimeId)
 }
 
-function ownedCompressionTip(stored: string, owner: ReturnType<typeof knownOwnerForSession>) {
-  return ownerLookupSessionRows().find(row => {
-    if (row.id !== stored) {
+function ownedCompressionTip(
+  stored: string,
+  owner: ReturnType<typeof knownOwnerForSession>,
+  rows: ReturnType<typeof sessionsWithHydratedProjects>
+) {
+  return rows.find((row: (typeof rows)[number] & { connection_id?: string | null; profile?: string | null }) => {
+    if (row.id !== stored || (!row._lineage_root_id && !row._lineage_ids?.length)) {
       return false
     }
-    const route = sessionOwnerRouteFromRow(row)
+    if (!row.connection_id) {
+      return sameSessionOwner(owner, row.profile)
+    }
+    const route = sessionOwnerRouteFromRow({ connection_id: row.connection_id, profile: row.profile ?? 'default' })
     return route && sessionOwnerMatchesRoute(owner, route)
   })
 }
@@ -567,7 +574,7 @@ function retireSupersededRows(sid: string, running: ReadonlySet<string>, issued:
   }
 
   const owner = backgroundOwner(sid)
-  const tip = aliases.length > 1 ? ownedCompressionTip(stored, owner) : undefined
+  const tip = aliases.length > 1 ? ownedCompressionTip(stored, owner, rows) : undefined
 
   for (const other of peers) {
     if ((refreshAppliedBySession.get(other) ?? 0) > issued) {

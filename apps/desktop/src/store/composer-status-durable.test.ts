@@ -54,6 +54,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  _resetSessionOwnerHintsForTests({ storage: true })
   resetDurableStatusCache()
   $backgroundStatusBySession.set({})
   $backgroundSettledAtByRuntime.set({})
@@ -115,16 +116,23 @@ describe('$durableStatusItemsByStoredSession', () => {
     expect(durableRows('stored-b').map(row => row.id)).toEqual(['other-job'])
   })
 
-  it('retires only finished ancestor jobs after compression, never newer work on the tip', () => {
-    $sessions.set([
+  it.each(['recent', 'legacy', 'project'])('retires only finished ancestor jobs after compression (%s)', source => {
+    const rows = [
       {
         id: 'tip',
         _lineage_root_id: 'root',
         _lineage_ids: ['root', 'middle', 'tip'],
-        connection_id: 'local',
+        connection_id: source === 'legacy' ? undefined : 'local',
         profile: 'default'
       } as ReturnType<typeof $sessions.get>[number]
-    ])
+    ]
+    if (source === 'project') {
+      $portalProjectSessions.set({ project: { sessions: rows } as never })
+      setSessionOwnerHint('tip', { connectionId: 'local', profile: 'default' })
+      setSessionOwnerHint('middle', { connectionId: 'local', profile: 'default' })
+    } else {
+      $sessions.set(rows)
+    }
     $sessionStates.set({ old: boundState('middle'), current: boundState('tip') })
     const job = { command: 'build', session_id: 'build', status: 'running' }
     const live = { ...job, session_id: 'serve' }

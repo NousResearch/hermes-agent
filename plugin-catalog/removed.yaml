@@ -13,3 +13,15 @@ removed:
 - name: flowcanvas
   reason: "Renamed to arachne-flow (the plugin id changed in 1.1.0). Install arachne-flow; flows stay in plugin-data/flowcanvas/ and can be copied to plugin-data/arachne-flow/."
   date: "2026-11-19"
+- name: model-forge-providers
+  reason: "Consolidated into model-forge v2.3.0 via provides_model_providers. Install model-forge."
+  date: "2026-12-23"
+- name: model-forge-desktop
+  reason: "Consolidated into model-forge v2.3.0 (native Desktop workspace is bundled). Install model-forge."
+  date: "2026-12-23"
+- name: model-forge-image
+  reason: "Consolidated into model-forge v2.3.0 (image_generate provider is bundled). Install model-forge."
+  date: "2026-12-23"
+- name: model-forge-video
+  reason: "Consolidated into model-forge v2.3.0 (video_generate provider is bundled). Install model-forge."
+  date: "2026-12-23"

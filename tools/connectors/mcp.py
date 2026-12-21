@@ -120,8 +120,8 @@ class _McpBackend:
     def install(self, name: str, cfg: dict[str, Any], submitted_env: dict[str, str]) -> McpInstallOutcome:
         return probe_and_commit_plain_install(name, cfg, submitted_env)
 
-    def rotate_secrets(self, name: str, submitted_env: dict[str, str]) -> McpInstallOutcome:
-        return rotate_plain_server_secrets(name, submitted_env)
+    def rotate_secrets(self, name: str, cfg: dict[str, Any], submitted_env: dict[str, str]) -> McpInstallOutcome:
+        return rotate_plain_server_secrets(name, cfg, submitted_env)
 
     def enable(self, name: str) -> None:
         set_plain_server_enabled(name, enabled=True)
@@ -461,7 +461,7 @@ def _do_install(runner: _Runner, operation: ConnectionOperation, target: Target)
         return
     try:
         if plan.rotate_secrets:
-            install_result = runner.backend.rotate_secrets(target.name, submitted)
+            install_result = runner.backend.rotate_secrets(target.name, plan.cfg, submitted)
         else:
             install_result = runner.backend.install(target.name, plan.cfg, submitted)
     except Exception as exc:

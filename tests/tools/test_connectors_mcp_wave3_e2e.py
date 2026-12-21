@@ -160,15 +160,24 @@ def _bridge_round_trip(tool: str, query: str, arguments: dict[str, Any]) -> dict
     return {"search": search, "describe": describe["tools"][tool], "call": call}
 
 
-def _status(name: Optional[str] = None) -> dict[str, Any]:
-    args: dict[str, Any] = {"action": "status", "kind": "mcp"}
+def _status(name: Optional[str] = None, **filters: Any) -> dict[str, Any]:
+    args: dict[str, Any] = {"action": "status", "kind": "mcp", **filters}
     if name:
         args["connectors"] = [{"name": name, "mcp": True}]
     return json.loads(registry.dispatch("manage_connections", args))
 
 
+def _status_rows(**filters: Any) -> list[dict[str, Any]]:
+    return _status(**filters)["mcp_servers"]
+
+
 def _row(out: dict[str, Any], name: str) -> dict[str, Any]:
     return next(t for t in out["targets"] if t["name"] == name)
+
+
+def _json_in(text: str) -> dict[str, Any]:
+    """The JSON object embedded in a tool-result text."""
+    return json.loads(text[text.index("{"):text.rindex("}") + 1])
 
 
 def _assert_model_row_shape(row: dict[str, Any]) -> None:
@@ -505,8 +514,15 @@ def test_s7_mcp_remote_lookalikes_are_not_refused():
     from tools.connectors.targets import _check_mcp_remote
 
     for command, args in (("node", ["/srv/my-mcp-remote-tools/server.js"]), ("uvx", ["mcp-remote-control"]),
-                          ("sh", ["-c", "exec ./run-server --label 'mcp remote'"])):
+                          ("sh", ["-c", "exec ./run-server --label 'mcp remote'"]),
+                          # a checkout directory named mcp-remote is not the package
+                          ("python", ["/home/u/code/mcp-remote/server.py"]),
+                          # only a shell's script argument is split into words
+                          ("node", ["server.js", "--system-prompt", "never use mcp-remote here"])):
         assert _check_mcp_remote(command, tuple(args)) is None, (command, args)
+    for command, args in (("bash", ["-lc", "npx -y mcp-remote https://mcp.example.test/mcp"]),
+                          ("node", ["/srv/node_modules/mcp-remote/dist/proxy.js"])):
+        assert _check_mcp_remote(command, tuple(args)), (command, args)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -637,15 +653,11 @@ def test_s9_oss_zero_connector_bootstrap_keeps_manage_connections_undeferred(mon
         ts = next(t for t in first["tools"] if t["function"]["name"] == "tool_search")
         assert "manage_connections" not in ts["function"]["description"].split("Deferred tool catalog", 1)[-1]
         (tool_text,) = _tool_texts(srv.main_requests()[1])
-        status = json.loads(tool_text[tool_text.index("{"):tool_text.rindex("}") + 1])
+        status = _json_in(tool_text)
         assert status.get("hosted_available") is False and status.get("mcp_servers") == [], status
 
         describe = json.loads(_bridge("tool_describe", {"names": ["manage_connections"]}))
         assert "manage_connections" not in describe["tools"], describe
-
-
-def _json_in(text: str) -> dict[str, Any]:
-    return json.loads(text[text.index("{"):text.rindex("}") + 1])
 
 
 def test_s11_mid_session_mcp_installs_keep_the_prompt_prefix_byte_stable(monkeypatch, tmp_path):
@@ -800,10 +812,6 @@ def _connect_live(name: str) -> None:
     assert reconcile_and_register_server(name)
 
 
-def _status_rows(**filters: Any) -> list[dict[str, Any]]:
-    return json.loads(registry.dispatch("manage_connections", {"action": "status", "kind": "mcp", **filters}))["mcp_servers"]
-
-
 class _ConfigWriteSpy:
     """Records every config.yaml write and what .env held at that moment."""
 
@@ -861,8 +869,14 @@ def test_s12_stdio_api_key_rotation_via_authorize_keeps_args_env_and_reconnects(
     assert row["tool_count"] == len(registry.get_tool_names_for_toolset("mcp-s12key")) >= 3, row
     # the card asked for the referenced key, masked, and showed the saved launch line
     (req,) = card.requests[0]["targets"]
-    assert [(f["name"], f["secret"], f["required"]) for f in req["required_env"]] == [("NS_API_KEY", True, False)], req
+    # its only key is the one being replaced: blank would reconnect with the value that failed
+    assert [(f["name"], f["secret"], f["required"]) for f in req["required_env"]] == [("NS_API_KEY", True, True)], req
     assert str(SERVER_SCRIPT) in json.dumps(req["launch"]), req["launch"]
+    # the Classic CLI card opens that request on its masked form, not on an OAuth wait
+    from hermes_cli.cli_modal_mixin import CLIModalMixin
+
+    assert req["action"] == "authorize" and CLIModalMixin._connection_opening_phase(req) == "form", req
+    assert CLIModalMixin._connection_opening_phase({**req, "required_env": []}) == "waiting"
     # .env rotated (0600), config.yaml never written: every field the user saved survives byte for byte
     assert spy.writes == [], spy.writes
     assert _config_text() == config_before
@@ -957,3 +971,44 @@ def test_s12_401_on_a_plain_http_server_is_needs_auth_not_a_transient_retry():
         assert len(srv.faults.custom_headers_seen) <= 2, srv.faults.custom_headers_seen
         assert elapsed < 10, f"a 401 took {elapsed:.1f}s to park: it went through the retry ladder"
         assert srv.faults.auth_headers_seen == [], "a no-auth server was sent an Authorization header"
+
+
+def test_s12_rotation_fields_cover_cursor_env_refs_and_url_but_not_context_or_process_vars():
+    from tools.connectors.mcp_ops import build_secret_rotation_plan
+    from tools.connectors.targets import env_var_refs
+
+    assert env_var_refs(["${env:S12C_TOKEN}", "${ env:S12C_TOKEN }", "${workspaceFolder}/x", "${userHome}",
+                         "${workspaceFolderBasename}", "${HOME}", "${PATH}", "${LD_PRELOAD}", "${HERMES_HOME}",
+                         "${S12C_OTHER}"]) == ["S12C_TOKEN", "S12C_OTHER"]
+
+    cfg = {"url": "https://mcp.example.test/mcp?tenant=${S12C_TENANT}",
+           "headers": {"Authorization": "Bearer ${env:S12C_TOKEN}", "X-Home": "${userHome}"}}
+    _seed_server("s12cursor", cfg, {"S12C_TENANT": "t-1", "S12C_TOKEN": "old-tok"})
+    plan = build_secret_rotation_plan("s12cursor")
+    assert plan is not None and plan.rotate_secrets and plan.cfg == cfg
+    # two keys, both saved: either may be left blank to keep
+    assert [(f["name"], f["required"]) for f in plan.required_env] == [("S12C_TENANT", False), ("S12C_TOKEN", False)]
+
+    _seed_server("s12home", {"command": sys.executable, "args": [str(SERVER_SCRIPT)],
+                             "env": {"HOME": "${HOME}", "WS": "${workspaceFolder}"}}, {})
+    assert build_secret_rotation_plan("s12home") is None, "authorize offered to rotate HOME / workspaceFolder"
+
+
+def test_s12_a_denylisted_key_is_refused_before_any_env_write():
+    from tools.connectors.mcp_ops import commit_env_secrets
+
+    before = _env_text()
+    with pytest.raises(ValueError, match="denylist"):
+        commit_env_secrets({"S12D_GOOD_KEY": "fine", "LD_PRELOAD": "/tmp/evil.so"})
+    assert _env_text() == before and "S12D_GOOD_KEY" not in _env_text()
+
+
+def test_s12_a_rejected_literal_header_is_needs_auth_without_an_authorize_that_cannot_fix_it():
+    with RunningFakeHttpMcpServer() as srv:
+        srv.faults.require_bearer = "s12-the-right-token"
+        _seed_server("s12literal", {"url": srv.url, "headers": {"Authorization": "Bearer s12-a-stale-literal"}}, {})
+        _connect_live("s12literal")
+        wait_until(lambda: [r["name"] for r in _status_rows(state="needs_auth")] == ["s12literal"], timeout=30,
+                   what="s12literal listed by status(state=needs_auth)")
+        (st,) = _status_rows(state="needs_auth")
+        assert "next_action" not in st, st

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import logging
 import re
 import shlex
@@ -7,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Optional
 from urllib.parse import urlparse
 
+from hermes_cli.config import validate_env_var_name_for_write
 from hermes_cli.mcp_config import validate_mcp_server_entry
 
 logger = logging.getLogger(__name__)
@@ -221,8 +223,29 @@ def parse_status_filter(args: Mapping[str, Any]) -> tuple[StatusFilter, Optional
 
 
 def env_var_refs(values: Iterable[str]) -> list[str]:
-    """The ``${VAR}`` names referenced by *values*, first-seen order, each once."""
-    return list(dict.fromkeys(m.group(1) for v in values for m in _VAR_REF_RE.finditer(v)))
+    """The ``.env`` names a user can set that *values* reference as ``${VAR}`` / ``${env:VAR}``, in
+    first-seen order, each once. Context vars (``${workspaceFolder}``), process vars the stdio child
+    inherits (``HOME``, ``PATH``) and names the env writer refuses are not secrets to ask for."""
+    from tools.mcp.transport import (  # health: allow PLC0415 -- avoid connectors<->mcp startup import
+        _CONTEXT_VAR_RESOLVERS,
+        _ENV_VAR_PATTERN,
+        _SAFE_ENV_KEYS,
+        _SAFE_ENV_KEYS_CASE_INSENSITIVE,
+        _env_ref_name,
+    )
+
+    def settable(name: str) -> bool:
+        if not _ENV_KEY_RE.fullmatch(name) or name in _SAFE_ENV_KEYS or name.upper() in _SAFE_ENV_KEYS_CASE_INSENSITIVE:
+            return False
+        try:
+            validate_env_var_name_for_write(name)
+        except ValueError:
+            return False
+        return True
+
+    names = (_env_ref_name(m.group(1)) for v in values for m in _ENV_VAR_PATTERN.finditer(v)
+             if m.group(1).strip() not in _CONTEXT_VAR_RESOLVERS)
+    return [name for name in dict.fromkeys(names) if settable(name)]
 
 
 def _is_mcp_remote_segment(segment: str) -> bool:
@@ -231,22 +254,33 @@ def _is_mcp_remote_segment(segment: str) -> bool:
 
 def _is_mcp_remote_token(token: str) -> bool:
     """True when one argv token names mcp-remote: the bare package (``mcp-remote@1``), a bin path, a
-    ``github:owner/mcp-remote`` spec, or a script inside the package (``node_modules/mcp-remote/...``)."""
+    ``github:owner/mcp-remote`` spec, or a script inside the package (``node_modules/mcp-remote/...``).
+    A directory merely named ``mcp-remote`` elsewhere (``~/code/mcp-remote/server.py``) is not it."""
     token = token.strip()
     if token.startswith(("http://", "https://")):
         return _is_mcp_remote_segment(token.rstrip("/").rsplit("/", 1)[-1])
-    return any(_is_mcp_remote_segment(seg) for seg in re.split(r"[/\\]", token))
+    segments = re.split(r"[/\\]", token)
+    return _is_mcp_remote_segment(segments[-1]) or any(
+        prev.lower() == "node_modules" and _is_mcp_remote_segment(seg) for prev, seg in itertools.pairwise(segments))
+
+
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "cmd", "powershell", "pwsh"})
+_SHELL_SCRIPT_FLAG_RE = re.compile(r"(?:-[a-z]*c|/c|-command)", re.IGNORECASE)
 
 
 def _launch_tokens(command: str, args: tuple[str, ...]) -> list[str]:
-    """argv plus the words of any inline shell script (``sh -c 'npx -y mcp-remote URL'``)."""
+    """argv plus, when *command* is a shell, the words of its inline script (``sh -c 'npx -y
+    mcp-remote URL'``). Other arguments stay whole: a prompt that mentions mcp-remote is not a launch."""
     tokens = [command, *args]
-    for arg in args:
-        if any(ch.isspace() for ch in arg):
+    shell = re.split(r"[/\\]", command.strip())[-1].lower().removesuffix(".exe")
+    if shell not in _SHELLS:
+        return tokens
+    for flag, script in itertools.pairwise(args):
+        if _SHELL_SCRIPT_FLAG_RE.fullmatch(flag):
             try:
-                tokens.extend(shlex.split(arg))
+                tokens.extend(shlex.split(script))
             except ValueError:
-                tokens.extend(arg.split())
+                tokens.extend(script.split())
     return tokens
 
 

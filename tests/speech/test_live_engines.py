@@ -593,11 +593,27 @@ def test_a_status_probe_does_not_warn_per_poll_about_a_missing_sign_in(openai_cr
 
     with caplog.at_level(logging.DEBUG, logger="speech.voice.live"):
         live.gpt_live_status({})
+    assert [r for r in caplog.records if r.levelno == logging.DEBUG
+            and "sign-in is unavailable" in r.getMessage()]
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING
                 and "sign-in is unavailable" in r.getMessage()]
+    caplog.clear()
 
     with caplog.at_level(logging.DEBUG, logger="speech.voice.live"):
         with pytest.raises(MissingLiveCredential):
             live.create_webrtc_session("v=0 offer")
     assert [r for r in caplog.records if r.levelno >= logging.WARNING
             and "sign-in is unavailable" in r.getMessage()]
+    caplog.clear()
+
+    # An unreadable auth store is a fault, not an absent sign-in: the status probe still warns.
+    from hermes_cli import auth_codex
+
+    def unreadable(**_kw):
+        raise OSError("auth.json unreadable")
+
+    monkeypatch.setattr(auth_codex, "resolve_codex_runtime_credentials", unreadable)
+    with caplog.at_level(logging.DEBUG, logger="speech.voice.live"):
+        live.gpt_live_status({})
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING
+            and "sign-in is unavailable (OSError)" in r.getMessage()]

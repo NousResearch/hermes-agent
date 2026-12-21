@@ -6751,6 +6751,13 @@
             "title": "Inactive",
             "type": "boolean"
           },
+          "declined_connections": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Declined Connections",
+            "type": "array"
+          },
           "broken": {
             "anyOf": [
               {

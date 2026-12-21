@@ -68,6 +68,7 @@ export interface AwarenessAccountStatus {
   last_ok_at?: string | null
   paused: boolean
   inactive?: boolean
+  declined_connections?: string[]
   broken?: string | null
   coverage?: string
   check_every_minutes?: number | null

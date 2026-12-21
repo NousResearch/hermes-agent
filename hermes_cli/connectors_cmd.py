@@ -123,11 +123,16 @@ def _accounts(args) -> int:
 
 def _is_watched(row: dict[str, Any], watched: set[str]) -> bool:
     """An entry with a connection id matches only that connection (a new account reusing a removed
-    one's name is not watched); a name-keyed entry matches by name."""
+    one's name is not watched); a name-keyed entry matches by name, except an account the user turned
+    off beside it (the legacy grant never reads or moves into it)."""
+    from awareness.watch_jobs import declines
+
     app = str(row.get("connector", "")).lower()
-    if row.get("connectionId") and f"{app}@{row['connectionId']}" in watched:
+    by_id = f"{app}@{row['connectionId']}" if row.get("connectionId") else ""
+    if by_id and by_id in watched:
         return True
-    return app in watched or (bool(row.get("alias")) and f"{app}/{row['alias']}" in watched)
+    named = [app, f"{app}/{row['alias']}" if row.get("alias") else ""]
+    return any(key in watched and not (by_id and declines(key, by_id)) for key in named if key)
 
 
 _NOT_SIGNED_IN_WATCH = ("Not signed in to Nous Portal: the watcher will report itself broken until you sign in "

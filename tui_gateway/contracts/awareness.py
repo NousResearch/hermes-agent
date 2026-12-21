@@ -70,6 +70,9 @@ class AwarenessAccountStatus(Result):
     # Watched, but its watcher job is missing or disabled (not paused): nothing reads it now, so no
     # cadence, coverage or push is reported for it. Absent from older backends.
     inactive: bool = False
+    # A legacy (name-keyed) grant only: connection ids of accounts the user turned off beside it. It
+    # never moves into or reads them, so it does not mark them as watched. Absent from older backends.
+    declined_connections: list[str] = Field(default_factory=list)
     # The open broken-watcher notice's text, while the watcher keeps failing.
     broken: str | None = None
     # feed (its watcher pulls on a schedule) | checkin (no change feed: read a few times a day) | "".

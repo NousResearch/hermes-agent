@@ -847,6 +847,21 @@ describe('independent re-review (0eeef0cc)', () => {
     }
   })
 
+  it('a legacy grant never stands for an account the user turned off beside it: Off, and offered to stop', async () => {
+    const legacy = entry({ app: 'gmail', declined_connections: ['conn_1'], key: 'gmail', label: 'gmail' })
+    const sole = { alias: null, app: 'gmail', connectionId: 'conn_1', kind: 'hosted', name: 'work', only: true } as const
+
+    expect(watchedEntry({ accounts: [legacy] } as unknown as AwarenessStatusResult, sole)).toBeUndefined()
+
+    serveAwareness([legacy])
+    const { container } = renderWith(<Watch accounts={[ACCOUNT]} card={GMAIL} />)
+
+    expect((await screen.findByRole('switch', { name: 'Let Hermes watch work' })).getAttribute('aria-checked')).toBe(
+      'false'
+    )
+    expect(container.querySelector('[data-awareness-grant="gmail"]')).not.toBeNull()
+  })
+
   it('a bare legacy grant with two accounts is offered to stop, exactly, and binds to neither', async () => {
     const legacy = entry({ app: 'gmail', key: 'gmail', label: 'gmail' })
     const valid = entry({ app: 'gmail', connection_id: 'conn_1', key: 'gmail@conn_1', label: 'gmail/work' })

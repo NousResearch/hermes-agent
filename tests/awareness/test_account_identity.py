@@ -337,6 +337,87 @@ def test_a_new_watch_keeps_a_stop_s_mark_through_its_replacement_lookups(monkeyp
     assert [a.key for a in watched_accounts()] == ["gmail@conn_1"]
 
 
+@pytest.mark.parametrize("stopped_when", ["before-the-tick", "during-the-lookup"])
+def test_an_account_turned_off_stays_off_beside_a_legacy_grant_until_watched_again(monkeypatch, stopped_when):
+    """An exact stop of gmail@conn_1 beside a separately held bare "gmail": after its cleanup finished
+    (whether before the legacy watcher's tick or during its lookup), no later tick of the legacy grant
+    moves it into conn_1, which would turn conn_1 back on. The legacy grant stays (it never reads conn_1,
+    and status says so); an unrelated grant is untouched. Watching conn_1 again is the user's choice:
+    it moves the legacy grant into it as any first watch would."""
+    from awareness import watch_jobs
+    from awareness.overview import awareness_overview
+    from awareness.push import WITHDRAWN
+
+    addressed = _portal(monkeypatch, [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
+    monkeypatch.setattr(watch_jobs, "mirror_watch", lambda account, on: None)
+    monkeypatch.setattr(watch_jobs, "ensure_mirrored", lambda account: None)
+    monkeypatch.setattr(watch_jobs, "owe_withdrawal", lambda account: True)
+    monkeypatch.setattr(watch_jobs, "withdraw_owed", lambda account: WITHDRAWN)
+    legacy, stopped = WatchAccount.parse("gmail"), WatchAccount.parse("gmail@conn_1")
+    for account in (legacy, stopped, WatchAccount.parse("mcp:notes")):
+        set_watching(account, True)
+        ensure_watcher_job(account)
+    commit_tick(legacy.key, [], "10")
+    legacy_job = watcher_job(legacy)
+    if stopped_when == "before-the-tick":
+        stop_watching(stopped, exact=True)
+    else:
+        real_resolve = watch_jobs.resolve_for_tick
+
+        def lookup_while_the_user_stops(account):
+            answer = real_resolve(account)
+            stop_watching(stopped, exact=True)  # finishes, cleanup included, during the lookup
+            return answer
+
+        monkeypatch.setattr(watch_jobs, "resolve_for_tick", lookup_while_the_user_stops)
+
+    for _tick in range(2):  # this tick and the next
+        assert run_watch_job(legacy_job, legacy.key) == (True, "")
+        monkeypatch.setattr(watch_jobs, "resolve_for_tick", accounts.resolve_for_tick)
+    assert [a.key for a in watched_accounts()] == ["gmail", "mcp:notes"] and addressed == []
+    assert watcher_job(stopped) is None and read_cursor(legacy.key) == "10"
+    rows = {a.key: a for a in awareness_overview().accounts}
+    assert rows["gmail"].declined_connections == ("conn_1",)
+    from hermes_cli.connectors_cmd import _is_watched, _watched_keys
+
+    # `hermes connectors accounts` no longer marks conn_1 watching through the legacy grant either.
+    assert not _is_watched({"connector": "gmail", "connectionId": "conn_1", "alias": "work"}, set(_watched_keys()))
+
+    start_watching(WatchAccount.parse("gmail/work@conn_1"))  # the user turns conn_1 on again
+
+    assert [a.key for a in watched_accounts()] == ["gmail@conn_1", "mcp:notes"]  # re-keyed in place
+    assert read_cursor("gmail@conn_1") == "10"
+    assert watch_jobs.declined_destinations(legacy) == []
+
+
+@pytest.mark.parametrize("destination", ["held-separately", "turned-off"])
+def test_a_refused_move_reads_nothing_even_while_rows_are_in_flight(monkeypatch, destination):
+    """With a triage holding the legacy grant's rows, a move that may go waits and reads under the old
+    key (the test below); one the rule refuses never reads the destination's account under this key."""
+    from awareness import watch_jobs
+    from awareness.push import WITHDRAWN
+    from awareness.queue import Change, ChangeState, StateChange, set_states
+
+    addressed = _portal(monkeypatch, [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
+    monkeypatch.setattr(watch_jobs, "mirror_watch", lambda account, on: None)
+    monkeypatch.setattr(watch_jobs, "ensure_mirrored", lambda account: None)
+    monkeypatch.setattr(watch_jobs, "owe_withdrawal", lambda account: True)
+    monkeypatch.setattr(watch_jobs, "withdraw_owed", lambda account: WITHDRAWN)
+    legacy, other = WatchAccount.parse("gmail"), WatchAccount.parse("gmail@conn_1")
+    for account in (legacy, other):
+        set_watching(account, True)
+        ensure_watcher_job(account)
+    commit_tick(legacy.key, [Change(app="gmail", item_id="m1", kind="email")], "10")
+    set_states([StateChange(legacy.key, "m1", ChangeState.drained)])  # a triage took it
+    if destination == "turned-off":
+        stop_watching(other, exact=True)
+
+    assert run_watch_job(watcher_job(legacy), legacy.key) == (True, "")
+    assert addressed == [] and read_cursor(legacy.key) == "10"
+    assert [a.key for a in watched_accounts()] == (["gmail", "gmail@conn_1"] if destination == "held-separately"
+                                                   else ["gmail"])
+
+
 def test_a_move_waits_while_a_triage_or_wake_holds_the_rows(monkeypatch):
     from awareness.queue import Change, ChangeState, StateChange, set_states
 

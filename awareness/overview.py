@@ -36,6 +36,9 @@ class AccountOverview:
     broken: Optional[str]
     # Watched, but its watcher job is missing or disabled (not paused): nothing reads it now.
     inactive: bool = False
+    # A legacy (name-keyed) grant only: the connection ids of accounts the user turned off beside it.
+    # It never moves into them or reads them, so it does not stand for them as watching.
+    declined_connections: tuple[str, ...] = ()
     # How it is covered: "feed" (its watcher pulls on a schedule) or "checkin" (no change feed: the
     # read-only check-in looks a few times a day). Evidence only, from ``status_report``.
     coverage: str = ""
@@ -133,9 +136,10 @@ def _account(account, row, broken: dict[str, str], running: frozenset[str]) -> A
     ``inactive`` (no cadence, no coverage guessed). "Last checked" is the newest read of THIS account
     that worked (``last_read``/its watcher's tick), never the scheduler's run time: a run whose read
     failed shows as a failed check, with when it last worked."""
-    from awareness.watch_jobs import watcher_job
+    from awareness.watch_jobs import declined_destinations, watcher_job
 
     job = watcher_job(account) or {}
+    declined = tuple(key.partition("@")[2] for key in declined_destinations(account) if "@" in key)
     paused = bool(job) and job.get("state") == "paused"
     inactive = account.key not in running and not paused
     checkin = row is not None and row.coverage == "checkin"
@@ -152,7 +156,7 @@ def _account(account, row, broken: dict[str, str], running: frozenset[str]) -> A
         triage_calls=len(row.triage_calls) if row else 0, triaged=row.triaged if row else 0, wakes=len(row.wakes) if row else 0,
         cap_holds=row.cap_holds if row else 0, cost_usd=row.cost_usd if row else 0.0,
         last_check_at=last_check, last_status=last_status, last_ok_at=read_ok,
-        paused=paused, inactive=inactive, broken=broken.get(account.key),
+        paused=paused, inactive=inactive, broken=broken.get(account.key), declined_connections=declined,
         coverage=(row.coverage if row else "") if eligible else "",
         check_every_minutes=_interval_minutes(job) if eligible and not checkin else None,
         last_received=(row.last_received or None) if row else None,

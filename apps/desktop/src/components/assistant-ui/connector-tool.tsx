@@ -34,6 +34,7 @@ import {
   connectionRequestOpen,
   type ConnectionTarget,
   continueConnectionRequest,
+  skipRemainingTargets,
   toolConnectionRequest
 } from '@/store/connection-request'
 import { requestGatewayForAgent } from '@/store/gateway'
@@ -446,7 +447,7 @@ export function ConnectorOffer({ owner, request }: ConnectorOfferProps) {
         <div className="px-3.5">
           <Button
             className="connector-skip"
-            onClick={() => void continueConnectionRequest(request)}
+            onClick={() => void skipRemainingTargets(request)}
             size="xs"
             variant="secondary"
           >

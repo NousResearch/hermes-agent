@@ -27,7 +27,7 @@ NOT_HERE = (
 )
 
 GUIDANCE = (
-    "First check what this session can already do with tool_search, tool_describe, skills_list and "
+    "First check current access using whichever tools are available among tool_search, tool_describe, skills_list and "
     "skill_view; never offer setup the current agent already has access to. When the user asks for a "
     "task that clearly needs one missing plugin or skill (for example checking due Anki cards), call "
     "'install' in the same turn so the Install card appears immediately instead of stopping at "

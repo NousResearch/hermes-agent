@@ -30,8 +30,8 @@ import {
   type ConnectionRequest,
   type ConnectionTarget,
   type ConnectionTargetState,
-  continueConnectionRequest,
   respondToConnectionRequest,
+  skipRemainingTargets,
   toolConnectionRequest
 } from '@/store/connection-request'
 import { notifyError } from '@/store/notifications'
@@ -324,7 +324,7 @@ export function McpSetupOffer({ action, owner, request }: McpSetupOfferProps) {
         <div className="px-3.5">
           <Button
             className="connector-skip"
-            onClick={() => void continueConnectionRequest(request)}
+            onClick={() => void skipRemainingTargets(request)}
             size="xs"
             variant="secondary"
           >

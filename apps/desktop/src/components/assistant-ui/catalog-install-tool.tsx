@@ -25,8 +25,8 @@ import {
   connectionOwnerFor,
   type ConnectionRequest,
   type ConnectionTarget,
-  continueConnectionRequest,
   respondToConnectionRequest,
+  skipRemainingTargets,
   toolConnectionRequest
 } from '@/store/connection-request'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
@@ -166,7 +166,7 @@ export function CatalogInstallCard({ request }: { request: ConnectionRequest }) 
                 noteChatPluginCardDeclined(sessionKey)
               }
 
-              void continueConnectionRequest(request)
+              void skipRemainingTargets(request)
             }}
             size="xs"
             variant="secondary"

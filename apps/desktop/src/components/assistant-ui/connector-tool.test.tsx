@@ -242,7 +242,7 @@ describe('ConnectorTool operation card', () => {
       expect(request).toHaveBeenCalledWith('connection.respond', {
         op_id: 'operation-1',
         owner: { session_id: SESSION_ID, type: 'session' },
-        result: { settled_by: 'continue' }
+        result: { targets: [{ name: 'gmail', status: 'skipped' }] }
       })
     })
   })
@@ -267,7 +267,7 @@ describe('ConnectorTool operation card', () => {
       expect(request).toHaveBeenCalledWith('connection.respond', {
         op_id: 'operation-1',
         owner: { session_id: SESSION_ID, type: 'session' },
-        result: { settled_by: 'continue' }
+        result: { targets: [{ name: 'notion', status: 'skipped' }] }
       })
     })
     expect(screen.getByText(en.connectors.connected)).toBeTruthy()
@@ -286,8 +286,10 @@ describe('ConnectorTool operation card', () => {
     const [gmail, notion] = screen.getAllByRole('button', { name: en.connectors.connect })
     fireEvent.click(gmail)
 
+    const status = (button: HTMLElement) => button.closest('[data-connector-row]')?.querySelector('[role="status"]')
     expect(notion.hasAttribute('disabled')).toBe(false)
-    expect(screen.getAllByText(en.connectors.waiting).length).toBeGreaterThan(0)
+    expect(status(gmail)?.textContent).toBe(en.connectors.waiting)
+    expect(status(notion)?.textContent).toBe(en.connectors.notConnected)
     expect(screen.queryByText(en.connectors.connected)).toBeNull()
   })
 

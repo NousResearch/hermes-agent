@@ -156,7 +156,7 @@ describe('the MCP setup card', () => {
     expect(rpc).toHaveBeenLastCalledWith('connection.respond', {
       op_id: 'operation-1',
       owner: { session_id: SESSION_ID, type: 'session' },
-      result: { settled_by: 'continue' }
+      result: { targets: [{ name: 'linear', status: 'skipped' }, { name: 'postgres', status: 'skipped' }] }
     })
   })
 
@@ -175,6 +175,11 @@ describe('the MCP setup card', () => {
 
     fireEvent.click(screen.getByRole('button', { name: en.connectors.skipRemaining }))
     await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
+    expect(rpc).toHaveBeenLastCalledWith('connection.respond', {
+      op_id: 'operation-1',
+      owner: { session_id: SESSION_ID, type: 'session' },
+      result: { targets: [{ name: 'notion', status: 'skipped' }] }
+    })
     expect(screen.getByText(en.connectors.connected)).toBeTruthy()
   })
 

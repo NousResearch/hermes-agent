@@ -260,10 +260,11 @@ describe('the catalog install card', () => {
     fireEvent.click(skip)
 
     await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
-    expect(rpc).toHaveBeenLastCalledWith(
-      'connection.respond',
-      { op_id: 'operation-1', owner: { session_id: SESSION_ID, type: 'session' }, result: { settled_by: 'continue' } }
-    )
+    expect(rpc).toHaveBeenLastCalledWith('connection.respond', {
+      op_id: 'operation-1',
+      owner: { session_id: SESSION_ID, type: 'session' },
+      result: { targets: [{ name: 'obsidian-notes', status: 'skipped' }] }
+    })
     expect(row('nvidia-app').getByText(/Installed/)).toBeTruthy()
   })
 

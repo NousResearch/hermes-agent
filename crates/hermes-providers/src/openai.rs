@@ -412,7 +412,7 @@ fn wire_role(role: Role) -> &'static str {
 }
 
 fn message_content(message: &Message) -> Result<Value, ProviderError> {
-    if message.images.is_empty() {
+    if message.images.is_empty() && message.videos.is_empty() {
         return Ok(json!(message.content));
     }
     if message.role != Role::User {
@@ -421,7 +421,7 @@ fn message_content(message: &Message) -> Result<Value, ProviderError> {
             wire_role(message.role)
         )));
     }
-    let mut blocks = Vec::with_capacity(message.images.len() + 1);
+    let mut blocks = Vec::with_capacity(message.images.len() + message.videos.len() + 1);
     blocks.push(json!({"type": "text", "text": message.content}));
     for image in &message.images {
         image
@@ -441,6 +441,17 @@ fn message_content(message: &Message) -> Result<Value, ProviderError> {
         blocks.push(json!({
             "type": "image_url",
             "image_url": Value::Object(image_url),
+        }));
+    }
+    for video in &message.videos {
+        video
+            .validate()
+            .map_err(|error| ProviderError::Http(error.to_string()))?;
+        blocks.push(json!({
+            "type": "video_url",
+            "video_url": {
+                "url": format!("data:{};base64,{}", video.media_type, video.data_base64),
+            }
         }));
     }
     Ok(Value::Array(blocks))
@@ -1184,6 +1195,80 @@ mod tests {
                 }
             ])
         );
+    }
+
+    #[test]
+    fn request_body_serializes_videos_as_video_url_parts() {
+        let mut req = request(false);
+        let image =
+            hermes_core::ImageInput::from_bytes("image/png", b"\x89PNG\r\n\x1a\n", None).unwrap();
+        let video = hermes_core::VideoInput::from_bytes(
+            "video/mp4",
+            b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00",
+        )
+        .unwrap();
+        let expected_video_url = format!("data:video/mp4;base64,{}", video.data_base64);
+        let mut message = Message::with_images("describe", vec![image]);
+        message.videos = vec![video];
+        req.messages = vec![message];
+        let body = request_body(&req).unwrap();
+        assert_eq!(
+            body["messages"][0]["content"],
+            json!([
+                {"type": "text", "text": "describe"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}
+                },
+                {
+                    "type": "video_url",
+                    "video_url": {
+                        "url": expected_video_url
+                    }
+                }
+            ])
+        );
+    }
+
+    #[test]
+    fn request_body_rejects_invalid_videos_on_user_messages() {
+        let mut req = request(false);
+        let video = hermes_core::VideoInput {
+            media_type: "video/mp4".to_owned(),
+            data_base64: "not*base64".to_owned(),
+        };
+        req.messages = vec![Message::with_videos("describe", vec![video])];
+        let error = request_body(&req).unwrap_err();
+        assert!(
+            matches!(&error, ProviderError::Http(text) if text.contains("base64")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn request_body_rejects_videos_on_non_user_messages() {
+        let video = hermes_core::VideoInput::from_bytes(
+            "video/mp4",
+            b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00",
+        )
+        .unwrap();
+        for (mut message, role) in [
+            (Message::system("system"), "system"),
+            (
+                Message::assistant("assistant", None, Vec::new()),
+                "assistant",
+            ),
+            (Message::tool_result("call_1", "lookup", "result"), "tool"),
+        ] {
+            message.videos = vec![video.clone()];
+            let mut req = request(false);
+            req.messages = vec![message];
+            let error = request_body(&req).unwrap_err();
+            assert!(
+                matches!(&error, ProviderError::Http(text) if text.contains(role)),
+                "{role}: {error}"
+            );
+        }
     }
 
     #[test]

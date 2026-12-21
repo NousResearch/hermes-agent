@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use hermes_core::{HermesResult, Message, Role, TokenUsage, ToolCall};
+use hermes_core::{HermesError, HermesResult, Message, Role, TokenUsage, ToolCall};
 use reqwest::{Client, StatusCode};
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
@@ -320,6 +320,7 @@ impl LlmProvider for OpenAiResponsesProvider {
         req: &ChatRequest,
         stream_tx: Option<ChunkSender>,
     ) -> HermesResult<ChatResponse> {
+        reject_raw_video_parts(req)?;
         self.chat_inner(req, stream_tx, None)
             .await
             .map_err(Into::into)
@@ -331,10 +332,40 @@ impl LlmProvider for OpenAiResponsesProvider {
         stream_tx: Option<ChunkSender>,
         cancel: watch::Receiver<bool>,
     ) -> HermesResult<ChatResponse> {
+        reject_raw_video_parts(req)?;
         self.chat_inner(req, stream_tx, Some(cancel))
             .await
             .map_err(Into::into)
     }
+}
+
+/// Fail closed when a request carries raw video parts.
+///
+/// This endpoint accepts no raw video wire format, so attachments must never
+/// be silently dropped; callers route video analysis through a video-capable
+/// provider instead.
+fn reject_raw_video_parts(request: &ChatRequest) -> HermesResult<()> {
+    if request
+        .messages
+        .iter()
+        .any(|message| !message.videos.is_empty())
+    {
+        return Err(HermesError::Validation(
+            "OpenAI Responses does not support raw video parts; route video analysis through a video-capable provider"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn reject_unsupported_videos(message: &Message) -> Result<(), ProviderError> {
+    if message.videos.is_empty() {
+        return Ok(());
+    }
+    Err(ProviderError::Http(
+        "OpenAI Responses does not support raw video parts; route video analysis through a video-capable provider"
+            .to_owned(),
+    ))
 }
 
 fn request_body(request: &ChatRequest) -> Result<Value, ProviderError> {
@@ -376,6 +407,7 @@ fn request_body(request: &ChatRequest) -> Result<Value, ProviderError> {
 fn input_items(request: &ChatRequest) -> Result<Vec<Value>, ProviderError> {
     let mut input = Vec::new();
     for message in &request.messages {
+        reject_unsupported_videos(message)?;
         match message.role {
             Role::System => reject_unsupported_images(message)?,
             Role::User => {
@@ -1155,7 +1187,7 @@ mod tests {
     use std::time::Instant;
 
     use axum::{Router, extract::State, http::HeaderMap, response::IntoResponse, routing::post};
-    use hermes_core::ImageInput;
+    use hermes_core::{ImageInput, VideoInput};
     use zeroize::Zeroizing;
 
     use crate::credential_reload::FileCredentialReload;
@@ -1426,6 +1458,40 @@ mod tests {
         let error = request_body(&req).unwrap_err();
         assert!(
             matches!(&error, ProviderError::Http(message) if message.contains("magic bytes")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn request_body_rejects_raw_video_parts_on_every_role() {
+        let video =
+            VideoInput::from_bytes("video/mp4", b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00")
+                .unwrap();
+        for message in [
+            Message::system("system"),
+            Message::user("describe"),
+            Message::assistant("assistant", None, Vec::new()),
+            Message::tool_result("call_1", "lookup", "result"),
+        ] {
+            let mut message = message;
+            message.videos = vec![video.clone()];
+            let mut req = request(false);
+            req.messages = vec![message];
+            let error = request_body(&req).unwrap_err();
+            assert!(
+                matches!(
+                    &error,
+                    ProviderError::Http(text) if text.contains("does not support raw video parts")
+                ),
+                "{error}"
+            );
+        }
+
+        let mut req = request(false);
+        req.messages = vec![Message::with_videos("describe", vec![video])];
+        let error = reject_raw_video_parts(&req).unwrap_err();
+        assert!(
+            matches!(error, hermes_core::HermesError::Validation(ref text) if text.contains("raw video parts")),
             "{error}"
         );
     }

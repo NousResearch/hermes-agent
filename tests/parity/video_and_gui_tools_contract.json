@@ -1,0 +1,544 @@
+{
+  "upstream_sha": "d1cde52d3c10b38d0adb2d58ac1810fb9435ee42",
+  "upstream_paths": [
+    "tools/vision_tools.py",
+    "tools/react_to_message_tool.py",
+    "tools/toolsets.py"
+  ],
+  "derivation": "Derived from the upstream video understanding entrypoint, desktop surface reaction behavior, and capability-group membership at the pinned revision.",
+  "family": "video_and_gui_tools_contract",
+  "description": "Video analysis entrypoint hardening, extension mapping, and desktop-surface capability classification against the pinned upstream revision.",
+  "cases": [
+    {
+      "name": "video_analyze_schema_shape",
+      "mode": "tool_schema",
+      "input": "video_analyze",
+      "expected": {
+        "name": "video_analyze",
+        "toolset": "video",
+        "required": ["video_url", "question"],
+        "properties": ["question", "video_url"],
+        "additional_properties": false
+      }
+    },
+    {
+      "name": "mime_map_mp4",
+      "mode": "mime_map",
+      "input": ".mp4",
+      "expected": {"mime_type": "video/mp4"}
+    },
+    {
+      "name": "mime_map_webm",
+      "mode": "mime_map",
+      "input": ".webm",
+      "expected": {"mime_type": "video/webm"}
+    },
+    {
+      "name": "mime_map_mov",
+      "mode": "mime_map",
+      "input": ".mov",
+      "expected": {"mime_type": "video/mov"}
+    },
+    {
+      "name": "mime_map_avi_falls_back_to_mp4",
+      "mode": "mime_map",
+      "input": ".avi",
+      "expected": {"mime_type": "video/mp4"}
+    },
+    {
+      "name": "mime_map_mkv_falls_back_to_mp4",
+      "mode": "mime_map",
+      "input": ".mkv",
+      "expected": {"mime_type": "video/mp4"}
+    },
+    {
+      "name": "mime_map_mpeg",
+      "mode": "mime_map",
+      "input": ".mpeg",
+      "expected": {"mime_type": "video/mpeg"}
+    },
+    {
+      "name": "mime_map_mpg",
+      "mode": "mime_map",
+      "input": ".mpg",
+      "expected": {"mime_type": "video/mpeg"}
+    },
+    {
+      "name": "mime_map_uppercase_mp4",
+      "mode": "mime_map",
+      "input": ".MP4",
+      "expected": {"mime_type": "video/mp4"}
+    },
+    {
+      "name": "mime_map_gif_unsupported",
+      "mode": "mime_map",
+      "input": ".gif",
+      "expected": {"mime_type": null}
+    },
+    {
+      "name": "mime_map_txt_unsupported",
+      "mode": "mime_map",
+      "input": ".txt",
+      "expected": {"mime_type": null}
+    },
+    {
+      "name": "video_mime_types_table_matches_upstream_extension_mapping",
+      "mode": "mime_table",
+      "input": "",
+      "expected": {
+        "table": [
+          [".mp4", "video/mp4"],
+          [".webm", "video/webm"],
+          [".mov", "video/mov"],
+          [".avi", "video/mp4"],
+          [".mkv", "video/mp4"],
+          [".mpeg", "video/mpeg"],
+          [".mpg", "video/mpeg"]
+        ]
+      }
+    },
+    {
+      "name": "video_input_accepts_mp4_ftyp_box",
+      "mode": "input_validation",
+      "input": "mp4_ftyp_box",
+      "expected": {"accepted": true, "media_type": "video/mp4", "decoded_bytes": 16, "error_kind": null}
+    },
+    {
+      "name": "video_input_accepts_mov_ftyp_box",
+      "mode": "input_validation",
+      "input": "mov_ftyp_box",
+      "expected": {"accepted": true, "media_type": "video/mov", "decoded_bytes": 16, "error_kind": null}
+    },
+    {
+      "name": "video_input_accepts_webm_ebml_header",
+      "mode": "input_validation",
+      "input": "webm_ebml_header",
+      "expected": {"accepted": true, "media_type": "video/webm", "decoded_bytes": 8, "error_kind": null}
+    },
+    {
+      "name": "video_input_accepts_avi_riff_declared_mp4",
+      "mode": "input_validation",
+      "input": "avi_riff_declared_mp4",
+      "expected": {"accepted": true, "media_type": "video/mp4", "decoded_bytes": 16, "error_kind": null}
+    },
+    {
+      "name": "video_input_accepts_mkv_ebml_declared_mp4",
+      "mode": "input_validation",
+      "input": "mkv_ebml_declared_mp4",
+      "expected": {"accepted": true, "media_type": "video/mp4", "decoded_bytes": 8, "error_kind": null}
+    },
+    {
+      "name": "video_input_accepts_mpeg_program_stream",
+      "mode": "input_validation",
+      "input": "mpeg_program_stream",
+      "expected": {"accepted": true, "media_type": "video/mpeg", "decoded_bytes": 8, "error_kind": null}
+    },
+    {
+      "name": "video_input_accepts_mpeg_transport_stream",
+      "mode": "input_validation",
+      "input": "mpeg_transport_stream",
+      "expected": {"accepted": true, "media_type": "video/mpeg", "decoded_bytes": 376, "error_kind": null}
+    },
+    {
+      "name": "video_input_rejects_lone_mpeg_sync_byte",
+      "mode": "input_validation",
+      "input": "lone_sync_byte",
+      "expected": {"accepted": false, "media_type": null, "decoded_bytes": null, "error_kind": "validation"}
+    },
+    {
+      "name": "video_input_canonicalizes_quicktime_alias_to_mov",
+      "mode": "input_validation",
+      "input": "quicktime_alias",
+      "expected": {"accepted": true, "media_type": "video/mov", "decoded_bytes": 16, "error_kind": null}
+    },
+    {
+      "name": "video_input_base64_roundtrip",
+      "mode": "input_validation",
+      "input": "base64_roundtrip",
+      "expected": {"accepted": true, "media_type": "video/mp4", "decoded_bytes": 16, "error_kind": null}
+    },
+    {
+      "name": "video_input_rejects_empty_bytes",
+      "mode": "input_validation",
+      "input": "empty_bytes",
+      "expected": {"accepted": false, "media_type": null, "decoded_bytes": null, "error_kind": "validation"}
+    },
+    {
+      "name": "video_input_rejects_unmatched_magic_bytes",
+      "mode": "input_validation",
+      "input": "text_magic_bytes",
+      "expected": {"accepted": false, "media_type": null, "decoded_bytes": null, "error_kind": "validation"}
+    },
+    {
+      "name": "video_input_rejects_container_mime_mismatch",
+      "mode": "input_validation",
+      "input": "container_mime_mismatch",
+      "expected": {"accepted": false, "media_type": null, "decoded_bytes": null, "error_kind": "validation"}
+    },
+    {
+      "name": "video_input_rejects_unsupported_media_type",
+      "mode": "input_validation",
+      "input": "unsupported_media_type",
+      "expected": {"accepted": false, "media_type": null, "decoded_bytes": null, "error_kind": "validation"}
+    },
+    {
+      "name": "video_input_rejects_invalid_base64_characters",
+      "mode": "input_validation",
+      "input": "invalid_base64_characters",
+      "expected": {"accepted": false, "media_type": null, "decoded_bytes": null, "error_kind": "validation"}
+    },
+    {
+      "name": "video_input_rejects_non_canonical_media_spelling",
+      "mode": "input_validation",
+      "input": "non_canonical_media_spelling",
+      "expected": {"accepted": false, "media_type": null, "decoded_bytes": null, "error_kind": "validation"}
+    },
+    {
+      "name": "video_input_rejects_raw_payload_over_37_mib",
+      "mode": "input_validation",
+      "input": "raw_payload_over_37_mib",
+      "expected": {"accepted": false, "media_type": null, "decoded_bytes": null, "error_kind": "validation"}
+    },
+    {
+      "name": "video_input_rejects_base64_payload_over_50_mib",
+      "mode": "input_validation",
+      "input": "base64_payload_over_50_mib",
+      "expected": {"accepted": false, "media_type": null, "decoded_bytes": null, "error_kind": "validation"}
+    },
+    {
+      "name": "video_input_debug_never_prints_payload",
+      "mode": "debug_redaction",
+      "input": "mp4_ftyp_box",
+      "expected": {"redacted": true, "media_type": "video/mp4"}
+    },
+    {
+      "name": "video_tool_rejects_plain_http_url",
+      "mode": "execute_rejection",
+      "input": "http://example.com/clip.mp4",
+      "expected": {
+        "error_kind": "security",
+        "message": "security refusal: video URL must use HTTPS"
+      }
+    },
+    {
+      "name": "video_tool_rejects_ipv4_loopback",
+      "mode": "execute_rejection",
+      "input": "https://127.0.0.1/clip.mp4",
+      "expected": {
+        "error_kind": "security",
+        "message": "security refusal: video URL was rejected by SSRF policy"
+      }
+    },
+    {
+      "name": "video_tool_rejects_ipv6_loopback",
+      "mode": "execute_rejection",
+      "input": "https://[::1]/clip.mp4",
+      "expected": {
+        "error_kind": "security",
+        "message": "security refusal: video URL was rejected by SSRF policy"
+      }
+    },
+    {
+      "name": "video_tool_rejects_private_address_range",
+      "mode": "execute_rejection",
+      "input": "https://10.0.0.8/clip.mp4",
+      "expected": {
+        "error_kind": "security",
+        "message": "security refusal: video URL was rejected by SSRF policy"
+      }
+    },
+    {
+      "name": "video_tool_rejects_link_local_metadata_endpoint",
+      "mode": "execute_rejection",
+      "input": "https://169.254.169.254/latest/meta-data",
+      "expected": {
+        "error_kind": "security",
+        "message": "security refusal: video URL was rejected by SSRF policy"
+      }
+    },
+    {
+      "name": "video_tool_rejects_url_userinfo",
+      "mode": "execute_rejection",
+      "input": "https://user:pass@example.com/clip.mp4",
+      "expected": {
+        "error_kind": "security",
+        "message": "security refusal: video URL was rejected by SSRF policy"
+      }
+    },
+    {
+      "name": "video_tool_rejects_parent_directory_traversal",
+      "mode": "execute_rejection",
+      "input": "../outside.mp4",
+      "expected": {
+        "error_kind": "security",
+        "message": "security refusal: video path must not contain '..' components"
+      }
+    },
+    {
+      "name": "video_tool_rejects_data_url_source",
+      "mode": "execute_rejection",
+      "input": "data:video/mp4;base64,AAAA",
+      "expected": {
+        "error_kind": "validation",
+        "message": "validation error: video data URLs are not supported; provide an HTTP(S) URL or local file path"
+      }
+    },
+    {
+      "name": "video_tool_rejects_gif_extension",
+      "mode": "execute_rejection",
+      "input": "missing.gif",
+      "expected": {
+        "error_kind": "validation",
+        "message": "validation error: Unsupported video format: '.gif'. Supported: .avi, .mkv, .mov, .mp4, .mpeg, .mpg, .webm"
+      }
+    },
+    {
+      "name": "video_tool_rejects_txt_extension",
+      "mode": "execute_rejection",
+      "input": "notes.txt",
+      "expected": {
+        "error_kind": "validation",
+        "message": "validation error: Unsupported video format: '.txt'. Supported: .avi, .mkv, .mov, .mp4, .mpeg, .mpg, .webm"
+      }
+    },
+    {
+      "name": "video_tool_rejects_missing_question_argument",
+      "mode": "execute_rejection",
+      "input": "missing_question",
+      "expected": {
+        "error_kind": "validation",
+        "message": "validation error: 'question' must be a non-empty string"
+      }
+    },
+    {
+      "name": "video_tool_rejects_missing_video_url_argument",
+      "mode": "execute_rejection",
+      "input": "missing_video_url",
+      "expected": {
+        "error_kind": "validation",
+        "message": "validation error: 'video_url' must be a non-empty string"
+      }
+    },
+    {
+      "name": "video_tool_rejects_oversized_question",
+      "mode": "execute_rejection",
+      "input": "oversized_question",
+      "expected": {
+        "error_kind": "validation",
+        "message": "validation error: 'question' exceeds the 65536-byte limit"
+      }
+    },
+    {
+      "name": "video_tool_rejects_oversized_video_url",
+      "mode": "execute_rejection",
+      "input": "oversized_video_url",
+      "expected": {
+        "error_kind": "validation",
+        "message": "validation error: 'video_url' exceeds the 4096-byte limit"
+      }
+    },
+    {
+      "name": "video_tool_offline_returns_structured_failure",
+      "mode": "execute_offline",
+      "input": "clip.mp4",
+      "expected": {
+        "is_error": true,
+        "success": false,
+        "error_contains_not_configured": true,
+        "output_equals_metadata": true
+      }
+    },
+    {
+      "name": "video_tool_provider_roundtrip_sends_video_attachment",
+      "mode": "execute_provider",
+      "input": "clip.mp4",
+      "expected": {
+        "is_error": false,
+        "success": true,
+        "analysis": "A bounded analysis.",
+        "media_type": "video/mp4",
+        "bytes": 16,
+        "model": "video-test",
+        "stream": false,
+        "video_attachments": 1,
+        "image_attachments": 0,
+        "prompt_prefix": "Fully describe and explain everything happening in this video, including visual content, motion, audio cues, text overlays, and scene transitions. Then answer the following question:",
+        "prompt_contains_question": true
+      }
+    },
+    {
+      "name": "classification_video_analyze_implemented",
+      "mode": "toolset_classification",
+      "input": "video_analyze",
+      "expected": {
+        "owner_toolsets": ["video"],
+        "classification": "implemented",
+        "in_default_registry": false
+      }
+    },
+    {
+      "name": "classification_computer_use_implemented",
+      "mode": "toolset_classification",
+      "input": "computer_use",
+      "expected": {
+        "owner_toolsets": [
+          "computer_use",
+          "hermes-bluebubbles",
+          "hermes-cli",
+          "hermes-cron",
+          "hermes-discord",
+          "hermes-email",
+          "hermes-matrix",
+          "hermes-mattermost",
+          "hermes-signal",
+          "hermes-slack",
+          "hermes-sms",
+          "hermes-telegram",
+          "hermes-whatsapp"
+        ],
+        "classification": "implemented",
+        "in_default_registry": false
+      }
+    },
+    {
+      "name": "react_to_message_desktop_bubble_tapback",
+      "mode": "toolset_classification",
+      "input": "react_to_message",
+      "expected": {
+        "owner_toolsets": ["desktop_ui"],
+        "classification": "not_applicable_desktop_ui",
+        "in_default_registry": false
+      }
+    },
+    {
+      "name": "classification_annotate_preview",
+      "mode": "toolset_classification",
+      "input": "annotate_preview",
+      "expected": {
+        "owner_toolsets": ["desktop_ui"],
+        "classification": "not_applicable_desktop_ui",
+        "in_default_registry": false
+      }
+    },
+    {
+      "name": "classification_close_terminal",
+      "mode": "toolset_classification",
+      "input": "close_terminal",
+      "expected": {
+        "owner_toolsets": ["desktop_ui"],
+        "classification": "not_applicable_desktop_ui",
+        "in_default_registry": false
+      }
+    },
+    {
+      "name": "classification_desktop_preview",
+      "mode": "toolset_classification",
+      "input": "desktop_preview",
+      "expected": {
+        "owner_toolsets": ["desktop_ui"],
+        "classification": "not_applicable_desktop_ui",
+        "in_default_registry": false
+      }
+    },
+    {
+      "name": "classification_desktop_project",
+      "mode": "toolset_classification",
+      "input": "desktop_project",
+      "expected": {
+        "owner_toolsets": ["project"],
+        "classification": "not_applicable_desktop_ui",
+        "in_default_registry": false
+      }
+    },
+    {
+      "name": "classification_drive_preview",
+      "mode": "toolset_classification",
+      "input": "drive_preview",
+      "expected": {
+        "owner_toolsets": ["desktop_ui"],
+        "classification": "not_applicable_desktop_ui",
+        "in_default_registry": false
+      }
+    },
+    {
+      "name": "classification_focus_pane",
+      "mode": "toolset_classification",
+      "input": "focus_pane",
+      "expected": {
+        "owner_toolsets": ["desktop_ui"],
+        "classification": "not_applicable_desktop_ui",
+        "in_default_registry": false
+      }
+    },
+    {
+      "name": "classification_gui_tour",
+      "mode": "toolset_classification",
+      "input": "gui_tour",
+      "expected": {
+        "owner_toolsets": ["desktop_ui"],
+        "classification": "not_applicable_desktop_ui",
+        "in_default_registry": false
+      }
+    },
+    {
+      "name": "classification_manage_catalog",
+      "mode": "toolset_classification",
+      "input": "manage_catalog",
+      "expected": {
+        "owner_toolsets": ["catalog"],
+        "classification": "not_applicable_desktop_ui",
+        "in_default_registry": false
+      }
+    },
+    {
+      "name": "classification_read_terminal",
+      "mode": "toolset_classification",
+      "input": "read_terminal",
+      "expected": {
+        "owner_toolsets": ["desktop_ui"],
+        "classification": "not_applicable_desktop_ui",
+        "in_default_registry": false
+      }
+    },
+    {
+      "name": "classification_read_window_below",
+      "mode": "toolset_classification",
+      "input": "read_window_below",
+      "expected": {
+        "owner_toolsets": ["desktop_ui"],
+        "classification": "not_applicable_desktop_ui",
+        "in_default_registry": false
+      }
+    },
+    {
+      "name": "classification_set_theme",
+      "mode": "toolset_classification",
+      "input": "set_theme",
+      "expected": {
+        "owner_toolsets": ["desktop_ui"],
+        "classification": "not_applicable_desktop_ui",
+        "in_default_registry": false
+      }
+    },
+    {
+      "name": "classification_setup_beat",
+      "mode": "toolset_classification",
+      "input": "setup_beat",
+      "expected": {
+        "owner_toolsets": ["onboarding"],
+        "classification": "not_applicable_desktop_ui",
+        "in_default_registry": false
+      }
+    },
+    {
+      "name": "classification_show_tip",
+      "mode": "toolset_classification",
+      "input": "show_tip",
+      "expected": {
+        "owner_toolsets": ["desktop_ui"],
+        "classification": "not_applicable_desktop_ui",
+        "in_default_registry": false
+      }
+    }
+  ]
+}

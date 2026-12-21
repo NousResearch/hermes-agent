@@ -366,6 +366,8 @@ pub enum AuxiliaryTask {
     TitleGeneration,
     /// Interpret image input.
     Vision,
+    /// Interpret video input.
+    Video,
     /// Extract readable information from web content.
     WebExtract,
 }
@@ -377,6 +379,7 @@ impl AuxiliaryTask {
             Self::Compression => "compression",
             Self::TitleGeneration => "title",
             Self::Vision => "vision",
+            Self::Video => "video",
             Self::WebExtract => "web_extract",
         }
     }
@@ -458,9 +461,22 @@ impl ProviderRouter {
         ProviderRoute::new(self.provider.clone(), self.model.clone())
     }
 
+    /// The configured route override for an auxiliary task.
+    ///
+    /// Video understanding falls back to the vision route when no dedicated
+    /// video route is configured, mirroring upstream `tools/vision_tools.py`
+    /// resolving `("video", "vision")` in that order.
+    fn auxiliary_route(&self, task: AuxiliaryTask) -> Option<&AuxiliaryRouteConfig> {
+        let route = self.auxiliary.get(task.config_key());
+        if task == AuxiliaryTask::Video {
+            return route.or_else(|| self.auxiliary.get(AuxiliaryTask::Vision.config_key()));
+        }
+        route
+    }
+
     /// Resolve a side task to `(provider, model)`, applying explicit overrides first.
     pub fn resolve_auxiliary(&self, task: AuxiliaryTask) -> (String, String) {
-        let route = self.auxiliary.get(task.config_key());
+        let route = self.auxiliary_route(task);
         let provider = route
             .and_then(|route| route.provider.clone())
             .filter(|value| !value.trim().is_empty())
@@ -491,8 +507,7 @@ impl ProviderRouter {
         let (provider, model) = self.resolve_auxiliary(task);
         let normalized = canonical_provider_name(&provider);
         let route_base_url = normalized_optional_str(
-            self.auxiliary
-                .get(task.config_key())
+            self.auxiliary_route(task)
                 .and_then(|route| route.base_url.as_deref()),
         );
         if normalized == self.provider
@@ -1103,6 +1118,62 @@ mod tests {
         assert_eq!(provider.name(), "openrouter");
         assert_eq!(model, "small-model");
         assert!(!Arc::ptr_eq(&provider, &router.primary()));
+    }
+
+    #[test]
+    fn video_auxiliary_prefers_video_route_then_vision_then_primary() {
+        let mut cfg = HermesConfig::default();
+        cfg.auxiliary.insert(
+            "vision".to_owned(),
+            AuxiliaryRouteConfig {
+                provider: Some("openrouter".to_owned()),
+                model: Some("vision-model".to_owned()),
+                ..AuxiliaryRouteConfig::default()
+            },
+        );
+        let router = ProviderRouter::from_config(&cfg, &SecretScope::in_memory(), false).unwrap();
+        assert_eq!(
+            router.resolve_auxiliary(AuxiliaryTask::Vision),
+            ("openrouter".to_owned(), "vision-model".to_owned())
+        );
+        // With no dedicated video route, video understanding borrows vision.
+        assert_eq!(
+            router.resolve_auxiliary(AuxiliaryTask::Video),
+            ("openrouter".to_owned(), "vision-model".to_owned())
+        );
+
+        cfg.auxiliary.insert(
+            "video".to_owned(),
+            AuxiliaryRouteConfig {
+                provider: Some("openrouter".to_owned()),
+                model: Some("video-model".to_owned()),
+                ..AuxiliaryRouteConfig::default()
+            },
+        );
+        let router = ProviderRouter::from_config(&cfg, &SecretScope::in_memory(), false).unwrap();
+        assert_eq!(
+            router.resolve_auxiliary(AuxiliaryTask::Video),
+            ("openrouter".to_owned(), "video-model".to_owned())
+        );
+        assert_eq!(
+            router.resolve_auxiliary(AuxiliaryTask::Vision),
+            ("openrouter".to_owned(), "vision-model".to_owned())
+        );
+        // A dedicated video route builds its own transport and keeps its model.
+        let (provider, model) = router
+            .build_auxiliary_provider(AuxiliaryTask::Video)
+            .unwrap();
+        assert!(!Arc::ptr_eq(&provider, &router.primary()));
+        assert_eq!(provider.name(), "openrouter");
+        assert_eq!(model, "video-model");
+
+        // Without any video or vision route, video falls back to the primary.
+        let cfg = HermesConfig::default();
+        let router = ProviderRouter::from_config(&cfg, &SecretScope::in_memory(), false).unwrap();
+        assert_eq!(
+            router.resolve_auxiliary(AuxiliaryTask::Video),
+            (cfg.provider.clone(), cfg.model.clone())
+        );
     }
 
     #[test]

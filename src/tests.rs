@@ -420,7 +420,7 @@ mod cli_tests {
     async fn tools_list_exposes_native_tools_and_toolsets() {
         let home = tempdir().unwrap();
         let result = decoded(&invoke(&home, &["tools", "list"]).await);
-        assert_eq!(result["count"], 27);
+        assert_eq!(result["count"], 28);
         let tools = result["tools"].as_array().unwrap();
         for expected in [
             ("read_file", "filesystem"),
@@ -434,6 +434,7 @@ mod cli_tests {
             ("image_generation", "media"),
             ("video_generation", "media"),
             ("vision_analyze", "vision"),
+            ("video_analyze", "video"),
             ("code_execution", "code_execution"),
             ("kanban", "kanban"),
         ] {

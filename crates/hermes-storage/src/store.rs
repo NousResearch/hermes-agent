@@ -2556,6 +2556,7 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         role,
         content: row.get(1)?,
         images: Vec::new(),
+        videos: Vec::new(),
         reasoning: row.get(2)?,
         tool_calls,
         tool_call_id: row.get(4)?,
@@ -2967,6 +2968,11 @@ fn insert_message_in_tx(
     session_id: &SessionId,
     msg: &Message,
 ) -> HermesResult<i64> {
+    if !msg.videos.is_empty() {
+        return Err(HermesError::Validation(
+            "persisting raw video attachments in session history is not supported".to_owned(),
+        ));
+    }
     let exists: bool = transaction
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
@@ -3675,6 +3681,43 @@ mod tests {
             &replacement,
             "summary",
         )?);
+        Ok(())
+    }
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn append_message_fails_closed_on_video_attachments() -> HermesResult<()> {
+        let store = StateStore::open_in_memory()?;
+        let session_id = SessionId("video-attachment-fail-closed".to_owned());
+        let timestamp = OffsetDateTime::UNIX_EPOCH;
+        store.create_session(&SessionMetadata {
+            id: session_id.clone(),
+            title: "Video attachments".to_owned(),
+            platform: "cli".to_owned(),
+            provider: "test".to_owned(),
+            model: "test-model".to_owned(),
+            cwd: "/".to_owned(),
+            parent_session_id: None,
+            usage: TokenUsage::default(),
+            message_count: 0,
+            created_at: timestamp,
+            updated_at: timestamp,
+        })?;
+        let video = hermes_core::VideoInput::from_bytes(
+            "video/mp4",
+            b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00",
+        )?;
+        let message = Message::with_videos("describe", vec![video]);
+        let error = store
+            .append_message(&session_id, &message)
+            .expect_err("video-bearing messages must not persist");
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        assert_eq!(
+            error.to_string(),
+            "validation error: persisting raw video attachments in session history is not supported"
+        );
+        // The fail-closed check leaves the session history untouched.
+        assert_eq!(store.load_messages(&session_id)?.len(), 0);
         Ok(())
     }
 }

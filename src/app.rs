@@ -33,7 +33,8 @@ use hermes_storage::{CronJobRecord, StateStore};
 use hermes_terminal::{BackgroundProcessRegistry, TerminalBackend, backend_from_config};
 use hermes_tools::{
     McpClient, McpHttpClient, McpStdioClient, McpToolAdapter, Tool, ToolContext, ToolPinStore,
-    ToolRegistry, ToolResult, VisionAnalyzeTool, build_default_registry, sanitize_mcp_error_text,
+    ToolRegistry, ToolResult, VideoAnalyzeTool, VisionAnalyzeTool, build_default_registry,
+    sanitize_mcp_error_text,
 };
 use hermes_tui::{AppState, ToolCard, TranscriptEntry};
 use time::OffsetDateTime;
@@ -492,6 +493,7 @@ fn build_full_native_registry_with_vision(
     registry.register(Arc::new(ImageGenerationTool::new()));
     registry.register(Arc::new(VideoGenerationTool::new()));
     registry.register(Arc::new(VisionAnalyzeTool::new()));
+    registry.register(Arc::new(VideoAnalyzeTool::new()));
     registry.register(Arc::new(NativeToolPlaceholder {
         name: "code_execution",
         toolset: "code_execution",
@@ -517,6 +519,12 @@ fn build_full_native_registry_with_vision(
     {
         let (provider, model) = router.build_auxiliary_provider(AuxiliaryTask::Vision)?;
         registry.register(Arc::new(VisionAnalyzeTool::with_provider(provider, model)));
+    }
+    if registry.get("video_analyze").is_some()
+        && let Some(router) = vision_router
+    {
+        let (provider, model) = router.build_auxiliary_provider(AuxiliaryTask::Video)?;
+        registry.register(Arc::new(VideoAnalyzeTool::with_provider(provider, model)));
     }
     Ok(registry)
 }

@@ -12,6 +12,15 @@ pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 /// Maximum encoded size of one image attachment (14 MiB).
 pub const MAX_IMAGE_BASE64_BYTES: usize = 14 * 1024 * 1024;
 
+/// Maximum decoded size of one video attachment (37 MiB).
+///
+/// Base64 inflates by exactly four thirds, so 37 MiB of raw video stays
+/// below the 50 MiB encoded ceiling accepted by video-capable endpoints.
+pub const MAX_VIDEO_BYTES: usize = 37 * 1024 * 1024;
+
+/// Maximum encoded size of one video attachment (50 MiB).
+pub const MAX_VIDEO_BASE64_BYTES: usize = 50 * 1024 * 1024;
+
 /// Supported visual themes for the terminal UI and CLI output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -126,7 +135,7 @@ impl ImageInput {
         let media_type = canonical_image_media_type(media_type.as_ref())
             .ok_or_else(unsupported_image_media_type)?;
         let data_base64 = data_base64.as_ref();
-        let decoded = decode_base64(data_base64)?;
+        let decoded = decode_base64(data_base64, &IMAGE_BASE64_LIMITS)?;
         validate_image_bytes(media_type, &decoded)?;
         validate_image_detail(detail.as_deref())?;
         Ok(Self {
@@ -163,28 +172,191 @@ impl ImageInput {
             ));
         }
         validate_image_detail(self.detail.as_deref())?;
-        let decoded = decode_base64(&self.data_base64)?;
+        let decoded = decode_base64(&self.data_base64, &IMAGE_BASE64_LIMITS)?;
         validate_image_bytes(media_type, &decoded)
     }
 
     /// Return the decoded byte length without exposing the encoded payload in diagnostics.
     #[must_use]
     pub fn decoded_len(&self) -> usize {
-        let padding = usize::from(self.data_base64.ends_with('='))
-            + usize::from(self.data_base64.ends_with("=="));
-        self.data_base64
-            .len()
-            .checked_div(4)
-            .unwrap_or(0)
-            .saturating_mul(3)
-            .saturating_sub(padding)
+        base64_decoded_len(&self.data_base64)
     }
+}
+
+/// Decoded byte length of a padded standard base64 payload.
+fn base64_decoded_len(encoded: &str) -> usize {
+    let padding = usize::from(encoded.ends_with('=')) + usize::from(encoded.ends_with("=="));
+    encoded
+        .len()
+        .checked_div(4)
+        .unwrap_or(0)
+        .saturating_mul(3)
+        .saturating_sub(padding)
 }
 
 fn unsupported_image_media_type() -> HermesError {
     HermesError::Validation(
         "unsupported image media type; expected PNG, JPEG, GIF, or WebP".to_owned(),
     )
+}
+
+/// One video attachment carried by a message as padded standard base64.
+///
+/// The declared media type follows the upstream extension mapping: MP4, WebM,
+/// and MOV keep their own spelling, AVI and MKV fall back to `video/mp4`, and
+/// the `video/quicktime` alias canonicalizes to `video/mov`. Magic header
+/// bytes must agree with the declared type, so a mislabeled payload fails
+/// closed instead of reaching a provider.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoInput {
+    /// Canonical MIME type (`video/mp4`, `video/webm`, `video/mov`, or `video/mpeg`).
+    pub media_type: String,
+    /// Base64-encoded video bytes.
+    pub data_base64: String,
+}
+
+impl std::fmt::Debug for VideoInput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("VideoInput")
+            .field("media_type", &self.media_type)
+            .field("data_base64", &RedactedBase64(self.data_base64.len()))
+            .finish()
+    }
+}
+
+impl VideoInput {
+    /// Validate and construct a video from its encoded representation.
+    pub fn new(media_type: impl AsRef<str>, data_base64: impl AsRef<str>) -> HermesResult<Self> {
+        let media_type = canonical_video_media_type(media_type.as_ref())
+            .ok_or_else(unsupported_video_media_type)?;
+        let data_base64 = data_base64.as_ref();
+        let decoded = decode_base64(data_base64, &VIDEO_BASE64_LIMITS)?;
+        validate_video_bytes(media_type, &decoded)?;
+        Ok(Self {
+            media_type: media_type.to_owned(),
+            data_base64: data_base64.to_owned(),
+        })
+    }
+
+    /// Validate and encode raw video container bytes.
+    pub fn from_bytes(media_type: impl AsRef<str>, bytes: &[u8]) -> HermesResult<Self> {
+        let media_type = canonical_video_media_type(media_type.as_ref())
+            .ok_or_else(unsupported_video_media_type)?;
+        validate_video_bytes(media_type, bytes)?;
+        Ok(Self {
+            media_type: media_type.to_owned(),
+            data_base64: encode_base64(bytes),
+        })
+    }
+
+    /// Enforce MIME, canonical-spelling, encoded-size, decoded-size, and
+    /// magic-byte invariants.
+    pub fn validate(&self) -> HermesResult<()> {
+        let media_type = canonical_video_media_type(&self.media_type)
+            .ok_or_else(unsupported_video_media_type)?;
+        if self.media_type != media_type {
+            return Err(HermesError::Validation(
+                "video media type must use its canonical spelling".to_owned(),
+            ));
+        }
+        let decoded = decode_base64(&self.data_base64, &VIDEO_BASE64_LIMITS)?;
+        validate_video_bytes(media_type, &decoded)
+    }
+
+    /// Return the decoded byte length without exposing the encoded payload.
+    #[must_use]
+    pub fn decoded_len(&self) -> usize {
+        base64_decoded_len(&self.data_base64)
+    }
+}
+
+fn unsupported_video_media_type() -> HermesError {
+    HermesError::Validation(
+        "unsupported video media type; expected MP4, WebM, MOV, or MPEG".to_owned(),
+    )
+}
+
+fn canonical_video_media_type(media_type: &str) -> Option<&'static str> {
+    match media_type {
+        "video/mp4" => Some("video/mp4"),
+        "video/webm" => Some("video/webm"),
+        "video/mov" | "video/quicktime" => Some("video/mov"),
+        "video/mpeg" => Some("video/mpeg"),
+        _ => None,
+    }
+}
+
+/// Video container families detected through fixed magic header bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum VideoContainer {
+    /// ISO base media `ftyp` box shared by MP4 and MOV files.
+    IsoBmff,
+    /// EBML header shared by WebM and Matroska files.
+    Ebml,
+    /// AVI RIFF chunk.
+    Avi,
+    /// MPEG program, elementary, or transport stream.
+    Mpeg,
+}
+
+fn sniff_video_container(bytes: &[u8]) -> Option<VideoContainer> {
+    if bytes.len() >= 8 && &bytes[4..8] == b"ftyp" {
+        Some(VideoContainer::IsoBmff)
+    } else if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        Some(VideoContainer::Ebml)
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"AVI " {
+        Some(VideoContainer::Avi)
+    } else if is_mpeg_stream(bytes) {
+        Some(VideoContainer::Mpeg)
+    } else {
+        None
+    }
+}
+
+/// Whether the bytes carry a genuine MPEG program, transport, or M2TS stream.
+///
+/// A lone `0x47` sync byte proves nothing — any text byte could match it — so
+/// transport streams must repeat the 188-byte packet rhythm and M2TS must
+/// repeat it behind its 4-byte timecode prefix before either counts as MPEG.
+fn is_mpeg_stream(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x00, 0x00, 0x01, 0xBA])
+        || bytes.starts_with(&[0x00, 0x00, 0x01, 0xB3])
+        || (bytes.len() >= 376 && bytes[0] == 0x47 && bytes[188] == 0x47)
+        || (bytes.len() >= 384 && bytes[4] == 0x47 && bytes[196] == 0x47)
+}
+
+/// Whether a sniffed container may carry the declared media type.
+///
+/// AVI and MKV files are declared as `video/mp4`, mirroring the upstream
+/// extension mapping, so those containers validate against that MIME type.
+fn container_matches_video_media_type(container: VideoContainer, media_type: &str) -> bool {
+    match container {
+        VideoContainer::IsoBmff => matches!(media_type, "video/mp4" | "video/mov"),
+        VideoContainer::Ebml => matches!(media_type, "video/webm" | "video/mp4"),
+        VideoContainer::Avi => media_type == "video/mp4",
+        VideoContainer::Mpeg => media_type == "video/mpeg",
+    }
+}
+
+fn validate_video_bytes(media_type: &str, bytes: &[u8]) -> HermesResult<()> {
+    if bytes.is_empty() || bytes.len() > MAX_VIDEO_BYTES {
+        return Err(HermesError::Validation(format!(
+            "raw video size must be between 1 and {MAX_VIDEO_BYTES} bytes"
+        )));
+    }
+    let container = sniff_video_container(bytes).ok_or_else(|| {
+        HermesError::Validation(
+            "video magic bytes do not match a supported MP4, WebM, MOV, AVI, MKV, or MPEG container"
+                .to_owned(),
+        )
+    })?;
+    if !container_matches_video_media_type(container, media_type) {
+        return Err(HermesError::Validation(
+            "video magic bytes do not match the declared media type".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn canonical_image_media_type(media_type: &str) -> Option<&'static str> {
@@ -261,13 +433,35 @@ fn encode_base64(bytes: &[u8]) -> String {
     encoded
 }
 
-fn decode_base64(encoded: &str) -> HermesResult<Vec<u8>> {
-    if encoded.is_empty()
-        || encoded.len() > MAX_IMAGE_BASE64_BYTES
-        || !encoded.len().is_multiple_of(4)
-    {
+/// Encoded and decoded size ceilings plus the payload label used in errors.
+#[derive(Clone, Copy)]
+struct Base64Limits {
+    max_encoded: usize,
+    max_decoded: usize,
+    label: &'static str,
+}
+
+const IMAGE_BASE64_LIMITS: Base64Limits = Base64Limits {
+    max_encoded: MAX_IMAGE_BASE64_BYTES,
+    max_decoded: MAX_IMAGE_BYTES,
+    label: "image",
+};
+
+const VIDEO_BASE64_LIMITS: Base64Limits = Base64Limits {
+    max_encoded: MAX_VIDEO_BASE64_BYTES,
+    max_decoded: MAX_VIDEO_BYTES,
+    label: "video",
+};
+
+fn decode_base64(encoded: &str, limits: &Base64Limits) -> HermesResult<Vec<u8>> {
+    let Base64Limits {
+        max_encoded,
+        max_decoded,
+        label,
+    } = *limits;
+    if encoded.is_empty() || encoded.len() > max_encoded || !encoded.len().is_multiple_of(4) {
         return Err(HermesError::Validation(format!(
-            "base64 image payload must have a non-empty multiple-of-four length up to {MAX_IMAGE_BASE64_BYTES} bytes"
+            "base64 {label} payload must have a non-empty multiple-of-four length up to {max_encoded} bytes"
         )));
     }
     let bytes = encoded.as_bytes();
@@ -275,10 +469,10 @@ fn decode_base64(encoded: &str) -> HermesResult<Vec<u8>> {
     let raw_len = (bytes.len() / 4)
         .checked_mul(3)
         .and_then(|length| length.checked_sub(padding))
-        .ok_or_else(|| HermesError::Validation("invalid base64 image length".to_owned()))?;
-    if raw_len == 0 || raw_len > MAX_IMAGE_BYTES {
+        .ok_or_else(|| HermesError::Validation(format!("invalid base64 {label} length")))?;
+    if raw_len == 0 || raw_len > max_decoded {
         return Err(HermesError::Validation(format!(
-            "decoded image size must be between 1 and {MAX_IMAGE_BYTES} bytes"
+            "decoded {label} size must be between 1 and {max_decoded} bytes"
         )));
     }
 
@@ -291,9 +485,9 @@ fn decode_base64(encoded: &str) -> HermesResult<Vec<u8>> {
             (false, true) => 1,
             (true, true) => 2,
             (true, false) => {
-                return Err(HermesError::Validation(
-                    "invalid base64 padding in image payload".to_owned(),
-                ));
+                return Err(HermesError::Validation(format!(
+                    "invalid base64 padding in {label} payload"
+                )));
             }
         };
         if !is_last && chunk_padding != 0
@@ -301,26 +495,26 @@ fn decode_base64(encoded: &str) -> HermesResult<Vec<u8>> {
             || chunk[1] == b'='
             || is_last && padding != chunk_padding
         {
-            return Err(HermesError::Validation(
-                "invalid base64 padding in image payload".to_owned(),
-            ));
+            return Err(HermesError::Validation(format!(
+                "invalid base64 padding in {label} payload"
+            )));
         }
-        let first = decode_base64_value(chunk[0])?;
-        let second = decode_base64_value(chunk[1])?;
+        let first = decode_base64_value(chunk[0], label)?;
+        let second = decode_base64_value(chunk[1], label)?;
         let third = if chunk_padding < 2 {
-            decode_base64_value(chunk[2])?
+            decode_base64_value(chunk[2], label)?
         } else {
             0
         };
         let fourth = if chunk_padding == 0 {
-            decode_base64_value(chunk[3])?
+            decode_base64_value(chunk[3], label)?
         } else {
             0
         };
         if chunk_padding == 2 && second & 0x0f != 0 || chunk_padding == 1 && third & 0x03 != 0 {
-            return Err(HermesError::Validation(
-                "non-canonical trailing bits in base64 image payload".to_owned(),
-            ));
+            return Err(HermesError::Validation(format!(
+                "non-canonical trailing bits in base64 {label} payload"
+            )));
         }
         decoded.push(first << 2 | second >> 4);
         if chunk_padding < 2 {
@@ -331,23 +525,23 @@ fn decode_base64(encoded: &str) -> HermesResult<Vec<u8>> {
         }
     }
     if decoded.len() != raw_len {
-        return Err(HermesError::Validation(
-            "base64 image payload decoded to an unexpected length".to_owned(),
-        ));
+        return Err(HermesError::Validation(format!(
+            "base64 {label} payload decoded to an unexpected length"
+        )));
     }
     Ok(decoded)
 }
 
-fn decode_base64_value(byte: u8) -> HermesResult<u8> {
+fn decode_base64_value(byte: u8, label: &str) -> HermesResult<u8> {
     match byte {
         b'A'..=b'Z' => Ok(byte - b'A'),
         b'a'..=b'z' => Ok(byte - b'a' + 26),
         b'0'..=b'9' => Ok(byte - b'0' + 52),
         b'+' => Ok(62),
         b'/' => Ok(63),
-        _ => Err(HermesError::Validation(
-            "invalid character in base64 image payload".to_owned(),
-        )),
+        _ => Err(HermesError::Validation(format!(
+            "invalid character in base64 {label} payload"
+        ))),
     }
 }
 
@@ -364,6 +558,9 @@ pub struct Message {
     /// Raster images accompanying the text payload.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageInput>,
+    /// Video attachments accompanying the text payload.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub videos: Vec<VideoInput>,
     /// Optional model reasoning / thinking trace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
@@ -404,6 +601,7 @@ impl Message {
             role: Role::System,
             content: content.into(),
             images: Vec::new(),
+            videos: Vec::new(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: None,
@@ -420,6 +618,7 @@ impl Message {
             role: Role::User,
             content: content.into(),
             images: Vec::new(),
+            videos: Vec::new(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: None,
@@ -438,6 +637,14 @@ impl Message {
         message
     }
 
+    /// Construct a user message with video attachments.
+    #[must_use]
+    pub fn with_videos(content: impl Into<String>, videos: Vec<VideoInput>) -> Self {
+        let mut message = Self::user(content);
+        message.videos = videos;
+        message
+    }
+
     /// Construct an assistant text response (optionally with reasoning and tool calls).
     pub fn assistant(
         content: impl Into<String>,
@@ -448,6 +655,7 @@ impl Message {
             role: Role::Assistant,
             content: content.into(),
             images: Vec::new(),
+            videos: Vec::new(),
             reasoning,
             tool_calls,
             tool_call_id: None,
@@ -468,6 +676,7 @@ impl Message {
             role: Role::Tool,
             content: content.into(),
             images: Vec::new(),
+            videos: Vec::new(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),

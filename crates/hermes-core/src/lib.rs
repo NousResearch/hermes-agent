@@ -54,8 +54,8 @@ pub use tool_outcomes::{
 };
 pub use types::{
     AgentEvent, ApprovalAudience, ApprovalChoice, ImageInput, MAX_IMAGE_BASE64_BYTES,
-    MAX_IMAGE_BYTES, Message, Role, STEER_DISPLAY_KIND, SessionId, SessionMetadata, ThemeName,
-    TokenUsage, ToolCall,
+    MAX_IMAGE_BYTES, MAX_VIDEO_BASE64_BYTES, MAX_VIDEO_BYTES, Message, Role, STEER_DISPLAY_KIND,
+    SessionId, SessionMetadata, ThemeName, TokenUsage, ToolCall, VideoInput,
 };
 pub use yaml::reject_yaml_aliases;
 
@@ -67,6 +67,9 @@ pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    const MPEG_PS_BYTES: &[u8] = b"\x00\x00\x01\xba\x44\x00\x04\x00";
+    const MPEG_ES_BYTES: &[u8] = b"\x00\x00\x01\xb3\x44\x00\x04\x00";
 
     #[test]
     fn profile_paths_isolate_non_default_profiles() {
@@ -608,13 +611,143 @@ mod tests {
             Message::tool_result("call", "tool", "result"),
         ] {
             assert_eq!(message.images.len(), 0);
-            assert!(
-                serde_json::to_value(message)
-                    .unwrap()
-                    .get("images")
-                    .is_none()
-            );
+            assert_eq!(message.videos.len(), 0);
+            let encoded = serde_json::to_value(message).unwrap();
+            assert!(encoded.get("images").is_none());
+            assert!(encoded.get("videos").is_none());
         }
+    }
+
+    /// A 376-byte payload carrying two consecutive 188-byte MPEG-TS packets,
+    /// so the packet rhythm — not a lone sync byte — proves the container.
+    fn mpeg_ts_bytes() -> Vec<u8> {
+        let mut bytes = vec![0_u8; 376];
+        bytes[0] = 0x47;
+        bytes[188] = 0x47;
+        bytes
+    }
+
+    #[test]
+    fn video_mpeg_detection_requires_stream_structure_not_a_lone_sync_byte() {
+        assert!(VideoInput::from_bytes("video/mpeg", MPEG_PS_BYTES).is_ok());
+        assert_eq!(
+            VideoInput::from_bytes("video/mpeg", MPEG_ES_BYTES)
+                .unwrap()
+                .media_type,
+            "video/mpeg"
+        );
+        assert!(VideoInput::from_bytes("video/mpeg", &mpeg_ts_bytes()).is_ok());
+        let mut m2ts = vec![0_u8; 384];
+        m2ts[4] = 0x47;
+        m2ts[196] = 0x47;
+        assert!(VideoInput::from_bytes("video/mpeg", &m2ts).is_ok());
+
+        assert!(VideoInput::from_bytes("video/mpeg", b"G").is_err());
+        assert!(VideoInput::from_bytes("video/mpeg", b"\x47\x00\x00\x00").is_err());
+        let short_ts = vec![0x47_u8; 375];
+        assert!(VideoInput::from_bytes("video/mpeg", &short_ts).is_err());
+        let unsynced = {
+            let mut bytes = vec![0_u8; 376];
+            bytes[0] = 0x47;
+            bytes
+        };
+        assert!(VideoInput::from_bytes("video/mpeg", &unsynced).is_err());
+        let short_m2ts = {
+            let mut bytes = vec![0_u8; 384];
+            bytes[4] = 0x47;
+            bytes
+        };
+        assert!(VideoInput::from_bytes("video/mpeg", &short_m2ts).is_err());
+    }
+
+    #[test]
+    fn video_input_validation_roundtrip_and_size_bounds() {
+        for (media_type, bytes) in [
+            (
+                "video/mp4",
+                b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00".as_slice(),
+            ),
+            ("video/webm", b"\x1a\x45\xdf\xa3\x01\x00\x00\x00".as_slice()),
+            (
+                "video/mov",
+                b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00".as_slice(),
+            ),
+            ("video/mpeg", b"\x00\x00\x01\xba\x44\x00\x04\x00".as_slice()),
+        ] {
+            let video = VideoInput::from_bytes(media_type, bytes).unwrap();
+            video.validate().unwrap();
+            assert_eq!(video.media_type, media_type);
+            assert_eq!(video.decoded_len(), bytes.len());
+            let decoded = VideoInput::new(media_type, &video.data_base64).unwrap();
+            assert_eq!(decoded, video);
+        }
+        // AVI and MKV containers fall back to the MP4 declaration.
+        assert_eq!(
+            VideoInput::from_bytes("video/mp4", b"RIFF\x00\x00\x00\x00AVI LIST")
+                .unwrap()
+                .media_type,
+            "video/mp4"
+        );
+        assert_eq!(
+            VideoInput::from_bytes("video/mp4", b"\x1a\x45\xdf\xa3\x00\x00\x00\x00")
+                .unwrap()
+                .media_type,
+            "video/mp4"
+        );
+        assert_eq!(
+            VideoInput::from_bytes("video/mpeg", &mpeg_ts_bytes())
+                .unwrap()
+                .media_type,
+            "video/mpeg"
+        );
+        // The QuickTime alias canonicalizes to video/mov.
+        assert_eq!(
+            VideoInput::from_bytes("video/quicktime", b"\x00\x00\x00\x14ftypqt  ")
+                .unwrap()
+                .media_type,
+            "video/mov"
+        );
+
+        assert!(VideoInput::from_bytes("video/x-flv", b"\x00\x00\x00\x18ftypflv").is_err());
+        assert!(VideoInput::from_bytes("video/mp4", b"not-a-video-file").is_err());
+        assert!(VideoInput::from_bytes("video/webm", b"\x00\x00\x00\x18ftypmp42").is_err());
+        assert!(VideoInput::from_bytes("video/mp4", b"").is_err());
+        assert!(VideoInput::new("video/mp4", "not*base64").is_err());
+        assert!(VideoInput::new("video/mp4", "AAAA").is_err());
+        let non_canonical = VideoInput {
+            media_type: "video/quicktime".to_owned(),
+            data_base64: VideoInput::from_bytes("video/mov", b"\x00\x00\x00\x14ftypqt  ")
+                .unwrap()
+                .data_base64,
+        };
+        assert!(non_canonical.validate().is_err());
+        let oversized = vec![0_u8; MAX_VIDEO_BYTES + 1];
+        assert!(VideoInput::from_bytes("video/mp4", &oversized).is_err());
+        let oversized_base64 = "A".repeat(MAX_VIDEO_BASE64_BYTES + 4);
+        assert!(VideoInput::new("video/mp4", oversized_base64).is_err());
+    }
+
+    #[test]
+    fn multimodal_video_message_roundtrip_and_debug_never_dump_base64() {
+        let video = VideoInput::from_bytes("video/mp4", b"\x00\x00\x00\x18ftypmp42").unwrap();
+        let mut message = Message::with_videos("describe", vec![video]);
+        message.created_at = time::OffsetDateTime::UNIX_EPOCH;
+        let encoded = serde_json::to_string(&message).unwrap();
+        let decoded: Message = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, message);
+        assert_eq!(decoded.videos.len(), 1);
+        assert_eq!(decoded.videos[0].media_type, "video/mp4");
+
+        let sensitive = "A".repeat(64 * 1024);
+        let video = VideoInput {
+            media_type: "video/mp4".to_owned(),
+            data_base64: sensitive.clone(),
+        };
+        let rendered = format!("{video:?}");
+        assert!(rendered.len() < 256, "{rendered}");
+        assert!(!rendered.contains(&sensitive));
+        assert!(rendered.contains("redacted"));
+        assert!(rendered.contains("65536"));
     }
 
     #[test]

@@ -212,6 +212,7 @@ impl DetachedResultDispatcher {
             role: Role::User,
             content: persisted_content,
             images: Vec::new(),
+            videos: Vec::new(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: None,

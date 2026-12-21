@@ -3527,8 +3527,6 @@ export const en: Translations = {
       statusNeedsInput: 'Needs input',
       statusDelegatingSimple: count => `${count} running`,
       statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'subagent' : 'subagents'}`,
-      statusBackgroundSimple: 'Running',
-      statusBackgroundAdvanced: 'Background job',
       popoverWorkingSimple: count => `Writing reply · ${count} ${count === 1 ? 'task' : 'tasks'} running`,
       popoverWorkingAdvanced: count => `Writing reply · ${count} ${count === 1 ? 'subagent' : 'subagents'} running`,
       popoverDelegatingSimple: count => `Finishing up · ${count} ${count === 1 ? 'task' : 'tasks'} left`,

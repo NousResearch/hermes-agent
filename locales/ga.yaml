@@ -2504,6 +2504,7 @@ cli:
     failed: "Theip ar an stiúradh: {error}"
     queued: "⏩ Stiúradh i scuaine — tagann sé tar éis an chéad ghlao uirlise eile: {preview}"
     rejected_empty: "Diúltaíodh don stiúradh (pálasta folamh)."
+    unconfirmed: "Níorbh fhéidir seachadadh an cheartaithe a dheimhniú; níor athsheoladh é chun dúblaigh a sheachaint. Brúigh Suas chun do théacs a athghairm más gá."
     no_agent_queued: "Níl aon ghníomhaire ag rith; curtha i scuaine mar an chéad seal eile: {preview}"
   title:
     session_id: "ID Seisiúin: {session_id}"

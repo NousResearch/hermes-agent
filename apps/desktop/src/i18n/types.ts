@@ -3115,8 +3115,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       statusNeedsInput: string
       statusDelegatingSimple: (count: number) => string
       statusDelegatingAdvanced: (count: number) => string
-      statusBackgroundSimple: string
-      statusBackgroundAdvanced: string
       popoverWorkingSimple: (count: number) => string
       popoverWorkingAdvanced: (count: number) => string
       popoverDelegatingSimple: (count: number) => string

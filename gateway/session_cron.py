@@ -94,6 +94,7 @@ async def _canonical_bot_chat_tip(authority):
     from bots.roster_probe import BOT_INTRO_PROMPT
     from gateway.session_bot import _create_bot_chat, displaceable_bot_chat
     from gateway.session_contract import Submission
+    from gateway.session_intro import intro_request_id
     store = authority_persistence(authority)
     actor = _actor(authority, None)
     row = await asyncio.to_thread(store.sessions.get_by_title, 'Bot Chat')
@@ -104,7 +105,7 @@ async def _canonical_bot_chat_tip(authority):
     if row is None or displaced is not None:
         ref = await _create_bot_chat(authority, actor, displace=displaced, hidden=True)
         if ref is not None:
-            await authority.submit(actor, Submission(request_id=f'bot-chat-intro:{ref.session_id}', ref=ref,
+            await authority.submit(actor, Submission(request_id=intro_request_id(ref.session_id), ref=ref,
                                                      payload={'text': BOT_INTRO_PROMPT}, intent='queue'))
             return ref.session_id
         row = await asyncio.to_thread(store.sessions.get_by_title, 'Bot Chat')

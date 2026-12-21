@@ -361,8 +361,6 @@ def test_mcp_retry_after_recovery_rechecks_read_only_on_the_rebuilt_session(monk
 _ITEMS = {"items": []}
 _WRAPPED = {"result": [1, 2]}  # the Python SDK's (FastMCP's) wrapper for a non-object return
 _WRAPPED_COPY = "[1, 2]"  # ...whose content block carries the bare value
-_JSON_TEXT = '{"items": []}'
-_JSON_TEXT_WRAPPED = {"result": _JSON_TEXT}  # the SDK's wrapper for a tool returning json.dumps(...)
 
 
 # (structuredContent, text blocks, ordinary result on the registry path (native_images=True),
@@ -379,9 +377,6 @@ _MIXED_RESULTS = {
                                {"result": "Found 2\n[1, 2]", "structuredContent": _WRAPPED}),
     "wrapper-copy-only": (_WRAPPED, [_WRAPPED_COPY], {"result": _WRAPPED_COPY},
                           {"result": _WRAPPED_COPY, "structuredContent": _WRAPPED}),
-    # A tool returning a JSON string: the SDK wraps the string itself, which is only its text again, so
-    # the script gets that text parsed (a watcher reads ``data.messages`` from it), never the wrapper.
-    "wrapper-of-json-text": (_JSON_TEXT_WRAPPED, [_JSON_TEXT], None, None, _ITEMS),
 }
 
 
@@ -394,7 +389,7 @@ def test_mcp_read_keeps_structured_content_the_model_view_deduplicates(monkeypat
     next to it. An ordinary call keeps its view: the model's dual-emit dedupe and wrapper collapse."""
     from mcp.types import CallToolResult, TextContent
 
-    data, texts, registry_view, direct_view, *script_view = _MIXED_RESULTS[case]
+    data, texts, registry_view, direct_view = _MIXED_RESULTS[case]
 
     @contextlib.asynccontextmanager
     async def _scope(*_a, **_k):
@@ -421,10 +416,8 @@ def test_mcp_read_keeps_structured_content_the_model_view_deduplicates(monkeypat
     monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
     monkeypatch.setattr(tool_calls, "handle_function_call", lambda _name, args, **_k: handler(args))
 
-    assert connector_read(ReadRequest(app="inbox", tool="find_items", mcp=True)) == {
-        "response": script_view[0] if script_view else data}
-    if registry_view is not None:  # the model view, unchanged by the script read
-        assert json.loads(handler({})) == (registry_view if native_images else direct_view)
+    assert connector_read(ReadRequest(app="inbox", tool="find_items", mcp=True)) == {"response": data}
+    assert json.loads(handler({})) == (registry_view if native_images else direct_view)
 
 
 def test_read_only_refusals_inside_the_call_never_open_the_servers_circuit_breaker(monkeypatch):

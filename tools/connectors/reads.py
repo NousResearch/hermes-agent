@@ -229,16 +229,8 @@ def _raise_if_sign_in_failed(app: str, server: Mapping[str, Any], *, fallback: s
 
 
 def _mcp_response(value: dict[str, Any]) -> Any:
-    """The tool's structured result when it gave one, else its text: JSON text is parsed for the script.
-
-    A tool returning a string (a common ``json.dumps(...)`` tool) has the Python SDK wrap it as
-    ``structuredContent: {"result": "<that string>"}``: no structure of its own, just its text again.
-    It is read as that text, so its JSON reaches the script parsed, as from a text-only result; a
-    wrapper around a real value (``{"result": [1, 2]}``) is kept as sent."""
-    structured = value.get("structuredContent")
-    if isinstance(structured, dict) and set(structured) == {"result"} and isinstance(structured["result"], str):
-        value = {"result": structured["result"]}
-    elif "structuredContent" in value:
+    """The tool's structured result when it gave one, else its text: JSON text is parsed for the script."""
+    if "structuredContent" in value:
         return value["structuredContent"]
     result = value.get("result")
     if isinstance(result, str):

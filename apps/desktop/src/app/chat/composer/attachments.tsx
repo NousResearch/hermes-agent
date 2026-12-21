@@ -67,11 +67,19 @@ const KIND_ICONS = {
 function AttachmentThumb({ attachment }: { attachment: ComposerAttachment }) {
   const Icon = KIND_ICONS[attachment.kind]
   const image = attachment.kind === 'image' ? attachment.thumbnailUrl || attachment.previewUrl : undefined
+  const [failedSrc, setFailedSrc] = useState<string>()
+  const showImage = Boolean(image && failedSrc !== image)
 
   return (
     <span className="relative grid size-8 shrink-0 place-items-center overflow-hidden rounded-lg border border-border/55 bg-muted/35 text-muted-foreground">
-      {image ? (
-        <img alt={attachment.label} className="size-full object-cover" draggable={false} src={image} />
+      {showImage ? (
+        <img
+          alt={attachment.label}
+          className="size-full object-cover"
+          draggable={false}
+          onError={() => setFailedSrc(image)}
+          src={image}
+        />
       ) : (
         <Icon className="size-3.5" />
       )}
@@ -87,6 +95,15 @@ function AttachmentThumb({ attachment }: { attachment: ComposerAttachment }) {
       )}
     </span>
   )
+}
+
+/** True when clicking a chip can open a renderable lightbox or file preview. */
+function canPreviewAttachment(attachment: ComposerAttachment, isUploading: boolean): boolean {
+  if (isUploading || attachment.kind === 'folder' || attachment.kind === 'terminal') {
+    return false
+  }
+
+  return !(attachment.kind === 'image' && !attachment.previewUrl && /\.tiff?$/i.test(attachment.path || ''))
 }
 
 function AttachmentPill({
@@ -106,8 +123,7 @@ function AttachmentPill({
   const cwd = useStore(useSessionView().$cwd)
   const isUploading = attachment.uploadState === 'uploading'
   const hasUploadError = attachment.uploadState === 'error'
-
-  const canPreview = attachment.kind !== 'folder' && attachment.kind !== 'terminal' && !isUploading
+  const canPreview = canPreviewAttachment(attachment, isUploading)
 
   const detail = attachment.detail && attachment.detail !== attachment.label ? attachment.detail : undefined
   const shownLabel = attachmentDisplayLabel(attachment.label, portal)

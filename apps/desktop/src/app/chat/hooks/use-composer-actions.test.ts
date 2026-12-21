@@ -1533,4 +1533,55 @@ describe('batch attachment ingestion (HADESK-593)', () => {
       'blob:batch-preview-2'
     ])
   })
+
+  it('loads the transcoded PNG thumbnail when browser mode stages an image/tiff blob', async () => {
+    const createObjectUrl = previewUrl()
+    const pngPreview = 'data:image/png;base64,c2NyZWVuc2hvdA=='
+    const readFileDataUrl = vi.fn(async () => pngPreview)
+    const saveImageBuffer = vi.fn(async () => '/cache/images/dashboard_transcoded.png')
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      writable: true,
+      value: { readFileDataUrl, saveImageBuffer }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    const tiffBlob = new File([new Uint8Array([0x4d, 0x4d, 0x00, 0x2a])], 'clip.tiff', { type: 'image/tiff' })
+
+    expect(await result.current.attachImageBlob(tiffBlob)).toBe(true)
+    expect(createObjectUrl).not.toHaveBeenCalled()
+    expect(readFileDataUrl).toHaveBeenCalledWith('/cache/images/dashboard_transcoded.png')
+    expect($composerAttachments.get()[0]?.thumbnailUrl || $composerAttachments.get()[0]?.previewUrl).toMatch(
+      /^data:image\/png;base64,/
+    )
+  })
+
+  it('keeps native .tiff chips icon-backed without creating broken blob or IPC previews (including empty-MIME drops)', async () => {
+    const createObjectUrl = previewUrl()
+    const readFileDataUrl = vi.fn(async () => 'data:image/tiff;base64,TU0AKg==')
+    const saveImageBuffer = vi.fn(async () => '/composer-images/clip_abc123.tiff')
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      writable: true,
+      value: { readFileDataUrl, saveImageBuffer }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    const emptyMimeTiff = new File([new Uint8Array([0x4d, 0x4d, 0x00, 0x2a])], 'clip.tiff', { type: '' })
+
+    expect(await result.current.attachImagePath('/composer-images/clip_abc123.tiff', emptyMimeTiff)).toBe(true)
+    expect(createObjectUrl).not.toHaveBeenCalled()
+    expect(readFileDataUrl).not.toHaveBeenCalled()
+    expect($composerAttachments.get()[0]?.path).toBe('/composer-images/clip_abc123.tiff')
+    expect($composerAttachments.get()[0]?.previewUrl).toBeUndefined()
+    expect($composerAttachments.get()[0]?.thumbnailUrl).toBeUndefined()
+  })
 })

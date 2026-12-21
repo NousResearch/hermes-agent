@@ -1,6 +1,7 @@
 """Bind plugin transports, buttons and routes to the gateway's routing, delivery and access policies."""
 
 import functools
+import itertools
 import re
 import types
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
@@ -315,39 +316,82 @@ class _KeyCheck(Protocol):
     def _check_auth(self, request: "web.Request") -> "web.Response | None": ...
 
 
-class _AiohttpApplication(Protocol):
-    @property
-    def router(self) -> "web.UrlDispatcher": ...
+_ROUTE_DISPATCHER = "plugin_route_dispatcher"
+_route_generation = itertools.count()
+
+
+class PluginRouteDispatcher:
+    """Owns ``/plugins/`` on one API server. aiohttp freezes an application's router when the server starts,
+    so the application gets this one route up front and plugins change the private table behind it."""
+
+    def __init__(self, adapter: _KeyCheck) -> None:
+        from aiohttp import web
+
+        self.adapter = adapter
+        self._router = web.UrlDispatcher()
+        self._served: dict[web.AbstractRoute, ApiRoute] = {}
+
+    def mount(self, route: "ApiRoute") -> None:
+        """Add ``route``, replacing its method and path's previous owner and dropping retired routes.
+        A path aiohttp rejects raises here and leaves the table unchanged."""
+        from aiohttp import web
+
+        table = {(item.method, item.path): item for item in self._served.values() if item.active}
+        table[route.method, route.path] = route
+        router = web.UrlDispatcher()
+        served = {router.add_route(item.method, item.path, self.dispatch): item for item in table.values()}
+        self._router, self._served = router, served
+
+    async def dispatch(self, request: "web.Request") -> "web.StreamResponse":
+        from aiohttp import web
+
+        refusal = self.adapter._check_auth(request)
+        if refusal is not None:
+            return refusal
+        served = self._served
+        match = await self._router.resolve(request)
+        if isinstance(match.http_exception, web.HTTPMethodNotAllowed):
+            raise match.http_exception
+        route = served.get(match.route)
+        if route is None or not route.active:
+            return web.json_response({"error": "This plugin route is no longer available"}, status=404)
+        return await route.serve(request, dict(match))
+
+
+def install_plugin_route_dispatcher(app: "web.Application", adapter: _KeyCheck) -> PluginRouteDispatcher:
+    """The application's dispatcher, mounted on first use; that first use must precede server startup."""
+    dispatcher = app.get(_ROUTE_DISPATCHER)
+    if dispatcher is None:
+        dispatcher = PluginRouteDispatcher(adapter)
+        app.router.add_route("*", "/plugins/{tail:.*}", dispatcher.dispatch)
+        app[_ROUTE_DISPATCHER] = dispatcher
+    return dispatcher
 
 
 class ApiRoute:
-    """A ``register_platform_handler("api_server", ...)`` factory mounting ``/plugins/<plugin_id><path>``
+    """A ``register_platform_handler("api_server", ...)`` factory serving ``/plugins/<plugin_id><path>``
     behind the API server's key check. ``retire`` answers 404 once the plugin unloads."""
 
     def __init__(self, plugin_id: str, method: str, path: str,
                  handle: Callable[[RouteRequest], Awaitable[RouteResponse]]) -> None:
         self.method, self.path, self.handle, self.active = method, f"/plugins/{plugin_id}{path}", handle, True
+        self._generation = next(_route_generation)
 
     def __repr__(self) -> str:
-        return f"ApiRoute({self.method!r}, {self.path!r})"
+        # Adapters skip a factory whose repr is already wired, so a reloaded plugin's route must differ.
+        return f"ApiRoute({self.method!r}, {self.path!r}, generation={self._generation})"
 
     def retire(self) -> None:
         self.active = False
 
-    def __call__(self, native: _AiohttpApplication, adapter: _KeyCheck) -> None:
-        native.router.add_route(self.method, self.path, functools.partial(self.serve, adapter))
+    def __call__(self, native: "web.Application", adapter: _KeyCheck) -> None:
+        install_plugin_route_dispatcher(native, adapter).mount(self)
 
-    async def serve(self, adapter: _KeyCheck, request: "web.Request") -> "web.Response":
+    async def serve(self, request: "web.Request", params: dict[str, str]) -> "web.Response":
         from aiohttp import web
 
-        refusal = adapter._check_auth(request)
-        if refusal is not None:
-            return refusal
-        if not self.active:
-            return web.json_response({"error": "This plugin route is no longer available"}, status=404)
         reply = await self.handle(RouteRequest(
-            request.method, request.path, dict(request.match_info), dict(request.query), await request.read(),
-            request.content_type,
+            request.method, request.path, params, dict(request.query), await request.read(), request.content_type,
         ))
         body = reply.body.encode() if isinstance(reply.body, str) else reply.body
         return web.Response(status=reply.status, body=body, content_type=reply.content_type)

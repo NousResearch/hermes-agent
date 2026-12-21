@@ -210,7 +210,7 @@ and `streaming_voice=True` only for a transport implementing `VoiceTransport`.
 For a provider that needs profile services, pass a factory to `plugin.provider`.
 Hermes calls it with `Services` at activation and when a dedicated loader requests a fresh
 provider. Read profile values in the provider method, not during validation. Select a declared `ComputerUseProvider`
-with `computer_use.backend`. Drivers can report their input destination with `input_target()`.
+with `computer_use.backend`; drivers require `plugins.isolation: in_process`. Drivers can report their input destination with `input_target()`.
 
 `ExternalProcess(acp=AcpOptions(...), ...)` uses the built-in ACP client in either loader.
 Use `keep_env` for declared profile values, not literal credentials. A custom client supplies

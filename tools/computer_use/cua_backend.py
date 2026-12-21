@@ -454,6 +454,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # element input repeats that request and refuses when an addressed control changed (cua_backend_input).
         self._snapshot_elements: dict[int, UIElement] = {}
         self._invalidated_indices: set[int] = set()
+        self._write_only_indices: set[int] = set()
         self._snapshot_read: Optional[tuple[dict[str, Any], Any]] = None  # (request, the window_bounds it saw)
 
     def _set_active_target(self, target: dict[str, Any]) -> None:
@@ -464,6 +465,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._snapshot_tokens = {}  # prior snapshot's tokens: disarm before any capture so an exception can't pair them
         self._snapshot_elements, self._snapshot_read = {}, None
         self._invalidated_indices = set()
+        self._write_only_indices = set()
         self._last_target = {"pid": self._active_pid, "window_id": self._active_window_id}
 
     def _local_x11(self) -> Optional[dict[str, str]]:
@@ -577,7 +579,8 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # left only pixel clicks working. The capability check stays so older drivers that shipped the vocabulary keep
         # working; drivers advertising neither (`additionalProperties: false`) must never see the property.
         idx = args.get("element_index")
-        if any(args.get(k) in self._invalidated_indices for k in ("element_index", "from_element", "to_element")):
+        blocked = self._invalidated_indices if name == "set_value" else self._invalidated_indices | self._write_only_indices
+        if any(args.get(k) in blocked for k in ("element_index", "from_element", "to_element")):
             return ActionResult(ok=False, action=name, code="stale_element",
                                 message="Control changed since capture. No input was sent. Capture again.")
         token = self._snapshot_tokens.get(idx) if isinstance(idx, int) else None

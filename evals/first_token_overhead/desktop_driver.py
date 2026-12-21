@@ -211,19 +211,28 @@ def electron_dist(tree, scratch):
     return dist
 
 
+def owned_tree_root(a, p):
+    """Trees the harness may write into (copy pty.node, run tsc/bundle): only those under ``<run>/trees``,
+    unless ``--owned-root`` names another root explicitly."""
+    return Path(getattr(a, "owned_root", None) or p["run"] / "trees").resolve()
+
+
+def require_owned(tree, owned_root, what):
+    tree = Path(tree).resolve()
+    if not tree.is_relative_to(owned_root):
+        raise RuntimeError(f"refusing to {what} in {tree}: not under the harness-owned {owned_root}. Prepare "
+                           "that tree yourself, put a copy under <run>/trees, or pass --owned-root explicitly")
+
+
 def ensure_pty(tree, owned_root, pty_node=None):
     """node-pty ships no Linux prebuild. If ``tree`` lacks its pty.node, copy the one at ``pty_node``
-    (``--pty-node``: same node-pty version, this host's arch), but only when ``tree`` lies under
-    ``owned_root``, a scratch tree the harness owns. Any other checkout is left untouched: build it there
-    (node-gyp) or point ``--tree`` at a harness-owned copy."""
-    tree, owned_root = Path(tree).resolve(), Path(owned_root).resolve()
+    (``--pty-node``: same node-pty version, this host's arch), only into a tree under ``owned_root``."""
+    tree = Path(tree).resolve()
     for m in glob.glob(str(tree / "node_modules/.pnpm/node-pty@*/node_modules/node-pty")):
         dst = Path(m) / "build/Release/pty.node"
         if dst.exists():
             continue
-        if not tree.is_relative_to(owned_root):
-            raise RuntimeError(f"{dst} is missing and {tree} is not under the harness-owned {owned_root}: "
-                               "build node-pty in that tree, or use a scratch tree under --owned-root")
+        require_owned(tree, owned_root, "copy pty.node")
         if not pty_node or not Path(pty_node).is_file():
             raise RuntimeError(f"{dst} is missing: pass --pty-node <pty.node built for {Path(m).parts[-3]}>")
         head = open(pty_node, "rb").read(20)
@@ -233,7 +242,8 @@ def ensure_pty(tree, owned_root, pty_node=None):
         shutil.copy2(pty_node, dst)
 
 
-def build_main(tree, nodedir, log):
+def build_main(tree, nodedir, log, owned_root):
+    require_owned(tree, owned_root, "run tsc/bundle")
     desk = Path(tree) / "apps/desktop"
     env = {**os.environ, "PATH": f"{nodedir}:/usr/bin:/bin"}
     for k in ("PYTHONPATH", "VIRTUAL_ENV", "HERMES_PYTHON", "__HERMES_ACTIVATED"):
@@ -298,6 +308,7 @@ class Rig:
         self.tree = str(Path(a.tree).resolve())
         self.scratch = Path(getattr(a, "desktop_scratch", None) or p["run"] / "desktop")
         self.scratch.mkdir(parents=True, exist_ok=True)
+        overhead.record_outside_dir(p, self.scratch)  # --desktop-scratch may live outside the run
         self.procs = {}
         self.info = {}
         (self.scratch / "rig.pids").write_text("")
@@ -317,17 +328,21 @@ class Rig:
         cdp = a.cdp_port or free_port()
         self.info.update(display=disp, vite_port=vite, cdp_port=cdp, scratch=str(self.scratch))
         nodedir = node_bin(self.tree)
-        ensure_pty(self.tree, getattr(a, "owned_root", None) or p["run"].parent, getattr(a, "pty_node", None))
-        dist = electron_dist(self.tree, getattr(a, "electron_cache", None) or p["run"].parent / "electron")
+        owned = owned_tree_root(a, p)
+        ensure_pty(self.tree, owned, getattr(a, "pty_node", None))
+        cache = Path(getattr(a, "electron_cache", None) or p["run"].parent / "electron")
+        overhead.record_outside_dir(p, cache)  # forget scans it
+        dist = electron_dist(self.tree, cache)
         desk = Path(self.tree) / "apps/desktop"
         if getattr(a, "desktop_build", False) or not (desk / "dist/electron-main.mjs").exists():
-            build_main(self.tree, nodedir, open(self.scratch / "build.log", "ab"))
+            build_main(self.tree, nodedir, open(self.scratch / "build.log", "ab"), owned)
         base = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(p["home"])}
         # Short private dir (0700) directly under the scratch root: sockets must fit sockaddr_un (108 bytes).
         # Chromium's SingletonSocket and the VNC socket live here; removed at teardown.
         self.short_tmp = Path(os.path.expanduser(f"~/.hermes/cache/scratch/fto-{os.getpid()}"))
         self.short_tmp.mkdir(mode=0o700, exist_ok=True)
         os.chmod(self.short_tmp, 0o700)
+        overhead.record_outside_dir(p, self.short_tmp)
         # 1. private X display: no RFB TCP port at all (-rfbport -1); RFB only on a 0600 unix socket
         self.spawn("xvnc", ["/usr/bin/Xvnc", f":{disp}", "-geometry", "1400x1000", "-depth", "24",
                             "-SecurityTypes", "None", "-rfbport", "-1",

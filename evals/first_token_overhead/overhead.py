@@ -69,18 +69,27 @@ CONFIG_ALLOW = ("toolsets", "agent", "display", "streaming", "skills", "memory",
 KEY_MIN_LIFETIME_S = 30 * 60
 
 
-def allowlisted_config(text, allow=CONFIG_ALLOW):
-    """The ``allow`` top-level blocks of a config.yaml text, verbatim and in order (nothing else is read)."""
-    out, keep = [], False
-    for ln in text.splitlines():
-        m = re.match(r"^([A-Za-z_][\w-]*):", ln)
-        if m:
-            keep = m.group(1) in allow
-        elif ln and not ln.startswith((" ", "\t", "-")):
-            keep = False  # top-level comment or anything else that is not inside a kept block
-        if keep:
-            out.append(ln)
-    return "\n".join(out) + "\n"
+def _hermes_yaml():
+    """The checkout's own YAML facade (ruamel, safe loader); the Hermes env has no PyYAML."""
+    root = str(HERE.parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    import hermes_yaml
+    return hermes_yaml
+
+
+def allowlisted_config(text, allow=CONFIG_ALLOW, reasoning=None):
+    """Parse config.yaml (safe loader: aliases resolved, flow mappings and comments handled by the parser)
+    and re-dump only the ``allow`` top-level keys. ``reasoning`` overrides ``agent.reasoning_effort``."""
+    hy = _hermes_yaml()
+    data = hy.safe_load(text) or {}
+    if not isinstance(data, dict):
+        sys.exit("~/.hermes/config.yaml is not a mapping")
+    kept = {k: data[k] for k in allow if k in data}
+    if reasoning is not None:  # one knob, both legs: the replay sends whatever Hermes sent
+        agent = kept.get("agent")
+        kept["agent"] = {**(agent if isinstance(agent, dict) else {}), "reasoning_effort": reasoning}
+    return hy.safe_dump(kept, sort_keys=False) if kept else ""
 
 
 def write_private(path, text):
@@ -101,15 +110,8 @@ def cmd_home(a):
     for k in ("hh", "work", "locks", "tmp", "bodies", "runs", "tools"):
         p[k].mkdir(mode=0o700, parents=True)
     (p["home"] / ".config").mkdir(mode=0o700)
-    text = allowlisted_config(open(os.path.expanduser("~/.hermes/config.yaml"), encoding="utf-8").read())
-    if a.reasoning != "keep":  # one knob, both legs: the replay sends whatever Hermes sent
-        if re.search(r"(?m)^agent:\n(?:[ ].*\n|\n)*?  reasoning_effort: ", text):
-            text = re.sub(r"(?m)^(agent:\n(?:[ ].*\n|\n)*?)  reasoning_effort: .*\n",
-                          rf"\1  reasoning_effort: {a.reasoning}\n", text, count=1)
-        elif re.search(r"(?m)^agent:", text):
-            text = re.sub(r"(?m)^agent:\n", f"agent:\n  reasoning_effort: {a.reasoning}\n", text, count=1)
-        else:
-            text += f"agent:\n  reasoning_effort: {a.reasoning}\n"
+    text = allowlisted_config(open(os.path.expanduser("~/.hermes/config.yaml"), encoding="utf-8").read(),
+                              reasoning=None if a.reasoning == "keep" else a.reasoning)
     head = (f"model:\n  provider: custom\n  base_url: {NOUS}\n  api_key: \"${{NOUS_PROBE_KEY}}\"\n"
             f"  default: {MODEL}\n")
     write_private(p["hh"] / "config.yaml", head + text)
@@ -117,8 +119,21 @@ def cmd_home(a):
     print(p["hh"])
 
 
+_RK_BASE, _RK_MOD = 257, (1 << 61) - 1
+
+
+def rolling_hash(data: bytes) -> int:
+    h = 0
+    for c in data:
+        h = (h * _RK_BASE + c) % _RK_MOD
+    return h
+
+
 def key_fingerprint(key):
-    return hashlib.sha256(key.encode()).hexdigest()
+    """Non-reversible fingerprints of a key: sha256 (proof) + a Rabin-Karp value (a linear-time prefilter,
+    so ``forget`` can test every window of every file without keeping the key)."""
+    raw = key.encode()
+    return {"sha256": hashlib.sha256(raw).hexdigest(), "rk": rolling_hash(raw), "len": len(raw)}
 
 
 def write_key(p):
@@ -135,7 +150,7 @@ def write_key(p):
     write_private(p["hh"] / ".env", f"NOUS_PROBE_KEY={key}\n")
     (p["run"] / "key_expires_at").write_text(exp, encoding="utf-8")
     with open(p["run"] / "key_fingerprints", "a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"sha256": key_fingerprint(key), "len": len(key)}) + "\n")
+        fh.write(json.dumps(key_fingerprint(key)) + "\n")
     os.chmod(p["run"] / "key_fingerprints", 0o600)
 
 
@@ -611,38 +626,100 @@ def cmd_report(a):
         Path(a.out).write_text(text + "\n", encoding="utf-8")
 
 
+_KEY_CHARS = rb"A-Za-z0-9._\-"
+_CHUNK = 4 << 20
+
+
+def _windows_match(run: bytes, fps) -> bool:
+    """Any length-L window of ``run`` (one maximal key-charset run) matching a fingerprint."""
+    for length, group in fps.items():
+        if len(run) < length:
+            continue
+        rks = {f["rk"] for f in group}
+        shas = {f["sha256"] for f in group}
+        top = pow(_RK_BASE, length - 1, _RK_MOD)
+        h = rolling_hash(run[:length])
+        for i in range(len(run) - length + 1):
+            if i:
+                h = ((h - run[i - 1] * top) * _RK_BASE + run[i + length - 1]) % _RK_MOD
+            if h in rks and hashlib.sha256(run[i:i + length]).hexdigest() in shas:
+                return True
+    return False
+
+
+def file_holds_key(path, fps) -> bool:
+    """Stream ``path`` in chunks (no size limit). A key-charset run reaching a chunk's end carries its last
+    L-1 bytes into the next chunk, so a key split across chunks is still seen whole."""
+    longest = max(fps)
+    token = re.compile(rb"[%s]{%d,}" % (_KEY_CHARS, min(fps)))
+    carry = b""
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(_CHUNK)
+            buf = carry + chunk
+            carry = b""
+            for m in token.finditer(buf):
+                if chunk and m.end() == len(buf):  # may continue in the next chunk
+                    if _windows_match(m.group(0), fps):
+                        return True
+                    carry = m.group(0)[-(longest - 1):]
+                    break
+                if _windows_match(m.group(0), fps):
+                    return True
+            if not chunk:
+                return False
+            if not carry:  # keep a partial run that is still shorter than L (no regex match yet)
+                tail = re.search(rb"[%s]+$" % _KEY_CHARS, buf[-(longest - 1):])
+                carry = tail.group(0) if tail else b""
+
+
+def record_outside_dir(p, path):
+    """Remember a dir the harness created outside the run dir (electron unzip, socket dir, rig scratch) so
+    ``forget`` scans it too."""
+    path = str(Path(path).resolve())
+    if Path(path).is_relative_to(p["run"]):
+        return
+    f = p["run"] / "outside_dirs"
+    known = set(f.read_text(encoding="utf-8").split("\n")) if f.exists() else set()
+    if path not in known:
+        with open(f, "a", encoding="utf-8") as fh:
+            fh.write(path + "\n")
+
+
 def cmd_forget(a):
-    """Delete the probe home's key copy, then scan the run dir for any key copied into it (matched by the
-    sha256 fingerprints recorded at write time: the scan never needs the key itself, or today's key)."""
+    """Delete the probe home's key copy, then scan the run dir and every dir the harness created outside it
+    (hidden ones included, every file whole) for any key copied into the run, matched by the fingerprints
+    recorded at write time: the scan never needs the key itself, or today's key."""
     p = run_paths(a.run)
     env = p["hh"] / ".env"
     if env.exists():
         env.unlink()
     fp_file = p["run"] / "key_fingerprints"
-    fps = [json.loads(ln) for ln in open(fp_file, encoding="utf-8")] if fp_file.exists() else []
-    wanted = {(f["len"], f["sha256"]) for f in fps}
-    hits = []
-    for length in sorted({n for n, _ in wanted}):
-        token = re.compile(rb"[A-Za-z0-9._-]{%d,}" % length)
-        for f in glob.glob(str(p["run"] / "**" / "*"), recursive=True):
-            if f == str(fp_file) or not os.path.isfile(f) or os.path.getsize(f) > 50_000_000:
-                continue
-            try:
-                data = open(f, "rb").read()
-            except OSError:
-                continue
-            found = False
-            for m in token.finditer(data):
-                run_ = m.group(0)
-                for i in range(min(len(run_) - length + 1, 20_000)):
-                    if (length, hashlib.sha256(run_[i:i + length]).hexdigest()) in wanted:
-                        found = True
-                        break
-                if found:
-                    break
-            if found:
-                hits.append(f)
-    print(json.dumps({"env_removed": True, "fingerprints": len(fps), "files_still_holding_key": sorted(set(hits))}))
+    raw = [json.loads(ln) for ln in open(fp_file, encoding="utf-8")] if fp_file.exists() else []
+    fps = {}
+    for f in raw:
+        if "rk" in f:
+            fps.setdefault(f["len"], []).append(f)
+    roots = [p["run"]]
+    od = p["run"] / "outside_dirs"
+    if od.exists():
+        roots += [Path(x) for x in od.read_text(encoding="utf-8").split() if x and Path(x).is_dir()]
+    hits, scanned, unreadable = [], 0, []
+    for root in roots:
+        for dirpath, _dirs, files in os.walk(root, followlinks=False):  # os.walk includes dot dirs/files
+            for name in files:
+                f = os.path.join(dirpath, name)
+                if f == str(fp_file) or os.path.islink(f) or not os.path.isfile(f):
+                    continue
+                scanned += 1
+                try:
+                    if fps and file_holds_key(f, fps):
+                        hits.append(f)
+                except OSError:
+                    unreadable.append(f)
+    print(json.dumps({"env_removed": True, "fingerprints": len(raw), "roots": [str(r) for r in roots],
+                      "files_scanned": scanned, "unreadable": unreadable,
+                      "files_still_holding_key": sorted(set(hits))}))
 
 
 def main():
@@ -677,7 +754,7 @@ def main():
     s.add_argument("--display", type=int, default=0, help="desktop: private Xvnc display number (0 = first free)")
     s.add_argument("--desktop-build", action="store_true", help="desktop: rebuild the Electron main bundle first")
     s.add_argument("--pty-node", help="desktop: a pty.node to copy into a harness-owned --tree that lacks one")
-    s.add_argument("--owned-root", help="desktop: only trees under this dir may be written (default: the run's parent)")
+    s.add_argument("--owned-root", help="desktop: trees under this dir may be written (pty.node copy, tsc/bundle); default <run>/trees")
     s.add_argument("--desktop-scratch", help="desktop: rig dir (default <run>/desktop)")
     s.add_argument("--electron-cache", help="desktop: where the pinned Electron zip is unzipped "
                                             "(default <run>/../electron)")

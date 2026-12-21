@@ -1135,6 +1135,12 @@ def _commit_tool_result(
                 )
             except Exception as _ver_err:
                 logging.debug("file-mutation verifier record failed: %s", _ver_err)
+            try:
+                from agent.todo_activity import record_tool_result as _record_todo_activity
+
+                _record_todo_activity(agent, function_name, function_args, function_result, is_error)
+            except Exception as _todo_err:
+                logging.debug("todo activity record failed: %s", _todo_err)
         if agent.verbose_logging:
             logging.debug("Tool %s completed in %.2fs", function_name, tool_duration)
             _log_result = verbose_text(function_result)
@@ -1257,6 +1263,17 @@ def _finalize_tool_batch(agent, messages: list, effective_task_id: str, num_tool
     record_tool_batch(agent, batch, contents_before)
     release_replaced_skill_views(effective_task_id, batch, contents_before)
     agent._apply_pending_steer_to_tool_results(messages, num_tools)
+    _apply_todo_nudge(agent, messages, num_tools)
+
+
+def _apply_todo_nudge(agent, messages: list, num_tool_msgs: int) -> None:
+    """Mid-run todo nudge (agent/todo_reminders.py), after the steer; never breaks a batch."""
+    try:
+        from agent.todo_reminders import apply_mid_run_nudge_to_tool_results
+
+        apply_mid_run_nudge_to_tool_results(agent, messages, num_tool_msgs)
+    except Exception as _nudge_err:
+        logger.debug("todo mid-run nudge failed: %s", _nudge_err)
 
 
 def _tool_progress_enabled(agent) -> bool:

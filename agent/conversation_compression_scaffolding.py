@@ -38,7 +38,7 @@ def _message_text(message: Any) -> str:
 
 _SYNTHETIC_USER_FLAGS = (
     "_todo_snapshot_synthetic", "_empty_recovery_synthetic", "_verification_stop_synthetic", "_pre_verify_synthetic",
-    "_dropped_toolcall_nudge", "_kanban_stop_synthetic",
+    "_todo_reminder_synthetic", "_dropped_toolcall_nudge", "_kanban_stop_synthetic",
 )
 
 

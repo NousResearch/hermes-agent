@@ -27,7 +27,9 @@ from agent.served_model import result_model_fields
 # Verification-continuation nudges (verify-on-stop / pre_verify) must be stripped from
 # returned/live history to avoid role-alternation breaks; the assistant response is
 # real content and is not flagged. (#65919)
-_VERIFICATION_CONTINUATION_FLAGS = ("_verification_stop_synthetic", "_pre_verify_synthetic")
+_VERIFICATION_CONTINUATION_FLAGS = (
+    "_verification_stop_synthetic", "_pre_verify_synthetic", "_todo_reminder_synthetic",
+)
 
 _SENTENCE_END = {".", "!", "?", "。", "！", "？", "`", ")"}
 
@@ -422,6 +424,12 @@ def _log_turn_exit(agent, messages, final_response, api_call_count, _turn_exit_r
         )
     else:
         logger.info(_diag_msg, *_diag_args)
+    try:
+        from agent.todo_activity import log_turn_summary
+
+        log_turn_summary(agent)
+    except Exception:  # diagnostics only
+        logger.debug("todo turn summary failed", exc_info=True)
 
 
 def render_exit_explanation(agent, turn_exit_reason) -> str:

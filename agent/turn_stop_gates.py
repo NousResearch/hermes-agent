@@ -137,8 +137,8 @@ def apply_stop_gates(
     conversation_history: Any, pending_verification_response: Any,
     pending_verification_response_previewed: Any, effective_task_id: Optional[str] = None,
 ) -> StopGateVerdict:
-    """Run late-LSP → finite-turn background completions → verify-on-stop → pre_verify hook →
-    kanban stop guard, in that order. Nudges
+    """Run late-LSP → finite-turn background completions → todo reminder → verify-on-stop →
+    pre_verify hook → kanban stop guard, in that order. Nudges
     are user-role rows appended only after the assistant answer row, so role alternation
     holds. Hook lookups are imported lazily from their origin modules (tests patch them
     there)."""
@@ -192,6 +192,23 @@ def apply_stop_gates(
             pending_verification_response=final_response,
             pending_verification_response_previewed=agent._interim_content_was_streamed(final_response or ""),
         )
+
+    # Todo stop-time reminder: the turn ends with open items on the model's own list (and the
+    # list was part of this turn's work). Ahead of verify-on-stop: verifying is premature while
+    # the plan says work remains.
+    try:
+        from agent.todo_reminders import build_stop_reminder
+
+        _todo_reminder = build_stop_reminder(agent, final_response, task_id=effective_task_id)
+    except Exception:
+        logger.debug("todo reminder check failed", exc_info=True)
+        _todo_reminder = None
+    if _todo_reminder:
+        final_msg["finish_reason"] = "todo_reminder"
+        _append_interim_answer(
+            agent, final_msg, messages, conversation_history, "todo reminder interim flush failed"
+        )
+        return _continue(_todo_reminder, "_todo_reminder_synthetic")
 
     _verify_nudge = _verify_on_stop_nudge(agent)
     if _verify_nudge:

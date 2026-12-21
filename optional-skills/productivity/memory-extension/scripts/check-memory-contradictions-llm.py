@@ -58,17 +58,25 @@ def load_config(hermes_home: Path) -> dict:
     # returns clean JSON in ~12s. Any provider/model from config.yaml overrides.
     model = "z-ai/glm-5.2"
     token = None
+    provider_from_config = False
+    base_url_from_config = False
+    model_prefixed = False
 
     if cfg_path.exists():
         import yaml
         cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
         model_cfg = cfg.get("model") or {}
-        provider = model_cfg.get("provider") or provider
-        base_url = model_cfg.get("base_url") or base_url
+        if model_cfg.get("provider"):
+            provider = model_cfg["provider"]
+            provider_from_config = True
+        if model_cfg.get("base_url"):
+            base_url = model_cfg["base_url"]
+            base_url_from_config = True
         model = model_cfg.get("model") or model
         # model may be "provider/model" — keep the full id for the API
         if "/" not in model and provider:
             model = f"{provider}/{model}"
+            model_prefixed = True
 
     if auth_path.exists():
         auth = json.loads(auth_path.read_text(encoding="utf-8"))
@@ -80,7 +88,24 @@ def load_config(hermes_home: Path) -> dict:
             if active:
                 prov = auth.get("providers", {}).get(active, {})
                 token = prov.get("access_token") or prov.get("api_key")
-                if token:
+                if token and active != provider:
+                    # Never attach one provider's token to another provider's
+                    # base_url/model: resolve the endpoint that belongs to the
+                    # provider whose token we are about to send, or refuse.
+                    active_url = prov.get("inference_base_url") or prov.get("base_url")
+                    if provider_from_config or base_url_from_config or not active_url:
+                        raise KeyError(
+                            f"no access token for provider '{provider}' in auth.json; "
+                            f"active_provider is '{active}' (a different provider) — "
+                            f"refusing to send '{active}' credentials to the '{provider}' "
+                            f"base_url ({base_url}). Authenticate '{provider}', or point "
+                            f"model.provider/model.base_url at '{active}'."
+                        )
+                    base_url = active_url
+                    if model_prefixed:
+                        model = f"{active}/{model.split('/', 1)[1]}"
+                    provider = active
+                elif token:
                     provider = active
 
     if not token:
@@ -130,6 +155,27 @@ def parse_api_response(raw: str) -> dict:
     """Parse the raw HTTP body. Raises JSONDecodeError on non-JSON so the
     caller can retry (server latency bodies are often plain text)."""
     return json.loads(raw)
+
+
+def extract_reply_content(resp) -> str:
+    """Return choices[0].message.content as a string, or raise ValueError.
+
+    An HTTP 200 with an unexpected JSON shape (an error object, missing
+    choices/message, a null content, ...) is a retryable server problem,
+    not a crash: the caller treats ValueError like a non-JSON body.
+    """
+    if not isinstance(resp, dict):
+        raise ValueError(f"response is {type(resp).__name__}, expected a JSON object")
+    choices = resp.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise ValueError("response has no choices")
+    message = choices[0].get("message") if isinstance(choices[0], dict) else None
+    if not isinstance(message, dict):
+        raise ValueError("choices[0].message is missing or not an object")
+    content = message.get("content")
+    if not isinstance(content, str):
+        raise ValueError(f"choices[0].message.content is {type(content).__name__}")
+    return content
 
 
 def extract_json_array(text: str):
@@ -190,11 +236,11 @@ def call_llm_once(cfg: dict, prompt: str) -> list:
                 raw = r.read().decode("utf-8", errors="replace")
             try:
                 resp = parse_api_response(raw)
-            except json.JSONDecodeError:
-                print(f"  [retry {attempt}/{MAX_RETRIES}] non-JSON response ({raw[:120]!r}) — waiting {RETRY_BASE_DELAY * attempt}s...")
+                content = extract_reply_content(resp)
+            except (json.JSONDecodeError, ValueError) as e:
+                print(f"  [retry {attempt}/{MAX_RETRIES}] unusable response ({type(e).__name__}: {e}) — waiting {RETRY_BASE_DELAY * attempt}s...")
                 time.sleep(RETRY_BASE_DELAY * attempt)
                 continue
-            content = resp["choices"][0]["message"]["content"]
             found = extract_json_array(content)
             if found is not None:
                 return found
@@ -230,7 +276,11 @@ def call_llm(cfg: dict, memory: str, dry_run: bool = False) -> list:
     seen = set()
     dedup = []
     for c in all_found:
-        key = (c.get("fait_a", "")[:60], c.get("fait_b", "")[:60])
+        if not isinstance(c, dict):
+            continue
+        fa = c.get("fait_a") if isinstance(c.get("fait_a"), str) else ""
+        fb = c.get("fait_b") if isinstance(c.get("fait_b"), str) else ""
+        key = (fa[:60], fb[:60])
         if key not in seen:
             seen.add(key)
             dedup.append(c)
@@ -251,7 +301,11 @@ def main() -> int:
     if args.dry_run:
         cfg = {"model": "dry-run", "base_url": "", "token": ""}
     else:
-        cfg = load_config(hermes_home)
+        try:
+            cfg = load_config(hermes_home)
+        except KeyError as e:
+            print(f"ERROR: {e.args[0] if e.args else e}", file=sys.stderr)
+            return 2
     contradictions = call_llm(cfg, memory, args.dry_run)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -274,16 +328,20 @@ def main() -> int:
                 f"  - Source: {c.get('source_b', '?')}",
                 "",
             ]
-        out_path.write_text("\n".join(lines), encoding="utf-8")
+        tmp = out_path.with_name(out_path.name + ".tmp")
+        tmp.write_text("\n".join(lines), encoding="utf-8")
+        os.replace(tmp, out_path)
         print(f"FOUND: {len(contradictions)} contradiction(s) -> {out_path}")
         return 1
     else:
-        out_path.write_text(
+        tmp = out_path.with_name(out_path.name + ".tmp")
+        tmp.write_text(
             "# Memory contradiction report\n\n"
             f"_Generated {__import__('datetime').datetime.now().strftime('%Y-%m-%d %H:%M')} — model {cfg['model']}_\n\n"
             "OK: no contradiction detected.\n",
             encoding="utf-8",
         )
+        os.replace(tmp, out_path)
         print(f"OK: no contradiction -> {out_path}")
         return 0
 

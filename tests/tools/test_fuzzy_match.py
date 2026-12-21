@@ -255,6 +255,17 @@ class TestUnchangedContextKeepsFileBytes:
         assert err is None and strategy != "exact"
         assert out == "if x:\n\tfoo()  \n\tbaz()\n"
 
+    def test_repeated_line_keeps_the_kept_copy_not_the_replaced_one(self):
+        """a,a -> b,a: the kept second ``a`` must not take the trailing spaces of the replaced first."""
+        out, count, strategy, err = fuzzy_find_and_replace("a  \na\n", "a\na", "b\na")
+        assert err is None and count == 1 and strategy == "line_trimmed"
+        assert out == "b\na\n"
+
+    def test_repeated_line_kept_first_copy_keeps_its_own_bytes(self):
+        out, _, _, err = fuzzy_find_and_replace("a  \na\n", "a\na", "a\nb")
+        assert err is None
+        assert out == "a  \nb\n"
+
 
 class TestReplaceAll:
     def test_multiple_matches_without_flag_errors(self):

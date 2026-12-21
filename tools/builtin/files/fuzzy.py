@@ -809,7 +809,15 @@ def _keep_unchanged_lines(file_region: str, old_string: str, new_string: str, re
     file_lines, out = file_region.split("\n"), replacement.split("\n")
     if len(file_lines) != len(old_lines) or len(out) != len(new_lines):
         return replacement
-    for tag, i1, i2, j1, j2 in SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes():
+    opcodes = SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes()
+    matched = sum(i2 - i1 for tag, i1, i2, _j1, _j2 in opcodes if tag == "equal")
+    in_place = sum(a == b for a, b in zip(old_lines, new_lines))
+    if len(old_lines) == len(new_lines) and in_place >= matched:
+        # Repeated lines let the matcher pair a kept line with a copy the edit replaced (a,a -> b,a
+        # pairs the kept second ``a`` with the first). A line-for-line edit that leaves as many lines
+        # in place is read by position instead.
+        opcodes = [("equal", i, i + 1, i, i + 1) for i in range(len(old_lines)) if old_lines[i] == new_lines[i]]
+    for tag, i1, i2, j1, j2 in opcodes:
         if tag == "equal":
             # A CR is a line ending, not text: it stays exactly as the replacement already has it.
             out[j1:j2] = [kept.removesuffix("\r") + ("\r" if ours.endswith("\r") else "")

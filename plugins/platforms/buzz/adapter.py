@@ -169,27 +169,34 @@ def _consume_ws_read_task(task: asyncio.Task) -> None:
             task.exception()
 
 
-async def _ws_probe_with_ping(websocket) -> None:
-    """Raise ConnectionError unless the relay answers a ping within _WS_PING_PROBE_TIMEOUT."""
+async def _ws_await_frame_or_pong(websocket, read_task: asyncio.Future) -> None:
+    """Return once read_task finishes or the relay answers a ping; else raise ConnectionError.
+
+    The pending read races the probe, so a frame that lands mid-probe is handled at once, even if the ping fails.
+    """
 
     async def round_trip() -> None:
         pong_waiter = await websocket.ping()
         await pong_waiter
 
     probe = asyncio.ensure_future(round_trip())
-    done, _ = await asyncio.wait({probe}, timeout=_WS_PING_PROBE_TIMEOUT)
-    if not done:
-        # Detached like the read: a wedged transport may never acknowledge the cancellation.
+    try:
+        await asyncio.wait({read_task, probe}, timeout=_WS_PING_PROBE_TIMEOUT, return_when=asyncio.FIRST_COMPLETED)
+        if read_task.done():
+            return
+        if not probe.done():
+            raise ConnectionError(
+                f"no WebSocket frame for {_WS_READ_IDLE_TIMEOUT:.0f}s and no pong within "
+                f"{_WS_PING_PROBE_TIMEOUT:.0f}s; assuming the connection went silent"
+            )
+        if (error := probe.exception()) is not None:
+            raise ConnectionError(
+                f"no WebSocket frame for {_WS_READ_IDLE_TIMEOUT:.0f}s and the ping probe failed: {error!r}"
+            ) from error
+    finally:
+        # Also on cancellation. Detached like the read: a wedged transport may never acknowledge the cancel.
         probe.cancel()
         probe.add_done_callback(_consume_ws_read_task)
-        raise ConnectionError(
-            f"no WebSocket frame for {_WS_READ_IDLE_TIMEOUT:.0f}s and no pong within "
-            f"{_WS_PING_PROBE_TIMEOUT:.0f}s; assuming the connection went silent"
-        )
-    if (error := probe.exception()) is not None:
-        raise ConnectionError(
-            f"no WebSocket frame for {_WS_READ_IDLE_TIMEOUT:.0f}s and the ping probe failed: {error!r}"
-        ) from error
 
 
 def _effective_port(parsed) -> Optional[int]:
@@ -1187,7 +1194,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
                     done, _ = await asyncio.wait({read_task}, timeout=_WS_READ_IDLE_TIMEOUT)
                     if not done:
                         # Quiet channels send no frames for hours; keep the pending read while pings come back.
-                        await _ws_probe_with_ping(websocket)
+                        await _ws_await_frame_or_pong(websocket, read_task)
                 raw = read_task.result()
             except StopAsyncIteration:
                 # A clean relay close is still a disconnect: raising sends it through the same

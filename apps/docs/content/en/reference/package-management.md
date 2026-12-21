@@ -440,6 +440,12 @@ Start in a clean shell rather than nesting this inside another venv.
 and removes the function and the prompt prefix.
 It does not uninstall packages or stop processes that you started.
 
+Activation leaves `PLAYWRIGHT_BROWSERS_PATH` alone. A project's `playwright install`
+can remove PM's Chromium and FFmpeg if it treats the tool store as its browser
+cache. Hermes resolves its own Chromium directly. If a script needs Playwright
+to find that build, use the value from `hermes pm env chromium` for that
+process only, not for the whole shell.
+
 To run one command or script in that environment without activating a shell,
 prefix it with `scripts/run-in-hermes-env`. It applies the same environment to
 that command only, syncing first when there is none to inherit or the inherited

@@ -804,7 +804,9 @@ def activation_environment(project_root: Path) -> dict[str, str]:
     from pm.install import env_for
     from pm.registry import all_packages
 
-    env = env_for(*all_packages())
+    # Chromium points Playwright at the shared PM store. Exporting that to every
+    # shell lets an unrelated `playwright install` prune PM's Chromium and ffmpeg.
+    env = env_for(*(name for name in all_packages() if name != "chromium"))
     environment = committed_venv(project_root)
     env.pop("PYTHONHOME", None)
     env.pop("VIRTUAL_ENV", None)

@@ -140,7 +140,33 @@ async def clear_pending_pairing(profile: Optional[str] = None):
 # hot-reloads it. Per-route HMAC secrets are redacted on read, surfaced once on create.
 
 
+def _webhook_store_target(profile: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    """Return ``(store_profile, route_profile)`` for dashboard webhook routes.
+
+    A multiplexed secondary profile has no ``:8644`` listener of its own — the host gateway's
+    ``WebhookAdapter`` only loads ``webhook_subscriptions.json`` from the launch gateway home
+    (#166214) and dispatches ``/p/<profile>/webhooks/<name>`` by each route's ``profile`` field.
+    So when ``profile`` is served by the running multiplexer (without its own standalone gateway),
+    reads/writes target the host store (``"default"``) and scope/stamp ``route["profile"] = profile``.
+    Standalone profiles keep their own per-profile ``webhook_subscriptions.json``.
+    """
+    requested = (profile or "").strip()
+    if not requested or requested.lower() in {"current", "default"}:
+        return profile, None
+    from hermes_cli.web_server_gateway import _has_own_gateway, _profile_is_multiplexed
+    if not _profile_is_multiplexed(requested):
+        return profile, None
+    profile_dir = _resolve_profile_dir(requested)
+    if _has_own_gateway(profile_dir):
+        return profile, None
+    return "default", requested
+
+
 def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> dict[str, Any]:
+    route_profile = route.get("profile", "default")
+    prefix = (f"/p/{route_profile}"
+              if isinstance(route_profile, str) and route_profile and route_profile != "default"
+              else "")
     return {
         "name": name,
         "description": route.get("description", ""),
@@ -151,7 +177,8 @@ def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> d
         "script": route.get("script", ""),
         "skills": list(route.get("skills") or []),
         "created_at": route.get("created_at"),
-        "url": f"{base_url}/webhooks/{name}",
+        "profile": route_profile,
+        "url": f"{base_url}{prefix}/webhooks/{name}",
         "signature": route.get("signature"),
         "secret_set": bool(route.get("secret")),
         # Default-enabled; only an explicit enabled:false turns a route off.
@@ -161,32 +188,42 @@ def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> d
 
 @router.get("/api/webhooks")
 async def list_webhooks(profile: Optional[str] = None):
+    store_profile, route_profile = await asyncio.to_thread(_webhook_store_target, profile)
+
     def _run():
         import hermes_cli.webhook as wh
 
         base_url = wh._get_webhook_base_url()
+        subs = wh._load_subscriptions()
+        if route_profile is not None:
+            subs = {
+                name: route for name, route in subs.items()
+                if (route.get("profile") or "default") == route_profile
+            }
         return {
             "enabled": wh._is_webhook_enabled(),
             "base_url": base_url,
             "subscriptions": [
                 _webhook_route_summary(name, route, base_url)
-                for name, route in wh._load_subscriptions().items()
+                for name, route in subs.items()
             ],
         }
 
-    return await config_scoped_to_thread(profile, _run)
+    return await config_scoped_to_thread(store_profile, _run)
 
 
 @router.post("/api/webhooks/enable")
 async def enable_webhooks(profile: Optional[str] = None):
+    store_profile, _ = await asyncio.to_thread(_webhook_store_target, profile)
+
     def _run():
-        with config_write_scope(profile):
+        with config_write_scope(store_profile):
             config_write_allowed_or_409("enable the webhook platform")
             _write_platform_enabled("webhook", True)
 
     with http_failure("Failed to enable webhook platform from dashboard", 500, detail="Failed to enable webhook platform."):
         await asyncio.to_thread(_run)
-    restart_result = _restart_gateway_after(profile, what="enabling webhooks", label="Webhook enable")
+    restart_result = _restart_gateway_after(store_profile, what="enabling webhooks", label="Webhook enable")
     return {
         "ok": True,
         "platform": "webhook",
@@ -212,10 +249,12 @@ def _dashboard_route_signature(requested: Optional[str], expected: object) -> di
 async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
     import hermes_cli.webhook as wh
 
+    store_profile, route_profile = await asyncio.to_thread(_webhook_store_target, profile)
+
     def _enabled():
         return wh._is_webhook_enabled()
 
-    if not await config_scoped_to_thread(profile, _enabled):
+    if not await config_scoped_to_thread(store_profile, _enabled):
         raise HTTPException(
             status_code=400, detail="Webhook platform is not enabled. Enable it from the Webhooks page first.",
         )
@@ -233,7 +272,14 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
         subscriptions = wh._load_subscriptions()
         return subscriptions.get(name, wh._MISSING_SUBSCRIPTION)
 
-    expected = await config_scoped_to_thread(profile, _snapshot)
+    expected = await config_scoped_to_thread(store_profile, _snapshot)
+    if route_profile is not None and isinstance(expected, dict):
+        owner = expected.get("profile") or "default"
+        if owner != route_profile:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Webhook '{name}' already exists under another profile.",
+            )
 
     secret = body.secret or secrets.token_urlsafe(32)
     route: dict[str, Any] = {
@@ -246,6 +292,10 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         **_dashboard_route_signature(body.signature, expected),
     }
+    if route_profile is not None:
+        route["profile"] = route_profile
+    elif isinstance(expected, dict) and isinstance(expected.get("profile"), str):
+        route["profile"] = expected["profile"]
     if body.script and body.script.strip():
         route["script"] = body.script.strip()
     if body.deliver_only:
@@ -260,15 +310,17 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return _webhook_route_summary(name, published, wh._get_webhook_base_url())
 
-    summary = await config_scoped_to_thread(profile, _save)
+    summary = await config_scoped_to_thread(store_profile, _save)
     summary["secret"] = secret  # surfaced exactly once, on create
     return summary
 
 
-def _webhook_key_in(subscriptions: dict[str, dict], name: str) -> str:
+def _webhook_key_in(subscriptions: dict[str, dict], name: str, *, route_profile: Optional[str] = None) -> str:
     """Normalized key for an existing route in a lock-held subscription snapshot."""
     key = (name or "").strip().lower()
     if key not in subscriptions:
+        raise HTTPException(status_code=404, detail=f"No subscription named '{key}'")
+    if route_profile is not None and (subscriptions[key].get("profile") or "default") != route_profile:
         raise HTTPException(status_code=404, detail=f"No subscription named '{key}'")
     return key
 
@@ -276,16 +328,17 @@ def _webhook_key_in(subscriptions: dict[str, dict], name: str) -> str:
 @router.delete("/api/webhooks/{name}")
 async def delete_webhook(name: str, profile: Optional[str] = None):
     profile = destructive_profile(profile, "DELETE /api/webhooks/{name}")
+    store_profile, route_profile = await asyncio.to_thread(_webhook_store_target, profile)
 
     def _run():
         import hermes_cli.webhook as wh
 
         def remove(subscriptions):
-            del subscriptions[_webhook_key_in(subscriptions, name)]
+            del subscriptions[_webhook_key_in(subscriptions, name, route_profile=route_profile)]
 
         wh._mutate_subscriptions(remove)
 
-    await config_scoped_to_thread(profile, _run)
+    await config_scoped_to_thread(store_profile, _run)
     return {"ok": True}
 
 
@@ -293,17 +346,19 @@ async def delete_webhook(name: str, profile: Optional[str] = None):
 async def set_webhook_enabled(name: str, body: WebhookEnabledToggle, profile: Optional[str] = None):
     """Disabled routes stay on disk (re-enable later) but the gateway rejects
     their events with 403; it hot-reloads the file, so no restart is needed."""
+    store_profile, route_profile = await asyncio.to_thread(_webhook_store_target, profile)
+
     def _run():
         import hermes_cli.webhook as wh
 
         def toggle(subscriptions):
-            key = _webhook_key_in(subscriptions, name)
+            key = _webhook_key_in(subscriptions, name, route_profile=route_profile)
             subscriptions[key]["enabled"] = bool(body.enabled)
             return key
 
         return wh._mutate_subscriptions(toggle)
 
-    key = await config_scoped_to_thread(profile, _run)
+    key = await config_scoped_to_thread(store_profile, _run)
     return {"ok": True, "name": key, "enabled": bool(body.enabled)}
 
 

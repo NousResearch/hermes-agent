@@ -377,6 +377,9 @@ class ClientLifecycleMixin:
                 )
                 return False
             self.client = new_client
+        # Drain and retire any replaced MoA facade before retiring its sockets.
+        from agent.turn_usage import retire_moa_facade
+        retire_moa_facade(self, old_client, new_client)
         # Never hard-close the replaced shared client (another thread may still be unwinding on the old pool).
         # #70773: never hard-close the replaced shared client from here — the caller may not be the thread
         # whose request is still unwinding on the old pool (credential rotation and dead-connection cleanup

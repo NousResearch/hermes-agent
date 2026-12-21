@@ -390,11 +390,18 @@ const firstReply: ChatMessage = {
 }
 
 it.each(['detached', 'cold', 'other'])(
-  'checks a rebuilt runtime with only a live delta before warm activation (%s)', async mode => {
+  'checks a rebuilt runtime with only a live delta before warm activation (%s)',
+  async mode => {
     const painted = [firstSend, firstReply]
     const selected = mode === 'other' ? 'another-session' : storedId
     vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: [] })
-    const snapshot = { session_id: runtimeId, resumed: storedId, messages: [], message_count: 2, hydrating: true } as SessionResumeResult
+    const snapshot = {
+      session_id: runtimeId,
+      resumed: storedId,
+      messages: [],
+      message_count: 2,
+      hydrating: true
+    } as SessionResumeResult
     const { result, requestGateway } = mount(snapshot)
     let beforeResponse: { messages: readonly ChatMessage[]; runtime: string | null } | undefined
     requestGateway.mockImplementationOnce(async () => {
@@ -412,10 +419,14 @@ it.each(['detached', 'cold', 'other'])(
     ]) {
       act(() => result.current.stream.handleGatewayEvent({ session_id: runtimeId, ...event } as GatewayEvent))
     }
-    await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600)
+    })
     const state = result.current.cache.sessionStateByRuntimeIdRef.current.get(runtimeId)
     expect(state?.messages.map(chatMessageText)).toEqual(['partial'])
-    await act(async () => { await result.current.actions.resumeSession(storedId, true) })
+    await act(async () => {
+      await result.current.actions.resumeSession(storedId, true)
+    })
     if (mode === 'detached') {
       expect(beforeResponse).toEqual({ messages: painted, runtime: null })
       expect($messages.get()).toEqual(painted)
@@ -431,45 +442,71 @@ it('does not bind or paint an empty session.info runtime ahead of the detached h
   const painted = [firstSend, firstReply]
   vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: [] })
   const { result } = mount({
-    session_id: runtimeId, resumed: storedId, messages: [], message_count: 0, hydrating: true
+    session_id: runtimeId,
+    resumed: storedId,
+    messages: [],
+    message_count: 0,
+    hydrating: true
   } as SessionResumeResult)
   setSessions([])
   setSelectedStoredSessionId(storedId)
   result.current.cache.selectedStoredSessionIdRef.current = storedId
   setMessages(painted)
-  act(() => result.current.stream.handleGatewayEvent({
-    type: 'session.info', session_id: runtimeId,
-    payload: { stored_session_id: storedId, model: 'studio', running: false, cwd: '/work' }
-  } as GatewayEvent))
+  act(() =>
+    result.current.stream.handleGatewayEvent({
+      type: 'session.info',
+      session_id: runtimeId,
+      payload: { stored_session_id: storedId, model: 'studio', running: false, cwd: '/work' }
+    } as GatewayEvent)
+  )
   expect($messages.get()).toEqual(painted)
   expect($activeSessionId.get()).toBeNull()
   expect(result.current.cache.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId).toBe(storedId)
-  await act(async () => { await result.current.actions.resumeSession(storedId, true) })
+  await act(async () => {
+    await result.current.actions.resumeSession(storedId, true)
+  })
   expect($messages.get()).toEqual(painted)
   expect($resumeFailedSessionId.get()).toBe(storedId)
 })
 
 it.each(['deferred', 'omitted', 'failed', 'receipt', 'receipt-failed', 'legacy', 'legacy-failed'])(
-  'never paints just the live tail after an empty read (%s)', async mode => {
+  'never paints just the live tail after an empty read (%s)',
+  async mode => {
     const receipt = mode.startsWith('receipt')
     const failed = mode.endsWith('failed')
-    const rows: ChatMessage[] = [firstSend, { ...firstReply, rowId: 2 },
+    const rows: ChatMessage[] = [
+      firstSend,
+      { ...firstReply, rowId: 2 },
       { id: 'next', role: 'user', parts: [textPart('Next question')], rowId: 3 },
       { id: 'last', role: 'assistant', parts: [textPart('Next answer')], rowId: 4 },
       { id: 'user-inflight-new', role: 'user', parts: [textPart('Question')], pending: true },
-      { id: 'assistant-stream-new', role: 'assistant', parts: [textPart('Partial')], pending: true, rowId: receipt ? 6 : undefined }
+      {
+        id: 'assistant-stream-new',
+        role: 'assistant',
+        parts: [textPart('Partial')],
+        pending: true,
+        rowId: receipt ? 6 : undefined
+      }
     ]
-    const painted = mode.startsWith('legacy') ? rows.map(row => ({ ...row, rowId: undefined })) : bindReceiptUserRows(
-      rows, receipt ? { complete: true, submission_id: 'inflight-new', user_row_id: 5, row_ids: [5, 6] } : null
-    )
+    const painted = mode.startsWith('legacy')
+      ? rows.map(row => ({ ...row, rowId: undefined }))
+      : bindReceiptUserRows(
+          rows,
+          receipt ? { complete: true, submission_id: 'inflight-new', user_row_id: 5, row_ids: [5, 6] } : null
+        )
     if (receipt) {
       expect(painted.map(row => row.rowId)).toEqual([1, 2, 3, 4, 5, 6])
     }
     vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: [] })
     const { result, requestGateway } = mount({
-      session_id: runtimeId, resumed: storedId, messages: [], message_count: 0,
-      hydrating: mode === 'deferred', messages_omitted: mode === 'omitted',
-      inflight: { user: 'Question', assistant: 'Partial', streaming: true }, running: true
+      session_id: runtimeId,
+      resumed: storedId,
+      messages: [],
+      message_count: 0,
+      hydrating: mode === 'deferred',
+      messages_omitted: mode === 'omitted',
+      inflight: { user: 'Question', assistant: 'Partial', streaming: true },
+      running: true
     } as SessionResumeResult)
     if (failed) {
       requestGateway.mockRejectedValue(new Error('disconnected'))
@@ -481,7 +518,9 @@ it.each(['deferred', 'omitted', 'failed', 'receipt', 'receipt-failed', 'legacy',
     const paints: number[] = []
     const stop = $messages.listen(messages => paints.push(messages.length))
     try {
-      await act(async () => { await result.current.actions.resumeSession(storedId, true) })
+      await act(async () => {
+        await result.current.actions.resumeSession(storedId, true)
+      })
       expect(paints.every(count => count >= painted.length)).toBe(true)
       expect($messages.get()).toEqual(painted)
       expect((failed ? $resumeReattachSessionId : $resumeFailedSessionId).get()).toBe(storedId)
@@ -492,10 +531,14 @@ it.each(['deferred', 'omitted', 'failed', 'receipt', 'receipt-failed', 'legacy',
 )
 
 it.each([
-  { live: false, deferred: false }, { live: true, deferred: false },
-  { live: false, deferred: true }, { live: true, deferred: true }
+  { live: false, deferred: false },
+  { live: true, deferred: false },
+  { live: false, deferred: true },
+  { live: true, deferred: true }
 ])('retains painted history after REST timeout (live: $live, deferred: $deferred)', async ({ live, deferred }) => {
-  const rows: ChatMessage[] = [firstSend, firstReply,
+  const rows: ChatMessage[] = [
+    firstSend,
+    firstReply,
     { id: 'next', role: 'user', parts: [textPart('Next question')], rowId: 5 },
     { id: 'last', role: 'assistant', parts: [textPart('Next answer')], rowId: 6 }
   ]
@@ -504,7 +547,10 @@ it.each([
   const painted = deferred ? rows.map(row => ({ ...row, rowId: undefined })) : rows
   vi.mocked(getLatestSessionMessages).mockRejectedValue(new Error('timeout after 30000ms'))
   const { result } = mount({
-    session_id: runtimeId, resumed: storedId, messages: [], message_count: 0,
+    session_id: runtimeId,
+    resumed: storedId,
+    messages: [],
+    message_count: 0,
     ...(deferred ? { hydrating: true, status: 'resuming' } : { messages_omitted: true }),
     ...(live ? { inflight: { user: 'New question', assistant: 'Partial answer', streaming: true } } : {}),
     running: live
@@ -882,12 +928,11 @@ it.each([
       : { submission_id: submissionId }
     const correction = 'hurry up'
     const partial = 'New image analysis'
-    const projected =
-      _route.startsWith('reconnect after a rewrite')
-        ? 'Updated'
-        : _route === 'reconnect with newer output'
-          ? `${partial} continued`
-          : undefined
+    const projected = _route.startsWith('reconnect after a rewrite')
+      ? 'Updated'
+      : _route === 'reconnect with newer output'
+        ? `${partial} continued`
+        : undefined
     const streamId = 'assistant-stream-repeated-correction'
     const admissionId = 'adm-repeated-correction'
     const page: SessionMessage[] = [
@@ -1001,7 +1046,13 @@ it('verifies an early-close rowId-less journal via before_cursor when session.re
   vi.mocked(getOlderSessionMessages).mockResolvedValueOnce({
     session_id: storedId,
     messages: [
-      { id: 1, role: 'user', content: promptText, timestamp: 10, display_metadata: { submission_id: submissionId } } as SessionMessage,
+      {
+        id: 1,
+        role: 'user',
+        content: promptText,
+        timestamp: 10,
+        display_metadata: { submission_id: submissionId }
+      } as SessionMessage,
       {
         id: 2,
         role: 'assistant',

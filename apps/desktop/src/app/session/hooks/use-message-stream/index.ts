@@ -109,13 +109,17 @@ let streamMessageSeq = 0
 
 function continuesInterim(finalText: string, existingText: string) {
   return Boolean(
-    finalText && existingText &&
-    (finalText.startsWith(existingText) || existingText.startsWith(finalText) || hasHighTextOverlap(finalText, existingText))
+    finalText &&
+    existingText &&
+    (finalText.startsWith(existingText) ||
+      existingText.startsWith(finalText) ||
+      hasHighTextOverlap(finalText, existingText))
   )
 }
 
 function lastTurnPrompt(state: ClientSessionState, sessionId: string) {
-  const responding = state.streamId || state.heartbeatSettledStreamId || state.sawAssistantPayload || state.interimBoundaryPending
+  const responding =
+    state.streamId || state.heartbeatSettledStreamId || state.sawAssistantPayload || state.interimBoundaryPending
   return state.messages.findLastIndex(
     message => message.role === 'user' && !(responding && message.id === `user-queued-${sessionId}`)
   )
@@ -985,7 +989,7 @@ export function useMessageStream({
         // Structured failure from the terminal frame wins over the legacy text
         // heuristic ("Error: <provider detail>" texts don't match the regexes).
         const completionError = failure?.error ?? completionErrorText(finalText, status)
-        const streamId = completionError ? failureTarget(state) : state.streamId ?? state.heartbeatSettledStreamId
+        const streamId = completionError ? failureTarget(state) : (state.streamId ?? state.heartbeatSettledStreamId)
         // A partial failure's `text` is streamed output the user should keep,
         // not the error string — settle it like a normal reply AND mark the
         // bubble failed, instead of stripping the text.
@@ -1100,7 +1104,10 @@ export function useMessageStream({
         // sealing it, so a still-pending stream row above the last user message
         // is this completion's own reply, not a stale earlier occurrence.
         const streamIndex = streamId
-          ? prev.findIndex((message, index) => message.id === streamId && (completionError || index > lastUserIndex || message.pending))
+          ? prev.findIndex(
+              (message, index) =>
+                message.id === streamId && (completionError || index > lastUserIndex || message.pending)
+            )
           : -1
 
         const settleAt = (index: number) =>
@@ -1249,9 +1256,7 @@ export function useMessageStream({
         // tool-call parts that never saw their completion event.
         // A bubble a steer sealed while its tool ran stays pending for that tool's
         // result; the turn is over now, so a lost tool.complete must not keep it spinning.
-        nextMessages = nextMessages.map(message =>
-          message.pending ? { ...message, pending: false } : message
-        )
+        nextMessages = nextMessages.map(message => (message.pending ? { ...message, pending: false } : message))
         nextMessages = bindReceiptUserRows(sealOpenToolParts(nextMessages), persistedTurn)
 
         const hasInlineError = nextMessages.some(

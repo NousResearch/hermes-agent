@@ -38,8 +38,10 @@ export const arChat = {
     voiceEngineGeminiLive: 'Gemini Live (ثنائي الاتجاه، يفوّض إلى Hermes)',
     voiceEngineLiveNeedsKey: 'GPT-Live: سجّل الدخول إلى Nous أو ChatGPT، أو أضف مفتاح OpenAI API',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: أضف مفتاح Gemini API',
-    voiceEngineNotInNous: 'يعمل GPT-Live عبر حسابك في Nous (وصول مدفوع) أو تسجيل الدخول إلى ChatGPT أو مفتاح OpenAI؛ وتعمل الأصوات المباشرة الأخرى عبر حسابك الخاص في xAI أو Google أو ElevenLabs. يعمل تحويل الكلام إلى نص + صوت Hermes مع Nous.',
-    voiceAccessDescription: 'تعمل الأصوات المباشرة عبر تسجيل الدخول إلى اشتراكك أو مفتاح API الخاص بك أو (GPT-Live) حسابك في Nous. في الوضع التلقائي يُستخدم اشتراكك أولاً، ثم مفتاح API، ثم رصيد Nous، كلٌّ منها عندما لا يستطيع السابق تولي المكالمة.',
+    voiceEngineNotInNous:
+      'يعمل GPT-Live عبر حسابك في Nous (وصول مدفوع) أو تسجيل الدخول إلى ChatGPT أو مفتاح OpenAI؛ وتعمل الأصوات المباشرة الأخرى عبر حسابك الخاص في xAI أو Google أو ElevenLabs. يعمل تحويل الكلام إلى نص + صوت Hermes مع Nous.',
+    voiceAccessDescription:
+      'تعمل الأصوات المباشرة عبر تسجيل الدخول إلى اشتراكك أو مفتاح API الخاص بك أو (GPT-Live) حسابك في Nous. في الوضع التلقائي يُستخدم اشتراكك أولاً، ثم مفتاح API، ثم رصيد Nous، كلٌّ منها عندما لا يستطيع السابق تولي المكالمة.',
     voiceAccessUse: engine => `يعمل ${engine} عبر`,
     voiceAccessAuto: 'الاشتراك أولاً، ثم مفتاح API',
     voiceAccessAutoNous: 'الاشتراك أولاً، ثم مفتاح API، ثم Nous',
@@ -52,7 +54,8 @@ export const arChat = {
       `لا يتيح ${engine} تسجيل الدخول باشتراك: يعمل بمفتاح ${vendor} API الخاص بك.`,
     voiceAccessKeyAdded: vendor => `مفتاح ${vendor} API: مُضاف`,
     voiceAccessKeyMissing: vendor => `مفتاح ${vendor} API: غير مُضاف`,
-    voiceAccessNous: held => (held ? 'رصيد Nous: متاح (حساب Nous مدفوع)' : 'رصيد Nous: غير متاح (يتطلب حساب Nous مدفوعًا)'),
+    voiceAccessNous: held =>
+      held ? 'رصيد Nous: متاح (حساب Nous مدفوع)' : 'رصيد Nous: غير متاح (يتطلب حساب Nous مدفوعًا)',
     voiceAccessNousRefresh: 'رصيد Nous: يُحدَّث تسجيل دخولك إلى Nous عند بدء مكالمة',
     voiceAccessAddKey: 'إضافة مفتاح API',
     voiceAccessNextSubscription: account => `المكالمة التالية: خطة ${account}`,
@@ -155,7 +158,8 @@ export const arChat = {
       '/usage': 'عرض استخدام الرموز وحدود الطلبات؛ reset يسترد إعادة ضبط محفوظة لحدود Codex',
       '/platform': 'إيقاف منصة بوابة متعثرة مؤقتًا أو استئنافها أو عرضها',
       '/version': 'عرض إصدار Hermes Agent',
-      '/debug': 'تقرير تصحيح الأخطاء (الإصدارات وأسماء مفاتيح الإعداد وأعداد الأخطاء؛ دون نص السجلات): يعرض إشعار الخصوصية أولًا؛ /debug upload يشارك الروابط',
+      '/debug':
+        'تقرير تصحيح الأخطاء (الإصدارات وأسماء مفاتيح الإعداد وأعداد الأخطاء؛ دون نص السجلات): يعرض إشعار الخصوصية أولًا؛ /debug upload يشارك الروابط',
       '/model': 'تبديل نموذج هذه الجلسة'
     },
     hotkeyDescs: {
@@ -194,8 +198,7 @@ export const arChat = {
     queueDroppedBody:
       'أُسقط هذا العنصر في الخلفية لأن جلسته تعذّر استئنافها بعد محاولات متكررة. بقية قائمة الانتظار لم تتأثر.',
     terminalSelectionMissingTitle: 'تحديد الطرفية غير متاح',
-    terminalSelectionMissingBody:
-      'أعد تحديد أسطر الطرفية (Ctrl/Cmd+L) قبل الإرسال — لا يحتوي هذا الوسم على النص الأصلي.',
+    terminalSelectionMissingBody: 'أعد تحديد أسطر الطرفية (Ctrl/Cmd+L) قبل الإرسال — لا يحتوي هذا الوسم على النص الأصلي.',
     queuedTerminalSelectionExpiredBody:
       'تحديد الطرفية في قائمة الانتظار لم يعد متاحا. أعد تحديد الأسطر (Ctrl/Cmd+L) وضع الرسالة في القائمة مجددا.',
     previewUnavailable: 'المعاينة غير متاحة',
@@ -506,7 +509,8 @@ export const arChat = {
     branchStopCurrent: 'أوقف الدور الحالي قبل التفريع',
     branchNoText: 'لا يوجد نص للتفريع',
     branchHistoryMissing: 'لم يعد هذا الدور في السجل المحفوظ للمحادثة، لذا لا يوجد ما يمكن التفريع منه.',
-    branchHistoryTooLarge: 'هذه المحادثة أكبر من أن تُحمَّل كاملة، لذا لا يمكن التفريع من دور في السجل السابق. فرِّع من دور أحدث بدلًا من ذلك.',
+    branchHistoryTooLarge:
+      'هذه المحادثة أكبر من أن تُحمَّل كاملة، لذا لا يمكن التفريع من دور في السجل السابق. فرِّع من دور أحدث بدلًا من ذلك.',
     branchHistoryUnreadable: 'تعذّرت قراءة السجل المحفوظ للمحادثة، لذا لم يُفرَّع هذا الدور. حاول مرة أخرى.',
     branchTitle: n => `مسودة: تفريع #${n}`,
     branchFailed: 'فشل التفريع',

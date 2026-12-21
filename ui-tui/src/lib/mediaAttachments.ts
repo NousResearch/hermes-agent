@@ -50,10 +50,29 @@ export const mediaBasename = (path: string) => path.split(/[\\/]/).filter(Boolea
 const MAX_MEDIA_BYTES = 64 * 1024 * 1024
 
 const MEDIA_MIME: Record<string, string> = {
-  '3gp': 'video/3gpp', aac: 'audio/aac', aif: 'audio/aiff', aiff: 'audio/aiff', amr: 'audio/amr', avi: 'video/x-msvideo',
-  flac: 'audio/flac', flv: 'video/x-flv', m4a: 'audio/mp4', m4v: 'video/mp4', mkv: 'video/x-matroska', mov: 'video/quicktime',
-  mp3: 'audio/mpeg', mp4: 'video/mp4', mpeg: 'video/mpeg', mpg: 'video/mpeg', oga: 'audio/ogg', ogg: 'audio/ogg',
-  opus: 'audio/opus', wav: 'audio/wav', weba: 'audio/webm', webm: 'video/webm', wmv: 'video/x-ms-wmv'
+  '3gp': 'video/3gpp',
+  aac: 'audio/aac',
+  aif: 'audio/aiff',
+  aiff: 'audio/aiff',
+  amr: 'audio/amr',
+  avi: 'video/x-msvideo',
+  flac: 'audio/flac',
+  flv: 'video/x-flv',
+  m4a: 'audio/mp4',
+  m4v: 'video/mp4',
+  mkv: 'video/x-matroska',
+  mov: 'video/quicktime',
+  mp3: 'audio/mpeg',
+  mp4: 'video/mp4',
+  mpeg: 'video/mpeg',
+  mpg: 'video/mpeg',
+  oga: 'audio/ogg',
+  ogg: 'audio/ogg',
+  opus: 'audio/opus',
+  wav: 'audio/wav',
+  weba: 'audio/webm',
+  webm: 'video/webm',
+  wmv: 'video/x-ms-wmv'
 }
 
 /**
@@ -62,7 +81,9 @@ const MEDIA_MIME: Record<string, string> = {
  * prompt.submit `attachments`. Local: copied into `<profileHome>/cache/images`; remote: `media.attach_bytes`.
  */
 export async function stageMediaPath(
-  raw: string, gw: GatewayClient, destination: SubmissionDestination
+  raw: string,
+  gw: GatewayClient,
+  destination: SubmissionDestination
 ): Promise<AttachedMediaResult & { mime: string; path: string }> {
   const remote = Boolean(process.env.HERMES_TUI_GATEWAY_URL?.trim())
   const base = (remote ? process.env.HERMES_CWD : sessionCwd()) || process.cwd()
@@ -71,17 +92,23 @@ export async function stageMediaPath(
   const kind = mediaKindOfDrop(source.path)
   const mime = MEDIA_MIME[ext]
 
-  if (!kind || !mime) { throw new Error(t('canonical.images.unsupported')) }
+  if (!kind || !mime) {
+    throw new Error(t('canonical.images.unsupported'))
+  }
   const bytes = await readFile(source.path)
   const name = basename(source.path)
   const reply = { attached: true, kind, name, remainder: source.remainder }
 
   if (remote) {
     const result = await gw.request<{ kind?: MediaKind | null; mime?: string; path?: string }>('media.attach_bytes', {
-      session_id: destination.sid, filename: `${randomUUID()}.${ext}`, content_base64: bytes.toString('base64')
+      session_id: destination.sid,
+      filename: `${randomUUID()}.${ext}`,
+      content_base64: bytes.toString('base64')
     })
 
-    if (!result?.path) { throw new Error(t('canonical.images.noOwnerPath')) }
+    if (!result?.path) {
+      throw new Error(t('canonical.images.noOwnerPath'))
+    }
 
     // The owner settles an ambiguous container (.mp4/.webm…) by its streams: an audio-only one is audio.
     const owned = result.kind === 'audio' || result.kind === 'video' ? result.kind : kind
@@ -95,7 +122,12 @@ export async function stageMediaPath(
   const path = join(directory, `${randomUUID()}.${ext}`)
   const file = await open(path, 'wx', 0o600)
 
-  try { await file.writeFile(bytes); await file.sync() } finally { await file.close() }
+  try {
+    await file.writeFile(bytes)
+    await file.sync()
+  } finally {
+    await file.close()
+  }
 
   return { ...reply, path, mime }
 }

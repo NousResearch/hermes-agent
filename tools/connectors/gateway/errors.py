@@ -50,9 +50,11 @@ class GatewayAuthError(ToolGatewayError):
 
 
 class GatewayNoResponse(ToolGatewayError):
-    """No HTTP response arrived on any attempt of the request: each failure was a connection or timeout
-    error carrying no response. Any other transport failure, including a transient one the client
-    retried (a cut-off body, a ``ChunkedEncodingError``), is a plain :class:`ToolGatewayError`.
+    """No attempt of the request could have been answered: each failed while opening the connection
+    (a refused connect, a DNS failure, a connect timeout), before any request byte left. A read
+    timeout or reset proves nothing (it may cut off a status line already read), so it and any other
+    transport failure, including a transient one the client retried (a cut-off body, a
+    ``ChunkedEncodingError``), is a plain :class:`ToolGatewayError`.
 
     Raised by the client, never by :func:`parse_gateway_error`: an answered error whose body carries
     ``TRANSPORT_ERROR`` is a plain :class:`ToolGatewayError` with a status, not this."""
@@ -72,7 +74,8 @@ class SendRefused(Exception):
     fallback): that request never left the client. Files staged for it may already be in storage.
 
     ``after_uncertain_send`` is set when an earlier transmission of the same request may have run the
-    call (it failed in transport, or was answered 2xx or 5xx): the refusal then stopped a replay, and
+    call (it failed in transport after it may have connected, or was answered, whole or with its
+    body lost, anything but 4xx): the refusal then stopped a replay, and
     the call itself may have completed (:data:`REPLAY_STOPPED_MESSAGE`)."""
 
     def __init__(self, message: str, *, after_uncertain_send: bool = False) -> None:

@@ -88,8 +88,8 @@ class _Attempts:
     statuses: list[int] = field(default_factory=list)
     ambiguous: bool = False
     # Whether a transmission so far may have run the call: anything but a 4xx answer (the gateway
-    # refusing the request itself: a 401 the resend replaces, a 429, a rejected single-call form).
-    # A transport failure counts even when it proves no response: the request may still have arrived.
+    # refusing the request itself: a 401 the resend replaces, a 429, a rejected single-call form),
+    # whole or with its body lost, and anything but a proven failure to connect (no byte left).
     maybe_ran: bool = False
 
     def failure(self, message: str) -> ToolGatewayError:
@@ -550,17 +550,20 @@ class ConnectorClient:
         try:
             response = self._transport.request(method, url, headers=headers, json=body, timeout=timeout)
         except Exception as exc:
-            attempts.maybe_ran = True
             log_connector_outcome(_route_key(url.split("/", 3)[-1]), None, code="TRANSPORT_ERROR", call=self._call)
             evidence = getattr(exc, "response", None)
             status = getattr(evidence, "status_code", None)
             if isinstance(status, int):
                 attempts.statuses.append(status)
+                attempts.maybe_ran = attempts.maybe_ran or not 400 <= status < 500
                 retryable = 200 <= status < 300 or status in _RETRY_ONCE_STATUSES
             elif evidence is not None:
                 attempts.ambiguous, retryable = True, False  # a response it cannot read: no proof either way
+                attempts.maybe_ran = True
             else:
-                attempts.ambiguous = attempts.ambiguous or not _never_connected(exc)
+                silent = _never_connected(exc)
+                attempts.ambiguous = attempts.ambiguous or not silent
+                attempts.maybe_ran = attempts.maybe_ran or not silent
                 retryable = isinstance(exc, _RETRYABLE_TRANSPORT_ERRORS) or (
                     isinstance(exc, OSError) and not isinstance(exc, ValueError))
             if not retryable:

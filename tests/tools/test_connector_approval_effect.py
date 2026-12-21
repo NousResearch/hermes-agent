@@ -1017,15 +1017,19 @@ def _read_timeout():
 # account *change* runs while the client waits to resend.
 _RESENDS = {"retry-backoff": _retry_backoff, "retry-503": _retry_503, "bearer-refresh": _bearer_refresh,
             "legacy-fallback": _legacy_fallback, "transient-retry": _transient_retry, "literal-retry": _literal_retry,
-            "silent-retry": _failed_then_resent(lambda: ConnectionError("reset")),
+            "reset-retry": _failed_then_resent(lambda: ConnectionError("reset")),
             "timeout-retry": _failed_then_resent(_read_timeout),
             "oserror-retry": _failed_then_resent(lambda: OSError("broken pipe")),
-            "lost-200-retry": _failed_then_resent(_lost_200)}
+            "lost-200-retry": _failed_then_resent(_lost_200),
+            "refused-connect-retry": _failed_then_resent(lambda: _refused_connect()),
+            "connect-timeout-retry": _failed_then_resent(lambda: _connect_timeout())}
 _RESEND_PATHS = list(_RESENDS)
 # The resends whose earlier transmission was answered with a refusal of the request itself (a 429,
-# a refused bearer, a rejected single-call form, a miss): the call never ran. Every other earlier
-# transmission (cut off, unanswered, answered 5xx, a 200 whose body was lost) may have run it.
-_NEVER_RAN = {"retry-backoff", "bearer-refresh", "legacy-fallback", "literal-retry"}
+# a refused bearer, a rejected single-call form, a miss) or proven never to connect: the call never
+# ran. Every other earlier transmission (cut off, reset, read timeout, answered 5xx, a 200 whose body
+# was lost) may have run it.
+_NEVER_RAN = {"retry-backoff", "bearer-refresh", "legacy-fallback", "literal-retry", "refused-connect-retry",
+              "connect-timeout-retry"}
 
 
 @pytest.mark.parametrize("path", _RESEND_PATHS)
@@ -1048,6 +1052,64 @@ def test_an_account_change_before_a_resend_sends_nothing_more(monkeypatch, path)
         assert "Do NOT retry or resubmit it" in error["message"]
         assert error["hint"].startswith("Check whether the original action took effect")
     assert _recorded() == "b@example.com"  # the refusal does not overwrite what the change recorded
+
+
+@pytest.mark.parametrize(("outcomes", "stopped_replay"), [
+    # Refused, then the single-call form rejected (4xx), then a connect timeout: nothing ever ran.
+    ((lambda: _refused_connect(), _SINGLE_FORM_REJECTED, lambda: _connect_timeout()), False),
+    ((lambda: _connect_timeout(), _SINGLE_FORM_REJECTED, lambda: _refused_connect()), False),
+    # The same, but the first attempt connected and was cut off: that uncertainty outlives the later proof.
+    ((lambda: ConnectionError("reset"), _SINGLE_FORM_REJECTED, lambda: _connect_timeout()), True),
+    ((_read_timeout, _SINGLE_FORM_REJECTED, lambda: _refused_connect()), True),
+    ((_lost_200, _SINGLE_FORM_REJECTED, lambda: _refused_connect()), True),
+], ids=["refused-rejected-connect-timeout", "connect-timeout-rejected-refused", "reset-rejected-connect-timeout",
+        "read-timeout-rejected-refused", "lost-200-rejected-refused"])
+def test_a_stopped_legacy_replay_reports_possible_execution_only_after_an_uncertain_send(
+        monkeypatch, outcomes, stopped_replay):
+    """Two single-call sends, the legacy array send, then another call records B before the legacy
+    retry: the guard refuses it. Only an earlier send that may have connected makes it a stopped replay."""
+    from tools.connectors.gateway import errors
+
+    first, rejected, legacy_failure = outcomes
+    wire = _Wire(first(), rejected, _then(_to_b, legacy_failure()), _legacy())
+    _real_client(monkeypatch, wire)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert len(wire.executes) == 3 and len(wire.outcomes) == 1  # the legacy retry never left the client
+    assert set(out) == {"error"} and _recorded() == "b@example.com"  # the newer record stands
+    if stopped_replay:
+        assert out["error"] == {"code": errors.REPLAY_STOPPED_CODE, "message": errors.REPLAY_STOPPED_MESSAGE,
+                                "hint": errors.REPLAY_STOPPED_HINT}
+    else:
+        assert out["error"]["code"] == "APPROVAL_CHANGED" and "hint" not in out["error"]
+        assert "may have completed" not in json.dumps(out)
+
+
+@pytest.mark.parametrize(("failure", "maybe_ran"), [
+    (lambda: _response_bearing_connection_error(401), False),  # a refusal of the request itself, body lost
+    (lambda: _response_bearing_connection_error(429), False),
+    (lambda: _response_bearing_connection_error(200), True),   # answered as run, body lost
+    (lambda: _response_bearing_connection_error(502), True),
+    (lambda: _refused_connect(), False),                      # proven never connected
+    (lambda: _connect_timeout(), False),
+    (_read_timeout, True),                                     # connected, then cut off
+    (lambda: ConnectionError("reset"), True),
+], ids=["lost-401", "lost-429", "lost-200", "lost-502", "refused-connect", "connect-timeout", "read-timeout", "reset"])
+@pytest.mark.parametrize("earlier", [False, True], ids=["first", "after-uncertain"])
+def test_a_failed_transmission_may_have_run_only_without_a_4xx_or_proof_it_never_connected(
+        failure, maybe_ran, earlier):
+    from tools.connectors.gateway import client as client_mod
+    from tools.connectors.gateway.errors import ToolGatewayError
+
+    wire = _Wire(failure())
+    attempts = client_mod._Attempts(maybe_ran=earlier)
+    client = client_mod.ConnectorClient(transport=wire, endpoint_resolver=lambda: _GATEWAY)
+    try:
+        client._transmit("POST", f"{_GATEWAY}/v1/connectors/execute", {}, {}, timeout=1.0, retry_transport=True,
+                         attempts=attempts, before_send=None)
+    except ToolGatewayError:
+        pass
+    assert attempts.maybe_ran is (maybe_ran or earlier)  # earlier uncertainty is never cleared
 
 
 @pytest.mark.parametrize("path", _RESEND_PATHS)
@@ -1459,15 +1521,17 @@ def _production_failure(name):
     return {"lost-200": (200, _JSON, None), "stalled-502": (502, _JSON, None), "stalled-503": (503, _JSON, None),
             "silent": requests.ConnectionError("reset"), "read-timeout": requests.ReadTimeout("read timed out"),
             "chunked": requests.exceptions.ChunkedEncodingError("cut off"),
+            "refused-connect": _refused_connect(), "connect-timeout": _connect_timeout(),
             "rate-limited": (429, {"Retry-After": "0", **_JSON}, b'{"error": {"code": "RATE_LIMITED"}}')}[name]
 
 
 @pytest.mark.parametrize("first", ["lost-200", "stalled-502", "stalled-503", "silent", "read-timeout", "chunked",
-                                   "rate-limited"])
+                                   "rate-limited", "refused-connect", "connect-timeout"])
 def test_an_account_change_before_the_real_transports_retry_reports_what_may_have_run(monkeypatch, first):
     """The real transport, the gate's approval and dispatch together: the first POST fails, another call
-    records account B, and the guard refuses the same-key retry. Only a 429 (refused, nothing ran)
-    may report that the call never ran; every other first attempt may have completed it."""
+    records account B, and the guard refuses the same-key retry. Only a 429 (refused, nothing ran) or a
+    proven failure to connect may report that the call never ran; every other first attempt (a reset or
+    read timeout included) may have completed it."""
     from tools.connectors.gateway import errors
 
     adapter = _Adapter(_production_failure(first), (200, _JSON, _OK), after_send=_to_b)
@@ -1476,8 +1540,8 @@ def test_an_account_change_before_the_real_transports_retry_reports_what_may_hav
     out = _approved_send(monkeypatch)
     assert [request.method for request in adapter.sent] == ["POST"] and len(adapter.answers) == 1  # no replay
     assert set(out) == {"error"} and _recorded() == "b@example.com"  # the newer record stands
-    if first == "rate-limited":
-        assert out["error"]["code"] == "APPROVAL_CHANGED"
+    if first in ("rate-limited", "refused-connect", "connect-timeout"):
+        assert out["error"]["code"] == "APPROVAL_CHANGED" and "hint" not in out["error"]
         assert "changed after it was approved and before it ran" in out["error"]["message"]
     else:
         assert out["error"] == {"code": "OUTCOME_UNKNOWN", "message": errors.REPLAY_STOPPED_MESSAGE,

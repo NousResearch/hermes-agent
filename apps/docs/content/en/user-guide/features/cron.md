@@ -568,8 +568,8 @@ Inspect recent attempts with `hermes cron runs [job-id] --limit 20` (alias:
 (`delivery=delivered`, `NOT delivered`, `nothing sent`, …). Terminal history is bounded; active attempts are never pruned. The
 ledger is included in quick backups.
 
-A successful run that stayed quiet gets a `quiet:` line saying why, read from
-its saved output in `~/.hermes/cron/output/` (nothing is sent anywhere):
+A successful run that stayed quiet gets a `quiet:` line saying why (nothing is
+sent anywhere):
 
 ```text
 90c59a48…  completed  delivery=nothing sent  job=3793894af8d4  …
@@ -580,11 +580,16 @@ its saved output in `~/.hermes/cron/output/` (nothing is sent anywhere):
 
 The reasons are `monitor source unchanged since the last check`, `script gate
 returned wakeAgent=false`, `script printed nothing`, and `agent replied
-[SILENT]`. When the agent writes a short note beside the marker (`[SILENT]` on
-its own first or last line, or `[SILENT] No new releases`), the note is shown
-too; this follows the same rule that decides whether a reply is delivered.
-Failed runs show their error instead. A run whose output file was already
-pruned (`cron.output_retention`) shows no `quiet:` line.
+[SILENT]`. The run that decides to stay quiet records which one it was, with its
+own run id, at the end of its saved output file in `~/.hermes/cron/output/`;
+`hermes cron runs` reads it from there, so a reason always belongs to the run it
+is shown under. When the agent writes a short note beside the marker (`[SILENT]`
+on its own first or last line, or `[SILENT] No new releases`), the note is
+shown too, with terminal control codes removed, secrets redacted and at most
+200 characters. Only completed runs that sent nothing get a `quiet:` line;
+failed runs show their error instead. Runs from before this feature, runs whose
+output file was already pruned (`cron.output_retention`), and any run that
+cannot be matched to exactly one output file show no `quiet:` line.
 
 Scheduled attempts also record their exact scheduled instant, separately from
 the time they were claimed. If an old `jobs.json` snapshot re-arms an occurrence

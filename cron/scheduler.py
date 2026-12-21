@@ -540,6 +540,7 @@ from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_resul
 from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelEvent, cancel_reason,
                                clear_cancel, finish_lost_execution,
                                run_job_unless_cancelled as _run_job_unless_cancelled)
+from cron.scheduler_quiet import note_quiet, stamp_output
 from cron.scheduler_turn_verdict import CRON_FAILURE_MARKER, _cron_failure_marker_error, refused_turn_error
 
 # Response marker that suppresses delivery (output is still saved locally for audit).
@@ -1478,10 +1479,12 @@ def _run_no_agent_job(
     # wakeAgent=false is a silent signal, same as empty stdout.
     if not _parse_wake_gate(output):
         logger.info("Job '%s' (no_agent): wakeAgent=false gate — silent run", job_id)
+        note_quiet(job, "script_gate")
         return True, f"{header}**Status:** silent (wakeAgent=false)\n", SILENT_MARKER, None
 
     if not output.strip():
         logger.info("Job '%s' (no_agent): empty stdout — silent run", job_id)
+        note_quiet(job, "script_empty")
         return True, f"{header}**Status:** silent (empty output)\n", SILENT_MARKER, None
 
     return True, f"{header}\n---\n\n{output}\n", output, None
@@ -1519,6 +1522,7 @@ def _apply_monitor_gate(
     if not _mon.changed:
         # Unchanged: silent no_change tick (ledger doc kept; SILENT_MARKER blocks delivery).
         logger.info("Job '%s': monitor output unchanged — suppressing agent run", job_id)
+        note_quiet(job, "monitor_unchanged")
         return (
             True, f"{header}**Status:** no_change (agent run suppressed)\n", SILENT_MARKER, None,
         ), extra_prompt, None
@@ -2455,6 +2459,8 @@ def run_job(
             + f"{_RESPONSE_FRAME}{len(logged_response)}\n{_RESPONSE_HEADING}{logged_response}{_RESPONSE_TERMINATOR}"
         )
         logger.info("Job '%s' completed successfully", job_name)
+        if _is_cron_silence_response(final_response):
+            note_quiet(job, "agent_silent")
         _audit.write(dict(result, response_silent=_is_cron_silence_response(final_response or "")), None)
         return True, output, final_response, None
 
@@ -2881,6 +2887,7 @@ def _save_compose_deliver(
         if not owns_output:
             raise _FireClaimLostDuringSideEffect
         # remove_job() already deleted this job's output dir; saving would re-create an orphan.
+        output = stamp_output(job, output, success=d.success)
         output_file = (
             None if self_removal_delivery_allowed(job["id"])
             else save_job_output(job["id"], output))

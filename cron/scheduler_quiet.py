@@ -1,0 +1,141 @@
+"""Why a successful cron run stayed quiet, recorded by the run that decided it (#158538).
+
+The deciding code (monitor gate, script gate, empty script, the agent's silence reply) names the
+reason on the job dict (``note_quiet``). When the run saves its output doc, ``stamp_output`` appends
+one writer-owned trailer naming that run's execution id and reason code. ``hermes cron runs`` reads
+the reason back only for a completed run whose ledger outcome is ``suppressed`` and whose id is
+named by exactly one doc's trailer: no timestamp matching, no reading of script output, and
+nothing new in the ledger. Docs written before this change, or ambiguous ones, show no reason.
+
+The trailer goes on the LAST line, after the writer's response frame. A stamped run is a silent
+one, which ``context_from`` already skips, so continuity reads exactly what it read before.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Optional
+
+QUIET_REASONS = {
+    "monitor_unchanged": "monitor source unchanged since the last check",
+    "script_gate": "script gate returned wakeAgent=false",
+    "script_empty": "script printed nothing",
+    "agent_silent": "agent replied [SILENT]",
+}
+_QUIET_KEY = "_quiet_reason"
+_TRAILER = "<!-- hermes-cron-run: {execution_id} quiet={code} -->"
+_TRAILER_RE = re.compile(r"\n<!-- hermes-cron-run: ([0-9a-f]{8,64}) quiet=([a-z_]{1,32}) -->\r?\n\Z")
+_TRAILER_TAIL_BYTES = 256
+_NOTE_MAX_CHARS = 200
+_MAX_FRAME_DIGITS = 9  # a real frame is a character count; more digits is a malformed doc
+
+
+def note_quiet(job: dict, code: str) -> None:
+    """Record, at the decision site, why this run will send nothing."""
+    job[_QUIET_KEY] = code
+
+
+def stamp_output(job: dict, output: str, *, success: bool) -> str:
+    """*output* with the quiet trailer appended when this successful run decided to stay quiet.
+
+    Always consumes the transient reason so it never outlives the run. A run with no execution
+    id or no reason is returned byte-identical."""
+    code = job.pop(_QUIET_KEY, None)
+    execution_id = str(job.get("execution_id") or "")
+    if not success or code not in QUIET_REASONS or not re.fullmatch(r"[0-9a-f]{8,64}", execution_id):
+        return output
+    body = output if output.endswith("\n") else output + "\n"
+    return body + _TRAILER.format(execution_id=execution_id, code=code) + "\n"
+
+
+def _trailer(path: Path) -> Optional[tuple[str, str]]:
+    try:
+        with path.open("rb") as handle:
+            size = handle.seek(0, 2)
+            handle.seek(max(0, size - _TRAILER_TAIL_BYTES))
+            tail = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    match = _TRAILER_RE.search(tail)
+    return (match.group(1), match.group(2)) if match else None
+
+
+def _framed_response(doc: str) -> Optional[str]:
+    """The agent response inside a writer-framed run doc; None for any malformed frame."""
+    from cron.scheduler_prompt import (
+        _PROMPT_FRAME_RE, _PROMPT_HEADING, _PROMPT_SEPARATOR, _RESPONSE_FRAME_RE, _RESPONSE_TERMINATOR)
+
+    prompt_frame = _PROMPT_FRAME_RE.search(doc)
+    if prompt_frame is None or len(prompt_frame.group(1)) > _MAX_FRAME_DIGITS:
+        return None
+    if doc.find(_PROMPT_HEADING) != prompt_frame.end() - len(_PROMPT_HEADING):
+        return None
+    start = prompt_frame.end() + int(prompt_frame.group(1)) + len(_PROMPT_SEPARATOR)
+    frame = _RESPONSE_FRAME_RE.match(doc, start)
+    if frame is None or len(frame.group(1)) > _MAX_FRAME_DIGITS:
+        return None
+    tail = doc[frame.end():]
+    if len(tail) != int(frame.group(1)) + len(_RESPONSE_TERMINATOR) or not tail.endswith(_RESPONSE_TERMINATOR):
+        return None
+    return tail[: -len(_RESPONSE_TERMINATOR)]
+
+
+def _marker_free_line(line: str) -> str:
+    """*line* without a silence marker, judged by the delivery lane's canonical matcher."""
+    from gateway import response_filters as rf
+
+    bare = rf._strip_code_wrap(line)
+    if rf.is_intentional_silence_response(bare) or rf._is_damaged_silent_marker(line):
+        return ""
+    lead = rf._strip_leading_code_span(line.strip())
+    if rf._canonical_silence_candidate(lead).startswith(rf._BRACKETED_SILENCE_MARKERS):
+        stripped = line.strip()
+        if stripped.startswith("`"):  # `[SILENT]` note
+            run = len(stripped) - len(stripped.lstrip("`"))
+            return stripped[stripped.find("`" * run, run) + run:].strip()
+        return stripped[stripped.find("]") + 1:].lstrip(" :")
+    return line.strip()
+
+
+def _agent_note(doc: str) -> str:
+    """Words the agent wrote beside its silence marker: scrubbed, terminal-safe, bounded."""
+    from cron.jobs_error_text import sanitize_persisted_error
+    from gateway.response_filters import _strip_code_wrap
+    from utils.text import sanitize_display_text, strip_unicode_tags
+
+    response = _framed_response(doc)
+    if not response:
+        return ""
+    text = response.strip()
+    if text.startswith("```") and text.endswith("```"):
+        text = _strip_code_wrap(text)
+    note = " ".join(part for part in map(_marker_free_line, text.splitlines()) if part)
+    # Terminal controls first (so an escape cannot split a secret), then the store redactor.
+    note = strip_unicode_tags(sanitize_display_text(note))
+    note = " ".join((sanitize_persisted_error(note) or "").split())
+    if len(note) > _NOTE_MAX_CHARS:
+        note = note[: _NOTE_MAX_CHARS - 1].rstrip() + "…"
+    return note
+
+
+def quiet_reason(output_dir: Path, execution_id: str) -> Optional[str]:
+    """Why run *execution_id* stayed quiet, from the one output doc it stamped; else None."""
+    try:
+        docs = [path for path in output_dir.glob("*.md") if path.is_file()]
+    except OSError:
+        return None
+    found = [(path, stamp[1]) for path in docs
+             if (stamp := _trailer(path)) is not None and stamp[0] == execution_id]
+    if len(found) != 1:
+        return None
+    path, code = found[0]
+    reason = QUIET_REASONS.get(code)
+    if code != "agent_silent" or reason is None:
+        return reason
+    try:
+        doc = path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return reason
+    match = _TRAILER_RE.search(doc)
+    note = _agent_note(doc[: match.start() + 1]) if match else ""
+    return f"{reason}: {note}" if note else reason

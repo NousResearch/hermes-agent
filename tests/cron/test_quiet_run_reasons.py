@@ -1,59 +1,105 @@
-"""`hermes cron runs` says why a successful run sent nothing, from its saved local output (#158538)."""
-from datetime import UTC, datetime, timedelta
-
+"""`hermes cron runs` says why a successful run sent nothing, as that run recorded it (#158538)."""
 import pytest
 
 from cron import executions, jobs
-from cron.scheduler_prompt import run_doc_quiet_reason
+from cron.scheduler_prompt import (
+    _PROMPT_FRAME, _PROMPT_HEADING, _PROMPT_SEPARATOR, _RESPONSE_FRAME, _RESPONSE_HEADING,
+    _RESPONSE_TERMINATOR, _inject_context_from)
+from cron.scheduler_quiet import note_quiet, quiet_reason, stamp_output
 
 
-def _agent_doc(response: str) -> str:
-    return f"# Cron Job: watch\n\n**Job ID:** abc\n\n## Prompt\n\nCheck it.\n\n## Response\n\n{response}\n"
+def _agent_doc(response: str, prompt: str = "Check it.") -> str:
+    return (f"# Cron Job: watch\n\n**Job ID:** abc\n\n{_PROMPT_FRAME}{len(prompt)}\n{_PROMPT_HEADING}"
+            f"{prompt}{_PROMPT_SEPARATOR}{_RESPONSE_FRAME}{len(response)}\n{_RESPONSE_HEADING}"
+            f"{response}{_RESPONSE_TERMINATOR}")
 
 
-@pytest.mark.parametrize("doc, reason", [
-    (_agent_doc("[SILENT]"), "agent replied [SILENT]"),
-    (_agent_doc("`[SLENT]`"), "agent replied [SILENT]"),
-    (_agent_doc("[SILENT] Nothing new since 09:00."), "agent replied [SILENT]: Nothing new since 09:00."),
-    (_agent_doc("All 4 builds green.\n[SILENT]"), "agent replied [SILENT]: All 4 builds green."),
-    (_agent_doc("Expected [SILENT] but the disk is 91% full"), None),
-    (_agent_doc("Disk is 91% full"), None),
-    ("# Cron Job: w\n**Mode:** monitor\n**Status:** no_change (agent run suppressed)\n",
-     "monitor source unchanged since the last check"),
-    ("# Cron Job: w\n**Mode:** no_agent (script)\n**Status:** silent (wakeAgent=false)\n",
-     "script gate returned wakeAgent=false"),
-    ("# Cron Job: w\n\nScript gate returned `wakeAgent=false` — agent skipped.\n",
-     "script gate returned wakeAgent=false"),
-    # An error document's own status decides, even when its body quotes a silent status line.
-    ("# Cron Job: w\n**Status:** script failed\n\n**Status:** silent (empty output)\n", None),
-    ("# Cron Job: w\n**Mode:** no_agent (script)\n\n---\n\n**Status:** silent payload text\n", None),
+def _save(job_id, execution_id, output, code=None, *, stem):
+    job = {"id": job_id, "execution_id": execution_id}
+    if code:
+        note_quiet(job, code)
+    path = jobs.get_cron_output_dir() / job_id / f"{stem}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(stamp_output(job, output, success=True), encoding="utf-8")
+    assert "_quiet_reason" not in job
+    return path
+
+
+@pytest.mark.parametrize("response, reason", [
+    ("[SILENT]", "agent replied [SILENT]"),
+    ("```text\n[SILENT]\n```", "agent replied [SILENT]"),
+    ("NO REPLY", "agent replied [SILENT]"),
+    ("[SILENT] Nothing new since 09:00.", "agent replied [SILENT]: Nothing new since 09:00."),
+    ("`[SILENT]` -10 °C overnight, still above the alert line",
+     "agent replied [SILENT]: -10 °C overnight, still above the alert line"),
+    ("[静默] 没有新变化", "agent replied [SILENT]: 没有新变化"),
+    ("All 4 builds green.\n\nNO_REPLY", "agent replied [SILENT]: All 4 builds green."),
+    ("[SILENT]\n\x1b[31mred\x1b[0m\x07 api_key=sk-abcdefghijklmnopqrstuvwxyz123456",
+     None),  # checked below: escapes and the key never reach the terminal
+    ("[SILENT]\n" + "x" * 300, "agent replied [SILENT]: " + "x" * 199 + "…"),
 ])
-def test_quiet_reason_follows_the_delivery_silence_rule(doc, reason):
-    assert run_doc_quiet_reason(doc) == reason
+def test_agent_note_uses_the_delivery_matcher_and_is_terminal_safe(tmp_path, response, reason):
+    with jobs.use_cron_store(tmp_path):
+        _save("abc", "a" * 32, _agent_doc(response), "agent_silent", stem="2026-12-07_08-00-00")
+        got = quiet_reason(jobs.get_cron_output_dir() / "abc", "a" * 32)
+    if reason is not None:
+        assert got == reason
+    else:
+        assert got.startswith("agent replied [SILENT]: red")
+        assert "\x1b" not in got and "\x07" not in got and "sk-abcdefghijklmnop" not in got
 
 
-def test_cron_runs_prints_why_each_quiet_run_stayed_quiet(tmp_path, monkeypatch, capsys):
+def test_reason_comes_only_from_the_runs_own_stamp(tmp_path):
+    with jobs.use_cron_store(tmp_path):
+        directory = jobs.get_cron_output_dir() / "abc"
+        # Loud script output quoting a heading and a marker is never a quiet run.
+        loud = "# Cron Job: w\n**Mode:** no_agent (script)\n\n---\n\nReport:\n## Response\n\n[SILENT]\n"
+        _save("abc", "b" * 32, loud, stem="2026-12-07_08-00-01")
+        # Malformed frames (a 4800-digit length) are rejected without raising.
+        malformed = _agent_doc("[SILENT] note").replace(f"{_RESPONSE_FRAME}13", _RESPONSE_FRAME + "9" * 4800)
+        _save("abc", "c" * 32, malformed, "agent_silent", stem="2026-12-07_08-00-02")
+        # Two docs claiming one run: ambiguous, so no reason.
+        for stem in ("2026-12-07_08-00-03", "2026-12-07_08-00-04"):
+            _save("abc", "d" * 32, "# Cron Job: w\n**Status:** no_change\n", "monitor_unchanged", stem=stem)
+        # A doc written before this change carries no stamp.
+        (directory / "2026-12-07_07-00-00.md").write_text(
+            "# Cron Job: w\n**Status:** no_change (agent run suppressed)\n", encoding="utf-8")
+        # The adjacent run's doc, written in the same second, keeps its own reason.
+        _save("abc", "e" * 32, "# Cron Job: w\n**Status:** silent (wakeAgent=false)\n", "script_gate",
+              stem="2026-12-07_08-00-05")
+        assert quiet_reason(directory, "b" * 32) is None
+        assert quiet_reason(directory, "c" * 32) == "agent replied [SILENT]"
+        assert quiet_reason(directory, "d" * 32) is None
+        assert quiet_reason(directory, "f" * 32) is None
+        assert quiet_reason(directory, "e" * 32) == "script gate returned wakeAgent=false"
+
+
+def test_stamped_silent_docs_leave_continuity_unchanged(tmp_path):
+    with jobs.use_cron_store(tmp_path):
+        directory = jobs.get_cron_output_dir() / "abcdef"
+        directory.mkdir(parents=True)
+        (directory / "2026-12-07_07-00-00.md").write_text(_agent_doc("Disk at 91%"), encoding="utf-8")
+        _save("abcdef", "a" * 32, _agent_doc("[SILENT] all quiet"), "agent_silent", stem="2026-12-07_08-00-00")
+        _save("abcdef", "b" * 32, "# Cron Job: w\n**Mode:** monitor\n**Status:** no_change (agent run suppressed)\n",
+              "monitor_unchanged", stem="2026-12-07_09-00-00")
+        prompt, injected = _inject_context_from({"id": "abcdef", "context_from": ["self"]}, "next")
+        assert injected and "Disk at 91%" in prompt and "hermes-cron-run" not in prompt
+
+
+def test_cron_runs_prints_reasons_only_for_completed_suppressed_runs(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    clock = [datetime(2026, 12, 7, 8, 0, 0, tzinfo=UTC)]
+    seen: list = []
 
-    def tick():
-        clock[0] += timedelta(seconds=7)
-        return clock[0]
-    monkeypatch.setattr(executions, "_hermes_now", tick)
-    monkeypatch.setattr(jobs, "_hermes_now", tick)
-    monkeypatch.setattr("hermes_time.get_timezone", lambda: UTC)
-
-    def run(doc, *, success=True, outcome="suppressed"):
+    def run(output, code, *, success=True, outcome="suppressed"):
         row = executions.create_execution("quietjob", source="builtin")
-        jobs.save_job_output("quietjob", doc)
+        _save("quietjob", row["id"], output, code, stem=f"2026-12-07_08-00-0{len(seen)}")
         executions.finish_execution(row["id"], success=success, delivery_outcome=outcome,
                                     error=None if success else "script exited 3")
+        seen.append(row["id"])
         return row["id"]
-
-    unchanged = run("# Cron Job: w\n**Mode:** monitor\n**Status:** no_change (agent run suppressed)\n")
-    noted = run(_agent_doc("[SILENT]\nNo new releases since the last check."))
-    loud = run(_agent_doc("Release 2.1 is out."), outcome="delivered")
-    failed = run("# Cron Job: w\n**Status:** silent (empty output)\n", success=False, outcome="failed")
+    unchanged = run("# Cron Job: w\n**Status:** no_change (agent run suppressed)\n", "monitor_unchanged")
+    delivered = run(_agent_doc("[SILENT] x"), "agent_silent", outcome="delivered")
+    failed = run("# Cron Job: w\n**Status:** silent (empty output)\n", "script_empty", success=False, outcome="failed")
     from hermes_cli.cron import cron_runs
 
     cron_runs("quietjob", limit=10)
@@ -62,7 +108,6 @@ def test_cron_runs_prints_why_each_quiet_run_stayed_quiet(tmp_path, monkeypatch,
     detail = {line.split()[0]: out[i + 1].strip() if i + 1 < len(out) else ""
               for i, line in enumerate(out) if line and not line.startswith(" ")}
     assert detail[unchanged] == "quiet: monitor source unchanged since the last check"
-    assert detail[noted] == "quiet: agent replied [SILENT]: No new releases since the last check."
-    assert not detail[loud].startswith("quiet:")
+    assert not detail[delivered].startswith("quiet:")
     assert detail[failed] == "script exited 3"
-    assert sum("quiet:" in line for line in out) == 2
+    assert sum("quiet:" in line for line in out) == 1

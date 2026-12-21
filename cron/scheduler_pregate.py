@@ -26,6 +26,7 @@ from cron.jobs import EMPTY_PAYLOAD_ERROR, job_payload_is_empty
 from cron.monitor import commit_staged_monitor_state, job_has_monitor
 from cron import scheduler_authority as authority
 from cron.scheduler_authority import journal_path
+from cron.scheduler_quiet import note_quiet
 from hermes_constants import get_hermes_home
 
 def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Optional[str], cancel_event,
@@ -85,6 +86,7 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
         if ran_ok and not s._parse_wake_gate(output):
             s.logger.info("Job '%s' (ID: %s): wakeAgent=false, skipping agent run", job_name, job_id)
             s.note_cron_skipped(job)
+            note_quiet(job, "script_gate")
             silent_doc = (
                 f"# Cron Job: {job_name}\n\n"
                 f"**Job ID:** {job_id}\n"
@@ -95,7 +97,10 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
         if ran_ok and not output:
             s.logger.info("Job '%s': script produced no output, skipping AI call.", job_name)
             s.note_cron_skipped(job)
-            return (True, "", s.SILENT_MARKER, None), None, None
+            note_quiet(job, "script_empty")
+            empty_doc = (f"{s._job_doc_header(job_name, job_id, s._hermes_now().strftime('%Y-%m-%d %H:%M:%S'), 'script')}"
+                         "**Status:** silent (empty output)\n")
+            return (True, empty_doc, s.SILENT_MARKER, None), None, None
     return None, monitor_context, prerun_script
 
 

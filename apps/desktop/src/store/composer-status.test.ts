@@ -443,6 +443,26 @@ describe('refreshBackgroundProcesses dead-session guard hardenings', () => {
     expect(request).toHaveBeenCalledTimes(4)
   })
 
+  it('keeps the origin of surviving jobs when a finished sibling auto-clears', async () => {
+    vi.useFakeTimers()
+    const prior = $sessionStates.get()
+    const binding = { storedSessionId: 'resumed' } as never
+    $sessionStates.set({ [SID]: binding, replacement: binding })
+    try {
+      const processes = [running('watch'), exited('build')]
+      const request = async () => ({ processes })
+      $gateway.set({ request } as never)
+      await refreshBackgroundProcesses(SID)
+      vi.advanceTimersByTime(5000)
+      expect(items().map(row => row.id)).toEqual(['watch'])
+      processes.length = 0
+      await refreshBackgroundProcesses('replacement')
+      expect(items()).toEqual([])
+    } finally {
+      $sessionStates.set(prior)
+    }
+  })
+
   it.each([false, true])('rejects a late peer read even if no row changed (seeded: %s)', async seeded => {
     const prior = $sessionStates.get()
     const binding = { storedSessionId: 'resumed' } as never

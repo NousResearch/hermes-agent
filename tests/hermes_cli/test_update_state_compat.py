@@ -753,6 +753,140 @@ def test_managed_install_still_runs_diagnostic_and_rejects_metadata_conflict(pro
     assert "--check-state-compat" in venv_sync._REPORT_ONLY_UPDATE_FLAGS
 
 
+def test_local_main_ahead_of_checked_origin_is_verified_before_switch(profile_env, tmp_path, monkeypatch, capsys):
+    repo = _init_repo(tmp_path / "repo")
+    _write_compat_tree(repo)
+    (repo / "tracked.txt").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "compatible origin")
+    origin = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", origin)
+    _write_compat_tree(repo, schema_version=34, features=STATE_FEATURES - {"viewer_close"})
+    _git(repo, "commit", "-am", "local main drops viewer_close")
+    _git(repo, "checkout", "--detach", origin)
+    _seed_store(profile_env.hermes_home, markers=("viewer_close",), epochs=1)
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)
+    assert compat.check_state_compat_for_git_ref(["git"], repo, origin).compatible
+    assert not compat.check_state_compat_for_git_ref(["git"], repo, "main").compatible
+
+    armed = []
+    monkeypatch.setattr(update_cmd._commit, "arm_commit_point", lambda *a, **k: armed.append(a) or None)
+    with monkeypatch.context() as mp:
+        stops = []
+        mp.setattr(update_cmd, "_record_stop", stops.append)
+        with pytest.raises(SystemExit) as stopped:
+            update_cmd._prepare_checkout_for_update(
+                ["git"], "main", "HEAD", is_fork=False, assume_yes=True, gateway_mode=False,
+                gw_input_fn=None, switch_branch=False, expected_sha=origin, _windows_gateway_resume=None,
+            )
+    assert stopped.value.code == 1
+    assert stops == ["incompatible_saved_state"]
+    assert armed == []
+    assert _git(repo, "rev-parse", "HEAD") == origin
+    assert "viewer_close" in capsys.readouterr().out
+
+    # Stash-restore failure/exit still prints the refusal and preserves the compat stop class in finally.
+    monkeypatch.setattr(hermes_main, "_stash_local_changes_if_needed", lambda *a, **k: "stash@{0}")
+
+    def _reject_restore(*_a, **_k):
+        update_receipt.record_stop_reason("stash_restore_rejected")
+        raise SystemExit(1)
+
+    monkeypatch.setattr(hermes_main, "_restore_stashed_changes", _reject_restore)
+    with update_receipt.update_receipt_scope():
+        update_receipt.begin_update_receipt()
+        with pytest.raises(SystemExit) as stash_exit:
+            update_cmd._prepare_checkout_for_update(
+                ["git"], "main", "HEAD", is_fork=False, assume_yes=True, gateway_mode=False,
+                gw_input_fn=None, switch_branch=False, expected_sha=origin, _windows_gateway_resume=None,
+            )
+        rpath = update_receipt.finalize_pending_update_receipt(1, "sys.exit(1)")
+    assert stash_exit.value.code == 1 and rpath is not None
+    assert json.loads(rpath.read_text(encoding="utf-8"))["stop_class"] == "incompatible_saved_state"
+    assert "viewer_close" in capsys.readouterr().out
+    assert _git(repo, "rev-parse", "HEAD") == origin
+
+    # A compatible local main ahead of origin/main is still allowed to switch.
+    _git(repo, "checkout", "-q", "main")
+    _write_compat_tree(repo)
+    _git(repo, "commit", "-am", "restore viewer_close")
+    good_local = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "--detach", origin)
+    monkeypatch.setattr(hermes_main, "_stash_local_changes_if_needed", lambda *a, **k: None)
+    update_cmd._prepare_checkout_for_update(
+        ["git"], "main", "HEAD", is_fork=False, assume_yes=True, gateway_mode=False,
+        gw_input_fn=None, switch_branch=False, expected_sha=origin, _windows_gateway_resume=None,
+    )
+    assert _git(repo, "rev-parse", "HEAD") == good_local
+    assert _git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+
+
+def test_local_landing_refusal_fails_closed_on_ancestry_and_subprocess_errors(tmp_path, monkeypatch, capsys):
+    from hermes_cli import update_cmd_git
+
+    local_sha, pinned_sha = "a" * 40, "b" * 40
+    git_calls = []
+    compat_calls = []
+    monkeypatch.setattr(update_cmd_git, "_git_run", lambda *a, **k: git_calls.append((a, k)))
+    monkeypatch.setattr(compat, "state_compat_refusal_for_git_ref", lambda *a, **k: compat_calls.append((a, k)))
+
+    for loc, pin in (("", pinned_sha), (local_sha, ""), (local_sha, local_sha)):
+        assert update_cmd_git._local_landing_refusal(["git"], tmp_path, loc, pin) is None
+    assert git_calls == [] and compat_calls == []
+
+    monkeypatch.setattr(
+        update_cmd_git, "_git_run",
+        lambda *a, **k: subprocess.CompletedProcess(a[1], 128, "", "fatal: bad object\n"),
+    )
+    err_128 = update_cmd_git._local_landing_refusal(["git"], tmp_path, local_sha, pinned_sha)
+    assert err_128 is not None and err_128.returncode == 1
+    assert err_128.args == ["state_compat_unverified"]
+    assert "fatal: bad object" in err_128.stderr
+    assert compat_calls == []
+
+    monkeypatch.setattr(
+        update_cmd_git, "_git_run",
+        lambda *a, **k: subprocess.CompletedProcess(a[1], 128, "", ""),
+    )
+    err_128_quiet = update_cmd_git._local_landing_refusal(["git"], tmp_path, local_sha, pinned_sha)
+    assert err_128_quiet is not None and err_128_quiet.args == ["state_compat_unverified"]
+    assert "(exit 128)" in err_128_quiet.stderr
+
+    monkeypatch.setattr(
+        update_cmd_git, "_git_run",
+        lambda *a, **k: subprocess.CompletedProcess(a[1], 1, "", ""),
+    )
+    assert update_cmd_git._local_landing_refusal(["git"], tmp_path, local_sha, pinned_sha) is None
+    assert compat_calls == []
+
+    for exc in (OSError("git vanished"), subprocess.TimeoutExpired(["git"], 5)):
+        monkeypatch.setattr(update_cmd_git, "_git_run", lambda *a, _e=exc, **k: (_ for _ in ()).throw(_e))
+        res = update_cmd_git._local_landing_refusal(["git"], tmp_path, local_sha, pinned_sha)
+        assert res is not None and res.returncode == 1 and res.args == ["state_compat_unverified"]
+
+    monkeypatch.setattr(
+        update_cmd_git, "_git_run",
+        lambda *a, **k: subprocess.CompletedProcess(a[1], 0, "", ""),
+    )
+    for exc in (OSError("stat boom"), subprocess.SubprocessError("proc boom")):
+        monkeypatch.setattr(compat, "state_compat_refusal_for_git_ref", lambda *a, _e=exc, **k: (_ for _ in ()).throw(_e))
+        res = update_cmd_git._local_landing_refusal(["git"], tmp_path, local_sha, pinned_sha)
+        assert res is not None and res.returncode == 1 and res.args == ["state_compat_unverified"]
+
+    # Runtime exception from stash restore still records state_compat_unverified in finally.
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", tmp_path)
+    stops = []
+    monkeypatch.setattr(update_cmd, "_record_stop", stops.append)
+    monkeypatch.setattr(hermes_main, "_restore_stashed_changes", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("restore boom")))
+    with pytest.raises(RuntimeError, match="restore boom"):
+        update_cmd._exit_after_failed_branch_switch(
+            ["git"], "main", subprocess.CompletedProcess(["state_compat_unverified"], 1, "", "cannot verify"),
+            "stash@{0}", None, None,
+        )
+    assert stops == ["state_compat_unverified"]
+    assert "cannot verify" in capsys.readouterr().out
+
+
 def test_branch_update_pins_checked_commit_against_concurrent_ref_move(profile_env, tmp_path, monkeypatch):
     origin = _init_repo(tmp_path / "origin")
     _write_compat_tree(origin, schema_version=35, features=STATE_FEATURES)

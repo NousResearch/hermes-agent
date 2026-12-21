@@ -101,8 +101,8 @@ from hermes_cli.update_cmd_git import (
     _ORPHAN_RESCUE_REF_MAX_AGE_DAYS, _add_upstream_remote, _assess_parked_branch_switch,
     _branch_head_label, _branch_head_suffix, _classify_fetch_failure, _count_commits_between,
     _damaged_checkout_message, _discard_lockfile_churn, _enclosing_repo_of_checkout, _ensure_non_trampoline_git,
-    _get_origin_url, _git_is_trampoline,
-    _has_upstream_remote, _is_fork, _locate_real_git, _mark_skip_upstream_prompt,
+    _exit_compat_branch_switch, _get_origin_url, _git_is_trampoline,
+    _has_upstream_remote, _is_fork, _local_landing_refusal, _locate_real_git, _mark_skip_upstream_prompt,
     _normalize_managed_eol, _park_detached_head, _portable_git_candidates, _print_fetch_failure,
     _print_parked_branch_kept_notice, _print_parked_branch_skip_warning,
     _prune_orphan_rescue_refs, _push_synced_fork, _should_skip_upstream_prompt, _sync_fork_with_upstream,
@@ -1192,18 +1192,16 @@ def _switch_branch_at_commit_point(git_cmd, branch, target_ref, *, pre, stash):
     """CP0: switch the parked checkout to *branch* under the interrupted-pull marker and the armed
     obligations, so a kill mid-switch is restored by the next launch like a killed pull."""
     root = _m().PROJECT_ROOT
-
-    def resolve(ref):
-        return (_git_run(git_cmd, ["rev-parse", "-q", "--verify", f"{ref}^{{commit}}"]).stdout or "").strip()
-
     # --no-guess: with no local *branch* git would otherwise create it from origin/<branch> and
     # rewrite the tree while this loop believed the checkout could not move.
     # The -B form names the resolved commit, never the ref (review O2); the local-branch form must
     # name the branch to attach HEAD to it, so its landing is verified against the armed commit.
-    local, remote = resolve(f"refs/heads/{branch}"), resolve(f"origin/{branch}")
+    local, remote = _resolved_commit(git_cmd, f"refs/heads/{branch}"), _resolved_commit(git_cmd, f"origin/{branch}")
     if is_object_id(target_ref) and remote != target_ref:
         return subprocess.CompletedProcess(_REF_MOVED, 1, "", f"'{branch}' moved to {(remote or 'missing')[:10]} after {target_ref[:10]} was selected")
     pinned = target_ref if is_object_id(target_ref) else remote
+    if refusal := _local_landing_refusal(git_cmd, root, local, pinned):
+        return refusal
     attempts = [(["checkout", "--no-guess", branch], local), (["checkout", "-B", branch, pinned or f"origin/{branch}"], pinned)]
     result = None
     for args, target in attempts:
@@ -1289,6 +1287,9 @@ def _exit_after_failed_branch_switch(
             _clear_pending_autostash()
         _record_stop("checkout_move_failed")
         sys.exit(1)
+    if track_result.args in (["incompatible_saved_state"], ["state_compat_unverified"]):
+        _exit_compat_branch_switch(
+            git_cmd, track_result.args[0], detail, auto_stash_ref, gw_input_fn, _windows_gateway_resume)
     # Nothing moved: restore the stash before bailing so the user isn't stranded.
     if auto_stash_ref is not None:
         _m()._restore_stashed_changes(

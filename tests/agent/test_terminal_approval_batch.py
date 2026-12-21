@@ -275,18 +275,21 @@ def _run_terminal_in_slot(slot, command, task_id):
         tab._slot.reset(slot_token)
 
 
+@pytest.mark.parametrize("failure_seen", [False, True])
 @pytest.mark.parametrize("live_at_run", [False, True])
-@pytest.mark.parametrize("choice", ["once", "session"])
+@pytest.mark.parametrize("choice", ["once", "session", "always"])
 @pytest.mark.parametrize("acquired_binds_cwd", [True, False])
 def test_batch_consent_prepared_cold_is_asked_again_for_the_sandbox_acquired(
-        acquired_binds_cwd, choice, live_at_run, tmp_path, monkeypatch):
+        acquired_binds_cwd, choice, live_at_run, failure_seen, tmp_path, monkeypatch):
     """End to end through the real gate and terminal_tool's own pin: the batch prepared a person's
     approval while the task was cold (the card listed the cold plan, the folder unbound). Another
     caller started the task's sandbox with the folder writable at /host-cwd: either acquisition
     returns it after the run consumed the prepared consent, or (live_at_run) it is already live when
-    the run consumes. The run asks again with that card, and the refusal stops it; a session grant
-    the person gave on the cold card does not answer the new one. Control: a sandbox with the
-    approved mounts runs on the prepared consent alone."""
+    the run consumes. The run asks again with that card, and the refusal stops it; a session or
+    Always grant the person gave on the cold card does not answer the new one, also when an earlier
+    command in the batch failed (failure_seen). Controls: a sandbox with the approved mounts runs on
+    the prepared consent alone; after a failure (#113158) it is re-gated as before (a once answer
+    is asked again, a grant covers the unchanged boundary)."""
     from agent import terminal_approval_batch as tab
     from terminal_backends import docker as docker_backend
     from terminal_backends import lifecycle
@@ -307,15 +310,19 @@ def test_batch_consent_prepared_cold_is_asked_again_for_the_sandbox_acquired(
     monkeypatch.setattr(terminal_tool, "_lookup_active_env", lambda *a: acquired if live_at_run and prepared else None)
     monkeypatch.setattr(terminal_tool, "_acquire_env", lambda plan, task_id: acquired)
     monkeypatch.setattr(approval, "_session_approved", {})
+    permanent: set = set()
+    monkeypatch.setattr(approval, "_permanent_set", lambda: permanent)
+    monkeypatch.setattr(approval, "save_permanent_allowlist", lambda grants: None)
     prepared = []
     monkeypatch.setattr(terminal_tool, "_run_foreground", lambda *a, **k: json.dumps({"output": "ran", "exit_code": 0}))
     monkeypatch.setattr(approval, "_presence", lambda cb=None: (None, False, True, False))
-    cards, answers = [], [{"approved": True, "user_approved": True, "message": None},
-                          {"approved": False, "message": "BLOCKED: Command denied by user."}]
+    approve = {"approved": True, "user_approved": True, "message": None}
+    regated = failure_seen and choice == "once"  # #113158 asks again; the person approves that card too
+    cards, answers = [], [approve] + [approve] * regated + [{"approved": False, "message": "BLOCKED: Command denied by user."}]
 
     def human(spec, **ask):
         cards.append([p for p in ask["boundary"]()["mounts"]["paths"] if not p.startswith("/root/.hermes/")])
-        if len(answers) == 2:
+        if not cards[1:]:
             approval._persist_choice(ask["session_key"], choice, ask["pattern_keys"])
         return answers.pop(0)
 
@@ -326,12 +333,20 @@ def test_batch_consent_prepared_cold_is_asked_again_for_the_sandbox_acquired(
     slot.release.set()
     slot.prepare(SimpleNamespace(call_id="c1", args={"command": "rm -rf ./x"}))
     prepared.append(True)
+    batch.failure_seen = failure_seen  # an earlier command's failure was published meanwhile
     result = _run_terminal_in_slot(slot, "rm -rf ./x", "acq")
-    if acquired_binds_cwd:
-        assert cards == [["/workspace"], ["/host-cwd", "/workspace"]]
+    cold, live = ["/workspace"], ["/host-cwd", "/workspace"]
+    if regated and acquired_binds_cwd and live_at_run:  # the re-gate card already named the live sandbox
+        assert cards == [cold, live] and result["output"] == "ran"
+    elif regated and acquired_binds_cwd:  # re-gated cold, then asked again for the sandbox acquired
+        assert cards == [cold, cold, live] and "denied" in result["error"]
+    elif regated:
+        assert cards == [cold, cold] and result["output"] == "ran"
+    elif acquired_binds_cwd:
+        assert cards == [cold, live]
         assert "ran" not in json.dumps(result) and "denied" in result["error"]
-    else:
-        assert cards == [["/workspace"]] and result["output"] == "ran"
+    else:  # same mounts: the prepared consent, or after a failure the grant for this boundary
+        assert cards == [cold] and result["output"] == "ran"
 
 
 def test_the_batch_pin_is_refused_another_agents_env_in_a_hosted_scope(monkeypatch):

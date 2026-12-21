@@ -295,13 +295,6 @@ def consume_prepared_guard(command, env_type, has_host_access):
     # permission to run, never a "no" (approval.gate's explicit-deny contract).
     if decision is None or not decision.get("approved"):
         return decision
-    # Re-gate after an earlier slot in the same batch failed (#113158): the
-    # user approved a batch where every command was expected to run; once one
-    # failed, that informed consent is stale for the commands after it, so
-    # drop the pre-made approval and let the guard run its live flow
-    # (allowlist, human approval).
-    if slot.batch.failure_seen:
-        return None
     # Batching exists to publish the human asks together. An approval nobody answered (/yolo,
     # approvals.mode off, the allowlist, a clean command) is policy, and the policy in force NOW
     # governs: switching YOLO or "Approvals: off" off mid-batch must stop the later commands.
@@ -312,9 +305,18 @@ def consume_prepared_guard(command, env_type, has_host_access):
     # The consent was for the mounts prepared then; the run pins its own (the live sandbox's
     # captured plan, else the cold one). Different mounts are a different boundary: ask again, and
     # a session/Always grant that consent wrote does not answer for it (FRESH_CONSENT). Matching,
-    # the key is recorded for the run (consented_mounts) to check the acquired sandbox.
+    # the key is recorded for the run (consented_mounts) to check the acquired sandbox, so a grant
+    # that consent wrote cannot carry the run into another sandbox either.
     if slot.mounts_key != boundary_mounts_key(env_type, boundary_card_config(env_type)):
         return BOUNDARY_FRESH_CONSENT
+    # Re-gate after an earlier slot in the same batch failed (#113158): the
+    # user approved a batch where every command was expected to run; once one
+    # failed, that informed consent is stale for the commands after it, so
+    # drop the pre-made approval and let the guard run its live flow
+    # (allowlist, human approval). Checked after the mounts: a failure does not
+    # let a grant from this consent answer for a changed boundary.
+    if slot.batch.failure_seen:
+        return None
     return decision
 
 

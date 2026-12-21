@@ -1,4 +1,7 @@
 {
+  "upstream_sha": "5ed9f859d02d6cf711a23576700905dc7d913ae4",
+  "upstream_paths": ["tui_gateway/contracts/registry.py", "tui_gateway/contracts/sessions.py", "tui_gateway/contracts/events.py", "tui_gateway/contracts/i18n.py", "tui_gateway/contracts/liveness.py", "tui_gateway/connection_capabilities.py"],
+  "derivation": "Derived from upstream TUI gateway JSON-RPC method, lane, and envelope contracts.",
   "family": "gateway_ws_rpc_contract",
   "description": "Deterministic live WS JSON-RPC method, lane, exclusion, and response-envelope contract. The method table is complete and lexicographically sorted; read/write labels identify the real dispatcher lane.",
   "jsonrpc": "2.0",

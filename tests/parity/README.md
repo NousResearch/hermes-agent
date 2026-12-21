@@ -9,7 +9,7 @@ Each fixture is a UTF-8 JSON object under `tests/parity/` consumed directly by a
 
 `storage_wal_quarantine_contract.json` also carries an integer `version` field, currently `1`.
 
-The 28 checked-in fixture families contain 482 cases; `gateway_prompt_submit_contract.json` uses scripted request/result/event fields rather than a `cases` array:
+The 29 checked-in fixture families contain 482 cases; `gateway_prompt_submit_contract.json` and `gateway_ws_rpc_contract.json` use structured contract fields rather than a `cases` array:
 
 | Fixture | Golden test | Covered contract |
 |---|---|---|
@@ -22,6 +22,7 @@ The 28 checked-in fixture families contain 482 cases; `gateway_prompt_submit_con
 | `gateway_detached_dispatch_contract.json` | `crates/hermes-gateway/tests/parity_golden_detached.rs` | Injective detached route keys with Unicode-whitespace rejection, canonical length-prefixed payload hashing, exactly-once delivery, active-turn deferral, display-kind persistence across reopen, redact-before-truncate byte boundaries, scoped secret redaction, and retention pruning. |
 | `gateway_files_and_upload_transport_contract.json` | `crates/hermes-gateway/tests/parity_golden_files_upload.rs` | Pure-Rust RFC 7578 multipart framing and header sanitization, fail-closed media classification, strict Ogg page-0 BOS voice-header identification, case-insensitive remote URL handling, and workspace file confinement contracts. |
 | `gateway_prompt_submit_contract.json` | `crates/hermes-gateway/tests/parity_golden_prompt_submit.rs` | Scripted prompt submission with an immediate streaming result and ordered message events. |
+| `gateway_ws_rpc_contract.json` | `crates/hermes-gateway/tests/parity_golden_gateway_ws_rpc.rs` | Complete 58-method WebSocket JSON-RPC lane table, response envelope invariants, and explicit telemetry, billing, and raw-exec exclusions. |
 | `i18n_panel_localization_contract.json` | `crates/hermes-tui/tests/parity_golden_i18n_panels.rs` | Optional `load_with_tui_overlay` panel and modal chrome localization, `zh-hant` script-subtag normalization, profile overlay precedence, missing-key fallback, and ANSI/OSC/bidi/control stripping. |
 | `i18n_runtime_hints_contract.json` | `crates/hermes-tui/tests/parity_golden_i18n_hints.rs` | Optional catalog keybinding-hint translation, missing-key fallback, and single-line control and bidirectional-text stripping. |
 | `mask_response_size_phrases.json` | `crates/hermes-providers/tests/parity_golden.rs` | Exact response-only size-phrase masking boundaries. |

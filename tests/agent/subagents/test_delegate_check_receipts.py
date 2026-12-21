@@ -102,6 +102,11 @@ def test_no_way_of_joining_a_red_check_to_a_harmless_command_reads_as_a_pass():
              {"role": "tool", "tool_call_id": "c", "content": json.dumps({"exit_code": 0, "output": "3 passed"})},
              {"role": "tool", "tool_call_id": "c", "content": json.dumps({"exit_code": 1, "output": "1 failed"})}]
     assert [(r["command"], r["passed"]) for r in build_receipts(twice)["runs"]] == [("pytest tests/ok", True), ("pytest tests/broken", False)]
+    # A call left unanswered never takes a later turn's result for the same reused id.
+    reused = [{"role": "assistant", "tool_calls": [{"id": "c", "function": {"name": "terminal", "arguments": json.dumps({"command": "pytest tests/a"})}}]},
+              *_transcript(("terminal", {"command": "ls tests/a"}, {"exit_code": 0, "output": "a.py"}))]
+    reused[1]["tool_calls"][0]["id"] = reused[2]["tool_call_id"] = "c"
+    assert build_receipts(reused) is None
     # An earlier run replayed by action='continue' judged files someone else may have changed since.
     replayed = _transcript(GREEN) + [{"role": "user", "content": "one more thing"}]
     assert [r["current"] for r in build_receipts(replayed, since=len(replayed) - 1)["runs"]] == [False]

@@ -21,21 +21,20 @@ def _refuse(action: str, message: str, **fields: Any) -> ActionResult:
     return ActionResult(ok=False, action=action, message=message, **fields)
 
 
-def _same_control(old: UIElement, new: UIElement, writing: bool) -> bool:
+def _same_control(old: UIElement, new: UIElement) -> bool:
     if (old.role, old.bounds) != (new.role, new.bounds):
         return False
     # Unnamed entries can expose the current contents as their label. Do not retain the value.
-    return old.label == new.label or (writing and old.attributes.get("label_is_value") is True
+    return old.label == new.label or (old.attributes.get("label_is_value") is True
                                       and new.attributes.get("label_is_value") is True)
 
 
-def _matching_rows(original: dict[int, UIElement], fresh: dict[int, UIElement], snapshot: Any,
-                   field: Optional[int]) -> dict[int, UIElement]:
+def _matching_rows(original: dict[int, UIElement], fresh: dict[int, UIElement], snapshot: Any) -> dict[int, UIElement]:
     """Track identity independently of geometry and of driver support for tokens."""
     verified = {}
     for i, old in original.items():
         new = fresh.get(i)
-        if not new or not _same_control(old, new, i == field):
+        if not new or not _same_control(old, new):
             continue
         if old.element_token and (not new.element_token or new.element_token == old.element_token or (
                 isinstance(snapshot, str) and new.element_token != f"{snapshot}:{i}")):
@@ -54,6 +53,7 @@ class _InputMixin:
         _snapshot_tokens: dict[int, str]
         _snapshot_elements: dict[int, UIElement]
         _invalidated_indices: set[int]
+        _write_only_indices: set[int]
         _snapshot_read: Optional[tuple[dict[str, Any], Any]]
 
         def _clear_active_target(self) -> None: ...
@@ -182,12 +182,12 @@ class _InputMixin:
         if window_bounds is not None and sc.get("window_bounds") != window_bounds:
             return stale("The window moved or resized since the capture.")
         fresh = {e.index: e for e in _window_elements(out)}
-        writing = action == "set_value"
-        verified = _matching_rows(self._snapshot_elements, fresh, sc.get("snapshot_id"),
-                                  args.get("element_index") if writing else None)
+        verified = _matching_rows(self._snapshot_elements, fresh, sc.get("snapshot_id"))
+        # A value-only edit permits a revalidated write, never a pointer action by the old label.
+        self._write_only_indices.update(i for i, e in verified.items() if self._snapshot_elements[i].label != e.label)
         self._invalidated_indices.update(self._snapshot_elements.keys() - verified.keys())
         for i in captured:
-            if i in self._invalidated_indices:
+            if i in self._invalidated_indices or (action != "set_value" and i in self._write_only_indices):
                 return stale(f"Element {i} moved or changed since the capture.")
         self._snapshot_tokens = {i: e.element_token for i, e in verified.items()
                                  if e.element_token and i not in self._invalidated_indices}

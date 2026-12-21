@@ -72,6 +72,7 @@ def _make_backend(session: _FakeSession):
     be._session_id = "test-run"          # type: ignore[attr-defined]
     be._snapshot_tokens = {}             # type: ignore[attr-defined]
     be._invalidated_indices = set()
+    be._write_only_indices = set()
     be._snapshot_elements, be._snapshot_read = {}, None  # type: ignore[attr-defined]
     be._active_pid = 4242                # type: ignore[attr-defined]
     be._active_window_id = 7             # type: ignore[attr-defined]

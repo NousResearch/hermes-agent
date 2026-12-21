@@ -280,7 +280,7 @@ class TestForegroundElementMovedSinceCapture:
         original = {i: UIElement(i, "button", label, bounds) for i, (label, bounds) in enumerate(
             [("A", self.LEFT), ("B", self.RIGHT), ("Row6", (0, 0, 0, 0))])}
         current = {**original, 1: UIElement(1, "button", "Delete", self.RIGHT)}
-        matches = _matching_rows(original, current, None, None)
+        matches = _matching_rows(original, current, None)
         assert set(matches) == {0, 2}
         backend = CuaDriverBackend()
         backend._set_active_target({"pid": 9, "window_id": 1})

@@ -50,8 +50,10 @@ const {
   refreshVoiceLiveStatus,
   selectedVoiceChatMode,
   setVoiceChatMode,
-  signInForLiveEngine
+  signInForLiveEngine,
+  voiceLiveStatusFor
 } = await import('./voice-live')
+const { $voiceLiveOwnerStatuses } = await import('./voice-live-owners')
 
 function status(mode: VoiceLiveStatus['mode'], extra: Partial<VoiceLiveStatus> = {}): VoiceLiveStatus {
   return {
@@ -142,27 +144,30 @@ describe('refreshVoiceLiveStatus', () => {
   })
 })
 
-describe('voice status of a Bot chat on the launch profile (#137801)', () => {
-  it("reads and writes the chat owner's voice settings, not the active profile's", async () => {
-    try {
-      const bot = { connectionId: 'conn-b', profile: 'bot' }
-      const read = refreshVoiceLiveStatus(bot)
-      expect(fetches.map(fetch => fetch.scope)).toEqual([bot])
-      fetches.shift()?.resolve(status('grok-live'))
-      await read
+describe('voice status per chat owner (#137801)', () => {
+  it("keeps each owner's status and writes apart, and its newest read wins (A → B → A)", async () => {
+    const alpha = { connectionId: 'conn-a', profile: 'alpha' }
+    const bot = { connectionId: 'conn-b', profile: 'bot' }
 
-      // An owner-less refresh (a config snapshot) keeps describing the same chat.
-      const again = refreshVoiceLiveStatus()
-      expect(fetches.map(fetch => fetch.scope)).toEqual([bot])
-      fetches.shift()?.resolve(status('grok-live'))
-      await again
-      expect($voiceLiveStatus.get()?.mode).toBe('grok-live')
+    try {
+      const reads = [refreshVoiceLiveStatus(alpha), refreshVoiceLiveStatus(bot), refreshVoiceLiveStatus(alpha)]
+      const pending = fetches.splice(0)
+      const alphaReads = pending.filter(fetch => (fetch.scope as { profile?: string })?.profile === 'alpha')
+      // The newest read for alpha answers first; any older one lands last and must not win.
+      alphaReads.at(-1)?.resolve(status('grok-live'))
+      alphaReads.slice(0, -1).forEach(fetch => fetch.resolve(status('chained')))
+      pending.find(fetch => (fetch.scope as { profile?: string })?.profile === 'bot')?.resolve(status('gemini-live'))
+      await Promise.all(reads)
+
+      expect(voiceLiveStatusFor(alpha)?.mode).toBe('grok-live')
+      expect(voiceLiveStatusFor(bot)?.mode).toBe('gemini-live')
+      expect($voiceLiveStatus.get()).toBeNull()
 
       requestAgent.mockClear()
-      const write = setVoiceChatMode('chained')
+      const write = setVoiceChatMode('chained', bot)
       await vi.waitFor(() => expect(fetches).toHaveLength(1))
       expect(fetches[0].scope).toEqual(bot)
-      fetches[0].resolve(status('chained'))
+      fetches.shift()?.resolve(status('chained'))
       await write
 
       expect(requestAgent).toHaveBeenCalledWith('conn-b', 'bot', 'config.set', {
@@ -170,9 +175,11 @@ describe('voice status of a Bot chat on the launch profile (#137801)', () => {
         profile: 'bot',
         value: 'chained'
       })
+      expect(voiceLiveStatusFor(bot)?.mode).toBe('chained')
+      expect(voiceLiveStatusFor(alpha)?.mode).toBe('grok-live')
     } finally {
-      void refreshVoiceLiveStatus({})
       await drainFetches()
+      $voiceLiveOwnerStatuses.set({})
     }
   })
 })

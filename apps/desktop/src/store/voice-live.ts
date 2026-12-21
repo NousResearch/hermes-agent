@@ -19,6 +19,7 @@ import { clearLiveGrants } from '@/lib/voice-live-grant'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { activeGatewayConnectionId, activeGatewayProfileKey, requestGatewayForAgent } from '@/store/gateway'
 import { $desktopOnboarding, startManualProviderOAuth } from '@/store/onboarding'
+import { $voiceLiveOwnerStatuses, voiceLiveOwnerKey } from '@/store/voice-live-owners'
 
 /**
  * `voice.voice_chat_mode` as the backend resolves it (`auto` → the first live
@@ -33,82 +34,79 @@ export const $voiceLiveStatus = atom<null | VoiceLiveStatus>(null)
 // mode, so it must neither be joined nor allowed to publish afterwards.
 let writeEpoch = 0
 
-let inflight: null | { key: string; promise: Promise<null | VoiceLiveStatus> } = null
+// One in-flight read per status slot (an owner's entry, or the ambient route).
+// Only the slot's newest flight publishes: a switch away and back (A → B → A)
+// or a write strands the older read instead of letting it land last.
+const inflight = new Map<string, { epoch: number; promise: Promise<null | VoiceLiveStatus> }>()
+// The owner behind each entry, so a config change can re-read every loaded entry.
+const entryOwners = new Map<string, OwnerScope>()
 
-// The agent the composer's voice controls belong to. A Bot chat opened in place
-// keeps the launch profile as the active gateway, so the ambient scope would read
-// and write the launch profile's voice settings (#137801). Empty halves follow
-// the ambient scope.
-let statusOwner: OwnerScope = {}
-
-function ownerRoute(owner: OwnerScope = statusOwner): { connectionId: null | string; profile: string } {
-  const profile = owner.profile?.trim()
-
-  return {
-    connectionId: owner.connectionId?.trim() || (profile ? null : activeGatewayConnectionId()),
-    profile: profile || activeGatewayProfileKey()
-  }
+function ambientSlot(): string {
+  return `ambient:${backendScopeKey(activeGatewayConnectionId(), activeGatewayProfileKey())}`
 }
 
-// The single-flight slot is shared only within one (connection, profile, write)
-// scope; a switch or a write strands the older fetch instead of joining it.
-function voiceLiveScopeKey(owner?: OwnerScope): string {
-  const { connectionId, profile } = ownerRoute(owner)
+function statusSlot(owner?: null | OwnerScope): string {
+  const key = voiceLiveOwnerKey(owner)
 
-  return `${backendScopeKey(connectionId ?? activeGatewayConnectionId(), profile)}::${writeEpoch}`
+  return key ? `owner:${key}` : ambientSlot()
 }
 
-/** Re-read the voice status of `owner` (a composer's chat owner), which later
- *  owner-less refreshes and engine-picker writes then keep addressing. */
-export async function refreshVoiceLiveStatus(owner?: OwnerScope): Promise<null | VoiceLiveStatus> {
-  if (owner) {
-    // Another agent's engines must not stay on offer while this one's answer is out.
-    if (voiceLiveScopeKey(owner) !== voiceLiveScopeKey()) {
-      $voiceLiveStatus.set(null)
-    }
+/** The status `owner`'s composer reads: its own entry when it names a profile, else the ambient one. */
+export function voiceLiveStatusFor(owner?: null | OwnerScope): null | VoiceLiveStatus {
+  const key = voiceLiveOwnerKey(owner)
 
-    statusOwner = owner
+  return key ? ($voiceLiveOwnerStatuses.get()[key] ?? null) : $voiceLiveStatus.get()
+}
+
+/** Re-read `owner`'s voice status (the active route's without one). */
+export async function refreshVoiceLiveStatus(owner?: null | OwnerScope): Promise<null | VoiceLiveStatus> {
+  const ownerKey = voiceLiveOwnerKey(owner)
+  const slot = statusSlot(owner)
+  const current = inflight.get(slot)
+
+  if (ownerKey && owner) {
+    entryOwners.set(ownerKey, owner)
   }
 
-  const key = voiceLiveScopeKey()
-  const scope = statusOwner.profile?.trim()
-    ? { connectionId: statusOwner.connectionId, profile: statusOwner.profile }
-    : undefined
-
-  if (inflight?.key === key) {
-    return inflight.promise
+  if (current?.epoch === writeEpoch) {
+    return current.promise
   }
 
   const flight = {
-    key,
-    promise: fetchVoiceLiveStatus(scope)
+    epoch: writeEpoch,
+    promise: fetchVoiceLiveStatus(ownerKey ? { connectionId: owner?.connectionId, profile: owner?.profile } : undefined)
       .then(status => {
-        // A late answer for a previous scope still resolves for its caller but
-        // must not overwrite the status the current profile/connection reads.
-        if (voiceLiveScopeKey() === key) {
-          $voiceLiveStatus.set(status)
+        // A late answer still resolves for its caller but must not overwrite a
+        // newer read of its slot, nor the ambient status of another route.
+        if (inflight.get(slot) === flight) {
+          if (ownerKey) {
+            $voiceLiveOwnerStatuses.set({ ...$voiceLiveOwnerStatuses.get(), [ownerKey]: status })
+          } else if (ambientSlot() === slot) {
+            $voiceLiveStatus.set(status)
+          }
         }
 
         return status
       })
       .finally(() => {
-        if (inflight === flight) {
-          inflight = null
+        if (inflight.get(slot) === flight) {
+          inflight.delete(slot)
         }
       })
   }
 
-  inflight = flight
+  inflight.set(slot, flight)
 
   return flight.promise
 }
 
-/** Point the shared status at `owner` when it describes another agent (a hovered or focused
- *  composer in a split); a no-op while it already does. */
-export function claimVoiceLiveStatus(owner: OwnerScope): void {
-  if (voiceLiveScopeKey(owner) !== voiceLiveScopeKey()) {
-    void refreshVoiceLiveStatus(owner).catch(() => undefined)
+/** A config snapshot changed: re-read the ambient status and every loaded owner entry. */
+export function refreshVoiceLiveStatuses(): Promise<null | VoiceLiveStatus> {
+  for (const key of Object.keys($voiceLiveOwnerStatuses.get())) {
+    void refreshVoiceLiveStatus(entryOwners.get(key)).catch(() => undefined)
   }
+
+  return refreshVoiceLiveStatus()
 }
 
 /**
@@ -118,11 +116,12 @@ export function claimVoiceLiveStatus(owner: OwnerScope): void {
  */
 export function signInForLiveEngine(provider: string, scope?: ProfileScope): void {
   startManualProviderOAuth(provider, scope)
+  const owner = typeof scope === 'string' ? { profile: scope } : (scope ?? undefined)
   const stop = $desktopOnboarding.listen(state => {
     if (!state.requested) {
       stop()
       clearLiveGrants()
-      void refreshVoiceLiveStatus().catch(() => undefined)
+      void refreshVoiceLiveStatus(owner).catch(() => undefined)
     }
   })
 }
@@ -170,7 +169,7 @@ export function configuredVoiceChatMode(status: null | VoiceLiveStatus = $voiceL
  * its key, and for GPT-Live (nothing can be made before the call).
  */
 export function prewarmVoiceLive(owner: null | OwnerScope, history: () => LiveHistoryMessage[]): void {
-  const status = $voiceLiveStatus.get()
+  const status = voiceLiveStatusFor(owner)
   const mode = selectedVoiceChatMode(status)
 
   if (isLiveEngineMode(mode) && status?.available) {
@@ -190,22 +189,29 @@ export function prewarmVoiceLive(owner: null | OwnerScope, history: () => LiveHi
  * bare profile name would resolve through this machine's pool, missing a
  * profile served only by a remote gateway.
  */
-export async function setVoiceChatMode(mode: VoiceChatMode): Promise<null | VoiceLiveStatus> {
-  return writeVoiceConfig('voice.voice_chat_mode', mode)
+export async function setVoiceChatMode(mode: VoiceChatMode, owner?: null | OwnerScope): Promise<null | VoiceLiveStatus> {
+  return writeVoiceConfig('voice.voice_chat_mode', mode, owner)
 }
 
 /** Persist `voice.<engine>.auth` (subscription / API key) the same way; the next call uses it. */
-export async function setLiveEngineAuth(mode: LiveEngineMode, auth: LiveAuthMode): Promise<null | VoiceLiveStatus> {
+export async function setLiveEngineAuth(
+  mode: LiveEngineMode,
+  auth: LiveAuthMode,
+  owner?: null | OwnerScope
+): Promise<null | VoiceLiveStatus> {
   const key = LIVE_ENGINE_SIGN_IN[mode]?.authKey
 
-  return key ? writeVoiceConfig(key, auth) : $voiceLiveStatus.get()
+  return key ? writeVoiceConfig(key, auth, owner) : voiceLiveStatusFor(owner)
 }
 
-async function writeVoiceConfig(key: string, value: string): Promise<null | VoiceLiveStatus> {
+/** `owner` is the agent whose picker or notice made the change (a Bot chat on the launch
+ *  profile included), passed by the caller: never inferred from whichever chat is current. */
+async function writeVoiceConfig(key: string, value: string, owner?: null | OwnerScope): Promise<null | VoiceLiveStatus> {
   // The profile rides in the params too: on a backend shared by several
   // profiles an unscoped write edits its launch profile.
-  // The owner whose status the engine picker shows, not the launch profile.
-  const { connectionId, profile } = ownerRoute()
+  const ownerProfile = owner?.profile?.trim()
+  const profile = ownerProfile || activeGatewayProfileKey()
+  const connectionId = ownerProfile ? owner?.connectionId?.trim() || null : null
   const params = { key, profile, value }
   await (connectionId
     ? requestGatewayForAgent(connectionId, profile, 'config.set', params)
@@ -215,5 +221,5 @@ async function writeVoiceConfig(key: string, value: string): Promise<null | Voic
   // A prewarmed grant carries the old engine's persona/voice.
   clearLiveGrants()
 
-  return refreshVoiceLiveStatus()
+  return refreshVoiceLiveStatus(owner)
 }

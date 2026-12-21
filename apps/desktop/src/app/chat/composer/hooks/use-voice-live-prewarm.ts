@@ -1,11 +1,12 @@
-import { useStore } from '@nanostores/react'
 import { useCallback, useEffect } from 'react'
 
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import { type LiveHistoryMessage, toLiveHistory } from '@/lib/voice-live'
-import { $voiceLiveStatus, claimVoiceLiveStatus, prewarmVoiceLive } from '@/store/voice-live'
+import { prewarmVoiceLive } from '@/store/voice-live'
 
 import { useComposerScope } from '../scope'
+
+import { useVoiceLiveStatus } from './use-voice-live-status'
 
 /** A chat's recent text turns, as the live voice model's startup history. */
 export function chatLiveHistory(messages: ChatMessage[]): LiveHistoryMessage[] {
@@ -19,12 +20,13 @@ export function chatLiveHistory(messages: ChatMessage[]): LiveHistoryMessage[] {
 /**
  * Prewarm the next voice call's session grant for this composer's chat and
  * owner: once when the start button shows (and the engine status is known),
- * and again on hover/focus, which also points the engine status at this owner. The grant cache makes repeats free, so the
+ * and again on hover/focus. The grant cache makes repeats free, so the
  * returned callback can go straight on `onPointerEnter`/`onFocus`.
  */
 export function useVoiceLivePrewarm(enabled: boolean): () => void {
   const { $messages, connectionId, profile } = useComposerScope()
-  const status = useStore($voiceLiveStatus)
+  // This owner's status: the effect warms the engine THIS composer's next press starts.
+  const status = useVoiceLiveStatus()
 
   const prewarm = useCallback(() => {
     if (enabled) {
@@ -38,9 +40,5 @@ export function useVoiceLivePrewarm(enabled: boolean): () => void {
     }
   }, [prewarm, status])
 
-  // The press reads the shared status: make it this composer's agent's first.
-  return useCallback(() => {
-    claimVoiceLiveStatus({ connectionId, profile })
-    prewarm()
-  }, [connectionId, prewarm, profile])
+  return prewarm
 }

@@ -8,10 +8,19 @@ import { closeManualOnboarding } from '@/store/onboarding'
 import { clearPendingProviderOAuth, peekPendingProviderOAuth } from '@/store/onboarding'
 import { $routeRequest } from '@/store/recovery-requests'
 import { $voiceLiveStatus } from '@/store/voice-live'
+import { $voiceLiveOwnerStatuses, voiceLiveOwnerKey } from '@/store/voice-live-owners'
 import { $wakeWord } from '@/store/wake-word'
 
+import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from './scope'
 import { VoiceEngineRows } from './voice-engine-rows'
 import { VoiceMenu } from './voice-menu'
+
+const { configWrites } = vi.hoisted(() => ({ configWrites: vi.fn(async () => undefined) }))
+
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  requestGatewayForAgent: configWrites
+}))
 
 const BASE_WAKE = {
   available: true,
@@ -190,5 +199,55 @@ describe('VoiceEngineRows engine family', () => {
     expect(disabled(/^GPT-Live/)).toBe(true)
     expect(disabled(/^Grok Voice \(/)).toBe(false)
     expect(disabled(/^Gemini Live/)).toBe(false)
+  })
+})
+
+describe('VoiceEngineRows in a split of two agents (#137801)', () => {
+  it("shows each composer its own agent's engines and writes a pick to that agent only", async () => {
+    const engines = (grok: boolean) => ({
+      'grok-live': { available: grok, model: 'grok-voice-latest', reason: grok ? null : 'no xAI API key', source: null, voice: 'rex' }
+    })
+    const entry = (mode: 'chained' | 'grok-live', grok: boolean) => ({
+      available: grok, engines: engines(grok), greeting: true, mode, model: '', reason: null, selected: mode, voice: ''
+    })
+    const key = (connectionId: string, profile: string) => voiceLiveOwnerKey({ connectionId, profile })!
+    $voiceLiveOwnerStatuses.set({
+      [key('conn-a', 'alpha')]: entry('chained', false),
+      [key('conn-b', 'bot')]: entry('grok-live', true)
+    })
+    const rows = (connectionId: string, profile: string) => (
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId, profile }}>
+        <div data-testid={profile}>
+          <VoiceEngineRows disabled={false} />
+        </div>
+      </ComposerScopeProvider>
+    )
+
+    try {
+      render(
+        <I18nProvider configClient={null} initialLocale="en">
+          <DropdownMenu open>
+            <DropdownMenuContent>
+              {rows('conn-a', 'alpha')}
+              {rows('conn-b', 'bot')}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </I18nProvider>
+      )
+
+      const checked = (profile: string) =>
+        screen.getByTestId(profile).querySelector('[role="menuitemradio"][aria-checked="true"]')?.textContent
+
+      expect(checked('alpha')).toMatch(/Speech-to-text/)
+      expect(checked('bot')).toMatch(/Grok/)
+
+      configWrites.mockClear()
+      fireEvent.click(screen.getByTestId('bot').querySelector('[role="menuitemradio"][aria-checked="false"]')!)
+      await waitFor(() => expect(configWrites).toHaveBeenCalled())
+
+      expect(configWrites.mock.calls.map(call => (call as unknown[]).slice(0, 2))).toEqual([['conn-b', 'bot']])
+    } finally {
+      $voiceLiveOwnerStatuses.set({})
+    }
   })
 })

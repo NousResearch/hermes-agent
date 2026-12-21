@@ -20,7 +20,8 @@ import {
   LIVE_ENGINE_SIGN_IN,
   LIVE_ENGINE_VENDOR,
   type LiveAuthFallback,
-  type LiveEngineMode
+  type LiveEngineMode,
+  type VoiceLiveStatus
 } from '@/lib/voice-live'
 import { authFallbackNotice, engineShortName } from '@/lib/voice-live-copy'
 import { type VoiceToolActivity, type VoiceTurnProgress } from '@/lib/voice-progress'
@@ -32,7 +33,6 @@ import { notify, notifyError } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
 import { $todosBySession } from '@/store/todos'
 import {
-  $voiceLiveStatus,
   autoFallbackMode,
   configuredVoiceChatMode,
   engineStatusFor,
@@ -42,6 +42,7 @@ import {
   setLiveEngineAuth,
   signInForLiveEngine
 } from '@/store/voice-live'
+import { voiceLiveOwnerKey } from '@/store/voice-live-owners'
 import { $voiceOwner, claimVoice, conversationElsewhere, mintVoiceToken, releaseVoice } from '@/store/voice-owner'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { answerVoicePrompt, pendingVoicePrompt, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
@@ -58,6 +59,7 @@ import { useAutoSpeakReplies } from './use-auto-speak-replies'
 import { useVoiceConversation } from './use-voice-conversation'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
 import { chatLiveHistory } from './use-voice-live-prewarm'
+import { voiceLiveStatusOf } from './use-voice-live-status'
 import { useVoiceRecorder } from './use-voice-recorder'
 import { useVoiceSpokenLineBinding } from './use-voice-spoken-line-binding'
 
@@ -119,6 +121,11 @@ export function useComposerVoice({
   const { t } = useI18n()
   // A tile's composer speaks ITS transcript, not the primary chat's.
   const { $messages, connectionId: ownerConnectionId, profile: ownerProfile } = useComposerScope()
+  // The agent this chat belongs to: its voice status picks the engine, its config takes the writes.
+  const voiceOwner = useMemo(
+    () => ({ connectionId: ownerConnectionId ?? null, profile: ownerProfile ?? null }),
+    [ownerConnectionId, ownerProfile]
+  )
   // Where the voice's spoken lines are shown (store/voice-spoken-lines.ts): display only, they never
   // become a message, a submit or model input.
   const { beginSpokenLine, endSpokenLines, sendSpokenAside, submitFromVoice } = useVoiceSpokenLineBinding(
@@ -368,35 +375,62 @@ export function useComposerVoice({
    *  Every start reads the CURRENT setting: "Call again" after a live call
    *  ends goes through here too, so an engine picked in between is the one
    *  that connects (and bills), never the call that just ended. */
-  const activateConversation = useCallback(() => {
-    const status = $voiceLiveStatus.get()
-    const mode = selectedVoiceChatMode(status)
-    const liveMode = liveEngineToStart(status)
+  const beginConversation = useCallback(
+    (status: null | VoiceLiveStatus) => {
+      const mode = selectedVoiceChatMode(status)
+      const liveMode = liveEngineToStart(status)
 
-    if (isLiveEngineMode(mode)) {
-      const provider = engineStatusFor(status, mode)
-      const signIn = LIVE_ENGINE_SIGN_IN[mode]
+      if (isLiveEngineMode(mode)) {
+        const provider = engineStatusFor(status, mode)
+        const signIn = LIVE_ENGINE_SIGN_IN[mode]
 
-      if (!liveMode) {
-        notify({
-          id: 'voice-live-unavailable',
-          kind: 'warning',
-          message: t.notifications.voice.liveUnavailable(provider?.reason ?? status?.reason ?? 'not configured'),
-          ...(signIn && {
-            action: {
-              label: t.composer.voiceEngineSignIn(signIn.account),
-              onClick: () => signInForLiveEngine(signIn.provider)
-            }
+        if (!liveMode) {
+          notify({
+            id: 'voice-live-unavailable',
+            kind: 'warning',
+            message: t.notifications.voice.liveUnavailable(provider?.reason ?? status?.reason ?? 'not configured'),
+            ...(signIn && {
+              action: {
+                label: t.composer.voiceEngineSignIn(signIn.account),
+                onClick: () => signInForLiveEngine(signIn.provider, voiceOwner)
+              }
+            })
           })
-        })
+        }
       }
+
+      autoRefusedRef.current = []
+      setActiveLiveMode(liveMode)
+      setVoiceConversationActive(true)
+      recordFeatureUse('voice_conversation')
+    },
+    [t, voiceOwner]
+  )
+
+  // A press (click, shortcut, reconnect) before this chat's own agent has answered reads that
+  // agent's status first: another agent's engine, or chained by default, must never start.
+  const startPendingRef = useRef(false)
+  const activateConversation = useCallback(() => {
+    const status = voiceLiveStatusOf(voiceOwner)
+
+    if (status !== null || !voiceLiveOwnerKey(voiceOwner)) {
+      beginConversation(status)
+
+      return
     }
 
-    autoRefusedRef.current = []
-    setActiveLiveMode(liveMode)
-    setVoiceConversationActive(true)
-    recordFeatureUse('voice_conversation')
-  }, [t])
+    if (startPendingRef.current) {
+      return
+    }
+
+    startPendingRef.current = true
+    void refreshVoiceLiveStatus(voiceOwner)
+      .catch(() => null)
+      .then(read => beginConversation(read))
+      .finally(() => {
+        startPendingRef.current = false
+      })
+  }, [beginConversation, voiceOwner])
 
   const callAgain = useCallback(() => {
     if (!callAgainBlockedRef.current) {
@@ -441,7 +475,7 @@ export function useComposerVoice({
    *  with a credential, else chained, and say once which one and why. A chosen engine keeps
    *  failing loudly instead (the hook's own error toast). */
   const fallBackFromRefusedEngine = (error: unknown, refused: LiveEngineMode): boolean => {
-    const status = $voiceLiveStatus.get()
+    const status = voiceLiveStatusOf(voiceOwner)
 
     if (configuredVoiceChatMode(status) !== 'auto') {
       return reportRefusedSubscription(error, refused)
@@ -472,7 +506,9 @@ export function useComposerVoice({
    *  voice not in the plan): say so in the user's words and offer the API key, switching this
    *  engine to it in one click when a key exists. Anything else keeps the hook's own toast. */
   const reportRefusedSubscription = (error: unknown, refused: LiveEngineMode): boolean => {
-    const engine = engineStatusFor($voiceLiveStatus.get(), refused)
+    // Captured now: the notice's action may run after the user moved to another chat.
+    const owner = voiceOwner
+    const engine = engineStatusFor(voiceLiveStatusOf(owner), refused)
     const signIn = LIVE_ENGINE_SIGN_IN[refused]
 
     // auto with a key or Nous credits: those were tried after the plan, so the failure is theirs (the
@@ -492,7 +528,7 @@ export function useComposerVoice({
         ? {
             label: t.notifications.voice.useApiKey(LIVE_ENGINE_VENDOR[refused]),
             onClick: () =>
-              void setLiveEngineAuth(refused, 'api_key').catch(err =>
+              void setLiveEngineAuth(refused, 'api_key', owner).catch(err =>
                 notifyError(err, t.composer.voiceEngineChangeFailed)
               )
           }
@@ -573,9 +609,9 @@ export function useComposerVoice({
     if (!voiceConversationActive) {
       // Prefetch so the first press picks the right engine without a round trip, from the
       // settings of the agent this chat belongs to (a Bot chat keeps the launch profile active).
-      void refreshVoiceLiveStatus({ connectionId: ownerConnectionId, profile: ownerProfile }).catch(() => undefined)
+      void refreshVoiceLiveStatus(voiceOwner).catch(() => undefined)
     }
-  }, [ownerConnectionId, ownerProfile, voiceConversationActive])
+  }, [voiceConversationActive, voiceOwner])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- ownership token used only by unmount cleanup
   useEffect(() => {

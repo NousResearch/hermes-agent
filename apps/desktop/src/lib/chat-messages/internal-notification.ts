@@ -52,12 +52,21 @@ export function asyncResultBody(raw: string): string | undefined {
       .map(block => block.replace(/^\[IMPORTANT:\s*/, '').replace(/\]$/, ''))
       .filter(block => !/^\d+ background processes completed\./.test(block))
   } else if (content.startsWith(DELEGATION_ENVELOPE)) {
-    if (content.startsWith('[ASYNC DELEGATION BATCH COMPLETE')) {
-      // Task goals can span lines; stopping at a newline leaks the next goal and transcript footer.
-      bodies = content.split(/^--- [✓✗⚠] TASK \d+\/\d+(?:: [\s\S]*?)? {2}\(status=[^\n]*\) ---\r?\n/gm).slice(1)
+    // Task goals can span lines; stopping at a newline leaks the next goal and transcript footer.
+    const tasks = content.startsWith('[ASYNC DELEGATION BATCH COMPLETE')
+      ? content.split(/^--- [✓✗⚠] TASK \d+\/\d+(?:: [\s\S]*?)? {2}\(status=[^\n]*\) ---\r?\n/gm).slice(1)
+      : []
+
+    const result = content.match(/^--- (?:RESULT|ERROR) ---\r?\n/m)
+
+    if (tasks.length) {
+      bodies = tasks
+    } else if (result) {
+      // One subagent's result, or a batch that failed before any task ran (`--- ERROR ---`).
+      bodies = [content.slice(result.index! + result[0].length)]
     } else {
-      const result = content.match(/^--- (?:RESULT|ERROR) ---\r?\n/m)
-      bodies = result ? [content.slice(result.index! + result[0].length)] : []
+      // A fan-out child's early failure: its header and the sentence for the model, then its task lines.
+      bodies = content.startsWith('[ASYNC DELEGATION TASK FAILED') ? [content.split('\n').slice(2).join('\n')] : []
     }
   }
 

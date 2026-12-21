@@ -440,8 +440,12 @@ class _EmbeddedCuaDaemon:
         self._token = token = uuid.uuid4().hex[:12]
         self.socket_path = rf"\\.\pipe\hermes-cua-{token}" if sys.platform == "win32" else _socket_for(token)
 
+    notebook_start = False
+
     def child_env(self) -> dict[str, str]:
         env = {**_cb().cua_driver_child_env(), "CUA_DRIVER_PERMISSION_MODE": self.permission_mode}
+        if self.notebook_start:
+            env.setdefault("CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS", "0")
         if self.permission_mode == "unrestricted":
             env["CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS"] = "1"
         return env

@@ -396,8 +396,8 @@ class TestResumePendingSystemNote:
     # answers = stored results (read first, then write); named = calls the note must list;
     # shown = tool results the model-facing history keeps.
     @pytest.mark.parametrize(('case', 'answers', 'text', 'named', 'shown'), [
-        pytest.param('plain', 0, '', {'call_read', 'call_write'}, [], id='no-result'),
-        pytest.param('started', 0, '', {'call_read', 'call_write'}, [], id='read-dispatch-recorded'),
+        pytest.param('plain', 0, '', {'call_read', 'call_write'}, [DANGLING_NOTICES[0]], id='no-result'),
+        pytest.param('started', 0, '', {'call_read', 'call_write'}, [DANGLING_NOTICES[0]], id='read-dispatch-recorded'),
         # The replay's projected warning for the write is not its result, so the recorded dispatch stays named.
         pytest.param('started_write', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]],
                      id='write-dispatch-recorded-read-result-only'),
@@ -417,7 +417,7 @@ class TestResumePendingSystemNote:
         pytest.param('read_failure', 1, '', set(), ['read data', DANGLING_NOTICES[0]], id='evidence-read-fails'),
         pytest.param('split_calls', 2, '', set(), ['read data', 'saved'], id='one-call-per-assistant-row'),
         pytest.param('chatter_between', 2, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='observed-chatter-between-results'),
-        pytest.param('reused_id', 0, '', {'call_write'}, ['read data'], id='reused-id-second-round-unanswered'),
+        pytest.param('reused_id', 0, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='reused-id-second-round-unanswered'),
         pytest.param('late_chatter', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='observed-chatter-after-initial-load'),
         pytest.param('late_addressed', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='newer-addressed-call-then-chatter-after-load'),
     ])

@@ -674,6 +674,23 @@ def _drop_replaced_route_pins(params, config):
             config.setdefault('model', {}).pop(stale, None)
 
 
+class _ReasoningRefusal(AuthorityRefusal):
+    model_reasoning_effort: str | None = None
+
+
+def _reasoning_refusal(detail, model, config):
+    """Offer only the destination model's own choice, never a global effort that may clamp up."""
+    from hermes_constants import VALID_REASONING_EFFORTS, resolve_per_model_reasoning_effort
+
+    exc = _ReasoningRefusal('invalid_params', field='reasoning', detail=detail)
+    agent = config.get('agent') if isinstance(config.get('agent'), dict) else {}
+    override = resolve_per_model_reasoning_effort(model, agent.get('reasoning_overrides')) or {}
+    effort = 'none' if override.get('enabled') is False else override.get('effort')
+    if effort == 'none' or (effort in VALID_REASONING_EFFORTS and effort != 'persistent'):
+        exc.model_reasoning_effort = effort
+    return exc
+
+
 def _apply_launch_overrides(params, config):
     """Validate the explicit model/agent launch overrides and fold them into *config*."""
     from urllib.parse import urlsplit
@@ -732,11 +749,11 @@ def _apply_launch_overrides(params, config):
             _refuse('reasoning', f"not a known effort level: {params['reasoning']!r}")
         from hermes_cli.reasoning_persistent import persistent_rejection
         block = config.get('model') if isinstance(config.get('model'), dict) else {}
-        refusal = persistent_rejection(params['reasoning'], block.get('provider'),
-                                       params.get('model') or block.get('default') or block.get('model'),
+        model = params.get('model') or block.get('default') or block.get('model')
+        refusal = persistent_rejection(params['reasoning'], block.get('provider'), model,
                                        block.get('base_url'), block.get('api_mode'))
         if refusal is not None:  # the launch's resolved route, not just the vocabulary
-            _refuse('reasoning', refusal)
+            raise _reasoning_refusal(refusal, model, config)
         pin_reasoning_effort(config, params['reasoning'])
 
 

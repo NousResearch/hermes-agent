@@ -37,8 +37,9 @@ def _reply(i, step):
         "refuse": ({"role": "assistant", "content": ""}, "content_filter", _usage()),
         "barerefuse": ({"role": "assistant", "content": ""}, "content_filter", None),
         "barestop": ({"role": "assistant", "content": "Done."}, "stop", None),
+        "stop": ({"role": "assistant", "content": "Done."}, "stop", _usage()),
     }
-    msg, finish, usage = shapes.get(step, ({"role": "assistant", "content": "Done."}, "stop", _usage()))
+    msg, finish, usage = shapes[step]
     return ChatCompletion(id=f"c{i}", model="test/model", created=100, object="chat.completion",
                           choices=[{"index": 0, "message": msg, "finish_reason": finish}], usage=usage)
 
@@ -171,10 +172,13 @@ def test_lazy_session_row_during_voice_turn_keeps_session_model(run, tmp_path, m
     assert pre_voice_failures >= 1
     assert ledger()[0] == 1
     with closing(sqlite3.connect(f"file:{tmp_path / 'state.db'}?mode=ro", uri=True)) as conn:
-        model = conn.execute("select model from sessions where id=?", (agent.session_id,)).fetchone()[0]
+        model, stored_prompt = conn.execute(
+            "select model, system_prompt from sessions where id=?", (agent.session_id,)
+        ).fetchone()
         routes = conn.execute("select task, model, api_call_count from session_model_usage where session_id=?",
                               (agent.session_id,)).fetchall()
     assert (model, routes) == ("test/model", [("voice_chat", "voice-model", 1)])
+    assert stored_prompt and "Model: test/model" in stored_prompt and "Model: voice-model" not in stored_prompt
 
 
 def test_refusal_fallback_books_each_attempt_with_cost_and_anchor_parity(run, tmp_path, monkeypatch):

@@ -1107,10 +1107,11 @@ function ModelFamilyRow({
   const effFast = isCurrent ? current.fast : (preset.fast ?? false)
   const effTier = isCurrent ? current.serviceTier : preset.serviceTier
 
+  const previewId = activeId ?? (effFast && family.fastId ? family.fastId : family.id)
   const fastControl: FastControl =
     controller.allowSpeed === false
       ? { kind: 'none' }
-      : resolveFastControl(activeId ?? family.id, provider.models ?? [], caps?.fast ?? false, effFast)
+      : resolveFastControl(previewId, provider.models ?? [], caps?.fast ?? false, effFast)
 
   const daybreak = caps?.daybreak ? controller.daybreak : undefined
   const contextControl = resolveContextControl(family, activeId, provider.capabilities)

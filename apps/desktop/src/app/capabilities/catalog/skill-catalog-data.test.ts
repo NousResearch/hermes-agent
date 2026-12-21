@@ -83,6 +83,11 @@ describe('providerUpdateVerdict', () => {
     expect(providerUpdateVerdict(identifier, askedAt('1', 'r1'), [source], '1', 'r1')).toBe('update_available')
     // Inventory moved after the check answered: the answer is not about this install.
     expect(providerUpdateVerdict(identifier, askedAt('1', 'r1'), [source], '1', 'r9')).toBe('unknown')
+
+    // A row that names the install it checked stands on that binding, whatever inventory the
+    // request was sent with: a re-check issued at 1/r1 that answers for 2/r2 offers 3.
+    const bound = { updates: [{ ...checkRow, installed_version: '2', installation_revision: 'r2', latest_version: '3' }], inventory: { [identifier]: inventoryGeneration('1', 'r1') } }
+    expect(providerUpdateVerdict(identifier, bound, [source], '2', 'r2')).toBe('update_available')
   })
 })
 

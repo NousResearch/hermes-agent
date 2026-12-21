@@ -54,7 +54,7 @@ describe('provider shelf paging', () => {
   const rows = [entry('t1', 'tools', team), entry('t2', 'tools', team), entry('p1', 'tools')].map((item, index) =>
     ({ ...item, ...(index < 2 ? { provider: { id: 'team', plugin_id: 'cw', label: 'Team skills', actions: [] } } : {}) })) as CatalogEntry[]
 
-  const renderShelf = (more: { sources: string[]; pending: boolean; onMore: () => void } | undefined) =>
+  const renderShelf = (more: { sources: string[]; pending: string[]; onMore: (sources: string[]) => void } | undefined) =>
     render(
       <CatalogDiscovery
         card={item => <article key={item.id}>{item.name}</article>}
@@ -67,25 +67,26 @@ describe('provider shelf paging', () => {
     ).container
 
   it('puts the provider load-more under its own shelf and nowhere else', () => {
-    let clicks = 0
-    const container = renderShelf({ sources: [team], pending: false, onMore: () => { clicks += 1 } })
+    const asked: string[][] = []
+    const container = renderShelf({ sources: [team], pending: [], onMore: sources => { asked.push(sources) } })
     const shelf = container.querySelector(`[data-catalog-section="${team}"]`)!
     const button = shelf.querySelector('button.mt-4') as HTMLButtonElement
     expect(button.textContent).toBe('Load more Team skills')
     expect(button.disabled).toBe(false)
     button.click()
-    expect(clicks).toBe(1)
+    // The shelf's button names only its own source.
+    expect(asked).toEqual([[team]])
     expect([...container.querySelectorAll('button')].filter(node => node.textContent === 'Load more Team skills')).toHaveLength(1)
   })
 
   it('disables the shelf button while the next page is loading', () => {
-    const container = renderShelf({ sources: [team], pending: true, onMore: () => {} })
+    const container = renderShelf({ sources: [team], pending: [team], onMore: () => {} })
     const button = container.querySelector(`[data-catalog-section="${team}"] button.mt-4`) as HTMLButtonElement
     expect(button.disabled).toBe(true)
   })
 
   it('shows no load-more on a shelf whose source has no further page', () => {
-    const exhausted = renderShelf({ sources: ['plugin.other.team'], pending: false, onMore: () => {} })
+    const exhausted = renderShelf({ sources: ['plugin.other.team'], pending: [], onMore: () => {} })
     expect([...exhausted.querySelectorAll('button')].some(node => node.textContent?.startsWith('Load more'))).toBe(false)
     const none = renderShelf(undefined)
     expect([...none.querySelectorAll('button')].some(node => node.textContent?.startsWith('Load more'))).toBe(false)

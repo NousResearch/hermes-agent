@@ -1,5 +1,5 @@
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { useEffect, useRef } from 'react'
+import { useQueries, useQuery } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
 
 import { type ProfileScope, profileScopeKey } from '@/api/client'
 import { type ProviderSearchPage, searchProvider } from '@/api/skill-catalog'
@@ -18,8 +18,8 @@ export const PROVIDER_PREVIEW_KEY = 'skill-provider-preview'
 
 /** One source's page of a search, tagged with the source that answered. */
 type SourcePage = ProviderSearchPage & { source: string }
-/** The cursor each live source continues from; `null` starts that source's first page. */
-type SourceCursors = Record<string, string | null>
+/** The pages one source has shown for one query, in order. Each source pages on its own. */
+interface SourcePages { pages: SourcePage[] }
 
 /**
  * The `/hub/updates` check. Upstream check fetches every hub skill's source: cache it for a
@@ -30,16 +30,16 @@ type SourceCursors = Record<string, string | null>
  * Profiles without managed installs keep the stock mount-time check.
  */
 export function useProviderUpdates(profile: ProfileScope, flags: { hasHubSkills: boolean; hasManagedSkills: boolean; bootstrapPending: boolean }, sources: CatalogSource[], inventory: Record<string, string> = {}) {
-  const readySources = sources.filter(source => source.state === 'ready').map(source => source.id)
-  const checkSources = flags.hasManagedSkills ? readySources : []
+  const checkSources = flags.hasManagedSkills ? sources.filter(source => source.state === 'ready').map(source => source.id) : []
   const scope = profileScopeKey(profile)
-  const readyKey = readySources.join('\n')
+  const checkKey = checkSources.join('\n')
 
-  // A check answered for a source that has since lost readiness is not current when it returns:
-  // drop it, so the source becoming ready again re-checks instead of reading the old answer.
+  // A check answers for the source set it was keyed by. When that set changes, every answer
+  // for another set belongs to an earlier source lifecycle: A → AB → A must ask again rather
+  // than read A's first answer after AB reported something newer. Only the current key stays.
   useEffect(() => {
-    if (!flags.bootstrapPending) { retireUpdateChecks(scope, readyKey ? readyKey.split('\n') : []) }
-  }, [scope, readyKey, flags.bootstrapPending])
+    if (!flags.bootstrapPending) { retireUpdateChecks(scope, checkKey ? checkKey.split('\n') : []) }
+  }, [scope, checkKey, flags.bootstrapPending])
 
   const check = useQuery({
     queryKey: [...HUB_SOURCES_KEY, 'updates', scope, checkSources],
@@ -63,11 +63,15 @@ export function useProviderUpdates(profile: ProfileScope, flags: { hasHubSkills:
   return { data: check.data, requestFailed, failures, refetch: check.refetch }
 }
 
-/** Evict scoped update checks that covered a source no longer ready. */
-export function retireUpdateChecks(scope: string, ready: string[]) {
+/** Evict the scoped update checks keyed by any source set other than the current one. */
+export function retireUpdateChecks(scope: string, current: string[]) {
   queryClient.removeQueries({
     queryKey: [...HUB_SOURCES_KEY, 'updates', scope],
-    predicate: query => Array.isArray(query.queryKey[3]) && (query.queryKey[3] as string[]).some(id => !ready.includes(id))
+    predicate: query => {
+      const checked = query.queryKey[3]
+
+      return Array.isArray(checked) && (checked.length !== current.length || checked.some((id, index) => id !== current[index]))
+    }
   })
 }
 
@@ -86,7 +90,7 @@ function checkFailures(data: SkillHubUpdatesResponse | undefined, checkSources: 
 export function retireSourceCaches(scope: string, live: string[]) {
   queryClient.removeQueries({
     queryKey: [PROVIDER_CATALOG_KEY, scope],
-    predicate: query => (query.queryKey[2] as string[]).some(id => !live.includes(id))
+    predicate: query => !live.includes(String(query.queryKey[2]))
   })
   queryClient.removeQueries({
     queryKey: [PROVIDER_PREVIEW_KEY, scope],
@@ -94,89 +98,104 @@ export function retireSourceCaches(scope: string, live: string[]) {
   })
 }
 
-// React Query hands out the same `pages` array until a page changes. Parse once per array so the
-// installed feed, keyed by these entries' identities, is not rebuilt on every render.
-const providerEntries = memoArgs((pages: ProviderSearchPage[][] | undefined) =>
-  parseCatalog('skills', (pages ?? []).flat().flatMap(page => page.results).map(row => ({
+// React Query hands out the same data object per source until one of its pages changes. Parse
+// once per set of them so the installed feed, keyed by these entries' identities, is not rebuilt
+// on every render.
+const providerEntries = memoArgs((...sources: (SourcePages | undefined)[]) =>
+  parseCatalog('skills', sources.flatMap(data => data?.pages ?? []).flatMap(page => page.results).map(row => ({
     ...row, author: row.provider?.author, version: row.provider?.version, installIdentifier: row.identifier
   })))
 )
 
-/** Provider pages have their own scoped cache; public discovery never waits on them. */
+const providerKey = (scope: string, source: string, query: string) => [PROVIDER_CATALOG_KEY, scope, source, query] as const
+
+/** One source page. A failure is that source's notice, never the other sources' loss. */
+async function sourcePage(profile: ProfileScope, source: string, query: string, cursor: string | null, signal?: AbortSignal): Promise<SourcePage> {
+  try { return { source, ...await searchProvider(profile, source, query, cursor, signal) } }
+  catch (error) { return { source, results: [], next_cursor: null, provider_errors: [{ source, code: 'provider_unavailable', message: String(error instanceof Error ? error.message : error) }] } }
+}
+
+/** The cursor a source's latest page left, unless an earlier page already followed it; `null` ends that source. */
+function nextCursor(pages: SourcePage[] | undefined): string | null {
+  const latest = pages?.[pages.length - 1]
+
+  return latest?.next_cursor && !pages!.slice(0, -1).some(page => page.next_cursor === latest.next_cursor) ? latest.next_cursor : null
+}
+
+/**
+ * Provider pages have their own scoped cache; public discovery never waits on them. Each ready
+ * source has its own cache entry for the query, holding the pages that source has shown, so a
+ * source's "Load more" and any refetch touch only that source: a refetch walks the source's own
+ * cursors again to the depth it had reached, never another source's.
+ */
 export function useProviderCatalog(sources: CatalogSource[], profile: ProfileScope, query: string) {
   const ready = sources.filter(source => source.state === 'ready' && source.searchable)
   const scope = profileScopeKey(profile)
   const liveKey = ready.map(source => source.id).join('\n')
-  // The sources one "Load more" names. A further page follows only their cursors: another
-  // shelf's cursor stays where it is until its own button asks for it.
-  const requested = useRef<string[] | null>(null)
+  const [loadingMore, setLoadingMore] = useState<ReadonlySet<string>>(new Set())
 
   useEffect(() => {
     retireSourceCaches(scope, liveKey ? liveKey.split('\n') : [])
   }, [scope, liveKey])
 
-  const result = useInfiniteQuery({
-    queryKey: [PROVIDER_CATALOG_KEY, scope, ready.map(source => source.id), query],
-    queryFn: async ({ pageParam, signal }: { pageParam: SourceCursors; signal?: AbortSignal }): Promise<SourcePage[]> => {
-      const only = requested.current
-      requested.current = null
+  const results = useQueries({
+    queries: ready.map(source => ({
+      queryKey: providerKey(scope, source.id, query),
+      queryFn: async ({ signal }: { signal?: AbortSignal }): Promise<SourcePages> => {
+        const depth = Math.max(1, queryClient.getQueryData<SourcePages>(providerKey(scope, source.id, query))?.pages.length ?? 1)
+        const pages: SourcePage[] = [await sourcePage(profile, source.id, query, null, signal)]
 
-      return Promise.all(Object.entries(pageParam).filter(([source]) => !only || only.includes(source)).map(async ([source, cursor]) => {
-        try { return { source, ...await searchProvider(profile, source, query, cursor, signal) } }
-        catch (error) { return { source, results: [], next_cursor: null, provider_errors: [{ source, code: 'provider_unavailable', message: String(error instanceof Error ? error.message : error) }] } }
-      }))
-    },
-    initialPageParam: Object.fromEntries(ready.map(source => [source.id, null] as const)) as SourceCursors,
-    getNextPageParam: (_last: SourcePage[], pages: SourcePage[][]) => nextPageParam(pages),
-    enabled: ready.length > 0,
-    staleTime: 60_000,
-    retry: false
+        for (let cursor = nextCursor(pages); cursor && pages.length < depth; cursor = nextCursor(pages)) {
+          pages.push(await sourcePage(profile, source.id, query, cursor, signal))
+        }
+
+        return { pages }
+      },
+      staleTime: 60_000,
+      retry: false
+    }))
   })
 
-  const pages = result.data?.pages.flat() ?? []
-  const entries = providerEntries(result.data?.pages)
+  const datas = results.map(result => result.data)
+  const entries = providerEntries(...datas)
+  const pages = datas.flatMap(data => data?.pages ?? [])
 
   const failures = pages.flatMap(page => [
     ...(page.provider_errors ?? []).map(error => error.message),
     ...(page.timed_out ?? [])
   ])
 
-  // The sources whose latest page left a cursor: each one's shelf ends with the "Load more" that fetches it.
-  const next = result.data?.pages.length ? nextPageParam(result.data.pages) : undefined
+  /** Append the next page of each named source. A page answered after its source's pages were
+   *  replaced (refetch, retirement) is dropped rather than appended to the newer pages. */
+  const loadMore = (ids: string[]) => {
+    for (const id of ids) {
+      const key = providerKey(scope, id, query)
+      const before = queryClient.getQueryData<SourcePages>(key)
+      const cursor = nextCursor(before?.pages)
 
-  const sourceMore: SourceMore | undefined = next
-    ? {
-        sources: Object.keys(next),
-        pending: result.isFetchingNextPage,
-        onMore: only => {
-          requested.current = only
-          void result.fetchNextPage({ cancelRefetch: false }).finally(() => { if (requested.current === only) { requested.current = null } })
-        }
-      }
-    : undefined
+      if (!before || !cursor || loadingMore.has(id)) { continue }
 
-  return { ...result, entries, failures, sourceMore }
-}
-
-/**
- * Each source's cursor from its latest page, unless that page repeated the cursor its previous page
- * already followed; `undefined` ends paging. Sources page independently, so a source's latest page
- * need not be the last page fetched.
- */
-function nextPageParam(pages: SourcePage[][]): SourceCursors | undefined {
-  const bySource = new Map<string, SourcePage[]>()
-
-  for (const page of pages.flat()) { bySource.set(page.source, [...(bySource.get(page.source) ?? []), page]) }
-
-  const next: SourceCursors = {}
-
-  for (const [source, sourcePages] of bySource) {
-    const latest = sourcePages[sourcePages.length - 1]
-
-    if (latest.next_cursor && !sourcePages.slice(0, -1).some(previous => previous.next_cursor === latest.next_cursor)) {
-      next[source] = latest.next_cursor
+      setLoadingMore(current => new Set(current).add(id))
+      void sourcePage(profile, id, query, cursor).then(page => {
+        if (queryClient.getQueryData(key) === before) { queryClient.setQueryData<SourcePages>(key, { pages: [...before.pages, page] }) }
+      }).finally(() => setLoadingMore(current => { const next = new Set(current); next.delete(id); return next }))
     }
   }
 
-  return Object.keys(next).length ? next : undefined
+  // The sources whose latest page left a cursor: each one's shelf ends with the "Load more" that fetches it.
+  const more = ready.map(source => source.id).filter((_, index) => nextCursor(datas[index]?.pages))
+
+  const sourceMore: SourceMore | undefined = more.length
+    ? { sources: more, pending: [...loadingMore], onMore: loadMore }
+    : undefined
+
+  return {
+    entries,
+    failures,
+    sourceMore,
+    error: results.find(result => result.error)?.error ?? null,
+    isFetching: results.some(result => result.isFetching),
+    isSuccess: results.length > 0 && results.every(result => result.isSuccess),
+    refetch: () => Promise.all(results.map(result => result.refetch()))
+  }
 }

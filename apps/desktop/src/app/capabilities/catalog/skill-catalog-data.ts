@@ -25,10 +25,9 @@ export type ProviderUpdateVerdict = 'update_available' | 'current' | 'unknown'
  * that is not ready, or a row whose state is neither current nor update_available.
  * Unknown offers no update: the check decides, never the row's generic offers.
  *
- * Inventory can advance before the check refreshes. A changed revision identifies
- * a stale row even when the provider omits the installed version, and an answer asked
- * about another inventory generation is stale even when its row names neither. A
- * checked latest version that is already installed is never offered.
+ * Inventory can advance before the check refreshes; `rowIsStale` decides when a row no
+ * longer describes the install. A checked latest version that is already installed is
+ * never offered.
  */
 export function providerUpdateVerdict(identifier: string, updatesData: CheckedUpdates | undefined, sources: CatalogSource[], installedVersion?: string | null, installedRevision?: string | null): ProviderUpdateVerdict {
   const source = identifier.split(':')[0]
@@ -38,17 +37,30 @@ export function providerUpdateVerdict(identifier: string, updatesData: CheckedUp
 
   if (row) {
     if (installedVersion && row.latest_version === installedVersion) { return 'current' }
-    const versionChanged = installedVersion && row.installed_version && row.installed_version !== installedVersion
-    const revisionChanged = installedRevision && row.installation_revision && row.installation_revision !== installedRevision
-    const asked = updatesData.inventory?.[identifier]
-    const generationChanged = asked !== undefined && asked !== inventoryGeneration(installedVersion, installedRevision)
-
-    if (versionChanged || revisionChanged || generationChanged) { return 'unknown' }
+    if (rowIsStale(row, updatesData.inventory?.[identifier], installedVersion, installedRevision)) { return 'unknown' }
 
     return row.state === 'update_available' || row.state === 'current' ? row.state : 'unknown'
   }
 
   return (updatesData.provider_errors ?? []).some(error => error.source === source) ? 'unknown' : 'current'
+}
+
+/**
+ * Whether a check row describes another install than the current inventory. A row that names
+ * the installed version or revision is bound by what it names: it stands exactly when those
+ * match, whatever inventory the request was sent with (a fresh 2/r2 answer to a check issued
+ * at 1/r1 is about 2/r2). A row naming neither is bound only by the inventory generation its
+ * request was asked about, and is stale once the inventory has moved past it.
+ */
+function rowIsStale(row: SkillHubUpdatesResponse['updates'][number], asked: string | undefined, installedVersion?: string | null, installedRevision?: string | null) {
+  if (row.installed_version || row.installation_revision) {
+    const versionChanged = Boolean(installedVersion && row.installed_version && row.installed_version !== installedVersion)
+    const revisionChanged = Boolean(installedRevision && row.installation_revision && row.installation_revision !== installedRevision)
+
+    return versionChanged || revisionChanged
+  }
+
+  return asked !== undefined && asked !== inventoryGeneration(installedVersion, installedRevision)
 }
 
 /**

@@ -117,6 +117,35 @@ it('re-checks updates when a source regains readiness instead of reading the old
   expect(offered()).toEqual({ checks: 2, offer: false })
 })
 
+it('re-checks when the ready source set returns to one it had before (A → AB → A)', async () => {
+  const other = { ...source, id: source.id.replace(source.id.split('.')[1], 'b'.repeat(64)), label: 'Other skills' }
+  let otherReady = false
+  let newer = true
+  const original = api.getMockImplementation()!
+
+  api.mockImplementation(async (request: Request) => {
+    if (request.path.endsWith('/updates')) { return newer ? updatesReady : { updates: [] } }
+
+    if (request.path.endsWith('/official')) { return { skills: [], provider_sources: [source, { ...other, state: otherReady ? 'ready' : 'unavailable' }] } }
+
+    return original(request)
+  })
+  render(shell([managedAtLatest()]))
+  await within(await teamCard()).findByRole('button', { name: 'Review update' })
+
+  // AB reports the install current; returning to A must not read A's first answer again.
+  otherReady = true
+  newer = false
+  await act(async () => { await queryClient.invalidateQueries({ queryKey: ['official-skills'] }) })
+  await settle()
+  expect(offered()).toEqual({ checks: 2, offer: false })
+
+  otherReady = false
+  await act(async () => { await queryClient.invalidateQueries({ queryKey: ['official-skills'] }) })
+  await settle()
+  expect(offered()).toEqual({ checks: 3, offer: false })
+})
+
 it('does not offer a checked version the inventory already has when the row names neither version nor revision', async () => {
   const original = api.getMockImplementation()!
 
@@ -171,10 +200,16 @@ it('pages only the named source from its shelf', async () => {
   const paged = () => requests('search').slice(2).map(([request]) => new URL(request.path, 'http://fixture').searchParams.get('source'))
   expect(paged()).toEqual([source.id])
 
-  // The other shelf keeps its own cursor and pages it later.
+  // A refetch walks each source's own cursors to the depth that source reached: Team twice,
+  // Other once. Other's second page is still its own shelf's to ask for.
+  await act(async () => { await queryClient.invalidateQueries({ queryKey: ['skill-provider-catalog'] }) })
+  await settle()
+  expect(paged()).toEqual([source.id, source.id, other.id, source.id])
+  expect(screen.getByRole('button', { name: 'Load more Other skills' })).toBeTruthy()
+
   fireEvent.click(screen.getByRole('button', { name: 'Load more Other skills' }))
   await settle()
-  expect(paged()).toEqual([source.id, other.id])
+  expect(paged().slice(4)).toEqual([other.id])
 })
 
 it('keeps the agent enable switch beside a managed install’s reviewed actions', async () => {

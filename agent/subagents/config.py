@@ -615,6 +615,11 @@ def _child_reasoning(parent_agent, delegation_cfg: dict, route_effort: Any) -> A
     if isinstance(route_effort, ResolvedReasoning):
         return route_effort.config
     child_reasoning = getattr(parent_agent, "reasoning_config", None)
+    if isinstance(child_reasoning, dict):
+        from hermes_cli.reasoning_persistent import is_persistent
+        if is_persistent(child_reasoning.get("effort")):
+            # Bounded subagents never inherit the parent's 24h persistent reasoning mode.
+            child_reasoning = None
     delegation_effort = route_effort
     if not (delegation_effort or delegation_effort is False):
         delegation_effort = (delegation_cfg or {}).get("reasoning_effort")
@@ -711,6 +716,11 @@ def _resolve_child_runtime(
 
     # Reasoning: the task route's effort (delegation provider) > delegation.reasoning_effort > parent.
     child_reasoning = _child_reasoning(parent_agent, delegation_cfg, override_reasoning_effort)
+    if isinstance(child_reasoning, dict):
+        from hermes_cli.reasoning_persistent import is_persistent, persistent_available
+        if is_persistent(child_reasoning.get("effort")) and not persistent_available(
+                effective_provider, effective_model, effective_base_url, effective_api_mode):
+            child_reasoning = None
 
     # A pinned route carries its own key; the parent's key may follow only to the origin it is used on.
     if override_provider or override_base_url:

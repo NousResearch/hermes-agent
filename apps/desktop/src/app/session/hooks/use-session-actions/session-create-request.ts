@@ -1,5 +1,6 @@
 import { DEFAULT_REASONING_EFFORT, REASONING_EFFORT_VALUES } from '@hermes/shared'
 
+import { cachedPersistentReasoningSupport } from '@/lib/model-options'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import {
   $activeGatewayProfile,
@@ -40,9 +41,48 @@ export type DroppableCreateField = (typeof DROPPABLE_CREATE_FIELDS)[number] | 'r
 // decide eligibility (including the account catalog and profile default), and
 // only fall back on a definite pre-admission refusal of that override.
 function refusedPersistent(params: Record<string, unknown>, error: unknown): boolean {
-  const data = (error as { data?: { reason?: unknown; field?: unknown } } | null)?.data
+  const effort = typeof params.reasoning_effort === 'string' ? params.reasoning_effort.trim().toLowerCase() : ''
 
-  return params.reasoning_effort === 'persistent' && data?.reason === 'invalid_params' && data.field === 'reasoning'
+  if (effort !== 'persistent') {
+    return false
+  }
+
+  const data = (
+    error as { data?: { reason?: unknown; field?: unknown; detail?: unknown; fields?: unknown } } | null
+  )?.data
+
+  if (data?.reason === 'invalid_params') {
+    if (data.field === 'reasoning' || data.field === 'reasoning_effort') {
+      return true
+    }
+
+    if (typeof data.detail === 'string' && /Persistent reasoning/i.test(data.detail)) {
+      return true
+    }
+
+    if (Array.isArray(data.fields)) {
+      for (const entry of data.fields) {
+        const field = (entry as { field?: unknown })?.field
+        const detail = String((entry as { detail?: unknown })?.detail ?? '')
+
+        if ((field === 'reasoning' || field === 'reasoning_effort') && /Persistent reasoning/i.test(detail)) {
+          return true
+        }
+      }
+    } else if (data.fields && typeof data.fields === 'object') {
+      const record = data.fields as Record<string, unknown>
+
+      for (const field of ['reasoning', 'reasoning_effort']) {
+        if (Object.hasOwn(record, field) && /Persistent reasoning/i.test(String(record[field] ?? ''))) {
+          return true
+        }
+      }
+    }
+  }
+
+  const message = error instanceof Error ? error.message : String(error)
+
+  return /Persistent reasoning is only available/i.test(message)
 }
 
 function rejectedField(params: Record<string, unknown>, error: unknown): DroppableCreateField | undefined {
@@ -149,7 +189,7 @@ export async function createGatewaySession(
 // gateway activation (or when a multiplexed profile rides the primary socket).
 function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
   if (!capturedRoute) {
-    return getComposerModelSelection()
+    return { picked: getComposerModelSelection(), activeMatchesTarget: true }
   }
 
   const targetProfile = normalizeProfileKey(capturedRoute.profile)
@@ -160,7 +200,10 @@ function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
     targetProfile === normalizeProfileKey($activeGatewayProfile.get()) &&
     (activeScope === '' || activeScope === targetScope)
 
-  return getComposerModelSelection(activeMatchesTarget ? undefined : targetScope)
+  return {
+    picked: getComposerModelSelection(activeMatchesTarget ? undefined : targetScope),
+    activeMatchesTarget
+  }
 }
 
 // `session.create` params from the current profile + sticky-UI model/effort/fast,
@@ -190,11 +233,12 @@ export async function desktopSessionCreateParams(
   // the live agent (applySavedMainModel) and only flips the source to 'default'.
   // Shipping that stale value as an override pins every new chat to the old
   // model. Omit model/provider unless the source is 'manual'.
-  const picked = composerPickForCreate(capturedRoute)
+  const { picked, activeMatchesTarget } = composerPickForCreate(capturedRoute)
   const isManualSelection = picked.source === 'manual'
 
+  const rawEffort = $currentReasoningEffort.get().trim()
   const selection = {
-    effort: $currentReasoningEffort.get().trim(),
+    effort: rawEffort,
     fast: $currentFastMode.get(),
     serviceTier: $currentServiceTier.get().trim(),
     model: isManualSelection ? picked.model.trim() : '',
@@ -206,6 +250,20 @@ export async function desktopSessionCreateParams(
     requestedProfile ||
     $newChatProfile.get() ||
     normalizeProfileKey($activeGatewayProfile.get())
+
+  if (selection.effort.toLowerCase() === 'persistent') {
+    if (!activeMatchesTarget) {
+      selection.effort = ''
+    } else if (
+      cachedPersistentReasoningSupport(
+        { ownerConnectionId: capturedRoute?.connectionId ?? activeGatewayConnectionId(), profile },
+        selection.provider,
+        selection.model
+      ) === false
+    ) {
+      selection.effort = ''
+    }
+  }
 
   if (capturedRoute) {
     await ensureGatewayAgent(capturedRoute.connectionId, profile)

@@ -6,6 +6,7 @@ import { queryClient } from '@/lib/query-client'
 
 import {
   cachedDeclaredEffortLevels,
+  cachedPersistentReasoningSupport,
   catalogProviderMatches,
   customDefaultSupersedesPick,
   moaPickRemoved,
@@ -360,5 +361,52 @@ describe('persistentReasoningOffered (GPT-6.3 Astra Persistent)', () => {
         'gpt-6.3-astra-900k'
       )
     ).toBe(false)
+  })
+})
+
+describe('cachedPersistentReasoningSupport', () => {
+  afterEach(() => queryClient.clear())
+
+  it('returns undefined when the owner catalog is cold', () => {
+    expect(cachedPersistentReasoningSupport({ profile: 'delphi' }, 'magpie', 'claude/claude-opus-5-5')).toBeUndefined()
+  })
+
+  it('reads true/false from the cached catalog and falls back to provider/model', () => {
+    queryClient.setQueryData(modelOptionsQueryKey('work', null, 'local'), {
+      provider: 'openai-codex',
+      model: 'gpt-6.3-astra',
+      providers: [
+        {
+          slug: 'openai-codex',
+          name: 'Codex',
+          capabilities: {
+            'gpt-6.3-astra': { fast: false, persistent_reasoning: true, reasoning: true },
+            'gpt-6.2-sol': { fast: false, reasoning: true }
+          }
+        },
+        {
+          slug: 'magpie',
+          name: 'Magpie',
+          capabilities: {
+            'claude/claude-opus-5-5': { fast: false, reasoning: true }
+          }
+        }
+      ]
+    })
+
+    expect(cachedPersistentReasoningSupport({ ownerConnectionId: 'local', profile: 'work' }, '', '')).toBe(true)
+    expect(
+      cachedPersistentReasoningSupport({ ownerConnectionId: 'local', profile: 'work' }, 'openai-codex', 'gpt-6.2-sol')
+    ).toBe(false)
+    expect(
+      cachedPersistentReasoningSupport(
+        { ownerConnectionId: 'local', profile: 'work' },
+        'magpie',
+        'claude/claude-opus-5-5'
+      )
+    ).toBe(false)
+    expect(
+      cachedPersistentReasoningSupport({ ownerConnectionId: 'local', profile: 'work' }, 'unknown-provider', 'x')
+    ).toBeUndefined()
   })
 })

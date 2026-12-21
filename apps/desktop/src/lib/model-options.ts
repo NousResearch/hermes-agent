@@ -112,6 +112,42 @@ export function cachedDeclaredEffortLevels(
   return undefined
 }
 
+/** Whether the owner's cached `model.options` catalog answers GPT-6.3 Astra Persistent reasoning
+ *  support for `(provider, model)` (falling back to the catalog's active default route when
+ *  either is empty). Returns `undefined` when the catalog is cold or lacks the row so callers
+ *  avoid silently stripping a valid override. */
+export function cachedPersistentReasoningSupport(
+  owner: { ownerConnectionId?: null | string; profile: null | string | undefined; sessionId?: null | string },
+  provider: string,
+  model: string
+): boolean | undefined {
+  const keys = [
+    modelOptionsQueryKey(owner.profile, owner.sessionId, owner.ownerConnectionId),
+    modelOptionsQueryKey(owner.profile, null, owner.ownerConnectionId)
+  ]
+
+  for (const key of keys) {
+    const data = queryClient.getQueryData<ModelOptionsResult>(key)
+
+    if (!data?.providers?.length) {
+      continue
+    }
+
+    const targetProvider = provider.trim() || data.provider?.trim() || ''
+    const targetModel = model.trim() || data.model?.trim() || ''
+
+    if (!targetProvider || !targetModel) {
+      return undefined
+    }
+
+    const row = data.providers.find(entry => catalogProviderMatches(entry, targetProvider))
+
+    return row ? persistentReasoningOffered(row.capabilities, targetModel) : undefined
+  }
+
+  return undefined
+}
+
 // A picked (provider, model) pair is never retargeted from catalog membership.
 // Picker rows are hints (discovered / curated / capped lists); a custom endpoint
 // or a newer release legitimately serves ids the row lacks, and the backend

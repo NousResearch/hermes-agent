@@ -8,6 +8,7 @@ import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionId,
   $currentProvider,
+  $currentReasoningEffort,
   $currentReasoningEffortWire,
   clearComposerSelectionOwner,
   markComposerSelectionManual,
@@ -18,8 +19,11 @@ import {
   setCurrentModelSource,
   setCurrentProvider,
   setCurrentProviderTransient,
+  setCurrentReasoningEffort,
   setCurrentReasoningEffortWire
 } from '@/store/session'
+import { modelOptionsQueryKey } from '@/lib/model-options'
+import { queryClient } from '@/lib/query-client'
 
 import { deferred } from '../../../../test/deferred'
 import { handleDeferredPickEvent } from '../use-message-stream/gateway-event/deferred-pick'
@@ -90,8 +94,56 @@ afterEach(() => {
   clearComposerSelectionOwner()
   $activeSessionId.set(null)
   setCurrentModelSource('')
+  setCurrentReasoningEffort('')
+  queryClient.clear()
   setConnection(null)
   window.localStorage.clear()
+})
+
+describe('persistent reasoning scoping on new chats', () => {
+  it('omits sticky persistent when creating on another profile while keeping the global choice', async () => {
+    setPrimaryGatewayConnection({ connectionId: 'local', mode: 'local' }, 'default')
+    $activeGatewayProfile.set('athena')
+    setComposerSelectionOwner('local', 'athena')
+    setCurrentReasoningEffort('persistent')
+
+    const delphiParams = await desktopSessionCreateParams('/repo', {
+      connectionId: 'local',
+      profile: 'delphi'
+    })
+
+    expect(delphiParams.reasoning_effort).toBeUndefined()
+    expect($currentReasoningEffort.get()).toBe('persistent')
+  })
+
+  it('omits persistent when the cached owner catalog explicitly lacks support, and keeps it on a cold catalog', async () => {
+    setPrimaryGatewayConnection({ connectionId: 'local', mode: 'local' }, 'default')
+    $activeGatewayProfile.set('default')
+    setComposerSelectionOwner('local', 'default')
+    setCurrentModel('claude/claude-opus-5-5')
+    setCurrentProvider('magpie')
+    markComposerSelectionManual()
+    setCurrentReasoningEffort('persistent')
+
+    // Cold catalog: keep persistent so Astra default profiles are never stripped before the gateway answers.
+    expect((await desktopSessionCreateParams('/repo')).reasoning_effort).toBe('persistent')
+
+    // Warm catalog saying magpie/claude-opus-5-5 does not offer persistent: omit upfront without clearing atom.
+    queryClient.setQueryData(modelOptionsQueryKey('default', null, 'local'), {
+      provider: 'magpie',
+      model: 'claude/claude-opus-5-5',
+      providers: [
+        {
+          slug: 'magpie',
+          name: 'Magpie',
+          capabilities: { 'claude/claude-opus-5-5': { fast: false, reasoning: true } }
+        }
+      ]
+    })
+
+    expect((await desktopSessionCreateParams('/repo')).reasoning_effort).toBeUndefined()
+    expect($currentReasoningEffort.get()).toBe('persistent')
+  })
 })
 
 describe('new chats launch on the picked route', () => {

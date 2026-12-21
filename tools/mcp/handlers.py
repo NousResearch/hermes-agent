@@ -421,7 +421,10 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
                 return recovered
         on_final_failure(exc)
         rejection = next(reversed(rejections.values()), None) if rejections else None
-        return tool_error(_mcp_call_failed_message(exc, rejection))
+        # The status rides as data too, so a caller can class it (an auth or access refusal is not an
+        # outage) without reading the message text.
+        status = rejection.get("status") if rejection and _http_rejection_detail(exc, rejection) else None
+        return tool_error(_mcp_call_failed_message(exc, rejection), **({"http_status": status} if status else {}))
 
 
 @asynccontextmanager

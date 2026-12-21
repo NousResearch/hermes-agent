@@ -40,7 +40,9 @@ def run_inline(monkeypatch):
 
 
 def _assert_names_rejection(text: str) -> None:
-    error = json.loads(text)["error"]
+    payload = json.loads(text)
+    error = payload["error"]
+    assert payload.get("http_status") == 429  # the status rides as data, for callers that class it
     assert "HTTP 429 from POST https://mcp.example.com/mcp" in error
     assert "Quota exceeded" in error
 

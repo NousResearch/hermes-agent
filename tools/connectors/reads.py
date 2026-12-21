@@ -153,10 +153,19 @@ def _mcp_read(request: ReadRequest, *, connect: bool, identity: Mapping[str, Any
         if not value.get(READ_ONLY_REFUSED) and not value.get("needs_reauth"):
             # A lazy server's first connect happens inside the call: its rejection shows in the status row.
             _raise_if_sign_in_failed(request.app, _mcp_status(request.app), fallback=str(value["error"]))
-        failure = (Failure.refused if value.get(READ_ONLY_REFUSED) else
-                   Failure.not_signed_in if value.get("needs_reauth") else Failure.failed)
-        raise_failure(failure, str(value["error"]))
+        raise_failure(_mcp_failure_class(value), str(value["error"]))
     return {"response": _mcp_response(value)}
+
+
+def _mcp_failure_class(value: Mapping[str, Any]) -> Failure:
+    """A call the server rejected after the connect: 401 (or a failed re-auth) is the user's sign-in,
+    403 is an access refusal no retry fixes; anything else may pass (an outage, a 429, the tool's error)."""
+    status = value.get("http_status")
+    if value.get(READ_ONLY_REFUSED) or status == 403:
+        return Failure.refused
+    if value.get("needs_reauth") or status == 401:
+        return Failure.not_signed_in
+    return Failure.failed
 
 
 def _raise_if_sign_in_failed(app: str, server: Mapping[str, Any], *, fallback: str = "") -> None:

@@ -479,6 +479,27 @@ def test_mcp_read_with_an_image_on_a_native_vision_route_keeps_its_data(monkeypa
         assert response.startswith("2 charts rendered") and f"MEDIA:{image_paths[0]}" in response
 
 
+@pytest.mark.parametrize(("reply", "failure"), [
+    ({"error": "MCP call failed: ... (HTTP 403 from POST https://mcp.example/mcp: insufficient scope)",
+      "http_status": 403}, Failure.refused),
+    ({"error": "MCP server 'inbox' rejected this call with 401: check mcp_servers.inbox.headers",
+      "needs_reauth": True}, Failure.not_signed_in),
+    ({"error": "MCP call failed: ... (HTTP 401 from POST https://mcp.example/mcp)", "http_status": 401},
+     Failure.not_signed_in),
+    ({"error": "MCP call failed: ... (HTTP 429 from POST https://mcp.example/mcp)", "http_status": 429},
+     Failure.failed),
+], ids=["403-access", "401-reauth", "401-status", "429-transient"])
+def test_mcp_call_rejected_after_the_connect_keeps_its_class(monkeypatch, reply, failure):
+    """A connected server rejecting one tools/call: 403 is a refusal and 401 is the sign-in (exit 2 / 3);
+    only a passing failure stays exit 1. The server's own message is kept."""
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
+    monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
+    monkeypatch.setattr(tool_calls, "handle_function_call", lambda *_a, **_k: json.dumps(reply))
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(ReadRequest(app="inbox", tool="list_items", mcp=True))
+    assert raised.value.failure is failure and str(raised.value) == reply["error"]
+
+
 def test_parked_mcp_tool_goes_to_dispatch_where_the_call_path_revives_it(monkeypatch):
     """Parking drops the tool from the registry; the read must still reach tools.calls, whose parked-tool
     revival (after hooks) is the one recovery path, instead of failing as not connected."""

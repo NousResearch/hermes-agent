@@ -322,7 +322,8 @@ def test_important_senders_still_overrides(monkeypatch, woken):
     assert woken == [["pat"]]
 
 
-def test_a_digest_finishing_during_a_wake_never_lands_between_the_reply_and_its_choices(accounts, monkeypatch):
+def test_a_digest_finishing_during_a_wake_never_lands_between_the_reply_and_its_choices(
+        accounts, monkeypatch, session_contended):
     """Cron runs jobs in parallel: the digest's note must not slip in after the wake's reply and before
     the choices line, which would put the choices under the digest."""
     import threading
@@ -332,11 +333,15 @@ def test_a_digest_finishing_during_a_wake_never_lands_between_the_reply_and_its_
     from persistence.conversation.messages import NewMessage
 
     replied, digest_done = threading.Event(), threading.Event()
+    # Set by whichever comes first: the digest meeting the wake's hold, or (unowned) finishing mid-wake.
+    digest_arrived = session_contended("digest", threading.Event())
+    arrival: list[str] = []
 
     def slow_wake(store, session_id, items):
         store.messages.append(session_id, NewMessage.from_live({"role": "assistant", "content": "Hey, Dana needs you."}))
         replied.set()
-        digest_done.wait(1.0)  # the digest gets every chance to write now
+        if digest_arrived.wait(10):
+            arrival.append("finished" if digest_done.is_set() else "waited for the session")
         return SimpleNamespace(reply="Hey, Dana needs you.", silent=False, cost_usd=0.0, proposals=(), session_id=session_id, headline="")
 
     monkeypatch.setattr("awareness.wake.run_wake", slow_wake)
@@ -346,14 +351,19 @@ def test_a_digest_finishing_during_a_wake_never_lands_between_the_reply_and_its_
     _flagged("dana", DANA, dmarc_pass="acme.example")
 
     def digest():
-        replied.wait(5)
-        pipeline.run_digest(now=NIGHT + timedelta(minutes=11))
-        digest_done.set()
+        replied.wait(10)
+        try:
+            pipeline.run_digest(now=NIGHT + timedelta(minutes=11))
+        finally:
+            digest_done.set()
+            digest_arrived.set()
 
-    worker = threading.Thread(target=digest)
+    worker = threading.Thread(target=digest, name="digest")
     worker.start()
     _tick(NIGHT + timedelta(minutes=11))
     worker.join(10)
+    assert not worker.is_alive()
+    assert arrival == ["waited for the session"], arrival
     text = _awareness_transcript()
     reply, offer, note = (text.index(part) for part in ("Hey, Dana needs you.", "Always let Dana Lee through",
                                                          "Your morning digest."))

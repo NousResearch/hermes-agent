@@ -394,7 +394,7 @@ def test_the_wakes_subject_line_is_the_inbox_headline_and_never_shown(monkeypatc
     assert result.headline == "Dana needs your signature by 5pm"
 
 
-def test_two_awareness_jobs_never_stage_into_each_others_turn(monkeypatch, store):
+def test_two_awareness_jobs_never_stage_into_each_others_turn(monkeypatch, store, session_contended):
     """The Awareness tick and the check-in are separate cron jobs (separate processes under managed cron):
     each turn's prompt reads the result "just above", so staging, history and the turn are one owner's,
     held across processes; the second job waits for the first instead of staging into its turn."""
@@ -406,18 +406,23 @@ def test_two_awareness_jobs_never_stage_into_each_others_turn(monkeypatch, store
     session = ensure_session(store)
     seen: dict[str, str] = {}
     tick_in_turn, checkin_staged = threading.Event(), threading.Event()
+    # Set by whichever comes first: the check-in meeting the tick's hold, or (unowned) staging mid-turn.
+    checkin_arrived = session_contended("checkin", threading.Event())
+    arrival: list[str] = []
     stage = wake._staged
 
     def staged(store_, payload, tool="flagged_changes"):
         tip = stage(store_, payload, tool)
         if threading.current_thread().name == "checkin":
             checkin_staged.set()
+            checkin_arrived.set()
         return tip
 
     def run_turn(store_, session_id, prompt):
         if threading.current_thread().name == "tick":
             tick_in_turn.set()
-            checkin_staged.wait(timeout=1.0)  # unowned, the check-in stages here, mid-turn
+            if checkin_arrived.wait(timeout=10):
+                arrival.append("staged" if checkin_staged.is_set() else "waited for the session")
         rows = store_.messages.read_conversation(session_id)
         seen[threading.current_thread().name] = next(r for r in reversed(rows) if r.role == "tool").content
         return wake.WakeResult("[SILENT]", True, "", 0.0, (), session_id)
@@ -432,6 +437,8 @@ def test_two_awareness_jobs_never_stage_into_each_others_turn(monkeypatch, store
     second.start()
     tick.join(20)
     second.join(20)
+    assert not tick.is_alive() and not second.is_alive()
+    assert arrival == ["waited for the session"], arrival
     assert all(f"payload of {name}" in seen[name] for name in ("tick", "checkin")), seen
 
 

@@ -39,6 +39,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Generator, Optional
+from urllib.parse import urlsplit
 
 from agent.browser_page_backend import BrowserBackend, PageValue, is_page_value
 from agent.vault_store import normalize_origin
@@ -392,27 +393,134 @@ _TAB_PROBES = {
 _FRAME_PROBE = _deep_probe("iframe, frame, object, embed", rendered=False)
 
 
-def _focus_bound_origin(task_id: str, origins: str | tuple[str, ...], kind: str) -> Optional[_CheckedPage]:
-    """Point the supervisor's page session at the open tab on one of ``origins`` that holds a ``kind``
-    form (browser_exec sessions open their own tabs, so the tab the supervisor attached to first is
-    rarely the login page); the tab browser_exec drives wins over every other on any of them. Returns
-    the focused tab's origin (``""`` matches any http(s) page) and the session ``focus_page``
-    attached, else None (caller falls back to the current page).
-    A plugin page backend's current page IS the tab the agent drove, so there is nothing to focus."""
-    if _page_backend(task_id) is not None:
+# Focus retry: a tab that is still loading has no form yet, so ``focus_page`` is polled for a while
+# before the vault fails closed. There is no fallback to whatever tab the supervisor sits on (on Browser
+# Use that is the daemon's blank tab): a secret is only ever filled on a tab focused for its origin.
+_FOCUS_RETRY_S = 5.0
+_FOCUS_POLL_S = 0.3
+# Kinds that may fall back to a tab on the bound origin whose form the probe does not see yet (an
+# email-first login shows no password box; an OTP box the probe misses). A card or an address is only
+# filled on a tab that shows its form.
+_PROBELESS_FALLBACK_KINDS = frozenset({"login", "otp"})
+
+
+def _http_origin(url: Any) -> Optional[str]:
+    """``scheme://host[:port]`` of an http(s) URL, else None (chrome://, about:, data:, file: never qualify)."""
+    url = str(url or "")
+    if not url.startswith(("http://", "https://")):
         return None
     try:
-        supervisor = _ensure_supervisor(task_id)
-    except Exception:
-        supervisor = None
+        return normalize_origin(url)
+    except Exception:  # health: allow BLE001 -- an unparsable URL is no origin
+        return None
+
+
+def _focus_bound_origin(task_id: str, origins: str | tuple[str, ...], kind: str, *, probe: bool = True,
+                        retry: bool = True, supervisor: Any = None) -> Optional[_CheckedPage]:
+    """Point the supervisor's page session at the open http(s) tab on one of ``origins`` (``""`` = any
+    site) that holds a ``kind`` form (``probe``); the tab browser_exec drives wins over every other on
+    any of them. With ``retry`` it polls every ``_FOCUS_POLL_S`` up to ``_FOCUS_RETRY_S`` while nothing
+    matches. Returns the focused tab's origin and the session ``focus_page`` attached, else None; the
+    caller fails closed on None. A tab ``focus_page`` reports on an origin outside ``origins`` is never
+    accepted. A plugin page backend's current page IS the tab the agent drove: nothing to focus (None).
+    ``supervisor`` is the one the caller resolved, so every step of one focus talks to the same browser."""
+    if _page_backend(task_id) is not None:
+        return None
+    supervisor = supervisor or _ensure_supervisor(task_id)
     if supervisor is None:
         return None
-    focused = supervisor.focus_page(origins, accept=_TAB_PROBES.get(kind))
-    if not focused.get("ok"):
+    wanted = (origins,) if isinstance(origins, str) else tuple(origins)
+    if not wanted:
         return None
-    if isinstance(origins, str):
-        return _CheckedPage(origins or str(focused.get("url") or ""), focused.get("session_id"))
-    return _CheckedPage(normalize_origin(str(focused.get("url") or "")), focused.get("session_id"))
+    accept = _TAB_PROBES.get(kind) if probe else None
+    deadline = time.monotonic() + (_FOCUS_RETRY_S if retry else 0.0)
+    while True:
+        focused = supervisor.focus_page(origins, accept=accept)
+        if focused.get("ok"):
+            found, session = _http_origin(focused.get("url")), focused.get("session_id")
+            if found and session and ("" in wanted or found in wanted):
+                return _CheckedPage(found, session)
+        if time.monotonic() + _FOCUS_POLL_S > deadline:
+            return None
+        time.sleep(_FOCUS_POLL_S)
+
+
+def _focus_still_holds(task_id: str, page: _CheckedPage) -> bool:
+    """Re-read the focused tab's origin on the session ``focus_page`` attached: the target list it
+    matched on can be stale, and the tab can navigate right after the focus. False on any other origin
+    or a failed read."""
+    token = _fill_pin.set(_Pin(None, page.session))
+    try:
+        return _current_page_origin(task_id) == page.origin
+    finally:
+        _fill_pin.reset(token)
+
+
+def _cdp_endpoint(supervisor: Any) -> Optional[str]:
+    """host:port of the supervisor's CDP endpoint. Never the path or query: cloud CDP URLs carry keys."""
+    try:
+        parsed = urlsplit(str(getattr(supervisor, "cdp_url", "") or ""))
+        return f"{parsed.hostname}:{parsed.port}" if parsed.port else parsed.hostname
+    except Exception:  # health: allow BLE001 -- the endpoint is a hint only
+        return None
+
+
+def _http_tab_origins(supervisor: Any) -> list[str]:
+    """Origins of the open http(s) page targets, one entry per tab ([] when they cannot be listed)."""
+    loop = getattr(supervisor, "_loop", None)
+    if loop is None or not loop.is_running():
+        return []
+    try:
+        # health: allow PLC0415 -- browser.supervisor is loaded lazily, as in _ensure_supervisor
+        from browser.supervisor import _schedule
+        # The socket focus_page reads targets over; read-only and carries no secret.
+        res = _schedule(supervisor._cdp("Target.getTargets", timeout=2.0), loop, timeout=3.0)
+    except Exception as exc:  # health: allow BLE001 -- the list is a hint on a refusal
+        logger.debug("vault: could not list browser tabs (%s)", type(exc).__name__)
+        return []
+    tabs = []
+    for target in (res or {}).get("result", {}).get("targetInfos", []) or []:
+        origin = _http_origin(target.get("url")) if target.get("type") == "page" else None
+        if origin:
+            tabs.append(origin)
+    return tabs
+
+
+def _focused_page(task_id: str, origins: str | tuple[str, ...], kind: str, error: str, *,
+                  any_single_tab: bool = False) -> _CheckedPage | dict[str, Any]:
+    """The tab a vault action runs on, or the refusal to return. On a CDP supervisor it is ONLY a tab
+    focused for ``origins`` (form probe with retry; then, for login/otp, a tab on ``origins`` without the
+    form; with ``any_single_tab`` the only open http(s) tab), confirmed by an origin read on the attached
+    session. Everything else (no tab, a raise, a CDP timeout, a navigation after the focus) is
+    ``focus_failed``, before any prompt, value resolution or secret-bearing eval. A plugin page backend,
+    and a task with no supervisor (no channel to fill on: every eval refuses), keep the current-page read."""
+    try:
+        supervisor = None if _page_backend(task_id) is not None else _ensure_supervisor(task_id)
+    except Exception:  # health: allow BLE001 -- treated as no supervisor
+        supervisor = None
+    if supervisor is None:
+        return _current_page_check(task_id) or _unreadable_page_refusal(task_id, error)
+    page = None
+    try:
+        page = _focus_bound_origin(task_id, origins, kind, supervisor=supervisor)
+        if page is None and kind in _PROBELESS_FALLBACK_KINDS and origins:
+            page = _focus_bound_origin(task_id, origins, kind, probe=False, retry=False, supervisor=supervisor)
+        if page is None and any_single_tab:
+            tabs = _http_tab_origins(supervisor)
+            if len(tabs) == 1:
+                page = _focus_bound_origin(task_id, tabs[0], kind, probe=False, retry=False, supervisor=supervisor)
+        if page is not None and not _focus_still_holds(task_id, page):
+            page = None
+    except Exception as exc:  # health: allow BLE001 -- any focus failure fails closed
+        logger.debug("vault: focus failed (%s)", type(exc).__name__)
+        page = None
+    if page is not None:
+        return page
+    unreadable = _unreadable_page_refusal(task_id, error)
+    if unreadable.get("error_type") == "engine_unsupported":
+        return unreadable  # the engine is the cause (Lightpanda): name it, not the tabs
+    return {"success": False, "error_type": "focus_failed", "error": error,
+            "candidates": sorted(set(_http_tab_origins(supervisor))), "cdp_endpoint": _cdp_endpoint(supervisor)}
 
 
 def _current_page_check(task_id: str) -> Optional[_CheckedPage]:
@@ -467,9 +575,10 @@ def _bound_page_origin(task_id: str, meta: Any, probe_kind: str) -> _CheckedPage
                          "the site they were saved for."}
     # One call over every saved origin, so the tab browser_exec drives wins on whichever of them it is on.
     origins = allowed[0] if len(allowed) == 1 else tuple(allowed)
-    page = _focus_bound_origin(task_id, origins, probe_kind) or _current_page_check(task_id)
-    if page is None:
-        return _unreadable_page_refusal(task_id, "Could not determine the current page origin. Navigate to the login page first.")
+    page = _focused_page(task_id, origins, probe_kind,
+                         f"No open tab on {', '.join(allowed)} holds the form. Navigate to the login page first.")
+    if isinstance(page, dict):
+        return page
     if page.origin not in allowed:
         return {"success": False, "error_type": "origin_mismatch",
                 "error": (f"Refused: current page origin ({page.origin}) does not match the vault item's bound "
@@ -580,11 +689,13 @@ def browser_vault_save_login(label: str = "", task_id: Optional[str] = None) -> 
     effective_task_id = task_id or "default"
     # The supervisor's default page session is whatever tab it attached to first (on Browser Use that is
     # the daemon's blank tab); the login form lives in the tab with a password field, so focus that one.
-    _focus_bound_origin(effective_task_id, "", "login")
-    origin = _current_page_origin(effective_task_id)
-    if not origin:
-        return json.dumps(_unreadable_page_refusal(
-            effective_task_id, "Open the site's login page first; the login is saved for that page's origin."))
+    # Fail closed before the prompt: a login is never saved against a chrome:// or about: page.
+    page = _focused_page(effective_task_id, "", "login",
+                         "Open the site's login page first; the login is saved for that page's origin.",
+                         any_single_tab=True)
+    if isinstance(page, dict):
+        return json.dumps(page)
+    origin = page.origin
     prompt = get_save_login_prompt_callback()
     if prompt is None or not can_prompt_here():
         return json.dumps({"success": False, "error_type": "prompt_unavailable",
@@ -658,15 +769,14 @@ def browser_vault_enter_code(handle: str = "", task_id: Optional[str] = None) ->
     if meta is not None:
         page = _bound_page_origin(effective_task_id, meta, "otp")
         if isinstance(page, dict):
-            if page.get("error_type") == "origin_mismatch":
+            if page.get("error_type") in ("origin_mismatch", "focus_failed"):
                 page["next"] = ("If this page asks for the code of a different account, call enter_code without a "
                                 "handle so the user is asked.")
             return json.dumps(page)
     else:
-        _focus_bound_origin(effective_task_id, "", "otp")
-        page = _current_page_check(effective_task_id)
-        if page is None:
-            return json.dumps(_unreadable_page_refusal(effective_task_id, "No page with a code field is open."))
+        page = _focused_page(effective_task_id, "", "otp", "No page with a code field is open.", any_single_tab=True)
+        if isinstance(page, dict):
+            return json.dumps(page)
     with _pinned_page_session(effective_task_id, page) as unpinned:
         if unpinned is not None:
             return json.dumps(unpinned)

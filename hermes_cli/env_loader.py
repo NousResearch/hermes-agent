@@ -403,7 +403,9 @@ def _record_hydrated_sources(home: Path, home_key: str, report, local_env: dict,
             return _STALE
         _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
         _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = _applied_over_dotenv(report, values)
-        if all(src.result.ok for src in report.sources):
+        # A warning-only command helper result is ok=True, so the all-ok check alone would latch it and
+        # defeat the process-global retry exemption (#166299).
+        if all(src.result.ok for src in report.sources) and _should_latch(report):
             _APPLIED_HOMES.add(home_key)
     from agent.redact_secret_sources import publish_secret_source_values
 
@@ -1441,8 +1443,10 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     # The command helper answering ok with nothing that parses as a KEY=VALUE map is a misconfiguration
     # the user can fix in-process: leave that home unmarked so the fix applies without a restart
     # (#166299). Only the command source's case is exempt; an ok source whose warnings are failed reads
-    # (1Password, Bitwarden) still latches. Marking AFTER the attempt keeps the earlier failure paths retryable.
-    if report.applied_any or not any(_command_helper_returned_no_map(src) for src in report.sources):
+    # (1Password, Bitwarden) still latches. A successful other source in the same report must not latch
+    # it either, or fixing the helper would still be skipped until restart. Marking AFTER the attempt
+    # keeps the earlier failure paths retryable.
+    if _should_latch(report):
         _APPLIED_HOMES.add(home_key)
 
     if report.applied_any:
@@ -1482,6 +1486,16 @@ def _command_helper_returned_no_map(src) -> bool:
         and not src.applied
         and any("not a KEY=VALUE map" in warning for warning in src.result.warnings)
     )
+
+
+def _should_latch(report) -> bool:
+    """Whether a finished report with sources may mark its home applied (not left retryable for #166299).
+
+    Independent of whether another source in the same mixed report applied a secret: the command helper's
+    empty-map warning is a misconfiguration the user can fix in-process, so the home must stay unlatched
+    until the helper produces a map.
+    """
+    return not any(_command_helper_returned_no_map(src) for src in report.sources)
 
 
 def _print_secret_source_report(report, cfg: dict, home_key: str) -> None:

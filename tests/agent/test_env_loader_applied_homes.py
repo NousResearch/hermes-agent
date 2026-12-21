@@ -276,3 +276,80 @@ def test_an_ok_source_with_failed_reads_still_latches_the_home(tmp_path, monkeyp
 
     assert calls["n"] == 1
     assert hermes_home_key(home) in env_loader._APPLIED_HOMES
+
+
+def test_mixed_report_with_applied_source_and_command_empty_map_stays_retryable(tmp_path, monkeypatch):
+    """F4: another source applying a secret in the same pass must not latch a home whose command
+    helper answered with no map, or fixing the helper in-process still does nothing."""
+    import os
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    secret_file = tmp_path / "secret.env"
+    secret_file.write_text("MIXED_COMMAND_TOKEN is not a KEY=VALUE map yet\n")
+    helper = tmp_path / "helper.sh"
+    helper.write_text(f"#!/bin/sh\ncat {secret_file}\n")
+    helper.chmod(0o755)
+    (home / "config.yaml").write_text(
+        "secrets:\n"
+        "  command:\n"
+        "    enabled: true\n"
+        f"    command: {helper}\n"
+        "  onepassword:\n"
+        "    enabled: true\n"
+        "    env:\n"
+        "      MIXED_ONEPASSWORD_KEY: 'op://Private/Mixed/credential'\n"
+    )
+    import agent.secret_sources.onepassword as op_module
+
+    monkeypatch.setattr(op_module, "find_op", lambda *_a, **_kw: Path("/fake/op"))
+    monkeypatch.setattr(
+        op_module,
+        "fetch_onepassword_secrets",
+        lambda **_kw: ({"MIXED_ONEPASSWORD_KEY": "from-op"}, []),
+    )
+    monkeypatch.delenv("MIXED_ONEPASSWORD_KEY", raising=False)
+    monkeypatch.delenv("MIXED_COMMAND_TOKEN", raising=False)
+
+    from agent.secret_sources import registry
+    registry._reset_registry_for_tests()
+
+    env_loader._apply_external_secret_sources(home)
+    key = hermes_home_key(home)
+    assert os.environ["MIXED_ONEPASSWORD_KEY"] == "from-op"
+    assert key not in env_loader._APPLIED_HOMES
+
+    secret_file.write_text("MIXED_COMMAND_TOKEN=fixed-in-process\n")
+    env_loader._apply_external_secret_sources(home)
+    assert os.environ["MIXED_COMMAND_TOKEN"] == "fixed-in-process"
+    assert key in env_loader._APPLIED_HOMES
+    monkeypatch.delenv("MIXED_ONEPASSWORD_KEY", raising=False)
+    monkeypatch.delenv("MIXED_COMMAND_TOKEN", raising=False)
+
+
+def test_hydration_keeps_command_empty_map_retryable(tmp_path):
+    """F5: hydrate_profile_secret_sources must not latch a warning-only ok command report either."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    secret_file = tmp_path / "secret.env"
+    secret_file.write_text("HYDRATE_TOKEN is not a KEY=VALUE map yet\n")
+    helper = tmp_path / "helper.sh"
+    helper.write_text(f"#!/bin/sh\ncat {secret_file}\n")
+    helper.chmod(0o755)
+    (home / "config.yaml").write_text(
+        "secrets:\n"
+        "  command:\n"
+        "    enabled: true\n"
+        f"    command: {helper}\n"
+    )
+
+    from agent.secret_sources import registry
+    registry._reset_registry_for_tests()
+
+    assert env_loader.hydrate_profile_secret_sources(home) == {}
+    key = hermes_home_key(home)
+    assert key not in env_loader._APPLIED_HOMES
+
+    secret_file.write_text("HYDRATE_TOKEN=fixed-value\n")
+    assert env_loader.hydrate_profile_secret_sources(home) == {"HYDRATE_TOKEN": "fixed-value"}
+    assert key in env_loader._APPLIED_HOMES

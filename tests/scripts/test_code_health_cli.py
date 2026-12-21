@@ -466,6 +466,14 @@ def test_changed_scope_judges_changed_files_and_reruns_a_guard_whose_code_change
     proc = _check(repo, *only)
     assert proc.returncode == 1 and "agent/old.py" in proc.stdout, proc.stdout + proc.stderr
 
+    # A renamed-away scan root (batch_runner.py) is only caught by the whole-tree run.
+    from scripts.code_health import scope
+    moved = scope.full_guard_triggers(["batch_runner.py", "batch_runner_v2.py"], ["batch_runner_v2.py"],
+                                      ["batch_runner_v2.py"])
+    assert moved["config-readers"] and moved["config-writers"], moved
+    edited = scope.full_guard_triggers(["agent/new.py"], ["agent/new.py"], ["agent/new.py"])
+    assert not edited["config-readers"] and not edited["config-writers"], edited
+
 
 # --- F21: profile regex rules see executable code, not prose -----------------------------------
 

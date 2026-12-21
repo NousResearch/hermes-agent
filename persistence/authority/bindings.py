@@ -258,8 +258,12 @@ class ApiBinding:
 class SessionBindingRepository(Protocol):
     """Local creation receipts, API bindings and the lineage reads (module docstring); the runtime check is an assembly diagnostic only, never contract coverage."""
 
-    def reserve(self, *, epoch: int, binding: NewSessionBinding, client_request: Mapping[str, JsonValue] | None = None, owner: OwnerRule | None) -> ReservedBinding:
+    def reserve(self, *, epoch: int, binding: NewSessionBinding, client_request: Mapping[str, JsonValue] | None = None, owner: OwnerRule | None,
+                hidden: bool = False) -> ReservedBinding:
         """Reserve the row, the route and the receipt in one write.
+
+        ``hidden``: the row this call inserts is born hidden (``sessions.hidden``), in the same write. Row state only,
+        never part of the receipt or the request, so a replay is judged exactly as before and an existing row is untouched.
 
         Before the write: ``client_request`` None while ``policy['client_env_json']`` is set is ``invalid_params``; the receipt is encoded (an unencodable one is ``invalid_params``). In the write, in order: epoch; a stored receipt replays when profile, principal, request, session and route are equal and the request is the same create retry (``request_json`` as the client sent it and ``client_request``'s ``client_env`` under the frozen rules), else ``invalid_params`` (an undecodable stored receipt is ``storage_unavailable``); a retired id is ``not_found``; an existing row is ``storage_unavailable`` (not on the legacy arm); the route held in the routing index is ``admission_conflict``; the legacy arm binds the old row (``legacy_session_id`` must equal the id, the row must be unrouted legacy history of this profile (a local surface's, or a client app's under ``owner``) whose stamp the principal owns under ``owner``, not imported by another owner, without a compression child, idle, without a live turn lease, not yet bound; a client app's row is relabelled ``desktop``); then the row (inserted if absent, ``created_source`` stamped), the routing entry and the receipt. ``created`` is True only when this call inserted the receipt.
         """

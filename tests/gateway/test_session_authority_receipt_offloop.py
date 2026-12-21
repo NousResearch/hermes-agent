@@ -9,8 +9,10 @@ must fail here."""
 import asyncio
 import threading
 import types
+from concurrent.futures import ThreadPoolExecutor
 
 from gateway.session_authority import SessionAuthority
+from persistence.core.aio import AwaitableStore
 
 
 def test_receipt_reads_the_admission_off_the_event_loop(monkeypatch):
@@ -22,10 +24,12 @@ def test_receipt_reads_the_admission_off_the_event_loop(monkeypatch):
             seen['admission_id'] = admission_id
             return {'target_session_id': 's1', 'principal_id': 'p1', 'status': 'terminal'}
 
+    persistence = types.SimpleNamespace(admissions=_Admissions(), executor=ThreadPoolExecutor(max_workers=1))
+    persistence.aio = AwaitableStore(persistence)
     authority = types.SimpleNamespace(
         authorize=lambda *args: None,
-        persistence=types.SimpleNamespace(admissions=_Admissions()),
-        sessions={'s1': types.SimpleNamespace(settling={},
+        persistence=persistence,
+        sessions={'s1': types.SimpleNamespace(settling={}, shown={},
                                               event_stream=types.SimpleNamespace(lock=threading.Lock()))},
         _receipt=lambda row: row)
     # Patch the bindings the method body reads, keeping the test about thread affinity.
@@ -33,10 +37,13 @@ def test_receipt_reads_the_admission_off_the_event_loop(monkeypatch):
     actor = types.SimpleNamespace(subject='p1', capabilities={'session:submit', 'session:control'})
     ref = types.SimpleNamespace(session_id='s1')
 
-    receipt = asyncio.run(SessionAuthority.receipt(authority, actor, ref, 'adm-1'))
+    try:
+        receipt = asyncio.run(SessionAuthority.receipt(authority, actor, ref, 'adm-1'))
+    finally:
+        persistence.executor.shutdown(wait=True)
 
     assert receipt['status'] == 'terminal'
     assert seen['admission_id'] == 'adm-1'
-    # asyncio.run drives the coroutine on THIS thread, so a to_thread read lands on a
+    # asyncio.run drives the coroutine on THIS thread, so an off-loop read lands on a
     # different ident; a synchronous read (the stall) would record this thread's ident.
     assert seen['thread'] != threading.get_ident()

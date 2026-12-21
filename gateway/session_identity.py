@@ -30,6 +30,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _IDENTITY_ATTR = "_identity"
+# Platforms whose "dm" chat is not one person's: an ntfy topic, a Raft channel, an A2A context
+# anyone holding the peer token can join. A reply there is published, not delivered.
+BROADCAST_DM_PLATFORMS = frozenset({"ntfy", "raft", "a2a"})
 # Wire-invisible provenance copied alongside the identity when a source is duplicated.
 _PROVENANCE_ATTRS = ("_transport_adapter_ref", "_authorization_profile_home", _IDENTITY_ATTR)
 
@@ -91,6 +94,17 @@ def identity_of(source: Any) -> Optional[RoutingIdentity]:
     """The identity pinned on *source* by :func:`resolve_identity`, if any."""
     identity = getattr(source, _IDENTITY_ATTR, None)
     return identity if isinstance(identity, RoutingIdentity) else None
+
+
+def receiving_bridge_home(source: Any) -> Optional[Path]:
+    """Home of the profile whose bot RECEIVED *source* under multiplexing (its authorization home), else
+    None. Stores that bot keeps (WhatsApp ``lid-mapping`` files) are read there, not in the routed runtime's
+    home, so intake and the routed turn derive the same keys."""
+    identity = identity_of(source)
+    if identity is not None:
+        return identity.authorization_home if identity.multiplexed else None
+    stamped = getattr(source, "_authorization_profile_home", None)
+    return Path(stamped) if stamped is not None else None
 
 
 def clear_identity(source: Any) -> None:

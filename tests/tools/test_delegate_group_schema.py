@@ -3,14 +3,14 @@
 import json
 from dataclasses import fields
 
-from tools.delegate_tool import DELEGATE_TASK_SCHEMA, _strip_model_hidden_task_fields
-from tools.delegate_tool_dispatch import _Batch, _units_of
+from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA, _strip_model_hidden_task_fields
+from agent.subagents.batch import _Batch, _units_of
 from tools.delegate_tool_tasks import _normalize_task_list
 from tools.registry import registry
 
 
 def test_group_schema_tracks_delivery_policy_without_mutating_previous_definitions(monkeypatch):
-    from tools import delegate_tool_config
+    from agent.subagents import config as delegate_tool_config
 
     original = json.dumps(DELEGATE_TASK_SCHEMA)
     snapshots = []
@@ -32,8 +32,8 @@ def test_group_schema_tracks_delivery_policy_without_mutating_previous_definitio
 
 def test_joined_variant_asks_for_no_delivery_group(monkeypatch):
     # One-shot and inline-gateway sessions join every task in the call, so a group would change nothing there.
-    from tools import delegate_tool_config
-    from tools.delegate_tool import oneshot_delegate_function
+    from agent.subagents import config as delegate_tool_config
+    from tools.delegate_task_tool import oneshot_delegate_function
 
     monkeypatch.setattr(delegate_tool_config, "_load_config", lambda: {"independent_completions": True})
     joined = oneshot_delegate_function(registry.get_definitions({"delegate_task"})[0]["function"])
@@ -42,8 +42,21 @@ def test_joined_variant_asks_for_no_delivery_group(monkeypatch):
     assert "group" not in joined["description"]
 
 
+def test_tasks_schema_states_the_limit_the_handler_enforces(monkeypatch):
+    from agent.subagents import config as delegate_tool_config
+
+    monkeypatch.setattr(delegate_tool_config, "_load_config", lambda: {"max_concurrent_children": 4})
+    tasks_schema = registry.get_definitions({"delegate_task"})[0]["function"]["parameters"]["properties"]["tasks"]
+    assert tasks_schema.get("maxItems") == 4
+
+    five = [{"goal": f"Review module {n}"} for n in range(5)]
+    normalized, error = _normalize_task_list(
+        None, None, five, None, "leaf", delegate_tool_config._get_max_concurrent_children())
+    assert normalized is None and "max_concurrent_children is 4" in (error or "")
+
+
 def test_legacy_group_replay_remains_accepted_and_delivery_policy_controls_units(monkeypatch):
-    from tools import delegate_tool_config
+    from agent.subagents import config as delegate_tool_config
 
     tasks = [{"goal": "Review first module", "group": "join"}, {"goal": "Review second module", "group": "join"}, {"goal": "Review third module"}]
     assert _strip_model_hidden_task_fields(tasks) is tasks

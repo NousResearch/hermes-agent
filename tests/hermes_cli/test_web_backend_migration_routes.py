@@ -54,6 +54,9 @@ class FakeHost(SystemHost):
     def unit_props(self, unit, scope):
         return {"UnitFileState": "enabled", "ActiveState": "active", "ControlGroup": f"/fake/{unit}"}
 
+    def unit_environment(self, unit, scope):  # not the host's systemctl: macOS has none
+        return {}, None
+
     def process_env(self, pid):
         return {"HERMES_DASHBOARD_BASIC_AUTH_USERNAME": "spike", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD": _PASSWORD}
 
@@ -205,7 +208,8 @@ def test_apply_maps_the_contract_flags_and_refuses_unknown_or_blocked(home, spaw
     assert r.json()["ok"] is True and r.json()["old_address"] == "0.0.0.0:9119"
     # ``-p``: a sticky ``hermes profile use`` choice must not re-home the run away from this home.
     assert spawned[-1]["argv"] == ["-p", "default", "gateway", "migrate", "--backends", "--apply", "--yes", "--detach",
-                                   "--json", "--address", "0.0.0.0:9119", "--force-interrupt"]
+                                   "--json", "--expect", client.get("/api/gateway/migrate/backends/plan").json()["plan"]["expect_token"],
+                                   "--force-interrupt"]
     assert spawned[-1]["name"] == "gateway-migrate-backends"
     assert spawned[-1]["env"] == {"HERMES_HOME": str(home)}
 
@@ -215,6 +219,23 @@ def test_apply_maps_the_contract_flags_and_refuses_unknown_or_blocked(home, spaw
     assert blocked.status_code == 409 and blocked.json()["error"] == "blocked"
     assert any("--force-interrupt" in b for b in blocked.json()["blockers"])
     assert len(spawned) == n
+
+
+@pytest.mark.parametrize("action, failure", [("apply", OSError), ("restore", RuntimeError)])
+def test_spawn_failure_omits_launcher_details(home, monkeypatch, action, failure):
+    if action == "restore":
+        engine.write_manifest(home, _manifest("done", started_at=1.0))
+
+    def fail_launch(argv, target):
+        raise failure("private launcher diagnostic")
+
+    monkeypatch.setattr(routes, "_launch", fail_launch)
+    response = _client(home, monkeypatch).post(f"/api/gateway/migrate/backends/{action}")
+    assert response.status_code == 500
+    body = response.json()
+    assert body["ok"] is False and body["error"] == "spawn_failed"
+    assert ("move" if action == "apply" else "undo") in body["message"]
+    assert "private launcher diagnostic" not in response.text
 
 
 def test_no_secret_value_in_any_response(home, spawned, monkeypatch):
@@ -291,6 +312,7 @@ def test_a_named_profile_is_planned_moved_and_followed_in_its_own_home(home, wor
     plan = client.get("/api/gateway/migrate/backends/plan", params={"profile": "work"})
     assert plan.status_code == 200, plan.text
     assert plan.json()["profile"] == "work" and plan.json()["run"]["state"] == "none"
+    assert plan.json()["commands"]["webapp"] == "hermes -p work webapp"  # the standard root: no pin
 
     started = client.post("/api/gateway/migrate/backends/apply", params={"profile": "work"}, json={})
     assert started.status_code == 200, started.text
@@ -393,6 +415,7 @@ def test_refusals_name_the_profile_in_the_commands_they_offer(home, work, spawne
     r = client.post("/api/gateway/migrate/backends/restore", params={"profile": "work"})
     assert r.status_code == 409 and r.json()["error"] == "already_running"
     assert r.json()["status_command"] == "hermes -p work gateway migrate --backends --status"
+    assert r.json()["status_command"] in r.json()["detail"]
     assert spawned == []
 
 
@@ -516,7 +539,22 @@ def test_a_confirmed_move_never_moves_another_backend_than_the_one_shown(home, s
     same = client.post("/api/gateway/migrate/backends/apply", json={"address": address, "expect": token})
     assert same.status_code == 200, same.text
     # The background run checks the same token again under the run lock.
-    assert spawned[-1]["argv"][-4:] == ["--address", "0.0.0.0:9119", "--expect", token]
+    assert spawned[-1]["argv"][-2:] == ["--expect", token]
+    assert "--address" not in spawned[-1]["argv"]
+
+
+def test_legacy_fields_only_assert_the_single_destination(home, spawned, monkeypatch):
+    client = _client(home, monkeypatch)
+    base = "/api/gateway/migrate/backends/"
+    for send in (lambda data: client.get(base + "plan", params=data),
+                 lambda data: client.post(base + "apply", json=data)):
+        refusal = send({"keep_webapp_address": True})
+        assert refusal.status_code == 400 and "keep_webapp_address" in refusal.json()["detail"]
+        changed = send({"address": "0.0.0.0:9120"})
+        assert changed.status_code == 409 and changed.json()["error"] == "plan_changed"
+        assert changed.json()["plan"]["old_address"] == "0.0.0.0:9119"
+        assert send({"address": "bad"}).status_code == 400
+    assert not spawned
 
 
 def test_a_redacted_name_never_turns_a_confirmation_into_plan_changed(home, spawned, monkeypatch):
@@ -575,10 +613,11 @@ def test_a_launch_for_one_profile_never_blocks_another_but_blocks_its_own(home, 
         "work", client.post("/api/gateway/migrate/backends/apply", params={"profile": "work"}, json={})))
     first.start()
     try:
-        wait_until(lambda: len(spawned) == 1, timeout=30, what="work's launcher")
+        wait_until(lambda: routes._launcher_busy(work), timeout=30, what="work's launcher")
         again = client.post("/api/gateway/migrate/backends/apply", params={"profile": "work"}, json={})
         assert (again.status_code, again.json()["error"]) == (409, "already_running")
         assert "hermes -p work" in again.json()["status_command"]
+        assert again.json()["status_command"] in again.json()["detail"]
         other = client.post("/api/gateway/migrate/backends/apply", params={"profile": "default"}, json={})
         assert other.status_code == 200, other.text  # another home: no false "already starting"
     finally:
@@ -675,7 +714,8 @@ def test_commands_carry_the_engines_root_pin_for_a_profile_outside_the_standard_
     plan = client.get("/api/gateway/migrate/backends/plan?profile=work").json()
     status = client.get("/api/gateway/migrate/backends/status?profile=work").json()
     want = {"status": f"{pinned} gateway migrate --backends --status",
-            "restore": f"{pinned} gateway migrate --backends --restore"}
+            "restore": f"{pinned} gateway migrate --backends --restore",
+            "webapp": f"{pinned} webapp"}
     assert plan["commands"] == want and status["commands"] == want
     r = client.post("/api/gateway/migrate/backends/apply?profile=work", json={})
     assert r.json()["status_command"] == want["status"]
@@ -1063,3 +1103,46 @@ def test_a_detach_refused_for_a_non_file_config_backend_answers_with_the_engines
     assert len(spawned) == 1 and "--detach" in spawned[0]
     assert not list(home.rglob("detached-refused.json"))
     assert client.get("/api/gateway/migrate/backends/status").json()["state"] == "none"
+
+
+_CLOUD = "This agent is run by Hermes Cloud, whose Portal uses its dashboard, so it is not moved to the gateway here."
+
+
+@pytest.mark.parametrize("stamp", ["nous_cloud", " NOUS_CLOUD "])
+def test_a_hermes_cloud_agent_is_not_moved_from_the_dashboard(home, spawned, monkeypatch, stamp):
+    """The card's plan lists the backend as one that is not moved here (one sentence, no step, so no Move
+    action), and a request to move it anyway is answered with the same sentence and starts no run."""
+    monkeypatch.setenv("HERMES_HOSTING", stamp)
+    client = _client(home, monkeypatch)
+
+    shown = client.get("/api/gateway/migrate/backends/plan")
+    assert shown.status_code == 200, shown.text
+    plan = shown.json()["plan"]
+    assert shown.json()["exit_code"] == engine.EXIT_UNSUPPORTED and plan["found"] is True
+    assert [(u["instructions"], u["steps"]) for u in plan["unsupported"]] == [(_CLOUD, [])]
+    assert plan["blockers"] == [] and plan["steps"] == [] and "Steps" not in "\n".join(plan["text"])
+
+    for body in ({}, {"force_interrupt": True}):
+        answer = client.post("/api/gateway/migrate/backends/apply", json=body)
+        assert answer.status_code == 409 and answer.json()["error"] == "unsupported", answer.text
+        assert [(u["instructions"], u["steps"]) for u in answer.json()["unsupported"]] == [(_CLOUD, [])]
+    assert spawned == []
+
+
+@pytest.mark.parametrize("stamp", ["self_hosted", "", None])
+def test_any_other_installs_dashboard_plan_is_the_same_as_before(home, spawned, monkeypatch, stamp):
+    monkeypatch.delenv("HERMES_HOSTING", raising=False)
+    reference = _client(home, monkeypatch).get("/api/gateway/migrate/backends/plan").json()["plan"]
+    if stamp is not None:
+        monkeypatch.setenv("HERMES_HOSTING", stamp)
+    plan = _client(home, monkeypatch).get("/api/gateway/migrate/backends/plan").json()["plan"]
+    assert plan == reference and plan["unsupported"] == [] and _CLOUD not in json.dumps(plan)
+
+
+def test_a_hermes_cloud_agents_undo_and_status_routes_are_untouched(home, spawned, monkeypatch):
+    engine.write_manifest(home, _manifest("done"))
+    monkeypatch.setenv("HERMES_HOSTING", "nous_cloud")
+    client = _client(home, monkeypatch)
+    assert client.get("/api/gateway/migrate/backends/status").json()["state"] == "done"
+    undo = client.post("/api/gateway/migrate/backends/restore")
+    assert undo.status_code == 200 and len(spawned) == 1, undo.text

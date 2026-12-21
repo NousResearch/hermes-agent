@@ -4,19 +4,35 @@ import json
 from dataclasses import asdict
 
 from tools.registry import tool_error
+from tools.connectors.data_use import record_data_use
+from tools.connectors.dispatch_facts import record_untrusted
+from tools.connectors.effects import account_report_order, remember_account
 from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
-from tools.connectors.gateway.merge import assemble_results, fill_remote_failure, partition_calls
+from tools.connectors.gateway.merge import ACCOUNT_UNREPORTED, assemble_results, fill_remote_failure, partition_calls
 
 
-def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id=None):
-    from tools.connectors.data_use import record_data_use
+def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id=None, approved=None):
+    """``approved`` (an :class:`~tools.connectors.effects.ApprovalSnapshot`) is re-checked before every
+    execute transmission, after its files are staged: an account change recorded meanwhile (including
+    one a literal-name miss reported) stops the call from being sent."""
     from tools.connectors.gateway.bridge import run_remote
 
     partition = partition_calls([{"name": name, "arguments": arguments}])
+    order = account_report_order()  # taken before anything is sent: a newer dispatch's report outranks it
     entries = run_remote(partition.remote, tool_call_id, availability=None, client_factory=None, turn_id=turn_id,
-                         task_id=task_id)
+                         task_id=task_id, before_send=approved.account_refusal if approved is not None else None,
+                         report_refusal=approved.report_refusal if approved is not None else None,
+                         observe=lambda miss: remember_account(name, arguments, miss.get("account"), order))
     entry = entries[0]
     record_data_use(entry.get("data_use") or ())
+    if entry.get("untrusted"):
+        record_untrusted(name)
+    # A call no gateway answer spoke for (``ACCOUNT_UNREPORTED``: no HTTP response to its send or its
+    # preparation, refused on this computer before any, or refused before sending) says nothing about the
+    # account: it neither confirms nor drops the record a pending card names, nor moves its watermark.
+    # Every answered failure, including a refused sign-in, still drops it: no identity is kept on doubt.
+    if not entry.get(ACCOUNT_UNREPORTED):
+        remember_account(name, arguments, entry.get("account"), order)
     return json.dumps({key: value for key, value in entry.items() if key in {"response", "error", "account"}},
                       ensure_ascii=False)
 
@@ -25,15 +41,15 @@ def dispatch_connector_batch(calls, ids, *, user_task, enabled_tools,
                              middleware_trace, enabled_toolsets, disabled_toolsets):
     from dataclasses import replace
 
-    from model_tools import handle_function_call, suppress_post_tool_call_hook
-    from tools.interrupt import is_interrupted
+    from tools.calls import handle_function_call, suppress_post_tool_call_hook
+    from tools.context import is_interrupted
 
     if len(calls) > MAX_CALLS_PER_DISPATCH:
         return tool_error(f"too many calls: {len(calls)} > max {MAX_CALLS_PER_DISPATCH}. "
                           "Retry with fewer calls per batch.")
     partition = partition_calls(calls)
     if partition.local:
-        from tools.tool_search_validation import local_batch_error
+        from tools.deferral import local_batch_error
         return tool_error(local_batch_error(calls))
     entries = list(partition.errors)
     for offset, plan in enumerate(partition.remote):

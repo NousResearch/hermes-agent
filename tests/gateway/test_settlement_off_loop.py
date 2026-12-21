@@ -51,3 +51,32 @@ async def test_settlement_write_leaves_the_loop_free_and_publishes_in_order(tmp_
         await asyncio.sleep(0)
     assert served_during_write == [True], 'the settlement write blocked the owner loop'
     assert events[-3:] == [('message.complete', None), ('session.info', False), ('waiter', 'terminal')], events
+
+
+@pytest.mark.asyncio
+async def test_a_result_with_lone_surrogates_settles_and_the_fifo_moves_on(tmp_path, monkeypatch):
+    """#144413: tool output decoded with ``surrogateescape`` (or a provider's split emoji) rides the
+    captured result into the settlement write; SQLite refused it, the turn went ``unknown`` and
+    paused every message queued behind it."""
+    from persistence.sqlite.conversation._store.terminal import RESULT_PREFIX, load_result
+    from tests.fixtures.storage_holder import raw_holder
+    db, authority = _authority(tmp_path, monkeypatch)
+    monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+
+    async def execute(owner, ref, row):
+        owner.pending_results[row['admission_id']] = {'result': {
+            'final_response': 'done', 'tool_output': 'Umlaut \udcc3 and \ud83c\udfae'}, 'usage': {}}
+        return 'done'
+    monkeypatch.setattr('gateway.session_finite.execute_finite_admission', execute)
+
+    with db:
+        first = await authority.submit(ACTOR, Submission('work', REF, {'text': 'work'}, 'queue'))
+        follower = await authority.submit(ACTOR, Submission('next', REF, {'text': 'next'}, 'queue'))
+        await asyncio.wait_for(authority._drain(REF), 5)
+        admissions = authority.persistence.admissions
+        settled = admissions.get(admission_id=first.admission_id)
+        assert (settled.status, settled.outcome) == ('terminal', 'completed')
+        assert admissions.get(admission_id=follower.admission_id).status == 'terminal'
+        raw = raw_holder(authority.persistence)._conn.execute(
+            'SELECT value FROM state_meta WHERE key=?', (RESULT_PREFIX + first.admission_id,)).fetchone()[0]
+        assert load_result(raw)['result']['tool_output'] == 'Umlaut \ufffd and \U0001f3ae'

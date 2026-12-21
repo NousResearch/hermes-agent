@@ -130,6 +130,45 @@ REQUIRED_NAMES: dict[str, str] = {
     "hermes_state_common": "module",  # v0.22.7..v0.23.1: the updater reads its text, see REQUIRED_TEXT
     "model_tools": "module",  # v0.22.7..v0.23.0: fresh-process import, hermes_cli/update_cmd_validation.py:10
     "run_agent": "module",  # v0.22.7..v0.23.0: fresh-process import, hermes_cli/update_cmd_validation.py:10
+    # A process that outlives the update and ran no command before it imports this lazily on its next
+    # terminal call. On v0.21.6..v0.23.1 utils is one file, so this file cannot reach utils.text there.
+    "tools.ansi_strip": "module",  # v0.21.6..v0.23.5: tools/terminal_tool_result.py:247@v0.23.5
+    # A process that outlives the update imports these lazily on its next turn, message, tool call or human
+    # prompt. tools.approval and tools.clarify_gateway are also on the published plugin API.
+    "tools.approval": "module",  # v0.21.6..v0.23.5: gateway/run_turn_runner.py:1081@v0.23.5; plugins: hermes_cli/data/plugin_api.json:157
+    "tools.approval_context": "module",  # v0.21.6..v0.23.5: model_tools.py:846@v0.23.5
+    "tools.approval_notify_lease": "module",  # v0.23.2..v0.23.5: tools/approval.py:685@v0.23.5
+    "tools.approval_wrappers": "module",  # v0.23.2..v0.23.5: tools/approval_detection.py:441@v0.23.5
+    "tools.approval_yolo": "module",  # v0.21.6..v0.23.5: gateway/run_turn_prepare.py:785@v0.23.5
+    "tools.clarify_gateway": "module",  # v0.21.6..v0.23.5: gateway/run_inbound.py:385@v0.23.5; plugins: hermes_cli/data/plugin_api.json:166
+    "tools.human_input_hooks": "module",  # v0.21.6..v0.23.5: tools/clarify_tool.py:124@v0.23.5
+    "tools.self_repo_guard": "module",  # v0.21.6..v0.23.5: tools/terminal_tool_guards.py:670@v0.23.5
+    "tools.slash_confirm": "module",  # v0.21.6..v0.23.5: gateway/run_inbound.py:275@v0.23.5
+    "tools.write_approval": "module",  # v0.21.6..v0.23.5: tools/memory_tool.py:88@v0.23.5
+    # A process that outlives the update reaches these lazily: the Bot Desktop on its next tool call or
+    # prompt build, the roster on its next session, the rest on its first message_agent call (the old
+    # tools/bot_mode_dm.py imports its siblings inside functions) or the hourly gateway housekeeping.
+    # A process that loaded tools.bot_desktop before the update looks its other children up in the old
+    # folder (its finder has no key for them): status, start, thumbnail, install and the viewer route.
+    "tools.bot_delivery_status": "module",  # v0.23.3..v0.23.5: gateway/session_teammate_waits.py:24@v0.23.5
+    "tools.bot_desktop": "package",  # v0.21.6..v0.23.5: hermes_cli/profiles.py:1639@v0.23.5
+    "tools.bot_desktop.browser": "module",  # v0.21.6..v0.23.5: tools/bot_desktop/runtime.py:618@v0.23.5
+    "tools.bot_desktop.idle_watch": "module",  # v0.22.6..v0.23.5: tools/bot_desktop/runtime.py:791@v0.23.5
+    "tools.bot_desktop.install": "module",  # v0.21.6..v0.23.5: tui_gateway/methods_display.py:196@v0.23.5
+    "tools.bot_desktop.lease": "module",  # v0.21.6..v0.23.5: hermes_cli/subcommands/computer_use_screen.py:13@v0.23.5
+    "tools.bot_desktop.placement": "module",  # v0.21.6..v0.23.5: tools/computer_use/cua_backend.py:166@v0.23.5
+    "tools.bot_desktop.resources": "module",  # v0.21.6..v0.23.5: tools/bot_desktop/runtime.py:753@v0.23.5
+    "tools.bot_desktop.rfb_filter": "module",  # v0.21.6..v0.23.5: hermes_cli/web_routers/display.py:146@v0.23.5
+    "tools.bot_desktop.runtime": "module",  # v0.21.6..v0.23.5: tools/environments/local.py:905@v0.23.5
+    "tools.bot_desktop.sandbox_host": "module",  # v0.21.6..v0.23.5: tools/bot_desktop/runtime.py:338@v0.23.5
+    "tools.bot_desktop.thumbnail": "module",  # v0.21.6..v0.23.5: tui_gateway/methods_display.py:72@v0.23.5
+    "tools.bot_failure_reasons": "module",  # v0.21.6..v0.23.5: gateway/hosted_room_discussion.py:221@v0.23.5
+    "tools.bot_live_delivery": "module",  # v0.21.6..v0.23.5: tools/bot_mode_dm.py:568@v0.23.5
+    "tools.bot_mode_dm_chain": "module",  # v0.23.0..v0.23.5: tools/bot_mode_dm.py:303@v0.23.5
+    "tools.bot_mode_dm_coordination": "module",  # v0.23.0..v0.23.5: tools/bot_mode_dm.py:293@v0.23.5
+    "tools.bot_mode_dm_outcome": "module",  # v0.23.0..v0.23.5: tools/bot_mode_dm.py:678@v0.23.5
+    "tools.bot_mode_probe": "module",  # v0.21.6..v0.23.5: agent/system_prompt.py:365@v0.23.5
+    "tools.bot_relay": "module",  # v0.21.6..v0.23.5: gateway/run_housekeeping_disk.py:28@v0.23.5
     # A process that outlives the update runs its old per-turn browser cleanup, which imports these lazily.
     "tools.browser_session": "module",  # v0.22.7..v0.23.5: tools/browser_session_lifecycle.py:27@v0.23.5
     "tools.browser_session_cloud": "module",  # v0.22.7..v0.23.5: agent/chat_completion_helpers.py:2274@v0.23.5
@@ -138,16 +177,52 @@ REQUIRED_NAMES: dict[str, str] = {
     # A process that outlives the update and built no agent before it (an editor's idle ACP server)
     # imports this lazily when it builds its next agent.
     "tools.checkpoint_manager": "module",  # v0.21.6..v0.23.2: agent/agent_init.py:1090@v0.23.2
+    # A session that outlives the update imports these lazily from code it has loaded: the gateway on its next
+    # turn, inbound media and process notice; an agent on its next terminal command, sudo prompt or PTY process.
+    "tools.credential_files": "module",  # v0.21.6..v0.23.5: gateway/run_inbound_media.py:31@v0.23.5
+    # A TUI or CLI process that outlives the update imports this lazily on its next compression.
+    "tools.daemon_pool": "module",  # v0.21.6..v0.23.5: agent/conversation_compression.py:711@v0.23.5
     "tools.env_passthrough": "module",  # v0.22.7..v0.23.0: tools/environments/local.py:322@v0.23.0
     "tools.environments": "module",  # v0.22.7..v0.23.0: tools/environments/local_pythonpath.py:24@v0.23.0
+    "tools.environments.base": "module",  # plugins: hermes_cli/data/plugin_api.json:147
     "tools.environments.local": "module",  # v0.21.6..v0.23.0: hermes_cli/update_cmd_posix_pause.py:527@v0.23.0
+    # An agent process that outlives the update imports this lazily on its next terminal command.
+    "tools.environments.sudo_password_note": "module",  # v0.23.2..v0.23.5: tools/environments/base.py:902@v0.23.5
+    "tools.file_tools_paths": "module",  # v0.21.6..v0.23.5: agent/display.py:684@v0.23.5
+    # A TUI, CLI or ACP process that outlives the update and built no agent before it has these callers
+    # loaded: it imports the first when it builds a system prompt, the second when it compresses.
+    "tools.hosted_tool_policy": "module",  # v0.23.2..v0.23.5: agent/prompt_builder.py:887@v0.23.5
+    # A process that outlives the update imports this lazily the next time an API call fails.
+    "tools.interpreter_shutdown": "module",  # v0.21.6..v0.23.5: agent/turn_api_error.py:108@v0.23.5
     # A process that outlives the update and had no MCP server and no tool call before it (an editor's
     # idle ACP server) imports these lazily on its next session and on its next tool call.
     "tools.mcp_elicitation_form": "module",  # v0.23.2..v0.23.5: agent/tool_executor.py:761@v0.23.5
     "tools.mcp_oauth": "module",  # v0.21.6..v0.23.5: hermes_cli/mcp_startup.py:201@v0.23.5
+    # A TUI, CLI or ACP process that outlives the update imports this lazily on the first turn of each agent
+    # it builds, when it restores the session's saved tool list.
+    "tools.mcp_tool_agent": "module",  # v0.21.6..v0.23.5: agent/conversation_loop.py:772@v0.23.5
     "tools.mcp_tool_discovery": "module",  # v0.21.6..v0.23.5: acp_adapter/server.py:477@v0.23.5
+    # A process that outlives the update imports this lazily on its next skill_view or V4A patch call. On
+    # v0.21.6..v0.23.1 utils is one file, so this file cannot reach utils.path_safety there.
+    "tools.path_security": "module",  # v0.21.6..v0.23.5: tools/skills_tool.py:107@v0.23.5
     "tools.plugin_guard": "module",  # v0.21.6..v0.23.1: hermes_cli/plugins_cmd.py:209@v0.23.1
+    "tools.process_registry": "module",  # v0.21.6..v0.23.5: gateway/run.py:2601@v0.23.5
+    "tools.process_registry_awaiting": "module",  # v0.22.3..v0.23.5: tools/process_registry.py:2536@v0.23.5
+    "tools.pty_query_responder": "module",  # v0.21.6..v0.23.5: tools/process_registry.py:1478@v0.23.5
+    "tools.terminal_scope": "module",  # v0.21.6..v0.23.5: tools/terminal_tool_config.py:310@v0.23.5
+    "tools.terminal_tool_backends": "module",  # v0.21.6..v0.23.5: agent/prompt_builder.py:841@v0.23.5
+    "tools.terminal_tool_lifecycle": "module",  # v0.21.6..v0.23.5: agent/prompt_builder.py:842@v0.23.5
+    "tools.terminal_tool_macos_open": "module",  # v0.21.6..v0.23.5: tools/environments/base.py:903@v0.23.5
+    "tools.terminal_tool_sudo": "module",  # v0.21.6..v0.23.5: tools/environments/base.py:904@v0.23.5
+    "tools.thread_context": "module",  # v0.21.6..v0.23.5: agent/conversation_compression.py:1167@v0.23.5
+    # A process that outlives the update and read no file and ran no command before it has these callers
+    # loaded: its next read_file or terminal call imports the limits, its next file read the archive names.
+    "tools.tool_output_limits": "module",  # v0.21.6..v0.23.5: tools/file_operations.py:515@v0.23.5
+    "tools.tool_result_storage": "module",  # v0.21.6..v0.23.5: tools/file_tools.py:437@v0.23.5
+    "tools.tool_search": "module",  # v0.21.6..v0.23.5: agent/inline_tool_executors.py:414@v0.23.5
+    "tools.tool_search_validation": "module",  # v0.21.6..v0.23.5: tools/connectors/dispatch.py:36@v0.23.5
     "tools.tts_streaming": "module",  # v0.21.6..v0.23.5: tui_gateway/prompt_turn.py:747@v0.23.5
+    "tools.url_safety": "module",  # plugins: hermes_cli/data/plugin_api.json:170
     "toolsets": "module",  # v0.22.7..v0.23.0: fresh-process import, hermes_cli/update_cmd_validation.py:10
     "hermes_cli/_launchers.py": "by-path",  # v0.21.6..v0.23.0: scripts/install.ps1:1393
     "hermes_cli/_update_takeover.py": "by-path",  # v0.21.6..v0.23.0: hermes_cli/_old_updater.py:137@v0.23.0
@@ -160,6 +235,11 @@ REQUIRED_NAMES: dict[str, str] = {
     "hermes_cli/update_finish.py": "by-path",  # v0.22.7..v0.23.0: hermes_cli/_update_takeover.py:190@v0.23.0
     "hermes_cli/update_serve_resume.py": "by-path",  # v0.22.7..v0.23.0: hermes_cli/_update_takeover.py:153@v0.23.0
     "scripts/docker_config_migrate.py": "by-path",  # v0.21.6..v0.23.0: docker/stage2-hook.sh:660@v0.23.0
+    # The Bot Desktop runtime loaded before the update runs bash on the launcher path it computed then, and
+    # the launcher takes the wallpaper from its own folder.
+    "tools/bot_desktop/launcher.sh": "copy",  # v0.21.6..v0.23.5: tools/bot_desktop/runtime.py:37,825@v0.23.5
+    "tools/bot_desktop/wallpaper.png": "copy",  # v0.21.6..v0.23.5: tools/bot_desktop/launcher.sh:64@v0.23.5
+    "tools/bot_mode_dm.py": "by-path",  # v0.21.6..v0.23.5: the DM runner started by path, tools/bot_relay.py:474@v0.23.5; imported as tools.bot_mode_dm, gateway/run_housekeeping_disk.py:27@v0.23.5
     "tools/skills_sync.py": "by-path",  # v0.21.6..v0.23.0: docker/stage2-hook.sh:767
     # A release takes plugins/platforms/<name>/ for a bundled platform only when the folder holds __init__.py
     # and plugin.yaml (Platform._scan_bundled_plugin_platforms), and reads the manifest's name. Only then does

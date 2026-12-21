@@ -139,7 +139,7 @@ def test_migrate_home_installs_the_catalog_plugin_once(tmp_path):
 def test_migration_keeps_a_toolset_off_where_core_had_it_off(tmp_path):
     """Core's homeassistant toolset was on only where a platform's saved list (or default composite)
     carried it; as a plugin toolset it is on everywhere not in known_plugin_toolsets."""
-    from hermes_cli.tools_config import _enabled_plugin_toolsets
+    from tools.toolsets import _enabled_plugin_toolsets
     home = _home(tmp_path, env="HASS_TOKEN=abc\n", config=(
         "platform_toolsets:\n  telegram: [web, terminal, file]\n  discord: [hermes-discord]\n"
         "  slack: [web, homeassistant]\n"))
@@ -177,7 +177,8 @@ def test_a_preinstalled_plugin_gets_the_scope_conversion_once(tmp_path):
     """A plugin installed before the update (inert while core shipped HA) is not proof the core-era
     toolset scope was converted; the conversion runs once and never undoes a later user choice."""
     from hermes_cli.config import read_user_config_raw, save_config
-    from hermes_cli.tools_config import _enabled_plugin_toolsets, _save_platform_tools
+    from hermes_cli.tools_config import _save_platform_tools
+    from tools.toolsets import _enabled_plugin_toolsets
     home = _home(tmp_path, env="HASS_TOKEN=abc\n", config="platform_toolsets:\n  telegram: [web]\n")
     (home / "plugins" / "homeassistant").mkdir(parents=True)
     selections = {"telegram": ["web"], "acp": ["hermes-acp"], "webhook": ["hermes-webhook"]}
@@ -510,3 +511,26 @@ def test_a_start_reports_a_row_once_when_its_pass_repeats(tmp_path, monkeypatch,
     told = said if watched else lcm_notices._claim_notices(home)
     assert len(told) == 1 and "cannot find in the plugin catalog" in told[0]
     assert len([r for r in caplog.records if "cannot find in the plugin catalog" in r.getMessage()]) == 1
+
+
+def test_a_gateway_that_keeps_restarting_backs_off_a_failing_platform_install_and_says_why(tmp_path, monkeypatch):
+    """#167508: a platform plugin whose install failed was retried on every gateway start (seven a day on a
+    Store build the Desktop restarts), each with the same warning. A gateway start retries once inside the
+    backoff, then waits it out like any start and tells the user once why the platform stays off."""
+    import hermes_cli.memory_provider_migration as mpm
+    import pm.install
+    home = _home(tmp_path, env="HASS_TOKEN=abc\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: True)
+    monkeypatch.setattr(mpm, "catalog_source", lambda name: "https://catalog.invalid")
+    tries: list[str] = []
+    monkeypatch.setattr(lcm_migrate, "_install_into", lambda home, **kw: lambda name, *a, **k: (
+        tries.append(name) or {"ok": False, "error": "uv lock exited 1: git fetch: Recv failure: Connection was reset"}))
+    told: list[str] = []
+    for _ in range(4):  # four gateway starts, each a new process
+        lcm_migrate._attempted.clear()
+        lcm_migrate._attempted_with.clear()
+        lcm.recover_at_startup(say=told.append, gateway_start=True)
+
+    assert len(tries) == 2, tries
+    assert len([m for m in told if "waits longer between automatic tries" in m]) == 1, told

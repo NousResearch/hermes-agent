@@ -47,7 +47,6 @@ async function fixture(): Promise<{
   })
   const address = server.address()
 
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Node's listen() address boundary admits pipes or TCP; this fixture requires TCP.
   if (!address || typeof address === 'string') {
     throw new Error('No fixture port')
   }

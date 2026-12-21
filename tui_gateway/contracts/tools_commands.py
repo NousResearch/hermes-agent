@@ -1,7 +1,7 @@
 """Contracts: system / process / slash-command / rollback / cron / browser / config RPCs
 (handlers in ``tui_gateway/methods_tools.py``, browser helpers in ``methods_browser.py``).
 
-Several results here are pass-throughs of dicts another module owns (``tools/process_registry.py``,
+Several results here are pass-throughs of dicts another module owns (``terminal_backends/process_registry.py``,
 ``agent/checkpoints/manager.py``, ``tools/cronjob_tools.py``): those declare every key the producer is
 known to emit plus ``extra="allow"`` so a new upstream key never trips the strict gate.
 """
@@ -11,6 +11,7 @@ from __future__ import annotations
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
+from .prompt_voice import SideAttachment
 from .common import UndoRollbackHint
 from .registry import canonical_method, method
 
@@ -92,7 +93,7 @@ class ProcessListParams(Params):
 
 
 class ProcessEntry(_Open):
-    """``tools/process_registry.py::list_sessions`` row plus the gateway's ``output_tail``."""
+    """``terminal_backends/process_registry.py::list_sessions`` row plus the gateway's ``output_tail``."""
 
     session_id: str
     command: str = ""
@@ -137,7 +138,7 @@ class ProcessKillStatus(WireEnum):
 
 
 class ProcessKillResult(_Open):
-    """``tools/process_registry.py::kill_process`` snapshot; ``error`` rides on the failure statuses."""
+    """``terminal_backends/process_registry.py::kill_process`` snapshot; ``error`` rides on the failure statuses."""
 
     status: ProcessKillStatus
     session_id: str | None = None
@@ -298,6 +299,7 @@ class CommandDispatchResult(Result):
     target: str | None = None
     message: str | None = None
     notice: str | None = None
+    goal_resume: str | None = None
     display: str | None = None
     name: str | None = None
     status: str | None = None
@@ -313,6 +315,11 @@ class SlashExecParams(Params):
     profile: str | None = None
     # Opaque viewer token echoed as ``owner`` on the clarify requests the command's ``ctx.ask_choice`` sends.
     ask_owner: str | None = None
+    # Shared owner only (``slash-exec-attachments-v1``): image/audio/video uploads for a command whose
+    # agent runs inside slash.exec (``/review``), in ``prompt.submit``'s shape, captured immutably at
+    # admission. Any other command, or what prompt.submit would refuse, is ``invalid_params``; never
+    # the staged queue. Non-media files ride ``command`` as ``@file:`` refs.
+    attachments: list[SideAttachment] | None = None
 
 
 class SlashExecResult(Result):
@@ -325,9 +332,12 @@ class SlashExecResult(Result):
     target: str | None = None
     message: str | None = None
     notice: str | None = None
+    goal_resume: str | None = None
     display: str | None = None
     name: str | None = None
     status: str | None = None
+    # Present only when the request named ``attachments``: true once the command's agent took them.
+    attachments_used: bool | None = None
 
 
 method("slash.exec", params=SlashExecParams, result=SlashExecResult,

@@ -1,0 +1,30 @@
+name: hermes-busy-aura
+title: Hermes Busy Aura
+repo: https://github.com/shengqiqwq-spec/hermes-aura-plugins
+sha: 224436ac85ea32d7a5fd6edc4d753b0b0ade9695
+subdir: hermes-busy-aura
+description: >-
+  Light border around the Hermes Desktop window whenever any conversation is running a turn:
+  four fish-shaped rails, one per edge and each half the length of that edge, circle the frame
+  clockwise with the whitish head leading while the body fades out behind it. Body colour runs a
+  round trip through deep blue, purple, red, orange-yellow and bright yellow and retraces the same
+  ramp back to deep blue, so the loop never snaps. Reads the busy state from
+  host.state.busyBySession (all sessions) on a 300 ms poll and clears on every message.complete.
+  Window-scoped (position fixed inside the renderer); never covers other applications. Hides itself
+  completely while computer_use is on screen so the computer-use border takes over and only one
+  border is visible. Desktop-only (desktop/plugin.js); no agent tools, hooks or env vars. No network
+  calls, no telemetry, no writes outside the plugin's own storage. Movement animates
+  background-position only; the colour ramp is a registered @property colour.
+maintainer: shengqiqwq-spec
+tier: community
+category: desktop
+requires_hermes: ">=0.23.0"
+version: "1.1.0"
+docs_url: https://github.com/shengqiqwq-spec/hermes-aura-plugins/blob/224436ac85ea32d7a5fd6edc4d753b0b0ade9695/hermes-busy-aura/README.md
+platforms: []
+screenshots: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

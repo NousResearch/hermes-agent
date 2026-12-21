@@ -86,6 +86,7 @@ jobs:
       npm_lock: ${{ steps.gate-lanes.outputs.npm_lock }}
       bootstrap: ${{ steps.gate-lanes.outputs.bootstrap }}
       desktop_updater: ${{ steps.gate-lanes.outputs.desktop_updater }}
+      windows_arm64: ${{ steps.gate-lanes.outputs.windows_arm64 }}
       rust: ${{ steps.gate-lanes.outputs.rust }}
       remote_backends: ${{ steps.gate-lanes.outputs.remote_backends }}
       catalog: ${{ steps.gate-lanes.outputs.catalog }}
@@ -94,14 +95,22 @@ jobs:
       e2e_upgrade: ${{ steps.gate-lanes.outputs.e2e_upgrade }}
       e2e_desktop_core: ${{ steps.gate-lanes.outputs.e2e_desktop_core }}
       e2e_desktop_update: ${{ steps.gate-lanes.outputs.e2e_desktop_update }}
+      desktop_core_deflake: ${{ steps.gate-lanes.outputs.desktop_core_deflake }}
+      desktop_core_deflake_specs: ${{ steps.gate-lanes.outputs.desktop_core_deflake_specs }}
       event_name: ${{ github.event_name }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      # Upstream checkout, not Blacksmith's: Blacksmith's post step refreshes its git mirror
+      # (ls-remote of ~3,800 refs, then a repack), 1-38 s with a 9 s mean, and this job sits
+      # in front of every lane. A depth-1 blobless sparse fetch of these paths gains nothing
+      # from the mirror.
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           ref: ${{ inputs.commit }}
+          persist-credentials: false
           sparse-checkout: |
             .github/actions/detect-changes
             scripts/ci/classify_changes.py
+            scripts/ci/desktop_core_deflake.py
             hermes_agent/__init__.py
             hermes_agent/compat/
           sparse-checkout-cone-mode: false
@@ -115,6 +124,11 @@ jobs:
         # lanes are forced off unless this is a release run or a manual dispatch
         # (whose empty diff already turns every lane on): never on a pull request
         # or a push to main, whatever the diff or labels say.
+        #
+        # The PR-only desktop_core_deflake lane is the inverse: it stays active ONLY
+        # on non-release pull requests that add or modify apps/desktop/e2e/core/*.spec.ts
+        # (within the cap) so racy specs are caught with --repeat-each=5 before merge,
+        # and is forced off on pushes to main, manual dispatches, and releases.
         id: gate-lanes
         env:
           RELEASE: ${{ inputs.release }}
@@ -126,10 +140,34 @@ jobs:
           values = json.loads(os.environ['CLASSIFIED'])
           release = os.environ['RELEASE'] == 'true'
           e2e_allowed = release or os.environ['EVENT_NAME'] == 'workflow_dispatch'
+          deflake_allowed = (not release) and os.environ['EVENT_NAME'] == 'pull_request'
+          # Broad lanes can run without a diff, but the stress job needs exact spec paths.
+          if values.pop('pr_files_unavailable', '') == 'true' and deflake_allowed:
+              raise SystemExit('::error::Cannot select Desktop core deflake specs: both PR file lookups failed. Rerun CI.')
+          raw_specs = values.get('desktop_core_deflake_specs')
+          deflake_specs = ''
+          if (
+              deflake_allowed
+              and isinstance(raw_specs, str)
+              and raw_specs.startswith('[')
+              and '\n' not in raw_specs
+              and '\r' not in raw_specs
+          ):
+              try:
+                  parsed_specs = json.loads(raw_specs)
+              except json.JSONDecodeError:
+                  parsed_specs = []
+              if isinstance(parsed_specs, list) and parsed_specs:
+                  deflake_specs = raw_specs
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               for lane, value in values.items():
+                  value = '' if value is None else str(value)
                   if lane.startswith('e2e') and not e2e_allowed:
                       value = 'false'
+                  elif lane == 'desktop_core_deflake':
+                      value = 'true' if deflake_specs else 'false'
+                  elif lane == 'desktop_core_deflake_specs':
+                      value = deflake_specs
                   elif release and value in ('true', 'false'):
                       value = 'true'
                   if '\n' in value or '\r' in value:
@@ -168,7 +206,7 @@ jobs:
   tests-os:
     name: OS-specific tests
     needs: detect
-    if: needs.detect.outputs.python == 'true' || needs.detect.outputs.desktop_updater == 'true' || needs.detect.outputs.e2e == 'true' || needs.detect.outputs.e2e_upgrade == 'true'
+    if: needs.detect.outputs.python == 'true' || needs.detect.outputs.desktop_updater == 'true' || needs.detect.outputs.windows_arm64 == 'true' || needs.detect.outputs.e2e == 'true' || needs.detect.outputs.e2e_upgrade == 'true'
     uses: ./.github/workflows/tests-os.yml
     with:
       commit: ${{ inputs.commit }}
@@ -176,6 +214,7 @@ jobs:
       # (tests/test_desktop_update_windows_*.py) only when that surface
       # changed; unit-level platforms("windows") tests always run.
       desktop_updater: ${{ needs.detect.outputs.desktop_updater == 'true' }}
+      windows_arm64: ${{ needs.detect.outputs.windows_arm64 == 'true' }}
       e2e: ${{ needs.detect.outputs.e2e == 'true' }}
       e2e_upgrade: ${{ needs.detect.outputs.e2e_upgrade == 'true' }}
       strict_acceptance: ${{ inputs.strict_acceptance || '' }}
@@ -198,6 +237,7 @@ jobs:
     uses: ./.github/workflows/js-tests.yml
     with:
       commit: ${{ inputs.commit }}
+      base_sha: ${{ github.event_name == 'push' && inputs.commit == '' && github.event.before || '' }}
 
   rust-tests:
     name: Rust tests
@@ -243,35 +283,23 @@ jobs:
     with:
       commit: ${{ inputs.commit }}
 
-  e2e-desktop:
-    name: Desktop E2E
-    needs: detect
-    # python_prod (not python): the Playwright suite exercises the built app
-    # + `hermes serve` backend, which never import anything under tests/.
-    # Tests-only PRs (~17% of commits) skip this 5-minute job — the longest
-    # single job in the workflow — while still running the full pytest lanes.
-    #
-    # Re-disabled (Sep 2026): the Sep 1 re-enable is still incredibly flaky.
-    # Keep this a bare `if: false`. The earlier
-    # `${{ false && (... || ...) }}` form on this reusable-workflow job made
-    # GitHub's workflow parser fail at startup ("An unexpected error has
-    # occurred") — every ci.yaml run repo-wide dispatched 0 jobs from
-    # 24f5a60ed1 until this line changed. To re-enable, restore:
-    #   if: ${{ needs.detect.outputs.python_prod == 'true' || needs.detect.outputs.frontend == 'true' }}
-    if: false
-    uses: ./.github/workflows/e2e-desktop.yml
-    with:
-      commit: ${{ inputs.commit }}
-
   e2e-desktop-core:
     name: Desktop core E2E
     needs: detect
+    permissions:
+      contents: read
+      actions: read
     # The deterministic core suite (apps/desktop/e2e/core): transcript
     # integrity, boot/respawn/orphans, clarify+approval. Required; retries 0.
-    if: needs.detect.outputs.e2e_desktop_core == 'true'
+    # Full sharded suite runs on release/dispatch (e2e_desktop_core); on PRs
+    # that add or modify core specs (within the cap), only the touched specs
+    # stress-run with --repeat-each=5 --retries=0 (desktop_core_deflake).
+    if: needs.detect.outputs.e2e_desktop_core == 'true' || needs.detect.outputs.desktop_core_deflake == 'true'
     uses: ./.github/workflows/e2e-desktop-core.yml
     with:
       commit: ${{ inputs.commit }}
+      run_core: ${{ needs.detect.outputs.e2e_desktop_core == 'true' }}
+      deflake_specs: ${{ needs.detect.outputs.desktop_core_deflake_specs }}
 
   e2e-desktop-update:
     name: Desktop update E2E
@@ -353,7 +381,6 @@ jobs:
       - remote-backends
       - catalog-tests
       - bootstrap-installer
-      - e2e-desktop
       - e2e-desktop-core
       - e2e-desktop-update
       - docs-site
@@ -376,9 +403,15 @@ jobs:
     outputs:
       needs-json: ${{ steps.evaluate.outputs.needs-json }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      # Upstream sparse checkout of the gate's scripts, for the same reason as detect's: the
+      # Blacksmith checkout's post step (1-49 s, 9 s mean) ran last and held this check open.
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci/
+          sparse-checkout-cone-mode: false
       - name: Evaluate job results
         id: evaluate
         # Shared with the stable orchestrator (scripts/ci/required_results.py
@@ -403,7 +436,8 @@ jobs:
           printf '%s' "$NEEDS" | python3 scripts/ci/required_results.py "${args[@]}"
 
       # ───────────────────────────────────────────────────────────────────
-      # CI timing report: collect per-job/step durations from the GitHub API,
+      # CI timing report: collect per-job/step durations from the GitHub API
+      # (each job's runner-queue time recorded apart from its execution time),
       # cache them on main (as a baseline), and on PRs generate an HTML diff
       # report with a gantt chart + per-step breakdown. The report is uploaded
       # as an artifact and a markdown summary is written to $GITHUB_STEP_SUMMARY.
@@ -492,6 +526,30 @@ jobs:
             echo "[View the full interactive report]($REPORT_URL)"
           } >> "$GITHUB_STEP_SUMMARY"
           cat ci-timings-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check CI execution budgets
+        if: always() && hashFiles('ci-timings.json') != '' && hashFiles('scripts/ci/check_ci_budgets.py') != '' && hashFiles('scripts/ci/ci_budgets.json') != ''
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          REPORT_URL: ${{ steps.ci-timings-html.outputs.artifact-url }}
+        run: |
+          python3 scripts/ci/check_ci_budgets.py \
+            --timings ci-timings.json \
+            --budgets scripts/ci/ci_budgets.json \
+            --summary-out "$GITHUB_STEP_SUMMARY" \
+            --review-status-out ci-budgets-status/review-status.json \
+            --report-url "$REPORT_URL"
+
+      - name: Upload CI budget review status
+        if: always() && hashFiles('ci-budgets-status/review-status.json') != ''
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: review-status-ci-budgets
+          path: ci-budgets-status/review-status.json
+          retention-days: 14
 
       - name: Save timing baseline (main only)
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'

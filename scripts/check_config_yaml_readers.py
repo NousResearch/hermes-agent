@@ -35,13 +35,14 @@ from __future__ import annotations
 import ast
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.append(str(ROOT))
 from hermes_agent.compat.paths import current_path, original_path
 DEFAULT_TREES = (
-    "hermes_cli", "agent", "gateway", "tui_gateway", "cron", "plugins", "tools", "browser", "speech", "acp_adapter", "pm",
+    "hermes_cli", "agent", "gateway", "tui_gateway", "cron", "plugins", "tools", "browser", "speech", "approval", "bots", "terminal_backends", "acp_adapter", "pm",
     "cli.py", "utils", "hermes_constants.py", "hermes_logging.py", "hermes_time.py", "run_agent.py",
     "model_tools.py", "batch_runner.py")
 # The backend module itself, and the on-disk primitives it wraps.
@@ -60,6 +61,8 @@ SUPPRESS_RE = re.compile(r"# config-reader: ok\s*(?:—|--?)\s*\S")
 CONFIG_PATH_EXPR_RE = re.compile(r"""["']config\.yaml["']|\w*config_path\(\)""")
 # Parameters that conventionally carry the user config path.
 CONFIG_PARAM_NAMES = {"config_path", "cfg_path", "config_yaml_path"}
+# Any match requires at least one of these substrings in the source text.
+_PREFILTER_NEEDLES = ("config.yaml", "config_path", "cfg_path", "config_yaml_path")
 PATH_METHOD_READS = {"open", "read_text", "read_bytes", "stat", "exists", "is_file"}
 FUNC_READS = {
     "exists", "isfile", "open", "getmtime", "getsize", "stat", "load_yaml_file_readonly", "fast_safe_load",
@@ -97,13 +100,54 @@ def _scope_nodes(scope: ast.AST):
 
 
 class _Scanner:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, src: str | None = None, tree: ast.Module | None = None):
         self.path = path
-        self.src = path.read_text(encoding="utf-8-sig")
+        self.src = path.read_text(encoding="utf-8-sig") if src is None else src
+        self._tree = tree
         self.lines = re.split(r"\r\n|\r|\n", self.src)  # the tokenizer's line breaks, not splitlines()'s
-        self.blines = [line.encode("utf-8") for line in self.lines]
+        self._blines: dict[int, bytes] = {}
+        # Prefix counts of lines that can match CONFIG_PATH_EXPR_RE or any prefilter needle,
+        # for O(1) span checks (skips entire functions that have no inherited config names and
+        # mention no config needle). Normalizing non-ASCII lines via NFKD keeps the prefilter
+        # active and conservative under PEP 3131 NFKC identifier normalization.
+        expr_prefix = [0]
+        any_prefix = [0]
+        expr_acc = 0
+        any_acc = 0
+        for ln in self.lines:
+            ln_norm = ln if ln.isascii() else unicodedata.normalize("NFKD", ln)
+            if "config.yaml" in ln_norm or "config_path(" in ln_norm:
+                expr_acc += 1
+                any_acc += 1
+            elif any(n in ln_norm for n in _PREFILTER_NEEDLES):
+                any_acc += 1
+            expr_prefix.append(expr_acc)
+            any_prefix.append(any_acc)
+        self._expr_prefix = expr_prefix
+        self._any_prefix = any_prefix
         self.rel = path.relative_to(ROOT).as_posix()
         self.problems: list[str] = []
+
+    def _bline(self, idx: int) -> bytes:
+        b = self._blines.get(idx)
+        if b is None:
+            b = self.lines[idx].encode("utf-8")
+            self._blines[idx] = b
+        return b
+
+    def _span_may_match_expr(self, node: ast.AST) -> bool:
+        start, end = getattr(node, "lineno", None), getattr(node, "end_lineno", None)
+        if start is None or end is None:
+            return False
+        return self._expr_prefix[end] > self._expr_prefix[start - 1]
+
+    def _span_has_any_needle(self, node: ast.AST) -> bool:
+        start, end = getattr(node, "lineno", None), getattr(node, "end_lineno", None)
+        if start is None or end is None:
+            return True
+        # A def/class line comes after its decorators, which the scope's walk also visits.
+        start = min([start, *(d.lineno for d in getattr(node, "decorator_list", ()))])
+        return self._any_prefix[end] > self._any_prefix[start - 1]
 
     def seg(self, node: ast.AST) -> str:
         # ast.get_source_segment re-splits the whole file per call (quadratic on config.py).
@@ -112,32 +156,36 @@ class _Scanner:
             return ""
         # col offsets are UTF-8 byte offsets.
         c0, c1 = node.col_offset, node.end_col_offset
-        b = self.blines
         if start == end:
-            return b[start - 1][c0:c1].decode("utf-8", "replace")
-        return b"\n".join([b[start - 1][c0:], *b[start:end - 1], b[end - 1][:c1]]).decode("utf-8", "replace")
+            return self._bline(start - 1)[c0:c1].decode("utf-8", "replace")
+        mid = [self._bline(i) for i in range(start, end - 1)]
+        return b"\n".join([self._bline(start - 1)[c0:], *mid, self._bline(end - 1)[:c1]]).decode("utf-8", "replace")
 
     def is_config_path(self, node: ast.AST, names: set[str]) -> bool:
-        if isinstance(node, (ast.Name, ast.Attribute)) and self.seg(node) in names:
-            return True
-        if isinstance(node, ast.Call) and _func_name(node.func) in {"Path", "str", "expanduser", "resolve"}:
-            inner = node.args[0] if node.args else (node.func.value if isinstance(node.func, ast.Attribute) else None)
-            if inner is not None and self.is_config_path(inner, names):
+        if names:
+            if isinstance(node, (ast.Name, ast.Attribute)) and self.seg(node) in names:
                 return True
-        if isinstance(node, ast.BoolOp):
-            return any(self.is_config_path(v, names) for v in node.values)
+            if isinstance(node, ast.Call) and _func_name(node.func) in {"Path", "str", "expanduser", "resolve"}:
+                inner = node.args[0] if node.args else (node.func.value if isinstance(node.func, ast.Attribute) else None)
+                if inner is not None and self.is_config_path(inner, names):
+                    return True
+            if isinstance(node, ast.BoolOp):
+                return any(self.is_config_path(v, names) for v in node.values)
+        if not self._span_may_match_expr(node):
+            return False
         return bool(CONFIG_PATH_EXPR_RE.search(self.seg(node)))
 
-    def config_names(self, scope: ast.AST, inherited: set[str]) -> set[str]:
+    def config_names(self, scope: ast.AST, inherited: set[str], scope_nodes: list[ast.AST] | None = None) -> set[str]:
         names = set(inherited)
         if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for a in (*scope.args.posonlyargs, *scope.args.args, *scope.args.kwonlyargs):
                 if a.arg in CONFIG_PARAM_NAMES:
                     names.add(a.arg)
+        nodes = scope_nodes if scope_nodes is not None else list(_scope_nodes(scope))
         # Until no new name binds, so alias chains (`a = home / "config.yaml"; b = a; c = b`) of any length bind.
         while True:
             before = len(names)
-            for node in _scope_nodes(scope):
+            for node in nodes:
                 if isinstance(node, ast.Assign):
                     pairs = [(t, node.value) for t in node.targets]
                 elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
@@ -205,16 +253,22 @@ class _Scanner:
             self.flag(node, f"direct {name}() of a config path ({self.seg(first)[:60]})")
 
     def scan(self) -> list[str]:
-        try:
-            tree = ast.parse(self.src)
-        except SyntaxError:
-            return []
+        if self._tree is not None:
+            tree = self._tree
+        else:
+            try:
+                tree = ast.parse(self.src)
+            except SyntaxError:
+                return []
 
         def walk(scope: ast.AST, inherited: set[str]) -> None:
-            names = self.config_names(scope, inherited)
+            if not inherited and not isinstance(scope, ast.Module) and not self._span_has_any_needle(scope):
+                return
+            nodes = list(_scope_nodes(scope))
+            names = self.config_names(scope, inherited, nodes)
             if isinstance(scope, ast.ClassDef):
                 names |= self.class_attrs(scope, names)
-            for node in _scope_nodes(scope):
+            for node in nodes:
                 if isinstance(node, ast.Call):
                     self.check_call(node, names)
                 if isinstance(node, _SCOPES):
@@ -224,12 +278,26 @@ class _Scanner:
         return self.problems
 
 
-def scan_file(path: Path) -> list[str]:
-    return _Scanner(path).scan()
+def _has_config_needle(src: str) -> bool:
+    haystack = src if src.isascii() else unicodedata.normalize("NFKD", src)
+    return any(needle in haystack for needle in _PREFILTER_NEEDLES)
 
 
-def main(argv: list[str]) -> int:
-    targets = [ROOT / a for a in argv] or [ROOT / current_path(t) for t in DEFAULT_TREES]
+def scan_file(path: Path, *, src: str | None = None, tree: ast.Module | None = None) -> list[str]:
+    if src is None:
+        src = path.read_text(encoding="utf-8-sig")
+    if not _has_config_needle(src):
+        return []
+    return _Scanner(path, src=src, tree=tree).scan()
+
+
+def run_check(
+    argv: list[str] | None = None,
+    *,
+    read_text=None,
+    parse_ast=None,
+) -> tuple[int, str]:
+    targets = [ROOT / a for a in (argv or [])] or [ROOT / current_path(t) for t in DEFAULT_TREES]
     files: list[Path] = []
     for t in targets:
         if t.is_dir():
@@ -237,24 +305,31 @@ def main(argv: list[str]) -> int:
         elif t.suffix == ".py" and t.exists():
             files.append(t)
         elif not t.exists():
-            print(f"{t} does not exist: a scan target that moved would be skipped in silence", file=sys.stderr)
-            return 2
+            return 2, f"{t} does not exist: a scan target that moved would be skipped in silence"
     problems: list[str] = []
     for f in sorted(set(files)):
-        if f.resolve() in ALLOWED_FILES:
+        resolved = f.resolve()
+        if resolved in ALLOWED_FILES:
             continue
-        rel = f.resolve().relative_to(ROOT).as_posix() if f.resolve().is_relative_to(ROOT) else ""
+        rel = resolved.relative_to(ROOT).as_posix() if resolved.is_relative_to(ROOT) else ""
         original = original_path(rel)
         if any(original == p or original.startswith(p + "/") for p in FOREIGN_CONFIG_FILES):
             continue
-        problems.extend(scan_file(f))
+        src = read_text(f) if read_text is not None else f.read_text(encoding="utf-8-sig")
+        if not _has_config_needle(src):
+            continue
+        tree = parse_ast(f) if parse_ast is not None else None
+        problems.extend(_Scanner(f, src=src, tree=tree).scan())
     if problems:
-        print("config.yaml must only be read through hermes_cli.config_backend:", file=sys.stderr)
-        for p in problems:
-            print(f"  {p}", file=sys.stderr)
-        return 1
-    print(f"check_config_yaml_readers: OK ({len(files)} files)")
-    return 0
+        lines = ["config.yaml must only be read through hermes_cli.config_backend:", *(f"  {p}" for p in problems)]
+        return 1, "\n".join(lines)
+    return 0, f"check_config_yaml_readers: OK ({len(files)} files)"
+
+
+def main(argv: list[str]) -> int:
+    rc, output = run_check(argv)
+    print(output, file=sys.stderr if rc != 0 else sys.stdout)
+    return rc
 
 
 if __name__ == "__main__":

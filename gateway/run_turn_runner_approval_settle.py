@@ -1,6 +1,6 @@
 """Tell the chat when an exec-approval prompt times out (messaging platforms).
 
-``tools.approval_gateway_wait._await_gateway_decision`` calls ``entry.settle(reason)`` once the
+``approval.gateway_wait._await_gateway_decision`` calls ``entry.settle(reason)`` once the
 wait ends. Only the TUI registered such a hook, so on Telegram / Slack / WhatsApp a card whose
 timer ran out kept live buttons and the user never learned the command did NOT run. The turn
 runner registers the hook here right after the prompt was delivered.
@@ -34,7 +34,7 @@ def register_timeout_notice(
     already-redacted command shown to the user. The notice is skipped when the run is no longer
     current (``ctx._run_still_current``).
     """
-    from tools.approval import register_gateway_settle
+    from approval.gate import register_gateway_settle
 
     request_id = approval_data.get("request_id")
     session_key = runner._ctx.session_key or ""
@@ -104,8 +104,11 @@ async def _edit_card(adapter, chat_id: str, message_id: str, notice: str, comman
     if edit is None:
         return False
     try:
-        result = await edit(chat_id, message_id, _timed_out_card_body(adapter, chat_id, notice, command, reason))
+        # No later preview will replace a timeout that the adapter drops for pacing.
+        body = _timed_out_card_body(adapter, chat_id, notice, command, reason)
+        result = await edit(chat_id, message_id, body, finalize=True)
     except Exception:
         logger.debug("Approval card edit failed; sending the notice as a new message", exc_info=True)
         return False
-    return bool(getattr(result, "success", False))
+    raw = getattr(result, "raw_response", None)
+    return bool(getattr(result, "success", False)) and not (isinstance(raw, dict) and raw.get("skipped"))

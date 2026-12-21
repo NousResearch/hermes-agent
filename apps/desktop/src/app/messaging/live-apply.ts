@@ -1,4 +1,4 @@
-import type { MessagingPlatformUpdateResponse } from '@/hermes'
+import type { MessagingPlatformInfo, MessagingPlatformUpdate, MessagingPlatformUpdateResponse } from '@/hermes'
 
 /** Whether the running gateway applied a save itself. A backend that sends `live` answers for every
  *  profile; an older one only knows `hot_served` (multiplexed named profiles). */
@@ -53,3 +53,27 @@ export function restartReason(result: MessagingPlatformUpdateResponse, fallback:
 
   return detail ? `${fallback} (${detail})` : fallback
 }
+
+const trimEdits = (edits: Record<string, string>): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(edits)
+      .map(([k, v]) => [k, v.trim()])
+      .filter(([, v]) => v)
+  )
+
+/** A saved allowlist emptied in its editor is a clear: trimEdits alone reads "" as untouched. */
+export function platformChanges(
+  platform: MessagingPlatformInfo,
+  draft: Record<string, string>
+): MessagingPlatformUpdate {
+  const env = trimEdits(draft)
+
+  const clearEnv = platform.env_vars
+    .filter(field => field.is_list && field.is_set && draft[field.key]?.trim() === '')
+    .map(field => field.key)
+
+  return clearEnv.length ? { env, clear_env: clearEnv } : { env }
+}
+
+export const hasChanges = (update: MessagingPlatformUpdate) =>
+  Object.keys(update.env || {}).length + (update.clear_env?.length ?? 0) > 0

@@ -132,7 +132,7 @@ class TestStartupPlatformIsolation:
                 with patch("hermes_cli.config.load_config", return_value={}):
                     with patch("agent.shell_hooks.register_from_config"):
                         with patch(
-                            "tools.process_registry.process_registry.recover_from_checkpoint",
+                            "terminal_backends.process_registry.process_registry.recover_from_checkpoint",
                             return_value=0,
                         ):
                             with patch(
@@ -373,7 +373,7 @@ class TestPlatformReconnectWatcher:
         runner._update_platform_runtime_status = MagicMock()
         runner._install_reconnected_adapter = AsyncMock()
         platform = Platform("irc")  # bundled plugin platform (not a builtin adapter)
-        monkeypatch.setattr(runner, "_adapter_may_heal", lambda p, c: True)
+        monkeypatch.setattr(runner, "_adapter_may_heal", lambda p, c, *_: True)
         runner._failed_platforms[platform] = {
             "config": PlatformConfig(enabled=True), "attempts": 0, "next_retry": 0,
         }
@@ -874,7 +874,7 @@ class TestVoiceInputCallbackWiring:
                     with patch("hermes_cli.config.load_config", return_value={}):
                         with patch("agent.shell_hooks.register_from_config"):
                             with patch(
-                                "tools.process_registry.process_registry.recover_from_checkpoint",
+                                "terminal_backends.process_registry.process_registry.recover_from_checkpoint",
                                 return_value=0,
                             ):
                                 with patch(

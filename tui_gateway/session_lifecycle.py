@@ -46,13 +46,18 @@ def _start_session_work(target, *, name: str, session: dict | None = None):
         raise
 
 
-def _notify_session_boundary(event_type: str, session_id: str | None, platform: str | None = None) -> list[str]:
+def _notify_session_boundary(
+    event_type: str, session_id: str | None, platform: str | None = None, *,
+    old_session_id: str | None = None, new_session_id: str | None = None,
+) -> list[str]:
     """Fire session lifecycle hooks with CLI parity; returns plugin ``on_session_finalize`` user messages."""
     with contextlib.suppress(Exception):
         from hermes_cli.lifecycle import finalize_session, invoke_hook, session_end_messages
         if event_type == "on_session_finalize":
             return session_end_messages(finalize_session(session_id=session_id, platform=_resolve_agent_platform(platform)))
-        invoke_hook(event_type, session_id=session_id, platform=_resolve_agent_platform(platform))
+        transition = ({"old_session_id": old_session_id, "new_session_id": new_session_id}
+                      if event_type == "on_session_reset" else {})
+        invoke_hook(event_type, session_id=session_id, platform=_resolve_agent_platform(platform), **transition)
     return []
 
 
@@ -61,9 +66,12 @@ _AUTOMATIC_SESSION_END_REASONS = frozenset({"ws_orphan_reap", "ws_disconnect", "
 
 
 def _lease_metadata(live_session_id: str) -> dict:
-    """Writer identity for a lease: ``live_session_id`` is half of ``_is_same_writer``. Bot Chat delivery is
-    admitted by the session authority (gateway/session_bot), never gated on a lease flag."""
-    return {"live_session_id": live_session_id}
+    """Writer identity for a lease: ``live_session_id`` is half of ``_is_same_writer``. The authority marker
+    says this host re-checks the canonical ledger every turn (``_canonical_ledger_refusal``), so the session
+    authority may adopt a legacy Bot Chat it holds (gateway/session_local_migration) instead of refusing
+    every delivery while the pane stays open. Every claim and transfer writes it through here."""
+    from hermes_cli.active_sessions import AUTHORITY_LEASE_KEY
+    return {"live_session_id": live_session_id, AUTHORITY_LEASE_KEY: 1}
 
 
 def _claim_active_session_slot(
@@ -512,6 +520,8 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
     # chokepoint is an unscoped reaper/Timer/atexit/pool thread, so bind the SESSION's profile here — unscoped
     # they fail closed under multiplex (tail never committed) or, on the Desktop backend serving a named
     # profile, commit a secondary's transcript to the launch profile's memory tenant (same class as #110622).
+    session_key = session.get("session_key")
+    session_id = getattr(agent, "session_id", None) or session_key
     with _session_profile_runtime_scope(session):
         if agent is not None:
             with contextlib.suppress(Exception):
@@ -523,11 +533,9 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
         if agent is not None and history and hasattr(agent, "commit_memory_session"):
             with contextlib.suppress(Exception):
                 agent.commit_memory_session(history)
-
-    session_key = session.get("session_key")
-    session_id = getattr(agent, "session_id", None) or session_key
-    # Returned to the client by ``session.close`` (the TUI shows them after its /new reset); reaper paths have no client.
-    session["_end_msgs"] = _notify_session_boundary("on_session_finalize", session_id, _session_source(session)) or []
+        # Returned to the client by ``session.close`` (the TUI shows them after its /new reset); reaper paths have
+        # no client. Inside the scope: finalize plugins read the session's secrets, which fail closed unscoped.
+        session["_end_msgs"] = _notify_session_boundary("on_session_finalize", session_id, _session_source(session)) or []
     # End the state.db row so it doesn't linger as a ghost in /resume. Use session_id (agent.session_id), not
     # session_key: after compression the key may be the stale ended parent while session_id is the live continuation.
     # Fix for #20001.
@@ -563,7 +571,7 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
     # In-flight async delegations end WITH the session (no return address left). Always interrupt by THIS live UI
     # sid; by durable session_key only when the TUI owns the lifecycle — a viewer tab must not kill gateway work.
     with contextlib.suppress(Exception):
-        from tools.async_delegation import interrupt_for_session
+        from agent.subagents.background import interrupt_for_session
         interrupt_for_session(
             session_key=str(session_key or "") if _tui_owns_lifecycle else "",
             origin_ui_session_id=_lifecycle_own_sid(session), reason=end_reason)
@@ -573,7 +581,7 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
     # gateway-owned session must not kill the gateway's kernels.
     if _tui_owns_lifecycle and session_key:
         with contextlib.suppress(Exception):
-            from tools.approval import clear_session
+            from approval.gate import clear_session
             clear_session(str(session_key))
     # A session's in-flight background memory/skill review ends WITH the session too (#102895): the
     # review fork is a SEPARATE AIAgent instance tracked only on the parent's
@@ -626,7 +634,7 @@ def _announce_cancelled_gateway_approvals(session: dict, reason: str, *, session
     if not session_key:
         return
     try:
-        from tools.approval import list_gateway_approvals
+        from approval.gate import list_gateway_approvals
         pending = list_gateway_approvals(session_key)
     except Exception:
         logger.debug("list_gateway_approvals failed", exc_info=True)
@@ -658,7 +666,7 @@ def _teardown_session(session: dict | None, *, end_reason: str = "tui_close") ->
         # popped by unregister must not just vanish from every surface without a notice.
         _announce_cancelled_gateway_approvals(session, end_reason)
     with contextlib.suppress(Exception):
-        from tools.approval import unregister_gateway_notify
+        from approval.gate import unregister_gateway_notify
         # One approval callback per key: after a takeover it is the new runtime's registration.
         if (key := session.get("session_key")) and not session.get("_lease_taken_over"):
             unregister_gateway_notify(key)
@@ -812,6 +820,36 @@ def _close_session_by_id(
     return _teardown_popped_session(session, end_reason=end_reason)
 
 
+def _close_session_rpc(rid, params: dict) -> dict:
+    """Explicit close, optionally linked to /new's replacement live record.
+
+    Plain creates, resumes and closes carry no transition. Capture actual stored
+    identities before teardown; only the caller that claims the old record emits.
+    """
+    replacement_id = params.get("reset_to_session_id")
+    if replacement_id is not None and not (isinstance(replacement_id, str) and replacement_id.strip()):
+        return _err(rid, 4008, "reset_to_session_id must name the replacement session")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    old_key = new_key = None
+    with _session_resume_lock, _sessions_lock:  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        if replacement_id and (old := _sessions.get(params.get("session_id", ""))) is not None:  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            replacement = _sessions.get(replacement_id)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            old_key = _session_lookup_key(old)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            new_key = _session_lookup_key(replacement) if replacement else None  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            if (not replacement or not old_key or not new_key or old_key == new_key
+                    or not _live_profile_matches(replacement, old.get("profile_home"))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+                    or replacement.get("transport") is not old.get("transport")
+                    or replacement.get("auth_user_id") != old.get("auth_user_id")):
+                return _err(rid, 4008, "reset replacement must be a distinct live session owned by the same client and profile")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        session = _pop_session_by_id(params.get("session_id", ""))
+    # Slow finalization stays outside the ownership locks, before the reset hook.
+    closed = _teardown_popped_session(session, end_reason="tui_close")
+    if closed and replacement_id and old_key and new_key:
+        with _session_profile_runtime_scope(session):  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            _notify_session_boundary("on_session_reset", new_key, _session_source(session),  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+                                     old_session_id=old_key, new_session_id=new_key)
+    return _ok(rid, {"closed": closed, "messages": list((session or {}).get("_end_msgs") or [])})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+
+
 def _ws_session_is_detached(session: dict | None) -> bool:
     """True if a live session is still bound to the disconnected-WS sentinel."""
     return bool(session and not session.get("_finalized") and session.get("transport") is _detached_ws_transport)
@@ -894,7 +932,7 @@ def _interrupt_session_turn(
         # Announce BEFORE the queue is drained, or there is nothing left to name.
         reason = "ws_orphan_reap" if orphan else "interrupt"
         _announce_cancelled_gateway_approvals(session, reason, session_id=sid)
-        from tools.approval import resolve_gateway_approval
+        from approval.gate import resolve_gateway_approval
         resolve_gateway_approval(session["session_key"], "deny", resolve_all=True)
     return use_compute_host
 
@@ -925,7 +963,7 @@ def _session_has_active_delegations(sid: str, session: dict | None = None) -> bo
     if not own_sid and not owned_session_key:
         return False
     try:
-        from tools.async_delegation import has_live_for_session
+        from agent.subagents.background import has_live_for_session
         return has_live_for_session(session_key=owned_session_key, origin_ui_session_id=own_sid)
     except Exception:
         logger.debug("Failed to query active delegations for UI session %s", sid, exc_info=True)
@@ -961,7 +999,7 @@ def _reattach_refusal(rid, sid: str, session: dict) -> dict | None:
 def _rebind_live_transport(sid: str, session: dict, transport: Transport) -> None:
     """Attach a live peer without displacing existing subscribers (caller holds ``history_lock``).
     Subagent control authority needs no bookkeeping here: it resolves against ``session["transport"]``
-    at RPC time (``tools.delegate_tool_registry._subagent_transport_matches``)."""
+    at RPC time (``agent.subagents.registry._subagent_transport_matches``)."""
     if transport is not _detached_ws_transport and _transport_is_dead(transport):
         # The rebinding socket already closed: its disconnect cleanup ran before this late RPC (a
         # resume-then-drop burst), so nothing will detach it again. The client is NOT back — re-arm the

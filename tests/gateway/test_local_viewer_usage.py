@@ -272,6 +272,45 @@ def test_resume_snapshot_carries_the_resident_agents_own_readouts():
         stored = snapshot_usage(authority, ref, agent)
         assert stored['cache_hit_pct'] == 80 and stored['calls'] == 3 and 'avg_tps' not in stored
     assert snapshot_usage(authority, SimpleNamespace(session_id='gone'), None) is None
+    # After a background compaction evicted the agent, a reopen shows the compacted size and its count.
+    authority.persistence.lineage = SimpleNamespace(tip=lambda sid: sid)
+    authority.persistence.messages = SimpleNamespace(active_watermark=lambda sid: SimpleNamespace(last_active=9))
+    authority.sessions['s'] = SimpleNamespace(compression_count=3, compacted_context={'mark': ('s', 9, 3), 'stats': {
+        'last_prompt_tokens': 5000, 'context_tokens': 5000, 'context_source': 'local_estimate', 'context_length': 100000}})
+    reopened = snapshot_usage(authority, ref, None)
+    assert (reopened['context_used'], reopened['context_estimated'], reopened['compressions']) == (5000, True, 3)
+
+
+def test_a_reopened_window_plan_session_reads_the_accounts_cached_gauge(monkeypatch):
+    """A resumed/idle chat has no reply headers in this gateway process yet, so its snapshot would
+    otherwise omit the status bar's allowance (taking the right-click Plan usage row with it). The
+    account snapshot the pickers already cached answers instead, and a passed reset does not."""
+    import time
+
+    from hermes_cli import nous_account
+    from gateway.session_usage import snapshot_usage
+    row = {'input_tokens': 150, 'output_tokens': 40, 'api_call_count': 3, 'model': 'm'}
+    record = SimpleNamespace(as_session_row=lambda: row)
+    authority = SimpleNamespace(sessions={'s': SimpleNamespace(compression_count=0)}, persistence=SimpleNamespace(
+        sessions=SimpleNamespace(get=lambda sid: record if sid == 's' else None)))
+    ref = SimpleNamespace(session_id='s')
+    reset = int(time.time() * 1000) + 3_600_000
+    gauge = {'id': 'day', 'scope': 'all', 'label': 'today', 'used_bp': 4_200, 'resets_at_ms': reset}
+    monkeypatch.setattr(nous_account, 'cached_nous_portal_account_info',
+                        lambda **_kw: SimpleNamespace(usage_window=SimpleNamespace(gauges=[gauge])))
+
+    usage = snapshot_usage(authority, ref, SimpleNamespace(model='m', session_api_calls=0))
+
+    assert usage['plan_gauge'] == {'id': 'day', 'label': 'today', 'used_bp': 4_200, 'resets_at_ms': reset}
+    assert usage['calls'] == 3  # the stored counters still answer
+
+    monkeypatch.setattr(nous_account, 'cached_nous_portal_account_info',
+                        lambda **_kw: SimpleNamespace(usage_window=SimpleNamespace(
+                            gauges=[{**gauge, 'resets_at_ms': 1}])))
+    assert 'plan_gauge' not in snapshot_usage(authority, ref, None)
+
+    monkeypatch.setattr(nous_account, 'cached_nous_portal_account_info', lambda **_kw: None)
+    assert 'plan_gauge' not in snapshot_usage(authority, ref, None)
 
 
 @pytest.mark.asyncio
@@ -319,3 +358,45 @@ async def test_a_keep_alive_between_turns_moves_every_viewers_cache_deadline(tmp
     resident['agent'] = _agent()
     get_prompt_cache_warmer(agent)._announce()
     assert [f['params'] for f in frames if f['params']['type'] == 'session.usage'] == usage_frames
+
+
+@pytest.mark.asyncio
+async def test_a_request_going_out_on_the_managed_local_server_moves_every_viewers_cache_deadline(tmp_path, monkeypatch):
+    """A local model's reply can take minutes and nothing publishes between a send and its reply: the send's
+    own frame carries the unload counted from it, or the viewers' indicator runs down while the model works."""
+    import agent.prompt_cache_clock as clock
+    from agent.prompt_cache_lifecycle import start_in_flight_prompt_cache_warming
+    from agent.usage_pricing import CanonicalUsage
+    from gateway.session_usage import idle_usage_publisher
+    from hermes_cli.local_runtime import growth
+    from tests.gateway.test_surface_admission import _authority
+    from tui_gateway.contracts.registry import EVENTS
+
+    async def answer(event):
+        return 'ok'
+    authority = await _authority(tmp_path, monkeypatch, answer)
+    frames = []
+    authority.sessions['s'].event_stream.observers.add(frames.append)
+    agent = _agent()
+    agent.__dict__.update(provider='custom', base_url='http://127.0.0.1:18434/v1', model='qwen4-35b-a3b',
+                          api_mode='chat_completions', session_id='s', _session_db=None)
+    monkeypatch.setattr(growth, 'is_managed_endpoint', lambda base_url: base_url == agent.base_url)
+    request = {'model': agent.model, 'messages': [{'role': 'user', 'content': 'hi'}]}
+    now = [1_000.0]
+    monkeypatch.setattr(clock.time, 'time', lambda: now[0])
+    clock.record_attempt_sent(agent, request)
+    clock.record_cache_response(agent, CanonicalUsage(input_tokens=70_000), model=agent.model, provider=agent.provider,
+                                base_url=agent.base_url, api_mode=agent.api_mode)
+    idle_end = clock.prompt_cache_warm_until(agent)
+    agent.prompt_cache_callback = idle_usage_publisher((authority, 's', 1), agent)
+    monkeypatch.setattr(authority, 'agent', lambda ref: agent if ref.session_id == 's' else None)
+
+    now[0] = 1_600.0  # ten idle minutes, then the next message goes out
+    clock.record_attempt_sent(agent, request)
+    start_in_flight_prompt_cache_warming(agent, request)
+
+    usage_frames = [f['params'] for f in frames if f['params']['type'] == 'session.usage']
+    assert len(usage_frames) == 1
+    frame = usage_frames[0]
+    assert frame['payload']['usage']['cache_warm_until'] == frame['payload']['prompt_cache_warm_until'] == idle_end + 600
+    EVENTS['session.usage'].payload.model_validate(frame['payload'])

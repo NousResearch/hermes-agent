@@ -16,7 +16,7 @@ import time
 
 from agent.i18n import t
 from hermes_constants import is_termux as _is_termux_environment
-from typing import Optional
+from typing import Any, Optional
 
 
 def _config_section(name: str) -> dict:
@@ -64,6 +64,11 @@ class CLIVoiceMixin:
         from cli import _ACCENT, _DIM, _RST, _cprint
         if getattr(self, '_should_exit', False):
             return
+        # Realtime backend pushes transcripts itself — just (re)arm it; on
+        # failure fall through to the classic recorder below.
+        if self._voice_realtime_config_enabled() and not self._voice_rt_failed:  # ty: ignore[missing-attribute]
+            if self._voice_realtime_start():  # ty: ignore[missing-attribute]
+                return
         from speech.voice.mode import create_audio_recorder, check_voice_requirements
 
         reqs = check_voice_requirements()
@@ -98,7 +103,7 @@ class CLIVoiceMixin:
                 raise
 
         # Config-driven silence params, numeric-guarded against YAML scalar corruption.
-        rec = self._voice_recorder
+        rec: Any = self._voice_recorder
         self._voice_live_text = ""
         rec.on_live_partial = self._voice_on_live_partial
         rec._silence_threshold = _numeric_or(voice_cfg.get("silence_threshold"), 200)
@@ -229,7 +234,8 @@ class CLIVoiceMixin:
                     return
                 self._attached_images.clear()
                 self._voice_invalidate()
-                self._pending_input.put(_VoiceInputMessage(transcript))
+                from hermes_cli.cli_loops_mixin import SubmittedPrompt
+                self._pending_input.put(_VoiceInputMessage(SubmittedPrompt(transcript)))
                 submitted = True
             elif result.get("success"):
                 _cprint(f"{_DIM}{t('cli.voice.no_speech')}{_RST}")
@@ -335,6 +341,8 @@ class CLIVoiceMixin:
                 tts_result = {}
             # The tool result is authoritative — chunked long-form output returns several files.
             play_paths = tts_result.get("file_paths") or [tts_result.get("file_path") or mp3_path]
+            if tts_result.get("success") is False:
+                self._voice_report_tts_failure(tts_result.get("error") or "speech synthesis failed")
             for play_path in play_paths if tts_result.get("success") else []:
                 if os.path.isfile(play_path) and os.path.getsize(play_path) > 0:
                     play_audio_file(play_path)
@@ -346,6 +354,12 @@ class CLIVoiceMixin:
             _cprint(f"{_DIM}{t('cli.voice.tts_failed', error=e)}{_RST}")
         finally:
             self._voice_tts_done.set()
+
+    def _voice_report_tts_failure(self, error: str) -> None:
+        """Say why a reply was not spoken (a rejected key, a dead endpoint); the text reply stands.
+        Held while the answer box streams, so the line lands under the reply, never inside it."""
+        from cli import _DIM, _RST
+        self._agent_status_print(f"{_DIM}{t('cli.voice.tts_failed', error=error)}{_RST}")  # ty: ignore[missing-attribute]
 
     def _voice_full_duplex_listener(self) -> None:
         """Full-duplex agent-turn listener: mic live for the WHOLE turn.
@@ -365,6 +379,10 @@ class CLIVoiceMixin:
             return  # one listener owns the mic for this turn
         fd_active.set()
         try:
+            if self._voice_realtime_session_alive():  # ty: ignore[missing-attribute]
+                # Realtime session owns the mic; its server VAD drives
+                # barge-in (two input streams on one device is unreliable).
+                return
             from hermes_cli.config import load_config
             voice_cfg = load_config().get("voice") or {}
             if not (isinstance(voice_cfg, dict) and voice_cfg.get("barge_in", True)):
@@ -455,7 +473,8 @@ class CLIVoiceMixin:
                             "Dropping playback-phase barge transcript as TTS echo: %r", transcript)
                         _cprint(f"\n{_DIM}{t('cli.voice.echo_ignored')}{_RST}")
                         return
-                self._pending_input.put(_VoiceInputMessage(transcript))
+                from hermes_cli.cli_loops_mixin import SubmittedPrompt
+                self._pending_input.put(_VoiceInputMessage(SubmittedPrompt(transcript)))
                 submitted = True
             elif not result.get("success"):
                 _cprint(f"\n{_DIM}{t('cli.voice.transcription_failed', error=result.get('error') or t('cli.shared.unknown_error'))}{_RST}")
@@ -493,7 +512,8 @@ class CLIVoiceMixin:
             return
 
         reqs = check_voice_requirements()
-        if not reqs["available"]:
+        _rt_ready = self._voice_realtime_ready(reqs)  # ty: ignore[missing-attribute]
+        if not reqs["available"] and not _rt_ready:
             _cprint(f"\n{_ACCENT}{t('cli.voice.requirements_header')}{_RST}")
             for line in reqs["details"].split("\n"):
                 _cprint(f"  {_DIM}{line}{_RST}")
@@ -517,8 +537,18 @@ class CLIVoiceMixin:
         # Startup-pinned label so the advertised shortcut always matches the live
         # prompt_toolkit binding (live config would drift after a mid-session edit).
         # See #19835.
-        _cprint(f"\n{_ACCENT}{t('cli.voice.enabled', tts_status=tts_status)}{_RST}")
-        _cprint(f"  {_DIM}{t('cli.voice.record_key_hint', shortcut=self._voice_record_key_label())}{_RST}")
+        _ptt_display = self._voice_record_key_label()  # ty: ignore[missing-attribute]
+        if _rt_ready:
+            with self._voice_lock:  # ty: ignore[missing-attribute]
+                self._voice_continuous = True
+            self._voice_realtime_schedule_start("voice-rt-start")  # ty: ignore[missing-attribute]
+            _enabled = t('cli.voice.enabled', tts_status=tts_status) + t('cli.voice.realtime.enabled_suffix')
+            _cprint(f"\n{_ACCENT}{_enabled}{_RST}")
+            _cprint(f"  {_DIM}{t('cli.voice.realtime.auto_listen_hint')}{_RST}")
+            _cprint(f"  {_DIM}{t('cli.voice.realtime.record_key_hint', shortcut=_ptt_display)}{_RST}")
+        else:
+            _cprint(f"\n{_ACCENT}{t('cli.voice.enabled', tts_status=tts_status)}{_RST}")
+            _cprint(f"  {_DIM}{t('cli.voice.record_key_hint', shortcut=_ptt_display)}{_RST}")
         # Spoken-stop hint from voice.stop_phrases (first entry); "" when disabled.
         try:
             from speech.voice_mode_transcript import voice_stop_hint
@@ -558,6 +588,8 @@ class CLIVoiceMixin:
     def _disable_voice_mode(self):
         """Disable voice mode, cancel any active recording, and stop TTS."""
         from cli import _DIM, _RST, _cprint, logger
+        # Realtime input backend first: it owns the mic when active.
+        self._voice_realtime_stop()  # ty: ignore[missing-attribute]
         with self._voice_lock:
             if self._voice_recording and self._voice_recorder:
                 self._voice_recorder.cancel()
@@ -638,7 +670,8 @@ class CLIVoiceMixin:
         self._wake_word_active = True
         self._wake_suspended = False
         import cli as _cli
-        _cli._cli_wake_owner = self
+        _cli_mod: Any = _cli
+        _cli_mod._cli_wake_owner = self
         self._start_wake_watchdog()
         say(f"\n{_ACCENT}{t('cli.voice.wake_listening')}{_RST} "
             f"{_DIM}{t('cli.voice.wake_listening_hint', phrase=reqs['phrase'])}{_RST}")
@@ -689,8 +722,8 @@ class CLIVoiceMixin:
         except Exception:
             _match = None
         if _match and _match[1]:
-            from speech.wake_word.listener import _active_profile_name
-            if _match[1] != _active_profile_name():
+            from speech.wake_word.phrases import active_profile_name
+            if _match[1] != active_profile_name():
                 _cprint(f"\n{_DIM}{t('cli.voice.wake_profile_hint', profile=_match[1])}{_RST}")
                 self._wake_suspended = True  # watchdog resumes the listener
                 return
@@ -709,9 +742,13 @@ class CLIVoiceMixin:
                 logger.debug("wake word new_session failed: %s", e)
 
         # Single-utterance capture; VAD auto-stop transcribes and queues for process_loop.
+        # The realtime backend only listens while continuous, so a wake there
+        # opens a live voice chat instead.
         with self._voice_lock:
             self._voice_mode = True
-        self._voice_continuous = False
+        self._voice_continuous = (
+            self._voice_realtime_config_enabled() and not self._voice_rt_failed  # ty: ignore[missing-attribute]
+        )
         try:
             self._voice_start_recording()
         except Exception as e:
@@ -736,6 +773,8 @@ class CLIVoiceMixin:
                         self._agent_running
                         or self._voice_recording
                         or getattr(self, "_voice_processing", False)
+                        # A realtime session (even paused) holds the mic.
+                        or self._voice_realtime_session_alive()  # ty: ignore[missing-attribute]
                         or not self._pending_input.empty())
                     if busy:
                         idle_polls = 0
@@ -827,13 +866,16 @@ class CLIVoiceMixin:
         from cli import _BOLD, _RST, _cprint
         from speech.voice.mode import check_voice_requirements
 
-        reqs = check_voice_requirements()
+        reqs = check_voice_requirements(list_devices=True)
         _on, _off = t("cli.voice.state_on"), t("cli.voice.state_off")
         _cprint(f"\n{_BOLD}{t('cli.voice.status_title')}{_RST}")
         _cprint(t("cli.voice.label_mode", value=_on if self._voice_mode else _off))
         _cprint(t("cli.voice.label_tts", value=_on if self._voice_tts else _off))
         _cprint(t("cli.voice.label_recording",
                   value=t("cli.voice.state_yes") if self._voice_recording else t("cli.shared.label_no")))
+        _rt_line = self._voice_realtime_status_line()  # ty: ignore[missing-attribute]
+        if _rt_line:
+            _cprint(_rt_line)
         # Startup-pinned label so /voice status always matches the live prompt_toolkit
         # binding (live config would drift after a mid-session config edit).
         # See #19835.

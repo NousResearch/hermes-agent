@@ -114,9 +114,9 @@ async def test_replay_matches_subscription_watermark_or_requires_snapshot(tmp_pa
         assert after['events'][-2]['payload']['text'] == '5'
         before_race = await b.resume(ref, {})
         stamp = event_replay._stamp_event
-        def evict_then_stamp(frame):
+        def evict_then_stamp(frame, **kwargs):
             stamp({'method': 'event', 'params': {'session_id': 'competing-owner'}})
-            stamp(frame)
+            return stamp(frame, **kwargs)
         with monkeypatch.context() as race:
             race.setattr(event_replay, '_stamp_event', evict_then_stamp)
             await turn(6)

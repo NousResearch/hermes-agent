@@ -9,8 +9,10 @@ Siblings: ``cua_backend_driver`` (binary/contract), ``cua_backend_capture`` + ``
 from __future__ import annotations
 
 import contextlib
+import importlib
 import logging
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -19,8 +21,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_platform.host.runtime import is_wsl
-from tools.computer_use.backend import ActionResult, ComputerUseBackend
-from tools.computer_use.cua_backend_capture import _CaptureMixin
+from tools.computer_use.backend import ActionResult, ComputerUseBackend, UIElement
+from tools.computer_use.cua_backend_capture import _CaptureMixin, _linux_x11_active_window_id, _x11_probe_env
 from tools.computer_use.cua_backend_daemon import _EmbeddedCuaDaemon
 from tools.computer_use.cua_backend_driver import (
     _CUA_DRIVER_CMD_ENV, cua_driver_binary_available, cua_driver_runtime_contract_status,
@@ -28,6 +30,23 @@ from tools.computer_use.cua_backend_driver import (
 from tools.computer_use.cua_backend_input import _InputMixin
 from tools.computer_use.cua_backend_parse import _action_result_from
 from tools.computer_use.cua_backend_session import _AsyncBridge, _CuaDriverSession
+
+from tools.computer_use.notebook import Notebook
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        import win32con
+        import win32gui
+        import win32process
+    except ImportError:  # Older Python installs may not include pywin32.
+        _HAS_WIN32 = False
+    else:
+        _HAS_WIN32 = True
+else:
+    _HAS_WIN32 = False
 
 logger = logging.getLogger(__name__)
 # cua-driver's anonymous PostHog telemetry gate ("0" disables; absent => ON upstream).
@@ -128,7 +147,7 @@ def desktop_identity(env: Optional[dict[str, str]] = None) -> str:
     noticed — the cached cua-driver still points at the old seat or at no display at all. A running Bot Desktop
     is that screen wherever it is hosted; one inside the terminal backend is not part of this machine's env."""
     if env is None:
-        from tools.bot_desktop import runtime as _bd_runtime
+        from bots.desktop import runtime as _bd_runtime
         if screen := _bd_runtime.published_env().get("DISPLAY"):
             _bd_runtime.touch_activity()
             return str(screen)
@@ -149,7 +168,7 @@ def cua_driver_child_env(base_env: Optional[dict[str, str]] = None) -> dict[str,
     env = dict(os.environ if base_env is None else base_env)
     # A running Bot Desktop for this profile owns the agent's screen: DISPLAY/XAUTHORITY/DBUS point there so
     # cua-driver never acts on a seat the human is sitting at (#90374 class) and headless hosts get a display.
-    from tools.bot_desktop.runtime import desktop_env as _bot_desktop_env
+    from bots.desktop.runtime import desktop_env as _bot_desktop_env
     env = _bot_desktop_env(env)
     if _cua_telemetry_disabled():
         env[_CUA_TELEMETRY_ENV_VAR] = "0"
@@ -163,13 +182,13 @@ def sandbox_mcp_invocation() -> Optional[tuple[tuple[str, list[str]], dict[str, 
     gateway-hosted desktop, where the local driver is used. Placement is the authority: a ``terminal``
     placement gets its screen started here and a ``refused`` one raises — the host driver is never the
     fallback for a sandbox whose screen is down."""
-    from tools.bot_desktop import placement, runtime as _bd_runtime
+    from bots.desktop import placement, runtime as _bd_runtime
     if _bd_runtime.tool_placement() == placement.GATEWAY:
         return None
     published = _bd_runtime.published_env()
     if not published.get("DISPLAY"):
         raise RuntimeError("the screen inside the terminal backend's sandbox is gone; start it again")
-    from tools.bot_desktop import sandbox_host
+    from bots.desktop import sandbox_host
     env = _bd_runtime._sandbox_env(create=True)
     if env is None:
         raise RuntimeError("the terminal backend's sandbox is not running, so there is nowhere to run cua-driver")
@@ -186,7 +205,7 @@ def sanitized_cua_driver_env() -> dict[str, str]:
     with contextlib.suppress(Exception):
         # cua-driver is a third-party binary — never hand it provider API keys via inherited env (same
         # policy as the manifest probe and MCP spawn; #53503/#55709/#58889 lineage).
-        from tools.environments.local import _sanitize_subprocess_env
+        from terminal_backends.local import _sanitize_subprocess_env
         return _sanitize_subprocess_env(env)
     return env
 
@@ -252,6 +271,46 @@ def _empty_discovery_reason() -> str:
                 "panel asleep) — wake the display or attach a monitor/HDMI dummy, then run `hermes computer-use doctor`")
     return "window discovery returned no windows; run `hermes computer-use doctor` (display reachability, AX capability)"
 
+
+def _win_active(target: dict[str, int]) -> int | None:
+    """Active window on the target UI thread, not the user's foreground desktop."""
+    class ThreadInfo(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("flags", wintypes.DWORD), ("active", wintypes.HWND),
+                    ("other", wintypes.HWND * 5), ("caret", wintypes.RECT)]
+
+    try:
+        thread, pid = win32process.GetWindowThreadProcessId(target["window_id"])
+        info = ThreadInfo(ctypes.sizeof(ThreadInfo))
+        if thread and pid == target["pid"] and ctypes.windll.user32.GetGUIThreadInfo(thread, ctypes.byref(info)):
+            return info.active
+    except win32gui.error:
+        pass
+    return None
+
+
+def _win_dialog(parent: dict[str, int]) -> dict[str, int] | None:
+    hwnd = parent["window_id"]
+    try:
+        if win32gui.IsWindowEnabled(hwnd):
+            return None
+        child = _win_active(parent)
+        if not child or child == hwnd:
+            return None
+        owner = win32process.GetWindowThreadProcessId(hwnd)
+        if (owner[0] and owner[1] == parent["pid"] and win32gui.IsWindowEnabled(child)
+                and win32gui.IsWindowVisible(child) and win32gui.GetWindow(child, win32con.GW_OWNER) == hwnd
+                and win32process.GetWindowThreadProcessId(child) == owner):
+            return {"pid": parent["pid"], "window_id": child}
+    except win32gui.error:
+        pass
+    return None
+
+
+def _x11_probe(env: dict[str, str], *args: str) -> str:
+    return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, check=True,
+                          text=True, encoding="utf-8", timeout=0.5, env=env).stdout
+
+
 class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
     """Default computer-use backend. Cross-platform via cua-driver MCP."""
 
@@ -280,11 +339,29 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._session_id: str = f"hermes-{uuid.uuid4().hex[:12]}"
         self._session.set_transport_reset_callback(self._handle_transport_reset)
 
+    def prepare_notebook(self) -> None:
+        """One observation per cell replaces the driver's per-input change wait."""
+        # Never tune a shared macOS daemon for one chat. Private embedded
+        # daemons own their environment, including on macOS.
+        if self._embedded_daemon is None and sys.platform == "darwin":
+            return
+        self._session.notebook_start = True
+        if self._embedded_daemon is not None:
+            self._embedded_daemon.notebook_start = True
+
     def _handle_transport_reset(self) -> None:
         """Invalidate every capability minted by the replaced transport."""
+        if hasattr(self, "notebook"):
+            self.notebook.close()
         self._clear_active_target()
 
     def start(self) -> None:
+        self._prepare_runtime()
+        self._open_transport()
+        self._declare_session()
+
+    def _prepare_runtime(self) -> None:
+        """Check the driver binary's contract and the optional MCP SDK before the transport opens."""
         # Driver inside the terminal backend: the sandbox image pins its own cua-driver; the host
         # binary (if any) is not the one that will run, so neither its acquisition nor its contract
         # matters. On the host, runtime acquisition is on-demand, never the explicit install command
@@ -293,7 +370,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
             contract = {"ready": True}
         else:
             if not os.environ.get(_CUA_DRIVER_CMD_ENV, "").strip():
-                from pm import ensure
+                from pm import ensure  # health: allow PLC0415 -- on-demand runtime acquisition, host path only
                 ensure("cua-driver")
             contract = cua_driver_runtime_contract_status()
         if not contract.get("ready"):
@@ -309,17 +386,20 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # (default on); when it's disabled or fails, ensure_import() raises
         # InstallError explaining why PM could not enable the SDK,
         # which surfaces via the backend-unavailable path in tool.py.
-        from pm import ensure_import
+        from pm import ensure_import  # health: allow PLC0415 -- lazy install of the optional computer-use extra
         ensure_import("computer-use")
         # A just-installed package may not be importable until the import
         # machinery's caches are refreshed within this process.
-        import importlib
         importlib.invalidate_caches()
+
+    def _open_transport(self) -> None:
         with contextlib.ExitStack() as rollback:  # a failed start stops the private daemon, then re-raises
             if self._embedded_daemon is not None:
                 rollback.callback(self._embedded_daemon.stop) and self._embedded_daemon.start()
             self._session.start()
             rollback.pop_all()
+
+    def _declare_session(self) -> None:
         # Declare this run's identity. Non-fatal: cua-driver accepts anonymous calls (cursor won't render), so degrade.
         self._best_effort("start_session failed (continuing anonymous)",
                           self._session.call_tool, "start_session", {"session": self._session_id})
@@ -335,6 +415,8 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
                                   self.set_agent_cursor_enabled, False, cursor_id=self._session_id)
 
     def stop(self) -> None:
+        if hasattr(self, "notebook"):
+            self.notebook.close()
         # Best-effort end_session so the driver cleans per-session state (cursor overlay, recording ownership,
         # config overrides); the connection drop below releases daemon-side state regardless.
         if self._session._started:
@@ -358,6 +440,9 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
 
     def _clear_active_target(self) -> None:
         """Forget a capture/focus target so a failed lookup cannot misroute input."""
+        if not hasattr(self, "notebook"):
+            self.notebook = Notebook()
+        self.notebook.invalidate()
         self._active_pid = self._active_window_id = self._last_app = self._last_target = None
         # Surface 6 of NousResearch/hermes-agent#47072: per-snapshot `element_index -> element_token` map
         # populated on capture(). Action tools (click/scroll/set_value/...) attach the matching token
@@ -365,12 +450,104 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # re-resolving to a different element. Cleared whenever a fresh capture overwrites the snapshot
         # context.
         self._snapshot_tokens: dict[int, str] = {}
+        # The capture's rows by index plus the exact get_window_state request that produced them: foreground
+        # element input repeats that request and refuses when an addressed control changed (cua_backend_input).
+        self._snapshot_elements: dict[int, UIElement] = {}
+        self._invalidated_indices: set[int] = set()
+        self._write_only_indices: set[int] = set()
+        self._snapshot_read: Optional[tuple[dict[str, Any], Any]] = None  # (request, the window_bounds it saw)
 
     def _set_active_target(self, target: dict[str, Any]) -> None:
+        if hasattr(self, "notebook"):
+            self.notebook.invalidate()
         self._active_pid = target["pid"]
         self._active_window_id = target["window_id"]
         self._snapshot_tokens = {}  # prior snapshot's tokens: disarm before any capture so an exception can't pair them
+        self._snapshot_elements, self._snapshot_read = {}, None
+        self._invalidated_indices = set()
+        self._write_only_indices = set()
         self._last_target = {"pid": self._active_pid, "window_id": self._active_window_id}
+
+    def _local_x11(self) -> Optional[dict[str, str]]:
+        """Probe env for the local X11 screen the driver acts on (a running Bot Desktop wins over this
+        process's DISPLAY), or None when focus there cannot be read from this machine."""
+        if sys.platform != "linux" or type(self._session) is not _CuaDriverSession or sandbox_mcp_invocation():
+            return None
+        env = cua_driver_child_env()
+        if (not env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")
+                or env.get("XDG_SESSION_TYPE", "x11") != "x11"):
+            return None
+        return _x11_probe_env(env)
+
+    def _capture_active_window(self) -> Optional[int]:
+        # Window IDs are display-local. A tied remote list must never consult the host's focus.
+        # Capture may consult a local X display even under tty or XWayland. This is
+        # only a ranking hint; input still requires the stricter _local_x11 checks.
+        if type(self._session) is not _CuaDriverSession or sandbox_mcp_invocation() is not None:
+            return None
+        return _linux_x11_active_window_id()
+
+    def _local_windows(self) -> bool:
+        return _HAS_WIN32 and type(self._session) is _CuaDriverSession and sandbox_mcp_invocation() is None
+
+    def sequence_blocked(self, target: dict[str, int], *, foreground: bool) -> bool:
+        if self._local_windows():
+            hwnd = target["window_id"]
+            try:
+                thread, pid = win32process.GetWindowThreadProcessId(hwnd)
+                if not thread or pid != target["pid"] or not win32gui.IsWindowEnabled(hwnd):
+                    return True
+                return foreground and (win32gui.GetForegroundWindow() != hwnd or _win_active(target) != hwnd)
+            except win32gui.error:
+                return True
+        # Foreground keys can land in a different window even within the same PID.
+        if foreground:
+            return (env := self._local_x11()) is not None and _linux_x11_active_window_id(env) != target["window_id"]
+        return self.focused_dialog(target) is not None
+
+    def dialog_returned(self, child: dict[str, int], parent: dict[str, int]) -> bool:
+        """A missing inventory row alone is not proof: the visible list is bounded."""
+        if self._local_windows():
+            return (child["pid"] == parent["pid"] and not win32gui.IsWindow(child["window_id"])
+                    and win32gui.IsWindowEnabled(parent["window_id"]) and win32gui.IsWindowVisible(parent["window_id"])
+                    and _win_active(parent) == parent["window_id"])
+        if ((env := self._local_x11()) is None or child["pid"] != parent["pid"]
+                or _linux_x11_active_window_id(env) != parent["window_id"]):
+            return False
+        try:
+            clients = _x11_probe(env, "xprop", "-root", "_NET_CLIENT_LIST")
+            ids = {int(w, 16) for w in re.findall(r"0x[0-9a-fA-F]+", clients)}
+            return (parent["window_id"] in ids and child["window_id"] not in ids
+                    and int(_x11_probe(env, "xdotool", "getwindowfocus")) == parent["window_id"])
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+
+    def focused_dialog(self, target: dict[str, int]) -> Optional[dict[str, int]]:
+        """Return only a local, keyboard-focused direct transient of this exact window."""
+        if self._local_windows():
+            return _win_dialog(target)
+        if (env := self._local_x11()) is None:
+            return None
+        child = _linux_x11_active_window_id(env)
+        if not child or child == target["window_id"]:
+            return None
+
+        try:
+            props = _x11_probe(env, "xprop", "-id", str(child), "WM_TRANSIENT_FOR", "_NET_WM_PID")
+            parent = re.fullmatch(r"WM_TRANSIENT_FOR\(WINDOW\): window id # (0x[0-9a-fA-F]+)\n"
+                                  r"_NET_WM_PID\(CARDINAL\) = ([0-9]+)\n?", props)
+            # getwindowfocus resolves a toolkit's focus proxy to its WM_CLASS ancestor.
+            if (parent and int(parent[1], 16) == target["window_id"] and int(parent[2]) == target["pid"]
+                    and int(_x11_probe(env, "xdotool", "getwindowfocus")) == child):
+                return {"pid": target["pid"], "window_id": child}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+        return None
+
+    def gesture_focused(self, target: dict[str, int]) -> bool:
+        # Never consult this machine's focus for a device or a sandbox's display.
+        return (type(self._session) is _CuaDriverSession and sandbox_mcp_invocation() is None
+                and target == self._last_target and _linux_x11_active_window_id() == target["window_id"])
 
     def bring_to_front(self, *, pid: int, window_id: Optional[int] = None) -> ActionResult:
         """Activate a window so subsequent foreground-dispatched input lands on it."""
@@ -402,6 +579,10 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # left only pixel clicks working. The capability check stays so older drivers that shipped the vocabulary keep
         # working; drivers advertising neither (`additionalProperties: false`) must never see the property.
         idx = args.get("element_index")
+        blocked = self._invalidated_indices if name == "set_value" else self._invalidated_indices | self._write_only_indices
+        if any(args.get(k) in blocked for k in ("element_index", "from_element", "to_element")):
+            return ActionResult(ok=False, action=name, code="stale_element",
+                                message="Control changed since capture. No input was sent. Capture again.")
         token = self._snapshot_tokens.get(idx) if isinstance(idx, int) else None
         # cua-driver 0.32+ publishes strict token-only schemas (additionalProperties: false) that
         # drop `element_index` entirely, so sending both gets the action rejected before it runs

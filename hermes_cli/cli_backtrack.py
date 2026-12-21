@@ -16,6 +16,7 @@ cli.py-internal symbols are imported lazily (import cycle).
 """
 
 from __future__ import annotations
+from typing import Any, Optional
 
 from agent.i18n import t
 
@@ -39,7 +40,7 @@ class BacktrackResend(str):
 
 class CLIBacktrackMixin:
     # browse: {"entries": [(ordinal, text)] newest first, "selected", "turns", "_scroll_offset", "_reveal"}
-    _backtrack_state = None
+    _backtrack_state: Optional[dict[str, Any]] = None
     _backtrack_edit = None  # pending edit & resend: {"ordinal", "expected", "session_id", "number"}
     _backtrack_primed = None  # None | "hint" | "silent": the first Esc on an idle, empty composer
     _backtrack_widget = None
@@ -82,6 +83,9 @@ class CLIBacktrackMixin:
             self._backtrack_primed = None
             self._backtrack_second_escape()
             return
+        # The first Esc also hides a painted next-prompt suggestion; a second still opens browse.
+        from hermes_cli import prompt_suggestion
+        prompt_suggestion.dismiss(self)
         self._backtrack_primed = "hint" if self._backtrack_edit is None and self._backtrack_prompts() else "silent"
         self._invalidate(min_interval=0.0)
 

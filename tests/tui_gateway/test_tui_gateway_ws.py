@@ -10,6 +10,7 @@ import pytest
 from tui_gateway import server
 from tui_gateway import ws as ws_mod
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+from tests.waiting import wait_until
 
 
 
@@ -385,6 +386,37 @@ def test_ws_transport_replies_with_error_for_unserializable_response(caplog):
         assert "datetime" in frame["error"]["message"]
     assert sent[1] == {"jsonrpc": "2.0", "id": "next", "result": {}}
     assert caplog.text.count("frame serialization failed") == 2
+
+
+def test_ws_transport_sends_a_streams_first_token_without_waiting_for_the_coalesce_timer(monkeypatch):
+    """The first token after a quiet stream goes out at once; only the tokens right behind it
+    are batched on the timer (a 30 s window here, so any wait on it is unmistakable)."""
+    monkeypatch.setattr(ws_mod, "_TOKEN_COALESCE_S", 30.0)
+    sent = []
+
+    class FakeWS:
+        async def send_text(self, line):
+            sent.append(json.loads(line)["params"]["payload"]["text"])
+
+    def delta(text):
+        return {"jsonrpc": "2.0", "method": "event",
+                "params": {"type": "message.delta", "session_id": "s", "payload": {"text": text}}}
+
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    try:
+        transport = ws_mod.WSTransport(FakeWS(), loop, peer="first-token-test")
+        assert transport.write(delta("first")) is True
+        wait_until(lambda: sent, timeout=3.0, what="the first token on the wire")
+        assert sent == ["first"]
+        assert transport.write(delta("second")) is True
+        threading.Event().wait(0.3)  # health: allow HX013 -- the gap is the behaviour: the next token stays batched
+        assert sent == ["first"]  # the burst behind it still coalesces
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=2)
+        loop.close()
 
 
 def test_ws_transport_preserves_cross_batch_order():

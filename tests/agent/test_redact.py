@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from agent.redact import mask_secret, redact_cdp_url, redact_sensitive_text, RedactingFormatter
+from agent.redact import mask_secret, redact_sensitive_text, RedactingFormatter
 
 
 @pytest.fixture(autouse=True)
@@ -162,14 +162,13 @@ class TestKnownPrefixes:
         for key in ("am_" + "0123456789abcdef" * 2, "am_" + "Ab9" * 8, "am_org_" + "Zq7k" * 6):
             assert key[-12:] not in redact_sensitive_text(f"leaked {key} in output"), key
 
-    def test_slack_token(self):
-        token = "xoxb-" + "0" * 12 + "-" + "a" * 14
-        result = redact_sensitive_text(token)
-        assert "a" * 14 not in result
-
-
-
-
+    @pytest.mark.parametrize("token", [  # bot, refresh, rotating user, browser client, browser cookie
+        "xoxb-" + "0" * 12 + "-" + "a" * 14, "xoxe-1-" + "My0xLTEyMzQ1Njc4" * 4, "xoxe.xoxp-1-" + "Mi0yLTEyMzQ1Njc4" * 4,
+        "xoxc-1234567890-1234567890-" + "0123456789abcdef" * 4, "xoxd-%2F" + "ABCDEFghijkl%2FMNOPqrst%2Bwx%3D" * 2])
+    def test_slack_token(self, token):
+        for text in (f"leaked {token} here", f"SLACK_TOKEN={token}"):  # no 8-char run past the mask survives
+            out = redact_sensitive_text(text, force=True)
+            assert not any(token[i:i + 8] in out for i in range(6, len(token) - 12)), (token, out)
 
     def test_fireworks_keys(self):
         samples = [
@@ -1563,30 +1562,6 @@ class TestFireworksToken:
         result = redact_sensitive_text(f"text {short} here", force=True)
         assert short in result
 
-
-
-class TestRedactCdpUrl:
-    """redact_cdp_url() is the single chokepoint for CDP endpoint log redaction.
-
-    Unlike the global pass (which deliberately lets web-URL query params and
-    userinfo through for OAuth/magic-link workflows), CDP endpoint credentials
-    are pure secrets and must always be masked. Both the browser tool's
-    session/discovery logs and the supervisor's attach-timeout error route
-    through this helper.
-    """
-
-
-    def test_masks_multiple_query_credentials(self):
-        url = "wss://provider.example/session?token=aaa-secret&apikey=bbb-secret"
-        out = redact_cdp_url(url)
-        assert "aaa-secret" not in out
-        assert "bbb-secret" not in out
-
-
-
-
-    def test_none_returns_empty(self):
-        assert redact_cdp_url(None) == ""
 
 
 class TestKeywordWordBoundary:

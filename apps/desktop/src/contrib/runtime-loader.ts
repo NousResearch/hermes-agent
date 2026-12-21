@@ -67,6 +67,7 @@ interface LoadOptions {
   /** Agent package whose desktop half this is (unified packages). */
   packageName?: string
   packageOrigin?: PackageOrigin
+  packageVersion?: string
 }
 
 /** Live runtime plugins: id -> disposers (unload/reload support). */
@@ -478,7 +479,8 @@ export async function loadRuntimePlugin(
       kind: options.kind ?? 'disk',
       file: options.file,
       packageName: options.packageName,
-      packageOrigin: options.packageOrigin
+      packageOrigin: options.packageOrigin,
+      packageVersion: options.packageVersion
     }
 
     const failRegistration = (error: unknown) => {
@@ -550,6 +552,7 @@ export async function loadRuntimePlugin(
       file: options.file,
       packageName: options.packageName,
       packageOrigin: options.packageOrigin,
+      packageVersion: options.packageVersion,
       status: 'error',
       error: error instanceof Error ? error.message : String(error)
     })
@@ -577,7 +580,7 @@ export async function loadRuntimePlugin(
 // collapse -> appear, never a placeholder flash.
 // ---------------------------------------------------------------------------
 
-const DISK_POLL_MS = 5_000
+const DISK_POLL_MS = 30_000
 
 interface DiskRoot {
   dir: string
@@ -604,6 +607,7 @@ interface PackageMarker {
   linkedSource?: string
   origin?: PackageOrigin
   package: string
+  version?: string
 }
 
 /** The installer-written JSON files in a plugin folder, parsed (`null` when absent or unreadable), from one
@@ -657,7 +661,12 @@ function packageMarker(parsed: null | Record<string, unknown>): null | PackageMa
   const pkg = nonEmpty(parsed?.package)
 
   return parsed && pkg
-    ? { linkedSource: parsed.linked ? nonEmpty(parsed.source) : undefined, origin: packageOrigin(parsed), package: pkg }
+    ? {
+        linkedSource: parsed.linked ? nonEmpty(parsed.source) : undefined,
+        origin: packageOrigin(parsed),
+        package: pkg,
+        version: nonEmpty(parsed.version)
+      }
     : null
 }
 
@@ -667,7 +676,7 @@ function packageMarker(parsed: null | Record<string, unknown>): null | PackageMa
 async function readFolderIdentity(
   desktop: Window['hermesDesktop'],
   folder: string
-): Promise<Pick<DiskPlugin, 'defaultEnabled' | 'packageName' | 'packageOrigin' | 'sourceFile'>> {
+): Promise<Pick<DiskPlugin, 'defaultEnabled' | 'packageName' | 'packageOrigin' | 'packageVersion' | 'sourceFile'>> {
   const [markerJson, originJson] = await readFolderJson(desktop, folder, [PACKAGE_MARKER, INSTALL_ORIGIN])
   const marker = packageMarker(markerJson)
   const standalone = !marker && originJson ? packageOrigin(originJson) : undefined
@@ -677,6 +686,7 @@ async function readFolderIdentity(
     defaultEnabled: marker ? false : undefined,
     packageName: marker?.package,
     packageOrigin: marker ? marker.origin : standalone?.catalogName ? standalone : undefined,
+    packageVersion: marker?.version,
     sourceFile: marker?.linkedSource ? `${marker.linkedSource}/plugin.js` : undefined
   }
 }
@@ -688,6 +698,7 @@ interface DiskPlugin {
   /** Agent package this folder is the desktop half of (unified packages). */
   packageName?: string
   packageOrigin?: PackageOrigin
+  packageVersion?: string
   /** Loaded plugin id (null while broken — kept so a fixing save reloads). */
   id: null | string
   /** Origin label (folder name) — the toast/inventory name for load errors. */
@@ -696,6 +707,8 @@ interface DiskPlugin {
   sourceFile?: string
   /** Watch on `sourceFile` — a save re-syncs the copy, then reloads it. */
   sourceWatchId?: null | string
+  /** The `sourceFile` that watch is on: adopting another linked checkout moves `sourceFile`. */
+  sourceWatchFile?: string
   watchId: null | string
 }
 
@@ -762,7 +775,8 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
       defaultEnabled: entry.defaultEnabled,
       file: entry.file,
       packageName: entry.packageName,
-      packageOrigin: entry.packageOrigin
+      packageOrigin: entry.packageOrigin,
+      packageVersion: entry.packageVersion
     })
 
     // loadRuntimePlugin only disposes the NEW id, so the previous incarnation
@@ -866,9 +880,21 @@ async function watchDiskPluginFile(desktop: NonNullable<Window['hermesDesktop']>
  *  edits their checkout while the app keeps running the copy in
  *  `desktop-plugins/` — the copy is only refreshed on Rescan or restart. */
 async function watchDiskPluginSource(desktop: NonNullable<Window['hermesDesktop']>, record: DiskPlugin): Promise<void> {
-  if (!record.sourceFile || record.sourceWatchId) {
+  if (record.sourceWatchId && record.sourceWatchFile === record.sourceFile) {
     return
   }
+
+  // A copy adopted from another checkout (or one no longer linked): its saves come from elsewhere now.
+  if (record.sourceWatchId) {
+    void desktop.stopPreviewFileWatch(record.sourceWatchId)
+    record.sourceWatchId = null
+  }
+
+  if (!record.sourceFile) {
+    return
+  }
+
+  record.sourceWatchFile = record.sourceFile
 
   try {
     const watch = await desktop.watchPreviewFile(record.sourceFile)
@@ -1181,26 +1207,57 @@ export function watchRuntimePlugins(): void {
     return all
   }
 
+  let lastPollAt = Date.now()
   void scanDiskPlugins().then(() => $diskPluginsScanPending.set(false))
   void startDirWatches().then(watched => {
     if (watched) {
       return
     }
 
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') {
+    let retired = false
+    const retireFallbackPoll = () => {
+      if (retired) {
         return
       }
 
+      retired = true
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onWindowReturn)
+      document.removeEventListener('visibilitychange', onWindowReturn)
+    }
+
+    const runFallbackPoll = () => {
+      // Older shells / Webapp without watchDirectory fall back to this poll.
+      // Skip while unfocused or hidden (macOS keeps a background BrowserWindow
+      // "visible") so an idle window does not issue root/list pairs for nothing.
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) {
+        return
+      }
+
+      lastPollAt = Date.now()
       void scanDiskPlugins()
 
       // A root may have appeared since — upgrade to the watches and retire
       // this poll once every root is covered.
       void startDirWatches().then(upgraded => {
         if (upgraded) {
-          window.clearInterval(timer)
+          retireFallbackPoll()
         }
       })
-    }, DISK_POLL_MS)
+    }
+
+    // Catch up promptly when the user returns from dropping/installing a plugin
+    // externally, while coalescing rapid focus/blur flickers.
+    const onWindowReturn = () => {
+      if (Date.now() - lastPollAt < 5_000) {
+        return
+      }
+
+      runFallbackPoll()
+    }
+
+    const timer = window.setInterval(runFallbackPoll, DISK_POLL_MS)
+    window.addEventListener('focus', onWindowReturn)
+    document.addEventListener('visibilitychange', onWindowReturn)
   })
 }

@@ -22,6 +22,7 @@ import time
 from datetime import datetime
 from typing import Any, Optional
 
+from awareness.outward import ask_before_outward, in_awareness_chat
 from tools.mcp.models import _parse_boolish
 from tools.mcp.models import _check_call_admission
 from tools.registry import tool_error
@@ -446,7 +447,6 @@ def _make_events_handler(op: str, label: str, rpc, *, needs_name: bool = True, n
             elif outward:
                 # Removes a standing subscription: the per-action approval a chat holding watched mail
                 # asks for every outward MCP call (``tools.mcp.policy._trust_gate_check``) applies here too.
-                from awareness.outward import ask_before_outward, in_awareness_chat
                 if in_awareness_chat() and (refusal := ask_before_outward(
                         server_name, label, json.dumps(args, ensure_ascii=False)[:500], args)):
                     return refusal

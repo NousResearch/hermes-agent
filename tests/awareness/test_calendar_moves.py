@@ -1,39 +1,201 @@
 """A moved event says where it was: the start Hermes last saw for it on this account, from the feed or
-a push, never a guess. An event Hermes never saw at another start carries no ``moved_from``."""
+a push, never a guess. The starts are saved in the same transaction as the queued rows and the
+cursor, so a run stopped before it commits leaves nothing half-done and its retry still says where
+the event was. An older revision never overwrites a newer one; an event never seen at another start
+(or forgotten) carries no ``moved_from``."""
 
-from datetime import UTC, datetime, timedelta
+from __future__ import annotations
 
-from awareness.pull import event_moves_in, with_move
-from awareness.queue import event_moves, event_starts_key, read_state, retire_account
+import json
+from datetime import timedelta
 
-NOW = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+import pytest
 
+from awareness import pull, push, queue
+from awareness.consent import WatchAccount, set_watching
+from awareness.queue import EVENT_STARTS_KEEP, event_starts_key, list_changes, read_state
+from awareness.watch_jobs import ensure_watcher_job, start_watching, stop_watching
+from hermes_time import now as hermes_now
+from tests.awareness.test_push_events import portal
 
-def _event(event_id, hour, status="confirmed"):
-    return {"id": event_id, "status": status, "summary": "1:1",
-            "start": {"dateTime": (NOW.replace(hour=hour)).isoformat()}}
-
-
-def test_a_moved_event_carries_the_start_it_had_when_last_seen():
-    assert event_moves_in("cal@c1", [_event("e1", 15), _event("e2", 17)], NOW) == {}  # first sight: nothing moved
-    moved = _event("e1", 16)
-    moves = event_moves_in("cal@c1", [moved, _event("e2", 17)], NOW)
-    assert moves == {"e1": NOW.replace(hour=15).isoformat()}
-    assert with_move({"title": "1:1"}, moved, moves) == {"title": "1:1", "moved_from": NOW.replace(hour=15).isoformat()}
-    assert "moved_from" not in with_move({}, _event("e2", 17), moves)
-
-
-def test_an_unseen_or_cancelled_event_gets_no_guess_and_another_account_shares_nothing():
-    event_moves_in("cal@c1", [_event("e1", 15)], NOW)
-    assert event_moves_in("cal@c2", [_event("e1", 16)], NOW) == {}
-    cancelled = _event("e1", 15, status="cancelled")
-    assert with_move({}, cancelled, event_moves_in("cal@c1", [cancelled], NOW)) == {}
-    assert event_moves_in("cal@c1", [_event("e1", 18)], NOW) == {}  # forgotten when cancelled
+KEY = "googlecalendar@conn_2"
+RUN = frozenset({KEY})
 
 
-def test_only_upcoming_events_are_kept_and_unwatching_forgets_them():
-    old = (NOW - timedelta(days=3)).isoformat()
-    event_moves("cal@c1", {"past": old, "e1": NOW.isoformat()}, NOW.isoformat())
-    assert "past" not in read_state(event_starts_key("cal@c1"))[0]
-    retire_account("cal@c1")
-    assert read_state(event_starts_key("cal@c1")) is None
+class Cal:
+    """The watched calendar: events by id, each edit a new ``updated`` revision."""
+
+    def __init__(self) -> None:
+        self.base = (hermes_now() + timedelta(hours=3)).replace(minute=0, second=0, microsecond=0)
+        self.rev = 0
+        self.events: dict[str, dict] = {}
+
+    def at(self, hours: float) -> str:
+        return (self.base + timedelta(hours=hours)).isoformat()
+
+    def set(self, event_id: str, hours: float, status: str = "confirmed") -> dict:
+        self.rev += 1
+        self.events[event_id] = {"id": event_id, "status": status, "summary": "1:1",
+                                 "updated": f"2026-12-21T12:{self.rev // 60:02d}:{self.rev % 60:02d}.000Z",
+                                 "start": {"dateTime": self.at(hours)},
+                                 "end": {"dateTime": self.at(hours + 0.5)}}
+        return dict(self.events[event_id])
+
+    def read(self, request, *, connect_mcp: bool = False) -> dict:
+        if request.tool == "GOOGLECALENDAR_EVENTS_LIST":
+            return {"response": {"data": {"items": list(self.events.values())}}}
+        return {"response": {"data": self.events[request.arguments["event_id"]]}}
+
+
+@pytest.fixture
+def cal(portal, monkeypatch):
+    c = Cal()
+    monkeypatch.setattr(pull, "connector_read", c.read)
+    set_watching(WatchAccount.parse("googlecalendar/cal@conn_2"), True)
+    ensure_watcher_job(WatchAccount.parse("googlecalendar/cal@conn_2"))
+    return c
+
+
+def _tick():
+    return pull.run_watch_tick(WatchAccount.parse("googlecalendar/cal@conn_2"))
+
+
+def _push(portal, *payloads):
+    portal.fake.events.clear()
+    for data in payloads:
+        portal.fake.add("googlecalendar", "conn_2", data)
+    return push._commit([dict(e) for e in portal.fake.events], RUN)
+
+
+def _moved(account: str = KEY) -> dict[str, str]:
+    return {c.item_id: c.summary.get("moved_from", "") for c in list_changes(None, limit=5000) if c.account == account}
+
+
+def _stored(account: str = KEY) -> dict:
+    row = read_state(event_starts_key(account))
+    return json.loads(row[0]) if row else {}
+
+
+def test_a_pull_stopped_before_it_commits_keeps_nothing_and_its_retry_says_where_it_was(cal, monkeypatch):
+    cal.set("e1", 0)
+    _tick()
+    before = _stored()
+    revision = cal.set("e1", 1)
+    real = pull.commit_tick
+
+    def stopped(*args, **kwargs):
+        raise RuntimeError("run stopped")
+
+    monkeypatch.setattr(pull, "commit_tick", stopped)
+    with pytest.raises(RuntimeError):
+        _tick()
+    assert _stored() == before  # nothing noted by the stopped run
+    monkeypatch.setattr(pull, "commit_tick", real)
+    _tick()
+    assert _moved()[f"e1:{revision['updated']}"] == cal.at(0)
+
+
+def test_a_push_that_fails_to_commit_leaves_the_move_for_the_pull(cal, portal, monkeypatch):
+    cal.set("e1", 0)
+    _tick()
+    before = _stored()
+    revision = cal.set("e1", 1)
+    real = push.commit_tick
+
+    def failed(*args, **kwargs):
+        raise RuntimeError("database busy")
+
+    monkeypatch.setattr(push, "commit_tick", failed)
+    with pytest.raises(RuntimeError):
+        _push(portal, {"event_id": "e1", "updated_at": revision["updated"]})
+    assert _stored() == before
+    monkeypatch.setattr(push, "commit_tick", real)
+    _tick()
+    assert _moved()[f"e1:{revision['updated']}"] == cal.at(0)
+
+
+def test_the_first_baseline_notes_even_events_it_filters(cal):
+    cal.set("far", 20 * 24)  # outside the 14-day window: filtered, never queued
+    _tick()
+    assert _moved() == {}
+    revision = cal.set("far", 2)  # moved into the window
+    _tick()
+    assert _moved() == {f"far:{revision['updated']}": cal.at(20 * 24)}
+
+
+def test_a_pushed_then_pulled_move_is_one_row_and_two_moves_chain(cal, portal):
+    cal.set("e1", 0)
+    _tick()
+    first = cal.set("e1", 1)
+    assert _push(portal, {"event_id": "e1", "updated_at": first["updated"]}) == 1
+    _tick()  # the pull lists the same revision: no second row
+    assert _push(portal, {"event_id": "e1", "updated_at": first["updated"]}) == 0
+    second = cal.set("e1", 2)
+    _tick()
+    assert {k: v for k, v in _moved().items() if v} == {f"e1:{first['updated']}": cal.at(0),
+                                                        f"e1:{second['updated']}": cal.at(1)}
+
+
+def test_two_moves_in_one_push_batch_each_say_where_they_were(cal, portal):
+    cal.set("e1", 0)
+    _tick()
+    first, second = cal.set("e1", 1), cal.set("e1", 2)
+    assert _push(portal, first, second) == 2  # full event payloads, in order
+    assert {k: v for k, v in _moved().items() if v} == {f"e1:{first['updated']}": cal.at(0), f"e1:{second['updated']}": cal.at(1)}
+
+
+def test_an_older_revision_arriving_late_never_becomes_the_last_seen_start(cal, portal):
+    cal.set("e1", 0)
+    _tick()
+    older, newer = cal.set("e1", 1), cal.set("e1", 2)
+    _push(portal, newer)
+    _push(portal, older)  # reordered delivery of the earlier edit
+    assert _moved()[f"e1:{newer['updated']}"] == cal.at(0)
+    assert _moved().get(f"e1:{older['updated']}", "") == ""  # no guess from a stale revision
+    assert _stored()["e1"][0] == cal.at(2)
+    third = cal.set("e1", 3)
+    _tick()
+    assert _moved()[f"e1:{third['updated']}"] == cal.at(2)
+
+
+def test_a_cancelled_event_and_another_account_carry_no_move(cal, portal):
+    cal.set("e1", 0)
+    _tick()
+    cancelled = cal.set("e1", 0, status="cancelled")
+    _tick()
+    assert _moved()[f"e1:{cancelled['updated']}"] == ""
+    assert "e1" not in _stored()
+    assert _stored("googlecalendar@conn_9") == {}
+
+
+def test_at_most_the_kept_number_of_upcoming_events_and_a_forgotten_one_is_never_guessed(cal, monkeypatch):
+    monkeypatch.setattr(queue, "EVENT_STARTS_KEEP", 20)
+    for i in range(21):
+        cal.events[f"e{i}"] = {"id": f"e{i}", "status": "confirmed", "updated": "2026-12-21T11:00:00.000Z",
+                               "start": {"dateTime": cal.at(i / 10)}, "end": {"dateTime": cal.at(i / 10 + 1)}}
+    _tick()
+    stored = _stored()
+    assert len(stored) == 20 and "e20" not in stored and "e0" in stored
+    moved_last, moved_first = cal.set("e20", 5), cal.set("e0", 6)
+    _tick()
+    assert _moved()[f"e20:{moved_last['updated']}"] == ""
+    assert _moved()[f"e0:{moved_first['updated']}"] == cal.at(0)
+
+
+def test_the_real_cap_holds_two_thousand_upcoming_events(cal):
+    assert EVENT_STARTS_KEEP == 2000
+    starts = {f"e{i}": (cal.at(i / 100), "u") for i in range(EVENT_STARTS_KEEP + 1)}
+    queue.commit_tick(KEY, [], None, event_starts=starts)
+    stored = _stored()
+    assert len(stored) == EVENT_STARTS_KEEP and f"e{EVENT_STARTS_KEEP}" not in stored
+
+
+def test_past_events_are_dropped_and_unwatching_forgets_them(cal):
+    queue.commit_tick(KEY, [], None, event_starts={"past": ((hermes_now() - timedelta(days=3)).isoformat(), "u"),
+                                                   "e1": (cal.at(0), "u")})
+    assert list(_stored()) == ["e1"]
+    account = WatchAccount.parse("googlecalendar/cal@conn_2")
+    stop_watching(account)
+    assert read_state(event_starts_key(KEY)) is None
+    start_watching(account)
+    assert _stored() == {}

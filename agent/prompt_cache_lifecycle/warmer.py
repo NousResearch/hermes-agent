@@ -3,7 +3,6 @@ warming, the first-miss stop), the cache-edge claim, and the agent-facing seams.
 
 from __future__ import annotations
 
-import contextlib
 import contextvars
 import copy
 import logging
@@ -177,8 +176,8 @@ class PromptCacheWarmer:
 
     def __init__(self, agent: Any):
         self.agent = agent
-        # Guards ``_run`` ownership: the timer thread and the loop both replace or stop it.
-        self._lock = threading.RLock()
+        # Guards ``_run`` ownership and shares the agent's stable session-totals RLock.
+        self._lock = session_totals_lock(agent)
         self._run: Optional[_Run] = None
         self._inactive_reason = "waiting for first request"
         self._logged_reason: Optional[str] = None
@@ -1153,12 +1152,27 @@ def cache_touch_snapshot(agent: Any) -> tuple[Any, Optional[float]]:
     return warmer.touch_snapshot()
 
 
+_SESSION_TOTALS_LOCK_GUARD = threading.Lock()
+
+
 def session_totals_lock(agent: Any) -> Any:
-    """What ``reset_session_state`` holds while it zeroes the running totals and advances the
-    reset epoch: the lock a keep-alive holds across its epoch check and its add. With no warmer
-    there is no keep-alive in flight, so nothing to exclude."""
-    warmer = getattr(agent, "_prompt_cache_warmer", None)
-    return warmer._lock if warmer is not None else contextlib.nullcontext()
+    """Stable per-agent ``threading.RLock`` held by ``reset_session_state``, the prompt-cache
+    warmer, and every concurrent session-totals writer (keep-alives, MoA advisor callbacks,
+    response accounting). Identity is preserved before and after warmer creation."""
+    lock = getattr(agent, "_session_totals_lock", None)
+    if lock is None:
+        warmer = getattr(agent, "_prompt_cache_warmer", None)
+        if warmer is not None:
+            return warmer._lock
+        with _SESSION_TOTALS_LOCK_GUARD:
+            lock = getattr(agent, "_session_totals_lock", None)
+            if lock is None:
+                lock = threading.RLock()
+                try:
+                    agent._session_totals_lock = lock
+                except (AttributeError, TypeError):
+                    return lock
+    return lock
 
 
 def reset_prompt_cache_session(agent: Any) -> None:

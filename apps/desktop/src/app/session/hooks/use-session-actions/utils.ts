@@ -974,7 +974,7 @@ export function appendLiveSessionProjection(messages: ChatMessage[], projection:
       }
     ])
 
-    projected.push(...unstoredLiveRows(messages, typed, latestPromptIndex, `user-inflight-${sessionId}`))
+    projected.push(...unstoredLiveRows(messages, typed, projection.turn_started_at, `user-inflight-${sessionId}`))
   }
 
   // Keep a pending assistant boundary even before the first delta when a

@@ -50,20 +50,21 @@ function kanbanNotice(text: string): InternalNotice | null {
   return { title, body: [cardLines, outcome].filter(Boolean).join('\n\n') }
 }
 
+function unwrapProcessBlock(block: string): string {
+  return block.slice(block.startsWith(PROCESS_ENVELOPE) ? PROCESS_ENVELOPE.length : 0).replace(/\]$/, '')
+}
+
 function processNotice(text: string): InternalNotice {
-  const blocks = text
-    .split(PROCESS_BLOCK_SPLIT_RE)
-    .map(block => block.slice(block.startsWith(PROCESS_ENVELOPE) ? PROCESS_ENVELOPE.length : 0).replace(/\]$/, ''))
+  const batch = text.slice(PROCESS_ENVELOPE.length).match(PROCESS_BATCH_RE)
 
-  const batch = blocks[0]?.match(PROCESS_BATCH_RE)
-
-  if (batch) {
-    return { title: `${batch[1]} background process results`, body: blocks.slice(1).join('\n\n').trim() }
+  if (!batch) {
+    // One notice: only its outer frame is the producer's; the output inside stays as printed.
+    return headAndBody(unwrapProcessBlock(text))
   }
 
-  const first = headAndBody(blocks[0] ?? '')
+  const blocks = text.split(PROCESS_BLOCK_SPLIT_RE).slice(1).map(unwrapProcessBlock)
 
-  return { title: first.title, body: [first.body, ...blocks.slice(1)].filter(Boolean).join('\n\n').trim() }
+  return { title: `${batch[1]} background process results`, body: blocks.join('\n\n').trim() }
 }
 
 function noticeOf(text: string): InternalNotice {

@@ -628,40 +628,52 @@ describe('Live voice: each queued request is its own owner admission', () => {
 
   // The recorded turn starts stay bounded: once no request needs them, settled starts are dropped
   // (a running request keeps its own start and the next one, its window's end).
-  // Reply state belongs to one admission: a stopped answer (Desktop Stop) holds the call only until
-  // the next voice request's turn starts; that one is promoted and spoken.
-  it('a stopped answer gives the call to the next voice request once its turn starts', async () => {
-    const { chat, hook, idle, push, said, say, start, wait } = await runningA()
-    await say('del-2', 'And also run the linter')
+  // Stop behaves as on main: the stopped request ends once its turn settles. Then B, cancelled from
+  // the queue before it starts, lets the call go too, and B said again later is a new request.
+  it.each(['queue', 'steer'] as const)(
+    'after a Stop, a request cancelled before it starts and said again later is sent again (%s)',
+    async mode => {
+      const { chat, hook, idle, onSubmit, receipts, say, wait } = await runningA({ busyInputMode: mode })
+      chat.messages.push({ id: 'a-1', interrupted: true, parts: [{ text: 'The build is', type: 'text' }], role: 'assistant' } as ChatMessage)
+      idle()
+      await wait(3_000)
+
+      expect(hook.result.current.status).toBe('listening')
+
+      await say('del-2', 'And also run the linter')
+      receipts.set('adm-and', 'terminal')
+      await wait(9_000)
+
+      expect(hook.result.current.status).toBe('listening')
+
+      await say('del-3', 'And also run the linter')
+
+      expect(onSubmit).toHaveBeenCalledTimes(3)
+    }
+  )
+
+  // A legacy gateway's call (its ack names no admission): after a Stop the request is over, so a
+  // typed turn run in the same chat afterwards is never read out as the voice's answer.
+  it('after a Stop on a legacy call, a typed turn in the same chat is not spoken', async () => {
+    const { chat, hook, idle, push, say, wait } = await admissionChat({ untracked: ['run'] })
+    await say('del-1', 'Run the slow build')
+    push('u-a', 'user', 'Run the slow build')
+    hook.rerender({ busy: true })
     await wait(500)
     chat.messages.push({ id: 'a-1', interrupted: true, parts: [{ text: 'The build is', type: 'text' }], role: 'assistant' } as ChatMessage)
     idle()
+    await wait(3_000)
+
+    expect(hook.result.current.status).toBe('listening')
+
+    push('u-t', 'user', 'Summarise the log')
+    hook.rerender({ busy: true })
     await wait(500)
-    start('adm-and', 'u-b', 'And also run the linter')
-    await wait(1_000)
-    push('b-1', 'assistant', 'The linter is clean.')
+    push('t-1', 'assistant', 'The typed answer.')
     idle()
     await wait(5_000)
 
-    expect(said('del-2')).toContain('The linter is clean.')
-    expect(hook.result.current.status).toBe('listening')
-  })
-
-  // New user speech always makes a new request, whatever holds the call: the same words said
-  // again after a Stop are sent again.
-  it('the same request said again after a Stop is a new request', async () => {
-    const { chat, handlersNow, idle, onSubmit, wait } = await runningA()
-    chat.messages.push({ id: 'a-1', interrupted: true, parts: [{ text: 'Building', type: 'text' }], role: 'assistant' } as ChatMessage)
-    idle()
-    await wait(2_000)
-    await act(async () => {
-      const again = [{ endMs: 5_000, speaker: 'user' as const, startMs: 4_000, text: 'Run the slow build' }]
-      void handlersNow().onDelegation('del-2', again, { action: 'ask', request: 'Run the slow build' })
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-
-    expect(onSubmit).toHaveBeenCalledTimes(2)
+    expect(transport.speak.map(([, text]) => text).join(' ')).not.toContain('typed answer')
   })
 
   // Gemini answers a tool call before it transcribes the words: the late transcript never makes

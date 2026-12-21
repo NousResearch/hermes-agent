@@ -23,11 +23,6 @@ export interface HandOff {
 
 export class LiveHandOffs {
   private records: HandOff[] = []
-  /** The reply reads as stopped (Desktop Stop): delivery is paused, and no task counts as running. */
-  paused = false
-  /** The stopped reply's turn settled: main hands the call over there (its Stop ends the request),
-   *  so the duplicate-request check no longer sees its request as running. */
-  stopSettled = false
   /** The user spoke since the last hand-off: what the voice says next answers them, not that reading. */
   userSpoke = false
   // The settled reply's retry, waiting for a free floor (`retryEvery`).
@@ -89,14 +84,6 @@ export class LiveHandOffs {
     return this.records.some(record => record.state === 'handed')
   }
 
-  /** The ledger sentences of every hand-off not heard yet (in flight, queued, or timed out and not
-   *  un-marked already): a paused reply puts them back to unsaid. */
-  unheardSentences(): string[] {
-    return this.records.flatMap(record =>
-      record.state === 'handed' || (record.state === 'unheard' && !record.unmarked) ? record.sentences : []
-    )
-  }
-
   /** The waiting hand-offs were heard after all (their reading started late). */
   heardLate(): HandOff[] {
     const late = this.waiting()
@@ -141,19 +128,21 @@ export class LiveHandOffs {
     }
   }
 
-  /** A paused reply: its unheard hand-offs go (their sentences are unsaid again) and nothing is
-   *  retried; the heard ones stay, so what was heard is never "not heard yet". */
-  dropUnheard(): void {
-    this.records = this.records.filter(record => record.state === 'heard')
+  /** A stopped reply: its hand-offs not heard yet go, and nothing of it is retried; the heard ones
+   *  stay, so what was heard is never "not heard yet". True when one was dropped. */
+  dropUnheard(): boolean {
+    const kept = this.records.filter(record => record.state === 'heard')
+    const dropped = kept.length < this.records.length
+    this.records = kept
     this.stopRetry()
+
+    return dropped
   }
 
   /** A newer request or a new call: no reply state of the one before is kept. */
   clear(): void {
     this.records = []
     this.stopRetry()
-    this.paused = false
-    this.stopSettled = false
     this.userSpoke = false
   }
 }

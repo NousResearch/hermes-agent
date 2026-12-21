@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
-from hermes_cli.goals.progress import PROGRESS_RULES, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
+from hermes_cli.goals.progress import PROGRESS_RULES, _truncate, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
 from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
 
@@ -836,12 +836,6 @@ def migrate_goal_to_session(old_session_id: str, new_session_id: str, *, reason:
 
 # ── Judge ─────────────────────────────────────────────────────────────
 
-def _truncate(text: str, limit: int) -> str:
-    if not text:
-        return ""
-    return text if len(text) <= limit else text[:limit] + "… [truncated]"
-
-
 def _pid_alive(pid: int) -> bool:
     """Liveness via ``gateway.status._pid_exists`` (psutil + ctypes/POSIX fallback). Never uses
     ``os.kill(pid, 0)``: on Windows that routes to CTRL_C_EVENT and hard-kills the target's console
@@ -1354,14 +1348,17 @@ class GoalManager:
         state = self._require_goal(expected_title)
         if not text.strip():
             raise ValueError("goal text is empty")
-        with self.unless_replaced():
-            state.edited_round_key = goal_round_key(state)
-            state.goal = text.strip()
+        return self._mutate(edited_round_key=goal_round_key(state), goal=text.strip())
+
+    def _mutate(self, *, guarded: bool = True, **fields) -> GoalState:
+        """Set fields and save; guarded, a goal another writer replaced meanwhile is refused, never overwritten."""
+        with self.unless_replaced() if guarded else contextlib.nullcontext():
+            self._state.__dict__.update(fields)
             self._save()
         if self.superseded:
             self.refresh()
             raise RuntimeError("Goal changed while saving. Try again.")
-        return state
+        return self._state
 
     def continue_after_edit(self, decision: dict[str, Any]) -> Optional[dict[str, Any]]:
         """Discard a late verdict about the old objective, but still account for the turn."""
@@ -1443,8 +1440,7 @@ class GoalManager:
         text = (text or "").strip()
         if not text:
             raise ValueError("subgoal text is empty")
-        state.subgoals.append(text)
-        self._save()
+        self._mutate(subgoals=[*state.subgoals, text], guarded=expected_title is not None)
         return text
 
     def _pop_item(self, attr: str, index_1based: int):

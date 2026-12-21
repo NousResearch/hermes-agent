@@ -49,8 +49,13 @@ function useAnchorTruncatedTitle(anchorEl: HTMLElement | null): string | undefin
     read()
     const observer = new MutationObserver(read)
     observer.observe(el, { characterData: true, childList: true, subtree: true })
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(read)
+    resize?.observe(el)
 
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      resize?.disconnect()
+    }
   }, [anchorEl])
 
   return title
@@ -370,7 +375,7 @@ export function PortalSubagentPopoverHost() {
       window.removeEventListener('resize', update)
       window.removeEventListener('scroll', onScroll, true)
     }
-  }, [eligible, summary.tasks.length, target])
+  }, [anchorTitle, eligible, summary.tasks.length, target])
 
   if (!eligible || !target || typeof document === 'undefined') {
     return null

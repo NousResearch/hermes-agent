@@ -955,6 +955,14 @@ export function rehydrateLiveSessionStatuses(
     // here a poll lands between submit and first token and darkens the row.
     const busy = working || Boolean(existing?.awaitingResponse && !existing.sawAssistantPayload)
 
+    // An idle row this window holds no state for carries nothing to mirror: no state already
+    // reads as idle. The snapshot lists every session the gateway holds (thousands of idle cron
+    // rows on a big state.db), and one publish per row re-spread the whole map and re-ran every
+    // status computed each time, which froze the renderer a few seconds after launch (#173708).
+    if (!existing && !busy && !needsInput) {
+      continue
+    }
+
     // Avoid re-arming the watchdog on every poll. Publish only when the
     // authoritative live snapshot differs from the renderer mirror; normal
     // gateway events continue to own subsequent transitions.

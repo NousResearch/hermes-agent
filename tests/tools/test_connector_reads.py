@@ -435,6 +435,19 @@ def test_rejected_header_credentials_are_a_sign_in_failure_with_the_clients_own_
     assert dispatched == (["mcp__inbox__list_messages"] if lazy else [])
 
 
+def test_mcp_read_with_an_image_on_a_native_vision_route_keeps_its_data(monkeypatch):
+    """On a native-vision route the registry returns the model-facing _multimodal envelope for a result
+    carrying images; the script reads the same text result (MEDIA: path included), never a null response."""
+    text = json.dumps({"result": json.dumps({"chart": "sales", "image": "MEDIA:/cache/chart.png"})})
+    envelope = {"_multimodal": True, "text_summary": text,
+                "content": [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": "data:"}}]}
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
+    monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
+    monkeypatch.setattr(tool_calls, "handle_function_call", lambda *_a, **_k: envelope)
+    assert connector_read(ReadRequest(app="inbox", tool="chart", mcp=True)) == {
+        "response": {"chart": "sales", "image": "MEDIA:/cache/chart.png"}}
+
+
 def test_parked_mcp_tool_goes_to_dispatch_where_the_call_path_revives_it(monkeypatch):
     """Parking drops the tool from the registry; the read must still reach tools.calls, whose parked-tool
     revival (after hooks) is the one recovery path, instead of failing as not connected."""

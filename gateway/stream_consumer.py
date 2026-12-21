@@ -158,6 +158,9 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # reply's terminal frame must not wait out a whole poll interval.
         self._done_wake = asyncio.Event()
         self._run_loop_ref: asyncio.AbstractEventLoop | None = None
+        # _DONE is queued and not drained yet: a drain that stopped at an earlier control item
+        # (segment break, commentary, flush, approval boundary) must not sleep before reaching it.
+        self._done_queued = False
         # Every real preview id on screen this response (fresh-final deletes them all);
         # the per-segment set holds only the active segment so failure recovery never
         # deletes an earlier finalized preamble/commentary.
@@ -579,6 +582,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         loop adopts it as the finalize payload.  Interrupt/error paths call ``finish()`` bare."""
         if final_text is not None:
             self._queue.put((_FINAL_TEXT, final_text))
+        self._done_queued = True  # before the put: the drain that takes _DONE clears it
         self._queue.put(_DONE)
         if (loop := self._run_loop_ref) is not None:
             with contextlib.suppress(RuntimeError):  # the loop already closed: nothing waits on the tick
@@ -586,7 +590,11 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
 
     async def _tick(self) -> None:
         """The poll interval between drains; ``finish()`` cuts one short. The wake is consumed, so a
-        loop that keeps polling after it (a drain that could not finish) sleeps again, never spins."""
+        loop that keeps polling after it (a drain that could not finish) sleeps again, never spins.
+        No sleep while ``_DONE`` is still queued behind a control item the last drain stopped at."""
+        if self._done_queued:
+            self._done_wake.clear()
+            return
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(_DRAIN_POLL_S):
                 await self._done_wake.wait()
@@ -738,6 +746,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             except queue.Empty:
                 return tick
             if item is _DONE:
+                self._done_queued = False
                 tick.got_done = True
                 return tick
             if item is _NEW_SEGMENT:

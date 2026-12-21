@@ -459,6 +459,11 @@ class GatewaySessionCommandsMixin:
         (IDOR); only an explicitly shared group/thread shares."""
         if origin is None or current is None:
             return False
+        if origin.platform == Platform.LOCAL and current.platform == Platform.LOCAL:
+            # Local sessions key on their own session id as chat_id, so another local session can
+            # never share it; same OS account (user_id) is the same owner.
+            cur_uid, org_uid = _sattr(current, "user_id"), _sattr(origin, "user_id")
+            return bool(cur_uid) and cur_uid == org_uid
         if origin.platform != current.platform or origin.chat_id != current.chat_id:
             return False
         # Topic lanes of one Telegram private chat are the same person's own DM: /resume may move
@@ -536,6 +541,12 @@ class GatewaySessionCommandsMixin:
         caller_uid = _sattr(source, "user_id")
         if not caller_uid:
             return False
+        if caller_src == Platform.LOCAL.value and str(row_src or "") == Platform.LOCAL.value:
+            # Local sessions (CLI/TUI) key every session as its own chat_id (= the session id), so
+            # two local sessions never share one. The OS account is the only owner: compare the
+            # user_id, and fail closed when the row carries none.
+            row_uid = str(row.get("user_id") or "")
+            return bool(row_uid) and row_uid == caller_uid
         row_thread = str(row.get("thread_id") or "")
         caller_dm = _telegram_private_chat_owner(source.platform, _sattr(source, "chat_type"),
                                                  _sattr(source, "chat_id"), caller_uid)

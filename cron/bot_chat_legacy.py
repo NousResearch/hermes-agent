@@ -125,8 +125,9 @@ def _malformed(record: dict) -> str:
     return ""
 
 
-def _dispose(path: Path, record: dict) -> bool:
-    """Decide one queued record in place; False leaves it queued for a later tick."""
+def _dispose(path: Path, record: dict, adapters=None, loop=None) -> bool:
+    """Decide one queued record in place; False leaves it queued for a later tick. *adapters*/*loop*:
+    the tick's live delivery context, for a reroute (``_reroute``)."""
     from cron.scheduler_delivery import BOT_CHAT_POLICY_PLATFORM, bot_chat_message
     from gateway.warning_notifications import warning_notifications_enabled
     from hermes_cli.config_effective import load_user_config_effective
@@ -155,7 +156,7 @@ def _dispose(path: Path, record: dict) -> bool:
         if owner is None:
             return False
         if (record.get("job") or {}).get("execution_id") and _bot_chat_gone(home, record["id"]):
-            return _reroute(record, for_failure)
+            return _reroute(record, for_failure, adapters, loop)
         try:
             # The same door as the first attempt (``scheduler_delivery``), so a recovered result is
             # indexed for the Inbox exactly as an immediate one: once, under its delivery id.
@@ -193,11 +194,12 @@ def _bot_chat_gone(home: Path, key: str) -> bool:
     return not _bot_chat_tip(home) and read_delivery_result(home, key) is None
 
 
-def _reroute(record: dict, for_failure: bool) -> bool:
+def _reroute(record: dict, for_failure: bool, adapters=None, loop=None) -> bool:
     """Deliver a parked routine result whose Bot Chat is gone where the scheduler sends a fire that finds
     none (``cron.bot_chat_fallback.fallback_deliver``), resolved in the job's own profile for this fire's
     execution: its run session in the Inbox, its creating chat, or the home channel. False (stays queued,
-    backed off) when it reached nothing."""
+    backed off) when it reached nothing. Sent with the tick's live *adapters*/*loop*, as the fire itself
+    would be: a relay-served or E2EE home channel has no standalone transport."""
     from cron.bot_chat_fallback import fallback_deliver
     from cron.jobs import get_job
     from cron.scheduler_delivery import _deliver_result, _resolve_single_delivery_target
@@ -212,7 +214,7 @@ def _reroute(record: dict, for_failure: bool) -> bool:
     job.update(deliver=deliver, **({"failure_deliver": deliver} if for_failure else {}))
     logger.warning("Job '%s': its Bot Chat is gone (a routine never creates one); delivering the parked "
                    "result to '%s' instead", job.get("id"), deliver)
-    error = _deliver_result(job, record["content"], for_failure=for_failure)
+    error = _deliver_result(job, record["content"], adapters, loop, for_failure=for_failure)
     # ``_deliver_result`` books whether this execution reached no target on the job (and pops its flag).
     if error and job.get("last_delivery_reached_none") and \
             job.get("last_delivery_reached_none_execution_id") == parked["execution_id"]:
@@ -239,8 +241,10 @@ def _settle_parked(record: dict, job: dict) -> None:
         logger.warning("Cron delivery %s: incident update failed", execution_id, exc_info=True)
 
 
-def drain_legacy_pending() -> None:
+def drain_legacy_pending(adapters=None, loop=None) -> None:
     """Admit queued legacy records to their live owner; an absent owner leaves them for a later tick.
+    *adapters*/*loop*: the gateway tick's live delivery context (None off the gateway), handed to a
+    reroute so a gateway-served fallback target is reached instead of retried forever.
 
     Each record is isolated: a malformed one is kept as ``ambiguous`` evidence and an
     unexpected failure leaves only that record queued, so one bad file never stops cron.
@@ -250,7 +254,7 @@ def drain_legacy_pending() -> None:
         return
     for path, record in _records(root, ("queued",)):
         try:
-            if record.get("retry_at", 0) > _now() or not _dispose(path, record):
+            if record.get("retry_at", 0) > _now() or not _dispose(path, record, adapters, loop):
                 continue
             atomic_json_write(path, record, fsync_dir=True, mode=0o600)
         except Exception as exc:

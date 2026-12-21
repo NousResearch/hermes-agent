@@ -325,7 +325,7 @@ def _refresh_live_sessions(home=None, *, preserve_prefix: bool = False,
                 enabled = carry_onboarding_toolset(_load_enabled_toolsets(getattr(agent, "platform", None)), agent)
                 disabled = _load_disabled_toolsets()
                 refresh(agent, enabled_override=enabled, disabled_override=disabled,
-                        quiet_mode=True, preserve_prefix=preserve_prefix)
+                        quiet_mode=True, content_aware=not preserve_prefix, preserve_prefix=preserve_prefix)
         except Exception as _exc:
             logger.warning("Failed to refresh cached agent tools (session %s): %s", sid, _exc)
         if plugin_note:

@@ -32,7 +32,8 @@ _MAX_CLOSE_TAG_LEN = max(len(t) for t in _CLOSE_TAGS)
 _SLOW_COMMAND_STATUS = (
     ("/skills search", "cli.stream.busy_skills_search"), ("/skills browse", "cli.stream.busy_skills_browse"),
     ("/skills inspect", "cli.stream.busy_skills_inspect"), ("/skills install", "cli.stream.busy_skills_install"),
-    ("/skills", "cli.stream.busy_skills"), ("/browser", "cli.stream.busy_browser"))
+    ("/skills", "cli.stream.busy_skills"), ("/browser", "cli.stream.busy_browser"),
+    ("/reload", "cli.reload_all.reloading"))
 _SLOW_COMMAND_STATUS_EXACT = {
     "/reload mcp": "cli.stream.busy_reload_mcp",
     "/reload skills": "cli.stream.busy_reload_skills"}

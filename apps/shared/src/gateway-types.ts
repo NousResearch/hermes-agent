@@ -565,6 +565,14 @@ export interface ReloadEnvResponse {
   updated?: number
 }
 
+/** `reload.all` (`/reload`): `output` is the rendered summary; `message` is a refusal, the consent question or a note. */
+export interface ReloadAllResponse {
+  message?: string
+  opted_out?: boolean
+  output?: string
+  status?: string
+}
+
 export interface ProcessStopResponse {
   killed?: number
 }

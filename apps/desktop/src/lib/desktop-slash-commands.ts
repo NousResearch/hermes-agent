@@ -90,6 +90,7 @@ export type DesktopActionId =
   | 'profile'
   | 'queue'
   | 'reasoning'
+  | 'reload'
   | 'retry'
   | 'rollback'
   | 'save'
@@ -391,6 +392,12 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     argumentMode: 'options'
   },
   { name: '/palette', description: 'Open the command palette', surface: action('palette') },
+  {
+    name: '/reload',
+    description: 'Reload .env, plugins, MCP servers and skills into this chat [env|mcp|skills|now|always]',
+    surface: action('reload'),
+    argumentMode: 'options'
+  },
   {
     name: '/status',
     description: 'Show current session status',

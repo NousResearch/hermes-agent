@@ -1,10 +1,14 @@
+import type { ReloadAllResult, ReloadMcpResult, SkillsReloadResult } from '@hermes/shared'
+
 import { runtimeTranslations } from '@/i18n/runtime'
 import { chatMessageText, toChatMessages } from '@/lib/chat-messages'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
+import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
 import { openCommandPalette } from '@/store/command-palette'
 import { $displayTimestamps, setDisplayTimestampsWindowOverride } from '@/store/display-timestamps'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
 import { $connection } from '@/store/session'
+import { refreshToolMediaOwners } from '@/store/tool-media-owners'
 import type { SessionMessage } from '@/types/hermes'
 
 import type { ClientSessionState } from '../../../types'
@@ -514,6 +518,77 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
     },
     palette: async () => {
       openCommandPalette()
+    },
+    reload: async (ctx: C) => {
+      const out = await env.withSlashOutput(ctx)
+
+      if (!out) {
+        return
+      }
+
+      const trimmed = ctx.arg.trim()
+      const [sub = '', ...rest] = trimmed.split(/\s+/).filter(Boolean)
+      const target = sub.toLowerCase()
+
+      try {
+        if (target === 'env') {
+          if (rest.length > 0) {
+            return out.render(copy().reloadUsage)
+          }
+
+          const result = await requestGateway<{ updated?: number }>('reload.env', { session_id: out.sessionId })
+
+          return out.render(copy().reloadEnvUpdated(String(Number(result?.updated ?? 0))))
+        }
+
+        if (target === 'skills') {
+          if (rest.length > 0) {
+            return out.render(copy().reloadUsage)
+          }
+
+          const result = await requestGateway<SkillsReloadResult>('skills.reload', { session_id: out.sessionId })
+          invalidateSlashCompletions()
+
+          return out.render(result?.output || '')
+        }
+
+        if (target === 'mcp') {
+          const answer = rest.join(' ').trim()
+          const result = await requestGateway<ReloadMcpResult>('reload.mcp', {
+            session_id: out.sessionId,
+            ...(answer ? { answer } : {})
+          })
+
+          if (result?.status === 'confirm_required' || result?.status === 'cancelled') {
+            return out.render(result.message || copy().reloadUsage)
+          }
+
+          refreshToolMediaOwners()
+          const tail = result?.opted_out ? copy().reloadMcpAlways : copy().reloadMcpComplete
+
+          return out.render([result?.message, tail].filter(Boolean).join('\n'))
+        }
+
+        const result = await requestGateway<ReloadAllResult>('reload.all', {
+          session_id: out.sessionId,
+          ...(trimmed ? { answer: trimmed } : {})
+        })
+
+        if (result?.status === 'reloaded') {
+          refreshToolMediaOwners()
+          invalidateSlashCompletions()
+        }
+
+        const lines = [result?.output, result?.message].filter(Boolean)
+
+        if (result?.status === 'reloaded' && result.opted_out) {
+          lines.push(copy().reloadAllAlways)
+        }
+
+        out.render(lines.join('\n') || copy().reloadUsage)
+      } catch (err) {
+        out.render(errorText(err))
+      }
     },
     history: async (ctx: C) => {
       const out = await env.withSlashOutput(ctx)

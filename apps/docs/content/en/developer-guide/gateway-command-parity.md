@@ -89,7 +89,7 @@ handler does; `client-local (cli_only)` commands are terminal/UI features of a c
 | `/reasoning` | control | HermesCLI._handle_reasoning_command | canonical route | action: reasoning | slash.exec | per-session setting (gateway handler) |
 | `/redraw` | refused | HermesCLI._cmd_redraw | local | unavailable: terminal | slash.exec: refused | client-local (cli_only) |
 | `/refine` | control | HermesCLI._handle_refine_command | slash.exec | slash.exec | slash.exec |  |
-| `/reload` | refused | HermesCLI._cmd_reload | canonical route | unavailable: advanced | slash.exec: refused |  |
+| `/reload` | refused | HermesCLI._cmd_reload | canonical route | action: reload | slash.exec: refused |  |
 | `/restart` | refused | messaging-only: unknown command | slash.exec: refused | unavailable: messaging | slash.exec: refused | messaging-only |
 | `/resume` | refused | HermesCLI._handle_resume_command | local | picker: session | slash.exec: refused | switches the messaging chat's session; local clients resume by id; bare lists origin-scoped (`/resume all` needs a messaging admin) |
 | `/retry` | refused | HermesCLI._cmd_retry | canonical route | action: retry | session.mutate rewind + resubmit |  |

@@ -144,10 +144,10 @@ it('/save still reports a failed write after another slash command started', asy
   }
 })
 
-it('/reload calls reload.env for this session on the shared gateway and reports the count', async () => {
+it('/reload env calls reload.env for this session on the shared gateway and reports the count', async () => {
   const { request, slash, sys } = harness({ 'reload.env': { updated: 2 } })
 
-  slash('/reload')
+  slash('/reload env')
   await flush()
 
   expect(request).toHaveBeenCalledWith('reload.env', { session_id: 'owner' })

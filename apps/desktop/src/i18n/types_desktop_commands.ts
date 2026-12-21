@@ -40,4 +40,9 @@ export interface DesktopCommandNotices {
   timestampsUsage: string
   timestampsOn: string
   timestampsOff: string
+  reloadUsage: string
+  reloadEnvUpdated: (count: string) => string
+  reloadMcpComplete: string
+  reloadMcpAlways: string
+  reloadAllAlways: string
 }

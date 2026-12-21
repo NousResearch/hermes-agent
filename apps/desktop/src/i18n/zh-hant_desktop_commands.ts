@@ -42,5 +42,10 @@ export const zhHantDesktopCommands = {
     '/import 會在閘道主機上安裝設定檔，而閘道主機不是這台電腦。請在該主機上執行 `hermes profile import <archive>`。',
   timestampsUsage: '用法：/timestamps [on|off|status]',
   timestampsOn: '時間戳記：開（僅此視窗；在 config.yaml 中設定 display.timestamps 以保留）',
-  timestampsOff: '時間戳記：關（僅此視窗；在 config.yaml 中設定 display.timestamps 以保留）'
+  timestampsOff: '時間戳記：關（僅此視窗；在 config.yaml 中設定 display.timestamps 以保留）',
+  reloadUsage: '用法：/reload [env|mcp [now|always]|skills|now|always]',
+  reloadEnvUpdated: (count: string) => `已重新載入 .env（已更新 ${count} 個變數）`,
+  reloadMcpComplete: 'MCP 伺服器已重新載入',
+  reloadMcpAlways: 'MCP 伺服器已重新載入 · 之後的 /reload 與 /reload mcp 將不需確認直接執行',
+  reloadAllAlways: '之後的 /reload 與 /reload mcp 將不需確認直接執行。'
 }

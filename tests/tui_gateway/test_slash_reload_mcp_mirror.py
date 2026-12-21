@@ -70,15 +70,27 @@ def test_reload_mcp_always_whose_opt_out_did_not_land_does_not_claim_it(reload_s
     assert t("gateway.reload_mcp.always_save_failed") in response["result"]["output"]
 
 
-@pytest.mark.parametrize("command", ["/reload", "/reload env"])
-def test_other_reload_forms_still_run_in_the_slash_worker(reload_session, command):
+def test_reload_env_still_runs_in_the_slash_worker(reload_session):
     _write_config(servers=reload_session.servers)
 
-    response = _slash(reload_session.sid, command)
+    response = _slash(reload_session.sid, "/reload env")
 
-    assert reload_session.worker.commands == [command]
+    assert reload_session.worker.commands == ["/reload env"]
     assert response["result"]["output"] == "worker output"
     assert not _has_tool(reload_session.agent)
+
+
+def test_bare_reload_runs_reload_all_live_against_the_session_agent(reload_session):
+    _write_config(servers=reload_session.servers, confirm=True)
+
+    asked = _slash(reload_session.sid, "/reload")
+    assert "/reload now" in asked["result"]["output"]
+    assert not _has_tool(reload_session.agent)
+
+    reloaded = _slash(reload_session.sid, "/reload now")
+    assert "error" not in reloaded, reloaded
+    assert _has_tool(reload_session.agent)
+    assert reload_session.worker.commands == []
 
 
 def test_reload_mcp_that_reached_no_server_says_so(reload_session):

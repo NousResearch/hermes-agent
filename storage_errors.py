@@ -39,8 +39,10 @@ def is_malformed_db_error(exc: BaseException) -> bool:
 
 # Lock contention by result code. SQLite keeps SQLITE_BUSY when FTS5's xConnect loses the race
 # on its %_config read but replaces the text with "vtable constructor failed: messages_fts",
-# so a phrase match read a busy store as a hard failure.
-_SQLITE_LOCK_CODES = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+# so a phrase match read a busy store as a hard failure. SQLITE_SCHEMA arrives under the same text when a
+# sibling's DDL commits during that nested read (first open/migration of a shared store) and sqlite3_prepare's
+# single schema retry is spent; the store is healthy and a rerun succeeds, so it waits like a lock.
+_SQLITE_LOCK_CODES = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_SCHEMA)
 
 
 def _sqlite_primary_code(exc_or_str) -> int | None:
@@ -50,7 +52,7 @@ def _sqlite_primary_code(exc_or_str) -> int | None:
 
 
 def is_sqlite_lock_error(exc_or_str) -> bool:
-    """SQLITE_BUSY / SQLITE_LOCKED: wait and retry, never treat as damage. A known result code
+    """SQLITE_BUSY / SQLITE_LOCKED / SQLITE_SCHEMA: wait and retry, never treat as damage. A known result code
     decides; only without one (our own re-raised messages, RPC-wrapped strings) does the text."""
     code = _sqlite_primary_code(exc_or_str)
     if code is not None:

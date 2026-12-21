@@ -308,6 +308,33 @@ def test_jobs_proposed_in_one_turn_share_one_card_and_keep_only_what_the_user_ke
     assert [j["name"] for j in cron_store.load_jobs()] == ["Pack"]
 
 
+def test_kept_jobs_deliver_where_their_card_said_without_the_tool_calls_context(cron_store, monkeypatch):
+    """The turn-end replay runs without the tool call's chat context: a job proposed from a messaging
+    chat is saved with the origin and delivery its card showed ("this chat"), not re-derived as local."""
+    import contextvars
+    from gateway.session_context import clear_session_vars, set_session_vars
+    from tools.cronjob_turn_proposals import turn_job_proposals
+    _asking_batch(monkeypatch, _Kept("once", [1, 2]))
+    creates = [{**_CREATE, "name": n, "schedule": s, "repeat": None} for n, s in (("Check-in", "in 3h"), ("Pack", "in 5h"))]
+
+    def turn_in_a_chat():  # own context: the session vars set here never reach later tests
+        with turn_job_proposals(SimpleNamespace(session_id="sess-chat")) as turn:
+            tokens = set_session_vars(platform="telegram", chat_id="4242", chat_type="dm",
+                                      session_key="agent:main:telegram:dm:4242")
+            try:
+                assert all(json.loads(registry.dispatch("cronjob_manage", c)).get("proposed") for c in creates)
+                shown = [dict(p.job) for p in turn.proposals]
+            finally:
+                clear_session_vars(tokens)  # the dispatch context is gone by the time the card is answered
+            turn.result = {"completed": True}
+        return shown
+    shown = contextvars.copy_context().run(turn_in_a_chat)
+    saved = cron_store.load_jobs()
+    assert [j["name"] for j in saved] == ["Check-in", "Pack"]
+    assert shown[0]["origin"] and shown[0]["origin"]["chat_id"] == "4242"
+    assert [(j["origin"], j["deliver"]) for j in saved] == [(s["origin"], s["deliver"]) for s in shown]
+
+
 def test_always_allow_new_jobs_stops_the_proposal_card_and_says_what_saved(cron_store, monkeypatch):
     from approval.gate import approve_session
     from approval.context import get_current_session_key

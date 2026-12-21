@@ -114,16 +114,56 @@ def test_watching_again_after_sign_in_moves_the_name_keyed_watch_instead_of_doub
     assert [a.key for a in watched_accounts()] == ["gmail@conn_1"] and read_cursor("gmail@conn_1") == "10"
 
 
-def test_an_interrupted_move_is_finished_by_the_next_tick(monkeypatch):
+@pytest.mark.parametrize("died_after", ["consent", "job"])
+def test_an_interrupted_move_is_finished_by_the_next_tick(monkeypatch, died_after):
     from awareness.consent import rekey
+    from awareness.queue import rekey_account
+    from awareness.watch_jobs import WATCH_RUNNER
+    from cron.builtin_jobs import builtin_script
+    from cron.jobs import update_job
 
     _portal(monkeypatch, [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
-    legacy = WatchAccount.parse("gmail/work")
+    # A job keyed by connection id alone names a bare-app grant (the app's only account), so that is
+    # the grant whose move a crash between job and consent leaves to the job.
+    legacy = WatchAccount.parse("gmail/work" if died_after == "consent" else "gmail")
+    resolved = WatchAccount.parse("gmail/work@conn_1")
     job, _ = start_watching(legacy)
     commit_tick(legacy.key, [], "10")
-    rekey(legacy, WatchAccount.parse("gmail/work@conn_1"))  # consent moved, then the process died
-    assert run_watch_job(job, legacy.key) == (True, "")  # the job still passes the old key
-    assert read_cursor("gmail@conn_1") == "11" and watcher_job(WatchAccount.parse("gmail@conn_1")) is not None
+    if died_after == "consent":
+        rekey(legacy, resolved)  # consent moved, then the process died
+        key = legacy.key  # the job still passes the old key
+    else:  # _move's own order: rows, then the job, then the process died before consent
+        rekey_account(legacy.key, resolved.key)
+        update_job(job["id"], {"script": builtin_script(WATCH_RUNNER, resolved.key)})
+        key = resolved.key
+    assert run_watch_job(job, key) == (True, "")
+    assert [a.key for a in watched_accounts()] == ["gmail@conn_1"]
+    assert read_cursor("gmail@conn_1") == "11" and watcher_job(resolved) is not None
+
+
+@pytest.mark.parametrize("stopped, kept", [("gmail", "gmail@conn_1"), ("gmail@conn_1", "gmail")])
+def test_a_leftover_job_never_moves_its_state_onto_a_grant_with_its_own_watcher(monkeypatch, stopped, kept):
+    """An earlier build's exact stop withdrew one of a bare "gmail" and "gmail@conn_1" (same label) but
+    left its job, cursor and rows. That job's run must not treat the survivor as an interrupted move:
+    the survivor has its own watcher, so nothing moves, no consent is re-keyed, neither key's state
+    is deleted, and only the leftover job goes. (An interrupted move: the test above.)"""
+    from cron.jobs import list_jobs
+
+    addressed = _portal(monkeypatch, [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
+    for text in ("gmail", "gmail@conn_1"):
+        set_watching(WatchAccount.parse(text), True)
+        ensure_watcher_job(WatchAccount.parse(text))
+        commit_tick(text, [], f"cursor-of-{text}")
+    set_watching(WatchAccount.parse(stopped), False, exact=True)  # consent only: the old bug's leftover
+    leftover = watcher_job(WatchAccount.parse(stopped))
+
+    assert run_watch_job(leftover, stopped) == (True, "")
+
+    assert [a.key for a in watched_accounts()] == [kept] and addressed == []
+    assert (read_cursor(stopped), read_cursor(kept)) == (f"cursor-of-{stopped}", f"cursor-of-{kept}")
+    assert watcher_job(WatchAccount.parse(stopped)) is None
+    assert [j["script"] for j in list_jobs(include_disabled=True) if j["name"].startswith("Watch ")] == [
+        watcher_job(WatchAccount.parse(kept))["script"]]
 
 
 def test_a_move_waits_while_a_triage_or_wake_holds_the_rows(monkeypatch):

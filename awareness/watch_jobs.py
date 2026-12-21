@@ -189,6 +189,30 @@ def remove_all_jobs() -> None:
     remove_pipeline_jobs()
 
 
+def _orphan_of(stored: WatchAccount, account: WatchAccount) -> bool:
+    """True when the job for ``account`` (a key no grant holds) is not the carrier of ``stored``'s
+    watch, so it must not finish a move into it. A move (``_move``) shifts the job before consent and
+    leaves the stored grant without a job of its own; a stored grant that HAS its own watcher job is
+    a separate watch (a bare legacy ``gmail`` beside ``gmail@conn_1``), and which of them owns this
+    key's cursor and rows is unknowable. Refused: nothing moves and nothing of either key's state is
+    deleted (mid-move, those rows may already be the grant's); only this duplicate job goes, and the
+    grant's own watcher, or the old key's job finishing its move, carries on. Also True (skip this
+    tick, touch nothing) when ``account`` was watched again meanwhile: the next tick runs it as itself."""
+    from cron.jobs import remove_job
+
+    with watch_change_lock():
+        if any(a.key == account.key for a in watched_accounts()):
+            return True
+        if watcher_job(stored) is None:
+            return False
+        orphan = watcher_job(account)
+        if orphan is not None:
+            remove_job(orphan["id"])
+    logger.warning("Watcher %s: %s has its own watcher; this job owns no watch and was removed, "
+                   "moving nothing", account.key, stored.key)
+    return True
+
+
 def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
     """The built-in runner: ``(ok, output)`` like a script run. Empty output = a silent tick."""
     from awareness.checkin import NO_FEED
@@ -207,6 +231,8 @@ def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
         logger.info("Watcher %s: account is no longer watched, skipping", account.key)
         return True, ""
     if stored.key != account.key:
+        if _orphan_of(stored, account):
+            return True, ""
         # Finish a move a crash interrupted, toward the connection id whichever side already has it.
         if account.connection_id and not stored.connection_id:
             _move(stored, account)

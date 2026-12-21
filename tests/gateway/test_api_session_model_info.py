@@ -46,6 +46,7 @@ def _make_api_env(
     override: dict | None = None,
     config: dict | None = None,
     reasoning_override: dict | None = None,
+    adapter: object | None = None,
     monkeypatch,
 ):
     from gateway import run as gateway_run
@@ -92,6 +93,7 @@ def _make_api_env(
         _resolve_session_service_tier=lambda **k: None,
         _peek_session_state=lambda route: state,
         _channel_override_for=lambda source: None,
+        _adapter_for_source=lambda source: adapter,
         session_store=SimpleNamespace(get_model_override=lambda route: None),
     )
     source = SessionSource(platform=Platform.API_SERVER, chat_id=sid, user_id='api', chat_type='dm')
@@ -106,7 +108,7 @@ def _make_api_env(
     return authority, SessionRef('p', sid), live
 
 
-def test_api_session_info_prefers_persisted_row_and_keeps_explicit_api_mode(monkeypatch):
+def test_api_session_info_persisted_row_uses_default_provider_and_keeps_explicit_api_mode(monkeypatch):
     from gateway import session_local
 
     seen: list[tuple] = []
@@ -128,7 +130,11 @@ def test_api_session_info_prefers_persisted_row_and_keeps_explicit_api_mode(monk
                 'model': 'acme/model-fast',
                 'provider': 'custom:endpoint-a',
                 'base_url': 'http://127.0.0.1:9000/v1',
-                'api_mode': 'chat_completions',
+                'api_mode': 'responses',
+            },
+            '_context_route': {
+                'model': 'acme/model-fast',
+                'provider': 'provider-ctx',
             },
         },
         api_settings={'session_model': 'acme/model-fast'},
@@ -137,25 +143,28 @@ def test_api_session_info_prefers_persisted_row_and_keeps_explicit_api_mode(monk
     info = local_session_info(authority, ref)
     assert info['source'] == 'api_server'
     assert info['model'] == 'acme/model-fast'
-    assert info['provider'] == 'custom:endpoint-a'
-    assert seen[-1] == ('acme/model-fast', 'custom:endpoint-a', 'http://127.0.0.1:9000/v1', 'chat_completions')
+    assert info['provider'] == 'openrouter'
+    assert seen[-1] == ('acme/model-fast', 'openrouter', None, 'chat_completions')
 
 
-def test_api_session_info_context_route_and_no_stale_provider_leak_on_mismatch(monkeypatch):
+def test_api_session_info_persisted_row_ignores_stale_settings_virtual_alias_and_resolves_route_alias(monkeypatch):
+    # Persisted raw row model matching the prior requested_model still uses the profile default provider.
     authority, ref, _live = _make_api_env(
-        sid='api-ctx',
+        sid='api-same-name',
+        config={'model': {'default': 'default-model', 'provider': 'openrouter'}},
+        api_settings={'requested_model': 'acme/model-ctx', 'requested_provider': 'provider-one'},
         row_model='acme/model-ctx',
         row_model_config={
-            'gateway_runtime': {'model': 'other-model', 'provider': 'wrong-provider'},
+            'gateway_runtime': {'model': 'acme/model-ctx', 'provider': 'custom:endpoint-a'},
             '_context_route': {'model': 'acme/model-ctx', 'provider': 'provider-ctx'},
         },
         monkeypatch=monkeypatch,
     )
     info = local_session_info(authority, ref)
     assert info['model'] == 'acme/model-ctx'
-    assert info['provider'] == 'provider-ctx'
+    assert info['provider'] == 'openrouter'
 
-    # Persisted row switched model without a matching sub-route: must not pair it with api_settings' old provider.
+    # Persisted row switched model: must not pair it with api_settings' old provider.
     authority2, ref2, _live2 = _make_api_env(
         sid='api-mismatch',
         config={'model': {'default': 'default-model', 'provider': 'openrouter'}},
@@ -167,6 +176,37 @@ def test_api_session_info_context_route_and_no_stale_provider_leak_on_mismatch(m
     info2 = local_session_info(authority2, ref2)
     assert info2['model'] == 'model-two'
     assert info2['provider'] == 'openrouter'
+
+    # Virtual alias stored on the session row is ignored (mirrors APIServerAdapter._stored_session_model).
+    authority3, ref3, _live3 = _make_api_env(
+        sid='api-virtual',
+        config={'model': {'default': 'default-model', 'provider': 'openrouter'}},
+        row_model='hermes-agent',
+        api_settings={'requested_model': 'gpt-4o', 'requested_provider': 'openai'},
+        monkeypatch=monkeypatch,
+    )
+    info3 = local_session_info(authority3, ref3)
+    assert info3['model'] == 'gpt-4o'
+    assert info3['provider'] == 'openai'
+
+    # Persisted row holding a configured model_routes alias resolves via adapter._resolve_route.
+    adapter = SimpleNamespace(
+        _model_name='hermes-agent',
+        _resolve_route=lambda alias: (
+            {'model': 'acme/real-fast', 'provider': 'provider-a', 'base_url': 'http://127.0.0.1:9001/v1'}
+            if alias == 'fast-alias' else None
+        ),
+    )
+    authority4, ref4, _live4 = _make_api_env(
+        sid='api-row-alias',
+        config={'model': {'default': 'default-model', 'provider': 'openrouter'}},
+        row_model='fast-alias',
+        adapter=adapter,
+        monkeypatch=monkeypatch,
+    )
+    info4 = local_session_info(authority4, ref4)
+    assert info4['model'] == 'acme/real-fast'
+    assert info4['provider'] == 'provider-a'
 
 
 def test_api_session_info_reads_latest_lineage_tip_after_compression(monkeypatch):
@@ -181,10 +221,10 @@ def test_api_session_info_reads_latest_lineage_tip_after_compression(monkeypatch
     )
     info = local_session_info(authority, ref)
     assert info['model'] == 'new-tip-model'
-    assert info['provider'] == 'p2'
+    assert info['provider'] == 'openrouter'
 
 
-def test_api_session_info_api_settings_route_alias_and_confirmed_lock(monkeypatch):
+def test_api_session_info_api_settings_route_alias_session_model_and_confirmed_lock(monkeypatch):
     # Route alias present: requested_model is the alias, route.model is the real model id.
     authority, ref, _live = _make_api_env(
         sid='api-alias',
@@ -198,6 +238,21 @@ def test_api_session_info_api_settings_route_alias_and_confirmed_lock(monkeypatc
     info = local_session_info(authority, ref)
     assert info['model'] == 'acme/real-fast'
     assert info['provider'] == 'provider-a'
+
+    # session_model in api_settings without lock resolves against default provider, ignoring requested_provider.
+    authority_sm, ref_sm, _ = _make_api_env(
+        sid='api-settings-session-model',
+        row_model=None,
+        api_settings={
+            'session_model': 'acme/persisted-model',
+            'requested_model': 'other-model',
+            'requested_provider': 'custom:endpoint-a',
+        },
+        monkeypatch=monkeypatch,
+    )
+    info_sm = local_session_info(authority_sm, ref_sm)
+    assert info_sm['model'] == 'acme/persisted-model'
+    assert info_sm['provider'] == 'openrouter'
 
     # Confirmed runtime lock beats session_model, persisted row, and /model override.
     authority2, ref2, _live2 = _make_api_env(
@@ -301,8 +356,9 @@ def test_api_session_service_tier_fast_and_reasoning_override_on_cold_session(mo
     )
     authority, ref, _live = _make_api_env(
         sid='api-fast',
+        config={'model': {'default': 'default-model', 'provider': 'openai'}},
         row_model='acme/model-fast',
-        row_model_config={'gateway_runtime': {'model': 'acme/model-fast', 'provider': 'openai'}},
+        row_model_config={'gateway_runtime': {'model': 'acme/model-fast', 'provider': 'custom:endpoint-a'}},
         reasoning_override={'effort': 'high'},
         monkeypatch=monkeypatch,
     )
@@ -326,7 +382,7 @@ def test_api_session_resume_local_info_matches_canonical_contract(monkeypatch):
     validated = CanonicalSnapshotInfo.model_validate(info)
     assert validated.desktop_protocol == CANONICAL_GATEWAY_PROTOCOL
     assert validated.model == 'acme/model-b'
-    assert validated.provider == 'custom:endpoint-b'
+    assert validated.provider == 'openrouter'
 
     # Read-only history mounts keep their minimal resume payload.
     history_live = SimpleNamespace(source=None, route='agent:main:api_server:dm:api-resume')
@@ -453,26 +509,25 @@ def test_api_session_info_bare_custom_provider_and_legacy_model_config(tmp_path,
     )
     authority, ref, _ = _make_api_env(
         sid='api-bare-custom-named',
-        row_model='llama3.3',
-        row_model_config={
-            'gateway_runtime': {
-                'model': 'llama3.3',
+        config={
+            'model': {
+                'default': 'default-local',
                 'provider': 'custom',
                 'base_url': 'http://127.0.0.1:11434/v1',
             },
         },
+        row_model='llama3.3',
         monkeypatch=monkeypatch,
     )
     info = local_session_info(authority, ref)
     assert info['model'] == 'llama3.3'
     assert info['provider'] == 'custom:local-ollama'
 
-    # An unnamed custom endpoint keeps bare ``custom``.
+    # An unnamed custom endpoint via model_routes keeps bare ``custom``.
     authority_anon, ref_anon, _ = _make_api_env(
         sid='api-bare-custom-anon',
-        row_model='local-vllm-model',
-        row_model_config={
-            'gateway_runtime': {
+        api_settings={
+            'route': {
                 'model': 'local-vllm-model',
                 'provider': 'custom',
                 'base_url': 'http://127.0.0.1:18080/v1',
@@ -493,3 +548,126 @@ def test_api_session_info_bare_custom_provider_and_legacy_model_config(tmp_path,
     info_legacy = local_session_info(authority_legacy, ref_legacy)
     assert info_legacy['model'] == 'legacy-model'
     assert info_legacy['provider'] == 'openrouter'
+
+
+@pytest.mark.parametrize(
+    ('name', 'row_model', 'row_model_config', 'api_settings', 'override', 'expected'),
+    [
+        (
+            'persisted_raw_row_ignores_gateway_runtime_provider',
+            'acme/model-fast',
+            {'gateway_runtime': {'model': 'acme/model-fast', 'provider': 'custom:endpoint-a'}},
+            {},
+            None,
+            ('acme/model-fast', 'openrouter'),
+        ),
+        (
+            'persisted_raw_row_beats_old_requested_provider',
+            'acme/model-fast',
+            {'gateway_runtime': {'model': 'acme/model-fast', 'provider': 'custom:endpoint-a'}},
+            {'requested_model': 'acme/model-fast', 'requested_provider': 'custom:endpoint-a'},
+            None,
+            ('acme/model-fast', 'openrouter'),
+        ),
+        (
+            'persisted_route_alias_uses_route_provider',
+            'fast-alias',
+            None,
+            {},
+            None,
+            ('acme/real-fast', 'provider-a'),
+        ),
+        (
+            'confirmed_lock_beats_row_and_override',
+            'acme/model-fast',
+            {'gateway_runtime': {'model': 'acme/model-fast', 'provider': 'custom:endpoint-a'}},
+            {
+                'confirmed_runtime_lock': True,
+                'requested_model': 'locked-model',
+                'requested_provider': 'provider-lock',
+                'requested_runtime': {'model': 'locked-model', 'provider': 'provider-lock'},
+            },
+            {'model': 'override-model', 'provider': 'openai'},
+            ('locked-model', 'provider-lock'),
+        ),
+        (
+            'session_override_beats_persisted_row',
+            'acme/model-fast',
+            {'gateway_runtime': {'model': 'acme/model-fast', 'provider': 'custom:endpoint-a'}},
+            {},
+            {'model': 'gpt-5', 'provider': 'openai'},
+            ('gpt-5', 'openai'),
+        ),
+    ],
+)
+def test_api_route_info_matches_select_agent_runtime_parity(
+    name, row_model, row_model_config, api_settings, override, expected, monkeypatch,
+):
+    """Cold ``api_route_info`` reports the exact ``(model, provider)`` ``_select_agent_runtime`` executes."""
+    from gateway.platforms.api_server import APIServerAdapter
+    from gateway.session_api_turn import api_route_info
+
+    adapter = object.__new__(APIServerAdapter)
+    adapter._model_name = 'hermes-agent'
+    adapter._model_routes = {
+        'fast-alias': {
+            'model': 'acme/real-fast',
+            'provider': 'provider-a',
+            'base_url': 'http://127.0.0.1:9001/v1',
+        },
+    }
+    adapter._last_resolved_model = {}
+    monkeypatch.setattr(adapter, '_session_model_override_for', lambda _key: override)
+
+    def _fake_apply_provider_runtime(runtime_kwargs, provider, *, target_model, required=False):
+        if provider:
+            runtime_kwargs['provider'] = provider
+            return True
+        return False
+
+    monkeypatch.setattr(adapter, '_apply_provider_runtime', _fake_apply_provider_runtime)
+
+    session_dict = {'model': row_model, 'model_config': row_model_config}
+    locked = bool(api_settings.get('confirmed_runtime_lock'))
+    if locked:
+        route = api_settings.get('route')
+        session_model = None
+        requested_model = api_settings.get('requested_model')
+        requested_provider = api_settings.get('requested_provider')
+    else:
+        stored_model = adapter._stored_session_model(session_dict)
+        stored_route = adapter._resolve_route(stored_model)
+        route = stored_route or api_settings.get('route')
+        session_model = stored_model if (stored_model and stored_route is None) else None
+        requested_model = api_settings.get('requested_model')
+        requested_provider = api_settings.get('requested_provider')
+
+    runtime_kwargs = {'provider': 'openrouter'}
+    exec_model, _, _, _ = adapter._select_agent_runtime(
+        runtime_kwargs,
+        'default-model',
+        requested_model=requested_model,
+        requested_provider=requested_provider,
+        route=route,
+        session_model=session_model,
+        confirmed_runtime_lock=locked,
+        gateway_session_key='agent:main:api_server:dm:api-parity',
+        session_id='api-parity',
+    )
+    exec_pair = (exec_model, runtime_kwargs.get('provider'))
+
+    authority, ref, live = _make_api_env(
+        sid=f'api-parity-{name}',
+        config={'model': {'default': 'default-model', 'provider': 'openrouter'}},
+        row_model=row_model,
+        row_model_config=row_model_config,
+        api_settings=api_settings,
+        override=override,
+        adapter=adapter,
+        monkeypatch=monkeypatch,
+    )
+    reported = api_route_info(authority, ref, live)
+    reported_pair = (reported['model'], reported['provider'])
+
+    assert exec_pair == expected
+    assert reported_pair == exec_pair

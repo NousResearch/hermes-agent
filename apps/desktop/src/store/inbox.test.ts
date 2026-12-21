@@ -387,4 +387,39 @@ describe('inbox store', () => {
       vi.useRealTimers()
     }
   })
+
+  it('a change landing while a full read is in flight is read once after it, never painted under it', async () => {
+    $profiles.set([{ name: 'default' }, { name: 'weatherbot' }])
+    const routine = (unread: boolean) =>
+      item('wb-chat', { kind: 'message', message_id: 7, record_id: 'r2', unread })
+    let releaseFirst!: () => void
+    let weatherbotReads = 0
+    requestGatewayForAgent.mockImplementation(async (_connection, profile) => {
+      if (profile === 'default') {
+        return { items: [], unread_count: 0 }
+      }
+
+      weatherbotReads += 1
+
+      if (weatherbotReads === 1) {
+        // The full read's weatherbot answer is the older one and lands last of its own read.
+        await new Promise<void>(resolve => (releaseFirst = resolve))
+
+        return { items: [routine(true)], unread_count: 1 }
+      }
+
+      return { items: [routine(false)], unread_count: 0 }
+    })
+
+    const full = refreshInbox()
+    await vi.waitFor(() => expect(weatherbotReads).toBe(1))
+    void refreshInbox(['weatherbot']) // weatherbot changed meanwhile
+    releaseFirst()
+    await full
+
+    expect(requestGatewayForAgent.mock.calls.map(call => call[1])).toEqual(['default', 'weatherbot', 'weatherbot'])
+    // The newer answer wins: the older in-flight one never overwrites it.
+    expect($inboxItems.get().map(entry => entry.unread)).toEqual([false])
+    expect($inboxUnreadCount.get()).toBe(0)
+  })
 })

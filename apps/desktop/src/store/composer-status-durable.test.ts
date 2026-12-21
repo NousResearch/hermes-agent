@@ -5,6 +5,7 @@ import { durableStatusTarget } from '@/app/chat/composer/status-stack/durable-st
 import type { ClientSessionState } from '@/app/types'
 
 import {
+  $backgroundRunningSessionIds,
   $backgroundSettledAtByRuntime,
   $backgroundStatusBySession,
   type ComposerStatusItem,
@@ -91,6 +92,35 @@ describe('$durableStatusItemsByStoredSession', () => {
     $backgroundSettledAtByRuntime.set({ 'rt-new': 2_000 })
 
     expect(durableRows()).toEqual([])
+  })
+
+  it.each(['exited', 'absent'])('retires a retained runtime row when its replacement reports it %s', status => {
+    $sessionStates.set({ old: boundState('stored-a'), other: boundState('stored-b') })
+    const job = { command: 'watch checks', session_id: 'watch', status: 'running' }
+    reconcileBackgroundProcesses('old', [job])
+    reconcileBackgroundProcesses('other', [{ ...job, session_id: 'other-job' }])
+    $sessionStates.set({ ...$sessionStates.get(), current: boundState('stored-a') })
+    expect(durableRows().map(row => row.id)).toEqual(['watch'])
+
+    reconcileBackgroundProcesses('current', status === 'absent' ? [] : [{ ...job, status, exit_code: 0 }])
+    vi.advanceTimersByTime(15_000)
+    expect(durableRows()).toEqual([])
+    expect($backgroundRunningSessionIds.get()).toEqual(['stored-b'])
+    expect(durableRows('stored-b').map(row => row.id)).toEqual(['other-job'])
+  })
+
+  it('retires only finished ancestor jobs after compression, never newer work on the tip', () => {
+    $sessions.set([{ id: 'tip', _lineage_root_id: 'root' } as ReturnType<typeof $sessions.get>[number]])
+    $sessionStates.set({ old: boundState('root'), current: boundState('tip') })
+    const job = { command: 'build', session_id: 'build', status: 'running' }
+    const live = { ...job, session_id: 'serve' }
+    reconcileBackgroundProcesses('old', [job, live])
+    reconcileBackgroundProcesses('current', [live])
+    expect(durableRows('tip').map(row => row.id)).toEqual(['serve'])
+    reconcileBackgroundProcesses('old', [])
+    expect(durableRows('tip').map(row => row.id)).toEqual(['serve'])
+    reconcileBackgroundProcesses('current', [])
+    expect(durableRows('root')).toEqual([])
   })
 
   it('never doubles a count once live rows arrive or the bound runtime settles', () => {

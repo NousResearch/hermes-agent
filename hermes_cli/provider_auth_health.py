@@ -226,11 +226,12 @@ def _anthropic_hermes_oauth_state() -> tuple[bool, Optional[dict[str, Any]], Opt
     if not hermes_creds and not pool_entries:
         return False, None, None, False
 
-    unexpired_entries = [e for e in pool_entries if _entry_is_unexpired(e)]
+    usable_entries = [e for e in pool_entries if getattr(e, "last_status", None) != "dead"]
+    unexpired_entries = [e for e in usable_entries if _entry_is_unexpired(e)]
     live_pool_token = _anthropic_pool_token_from_entries(unexpired_entries, skip_borrowed=True)
     has_dead_only = (
         bool(pool_entries)
-        and all(getattr(e, "last_status", None) == "dead" for e in pool_entries)
+        and not usable_entries
         and not hermes_creds
     )
     return True, hermes_creds, live_pool_token, has_dead_only
@@ -240,6 +241,7 @@ def _refresh_hermes_anthropic_pkce(creds: Optional[dict[str, Any]] = None) -> Op
     """Refresh Hermes's own PKCE OAuth grant exclusively via the pool's locked transaction.
 
     Never touches borrowed ``claude_code`` entries and never runs an unlocked direct POST fallback.
+    Prefers non-dead usable accounts before falling back to dead entries.
     """
     from agent.anthropic_credentials import is_claude_code_token_valid, read_hermes_oauth_credentials
     from agent.credential_pool import AUTH_TYPE_OAUTH, load_pool
@@ -248,35 +250,41 @@ def _refresh_hermes_anthropic_pkce(creds: Optional[dict[str, Any]] = None) -> Op
     pool = load_pool("anthropic")
     if not pool:
         return None
-    pool_entry = next(
-        (
-            entry
-            for entry in pool.entries()
-            if getattr(entry, "auth_type", None) == AUTH_TYPE_OAUTH
-            and getattr(entry, "source", None) != "claude_code"
-            and getattr(entry, "refresh_token", None)
-        ),
-        None,
-    )
-    if pool_entry is None:
+    refreshable = [
+        entry
+        for entry in pool.entries()
+        if getattr(entry, "auth_type", None) == AUTH_TYPE_OAUTH
+        and getattr(entry, "source", None) != "claude_code"
+        and getattr(entry, "refresh_token", None)
+    ]
+    if not refreshable:
         return None
-    try:
-        updated = pool._refresh_entry(pool_entry, force=True)
-        tok = str(getattr(updated, "access_token", "") or "").strip() if updated is not None else ""
-        return tok or None
-    except Exception:
-        # If the pool rotated and persisted a new token before raising, adopt it; never replay the old RT.
-        reread = read_hermes_oauth_credentials()
-        if (
-            reread
-            and pre_refresh_token
-            and str(reread.get("refreshToken") or "").strip() != pre_refresh_token
-            and is_claude_code_token_valid(reread)
-        ):
-            tok = str(reread.get("accessToken") or "").strip()
+    # Try non-dead accounts first so a revoked earlier row never blocks a working newer login.
+    ordered = sorted(refreshable, key=lambda e: 1 if getattr(e, "last_status", None) == "dead" else 0)
+    last_exc: Optional[Exception] = None
+    for pool_entry in ordered:
+        try:
+            updated = pool._refresh_entry(pool_entry, force=True)
+            tok = str(getattr(updated, "access_token", "") or "").strip() if updated is not None else ""
             if tok:
                 return tok
-        raise
+        except Exception as exc:
+            logger.debug("Anthropic pool refresh attempt failed", exc_info=True)
+            last_exc = exc
+            # If the pool rotated and persisted a new token before raising, adopt it; never replay the old RT.
+            reread = read_hermes_oauth_credentials()
+            if (
+                reread
+                and pre_refresh_token
+                and str(reread.get("refreshToken") or "").strip() != pre_refresh_token
+                and is_claude_code_token_valid(reread)
+            ):
+                tok = str(reread.get("accessToken") or "").strip()
+                if tok:
+                    return tok
+    if last_exc is not None:
+        raise last_exc
+    return None
 
 
 def _resolve_anthropic_oauth_bearer_only(*, allow_refresh: bool) -> str:

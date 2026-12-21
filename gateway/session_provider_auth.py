@@ -48,6 +48,36 @@ def _authority_owned_cache_keys(authority: Any, runner: Any) -> set[str]:
     return keys
 
 
+def refresh_single_agent_credentials(
+    agent: Any,
+    provider: str,
+    method_name: str,
+    kwargs: dict[str, Any],
+) -> bool:
+    """Invoke *method_name* on *agent* while preserving the session's chosen account."""
+    slug = (provider or "").strip().lower()
+    if str(getattr(agent, "provider", "") or "").strip().lower() != slug:
+        return False
+    refresher = getattr(agent, method_name, None)
+    if not callable(refresher):
+        return False
+    call_kwargs = dict(kwargs)
+    if slug == "nous":
+        current_key = str(getattr(agent, "api_key", "") or "").strip()
+        if current_key:
+            from hermes_cli.auth_constants import _decode_jwt_claims
+
+            sub = _decode_jwt_claims(current_key).get("sub")
+            if not sub:
+                return False
+            call_kwargs["require_account"] = str(sub)
+    try:
+        return bool(refresher(**call_kwargs))
+    except Exception:
+        logger.warning("Authority live-session credential refresh failed for %s", slug, exc_info=True)
+        return False
+
+
 def refresh_authority_provider_credentials(
     authority: Any,
     provider: str,
@@ -92,13 +122,6 @@ def refresh_authority_provider_credentials(
             if agent is None or id(agent) in seen:
                 continue
             seen.add(id(agent))
-            if str(getattr(agent, "provider", "") or "").strip().lower() != slug:
-                continue
-            refresher = getattr(agent, method_name, None)
-            if callable(refresher):
-                try:
-                    if refresher(**kwargs):
-                        swapped += 1
-                except Exception:
-                    logger.warning("Authority live-session credential refresh failed for %s", slug, exc_info=True)
+            if refresh_single_agent_credentials(agent, slug, method_name, kwargs):
+                swapped += 1
     return swapped

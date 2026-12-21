@@ -9,7 +9,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { $notifications, dismissNotification } from '@/store/notifications'
 import { requestDesktopOnboarding } from '@/store/onboarding'
 import { clearAllPrompts, sessionApprovalRequests, setApprovalRequest } from '@/store/prompts'
-import { handleProviderAuthChanged, resetProviderAuthHealthForTests } from '@/store/provider-auth-health'
+import {
+  handleProviderAuthChanged,
+  resetProviderAuthHealthForGatewaySwitch,
+  resetProviderAuthHealthForTests
+} from '@/store/provider-auth-health'
 
 import { handleStatusEvent } from './status'
 import type { GatewayEventContext } from './types'
@@ -82,6 +86,12 @@ it('shows the same failure again after automatic recovery but honors manual dism
     expect($notifications.get().some(item => item.id === scopedId)).toBe(true)
     handleProviderAuthChanged({ ...stale, checked_at: 11, status: 'absent' }, 'gw-1')
     expect($notifications.get().some(item => item.id === scopedId)).toBe(false)
+
+    // Backend switch reset must withdraw persistent stale toasts and wipe store state.
+    handleProviderAuthChanged({ ...stale, checked_at: 12 }, 'gw-2')
+    expect($notifications.get().some(item => item.id === 'provider-auth:gw-2:anthropic')).toBe(true)
+    resetProviderAuthHealthForGatewaySwitch()
+    expect($notifications.get().some(item => item.id === 'provider-auth:gw-2:anthropic')).toBe(false)
   } finally {
     resetProviderAuthHealthForTests()
   }

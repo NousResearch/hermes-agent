@@ -148,3 +148,86 @@ def test_hot_swap_refreshes_session_authority_tuple_cache_entries(tmp_path: Path
 
     agent_a._try_refresh_codex_client_credentials.assert_called_once_with(force=False)
     agent_b._try_refresh_codex_client_credentials.assert_not_called()
+
+
+def _make_fake_jwt(sub: str, exp: int) -> str:
+    import base64
+    import json
+
+    def _b64(obj: dict) -> str:
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
+
+    return f"{_b64({'alg': 'none'})}.{_b64({'sub': sub, 'exp': exp})}.sig"
+
+
+def test_real_codex_and_nous_refreshers_adopt_same_account_and_refuse_cross_account():
+    """Greptile R5 Issues 1 & 2: real Codex & Nous refreshers adopt same-account tokens and refuse swaps."""
+    import threading
+    import time
+    from agent.client_lifecycle import ClientLifecycleMixin
+    from gateway.session_provider_auth import refresh_single_agent_credentials
+
+    future = int(time.time()) + 3600
+    codex_old = _make_fake_jwt("acct-A", future)
+    codex_same_new = _make_fake_jwt("acct-A", future + 100)
+    codex_other = _make_fake_jwt("acct-B", future + 100)
+
+    class _FakeAgent(ClientLifecycleMixin):
+        def __init__(self, provider: str, api_mode: str, api_key: str):
+            self.provider = provider
+            self.api_mode = api_mode
+            self.api_key = api_key
+            self.base_url = "https://example.test/v1"
+            self._credential_lock = threading.RLock()
+            self._client_kwargs: dict = {}
+            self.adopted: list[tuple[str, str]] = []
+
+        def _adopt_openai_credentials(self, api_key: str, base_url: str, *, reason: str = "") -> bool:
+            self.api_key = api_key
+            self.base_url = base_url
+            self.adopted.append((api_key, reason))
+            return True
+
+    # Codex: same-account rotation adopts; different account refuses.
+    codex_agent = _FakeAgent("openai-codex", "codex_responses", codex_old)
+    with patch(
+        "hermes_cli.auth.resolve_codex_runtime_credentials",
+        return_value={"api_key": codex_other, "base_url": "https://example.test/v1"},
+    ):
+        assert refresh_single_agent_credentials(
+            codex_agent, "openai-codex", "_try_refresh_codex_client_credentials", {"force": False}
+        ) is False
+    assert codex_agent.api_key == codex_old
+
+    with patch(
+        "hermes_cli.auth.resolve_codex_runtime_credentials",
+        return_value={"api_key": codex_same_new, "base_url": "https://example.test/v1"},
+    ):
+        assert refresh_single_agent_credentials(
+            codex_agent, "openai-codex", "_try_refresh_codex_client_credentials", {"force": False}
+        ) is True
+    assert codex_agent.api_key == codex_same_new
+
+    # Nous: different account refuses because require_account is threaded; same account adopts.
+    nous_old = _make_fake_jwt("nous-A", future)
+    nous_same_new = _make_fake_jwt("nous-A", future + 100)
+    nous_other = _make_fake_jwt("nous-B", future + 100)
+    nous_agent = _FakeAgent("nous", "chat_completions", nous_old)
+
+    with patch(
+        "hermes_cli.auth.resolve_nous_runtime_credentials",
+        return_value={"api_key": nous_other, "base_url": "https://example.test/v1"},
+    ):
+        assert refresh_single_agent_credentials(
+            nous_agent, "nous", "_try_refresh_nous_client_credentials", {"force": False}
+        ) is False
+    assert nous_agent.api_key == nous_old
+
+    with patch(
+        "hermes_cli.auth.resolve_nous_runtime_credentials",
+        return_value={"api_key": nous_same_new, "base_url": "https://example.test/v1"},
+    ):
+        assert refresh_single_agent_credentials(
+            nous_agent, "nous", "_try_refresh_nous_client_credentials", {"force": False}
+        ) is True
+    assert nous_agent.api_key == nous_same_new

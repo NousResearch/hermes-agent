@@ -555,6 +555,14 @@ ${payload}
     }
   )
 
+  it('shows local Windows drive URL thumbnails', async () => {
+    const readFileDataUrl = vi.fn().mockResolvedValue('data:image/png;base64,TE9DQUw=')
+    vi.stubGlobal('window', { hermesDesktop: { readFileDataUrl } })
+
+    await expect(artifactImageSrc('file://C:/work/chart.png')).resolves.toBe('data:image/png;base64,TE9DQUw=')
+    expect(readFileDataUrl.mock.calls[0]?.[0]).toBe(String.raw`C:\work\chart.png`)
+  })
+
   it('does not load network share thumbnails when listing artifacts', async () => {
     const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,TE9DQUw=')
     vi.stubGlobal('window', { hermesDesktop: { readFileDataUrl } })

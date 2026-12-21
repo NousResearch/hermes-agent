@@ -219,7 +219,9 @@ export function isFileMediaPath(path: string): boolean {
 export function deferNetworkPreview(target: string): boolean {
   const localWsl = /^[\\/]{2}(?:wsl\$|wsl\.localhost)[\\/]/i.test(filePathFromMediaPath(target))
 
-  return !localWsl && isBlockedRemoteFileMediaPath(target)
+  const localDrive = /^file:/i.test(target) && /^[a-z]:[\\/]/i.test(fileUrlToNativePath(target) ?? '')
+
+  return !localWsl && !localDrive && isBlockedRemoteFileMediaPath(target)
 }
 
 type NativeReadFileDataUrl = NonNullable<NonNullable<typeof window.hermesDesktop>['readFileDataUrl']>

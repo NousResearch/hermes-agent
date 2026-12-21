@@ -96,6 +96,23 @@ def test_selected_plugin_receives_tool_calls_and_unselected_stays_dormant(tmp_pa
         reset_hermes_home_override(tok)
 
 
+def test_disabled_backend_stays_selected_but_is_not_imported(tmp_path, caplog):
+    from plugins.computer_use import configured_backend_name, get_active_provider
+
+    home = _home(tmp_path / "home", ("cu-alpha",), "cu-alpha")
+    with (home / "config.yaml").open("a") as config:
+        config.write("plugins:\n  disabled: [cu-alpha]\n")
+    tok = set_hermes_home_override(str(home))
+    try:
+        assert configured_backend_name() == "cu-alpha"
+        with pytest.raises(LookupError, match="cu-alpha"):
+            get_active_provider()
+        assert _user_module("cu-alpha") is None
+        assert "plugins.disabled" in caplog.text
+    finally:
+        reset_hermes_home_override(tok)
+
+
 def test_unknown_backend_errors_naming_configured_and_available(tmp_path):
     home = _home(tmp_path / "home", (), "nope")
     tok = set_hermes_home_override(str(home))

@@ -59,6 +59,9 @@ def load_computer_use_provider(name: str) -> Optional[ComputerUseProvider]:
     provider_dir = find_provider_dir(name)
     if provider_dir is None:
         return None
+    if _loader.refused_as_disabled(name, provider_dir, bundled=provider_dir.parent == _CU_PLUGINS_DIR,
+                                   kind="Computer-use provider", logger=logger):
+        return None
     return _loader.load_named(name, provider_dir, _load_provider_from_dir, kind="Computer-use provider",
                               noun="provider", logger=logger)
 

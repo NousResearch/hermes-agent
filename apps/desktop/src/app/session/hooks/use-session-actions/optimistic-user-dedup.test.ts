@@ -807,6 +807,41 @@ describe('prose-less tool-only live turn reconciliation', () => {
     const ambiguous = reconcileDurableHistory([userA, replyA, storedUser, foldB, notice, twinFoldB], [optUser, liveB])
     expect(ambiguous[3]).toBe(foldB)
     expect(ambiguous[5]).toBe(twinFoldB)
+
+    // Truncated REST page opening on an earlier assistant without a preceding prompt:
+    // the exact submission anchor for optUser still rejects that pre-anchor row so
+    // it neither consumes the ordinal slot nor steals c1 from storedUser's fold.
+    const earlierProse = msg('history-row-9', 'assistant', [textPart('earlier truncated reply')], { rowId: 9 })
+    const truncatedProse = reconcileDurableHistory([earlierProse, storedUser, foldB], [optUser, liveB])
+    expect(truncatedProse.map(message => message.id)).toEqual([earlierProse.id, storedUser.id, foldB.id])
+    expect(truncatedProse[0]).toBe(earlierProse)
+    expect(truncatedProse[2].rowId).toBe(102)
+    expect(truncatedProse[2].pending).not.toBe(true)
+    expect(partSummary(truncatedProse[2])).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done']
+    ])
+
+    const earlierTool = msg('history-row-9', 'assistant', [pendingTool('c1')], { rowId: 9 })
+    const truncatedTool = reconcileDurableHistory([earlierTool, storedUser, foldB], [optUser, liveB])
+    expect(truncatedTool.map(message => message.id)).toEqual([earlierTool.id, storedUser.id, foldB.id])
+    expect(truncatedTool[0]).toBe(earlierTool)
+    expect(truncatedTool[0].pending).not.toBe(true)
+    expect(partSummary(truncatedTool[2])).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done']
+    ])
+
+    const truncatedDirect = preserveLocalPendingTurnMessages([earlierTool, storedUser, foldB], [optUser, liveB])
+    expect(truncatedDirect[0]).toBe(earlierTool)
+    expect(partSummary(truncatedDirect[2])).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done']
+    ])
+
+    const truncatedPendingOnly = reconcileDurableHistory([earlierProse, storedUser], [optUser, liveB])
+    expect(truncatedPendingOnly.map(message => message.id)).toEqual([earlierProse.id, storedUser.id, liveB.id])
+    expect(truncatedPendingOnly[0]).toBe(earlierProse)
   })
 
   it('retains backfilled tool results across successive direct background-refresh compositions (A2)', () => {
@@ -943,10 +978,133 @@ describe('prose-less tool-only live turn reconciliation', () => {
     const storedPairWithWildcard = msg(
       'history-row-203',
       'assistant',
-      [call('{}', {}, 'ls-done'), call('{"cmd":"ls"}', { cmd: 'ls' }, 'ls-done')],
+      [call('{}', {}, 'wild-done'), call('{"cmd":"ls"}', { cmd: 'ls' }, 'ls-done')],
       { rowId: 203 }
     )
-    expect(mergeToolOnlyTurn(livePair, storedPairWithWildcard, { storedTruncated: true })).not.toBeNull()
+    const mergedPair = mergeToolOnlyTurn(livePair, storedPairWithWildcard, { storedTruncated: true })
+    expect(mergedPair?.parts).toEqual([
+      call('{"cmd":"ls"}', { cmd: 'ls' }, 'ls-done'),
+      call('{"cmd":"pwd"}', { cmd: 'pwd' }, 'wild-done')
+    ])
+  })
+
+  it('reserves exact argument matches before wildcards in the unanchored greedy fallback (A5)', () => {
+    const call = (argsText: string, args: Record<string, unknown>, result?: unknown): ChatMessagePart =>
+      ({
+        type: 'tool-call',
+        toolCallId: 'call_0',
+        toolName: 'terminal',
+        args,
+        argsText,
+        ...(result !== undefined ? { result } : {})
+      }) as ChatMessagePart
+
+    // Reverse scan (preferSuffix): wildcard on stored must not consume live pwd before explicit stored pwd.
+    const liveWaiting = msg(
+      'assistant-stream-sid',
+      'assistant',
+      [call('{"cmd":"ls"}', { cmd: 'ls' }), call('{"cmd":"pwd"}', { cmd: 'pwd' })],
+      { pending: true }
+    )
+    const storedWildcardTail = msg(
+      'history-row-204',
+      'assistant',
+      [call('{"cmd":"pwd"}', { cmd: 'pwd' }, 'pwd-done'), call('{}', {}, 'wild-done')],
+      { rowId: 204 }
+    )
+    expect(mergeToolOnlyTurn(liveWaiting, storedWildcardTail, { storedTruncated: true })?.parts).toEqual([
+      call('{"cmd":"ls"}', { cmd: 'ls' }, 'wild-done'),
+      call('{"cmd":"pwd"}', { cmd: 'pwd' }, 'pwd-done')
+    ])
+
+    // Symmetric reverse scan: wildcard on live must not steal explicit stored pwd from live pwd.
+    const liveWildcardTail = msg(
+      'assistant-stream-sid',
+      'assistant',
+      [call('{"cmd":"pwd"}', { cmd: 'pwd' }), call('{}', {})],
+      { pending: true }
+    )
+    const storedExplicit = msg(
+      'history-row-205',
+      'assistant',
+      [call('{"cmd":"ls"}', { cmd: 'ls' }, 'ls-done'), call('{"cmd":"pwd"}', { cmd: 'pwd' }, 'pwd-done')],
+      { rowId: 205 }
+    )
+    expect(mergeToolOnlyTurn(liveWildcardTail, storedExplicit, { storedTruncated: true })?.parts).toEqual([
+      call('{"cmd":"pwd"}', { cmd: 'pwd' }, 'pwd-done'),
+      call('{"cmd":"ls"}', { cmd: 'ls' }, 'ls-done')
+    ])
+
+    // Wildcards on both sides: one-sided exact-to-wildcard pairs must be reserved before wildcard-to-wildcard.
+    const storedBothWild = msg(
+      'history-row-206',
+      'assistant',
+      [call('{"cmd":"ls"}', { cmd: 'ls' }, 'ls-done'), call('{}', {}, 'wild-done')],
+      { rowId: 206 }
+    )
+    expect(mergeToolOnlyTurn(liveWildcardTail, storedBothWild, { storedTruncated: true })?.parts).toEqual([
+      call('{"cmd":"pwd"}', { cmd: 'pwd' }, 'wild-done'),
+      call('{"cmd":"ls"}', { cmd: 'ls' }, 'ls-done')
+    ])
+
+    // Forward scan (stored strict superset): reserves exact args for both live-wildcard and stored-wildcard layouts.
+    const liveWildcardHead = msg(
+      'assistant-stream-sid',
+      'assistant',
+      [call('{}', {}, 'wild-done'), call('{"cmd":"pwd"}', { cmd: 'pwd' }, 'pwd-done')],
+      { pending: true }
+    )
+    const storedSupersetExplicit = msg(
+      'history-row-207',
+      'assistant',
+      [
+        call('{"cmd":"pwd"}', { cmd: 'pwd' }),
+        call('{"cmd":"ls"}', { cmd: 'ls' }),
+        call('{"cmd":"date"}', { cmd: 'date' }, 'date-done')
+      ],
+      { rowId: 207 }
+    )
+    expect(mergeToolOnlyTurn(liveWildcardHead, storedSupersetExplicit, { storedTruncated: true })?.parts).toEqual([
+      call('{"cmd":"pwd"}', { cmd: 'pwd' }, 'pwd-done'),
+      call('{"cmd":"ls"}', { cmd: 'ls' }, 'wild-done'),
+      call('{"cmd":"date"}', { cmd: 'date' }, 'date-done')
+    ])
+
+    const liveExplicitDone = msg(
+      'assistant-stream-sid',
+      'assistant',
+      [call('{"cmd":"pwd"}', { cmd: 'pwd' }, 'pwd-done'), call('{"cmd":"ls"}', { cmd: 'ls' }, 'ls-done')],
+      { pending: true }
+    )
+    const storedSupersetWildcardHead = msg(
+      'history-row-208',
+      'assistant',
+      [call('{}', {}), call('{"cmd":"pwd"}', { cmd: 'pwd' }), call('{"cmd":"date"}', { cmd: 'date' }, 'date-done')],
+      { rowId: 208 }
+    )
+    expect(mergeToolOnlyTurn(liveExplicitDone, storedSupersetWildcardHead, { storedTruncated: true })?.parts).toEqual([
+      call('{"cmd":"ls"}', { cmd: 'ls' }, 'ls-done'),
+      call('{"cmd":"pwd"}', { cmd: 'pwd' }, 'pwd-done'),
+      call('{"cmd":"date"}', { cmd: 'date' }, 'date-done')
+    ])
+
+    // Canonicalized JSON keys match in the exact pass before wildcards.
+    const liveCanonical = msg(
+      'assistant-stream-sid',
+      'assistant',
+      [call('{"cmd":"ls"}', { cmd: 'ls' }), call('{"b":1,"a":2}', { b: 1, a: 2 })],
+      { pending: true }
+    )
+    const storedCanonical = msg(
+      'history-row-209',
+      'assistant',
+      [call('{"a":2,"b":1}', { a: 2, b: 1 }, 'reordered-done'), call('{}', {}, 'wild-done')],
+      { rowId: 209 }
+    )
+    expect(mergeToolOnlyTurn(liveCanonical, storedCanonical, { storedTruncated: true })?.parts).toEqual([
+      call('{"cmd":"ls"}', { cmd: 'ls' }, 'wild-done'),
+      call('{"a":2,"b":1}', { a: 2, b: 1 }, 'reordered-done')
+    ])
   })
 
   it('excludes excludedMessage from keepWaitingToolCallsRunning while keeping truncated-page prompt coverage (A4)', () => {

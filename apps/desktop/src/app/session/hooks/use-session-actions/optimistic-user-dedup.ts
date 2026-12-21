@@ -257,15 +257,19 @@ export function conflictingTurnRow(
   }
 
   const localPrompt = precedingPrompt(localMessages, localIndex)
+
+  if (!localPrompt) {
+    return false
+  }
+
   const authoritativePrompt = precedingPrompt(authoritativeMessages, authoritativeIndex)
 
   return Boolean(
-    localPrompt &&
-    authoritativePrompt &&
-    (conflictingPromptSubmission(localPrompt, authoritativePrompt) ||
-      (authoritativePrompt.id !== localPrompt.id &&
-        optimisticUserMatchedBySubmission(localPrompt, authoritativeMessages) &&
-        !optimisticUserMatchesSubmission(localPrompt, authoritativePrompt)))
+    (authoritativePrompt && conflictingPromptSubmission(localPrompt, authoritativePrompt)) ||
+    (optimisticUserMatchedBySubmission(localPrompt, authoritativeMessages) &&
+      (!authoritativePrompt ||
+        (authoritativePrompt.id !== localPrompt.id &&
+          !optimisticUserMatchesSubmission(localPrompt, authoritativePrompt))))
   )
 }
 

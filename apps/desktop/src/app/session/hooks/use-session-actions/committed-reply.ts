@@ -238,6 +238,15 @@ const sameToolResult = (a: unknown, b: unknown): boolean => {
 const sameIdentifiedToolWithArgs = (a: ToolCallPart, b: ToolCallPart): boolean =>
   sameIdentifiedTool(a, b) && compatibleToolArgs(a, b)
 
+const sameIdentifiedToolWithExactArgs = (a: ToolCallPart, b: ToolCallPart): boolean => {
+  const aArgs = normalizedToolArgsText(a)
+
+  return sameIdentifiedTool(a, b) && Boolean(aArgs) && aArgs === normalizedToolArgsText(b)
+}
+
+const sameIdentifiedToolWithOneWildcard = (a: ToolCallPart, b: ToolCallPart): boolean =>
+  sameIdentifiedTool(a, b) && Boolean(normalizedToolArgsText(a)) !== Boolean(normalizedToolArgsText(b))
+
 const sameIdentifiedToolWithArgsAndResult = (a: ToolCallPart, b: ToolCallPart): boolean =>
   sameIdentifiedToolWithArgs(a, b) &&
   (a.result === undefined || b.result === undefined || sameToolResult(a.result, b.result))
@@ -293,20 +302,26 @@ function findToolGreedy(
   target: ToolCallPart[],
   source: ToolCallPart[],
   preferSuffix: boolean,
-  matches: (a: ToolCallPart, b: ToolCallPart) => boolean
+  matchers: ((a: ToolCallPart, b: ToolCallPart) => boolean)[]
 ): number[] {
   const used = new Set<number>()
   const paired = new Array<number>(source.length).fill(-1)
   const step = preferSuffix ? -1 : 1
 
-  for (let count = 0; count < source.length; count += 1) {
-    const i = preferSuffix ? source.length - 1 - count : count
+  for (const matches of matchers) {
+    for (let count = 0; count < source.length; count += 1) {
+      const i = preferSuffix ? source.length - 1 - count : count
 
-    for (let j = preferSuffix ? target.length - 1 : 0; j >= 0 && j < target.length; j += step) {
-      if (!used.has(j) && matches(target[j], source[i])) {
-        used.add(j)
-        paired[i] = j
-        break
+      if (paired[i] >= 0) {
+        continue
+      }
+
+      for (let j = preferSuffix ? target.length - 1 : 0; j >= 0 && j < target.length; j += step) {
+        if (!used.has(j) && matches(target[j], source[i])) {
+          used.add(j)
+          paired[i] = j
+          break
+        }
       }
     }
   }
@@ -339,7 +354,9 @@ function alignToolCalls(
     target,
     source,
     preferSuffix,
-    requireCompatibleArgs ? sameIdentifiedToolWithArgs : sameIdentifiedTool
+    requireCompatibleArgs
+      ? [sameIdentifiedToolWithExactArgs, sameIdentifiedToolWithOneWildcard, sameIdentifiedToolWithArgs]
+      : [sameIdentifiedTool]
   )
 }
 

@@ -116,7 +116,7 @@ def _stop_after_sleeps(monkeypatch, runner, count, *, minutes_apart=False):
 
 
 def _stop_when_delivered(monkeypatch, runner, *, attempts, deadline_s=30.0):
-    """Run minute-apart watcher ticks until ``attempts`` injections settled, not a fixed tick count.
+    """Wait for ``attempts`` settled injections, advancing backoff once per failed attempt.
 
     Each tick waits only ``WATCHER_WAIT_S`` of real time for the orphan sweep and the delivery task,
     so under host load a fixed count of ticks can end before the retry ever runs. Stop once the
@@ -127,14 +127,20 @@ def _stop_when_delivered(monkeypatch, runner, *, attempts, deadline_s=30.0):
     real_sleep = asyncio.sleep
     deadline = time.monotonic() + deadline_s
 
+    advanced = 0
+
     async def _tick_sleep(_delay):
-        clock.now += 60
+        nonlocal advanced
         delivery = getattr(runner, "_async_delivery_task", None)
         settled = delivery is None or delivery.done()
-        attempted = runner.adapters[Platform.TELEGRAM].handle_message.await_count >= attempts
-        if (attempted and settled) or time.monotonic() >= deadline:
+        count = runner.adapters[Platform.TELEGRAM].handle_message.await_count
+        if (count >= attempts and settled) or time.monotonic() >= deadline:
             runner._running = False
-        await real_sleep(0)
+            return
+        if settled and count > advanced:
+            clock.now += 60
+            advanced = count
+        await real_sleep(0.05)
 
     monkeypatch.setattr(asyncio, "sleep", _tick_sleep)
 

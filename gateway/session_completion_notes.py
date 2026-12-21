@@ -9,8 +9,8 @@ outcome, note or turn, covers the whole batch. When that admission comes up for 
 viewer attached (the authority's own subscriber records) the executor records it in the session's
 history, where the next turn sees it, and settles the admission without a model call. Queue order, restart survival and
 exactly-once are the admission contract's. With a viewer attached it runs as the turn it always was,
-except a local cron result, which is always a note; messaging, Kanban, ``/loop`` and heartbeat wakes
-never reach here.
+except a local cron result, which is always a note; messaging, ``/loop``, goal and heartbeat wakes never
+reach here. A local Kanban wake is a resume (below): a finished card the session subscribed to.
 
 A result the parent carries on from (``resumes_parent``: an async delegation's final result, a
 background process's exit) runs as a turn with no viewer too. A viewer going away is not the user
@@ -32,6 +32,9 @@ _NOTED_PRODUCERS = frozenset({'async_delegation', 'completion', 'watch_match', '
 # A plugin card (``gateway/plugin_cards.py``) is never a turn either, on a local or a messaging route.
 _ALWAYS_NOTED = frozenset({'cron', 'plugin-card'})
 _NATIVE_NOTED = frozenset({'plugin-card'})
+# A finished card a local chat subscribed to (``gateway/wake.py``) resumes it as a process exit does:
+# a turn with or without a viewer, except in a chat the user closed (``_closed_by_user``).
+_RESUMING_PRODUCERS = frozenset({'kanban-wake'})
 # Failed-delegation wakes one session may run in a row with nobody watching. A woken parent that
 # re-dispatches into the same failure (billing, a usage limit) would otherwise wake itself forever; past
 # the limit the failure is a note again until a viewer attaches or the user sends something.
@@ -49,7 +52,7 @@ def _noted_descriptor(row):
     payload = (row or {}).get('payload', {})
     local = payload.get('local_automation_v1')
     if local is not None:
-        return local if _producer(local['identity']) in _NOTED_PRODUCERS | _ALWAYS_NOTED else None
+        return local if _producer(local['identity']) in _NOTED_PRODUCERS | _ALWAYS_NOTED | _RESUMING_PRODUCERS else None
     native = (payload.get('native_text_v1') or {}).get('automation')
     return native if native is not None and _producer(native['identity']) in _NATIVE_NOTED else None
 
@@ -89,7 +92,8 @@ def _wakes_unviewed_parent(authority, session_id, live, descriptor):
     closed (``_closed_by_user``); a failed delegation not past ``UNATTENDED_WAKE_LIMIT`` (a process
     exit is a resume whatever its exit code)."""
     failed = descriptor.get('wakes_parent')
-    if not (failed or descriptor.get('resumes_parent')) or _closed_by_user(authority, session_id):
+    resumes = descriptor.get('resumes_parent') or _producer(descriptor['identity']) in _RESUMING_PRODUCERS
+    if not (failed or resumes) or _closed_by_user(authority, session_id):
         return False
     if not failed:
         return True

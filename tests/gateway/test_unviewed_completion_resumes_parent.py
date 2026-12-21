@@ -99,20 +99,46 @@ async def test_result_in_a_chat_the_user_closed_stays_a_note(tmp_path, monkeypat
         close_stores_under(authority.persistence.scope.profile_dir)
 
 
+async def _wake(runner, authority, ref, kind, name):
+    """One automatic wake of each kind a local chat receives with nobody watching."""
+    live = authority.sessions[ref.session_id]
+    target = _target(runner, authority, ref)
+    if kind == 'process':
+        evt = _process_event(authority, ref, target, name)
+        assert await runner._deliver_completion_notification(f'[finished] RESULT_{name}', evt) is True
+    elif kind == 'failed_delegation':
+        assert await runner._deliver_async_delegation_group([dict(_batch(live.route, name, 'error'), parent_session_id=target)])
+    else:  # the default local ``notify+wake`` Kanban subscription's wake (gateway/wake.py)
+        from gateway.wake import deliver_wake
+        await deliver_wake(runner._delivery_adapter_for(live.source), text=f'[kanban] Task {name} completed.',
+                           session_id=ref.session_id, source=live.source)
+
+
 @pytest.mark.asyncio
-async def test_result_in_a_chat_the_user_archived_stays_a_note(tmp_path, monkeypatch):
-    """#173667: an archived chat is the user ending its work too. Its background results are kept as
-    notes; a turn would replay the whole stored history for a chat nobody looks at any more."""
+@pytest.mark.parametrize('kind', ['process', 'failed_delegation', 'kanban'])
+@pytest.mark.parametrize('archive, turn', [('user', False), ('auto', True), ('unarchived', True)])
+async def test_result_in_a_chat_the_user_archived_stays_a_note(tmp_path, monkeypatch, kind, archive, turn):
+    """#173667: an archived chat is the user ending its work too. Every automatic wake (a process exit, a
+    failed delegation, a finished Kanban card) is kept as a note there; a turn would replay the whole
+    stored history for a chat nobody looks at any more. The idle sweep's archive and an unarchived chat
+    are not the user's close: their results still resume the parent."""
     runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
     try:
-        target = _target(runner, authority, ref)
-        authority.persistence.sessions.set_archived(target, True)
-        seen = _turns(runner, authority, target, 'proc_archived')
-        evt = _process_event(authority, ref, target, 'proc_archived')
-        assert await runner._deliver_completion_notification('[finished] RESULT_proc_archived', evt) is True
+        live, target = authority.sessions[ref.session_id], _target(runner, authority, ref)
+        if archive == 'auto':
+            assert authority.persistence.maintenance.auto_archive_lineage(target)
+        else:
+            authority.persistence.sessions.set_archived(target, True)
+        if archive == 'unarchived':
+            authority.persistence.sessions.set_archived(target, False)
+        name = f'w_{kind}_{archive}'
+        seen = _turns(runner, authority, target, name)
+        await _wake(runner, authority, ref, kind, name)
         await authority._drain(ref)
-        assert seen == [] and len(_notes(authority, target, 'proc_archived')) == 1
-        assert session_row(authority.persistence, target)['archived'], 'the note leaves the chat archived'
+        assert (len(seen), len(_notes(authority, target, name))) == (int(turn), 1 - int(turn))
+        assert live.unattended_wakes == int(turn and kind == 'failed_delegation'), 'a note spends no wake'
+        if not turn:
+            assert session_row(authority.persistence, target)['archived'], 'the note leaves the chat archived'
     finally:
         close_stores_under(authority.persistence.scope.profile_dir)
 

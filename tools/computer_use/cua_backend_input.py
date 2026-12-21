@@ -6,10 +6,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from tools.computer_use.backend import ActionResult, UIElement
-from tools.computer_use.cua_backend_parse import _parse_elements_from_structured, _parse_key_combo
+from tools.computer_use.cua_backend_capture import _BTF_UNSUPPORTED_MSG, _window_elements
+from tools.computer_use.cua_backend_parse import _parse_key_combo
 
 _NO_TARGET_MSG = "No active window — call capture() first."
-_BTF_UNSUPPORTED_MSG = "The connected cua-driver does not advertise the standalone bring_to_front tool."
 _FOREGROUND_UNSUPPORTED_MSG = ("The connected cua-driver action schema does not accept delivery_mode, so foreground "
                                "delivery is unavailable. Use another verified rung without assuming the reported "
                                "package version describes the live schema.")
@@ -29,17 +29,18 @@ def _same_control(old: UIElement, new: UIElement, writing: bool) -> bool:
                                       and new.attributes.get("label_is_value") is True)
 
 
-def _matching_tokens(original: dict[int, UIElement], fresh: dict[int, UIElement], snapshot: Any,
-                     field: Optional[int]) -> dict[int, str]:
-    """Keep only controls whose captured identity and position survived the re-read."""
+def _matching_rows(original: dict[int, UIElement], fresh: dict[int, UIElement], snapshot: Any,
+                   field: Optional[int]) -> dict[int, UIElement]:
+    """Track identity independently of geometry and of driver support for tokens."""
     verified = {}
     for i, old in original.items():
         new = fresh.get(i)
-        if (new and old.element_token and old.bounds[2] > 0 and old.bounds[3] > 0
-                and _same_control(old, new, i == field)
-                and new.element_token and new.element_token != old.element_token
-                and (not isinstance(snapshot, str) or new.element_token == f"{snapshot}:{i}")):
-            verified[i] = new.element_token
+        if not new or not _same_control(old, new, i == field):
+            continue
+        if old.element_token and (not new.element_token or new.element_token == old.element_token or (
+                isinstance(snapshot, str) and new.element_token != f"{snapshot}:{i}")):
+            continue
+        verified[i] = new
     return verified
 
 
@@ -52,6 +53,7 @@ class _InputMixin:
         _active_window_id: Optional[int]
         _snapshot_tokens: dict[int, str]
         _snapshot_elements: dict[int, UIElement]
+        _invalidated_indices: set[int]
         _snapshot_read: Optional[tuple[dict[str, Any], Any]]
 
         def _clear_active_target(self) -> None: ...
@@ -153,9 +155,9 @@ class _InputMixin:
             e = self._snapshot_elements.get(i)
             if e is None:
                 return stale(f"Element {i} is not in the capture.")
-            if e.bounds[2] <= 0 or e.bounds[3] <= 0:
+            if action != "set_value" and (e.bounds[2] <= 0 or e.bounds[3] <= 0):
                 # A scrolled-out button uses the driver's object action, not a screen point.
-                if action == "click" and e.element_token and self._snapshot_tokens.get(i) == e.element_token:
+                if action == "click" and e.element_token and self._snapshot_tokens.get(i):
                     return None
                 return stale(f"Element {i} has no verifiable position from the capture.")
             captured[i] = e
@@ -174,21 +176,21 @@ class _InputMixin:
             return stale(f"Could not re-read the window before {action} ({type(e).__name__}).")
         fence()  # the read can outlast the lease
         sc = out.get("structuredContent") or {}
-        if any(sc.get(k) != read[k] for k in ("pid", "window_id")):
+        legacy = not sc.get("elements") and not any(e.element_token for e in captured.values())
+        if any(sc.get(k, read[k] if legacy else None) != read[k] for k in ("pid", "window_id")):
             return stale("The re-read did not describe the captured window.")
         if window_bounds is not None and sc.get("window_bounds") != window_bounds:
             return stale("The window moved or resized since the capture.")
-        rows = sc.get("elements")
-        fresh = {e.index: e for e in _parse_elements_from_structured(rows if isinstance(rows, list) else [])}
+        fresh = {e.index: e for e in _window_elements(out)}
         writing = action == "set_value"
-        verified = _matching_tokens(self._snapshot_elements, fresh, sc.get("snapshot_id"),
-                                    args.get("element_index") if writing else None)
-        for i, old in captured.items():
-            if old.element_token is None and (new := fresh.get(i)) is not None and _same_control(old, new, writing):
-                continue  # legacy drivers resolve the bare index against the checked read
-            if i not in verified:
+        verified = _matching_rows(self._snapshot_elements, fresh, sc.get("snapshot_id"),
+                                  args.get("element_index") if writing else None)
+        self._invalidated_indices.update(self._snapshot_elements.keys() - verified.keys())
+        for i in captured:
+            if i in self._invalidated_indices:
                 return stale(f"Element {i} moved or changed since the capture.")
-        self._snapshot_tokens = verified
+        self._snapshot_tokens = {i: e.element_token for i, e in verified.items()
+                                 if e.element_token and i not in self._invalidated_indices}
         return None
 
     def click(self, *, element: Optional[int] = None, x: Optional[int] = None, y: Optional[int] = None,

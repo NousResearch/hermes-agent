@@ -453,6 +453,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # The capture's rows by index plus the exact get_window_state request that produced them: foreground
         # element input repeats that request and refuses when an addressed control changed (cua_backend_input).
         self._snapshot_elements: dict[int, UIElement] = {}
+        self._invalidated_indices: set[int] = set()
         self._snapshot_read: Optional[tuple[dict[str, Any], Any]] = None  # (request, the window_bounds it saw)
 
     def _set_active_target(self, target: dict[str, Any]) -> None:
@@ -462,6 +463,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._active_window_id = target["window_id"]
         self._snapshot_tokens = {}  # prior snapshot's tokens: disarm before any capture so an exception can't pair them
         self._snapshot_elements, self._snapshot_read = {}, None
+        self._invalidated_indices = set()
         self._last_target = {"pid": self._active_pid, "window_id": self._active_window_id}
 
     def _local_x11(self) -> Optional[dict[str, str]]:
@@ -575,6 +577,9 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # left only pixel clicks working. The capability check stays so older drivers that shipped the vocabulary keep
         # working; drivers advertising neither (`additionalProperties: false`) must never see the property.
         idx = args.get("element_index")
+        if any(args.get(k) in self._invalidated_indices for k in ("element_index", "from_element", "to_element")):
+            return ActionResult(ok=False, action=name, code="stale_element",
+                                message="Control changed since capture. No input was sent. Capture again.")
         token = self._snapshot_tokens.get(idx) if isinstance(idx, int) else None
         # cua-driver 0.32+ publishes strict token-only schemas (additionalProperties: false) that
         # drop `element_index` entirely, so sending both gets the action rejected before it runs
@@ -587,10 +592,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
             args["element_token"] = token
             if token_only:
                 args.pop("element_index", None)
-        elif isinstance(idx, int) and not token and (token_only or (
-                idx in self._snapshot_elements and self._snapshot_elements[idx].element_token)):
-            # A refreshed snapshot can invalidate one sibling even on index-capable drivers.
-            # Never fall through to a bare index in that case.
+        elif isinstance(idx, int) and token_only:
             # A strict token-only schema never accepts the bare `element_index` either, so an index
             # without a token (the model reusing an index from an older capture, or a capture that
             # returned no tokens) cannot succeed — refuse it here with an actionable message instead

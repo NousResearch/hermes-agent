@@ -451,10 +451,10 @@ fn table_has_column(
     column: &str,
 ) -> HermesResult<bool> {
     let mut statement = tx
-        .prepare(&format!("PRAGMA table_info({table})"))
+        .prepare("SELECT name FROM pragma_table_info(?1)")
         .map_err(|error| HermesError::Storage(error.to_string()))?;
     let columns = statement
-        .query_map([], |row| row.get::<_, String>(1))
+        .query_map(params![table], |row| row.get::<_, String>(0))
         .map_err(|error| HermesError::Storage(error.to_string()))?;
     for name in columns {
         if name.map_err(|error| HermesError::Storage(error.to_string()))? == column {

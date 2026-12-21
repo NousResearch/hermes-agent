@@ -183,12 +183,71 @@ describe('the catalog install card', () => {
     openCard()
 
     expect(screen.getByTestId('catalog').querySelectorAll('[data-connector-row]')).toHaveLength(2)
-    expect(row('nvidia-app').getByText('plugin')).toBeTruthy()
+    expect(row('nvidia-app').getByText('Plugin')).toBeTruthy()
     expect(row('nvidia-app').getByText(NVIDIA_APP.description!)).toBeTruthy()
     expect(row('nvidia-app').getByText('Windows')).toBeTruthy()
-    expect(row('obsidian-notes').getByText('skill')).toBeTruthy()
+    expect(row('obsidian-notes').getByText('Skill')).toBeTruthy()
     expect(row('obsidian-notes').getByText(OBSIDIAN.description!)).toBeTruthy()
     expect(row('obsidian-notes').queryByText('Windows')).toBeNull()
+  })
+
+  it('draws one borderless install surface, with a type badge distinct from the row state', () => {
+    openCard()
+
+    const card = screen.getByTestId('catalog')
+
+    expect(card.querySelector('[data-catalog-install-card]')).toBeTruthy()
+    expect(card.querySelector('[data-catalog-card]')).toBeNull()
+    expect(card.querySelectorAll('.connector-card')).toHaveLength(1)
+
+    const plugin = row('nvidia-app').getByText('Plugin')
+    const skill = row('obsidian-notes').getByText('Skill')
+
+    for (const badge of [plugin, skill]) {
+      expect(badge.getAttribute('class')).toContain('--ui-surface-type-badge')
+      expect(badge.getAttribute('class')).toContain('text-xs')
+      expect(badge.getAttribute('class')).not.toContain('border')
+    }
+    expect(row('nvidia-app').queryByText('Installed')).toBeNull()
+    expect(row('obsidian-notes').queryByText('Installed')).toBeNull()
+  })
+
+  it('puts the 16px Pixelarticons check before Installed only after the backend confirms', () => {
+    openCard()
+    expect(row('nvidia-app').queryByText('Installed')).toBeNull()
+
+    pushFrame([{ ...NVIDIA_APP, resolved: true, state: 'connected' }], 2)
+
+    const status = row('nvidia-app').getByRole('status')
+    const check = status.querySelector('[data-pixel-icon="check"]')
+
+    expect(check).toBeTruthy()
+    expect(check?.getAttribute('class')).toContain('size-4')
+    expect(check?.nextElementSibling?.textContent).toContain('Installed')
+    expect(row('obsidian-notes').queryByText('Installed')).toBeNull()
+  })
+
+  it('says Not now until a row resolves, then Skip remaining, and keeps the installed row', async () => {
+    openCard()
+    expect(screen.getByRole('button', { name: en.connectors.skip })).toBeTruthy()
+
+    pushFrame(
+      [
+        { ...NVIDIA_APP, resolved: true, state: 'connected' },
+        { ...OBSIDIAN, resolved: false, state: 'pending' }
+      ],
+      2
+    )
+
+    const skip = await screen.findByRole('button', { name: en.connectors.skipRemaining })
+    fireEvent.click(skip)
+
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
+    expect(rpc).toHaveBeenLastCalledWith(
+      'connection.respond',
+      { op_id: 'operation-1', owner: { session_id: SESSION_ID, type: 'session' }, result: { settled_by: 'continue' } }
+    )
+    expect(row('nvidia-app').getByText(/Installed/)).toBeTruthy()
   })
 
   it('sends defaults from the row, the modal values from Advanced, and nothing on Cancel', async () => {

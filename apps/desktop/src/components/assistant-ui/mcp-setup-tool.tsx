@@ -256,6 +256,8 @@ export function McpSetupOffer({ action, owner, request }: McpSetupOfferProps) {
   const copy = t.assistant.mcpSetup
   const [reissuing, setReissuing] = useState<ReadonlySet<string>>(new Set())
   const unresolved = request.targets.some(target => !CONNECTOR_CARD_PHASES[target.state].resolved)
+  // A resolved row is a confirmation worth keeping; dismissing now skips only the rest.
+  const anyResolved = request.targets.some(target => CONNECTOR_CARD_PHASES[target.state].resolved)
 
   const settledRows = request.targets.map(target => ({
     name: target.name,
@@ -320,8 +322,13 @@ export function McpSetupOffer({ action, owner, request }: McpSetupOfferProps) {
       </ConnectorCard>
       {unresolved ? (
         <div className="px-3.5">
-          <Button onClick={() => void continueConnectionRequest(request)} size="xs" variant="textStrong">
-            {t.common.continue}
+          <Button
+            className="connector-skip"
+            onClick={() => void continueConnectionRequest(request)}
+            size="xs"
+            variant="secondary"
+          >
+            {anyResolved ? t.connectors.skipRemaining : t.connectors.skip}
           </Button>
         </div>
       ) : null}

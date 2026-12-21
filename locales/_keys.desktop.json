@@ -1389,6 +1389,7 @@
     "connectors.setup",
     "connectors.setupCancel",
     "connectors.skip",
+    "connectors.skipRemaining",
     "connectors.skipped",
     "connectors.timeout",
     "connectors.title",

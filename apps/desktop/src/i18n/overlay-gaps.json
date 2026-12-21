@@ -418,6 +418,7 @@
   "connectors.setup": ["ar","ja","ru","zh-hant"],
   "connectors.setupCancel": ["ar","ja","ru","zh-hant"],
   "connectors.skip": ["ar","ja","ru","zh-hant"],
+  "connectors.skipRemaining": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "connectors.skipped": ["ar","ja","ru","zh-hant"],
   "connectors.timeout": ["ar","ja","ru","zh-hant"],
   "connectors.title": ["ar","ja","ru","zh-hant"],

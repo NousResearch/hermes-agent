@@ -8,9 +8,10 @@ import { connectionRequestOwnsPart, useConnectorFocusHandoff } from '@/component
 import { ToolFallback } from '@/components/assistant-ui/tool/fallback'
 import { WIDGET_SHELL_CLASS } from '@/components/chat/widget-shell'
 import { Button } from '@/components/ui/button'
+import { PixelIcon } from '@/components/ui/pixel-icon'
 import { Progress } from '@/components/ui/progress'
 import { useI18n } from '@/i18n'
-import { Book, Loader2, Plug } from '@/lib/icons'
+import { Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { type AgentPluginInstallResult, installAgentPlugin } from '@/store/agent-plugins'
 import {
@@ -31,10 +32,12 @@ type CatalogCopy = ReturnType<typeof useI18n>['t']['assistant']['catalogInstall'
 type CatalogTarget = ConnectionTarget & { catalog: CatalogEntry; kind: 'plugin' | 'skill' }
 
 const SHELL_CLASS = `${WIDGET_SHELL_CLASS} text-[length:var(--conversation-text-font-size)] text-(--ui-text-primary)`
+const ROW_CLASS = 'text-[length:var(--conversation-text-font-size)] text-(--ui-text-primary)'
 const CAPTION = 'text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height)'
 const PILL = 'inline-flex items-center rounded-full px-1.5 py-0.5 text-[0.62rem] font-medium leading-[0.93rem]'
-
-const KIND_GLYPH = { plugin: Plug, skill: Book } as const
+// A type, not a state: 12px, borderless, and darker than the card it sits on in both themes.
+const TYPE_BADGE =
+  'inline-flex items-center rounded-full bg-(--ui-surface-type-badge) px-1.5 text-xs font-medium leading-4 text-(--ui-text-secondary)'
 
 function platformName(platform: string): string {
   switch (platform.toLowerCase()) {
@@ -119,19 +122,29 @@ export function CatalogInstallCard({ request }: { request: ConnectionRequest }) 
   const cardRef = useRef<HTMLDivElement | null>(null)
   const rows = request.targets.filter(isCatalogTarget)
   const unresolved = rows.some(target => !target.catalog.resolved)
+  // One row already answered: dismissing skips only the rest and never undoes that install.
+  const anyResolved = rows.some(target => target.catalog.resolved)
   const profile = rows[0]?.catalog.targetProfile
 
   useConnectorFocusHandoff(request.targets, cardRef)
 
   return (
-    <div className="my-2 grid min-w-0 max-w-lg gap-4.5" data-catalog-card data-connector-offer ref={cardRef}>
-      {rows.map(target => (
-        <CatalogRow key={target.name} request={request} target={target} />
-      ))}
+    <div className="my-2 grid min-w-0 max-w-lg gap-2" data-catalog-install-card data-connector-offer ref={cardRef}>
+      {/* One shared surface for every row: the rows own the dividers, never a card each. */}
+      <div className="connector-card px-3.5">
+        {rows.map(target => (
+          <CatalogRow key={target.name} request={request} target={target} />
+        ))}
+      </div>
       <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-3.5">
         {unresolved && !request.settled ? (
-          <Button onClick={() => void continueConnectionRequest(request)} size="xs" variant="textStrong">
-            {t.common.continue}
+          <Button
+            className="connector-skip"
+            onClick={() => void continueConnectionRequest(request)}
+            size="xs"
+            variant="secondary"
+          >
+            {anyResolved ? t.connectors.skipRemaining : t.connectors.skip}
           </Button>
         ) : null}
         {profile ? (
@@ -163,7 +176,6 @@ export function CatalogRow({ request, target }: CatalogRowProps) {
   // plugin already on disk). The settled operation is frozen, so the row draws that install's result.
   const [retry, setRetry] = useState<null | { row: CatalogTarget; status: 'done' } | { status: 'running' }>(null)
   const sending = (sentAt?.opId === request.opId && request.seq <= sentAt.seq) || retry?.status === 'running'
-  const Glyph = KIND_GLYPH[target.kind]
 
   const answer = async (status: 'approved' | 'skipped', env: Record<string, string> | null = null) => {
     setSentAt({ opId: request.opId, seq: request.seq })
@@ -218,37 +230,38 @@ export function CatalogRow({ request, target }: CatalogRowProps) {
       ? () => void retrySettled()
       : undefined
 
+  const description = catalog.description.trim()
+  const repeated = [catalog.display, target.name, copy.kind[target.kind], catalog.tier ? copy.tier[catalog.tier] : '']
+  const showDescription = description !== '' && !repeated.some(word => word && word.toLowerCase() === description.toLowerCase())
+  const prerequisites = [
+    ...catalog.platforms.map(platformName),
+    catalog.requiresHermes ? copy.requiresHermes(catalog.requiresHermes) : ''
+  ].filter(Boolean)
+
   return (
-    <div className={cn(SHELL_CLASS, 'grid min-w-0 gap-1.5')} data-connector-row={target.name} tabIndex={-1}>
-      <div className="flex min-w-0 items-start gap-3">
-        <span
-          aria-hidden
-          className="grid size-10 shrink-0 place-items-center rounded-xl bg-(--ui-bg-quaternary) text-(--ui-text-secondary)"
-        >
-          <Glyph className="size-5" stroke={1.75} />
-        </span>
-        <div className="grid min-w-0 flex-1 gap-0.5">
-          <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-1">
-            <span className="font-medium leading-4.5 wrap-anywhere">{catalog.display}</span>
-            <span className={cn(PILL, 'bg-(--ui-bg-quaternary) text-muted-foreground')}>{copy.kind[target.kind]}</span>
-            {catalog.tier ? (
-              <span className={cn(PILL, 'bg-(--ui-bg-quaternary) text-muted-foreground')}>
-                {copy.tier[catalog.tier]}
-              </span>
-            ) : null}
-            {catalog.platforms.map(platform => (
-              <span className={cn(PILL, 'bg-primary/8 text-primary')} key={platform}>
-                {platformName(platform)}
-              </span>
-            ))}
-          </div>
-          {catalog.description ? (
-            <p className="leading-4.5 text-(--ui-text-secondary) wrap-anywhere">{catalog.description}</p>
+    <div className={cn(ROW_CLASS, 'grid min-w-0 gap-1.5')} data-connector-row={target.name} tabIndex={-1}>
+      <div className="grid min-w-0 gap-0.5">
+        {/* Name first; the type badge follows it and reads as a label, never as the row's state. */}
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+          <span className="min-w-0 font-medium leading-4.5 break-words">{catalog.display}</span>
+          <span className={TYPE_BADGE}>{copy.kind[target.kind]}</span>
+          {catalog.tier ? (
+            <span className={cn(PILL, 'bg-(--ui-bg-quaternary) text-muted-foreground')}>
+              {copy.tier[catalog.tier]}
+            </span>
           ) : null}
         </div>
+        {showDescription ? (
+          <p className="min-w-0 leading-4.5 break-words text-(--ui-text-secondary)">{catalog.description}</p>
+        ) : null}
+        {prerequisites.length > 0 ? (
+          <p className={cn(CAPTION, 'min-w-0 break-words text-(--ui-text-tertiary)')}>
+            {prerequisites.join(' · ')}
+          </p>
+        ) : null}
       </div>
 
-      <div className="min-w-0 pl-13">
+      <div className="min-w-0">
         <RowOutcome
           copy={copy}
           onAdvanced={() => setAdvancedOpen(true)}
@@ -332,21 +345,25 @@ function RowOutcome({
 
     return (
       <div className="grid min-w-0 gap-1">
-        <p className={cn(CAPTION, 'text-ds-success')} role="status">
-          {parts.filter(Boolean).join(' · ')}
-          {target.tools.length > 0 ? (
-            <>
-              {' · '}
-              <button
-                aria-expanded={namesOpen}
-                className="underline-offset-2 hover:underline"
-                onClick={() => setNamesOpen(open => !open)}
-                type="button"
-              >
-                {namesOpen ? copy.hideNames : copy.showNames}
-              </button>
-            </>
-          ) : null}
+        <p className={cn(CAPTION, 'flex min-w-0 flex-wrap items-center gap-x-1.5 text-ds-success')} role="status">
+          {/* The confirmed state, and only after the backend said so: a 16px Pixelarticons check. */}
+          <PixelIcon className="size-4 shrink-0" name="check" />
+          <span className="min-w-0 break-words">
+            {parts.filter(Boolean).join(' · ')}
+            {target.tools.length > 0 ? (
+              <>
+                {' · '}
+                <button
+                  aria-expanded={namesOpen}
+                  className="underline-offset-2 hover:underline"
+                  onClick={() => setNamesOpen(open => !open)}
+                  type="button"
+                >
+                  {namesOpen ? copy.hideNames : copy.showNames}
+                </button>
+              </>
+            ) : null}
+          </span>
         </p>
         {notes.length > 0 ? (
           <p className={cn(CAPTION, 'text-(--ui-text-tertiary) wrap-anywhere')}>{notes.join(' · ')}</p>

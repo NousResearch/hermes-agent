@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { ConnectorCard, ConnectorRow, type ConnectorRowProps } from './connector-card'
+import { ConnectorCard, ConnectorRow, type ConnectorRowProps, ConnectorSummary } from './connector-card'
 import { connectorLogoSource } from './connector-logo'
 import { SetupFormDialog } from './setup-form-dialog'
 
@@ -12,7 +12,7 @@ const LINEAR = { homepage: 'https://linear.app', name: 'linear', title: 'Linear'
 function renderRow(overrides: Partial<ConnectorRowProps> = {}) {
   render(
     <ConnectorCard title="Connect your apps">
-      <ConnectorRow connector={LINEAR} mark="idle" markLabel="Not connected" {...overrides} />
+      <ConnectorRow connector={LINEAR} mark="none" markLabel="Not connected" {...overrides} />
     </ConnectorCard>
   )
 }
@@ -49,6 +49,36 @@ describe('a row in the card', () => {
 
     expect(screen.queryAllByRole('button')).toHaveLength(0)
     expect(screen.getByRole('status').textContent).toBe('Connected')
+  })
+
+  it('has no resting mark: an unanswered row offers one action, never an empty circle or checkbox', () => {
+    renderRow({ action: { label: 'Connect', onClick: vi.fn() }, mark: 'none' })
+
+    const status = screen.getByRole('status')
+
+    expect(status.querySelector('svg')).toBeNull()
+    expect(status.textContent).toBe('Not connected')
+  })
+
+  it('confirms Connected with the 16px Pixelarticons check, in success ink', () => {
+    renderRow({ mark: 'connected', markLabel: 'Connected' })
+
+    const mark = screen.getByRole('status').querySelector('[data-pixel-icon="check"]')
+
+    expect(mark).toBeTruthy()
+    expect(mark?.getAttribute('aria-hidden')).toBe('true')
+    expect(mark?.getAttribute('class')).toContain('size-4')
+    expect(mark?.getAttribute('class')).toContain('text-ds-success')
+  })
+
+  it('marks a failure in danger ink, distinct from a pending or retry row', () => {
+    renderRow({ mark: 'failed', markLabel: 'Could not connect' })
+
+    const mark = screen.getByRole('status').querySelector('svg')
+
+    expect(mark).toBeTruthy()
+    expect(mark?.getAttribute('class')).toContain('text-ds-danger')
+    expect(screen.getByRole('status').textContent).toBe('Could not connect')
   })
 })
 
@@ -120,5 +150,27 @@ describe('where a mark is read from', () => {
 
   it('shrugs at something that is not a URL at all', () => {
     expect(connectorLogoSource({ docs: 'see the README', name: 'local' })).toBe('')
+  })
+})
+
+
+describe('a settled connector row', () => {
+  it('puts the confirmed check before the connected verdict', () => {
+    const { container } = render(
+      <ConnectorSummary connector={LINEAR} meta="Connected" tone="ok" />
+    )
+
+    const row = container.querySelector('[data-slot="connector-card"]')
+    const check = row?.querySelector('[data-pixel-icon="check"]')
+
+    expect(check).toBeTruthy()
+    expect(check?.getAttribute('class')).toContain('text-ds-success')
+    expect(check?.nextElementSibling?.textContent).toBe('Connected')
+  })
+
+  it('never draws a check on a row that is not ok', () => {
+    const { container } = render(<ConnectorSummary connector={LINEAR} meta="Not connected" />)
+
+    expect(container.querySelector('[data-pixel-icon="check"]')).toBeNull()
   })
 })

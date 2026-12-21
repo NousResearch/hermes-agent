@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { McpSetupPending, McpSetupTool } from '@/components/assistant-ui/mcp-setup-tool'
-import { I18nProvider } from '@/i18n'
+import { I18nProvider, resolveTranslations } from '@/i18n'
 import {
   $connectionRequests,
   type ConnectionRequest,
@@ -15,6 +15,7 @@ import {
 import { $gateway, setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { setSessionOwnerHint } from '@/store/session'
 
+const en = resolveTranslations('en')
 const SESSION_ID = 'session-1'
 
 const LINEAR: ConnectionTarget = {
@@ -138,6 +139,43 @@ describe('the MCP setup card', () => {
       owner: { session_id: SESSION_ID, type: 'session' },
       result: { targets: [{ env: { LINEAR_TEAM: 'workspace' }, name: 'linear', status: 'approved' }] }
     })
+  })
+
+  it('offers Not now while nothing has resolved', async () => {
+    const rpc = vi.fn().mockResolvedValue({ settled: false, status: 'ok' })
+
+    setSessionOwnerHint(SESSION_ID, { connectionId: 'local', profile: 'default' })
+    // SAFETY: the card calls only `request`; the rest of the client is never touched in this test.
+    setPrimaryGateway({ request: rpc } as never)
+    setPrimaryGatewayConnectionId('local')
+    setConnectionRequest({ ...REQUEST, targets: [LINEAR, { ...LINEAR, name: 'postgres' }] })
+
+    renderTool()
+    fireEvent.click(screen.getByRole('button', { name: en.connectors.skip }))
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
+    expect(rpc).toHaveBeenLastCalledWith('connection.respond', {
+      op_id: 'operation-1',
+      owner: { session_id: SESSION_ID, type: 'session' },
+      result: { settled_by: 'continue' }
+    })
+  })
+
+  it('offers Skip remaining once a row resolved, and keeps the confirmed row', async () => {
+    const rpc = vi.fn().mockResolvedValue({ settled: false, status: 'ok' })
+
+    setSessionOwnerHint(SESSION_ID, { connectionId: 'local', profile: 'default' })
+    // SAFETY: the card calls only `request`; the rest of the client is never touched in this test.
+    setPrimaryGateway({ request: rpc } as never)
+    setPrimaryGatewayConnectionId('local')
+    const connected = { ...LINEAR, state: 'connected' as const }
+    const pending = { ...LINEAR, name: 'notion' }
+
+    setConnectionRequest({ ...REQUEST, targets: [connected, pending] })
+    renderTool()
+
+    fireEvent.click(screen.getByRole('button', { name: en.connectors.skipRemaining }))
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
+    expect(screen.getByText(en.connectors.connected)).toBeTruthy()
   })
 
   it('names what approving runs as plain text, and drops the line once the row resolves', () => {

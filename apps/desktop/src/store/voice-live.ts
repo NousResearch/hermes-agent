@@ -124,15 +124,17 @@ export function refreshVoiceLiveStatuses(): Promise<null | VoiceLiveStatus> {
  * API key before the sign-in would otherwise start the next call) and re-read readiness.
  */
 export function signInForLiveEngine(provider: string, scope?: ProfileScope): void {
-  startManualProviderOAuth(provider, scope)
   const owner = typeof scope === 'string' ? { profile: scope } : (scope ?? undefined)
+  // The agent signing in, captured before the flow opens: the route may switch while it runs.
+  const agent = voiceAgentKey(owner)
+  startManualProviderOAuth(provider, scope)
   const stop = $desktopOnboarding.listen(state => {
     if (!state.requested) {
       stop()
       clearLiveGrants()
       // Credentials changed: a read already in flight answers for the old ones.
       writeEpoch += 1
-      void refreshAgentVoiceLiveStatus(owner).catch(() => undefined)
+      void refreshAgentVoiceLiveStatus(owner, agent).catch(() => undefined)
     }
   })
 }
@@ -226,6 +228,7 @@ async function writeVoiceConfig(key: string, value: string, owner?: null | Owner
   const profile = ownerProfile || activeGatewayProfileKey()
   const connectionId = ownerProfile ? owner?.connectionId?.trim() || activeGatewayConnectionId() : null
   const params = { key, profile, value }
+  // Captured once, before the write: where it lands even if the route switches while it runs.
   const agent = backendScopeKey(connectionId ?? activeGatewayConnectionId(), profile)
   await (connectionId
     ? requestGatewayForAgent(connectionId, profile, 'config.set', params)
@@ -238,13 +241,15 @@ async function writeVoiceConfig(key: string, value: string, owner?: null | Owner
   return refreshAgentVoiceLiveStatus(owner, agent)
 }
 
-/** Re-read every status slot that names the agent `agent` (the write's destination, resolved
- *  before the write): `owner`'s own, the ambient one when the active route is that agent, and each
- *  mounted pane's owner entry for it, so no pane keeps the agent's old engine or credential. */
-function refreshAgentVoiceLiveStatus(
-  owner?: null | OwnerScope,
-  agent: string = voiceLiveOwnerKey(owner) ?? ambientAgentKey()
-): Promise<null | VoiceLiveStatus> {
+/** The agent a write or sign-in for `owner` lands on, captured ONCE before it starts. */
+function voiceAgentKey(owner?: null | OwnerScope): string {
+  return voiceLiveOwnerKey(owner) ?? ambientAgentKey()
+}
+
+/** After a write or sign-in for agent `agent` (captured before it started), re-read every status
+ *  slot that still names that agent now: `owner`'s own, the ambient one, and each mounted pane's
+ *  entry. A slot that moved to another agent meanwhile (the route switched) is left alone. */
+function refreshAgentVoiceLiveStatus(owner: null | OwnerScope | undefined, agent: string): Promise<null | VoiceLiveStatus> {
   const own = voiceLiveOwnerKey(owner)
 
   if (own && agent === ambientAgentKey()) {
@@ -259,7 +264,7 @@ function refreshAgentVoiceLiveStatus(
     }
   }
 
-  return refreshVoiceLiveStatus(owner)
+  return voiceAgentKey(owner) === agent ? refreshVoiceLiveStatus(owner) : Promise.resolve(voiceLiveStatusFor(owner))
 }
 
 function ambientAgentKey(): string {

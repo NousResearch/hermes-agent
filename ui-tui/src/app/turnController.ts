@@ -11,7 +11,7 @@ import {
 import { t } from '../i18n/runtime.js'
 import { appendToolShelfMessage, isToolShelfMessage } from '../lib/liveProgress.js'
 import { $turnOutcome, completionOutcome, errorOutcome } from '../lib/programStatus.js'
-import { hasReasoningTag, splitReasoning } from '../lib/reasoning.js'
+import { hasReasoningTag, openReasoningBlock, splitReasoning } from '../lib/reasoning.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
 import {
   boundedLiveRenderText,
@@ -177,9 +177,6 @@ const clear = (t: Timer): null => {
 
   return null
 }
-
-const REASONING_OPEN = /^<(think|reasoning|thinking|thought|REASONING_SCRATCHPAD)>/i
-const REASONING_CLOSE = /<\/(think|reasoning|thinking|thought|REASONING_SCRATCHPAD)>/i
 
 class TurnController {
   bufRef = ''
@@ -1111,7 +1108,7 @@ class TurnController {
   private visibleStream() {
     const raw = this.bufRef.trimStart()
     const visible = hasReasoningTag(raw) ? splitReasoning(raw).text : raw
-    this.inReasoning = !visible && REASONING_OPEN.test(raw) && !REASONING_CLOSE.test(raw)
+    this.inReasoning = !visible && openReasoningBlock(raw)
 
     return visible
   }

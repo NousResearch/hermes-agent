@@ -108,7 +108,7 @@ def calendar_moved_out(item: Mapping[str, Any], ctx: TickContext) -> Optional[st
     if times is None or item.get("status") == "cancelled":
         return None
     horizon = ctx.now + timedelta(days=ctx.window_days)
-    return horizon.isoformat() if times[0] > horizon else None
+    return horizon.isoformat() if times[0] >= horizon else None
 
 
 def _parse_time(value: Any, tz: Any) -> Optional[datetime]:

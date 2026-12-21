@@ -3,11 +3,16 @@ import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 
 import {
+  compatibleToolArgs,
   conflictingPromptIdentity,
   conflictingTurnRow,
   hasPriorPrompt,
   isLiveTailRow,
-  optimisticUserMatchesSubmission
+  isPromptMessage,
+  normalizedToolArgsText,
+  optimisticUserMatchesSubmission,
+  precedingPrompt,
+  type ToolCallPart
 } from './optimistic-user-dedup'
 import { transcriptRowIds } from './pending-turn-identity'
 
@@ -94,26 +99,38 @@ export function committedReplyCovers(message: ChatMessage, snapshot: string): bo
   )
 }
 
-type ToolCallPart = Extract<ChatMessage['parts'][number], { type: 'tool-call' }>
-
 const identifiedToolCalls = (message: ChatMessage): ToolCallPart[] =>
   message.parts.filter((part): part is ToolCallPart => part.type === 'tool-call' && Boolean(part.toolCallId))
 
 const sameIdentifiedTool = (a: ToolCallPart, b: ToolCallPart): boolean =>
   a.toolCallId === b.toolCallId && (!a.toolName || !b.toolName || a.toolName === b.toolName)
 
-const toolCallsSubset = (subset: ToolCallPart[], superset: ToolCallPart[], requireResults = false): boolean => {
+const toolCallsSubset = (
+  subset: ToolCallPart[],
+  superset: ToolCallPart[],
+  requireResults = false,
+  requireCompatibleArgs = false
+): boolean => {
   const pool = [...superset]
-  const ordered = requireResults
-    ? [...subset.filter(part => part.result !== undefined), ...subset.filter(part => part.result === undefined)]
-    : subset
+  const ordered =
+    requireResults || requireCompatibleArgs
+      ? [...subset].sort(
+          (a, b) =>
+            Number(requireResults && b.result !== undefined) - Number(requireResults && a.result !== undefined) ||
+            Number(requireCompatibleArgs && Boolean(normalizedToolArgsText(b))) -
+              Number(requireCompatibleArgs && Boolean(normalizedToolArgsText(a)))
+        )
+      : subset
 
   return ordered.every(part => {
-    const idx = pool.findIndex(
-      candidate =>
-        sameIdentifiedTool(part, candidate) &&
-        (!requireResults || part.result === undefined || candidate.result !== undefined)
-    )
+    const partArgs = requireCompatibleArgs ? normalizedToolArgsText(part) : ''
+    const eligible = (candidate: ToolCallPart, exactArgs: boolean) =>
+      sameIdentifiedTool(part, candidate) &&
+      (!requireResults || part.result === undefined || candidate.result !== undefined) &&
+      (!requireCompatibleArgs ||
+        (exactArgs ? normalizedToolArgsText(candidate) === partArgs : compatibleToolArgs(part, candidate)))
+    const exact = partArgs ? pool.findIndex(candidate => eligible(candidate, true)) : -1
+    const idx = exact >= 0 ? exact : pool.findIndex(candidate => eligible(candidate, false))
 
     if (idx < 0) {
       return false
@@ -128,11 +145,17 @@ const toolCallsSubset = (subset: ToolCallPart[], superset: ToolCallPart[], requi
 /** True when `local` carries every identified tool call of `authoritative` (same id and compatible name).
  *  With `requireResults`, a call already answered in `authoritative` must also be answered in `local`
  *  so an older waiting live copy never masks a committed tool result. */
-export function coversCommittedTools(local: ChatMessage, authoritative: ChatMessage, requireResults = false): boolean {
+export function coversCommittedTools(
+  local: ChatMessage,
+  authoritative: ChatMessage,
+  requireResults = false,
+  requireCompatibleArgs = false
+): boolean {
   const authoritativeTools = identifiedToolCalls(authoritative)
 
   return (
-    authoritativeTools.length > 0 && toolCallsSubset(authoritativeTools, identifiedToolCalls(local), requireResults)
+    authoritativeTools.length > 0 &&
+    toolCallsSubset(authoritativeTools, identifiedToolCalls(local), requireResults, requireCompatibleArgs)
   )
 }
 
@@ -157,10 +180,14 @@ const foldAnswerTextForCompare = (text: string): string => textWithoutReferenceL
  * locally belongs to this running turn; the settled-final shell case is
  * preserveLocalPendingTurnMessages' own rule (#123047).
  */
-export const streamedAnswerHoldsCommittedText = (local: ChatMessage, authoritative: ChatMessage): boolean => {
+export const streamedAnswerHoldsCommittedText = (
+  local: ChatMessage,
+  authoritative: ChatMessage,
+  requireCompatibleArgs = false
+): boolean => {
   const foldedAuthoritative = foldAnswerTextForCompare(chatMessageText(authoritative))
 
-  if (coversCommittedTools(local, authoritative, !foldedAuthoritative.length)) {
+  if (coversCommittedTools(local, authoritative, !foldedAuthoritative.length, requireCompatibleArgs)) {
     return (
       !foldedAuthoritative.length ||
       local.parts.some(
@@ -178,39 +205,22 @@ export const streamedAnswerHoldsCommittedText = (local: ChatMessage, authoritati
   return foldedLocal.length > foldedAuthoritative.length && foldedLocal.startsWith(foldedAuthoritative)
 }
 
-function sameToolOnlyTurn(stored: ChatMessage, live: ChatMessage): boolean {
+function sameToolOnlyTurn(stored: ChatMessage, live: ChatMessage, requireCompatibleArgs = false): boolean {
   if (spokenText(stored).trim() || spokenText(live).trim()) {
     return false
   }
 
-  return coversCommittedTools(live, stored) || coversCommittedTools(stored, live)
+  return (
+    coversCommittedTools(live, stored, false, requireCompatibleArgs) ||
+    coversCommittedTools(stored, live, false, requireCompatibleArgs)
+  )
 }
 
 export interface MergeToolOnlyOptions {
   /** True when `stored` comes from a prompt-less truncated tail page so fewer
-   *  repeated occurrences align to the suffix of `live` instead of the prefix. */
+   *  repeated occurrences align to the suffix of `live` instead of the prefix,
+   *  and contradictory non-empty tool arguments cannot form an unanchored match. */
   storedTruncated?: boolean
-}
-
-const normalizedArgsText = (part: ToolCallPart): string => {
-  const raw = part.argsText?.trim() ?? ''
-
-  if (!raw || raw === '{}') {
-    return ''
-  }
-
-  try {
-    return JSON.stringify(JSON.parse(raw))
-  } catch {
-    return raw
-  }
-}
-
-const compatibleToolArgs = (a: ToolCallPart, b: ToolCallPart): boolean => {
-  const aArgs = normalizedArgsText(a)
-  const bArgs = normalizedArgsText(b)
-
-  return !aArgs || !bArgs || aArgs === bArgs
 }
 
 const sameToolResult = (a: unknown, b: unknown): boolean => {
@@ -304,10 +314,17 @@ function findToolGreedy(
   return paired
 }
 
-function alignToolCalls(target: ToolCallPart[], source: ToolCallPart[], preferSuffix: boolean): number[] {
-  const matchers = preferSuffix
-    ? [sameIdentifiedToolWithArgsAndResult, sameIdentifiedToolWithArgs, sameIdentifiedTool]
-    : [sameIdentifiedToolWithArgs, sameIdentifiedTool]
+function alignToolCalls(
+  target: ToolCallPart[],
+  source: ToolCallPart[],
+  preferSuffix: boolean,
+  requireCompatibleArgs = false
+): number[] {
+  const matchers = [
+    ...(preferSuffix ? [sameIdentifiedToolWithArgsAndResult] : []),
+    sameIdentifiedToolWithArgs,
+    ...(requireCompatibleArgs ? [] : [sameIdentifiedTool])
+  ]
 
   for (const matches of matchers) {
     const aligned =
@@ -318,10 +335,20 @@ function alignToolCalls(target: ToolCallPart[], source: ToolCallPart[], preferSu
     }
   }
 
-  return findToolGreedy(target, source, preferSuffix, sameIdentifiedTool)
+  return findToolGreedy(
+    target,
+    source,
+    preferSuffix,
+    requireCompatibleArgs ? sameIdentifiedToolWithArgs : sameIdentifiedTool
+  )
 }
 
-function withCompletedToolResults(target: ChatMessage, source: ChatMessage, preferSuffix = false): ChatMessage {
+function withCompletedToolResults(
+  target: ChatMessage,
+  source: ChatMessage,
+  preferSuffix = false,
+  requireCompatibleArgs = false
+): ChatMessage {
   const sourceTools = identifiedToolCalls(source)
 
   if (!sourceTools.some(part => part.result !== undefined)) {
@@ -339,7 +366,8 @@ function withCompletedToolResults(target: ChatMessage, source: ChatMessage, pref
   const paired = alignToolCalls(
     targetEntries.map(entry => entry.part),
     sourceTools,
-    preferSuffix
+    preferSuffix,
+    requireCompatibleArgs
   )
   const replacements = new Map<number, ToolCallPart>()
 
@@ -353,10 +381,17 @@ function withCompletedToolResults(target: ChatMessage, source: ChatMessage, pref
     const entry = targetEntries[targetIndex]
 
     if (entry.part.result === undefined) {
+      const keepArgs = !normalizedToolArgsText(sourcePart) && Boolean(normalizedToolArgsText(entry.part))
+      const keepSourceRowId = entry.part.sourceRowId !== undefined && sourcePart.sourceRowId === undefined
+
       replacements.set(
         entry.partIndex,
-        entry.part.sourceRowId !== undefined && sourcePart.sourceRowId === undefined
-          ? { ...sourcePart, sourceRowId: entry.part.sourceRowId }
+        keepArgs || keepSourceRowId
+          ? {
+              ...sourcePart,
+              ...(keepArgs ? { args: entry.part.args, argsText: entry.part.argsText } : {}),
+              ...(keepSourceRowId ? { sourceRowId: entry.part.sourceRowId } : {})
+            }
           : sourcePart
       )
     }
@@ -372,12 +407,12 @@ function withCompletedToolResults(target: ChatMessage, source: ChatMessage, pref
   }
 }
 
-const canMergeToolOnly = (live: ChatMessage, stored: ChatMessage): boolean =>
+const canMergeToolOnly = (live: ChatMessage, stored: ChatMessage, requireCompatibleArgs = false): boolean =>
   live.role === 'assistant' &&
   stored.role === 'assistant' &&
   !live.error &&
   !stored.error &&
-  sameToolOnlyTurn(stored, live)
+  sameToolOnlyTurn(stored, live, requireCompatibleArgs)
 
 /** Merge two prose-less tool-only rows of the same turn under `live.id`, keeping
  *  the superset of tool calls and filling any unanswered call from a completed
@@ -387,13 +422,15 @@ export function mergeToolOnlyTurn(
   stored: ChatMessage,
   options: MergeToolOnlyOptions = {}
 ): ChatMessage | null {
-  if (!canMergeToolOnly(live, stored)) {
+  const requireCompatibleArgs = Boolean(options.storedTruncated)
+
+  if (!canMergeToolOnly(live, stored, requireCompatibleArgs)) {
     return null
   }
 
-  return coversCommittedTools(live, stored)
-    ? withCompletedToolResults(live, stored, Boolean(options.storedTruncated))
-    : withCompletedToolResults({ ...live, parts: stored.parts }, live)
+  return coversCommittedTools(live, stored, false, requireCompatibleArgs)
+    ? withCompletedToolResults(live, stored, requireCompatibleArgs, requireCompatibleArgs)
+    : withCompletedToolResults({ ...live, parts: stored.parts }, live, false, requireCompatibleArgs)
 }
 
 export const mergeExistingToolOnlyRow = (
@@ -431,27 +468,33 @@ export function mergeAuthoritativeToolOnlyRow(
   authoritative: ChatMessage,
   options: MergeToolOnlyOptions = {}
 ): ChatMessage | null {
-  if ((local.pending !== true && !sameDurableFold(local, authoritative)) || !canMergeToolOnly(local, authoritative)) {
+  const requireCompatibleArgs = Boolean(options.storedTruncated)
+
+  if (
+    (local.pending !== true && !sameDurableFold(local, authoritative)) ||
+    !canMergeToolOnly(local, authoritative, requireCompatibleArgs)
+  ) {
     return null
   }
 
-  const merged = coversCommittedTools(authoritative, local)
-    ? withCompletedToolResults(authoritative, local)
+  const merged = coversCommittedTools(authoritative, local, false, requireCompatibleArgs)
+    ? withCompletedToolResults(authoritative, local, false, requireCompatibleArgs)
     : withCompletedToolResults(
         { ...authoritative, parts: local.parts },
         authoritative,
-        Boolean(options.storedTruncated)
+        requireCompatibleArgs,
+        requireCompatibleArgs
       )
 
   return merged.parts === authoritative.parts ? null : merged
 }
 
-const indexDurableAssistants = (previousMessages: ChatMessage[]) => {
+const indexDurableAssistants = (previousMessages: ChatMessage[], excludedMessage?: ChatMessage) => {
   const byRowId = new Map<number, number[]>()
   const byId = new Map<string, number>()
 
   previousMessages.forEach((message, index) => {
-    if (message.role !== 'assistant' || message.error) {
+    if (message === excludedMessage || message.role !== 'assistant' || message.error) {
       return
     }
 
@@ -471,13 +514,14 @@ const indexDurableAssistants = (previousMessages: ChatMessage[]) => {
   return { byId, byRowId }
 }
 
-/** Build a durable-identity lookup over `previousMessages` so `reconcileResumeMessages`
- *  retains backfilled tool results across repeat refreshes when global role ordinals shift. */
+/** Build a durable-identity lookup over `previousMessages` so reconcilers retain
+ *  backfilled tool results across repeat refreshes even when ordinals shift. */
 export function createDurableToolOnlyRetainer(
   previousMessages: ChatMessage[],
-  nextMessages: ChatMessage[]
+  nextMessages: ChatMessage[],
+  excludedMessage?: ChatMessage
 ): <T extends ChatMessage | null>(authoritative: ChatMessage, nextIndex: number, fallback: T) => ChatMessage | T {
-  const { byId, byRowId } = indexDurableAssistants(previousMessages)
+  const { byId, byRowId } = indexDurableAssistants(previousMessages, excludedMessage)
 
   return (authoritative, nextIndex, fallback) => {
     if (
@@ -514,13 +558,143 @@ export function createDurableToolOnlyRetainer(
   }
 }
 
-export function conflictingToolOnlyTurn(a: ChatMessage, b: ChatMessage): boolean {
+/** Apply durable tool-result retention directly over `nextMessages` before the
+ *  acknowledged-boundary skip so background refreshes never revert backfilled folds. */
+export function retainDurableToolOnlyRows(
+  nextMessages: ChatMessage[],
+  previousMessages: ChatMessage[],
+  excludedMessage?: ChatMessage
+): ChatMessage[] {
+  const retain = createDurableToolOnlyRetainer(previousMessages, nextMessages, excludedMessage)
+  let updated: ChatMessage[] | null = null
+
+  nextMessages.forEach((message, index) => {
+    const retained = retain(message, index, message)
+
+    if (retained !== message) {
+      updated ??= [...nextMessages]
+      updated[index] = retained
+    }
+  })
+
+  return updated ?? nextMessages
+}
+
+function matchSubmissionTurnToolOnly(
+  message: ChatMessage,
+  previousMessages: ChatMessage[],
+  index: number,
+  nextMessages: ChatMessage[],
+  candidates: ChatMessage[],
+  replacements: Map<string, ChatMessage>
+): { id: string; row: ChatMessage | null } | null {
+  if (message.pending !== true || message.error) {
+    return null
+  }
+
+  const localPrompt = precedingPrompt(previousMessages, index)
+
+  if (!localPrompt) {
+    return null
+  }
+
+  const anchors = nextMessages.flatMap((row, at) => (optimisticUserMatchesSubmission(localPrompt, row) ? [at] : []))
+
+  if (anchors.length !== 1) {
+    return null
+  }
+
+  const anchor = anchors[0]
+  const nextPrompt = nextMessages.findIndex((row, at) => at > anchor && isPromptMessage(row))
+  const candidateSet = new Set(candidates)
+  const matches = nextMessages
+    .slice(anchor + 1, nextPrompt < 0 ? undefined : nextPrompt)
+    .filter(
+      row =>
+        row.role === 'assistant' &&
+        !isLiveTailRow(row) &&
+        !row.error &&
+        candidateSet.has(row) &&
+        sameToolOnlyTurn(row, message)
+    )
+
+  if (matches.length !== 1) {
+    return null
+  }
+
+  const fold = matches[0]
+
+  return { id: fold.id, row: mergeAuthoritativeToolOnlyRow(message, replacements.get(fold.id) ?? fold) }
+}
+
+/** Handle a pending assistant whose ordinal pairing missed: first merge a unique
+ *  matching tool-only fold inside its exact submission turn before empty-text
+ *  equality can drop it, then fall back to settled-text coverage/extension. */
+export function absorbUnpairedPendingAssistant(params: {
+  candidates: ChatMessage[]
+  index: number
+  message: ChatMessage
+  nextMessages: ChatMessage[]
+  previousMessages: ChatMessage[]
+  replacements: Map<string, ChatMessage>
+  wrapPrefix: (local: ChatMessage, committed: ChatMessage) => ChatMessage
+}): boolean {
+  const { candidates, index, message, nextMessages, previousMessages, replacements, wrapPrefix } = params
+  const mergedTool = matchSubmissionTurnToolOnly(
+    message,
+    previousMessages,
+    index,
+    nextMessages,
+    candidates,
+    replacements
+  )
+
+  if (mergedTool) {
+    if (mergedTool.row) {
+      replacements.set(mergedTool.id, mergedTool.row)
+    }
+
+    return true
+  }
+
+  const nextText = textWithoutReferenceLines(chatMessageText(message))
+
+  if (
+    candidates.some(
+      candidate =>
+        candidate.role === 'assistant' &&
+        !isLiveTailRow(candidate) &&
+        (textWithoutReferenceLines(chatMessageText(candidate)) === nextText ||
+          isStrictAnswerTextExtension(textWithoutReferenceLines(chatMessageText(candidate)), nextText))
+    )
+  ) {
+    return true
+  }
+
+  const committedPrefix = candidates.find(
+    candidate =>
+      candidate.role === 'assistant' &&
+      !isLiveTailRow(candidate) &&
+      isStrictAnswerTextExtension(nextText, textWithoutReferenceLines(chatMessageText(candidate)))
+  )
+
+  if (committedPrefix) {
+    // Keep the COMMITTED id so the merged row stays addressable as that durable row.
+    replacements.set(committedPrefix.id, { ...wrapPrefix(message, committedPrefix), id: committedPrefix.id })
+
+    return true
+  }
+
+  return false
+}
+
+export function conflictingToolOnlyTurn(a: ChatMessage, b: ChatMessage, options: MergeToolOnlyOptions = {}): boolean {
   return (
     !spokenText(a).trim() &&
     !spokenText(b).trim() &&
     identifiedToolCalls(a).length > 0 &&
     identifiedToolCalls(b).length > 0 &&
-    !sameToolOnlyTurn(b, a)
+    !sameToolOnlyTurn(b, a, Boolean(options.storedTruncated))
   )
 }
 

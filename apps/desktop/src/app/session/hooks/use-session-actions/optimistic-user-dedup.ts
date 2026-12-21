@@ -221,7 +221,7 @@ export function conflictingPromptSubmission(a: ChatMessage, b: ChatMessage): boo
 export const conflictingPromptIdentity = (a: ChatMessage, b: ChatMessage): boolean =>
   conflictingTranscriptIdentity(a, b) || conflictingPromptSubmission(a, b)
 
-function precedingPrompt(messages: ChatMessage[], index: number): ChatMessage | undefined {
+export function precedingPrompt(messages: ChatMessage[], index: number): ChatMessage | undefined {
   for (let at = index - 1; at >= 0; at -= 1) {
     if (isPromptMessage(messages[at])) {
       return messages[at]
@@ -259,7 +259,14 @@ export function conflictingTurnRow(
   const localPrompt = precedingPrompt(localMessages, localIndex)
   const authoritativePrompt = precedingPrompt(authoritativeMessages, authoritativeIndex)
 
-  return Boolean(localPrompt && authoritativePrompt && conflictingPromptSubmission(localPrompt, authoritativePrompt))
+  return Boolean(
+    localPrompt &&
+    authoritativePrompt &&
+    (conflictingPromptSubmission(localPrompt, authoritativePrompt) ||
+      (authoritativePrompt.id !== localPrompt.id &&
+        optimisticUserMatchedBySubmission(localPrompt, authoritativeMessages) &&
+        !optimisticUserMatchesSubmission(localPrompt, authoritativePrompt)))
+  )
 }
 
 const isCommittedUserPrompt = (message: ChatMessage): boolean =>
@@ -321,8 +328,73 @@ export interface PreservePendingOptions {
   excludedMessage?: ChatMessage
 }
 
+export type ToolCallPart = Extract<ChatMessage['parts'][number], { type: 'tool-call' }>
+
+const canonicalJsonValue = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    return value.map(canonicalJsonValue)
+  }
+
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([key, entry]) => [key, canonicalJsonValue(entry)])
+    )
+  }
+
+  return value
+}
+
+export const normalizedToolArgsText = (part: ToolCallPart): string => {
+  const raw = part.argsText?.trim() ?? ''
+
+  if (raw === '{}') {
+    return ''
+  }
+
+  try {
+    const parsed = raw ? JSON.parse(raw) : part.args && typeof part.args === 'object' ? part.args : null
+    const canonical = parsed === null ? '' : JSON.stringify(canonicalJsonValue(parsed))
+
+    return canonical === '{}' || canonical === 'null' ? '' : canonical
+  } catch {
+    return raw
+  }
+}
+
+export const compatibleToolArgs = (a: ToolCallPart, b: ToolCallPart): boolean => {
+  const aArgs = normalizedToolArgsText(a)
+  const bArgs = normalizedToolArgsText(b)
+
+  return !aArgs || !bArgs || aArgs === bArgs
+}
+
+const assistantIdentifiedTools = (messages: ChatMessage[], skipErrors = false): ToolCallPart[] =>
+  messages.flatMap(message =>
+    message.role === 'assistant' && (!skipErrors || !message.error)
+      ? message.parts.filter((part): part is ToolCallPart => part.type === 'tool-call' && Boolean(part.toolCallId))
+      : []
+  )
+
+const hasCompatibleToolAnchor = (stored: ChatMessage[], local: ChatMessage[]): boolean => {
+  const storedTools = assistantIdentifiedTools(stored)
+
+  return assistantIdentifiedTools(local, true).some(part =>
+    storedTools.some(
+      candidate =>
+        candidate.toolCallId === part.toolCallId &&
+        (!candidate.toolName || !part.toolName || candidate.toolName === part.toolName) &&
+        compatibleToolArgs(candidate, part)
+    )
+  )
+}
+
 export const isIgnoredPendingCandidate = (message: ChatMessage, excludedMessage?: ChatMessage): boolean =>
   message === excludedMessage || isGatewaySystemMarker(message)
+
+export const withoutExcludedMessage = (messages: ChatMessage[], excludedMessage?: ChatMessage): ChatMessage[] =>
+  excludedMessage ? messages.filter(message => message !== excludedMessage) : messages
 
 function optimisticUserMatchedOnPage(
   message: ChatMessage,
@@ -360,7 +432,10 @@ function optimisticUserCoveredByTruncatedPage(
   // otherwise make `isLiveTailRow` hide that committed fold from coverage here.
   const committedAssistants = nextMessages.filter(candidate => candidate.role === 'assistant' && !isLiveTailRow(candidate))
 
-  return withoutPageTruncatedCoveredPrefix(committedAssistants, turnAssistants) !== null
+  return (
+    hasCompatibleToolAnchor(committedAssistants, turnAssistants) &&
+    withoutPageTruncatedCoveredPrefix(committedAssistants, turnAssistants) !== null
+  )
 }
 
 export function optimisticUserPersistedOnPage(params: {

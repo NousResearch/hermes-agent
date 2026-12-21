@@ -185,7 +185,7 @@ function mergeTileTranscript(
   // Exclude `stream` from `reconcileResumeMessages` so ordinal heuristics cannot
   // promote a fold (or an unrelated compacted reply) to `stream.id`, while
   // keeping `stream` in `previous` for truncated-page prompt coverage and
-  // excluding it from generic assistant preservation below.
+  // excluding it from generic preservation, durable retention, and waiting liveness.
   const merged = preserveLocalPendingTurnMessages(reconcileResumeMessages(persisted, withoutStream), previous, {
     committedMessages: persisted,
     excludedMessage: stream
@@ -239,14 +239,13 @@ function mergeTileTranscript(
   const counterpartIndex = persisted.indexOf(counterpart)
   const localText = chatMessageText(stream)
   const storedText = chatMessageText(counterpart)
-  const toolMerged = mergeToolOnlyTurn(stream, counterpart, {
-    storedTruncated: anchor < 0 && !hasPriorPrompt(persisted, counterpartIndex)
-  })
+  const storedTruncated = anchor < 0 && !hasPriorPrompt(persisted, counterpartIndex)
+  const toolMerged = mergeToolOnlyTurn(stream, counterpart, { storedTruncated })
 
   if (
     !toolMerged &&
     (!(storedText.startsWith(localText) || localText.startsWith(storedText)) ||
-      conflictingToolOnlyTurn(stream, counterpart))
+      conflictingToolOnlyTurn(stream, counterpart, { storedTruncated }))
   ) {
     return [...merged, stream]
   }

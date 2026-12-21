@@ -65,15 +65,20 @@ def loop_row(cli, now: float | None = None) -> tuple[str, str, str]:
     if s is None or s.status not in {"active", "paused"}:
         return "", "", ""
     runs = f"{s.ticks_fired}/{s.times} runs" if s.times else f"{s.ticks_fired} run{'s' if s.ticks_fired != 1 else ''}"
+    # File mode (``file:<path>``) reads as ``File loaded: <basename>`` — never the raw marker or an
+    # absolute path (see hermes_cli/heartbeat.heartbeat_orders_display).
+    from hermes_cli.heartbeat import heartbeat_orders_display
+
+    display = heartbeat_orders_display(s.prompt)
     if s.status == "paused":
         reason = f" · {s.paused_reason}" if s.paused_reason else ""
-        return "⏸ loop paused", f"⏸ loop paused{reason} · {runs} · {s.prompt}", s.prompt
+        return "⏸ loop paused", f"⏸ loop paused{reason} · {runs} · {display}", s.prompt
     if s.awaiting_response:
         when = "running now"
     else:
         remaining = s.next_due_at - (time.time() if now is None else now)
         when = f"next in {countdown(remaining)}" if remaining > 0 else "due, waiting for idle"
-    return f"↻ loop {when}", f"↻ loop · {s.cadence_label()} · {runs} · {when} · {s.prompt}", s.prompt
+    return f"↻ loop {when}", f"↻ loop · {s.cadence_label()} · {runs} · {when} · {display}", s.prompt
 
 
 def _prompt_text(item) -> str:

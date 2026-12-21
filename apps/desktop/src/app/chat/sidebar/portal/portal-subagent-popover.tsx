@@ -28,6 +28,9 @@ export interface SubagentPopoverTarget {
   anchorEl: HTMLElement
   popoverId: string
   sessionId: string
+  /** The row's full title when the sidebar truncates it: the popover replaces the row's
+   *  overflow tooltip, so it must carry the name that tooltip would have shown. */
+  title?: string
 }
 
 export const $subagentPopoverTarget = atom<SubagentPopoverTarget | null>(null)
@@ -374,6 +377,7 @@ export function PortalSubagentPopoverHost() {
       role="tooltip"
       style={coords ? { left: `${coords.left}px`, top: `${coords.top}px` } : undefined}
     >
+      {target.title && <div className="portal-subagent-popover-title">{target.title}</div>}
       <div className="portal-subagent-popover-status" data-state={dotState}>
         <PortalStatusGlyph state={dotState} />
         <span>{heading}</span>

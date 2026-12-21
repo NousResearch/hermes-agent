@@ -481,6 +481,11 @@ describe('active running indicators (HADESK-284)', () => {
       act(() => vi.advanceTimersByTime(400))
       expect(screen.queryByRole('tooltip')).toBeNull()
 
+      // The popover covers the row's overflow tooltip, so a truncated title rides along in it.
+      const delegatedTitle = delegatedRow.querySelector<HTMLElement>('[data-slot="session-title"]')!
+      Object.defineProperty(delegatedTitle, 'scrollWidth', { configurable: true, value: 400 })
+      Object.defineProperty(delegatedTitle, 'clientWidth', { configurable: true, value: 120 })
+
       // Delegated working chat opens after the ~280ms hover delay in Simple mode.
       fireEvent.mouseEnter(delegatedRow)
       act(() => vi.advanceTimersByTime(100))
@@ -489,6 +494,7 @@ describe('active running indicators (HADESK-284)', () => {
 
       const popover = screen.getByRole('tooltip')
       expect(popover.textContent).toContain('Writing reply · 1 task running')
+      expect(popover.querySelector('.portal-subagent-popover-title')?.textContent).toBe('Refactor auth middleware')
       expect(popover.textContent).toContain('Checking contrast on 14 screens')
       expect(popover.textContent).toContain('Done item')
       expect(popover.textContent).not.toContain('contrast-audit')

@@ -29,7 +29,9 @@ ENTRY_DELIMITER = "\n§\n"
 def _separator_error(entries: list[str]) -> Optional[dict[str, Any]]:
     # Disk reads normalize CRLF and bare CR. A patch can also assemble the
     # separator across the boundary of its replacement and existing text.
-    if any(ENTRY_DELIMITER in entry.replace("\r\n", "\n").replace("\r", "\n") for entry in entries):
+    # The joining newline can itself complete a separator in the prior entry.
+    normalized = [entry.replace("\r\n", "\n").replace("\r", "\n") for entry in entries]
+    if entries and ENTRY_DELIMITER.join(normalized).split(ENTRY_DELIMITER) != normalized:
         return _error("A line containing only § is the memory entry separator. "
                       "Use separate add operations or keep § inline. Nothing saved.", "invalid_args")
     return None

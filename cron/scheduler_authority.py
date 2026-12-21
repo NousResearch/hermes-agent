@@ -305,8 +305,9 @@ def reconcile_pending(*, allow_connect=True):
                 continue
             row = get_execution(params['request_id'])
             if row is not None and row['job_id'] == params['job_id'] and row['status'] in FIRER_FINISHED_STATES:
-                # The firer booked this attempt's terminal outcome itself (ownership lost, shutdown
-                # interrupt, a crashed tail): the receipt is not a result to save or deliver again.
+                # Never replay delivery. A crash after the terminal ledger write may have left
+                # the matching schedule pause to settle. A later manual choice wins by identity.
+                _lift_pause(params['job_id'], record.get('pause_recorded'))
                 journal.unlink(missing_ok=True)
                 continue
             if 'refusal' in record:

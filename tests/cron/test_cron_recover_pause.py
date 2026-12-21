@@ -92,12 +92,14 @@ def test_pause_all_between_receipt_bookkeeping_and_lift(tmp_path):
         executions.mark_execution_running(fire)
         journal = _foreign_journal(job, fire)
         scheduler_authority.pause_for_unknown(job['id'], fire, 'unconfirmed')
-        pause = json.loads(journal.read_text(encoding='utf-8'))['pause_recorded']
         assert not resume_all().pending  # before pause all, confirmation alone would resume it
         delivery = scheduler._RunDelivery(dict(job, execution_id=fire), True, None)
         assert finish_completed_run(delivery, None, fire, recovered=True)
-        pause_all()
-        scheduler_authority._lift_pause(job['id'], pause)
+        assert journal.exists()
+        assert len(pause_all().held) == 1
+        # Restart between terminal bookkeeping and lifting the uncertainty pause.
+        scheduler_authority.reconcile_pending()
+        assert not journal.exists()
         assert jobs.get_job(job['id'])['paused_reason'] == PAUSE_ALL_REASON
         assert len(resume_all().resumed) == 1
 

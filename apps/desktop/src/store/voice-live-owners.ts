@@ -68,10 +68,15 @@ export function retainVoiceAction<A extends unknown[]>(
   pinned: VoiceOwnerSnapshot = snapshotVoiceOwner(host)
 ): (...args: A) => void {
   return (...args: A) => {
-    if (host.mounted() && resolvedVoiceOwnerKey(host.owner()) === pinned.key && eligible(pinned.owner)) {
+    if (voiceOwnerPinHeld(host, pinned) && eligible(pinned.owner)) {
       act(pinned.owner, ...args)
     }
   }
+}
+
+/** Whether `host`'s composer is still mounted and still resolves to the agent `pin` names. */
+export function voiceOwnerPinHeld(host: VoiceActionHost, pin: VoiceOwnerSnapshot): boolean {
+  return host.mounted() && resolvedVoiceOwnerKey(host.owner()) === pin.key
 }
 
 /** The Keys page edits the active route's profile, so a shortcut there only fits that agent

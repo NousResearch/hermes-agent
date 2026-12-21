@@ -50,6 +50,7 @@ import {
   snapshotVoiceOwner,
   voiceLiveOwnerKey,
   voiceLiveOwnerKeysEditable,
+  voiceOwnerPinHeld,
   type VoiceOwnerSnapshot
 } from '@/store/voice-live-owners'
 import { $voiceOwner, claimVoice, conversationElsewhere, mintVoiceToken, releaseVoice } from '@/store/voice-owner'
@@ -531,17 +532,7 @@ export function useComposerVoice({
 
     // A restart is due: it runs only on the call's own agent. When the composer resolves to
     // another one by now, the call ends instead of continuing on that agent's settings.
-    let onPinnedAgent = false
-    retainVoiceAction(
-      voiceActionHost,
-      () => {
-        onPinnedAgent = true
-      },
-      undefined,
-      pin
-    )()
-
-    if (!onPinnedAgent) {
+    if (!voiceOwnerPinHeld(voiceActionHost, pin)) {
       setVoiceConversationActive(false)
 
       return true

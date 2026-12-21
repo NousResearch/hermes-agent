@@ -69,6 +69,7 @@ import { modelPickKey } from '../model-pick-ledger'
 import { fenceRuntimeSnapshotPatch, sessionInfoStatePatch } from '../use-message-stream/utils'
 
 import {
+  absorbUnpairedPendingAssistant,
   committedReplyCovers,
   createDurableToolOnlyRetainer,
   isStrictAnswerTextExtension,
@@ -77,6 +78,7 @@ import {
   mergeAuthoritativeToolOnlyRow,
   mergeExistingToolOnlyRow,
   replyAfterLastTool,
+  retainDurableToolOnlyRows,
   streamedAnswerHoldsCommittedText
 } from './committed-reply'
 import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
@@ -94,7 +96,8 @@ import {
   type PreservePendingOptions,
   refusedPromptCounterparts,
   userRepresentedOnPage,
-  withoutDuplicateOptimisticUsers
+  withoutDuplicateOptimisticUsers,
+  withoutExcludedMessage
 } from './optimistic-user-dedup'
 import { acknowledgedTranscriptBoundary, transcriptRowIds } from './pending-turn-identity'
 import { withoutStoredPluginCards } from './plugin-card-overlay'
@@ -405,7 +408,7 @@ const hasStreamedContent = (message: ChatMessage): boolean =>
  * both arms the streamed copy must cover the committed text, so a complete
  * earlier answer is never traded for a shorter local row.
  */
-const localPendingSupersedes = (local: ChatMessage, authoritative: ChatMessage): boolean => {
+const localPendingSupersedes = (local: ChatMessage, authoritative: ChatMessage, storedTruncated = false): boolean => {
   if (local.role !== 'assistant' || !isLiveTailRow(local)) {
     return false
   }
@@ -430,7 +433,7 @@ const localPendingSupersedes = (local: ChatMessage, authoritative: ChatMessage):
     return false
   }
 
-  return hasStreamedContent(local) && streamedAnswerHoldsCommittedText(local, authoritative)
+  return hasStreamedContent(local) && streamedAnswerHoldsCommittedText(local, authoritative, storedTruncated)
 }
 
 const answerText = (message: ChatMessage) => textWithoutReferenceLines(chatMessageText(message)).trim()
@@ -482,7 +485,7 @@ const reconcilePendingAssistant = (
     return withAuthoritativeTurnState(local, authoritative)
   }
 
-  if (localPendingSupersedes(local, authoritative)) {
+  if (localPendingSupersedes(local, authoritative, storedTruncated)) {
     return withAuthoritativeTurnState(local, authoritative, storedTruncated)
   }
 
@@ -605,13 +608,15 @@ function durableFoldCoversLiveResponse(folds: ChatMessage[], live: ChatMessage):
 }
 
 export function preserveLocalPendingTurnMessages(
-  nextMessages: ChatMessage[],
+  rawNextMessages: ChatMessage[],
   previousMessages: ChatMessage[],
   options: PreservePendingOptions = {}
 ): ChatMessage[] {
   if (!previousMessages.length) {
-    return nextMessages
+    return rawNextMessages
   }
+
+  const nextMessages = retainDurableToolOnlyRows(rawNextMessages, previousMessages, options.excludedMessage)
 
   const acknowledged = acknowledgedTranscriptBoundary(nextMessages, previousMessages)
   const remainingNext = nextMessages.slice(acknowledged.storedIndex + 1)
@@ -841,40 +846,19 @@ export function preserveLocalPendingTurnMessages(
     //     final version of the still-streaming local copy
     //  3. local extends authoritative text -> local is further along; replace
     //     the committed row with the richer body instead of appending
-    if (isPendingAssistant) {
-      const nextText = textWithoutReferenceLines(chatMessageText(message))
-
-      const committedMatch = candidates.find(
-        candidate =>
-          candidate.role === 'assistant' &&
-          !isLiveTailRow(candidate) &&
-          (textWithoutReferenceLines(chatMessageText(candidate)) === nextText ||
-            isStrictAnswerTextExtension(textWithoutReferenceLines(chatMessageText(candidate)), nextText))
-      )
-
-      if (committedMatch) {
-        continue
-      }
-
-      const committedPrefix = candidates.find(
-        candidate =>
-          candidate.role === 'assistant' &&
-          !isLiveTailRow(candidate) &&
-          isStrictAnswerTextExtension(nextText, textWithoutReferenceLines(chatMessageText(candidate)))
-      )
-
-      if (committedPrefix) {
-        // Keep the COMMITTED id (not the local stream id): the turn is
-        // already in the authoritative transcript, so the merged row must
-        // stay addressable as that durable row — a stream id would read as a
-        // live row again next reconcile and re-enter this same path.
-        replacements.set(committedPrefix.id, {
-          ...withAuthoritativeTurnState(message, committedPrefix),
-          id: committedPrefix.id
-        })
-
-        continue
-      }
+    if (
+      isPendingAssistant &&
+      absorbUnpairedPendingAssistant({
+        candidates,
+        index,
+        message,
+        nextMessages,
+        previousMessages,
+        replacements,
+        wrapPrefix: withAuthoritativeTurnState
+      })
+    ) {
+      continue
     }
 
     if (
@@ -893,7 +877,10 @@ export function preserveLocalPendingTurnMessages(
   // #120978: a kept run whose rowIds predate the whole hydrated page belongs
   // earlier — splice it in front of the first newer row instead of appending it
   // below the newest turn (non-qualifying runs keep the trailing behavior).
-  return keepWaitingToolCallsRunning(spliceOlderPreservedRows(withReplacements, preserved), previousMessages)
+  return keepWaitingToolCallsRunning(
+    spliceOlderPreservedRows(withReplacements, preserved),
+    withoutExcludedMessage(previousMessages, options.excludedMessage)
+  )
 }
 
 /**

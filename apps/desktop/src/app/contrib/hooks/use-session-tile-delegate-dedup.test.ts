@@ -606,4 +606,133 @@ describe('useSessionTileDelegate resumeTile deduplication', () => {
       expect('result' in assistants[1].parts[0] ? assistants[1].parts[0].result : undefined).toBeUndefined()
     }
   )
+
+  it('does not replace an unanchored truncated tile stream whose reused call_0 has contradictory args (A3)', async () => {
+    const runTruncated = async (idSuffix: string, storedArgs: string) => {
+      const stream = {
+        id: `assistant-stream-${idSuffix}`,
+        role: 'assistant' as const,
+        pending: true,
+        parts: [
+          {
+            type: 'tool-call' as const,
+            toolCallId: 'call_0',
+            toolName: 'terminal',
+            args: { cmd: 'pwd' },
+            argsText: '{"cmd":"pwd"}'
+          }
+        ]
+      }
+      const initial = {
+        ...createClientSessionState(`stored-${idSuffix}`, [
+          { id: `user-sub-${idSuffix}`, role: 'user', parts: [textPart('check directory')] },
+          stream
+        ]),
+        busy: true,
+        streamId: stream.id
+      }
+      const states = { current: new Map<string, ClientSessionState>([[`rt-${idSuffix}`, initial]]) }
+      const update = vi.fn((_id: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+        const next = updater(states.current.get(_id)!)
+        states.current.set(_id, next)
+
+        return next
+      })
+      vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+        session_id: `stored-${idSuffix}`,
+        messages: [
+          {
+            id: 200,
+            role: 'assistant',
+            content: '',
+            timestamp: 200,
+            tool_calls: [{ id: 'call_0', type: 'function', function: { name: 'terminal', arguments: storedArgs } }]
+          },
+          { id: 201, role: 'tool', content: 'ls-out', tool_call_id: 'call_0', tool_name: 'terminal', timestamp: 201 }
+        ],
+        pagination: { limit: 120, offset: 0, order: 'latest', returned: 2, has_more: false }
+      } as never)
+      vi.mocked(getOlderSessionMessages).mockResolvedValue({ session_id: `stored-${idSuffix}`, messages: [] } as never)
+      renderTile(vi.fn(), {
+        runtimeIdByStoredSessionIdRef: { current: new Map([[`stored-${idSuffix}`, `rt-${idSuffix}`]]) },
+        sessionStateByRuntimeIdRef: states,
+        updateSessionState: update
+      })
+      await sessionTileDelegate()!.resumeTile(`stored-${idSuffix}`, { refreshTranscript: true })
+      vi.mocked(getOlderSessionMessages).mockReset()
+
+      return states.current.get(`rt-${idSuffix}`)!.messages
+    }
+
+    const mismatched = await runTruncated('arg-mismatch', '{"cmd":"ls"}')
+    expect(mismatched.some(message => message.id === 'user-sub-arg-mismatch')).toBe(true)
+    const assistants = mismatched.filter(message => message.role === 'assistant')
+    expect(assistants).toHaveLength(2)
+    expect(assistants[0].parts[0]).toMatchObject({ toolCallId: 'call_0', args: { cmd: 'ls' }, result: 'ls-out' })
+    expect(assistants[1].id).toBe('assistant-stream-arg-mismatch')
+    expect(assistants[1].parts[0]).toMatchObject({ toolCallId: 'call_0', args: { cmd: 'pwd' } })
+    expect('result' in assistants[1].parts[0] ? assistants[1].parts[0].result : undefined).toBeUndefined()
+
+    const missingArgs = await runTruncated('arg-missing', '{}')
+    expect(missingArgs.map(message => message.id)).toEqual(['assistant-stream-arg-missing'])
+    expect(missingArgs[0].parts[0]).toMatchObject({ toolCallId: 'call_0', args: { cmd: 'pwd' }, result: 'ls-out' })
+  })
+
+  it('keeps an earlier conflicting submission unanswered call_0 settled when resuming a tile with a waiting stream (A4)', async () => {
+    const stream = {
+      id: 'assistant-stream-new',
+      role: 'assistant' as const,
+      pending: true,
+      parts: [{ type: 'tool-call' as const, toolCallId: 'call_0', toolName: 'terminal', args: {}, argsText: '{}' }]
+    }
+    const initial = {
+      ...createClientSessionState('stored-wait-conflict', [
+        { id: 'user-new-sub', role: 'user', parts: [textPart('run the release checks')] },
+        stream
+      ]),
+      busy: true,
+      streamId: stream.id
+    }
+    const states = { current: new Map<string, ClientSessionState>([['rt-wait-conflict', initial]]) }
+    const update = vi.fn((_id: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+      const next = updater(states.current.get(_id)!)
+      states.current.set(_id, next)
+
+      return next
+    })
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      session_id: 'stored-wait-conflict',
+      messages: [
+        {
+          id: 1,
+          role: 'user',
+          content: 'run the release checks',
+          timestamp: 1,
+          display_metadata: { submission_id: 'old-sub' }
+        },
+        {
+          id: 2,
+          role: 'assistant',
+          content: '',
+          timestamp: 2,
+          tool_calls: [{ id: 'call_0', type: 'function', function: { name: 'terminal', arguments: '{}' } }]
+        }
+      ]
+    } as never)
+
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef: { current: new Map([['stored-wait-conflict', 'rt-wait-conflict']]) },
+      sessionStateByRuntimeIdRef: states,
+      updateSessionState: update
+    })
+    await sessionTileDelegate()!.resumeTile('stored-wait-conflict', { refreshTranscript: true })
+
+    const refreshed = states.current.get('rt-wait-conflict')!
+    const assistants = refreshed.messages.filter(message => message.role === 'assistant')
+    expect(assistants).toHaveLength(2)
+    expect(assistants[0].id).not.toBe(stream.id)
+    expect(assistants[0].pending).not.toBe(true)
+    expect(assistants[1].id).toBe(stream.id)
+    expect(assistants[1].pending).toBe(true)
+  })
 })

@@ -742,4 +742,248 @@ describe('prose-less tool-only live turn reconciliation', () => {
     const [reconciledOldUser] = reconcileResumeMessages([oldUser], [{ ...newOpt, attachmentRefs: ['a.png'] }])
     expect(reconciledOldUser.attachmentRefs).toBeUndefined()
   })
+
+  it('backfills completed tool results into the exact submission turn on a first shifted-ordinal durable refresh (A1)', () => {
+    const userA = msg('history-row-10', 'user', [textPart('first prompt')], { rowId: 10, submissionId: REPEAT_SUB })
+    const legacyUserA = msg('history-row-10', 'user', [textPart('first prompt')], { rowId: 10 })
+    const replyA = msg('history-row-11', 'assistant', [textPart('reply A')], { rowId: 11 })
+    const replyATool = msg('history-row-11', 'assistant', [pendingTool('c0')], { rowId: 11 })
+    const foldB = msg('history-row-102', 'assistant', [pendingTool('c1'), tool('c2', 'terminal', 'stored-done')], {
+      rowId: 102
+    })
+    const liveB = msg('assistant-stream-sid', 'assistant', [tool('c1', 'terminal', 'live-done')], { pending: true })
+    const partSummary = (message: ChatMessage) =>
+      message.parts.map(part => (part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type))
+
+    const reconciled = reconcileDurableHistory([userA, replyA, storedUser, foldB], [optUser, liveB])
+    expect(reconciled.map(message => message.id)).toEqual([userA.id, replyA.id, storedUser.id, foldB.id])
+    expect(reconciled[1]).toBe(replyA)
+    expect(reconciled[3].rowId).toBe(102)
+    expect(reconciled[3].pending).not.toBe(true)
+    expect(partSummary(reconciled[3])).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done']
+    ])
+
+    // Also works when the earlier shifted prompt lacks submissionId metadata and had a tool-only reply.
+    const withLegacyA = reconcileDurableHistory([legacyUserA, replyATool, storedUser, foldB], [optUser, liveB])
+    expect(withLegacyA.map(message => message.id)).toEqual([legacyUserA.id, replyATool.id, storedUser.id, foldB.id])
+    expect(withLegacyA[1]).toBe(replyATool)
+    expect(partSummary(withLegacyA[3])).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done']
+    ])
+
+    // Preserves extra waiting calls when the unbound stream is a superset of the submission's fold.
+    const waitingFoldB = msg('history-row-102', 'assistant', [pendingTool('c1')], { rowId: 102 })
+    const supersetLiveB = msg(
+      'assistant-stream-sid',
+      'assistant',
+      [tool('c1', 'terminal', 'live-done'), pendingTool('c2')],
+      { pending: true }
+    )
+    const superset = reconcileDurableHistory([userA, replyA, storedUser, waitingFoldB], [optUser, supersetLiveB])
+    expect(superset.map(message => message.id)).toEqual([userA.id, replyA.id, storedUser.id, waitingFoldB.id])
+    expect(superset[3].pending).toBe(true)
+    expect(partSummary(superset[3])).toEqual([
+      ['c1', 'live-done'],
+      ['c2', null]
+    ])
+
+    // Keeps already-complete folds by reference and rejects unbound settled streams or ambiguous twin folds.
+    const doneFoldB = msg(
+      'history-row-102',
+      'assistant',
+      [tool('c1', 'terminal', 'server-done'), tool('c2', 'terminal', 'stored-done')],
+      { rowId: 102 }
+    )
+    expect(reconcileDurableHistory([userA, replyA, storedUser, doneFoldB], [optUser, liveB])[3]).toBe(doneFoldB)
+
+    const settledLiveB = { ...liveB, pending: false }
+    expect(reconcileDurableHistory([userA, replyA, storedUser, foldB], [optUser, settledLiveB])[3]).toBe(foldB)
+
+    const twinFoldB = msg('history-row-103', 'assistant', [pendingTool('c1')], { rowId: 103 })
+    const notice = msg('sys-1', 'system', [textPart('note')])
+    const ambiguous = reconcileDurableHistory([userA, replyA, storedUser, foldB, notice, twinFoldB], [optUser, liveB])
+    expect(ambiguous[3]).toBe(foldB)
+    expect(ambiguous[5]).toBe(twinFoldB)
+  })
+
+  it('retains backfilled tool results across successive direct background-refresh compositions (A2)', () => {
+    const bgRefresh = (page: ChatMessage[], previous: ChatMessage[]) =>
+      preserveLocalPendingTurnMessages(graftRefreshedTailOntoBackfill(page, previous), previous)
+    const makeLaggingFold = () =>
+      msg('history-row-102', 'assistant', [pendingTool('c1'), tool('c2', 'terminal', 'stored-done')], { rowId: 102 })
+    const live = msg('assistant-stream-sid', 'assistant', [tool('c1', 'terminal', 'live-done')], { pending: true })
+    const partSummary = (message: ChatMessage) =>
+      message.parts.map(part => (part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type))
+
+    const afterFirst = bgRefresh([prevReply, storedUser, makeLaggingFold()], [prevReply, optUser, live])
+    expect(afterFirst[2].id).toBe('history-row-102')
+    expect(afterFirst[2].pending).not.toBe(true)
+    expect(partSummary(afterFirst[2])).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done']
+    ])
+
+    const afterSecond = bgRefresh([prevReply, storedUser, makeLaggingFold()], afterFirst)
+    expect(afterSecond[2].id).toBe('history-row-102')
+    expect(afterSecond[2].pending).not.toBe(true)
+    expect(partSummary(afterSecond[2])).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done']
+    ])
+
+    // Also retains after an initial reconcileDurableHistory pass, across shifted ordinals, and on equal-size folds.
+    const durableFirst = reconcileDurableHistory([prevReply, storedUser, makeLaggingFold()], [prevReply, optUser, live])
+    const afterMixed = bgRefresh([prevReply, storedUser, makeLaggingFold()], durableFirst)
+    expect(partSummary(afterMixed[2])).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done']
+    ])
+
+    const earlierReply = msg('history-row-90', 'assistant', [textPart('older')], { rowId: 90 })
+    const afterShifted = bgRefresh([earlierReply, prevReply, storedUser, makeLaggingFold()], afterFirst)
+    expect(partSummary(afterShifted[3])).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done']
+    ])
+
+    const makeSingleFold = () => msg('history-row-104', 'assistant', [pendingTool('c1')], { rowId: 104 })
+    const singleFirst = bgRefresh([prevReply, storedUser, makeSingleFold()], [prevReply, optUser, live])
+    const singleSecond = bgRefresh([prevReply, storedUser, makeSingleFold()], singleFirst)
+    expect(partSummary(singleSecond[2])).toEqual([['c1', 'live-done']])
+
+    // Respects authoritative completed results by reference, conflicting submissions, and excludedMessage.
+    const freshFold = msg(
+      'history-row-102',
+      'assistant',
+      [tool('c1', 'terminal', 'server-done'), tool('c2', 'terminal', 'stored-done')],
+      { rowId: 102 }
+    )
+    expect(bgRefresh([prevReply, storedUser, freshFold], afterFirst)[2]).toBe(freshFold)
+
+    const otherSubFold = makeLaggingFold()
+    expect(bgRefresh([prevReply, { ...storedUser, submissionId: REPEAT_SUB }, otherSubFold], afterFirst)[2]).toBe(
+      otherSubFold
+    )
+
+    const excludedBound = { ...live, rowId: 102 }
+    const untouchedFold = makeLaggingFold()
+    expect(
+      preserveLocalPendingTurnMessages([prevReply, storedUser, untouchedFold], [prevReply, optUser, excludedBound], {
+        excludedMessage: excludedBound
+      })[2]
+    ).toBe(untouchedFold)
+  })
+
+  it('rejects contradictory non-empty tool arguments on unanchored matches while keeping missing-arg fallback (A3)', () => {
+    const call = (argsText: string, args: Record<string, unknown>, result?: unknown): ChatMessagePart =>
+      ({
+        type: 'tool-call',
+        toolCallId: 'call_0',
+        toolName: 'terminal',
+        args,
+        argsText,
+        ...(result !== undefined ? { result } : {})
+      }) as ChatMessagePart
+
+    const livePwdWait = msg('assistant-stream-sid', 'assistant', [call('{"cmd":"pwd"}', { cmd: 'pwd' })], {
+      pending: true
+    })
+    const livePwdDone = msg('assistant-stream-sid', 'assistant', [call('{"cmd":"pwd"}', { cmd: 'pwd' }, 'pwd-done')], {
+      pending: true
+    })
+    const storedLsDone = msg('history-row-200', 'assistant', [call('{"cmd":"ls"}', { cmd: 'ls' }, 'ls-done')], {
+      rowId: 200
+    })
+    const storedLsWait = msg('history-row-200', 'assistant', [call('{"cmd":"ls"}', { cmd: 'ls' })], { rowId: 200 })
+
+    expect(mergeToolOnlyTurn(livePwdWait, storedLsDone, { storedTruncated: true })).toBeNull()
+    const storedSupersetMismatch = msg(
+      'history-row-200',
+      'assistant',
+      [call('{"cmd":"ls"}', { cmd: 'ls' }), call('{"cmd":"date"}', { cmd: 'date' })],
+      { rowId: 200 }
+    )
+    expect(mergeToolOnlyTurn(livePwdDone, storedSupersetMismatch, { storedTruncated: true })).toBeNull()
+
+    // Unanchored durable reconciliation must not replace ls with pwd or vice versa.
+    expect(reconcileDurableHistory([storedLsDone], [optUser, livePwdWait])[0]).toBe(storedLsDone)
+    expect(reconcileDurableHistory([storedLsWait], [optUser, livePwdDone])[0]).toBe(storedLsWait)
+
+    // Missing/empty args still fall back to ID matching while preserving known non-empty args.
+    const storedMissingArgs = msg('history-row-201', 'assistant', [call('{ }', {}, 'pwd-done')], { rowId: 201 })
+    const mergedMissing = mergeToolOnlyTurn(livePwdWait, storedMissingArgs, { storedTruncated: true })
+    expect(mergedMissing?.parts[0]).toMatchObject({
+      toolCallId: 'call_0',
+      args: { cmd: 'pwd' },
+      argsText: '{"cmd":"pwd"}',
+      result: 'pwd-done'
+    })
+
+    // Reordered JSON object keys remain compatible on an unanchored match.
+    const liveReordered = msg('assistant-stream-sid', 'assistant', [call('{"b":1,"a":2}', { b: 1, a: 2 })], {
+      pending: true
+    })
+    const storedReordered = msg('history-row-202', 'assistant', [call('{"a":2,"b":1}', { a: 2, b: 1 }, 'same-args')], {
+      rowId: 202
+    })
+    expect(mergeToolOnlyTurn(liveReordered, storedReordered, { storedTruncated: true })?.parts[0]).toMatchObject({
+      result: 'same-args'
+    })
+
+    // Wildcard empty args do not block an exact-args sibling occurrence in the same subset.
+    const livePair = msg(
+      'assistant-stream-sid',
+      'assistant',
+      [call('{"cmd":"ls"}', { cmd: 'ls' }, 'ls-done'), call('{"cmd":"pwd"}', { cmd: 'pwd' })],
+      { pending: true }
+    )
+    const storedPairWithWildcard = msg(
+      'history-row-203',
+      'assistant',
+      [call('{}', {}, 'ls-done'), call('{"cmd":"ls"}', { cmd: 'ls' }, 'ls-done')],
+      { rowId: 203 }
+    )
+    expect(mergeToolOnlyTurn(livePair, storedPairWithWildcard, { storedTruncated: true })).not.toBeNull()
+  })
+
+  it('excludes excludedMessage from keepWaitingToolCallsRunning while keeping truncated-page prompt coverage (A4)', () => {
+    const userA = msg('history-row-1', 'user', [textPart('run the release checks')], {
+      rowId: 1,
+      submissionId: 'old-sub'
+    })
+    const foldAWaiting = msg('history-row-2', 'assistant', [pendingTool('call_0', 'terminal')], { rowId: 2 })
+    const optB = msg('user-new-sub', 'user', [textPart('run the release checks')])
+    const streamBWaiting = msg('assistant-stream-new', 'assistant', [pendingTool('call_0', 'terminal')], {
+      pending: true
+    })
+
+    const merged = preserveLocalPendingTurnMessages([userA, foldAWaiting], [optB, streamBWaiting], {
+      committedMessages: [userA, foldAWaiting],
+      excludedMessage: streamBWaiting
+    })
+    expect(merged.map(message => message.id)).toEqual([userA.id, foldAWaiting.id, optB.id])
+    expect(merged[1].pending).not.toBe(true)
+
+    // On a truncated page, the excluded stream still covers optB without marking the unanswered stored fold pending.
+    const truncated = preserveLocalPendingTurnMessages([foldAWaiting], [optB, streamBWaiting], {
+      committedMessages: [foldAWaiting],
+      excludedMessage: streamBWaiting
+    })
+    expect(truncated.map(message => message.id)).toEqual([foldAWaiting.id])
+    expect(truncated[0].pending).not.toBe(true)
+
+    // A non-excluded pending assistant still keeps its own waiting call running.
+    const streamAWaiting = msg('assistant-stream-old', 'assistant', [pendingTool('call_0', 'terminal')], {
+      pending: true
+    })
+    const withOwnWaiting = preserveLocalPendingTurnMessages(
+      [userA, foldAWaiting],
+      [userA, streamAWaiting, optB, streamBWaiting],
+      { committedMessages: [userA, foldAWaiting], excludedMessage: streamBWaiting }
+    )
+    expect(withOwnWaiting[1].pending).toBe(true)
+  })
 })

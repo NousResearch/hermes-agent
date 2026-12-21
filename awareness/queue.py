@@ -328,28 +328,29 @@ def event_starts_key(account: str) -> str:
     return f"event_starts:{account}"
 
 
-# An event as last seen: (start, revision ``updated``); a None start marks a cancellation.
-EventStart = tuple[Optional[str], str]
+# An event as last seen: (start, revision ``updated``, cancelled). A cancelled event is kept (at its
+# start, for pruning) so an edit from before the cancellation, delivered late, is still known as older.
+EventStart = tuple[str, str, bool]
 
 
-def _load_starts(raw: Optional[str]) -> dict[str, tuple[str, str]]:
+def _load_starts(raw: Optional[str]) -> dict[str, EventStart]:
     try:
         data = json.loads(raw) if raw else {}
     except (TypeError, ValueError):
         return {}
     if not isinstance(data, dict):
         return {}
-    known: dict[str, tuple[str, str]] = {}
+    known: dict[str, EventStart] = {}
     for event_id, value in data.items():
         if isinstance(value, str) and value:  # the first format: a start alone
-            known[str(event_id)] = (value, "")
-        elif isinstance(value, list) and len(value) == 2 and isinstance(value[0], str) and value[0]:
-            known[str(event_id)] = (value[0], str(value[1] or ""))
+            known[str(event_id)] = (value, "", False)
+        elif isinstance(value, list) and len(value) in (2, 3) and isinstance(value[0], str) and value[0]:
+            known[str(event_id)] = (value[0], str(value[1] or ""), bool(value[2]) if len(value) == 3 else False)
     return known
 
 
-def known_event_starts(account: str) -> dict[str, tuple[str, str]]:
-    """The account's events as last seen, by id: (start, revision ``updated``). Read-only: a run notes
+def known_event_starts(account: str) -> dict[str, EventStart]:
+    """The account's events as last seen, by id: (start, revision ``updated``, cancelled). Read-only: a run notes
     what it saw only when it commits (``commit_tick(event_starts=...)``)."""
     row = read_state(event_starts_key(account))
     return _load_starts(row[0] if row else None)
@@ -373,14 +374,14 @@ def _merge_starts(conn: sqlite3.Connection, account: str, starts: Mapping[str, E
     key = event_starts_key(account)
     row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone()
     known = _load_starts(row["value"] if row else None)
-    for event_id, (start, updated) in starts.items():
+    for event_id, (start, updated, *rest) in starts.items():
         before = known.get(event_id)
         if before is not None and before[1] and not (updated == before[1] or revision_newer(updated, before[1])):
             continue  # an older revision delivered late
-        if start is None:
-            known.pop(event_id, None)
+        if not start:
+            known.pop(event_id, None)  # nothing to keep it by
         else:
-            known[event_id] = (start, updated)
+            known[event_id] = (start, updated, bool(rest[0]) if rest else False)
     horizon = _day_before(now_iso)
     kept = sorted(((k, v) for k, v in known.items() if _start_after(v[0], horizon)), key=lambda kv: (kv[1][0], kv[0]))
     value = json.dumps({k: list(v) for k, v in kept[:EVENT_STARTS_KEEP]}, sort_keys=True)

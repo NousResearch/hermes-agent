@@ -495,7 +495,9 @@ def _commit(events: list[dict[str, Any]], running: frozenset[str]) -> int:
         if app == "googlecalendar":
             # The pushed revision is the full event: where it was when last seen, as the pull says;
             # what it saw is saved with the rows, so a failed commit leaves the move for the pull.
-            moves, _ = event_moves_in(key, [item], seen.setdefault(key, {}))
+            moves, _, stale = event_moves_in(key, [item], seen.setdefault(key, {}))
+            if stale:
+                continue  # older than a revision already seen: the calendar has moved past it
             summary = with_move(summary, item, moves)
         if "dmarc_pass" in definition.summary and not summary.get("dmarc_pass"):
             # No DMARC pass in the pushed shape (Gmail's push carries no Authentication-Results):

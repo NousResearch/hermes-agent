@@ -166,8 +166,57 @@ def test_a_cancelled_event_and_another_account_carry_no_move(cal, portal):
     cancelled = cal.set("e1", 0, status="cancelled")
     _tick()
     assert _moved()[f"e1:{cancelled['updated']}"] == ""
-    assert "e1" not in _stored()
+    assert _stored()["e1"][1:] == [cancelled["updated"], True]  # kept as cancelled, at that revision
     assert _stored("googlecalendar@conn_9") == {}
+
+
+def _rows(event_id: str) -> dict[str, str]:
+    """The queued revisions of one event: item id -> kind."""
+    return {c.item_id: c.kind for c in list_changes(None, limit=5000)
+            if c.account == KEY and c.item_id.startswith(f"{event_id}:")}
+
+
+def test_an_older_revision_pushed_after_a_newer_one_is_not_queued(cal, portal):
+    cal.set("e1", 0)
+    _tick()
+    older, newer = cal.set("e1", 1), cal.set("e1", 2)
+    assert _push(portal, newer) == 1
+    assert _push(portal, older) == 0  # stale: the calendar already moved past it
+    assert f"e1:{older['updated']}" not in _rows("e1") and f"e1:{newer['updated']}" in _rows("e1")
+    assert _stored()["e1"][0] == cal.at(2)  # newer state untouched
+
+
+def test_an_older_revision_later_in_the_same_batch_is_not_queued(cal, portal):
+    cal.set("e1", 0)
+    _tick()
+    older, newer = cal.set("e1", 1), cal.set("e1", 2)
+    assert _push(portal, newer, older) == 1
+    assert f"e1:{older['updated']}" not in _rows("e1")
+
+
+def test_the_same_revision_from_push_and_pull_is_still_one_row(cal, portal):
+    cal.set("e1", 0)
+    _tick()
+    moved = cal.set("e1", 1)
+    assert _push(portal, moved) == 1
+    _tick()
+    assert _push(portal, moved) == 0
+    assert list(_rows("e1")).count(f"e1:{moved['updated']}") == 1
+
+
+def test_a_true_cancellation_is_queued_and_a_late_pre_cancel_revision_is_not(cal, portal):
+    cal.set("e1", 0)
+    _tick()
+    moved = cal.set("e1", 1)
+    cancelled = cal.set("e1", 1, status="cancelled")
+    assert _push(portal, cancelled) == 1
+    assert _rows("e1")[f"e1:{cancelled['updated']}"] == "event_cancelled"
+    assert _push(portal, moved) == 0  # the edit before the cancellation, delivered late
+    assert f"e1:{moved['updated']}" not in _rows("e1")
+    restored = cal.set("e1", 2)  # brought back later: a newer revision, queued, no move claimed
+    _tick()
+    assert _rows("e1")[f"e1:{restored['updated']}"] == "event"
+    assert _moved()[f"e1:{restored['updated']}"] == ""
 
 
 def test_at_most_the_kept_number_of_upcoming_events_and_a_forgotten_one_is_never_guessed(cal, monkeypatch):

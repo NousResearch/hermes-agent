@@ -23,8 +23,8 @@ from agent.wire_projection import project_tool_calls
 from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
 from session_rules.turns import (
-    PRE_LLM_BLOCK_WITHHELD_PROMPT, VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text, message_uid_or_none,
-    stamp_message_uid,
+    PRE_LLM_BLOCK_WITHHELD_PROMPT, VOICE_ASIDE_DISPLAY_METADATA_KEY, VOICE_TRANSCRIPT_METADATA_KEY,
+    flatten_message_text, message_uid_or_none, stamp_message_uid,
 )
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
@@ -1219,6 +1219,17 @@ def _memory_turn_start_and_prefetch(
     return ext_prefetch_cache
 
 
+def _record_voice_transcript(agent: Any, msg: dict[str, Any]) -> str:
+    """Record the spoken exchange this turn's voice note carries (set with the note by
+    gateway/session_surface.py or tui_gateway/prompt_turn.py) on the user row, as structured data
+    compaction reads instead of parsing ``api_content`` (#160155). One-shot; ``""`` without one."""
+    spoken = (getattr(agent, "_voice_live_transcript", "") or "").strip()
+    agent._voice_live_transcript = ""
+    if spoken:
+        msg["display_metadata"] = {**(msg.get("display_metadata") or {}), VOICE_TRANSCRIPT_METADATA_KEY: spoken}
+    return spoken
+
+
 def _stamp_api_content_sidecar(
     agent: Any, messages: list[Any], current_turn_user_idx: int, ext_prefetch_cache: str,
     plugin_user_context: str, *, preflight_compressed: bool,
@@ -1236,6 +1247,7 @@ def _stamp_api_content_sidecar(
     if _api_content is None or _api_content == durable_content:
         return
     _turn_user_msg["api_content"] = _api_content
+    spoken = _record_voice_transcript(agent, _turn_user_msg)
 
     # When another writer materialized this turn's user row BEFORE the sidecar existed — in-place
     # preflight compaction, or a close/early flush that raced the prologue (#102194) — the crash
@@ -1261,6 +1273,8 @@ def _stamp_api_content_sidecar(
         try:
             if isinstance(_row_id, int):
                 _db.set_message_api_content(agent.session_id, _row_id, durable_content, _api_content)
+                if spoken and (merge := getattr(_db, "merge_message_display_metadata", None)):
+                    merge(agent.session_id, _row_id, display_kind=None, display_metadata={VOICE_TRANSCRIPT_METADATA_KEY: spoken})
             else:
                 # Compacted copies carry no row id; positional is safe only because
                 # archive_and_compact just made this message the newest active user row.

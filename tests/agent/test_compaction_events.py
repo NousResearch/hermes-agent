@@ -8,8 +8,6 @@ compaction returns.
 import json
 import logging
 import os
-import tempfile
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -400,15 +398,15 @@ def test_an_attempt_aborted_after_a_commit_marks_only_its_own_attempt(published)
     assert aborted["tokens_reclaimed"] is None and aborted["cache_break"] is False
 
 
-def test_rotation_publishes_after_the_split_with_the_attempts_own_session(published):
+def test_rotation_publishes_after_the_split_with_the_attempts_own_session(published, tmp_path):
     """A rotating commit re-points the agent at a child session and its memory flush resets the compressor's
     telemetry; the record is still built from this attempt's telemetry and names the session it started in."""
     from run_agent import AIAgent
 
-    with tempfile.TemporaryDirectory() as tmpdir, patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
+    with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
         agent = AIAgent(
             api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model", quiet_mode=True,
-            persistence=storage_handle(Path(tmpdir)), session_id="rotating-session",
+            persistence=storage_handle(tmp_path), session_id="rotating-session",
             skip_context_files=True, skip_memory=True,
         )
         agent.compression_in_place = False
@@ -426,13 +424,13 @@ def test_rotation_publishes_after_the_split_with_the_attempts_own_session(publis
     assert payload["tokens_after"] is not None and payload["method"] == "llm_summary"
 
 
-def test_a_split_that_fails_after_rewriting_history_is_still_a_compaction(published):
+def test_a_split_that_fails_after_rewriting_history_is_still_a_compaction(published, tmp_path):
     """The in-place commit stored the compacted transcript, then a later bookkeeping write failed: the model
     sees the compacted history next, so Relay must reset freshness, and the record says what failed."""
     from run_agent import AIAgent
 
-    with tempfile.TemporaryDirectory() as tmpdir, patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
-        db = storage_handle(Path(tmpdir))
+    with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
+        db = storage_handle(tmp_path)
         seed_session(db, "in-place-session", "cli", model="test/model")
         agent = AIAgent(
             api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model", quiet_mode=True,
@@ -454,7 +452,7 @@ def test_a_split_that_fails_after_rewriting_history_is_still_a_compaction(publis
     assert (payload["in_place"], payload["session_rotated"], payload["cache_break"]) == (None, None, True)
 
 
-def test_an_in_place_engine_whose_split_fails_after_the_archive_is_still_a_compaction(published):
+def test_an_in_place_engine_whose_split_fails_after_the_archive_is_still_a_compaction(published, tmp_path):
     """An engine may compact its input list in place, so the returned list IS the input. After the atomic
     archive stored it, a later bookkeeping failure must still mark a compaction (freshness reset)."""
     from run_agent import AIAgent
@@ -468,8 +466,8 @@ def test_an_in_place_engine_whose_split_fails_after_the_archive_is_still_a_compa
         msgs[:] = [msgs[0], {"role": "assistant", "content": "SANITIZED SUMMARY"}, msgs[-1]]
         return msgs
 
-    with tempfile.TemporaryDirectory() as tmpdir, patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
-        db = storage_handle(Path(tmpdir))
+    with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
+        db = storage_handle(tmp_path)
         seed_session(db, "in-place-engine", "cli", model="test/model")
         agent = AIAgent(
             api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model", quiet_mode=True,

@@ -6,6 +6,8 @@ backend that does not publish the folder (a plugin, an unknown name, a hosted sc
 These tests use the real path translation (``to_agent_visible_cache_path`` is not mocked).
 """
 
+from pathlib import Path
+
 import pytest
 
 from terminal_backends.credential_files import get_cache_directory_mounts
@@ -27,7 +29,7 @@ def test_publishing_backend_archives_and_names_the_sandbox_path(tmp_path, monkey
     assert archived is not None
     host_path, stub_path = archived
     assert open(host_path, encoding="utf-8").read() == _BODY
-    assert stub_path.startswith(visible_root) and stub_path.endswith(host_path.rsplit("/", 1)[1])
+    assert stub_path.startswith(visible_root) and stub_path.endswith(Path(host_path).name)
     assert str(tmp_path) not in stub_path  # never the host-only path
 
 
@@ -67,7 +69,7 @@ def test_local_backend_still_archives_with_the_display_path(tmp_path, monkeypatc
     assert archived is not None
     host_path, stub_path = archived
     assert open(host_path, encoding="utf-8").read() == _BODY
-    assert stub_path.endswith("/cache/pruned/" + host_path.rsplit("/", 1)[1])
+    assert stub_path.endswith("/cache/pruned/" + Path(host_path).name)
 
 
 def test_read_file_pushes_a_synced_backend_before_opening_an_archive(tmp_path, monkeypatch):
@@ -112,6 +114,7 @@ def test_sandbox_archive_is_read_at_the_path_the_sandbox_names(tmp_path, monkeyp
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("TERMINAL_ENV", "daytona")
     monkeypatch.setenv("HOME", str(tmp_path / "host_home"))  # the host's ~ is not the sandbox's
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "host_home"))
     body = json.dumps({"output": "x" * (get_max_line_length() * 3)})
     archived = write_pruned_original(body, "s1", "terminal", "call_1")
     assert archived is not None

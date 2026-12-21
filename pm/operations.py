@@ -258,34 +258,67 @@ def ensure_project_environment(
     root = _environment_root(name, root)
     project = Path(project).absolute()
     extras, groups = sorted(set(extras)), sorted(set(groups))
-
-    def manifests() -> dict[str, bytes]:
-        try:
-            return {name: (project / name).read_bytes() for name in ("pyproject.toml", "uv.lock")}
-        except FileNotFoundError as exc:
-            raise InstallError("venv", f"locked project environment needs {exc.filename}") from exc
-
-    hashed = manifests()
+    captured = _project_inputs(project)
     if pool is not None:
         # One canonical spelling, so symlinked data roots agree on what is selected.
         pool = Path(pool).resolve()
         if root.resolve().parent.parent != pool.parent:
             raise ValueError("a pooled environment's root must be a state folder beside its pool")
-        if _local_sources(hashed["uv.lock"]):
+        _claim_pool(pool, name)
+        if _local_sources(captured["uv.lock"]):
             pool = None  # A checkout-relative dependency makes the environment this checkout's own.
 
     def build(generation: Path, base_python: Path) -> Path:
-        python = build_environment(source=project, out=generation / "venv", python=base_python,
-                                   env=env, extras=extras, groups=groups, no_install_project=True,
-                                   frozen=True, explicit=explicit, timeout=timeout)
-        # The build read the manifests again: publish only what the identity names.
-        if manifests() != hashed:
-            raise InstallError("venv", f"{project} changed its lock or manifest during the build; run it again")
-        return python
+        source, build_env = project, env
+        if pool is not None:
+            # Sync the bytes the identity hashes, never the live checkout: a lock switched
+            # away and back while uv ran must not publish the other lock's packages.
+            from pm.native_build import source_build_environment
 
-    digests = {name: hashlib.sha256(data).hexdigest() for name, data in hashed.items()}
+            source = generation / "inputs"
+            source.mkdir()
+            for file, data in captured.items():
+                (source / file).write_bytes(data)
+            build_env = env if env is not None else source_build_environment(project)
+        return build_environment(source=source, out=generation / "venv", python=base_python,
+                                 env=build_env, extras=extras, groups=groups, no_install_project=True,
+                                 frozen=True, explicit=explicit, timeout=timeout)
+
+    digests = {file: hashlib.sha256(data).hexdigest() for file, data in captured.items()}
     return _ensure_generation(name, root, {"manifests": digests, "extras": extras, "groups": groups},
                               build, record={"extras": extras, "groups": groups}, explicit=explicit, pool=pool)
+
+
+def _project_inputs(project: Path) -> dict[str, bytes]:
+    """The bytes a locked sync of ``project`` reads: manifest, lock, and its uv config if any."""
+    try:
+        inputs = {file: (project / file).read_bytes() for file in ("pyproject.toml", "uv.lock")}
+    except FileNotFoundError as exc:
+        raise InstallError("venv", f"locked project environment needs {exc.filename}") from exc
+    with contextlib.suppress(FileNotFoundError):
+        inputs["uv.toml"] = (project / "uv.toml").read_bytes()
+    return inputs
+
+
+def _claim_pool(pool: Path, name: str) -> None:
+    """Record the one environment name ``pool`` serves; refuse any other.
+
+    Reclaim (``_pool_selections``) finds a pool's users by that name alone.
+    """
+    pool.mkdir(parents=True, exist_ok=True)
+    claim = pool / ".name"
+    if not claim.exists():
+        draft = pool / f".name-{uuid.uuid4().hex[:8]}"
+        draft.write_text(name, encoding="utf-8")
+        try:
+            os.link(draft, claim)  # Atomic: the first claimant's name wins whole.
+        except FileExistsError:
+            pass
+        finally:
+            draft.unlink()
+    owner = claim.read_text(encoding="utf-8-sig")
+    if owner != name:
+        raise ValueError(f"{pool} pools {owner!r} environments and cannot also pool {name!r}")
 
 
 def _local_sources(lock: bytes) -> bool:
@@ -312,7 +345,9 @@ def hold_generation(prefix: Path):
 
     Returns the open lease (keep a reference; closing releases it), or None where no lease is
     needed. Every user holds ``<generation>.lease`` shared; reclaim (``_reclaim``) takes it
-    exclusively without waiting, so it skips a generation any run holds. Windows needs no lease:
+    exclusively without waiting (``_exclusive_lease``), as does repair, so neither touches a
+    generation any run holds. Only runs that call this hold one: a tool pointed straight at the
+    interpreter does not. Windows needs no lease:
     it refuses to rename a directory whose interpreter is running. Raises when the generation
     was reclaimed before the lease was taken.
     """
@@ -329,19 +364,31 @@ def hold_generation(prefix: Path):
     return lease
 
 
-def _reclaim(generation: Path) -> None:
-    """Delete an unused generation unless a running process holds its lease (``hold_generation``)."""
+@contextlib.contextmanager
+def _exclusive_lease(generation: Path):
+    """Try ``generation``'s lease exclusively, without waiting; yield whether it was taken.
+
+    Every destructive operation on a generation (reclaim, repair) holds this first.
+    Running processes hold the lease shared (``hold_generation``), so a refusal means
+    one still uses the tree: skip it or fail, never delete it.
+    """
     from pm.filesystem import lock_fd
 
+    # The lock files stay: unlinking one would let a waiter and a newcomer lock different inodes.
     with (generation.parent / f"{generation.name}{_LEASE}").open("a+b") as lease:
-        if not lock_fd(lease.fileno(), wait=False):
+        yield lock_fd(lease.fileno(), wait=False)
+
+
+def _reclaim(generation: Path) -> None:
+    """Delete an unused generation unless a running process holds its lease."""
+    with _exclusive_lease(generation) as owned:
+        if not owned:
             return
         trash = generation.parent / f".trash-{generation.name}-{uuid.uuid4().hex[:8]}"
         try:
             generation.rename(trash)
         except OSError:
             return
-    # The lock files stay: unlinking one would let a waiter and a newcomer lock different inodes.
     shutil.rmtree(long_root(trash), ignore_errors=True)
 
 
@@ -363,6 +410,7 @@ def _ensure_pooled(pool: Path, identity: str, build: Callable[[Path, Path], Path
     embed it, so a renamed tree would not run) behind ``.build-incomplete`` and
     publishes it by creating ``.complete`` after the tree is flushed. Nothing
     writes into a complete generation again: it is only selected or reclaimed.
+    Replacing an unpublished tree needs its exclusive lease, like reclaim.
     """
     from pm.environments import INCOMPLETE_GENERATION_MARKER, flush_before_selecting
     from pm.filesystem import lock_fd
@@ -375,19 +423,23 @@ def _ensure_pooled(pool: Path, identity: str, build: Callable[[Path, Path], Path
         if python is not None:
             (generation / _LAST_USED).touch()
             return python
-        # Only an interrupted build leaves a tree here; this lock proves nobody is finishing it.
-        shutil.rmtree(long_root(generation), ignore_errors=True)
-        generation.mkdir()
-        (generation / INCOMPLETE_GENERATION_MARKER).touch()
-        try:
-            python = build(generation, base_python)
-            flush_before_selecting()
-            (generation / INCOMPLETE_GENERATION_MARKER).unlink()
-            (generation / _COMPLETE).touch()
-            (generation / _LAST_USED).touch()
-        except BaseException:
+        with _exclusive_lease(generation) as owned:
+            if not owned:
+                raise InstallError("venv", f"{generation} is unfinished or damaged, but a running test process "
+                                           "still uses it; stop that run, then sync again")
+            # Only an interrupted build leaves a tree here; the lock proves nobody is finishing it.
             shutil.rmtree(long_root(generation), ignore_errors=True)
-            raise
+            generation.mkdir()
+            (generation / INCOMPLETE_GENERATION_MARKER).touch()
+            try:
+                python = build(generation, base_python)
+                flush_before_selecting()
+                (generation / INCOMPLETE_GENERATION_MARKER).unlink()
+                (generation / _COMPLETE).touch()
+                (generation / _LAST_USED).touch()
+            except BaseException:
+                shutil.rmtree(long_root(generation), ignore_errors=True)
+                raise
     return python
 
 
@@ -395,7 +447,8 @@ def _pool_selections(pool: Path, name: str) -> set[str]:
     """Pooled generations a live project selects.
 
     Projects sharing a pool keep their selections beside it, one state folder
-    each (``<pool parent>/<key>/<name>/active.json``). A project whose recorded
+    each (``<pool parent>/<key>/<name>/active.json``); a pool serves one
+    ``name`` (``_claim_pool``), so this scan sees every user. A project whose recorded
     checkout (``inputs/.project-root``) is provably deleted, as the orphan
     sweep judges it, no longer holds its generation; the sweep later removes
     the rest of such a state folder, and the selections of states it reclaims.

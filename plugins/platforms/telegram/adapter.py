@@ -4349,14 +4349,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                             extra=self.config.extra)):
                         await handler(query, data, chat_id)
                 return
-        # Prompt cards are bound to the chat that got them; a tap with no card (one this process did not
-        # send to the tapper's own DM) fails closed. gt: cards come from a script and need none.
+        # State-bound prompt cards fail closed without a card (gt: comes from a script and needs none).
         for prefix, handler, needs_card in (
             ("gt:", self._handle_gmail_triage_callback, False), ("ea:", self._handle_exec_approval_callback, True),
             ("sc:", self._handle_slash_confirm_callback, True), ("cl:", self._handle_clarify_callback, True),
             ("update_prompt:", self._handle_update_prompt_callback, True)):
             if data.startswith(prefix):
                 if needs_card and query.message is None:
+                    logger.warning("[%s] refusing state-bound tap, no card on query: prefix=%r user=%s", self.name, prefix, getattr(query.from_user, "id", None))
                     await answer_callback(query, _toast("platform.telegram.slash_confirm.already_resolved"))
                 else:
                     await handler(query, data, cb)

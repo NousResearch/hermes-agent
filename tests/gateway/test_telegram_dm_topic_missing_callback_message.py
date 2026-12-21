@@ -39,9 +39,9 @@ def adapter(monkeypatch):
     return a
 
 
-def _tap(data, user=USER):
+def _tap(data, user=USER, inline_message_id=None):
     """A real-shaped message-less tap: answer() works, the query itself cannot edit anything."""
-    query = AsyncMock(data=data, message=None, inline_message_id=None,
+    query = AsyncMock(data=data, message=None, inline_message_id=inline_message_id,
                       from_user=SimpleNamespace(id=user, first_name="Ana"))
     query.edit_message_text.side_effect = TypeError("no message to edit")
     query.edit_message_reply_markup.side_effect = TypeError("no message to edit")
@@ -140,3 +140,60 @@ async def test_model_picker_steps_mix_message_bearing_and_message_less_taps(adap
         await adapter._handle_callback_query(tap, MagicMock())
         tap.callback_query.answer.assert_awaited()
     selected.assert_awaited_once_with(str(USER), "demo/one", "demo")
+
+
+@pytest.mark.asyncio
+async def test_dm_topic_taps_with_inline_message_id_restore_and_resolve(adapter):
+    """Regression for #173829: DM-Topic taps arriving with ``message=None`` AND ``inline_message_id``
+    set must still restore from the tapper's own DM prompt index."""
+    selected = AsyncMock(return_value="Switched")
+    await adapter.send_model_picker(str(USER), [{"slug": "demo", "name": "Demo", "models": ["demo/one"], "total_models": 1}],
+                                    "old", "other", "sk-m2", selected, metadata={"thread_id": "486133"})
+    card_id = adapter._model_picker_state[str(USER)]["msg_id"]
+    for data in ("mp:demo", "mm:0"):
+        tap = _tap(data, inline_message_id="BAAAg-dm-topic-picker")
+        await adapter._handle_callback_query(tap, MagicMock())
+        tap.callback_query.answer.assert_awaited()
+    selected.assert_awaited_once_with(str(USER), "demo/one", "demo")
+    assert {(c.kwargs["chat_id"], c.kwargs["message_id"]) for c in adapter._bot.edit_message_text.await_args_list} == {(USER, card_id)}
+
+    cm.clear_session("sk-c2")
+    entry = cm.register("cid-inline", "sk-c2", "Pick?", ["yes", "no"])
+    await adapter.send_clarify(str(USER), "Pick?", ["yes", "no"], "cid-inline", "sk-c2", metadata={"thread_id": "486133"})
+    await adapter._handle_callback_query(_tap("cl:cid-inline:0", inline_message_id="BAAAg-dm-topic-cl"), MagicMock())
+    assert entry.response == "yes"
+    assert adapter._bot.edit_message_text.await_args.kwargs["reply_markup"] is None
+    cm.clear_session("sk-c2")
+
+
+@pytest.mark.asyncio
+async def test_inline_message_id_taps_from_other_user_group_or_ambiguous_fail_closed(adapter, caplog):
+    """Security invariant (#173829): removing the inline_message_id passthrough must keep failing
+    closed for another user, a group card, or ambiguous duplicate DM cards, and log refusal."""
+    cm.clear_session("sk-g2")
+    group = cm.register("cid-g2", "sk-g2", "Group?", ["a", "b"])
+    await adapter.send_clarify("-100777", "Group?", ["a", "b"], "cid-g2", "sk-g2")
+    dm = cm.register("cid-u2", "sk-g2", "Mine?", ["a", "b"])
+    await adapter.send_clarify(str(USER), "Mine?", ["a", "b"], "cid-u2", "sk-g2")
+
+    with caplog.at_level("WARNING", logger="plugins.platforms.telegram.adapter"):
+        for tap in (
+            _tap("cl:cid-g2:0", inline_message_id="BAAAg-group"),
+            _tap("cl:cid-u2:0", user=55555, inline_message_id="BAAAg-other-user"),
+        ):
+            await adapter._handle_callback_query(tap, MagicMock())
+            tap.callback_query.answer.assert_awaited()
+
+    assert group.response is None and dm.response is None
+    adapter._bot.edit_message_text.assert_not_awaited()
+    assert any("no card" in r.getMessage() for r in caplog.records)
+    cm.clear_session("sk-g2")
+
+    chosen = AsyncMock(return_value="Set")
+    for thread in ("111", "222"):
+        await adapter.send_choice_picker(str(USER), "Reasoning", [{"value": "high", "label": "High"}], "sk-r2", chosen,
+                                         metadata={"thread_id": thread})
+    ambiguous = _tap("cp:0", inline_message_id="BAAAg-ambiguous")
+    await adapter._handle_callback_query(ambiguous, MagicMock())
+    ambiguous.callback_query.answer.assert_awaited()
+    chosen.assert_not_awaited()

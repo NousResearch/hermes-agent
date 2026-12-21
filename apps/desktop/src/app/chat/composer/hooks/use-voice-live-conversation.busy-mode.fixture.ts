@@ -44,12 +44,66 @@ export const geminiLiveMock = () => ({
   }
 })
 
+/** GPT-Live's transport, with its real reading queue (voice-live-commentary.ts): what reached the
+ *  voice, in order, and `voice()` for the voice producing output (it started the reading). A test
+ *  file mocks it with
+ *    vi.mock('@/lib/voice-live', async importOriginal => (await import('./use-voice-live-conversation.busy-mode.fixture')).voiceLiveMock(importOriginal))
+ */
+export const gptLive = {
+  sent: [] as [null | string, string][],
+  voice: () => {}
+}
+
+export const voiceLiveMock = async (importOriginal: () => Promise<unknown>) => {
+  const actual = (await importOriginal()) as Record<string, unknown>
+  const { LiveCommentaryQueue } = await import('@/lib/voice-live-commentary')
+
+  return {
+    ...actual,
+    VoiceLiveSession: class {
+      activeDelegationId: null | string = null
+      close = vi.fn()
+      connected = true
+      instruct = vi.fn()
+      progress = vi.fn()
+      sessionId: null | string = null
+      setMuted = vi.fn()
+      think = vi.fn((id: null | string, text: string) => transport.notes.push([id, text]))
+      wrapUp = vi.fn()
+      contextWindow = () => []
+      private readonly commentary: InstanceType<typeof LiveCommentaryQueue>
+
+      constructor(handlers: VoiceLiveHandlers) {
+        transport.handlers.push(handlers)
+        this.commentary = new LiveCommentaryQueue(
+          (id, text) => gptLive.sent.push([id, text]),
+          () => false,
+          (ids, id, text) => handlers.onSpeechUnheard?.(ids, id, text),
+          ids => handlers.onSpeechHeard?.(ids)
+        )
+        gptLive.voice = () => this.commentary.voiceHeard()
+      }
+
+      speak = (id: null | string, text: string) => {
+        transport.speak.push([id, text])
+
+        return this.commentary.say(id, text)
+      }
+
+      dropQueuedSpeech = (ids?: readonly number[]) => (ids ? this.commentary.drop(ids) : this.commentary.clear())
+
+      async start(): Promise<void> {}
+    }
+  }
+}
+
 /** Per-test reset of the transport, unmounting each hook. */
 export function useTransportReset() {
   beforeEach(() => {
     transport.handlers.length = 0
     transport.speak.length = 0
     transport.notes.length = 0
+    gptLive.sent.length = 0
   })
   afterEach(cleanup)
 }
@@ -72,6 +126,7 @@ export function useAdmissionChatSetup() {
 export async function admissionChat({
   busyInputMode = 'queue' as 'queue' | 'steer',
   held = [] as string[],
+  mode = 'gemini-live' as 'gemini-live' | 'gpt-live',
   numbered = false,
   onSteer = undefined as undefined | ((text: string, mode?: 'interrupt' | 'steer') => Promise<boolean>),
   refuse = [] as string[],
@@ -127,7 +182,7 @@ export async function admissionChat({
           chat.spoken = inTurnWindow(chat.messages, turn).findLast(message => message.role === 'assistant')?.id ?? chat.spoken
         },
         enabled: true,
-        mode: 'gemini-live',
+        mode,
         onInterrupt,
         onSteer,
         onSubmit,

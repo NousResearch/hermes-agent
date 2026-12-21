@@ -1549,8 +1549,11 @@ export function useVoiceLiveConversation({
       // Stop ends the reply where it is: nothing of it not yet heard is said, or retried, after it.
       const stopped = Boolean(pending?.stopped)
 
-      if (stopped && handOffs.dropUnheard()) {
-        session.dropQueuedSpeech?.()
+      // Only its own hand-offs: a finished earlier reply's sentence still queued is said as on main.
+      const unheard = stopped ? handOffs.dropUnheard() : []
+
+      if (unheard.length > 0) {
+        session.dropQueuedSpeech?.(unheard)
       }
 
       const response = corrections.speakable(pending, {

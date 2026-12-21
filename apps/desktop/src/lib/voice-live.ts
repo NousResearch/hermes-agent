@@ -221,8 +221,10 @@ export interface VoiceLiveTransport {
   instruct(content: string): void
   setMuted(muted: boolean): void
   close(): void
-  /** The request was replaced: drop whatever of its reply is still waiting to be said. */
-  dropQueuedSpeech?(): void
+  /** The request was replaced: drop whatever of its reply is still waiting to be said. With `ids`
+   *  (a stopped reply's own hand-offs, as `speak` returned them) only those go: another reply's
+   *  queued speech is kept. */
+  dropQueuedSpeech?(ids?: readonly number[]): void
   /** The recent transcript window, newest last (re-read after a bare stop phrase settles). */
   contextWindow(): LiveTranscriptFragment[]
   /** Every word the user said is already in `contextWindow()` when a delegation arrives: the
@@ -1008,7 +1010,13 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     return this.commentary.say(delegationId, content)
   }
 
-  dropQueuedSpeech(): void {
+  dropQueuedSpeech(ids?: readonly number[]): void {
+    if (ids) {
+      this.commentary.drop(ids)
+
+      return
+    }
+
     this.utterances.releaseAsides()
     this.commentary.clear()
   }

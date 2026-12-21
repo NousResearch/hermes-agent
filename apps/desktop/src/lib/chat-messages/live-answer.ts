@@ -24,12 +24,54 @@ export interface UnspokenAnswer {
 // here (the reply's own hold keeps the newest one), only an unfinished tail is.
 const SEALED_RE = new RegExp(`[${SENTENCE_END_CHARS}]["'”’)\\]]*(?:\\s+(?=\\S)|\\s*$)|\\n{2,}(?=\\S)`, 'g')
 
-/** Where the text's last sealed sentence ends, and how many sealed sentences it holds. */
+/** Reads `text` forward: whether an index (each one at or after the last asked) lies inside an
+ *  inline code span, a code fence or a markdown link (its text or its target), open or closed. The
+ *  speech sanitizer rewrites those whole (a span loses its backticks, a link its target), so a cut
+ *  inside one hands over words the finished answer does not speak that way: it says them again. */
+function spanReader(text: string): (index: number) => boolean {
+  let at = 0
+  let code = 0 // the length of the backtick run that opened the code in force (0: none)
+  let link: 'target' | 'text' | null = null
+
+  return index => {
+    while (at < index) {
+      const char = text[at]
+      let run = 1
+
+      while (char === '`' && text[at + run] === '`') {
+        run += 1
+      }
+
+      if (char === '`') {
+        code = code === 0 ? run : code === run ? 0 : code
+      } else if (code === 0 && char === '[') {
+        link = 'text'
+      } else if (code === 0 && char === ']' && link === 'text') {
+        link = text[at + 1] === '(' ? 'target' : null
+      } else if ((char === ')' && link === 'target') || (char === '\n' && text[at + 1] === '\n')) {
+        link = null
+      }
+
+      at += run
+    }
+
+    return code !== 0 || link !== null
+  }
+}
+
+/** Where the text's last sealed sentence ends, and how many sealed sentences it holds. A sentence
+ *  end inside a code span or a link is no cut (`spanReader`): what is handed over before the turn
+ *  ends is always the start of what its finished answer speaks. */
 function sealed(text: string): { count: number; end: number } {
+  const inSpan = spanReader(text)
   let count = 0
   let end = 0
 
   for (const match of text.matchAll(SEALED_RE)) {
+    if (inSpan(match.index)) {
+      continue
+    }
+
     count += 1
     end = match.index + match[0].length
   }

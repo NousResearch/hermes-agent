@@ -79,6 +79,11 @@ export class LiveCommentaryQueue {
     this.queue.splice(0, this.queue.length, ...this.queue.filter(item => item.delegationId === delegationId))
   }
 
+  /** These hand-offs are not said (a stopped reply's): what is queued for any other stays. */
+  drop(ids: readonly number[]): void {
+    this.queue.splice(0, this.queue.length, ...this.queue.filter(item => !ids.includes(item.id)))
+  }
+
   /** The request changed: discard the rest of the old reading. */
   clear(): void {
     this.queue.length = 0

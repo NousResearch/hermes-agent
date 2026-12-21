@@ -38,7 +38,8 @@ from tools.mcp.schema import (
     _truncate_mcp_text_result)
 from tools.mcp.errors import (
     _TOOL_CALL_REJECTIONS, _TOOL_CALL_STATUSES, _auth_error_detail, _http_rejection_detail, _is_auth_error,
-    _is_session_expired_error, _is_ts_session_gate_error, _mcp_call_failed_message)
+    _is_session_expired_error, _is_ts_session_gate_error, _iter_exception_nodes, _mcp_call_failed_message,
+    _optional_types)
 from tools.mcp.errors import liveness_for
 from tools.mcp.policy import (
     RetrySafety,
@@ -86,6 +87,12 @@ _STDIO_DIED_AGAIN_MSG = (
 _STDIO_OUTCOME_UNCERTAIN_MSG = (
     "MCP server '{s}' lost its stdio subprocess after the tool call began. The operation may have completed, so "
     "Hermes did not replay it. Do NOT retry automatically; inspect the external state first.")
+_LOST_RESPONSE_OUTCOME_UNCERTAIN_MSG = (
+    "This write-capable call to MCP server '{s}' was sent, but its answer was lost or did not arrive before the "
+    "timeout, so the outcome is UNKNOWN — the operation may or may not have taken effect server-side. It was NOT "
+    "automatically retried to avoid a duplicate side effect. Verify whether the operation took effect (e.g. with "
+    "a read-only tool) before re-invoking it.")
+
 _SESSION_OUTCOME_UNCERTAIN_MSG = (
     "The MCP transport session to '{s}' expired while this write-capable call was in flight, so the outcome is "
     "UNKNOWN — the operation may or may not have taken effect server-side. It was NOT automatically retried to "
@@ -143,6 +150,34 @@ def _lookup_reconnectable_server(server_name: str, require_loop: bool = False):
         srv = _store.servers.get(_resolve_server_key(server_name))
     ok = srv is not None and hasattr(srv, "_reconnect_event") and (_mcp_loop_running() or not require_loop)
     return srv if ok else None
+
+
+# mcp_types.CONNECTION_CLOSED: the code the SDK gives a request whose stream ended without an answer
+# (a literal, like errors._TS_SESSION_GATE_CODE, so this module does not import the optional SDK).
+_CONNECTION_CLOSED = -32000
+
+
+def _lost_in_flight(exc: BaseException, rejection: Optional[dict]) -> bool:
+    """The request went out and no answer came back: the SDK's synthesized ``CONNECTION_CLOSED``
+    (a stream that ended without a response) with no HTTP response recorded for it, or a transport
+    error from the stream itself. A recorded HTTP status (even with the same -32000 code, as the TS
+    session gate's 400) is the server's answer, and a failed connect never sent the request."""
+    if rejection is not None or _never_reached_server(exc):
+        return False
+    in_flight_types = tuple(
+        t for mod in ("httpx2", "httpx")
+        for t in _optional_types(mod, "ReadError", "WriteError", "RemoteProtocolError", "ReadTimeout"))
+    return any(
+        getattr(getattr(node, "error", None), "code", None) == _CONNECTION_CLOSED
+        or (in_flight_types and isinstance(node, in_flight_types))
+        for node in _iter_exception_nodes(exc)) or _is_session_expired_error(exc)
+
+
+def _timed_out_after_dispatch(exc: BaseException, rejection: Optional[dict], dispatched: bool) -> bool:
+    """The MCP loop's own ``TimeoutError`` (``runtime._run_on_mcp_loop``) once the request was sent: the
+    server may still be running it. Before dispatch (queued on the session or the RPC lock) the request
+    never went out, and a recorded HTTP status is the server's answer."""
+    return dispatched and rejection is None and isinstance(exc, TimeoutError)
 
 
 def _retry_once(server_name: str, retry_call, op_description: str, what: str):
@@ -396,7 +431,8 @@ def _run_admitted(server_name: str, server: Any, call, tool_timeout: float):
 
 def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float, recoverers,
               on_final_failure: Callable[[BaseException], None], record_outcome: bool = False,
-              rejections: Optional[dict] = None) -> str:
+              rejections: Optional[dict] = None, call_may_have_side_effects: bool = False,
+              dispatched: Callable[[], bool] = lambda: False) -> str:
     """Mark the call started on *server* (doubles may lack ``mark_tool_call``), run coroutine function *call*
     on the MCP loop and, on failure, walk ``recoverers`` (``(server_name, exc, retry_call, op) -> Optional[str]``,
     None = not its kind; order matters). Unrecovered exceptions go through ``on_final_failure`` and become the
@@ -419,6 +455,12 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
                 return recovered
         on_final_failure(exc)
         rejection = next(reversed(rejections.values()), None) if rejections else None
+        if call_may_have_side_effects and (
+                _lost_in_flight(exc, rejection) or _timed_out_after_dispatch(exc, rejection, dispatched())):
+            # The write went out and its answer was lost or never came in time: the outcome is unknown,
+            # so say so (as for a session expiry on a write) instead of a plain failure inviting a replay.
+            return tool_error(_LOST_RESPONSE_OUTCOME_UNCERTAIN_MSG.format(s=server_name),
+                              outcome_uncertain=True, server=server_name)
         return tool_error(_mcp_call_failed_message(exc, rejection))
 
 
@@ -804,7 +846,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             text = _dispatch(
                 server_name, server, op, _call, tool_timeout,
                 (_handle_stdio_child_exited_and_retry, auth, session_expired),
-                _on_failure, record_outcome=True, rejections=rejections)
+                _on_failure, record_outcome=True, rejections=rejections, call_may_have_side_effects=not read_only,
+                dispatched=lambda: reached_server)
         finally:
             if not reached_server:
                 for charge in booked:

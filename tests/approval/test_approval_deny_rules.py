@@ -13,6 +13,8 @@ import pytest
 from approval import gate as mod
 from approval import floors as approval_floors
 from approval import context as approval_context
+from tests.approval.broken_config_shapes import MAY_DECLARE, STOCK, assert_valid_prefix
+from tests.approval.broken_config_shapes import TYPO as SHAPES_TYPO
 
 @pytest.fixture
 def deny_config(monkeypatch):
@@ -456,6 +458,23 @@ class TestDenyRulesSurviveUnreadableConfig:
         config_file.write_text(text + self.TYPO, encoding="utf-8")
         for result in self._verdict("ls -la"):
             assert result["approved"] is False and result["user_deny"] is True
+
+    @pytest.mark.parametrize("prefix", MAY_DECLARE.values(), ids=MAY_DECLARE.keys())
+    def test_unparseable_config_whose_valid_prefix_declares_tool_rules_blocks(self, config_file, prefix):
+        """#173731 Astra (e0e6f4d) and Opus 2c: a prefix that loads as ``approvals.tools`` blocks both
+        terminal guards once a typo breaks the file, whatever block-scalar or comment look-alike follows an
+        unclosed quote or flow collection, or however a compact sequence indents its block scalar."""
+        assert_valid_prefix(prefix, declares=True)
+        config_file.write_text(prefix + SHAPES_TYPO, encoding="utf-8")
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is False and result["user_deny"] is True
+
+    @pytest.mark.parametrize("prefix", STOCK.values(), ids=STOCK.keys())
+    def test_unparseable_config_with_stock_block_text_stays_usable(self, config_file, prefix):
+        assert_valid_prefix(prefix, declares=False)
+        config_file.write_text(prefix + SHAPES_TYPO, encoding="utf-8")
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is True
 
     def test_unparseable_config_with_a_full_stock_layout_stays_usable(self, config_file):
         config_file.write_text(

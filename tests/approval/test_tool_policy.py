@@ -17,6 +17,7 @@ from approval import tool_policy
 from hermes_cli.config_store import ConfigStore
 from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
 from tools import calls
+from tests.approval.broken_config_shapes import MAY_DECLARE, STOCK, TYPO, assert_valid_prefix
 from tools.registry import registry
 
 _TOOL = "zz_policy_probe"
@@ -286,6 +287,25 @@ def test_broken_config_fails_closed_only_when_it_could_declare_a_tool_policy(pro
         assert payload == {"ok": True} and len(probe) == 1
     else:
         assert "could not be evaluated" in payload["error"] and probe == []
+
+
+@pytest.mark.parametrize(("prefix", "declares"), [
+    *((pytest.param(text, True, id=name)) for name, text in MAY_DECLARE.items()),
+    *((pytest.param(text, False, id=name)) for name, text in STOCK.items()),
+])
+def test_broken_config_whose_valid_prefix_declares_a_tool_policy_blocks_dispatch(probe, monkeypatch, prefix, declares):
+    """#173731 Astra (e0e6f4d) and Opus 2c: a prefix that loads as ``approvals.tools`` blocks every tool once
+    a typo breaks the file (no comment, block-scalar or compact-sequence look-alike clears it), while
+    ordinary block text and an MCP server's ``tools`` keep running."""
+    assert_valid_prefix(prefix, declares=declares)
+    assert not Path(os.environ["HERMES_HOME"], "backups").exists()  # no last-known-good copy
+    Path(os.environ["HERMES_HOME"], "config.yaml").write_text(prefix + TYPO, encoding="utf-8")
+    _human(monkeypatch, [])
+    payload = json.loads(calls.handle_function_call(_TOOL, {"to": "alice"}))
+    if declares:
+        assert "could not be evaluated" in payload["error"] and probe == []
+    else:
+        assert payload == {"ok": True} and len(probe) == 1
 
 
 def test_subagent_auto_approve_cannot_answer_an_ask_rule(probe, monkeypatch):

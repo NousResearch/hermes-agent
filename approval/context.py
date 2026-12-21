@@ -408,7 +408,8 @@ _STRAY_QUOTE_RE = re.compile(r"""(?<![^\s\[{,:])["']""")
 _COMMENT_RE = re.compile(r"(?:^|(?<=\s))#.*")
 # An anchor, which lets an alias or merge key elsewhere graft this content under ``approvals``.
 _ANCHOR_RE = re.compile(r"(?<![^\s\[{,:])&[^\s\[\]{},&]")
-_BLOCK_SCALAR_RE = re.compile(r"(?:^\s*(?:-\s+)?|:\s+)[|>][-+0-9]*\s*$")
+# A ``|`` / ``>`` block-scalar header with no explicit indentation digit (whose text cannot be placed).
+_BLOCK_SCALAR_RE = re.compile(r"(?:^\s*(?:-\s+)?|:\s+)[|>][-+]?\s*$")
 
 
 def _may_declare_tool_rules(text: str) -> bool:
@@ -417,9 +418,12 @@ def _may_declare_tool_rules(text: str) -> bool:
     Search, ``mcp_servers:`` for an MCP server's list); comment lines and block-scalar text are no keys.
     Anything the line view cannot settle counts: a key split from its colon (``? tools`` / ``:``), a
     top-level key that is not a plain name (escaped ``"appr\\x6fvals"``, tagged, explicit ``?``, a root
-    indented under nothing), a name containing ``approvals``, and every line after a tab indent, an open
-    flow collection or an unclosed quote; an anchor anywhere counts every hit. Never true without a hit,
-    so it only narrows what the ``tools`` key alone blocked. One pass over the lines."""
+    indented under nothing), a name containing ``approvals``, and every
+    hit after a tab indent, an open flow collection or an unclosed quote, where the scan stops (so no later
+    line reads as a comment or a block scalar); an anchor anywhere counts every hit. A block scalar's text
+    is the lines indented at least as far as its first line, which must sit deeper than the header's key
+    (``- key: |`` included). Never true without a hit, so it only narrows what the ``tools`` key alone
+    blocked. One pass over the lines."""
     text = _LINE_BREAK_RE.sub("\n", text)
     hits = list(_TOOLS_KEY_RE.finditer(text))
     if not hits:
@@ -431,41 +435,46 @@ def _may_declare_tool_rules(text: str) -> bool:
         line_no += text.count("\n", pos, hit.start())
         pos = hit.start()
         hit_lines.add(line_no)
-    uncertain = False
+    last_hit = line_no
     top_key: str | None = None
-    scalar_indent: int | None = None
-    anchored = False
+    scalar_key: int | None = None  # a block scalar's header: its text sits deeper than this column
+    scalar_text: int | None = None  # ...and as deep as its first line
     for index, line in enumerate(text.split("\n")):
         body = line.lstrip(" ")
         indent = len(line) - len(body)
-        if scalar_indent is not None:
-            if not body.strip() or indent > scalar_indent:
+        if scalar_key is not None:
+            if not body.strip():
+                continue
+            if scalar_text is None and indent > scalar_key:
+                scalar_text = indent
+            if scalar_text is not None and indent >= scalar_text:
                 continue  # block-scalar text: a string, never a key
-            scalar_indent = None
+            scalar_key = scalar_text = None
         if not body.strip() or body[0] == "#":
             continue
         if body[0].isspace():
-            uncertain = True  # a tab (or other) indent: the nesting is unknown from here on
-        if indent == 0 and not uncertain:
+            return last_hit >= index  # a tab (or other) indent: the nesting is unknown from here on
+        if indent == 0:
             key = _TOP_KEY_RE.match(line)
             top_key = key.group(2).lower() if key else None
-        if index in hit_lines and (uncertain or top_key is None or "approvals" in top_key):
+        if index in hit_lines and (top_key is None or "approvals" in top_key):
             return True
         bare = _QUOTED_SCALAR_RE.sub('""', line)
         if _STRAY_QUOTE_RE.search(_COMMENT_RE.sub("", bare.replace('""', ""))):
-            uncertain = True  # a quoted scalar continues on later lines
+            return last_hit > index  # a quoted scalar continues on later lines
         bare = _COMMENT_RE.sub("", bare)
-        anchored = anchored or _ANCHOR_RE.search(bare) is not None
+        if _ANCHOR_RE.search(bare):
+            return True
         depth = 0
         for ch in bare:
             depth += (ch in "[{") - (ch in "]}")
             if depth < 0:
                 break
         if depth:
-            uncertain = True  # a flow collection spans lines
+            return last_hit > index  # a flow collection spans lines
         if _BLOCK_SCALAR_RE.search(bare):
-            scalar_indent = indent
-    return anchored
+            scalar_key = len(line) - len(line.lstrip(" -"))  # the key's column, past any ``- `` entries
+    return False
 
 
 def _deny_rules_unverifiable(config) -> bool:

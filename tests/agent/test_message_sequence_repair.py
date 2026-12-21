@@ -137,6 +137,40 @@ def test_repair_plain_user_then_marker_stays_addressable():
     assert 12135 in (survivor.get("_absorbed_row_ids") or [])
 
 
+@pytest.mark.parametrize("notice_first", [True, False], ids=["notice_then_human", "human_then_notice"])
+def test_repair_never_merges_a_plugin_notice_with_a_human_row(notice_first):
+    """A plugin notice's hidden row is machinery: welding it with a neighbouring human row would
+    drop its marker (or leak its text into the human row), so both orders stay two untouched rows
+    (the request-only sanitizer joins the copies for the provider)."""
+    from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
+
+    notice = {"role": "user", "content": "[plugin] your run stopped", "display_kind": "hidden",
+              "display_metadata": {PLUGIN_NOTICE_METADATA_KEY: True}, "_row_id": 7}
+    human = {"role": "user", "content": "what happened?", "_row_id": 8}
+    rows = [notice, human] if notice_first else [human, notice]
+    before = [dict(row) for row in rows]
+    messages = [{"role": "assistant", "content": "reply"}, *rows]
+
+    repairs = AIAgent._repair_message_sequence(_bare_agent(), messages)
+
+    assert repairs == 0
+    assert messages[1:] == before
+    assert [m is r for m, r in zip(messages[1:], rows)] == [True, True]
+
+
+def test_repair_still_merges_an_unmarked_hidden_row():
+    """``hidden`` alone also types a person's widget send, so only the plugin marker keeps a row apart."""
+    messages = [
+        {"role": "user", "content": "widget intent", "display_kind": "hidden"},
+        {"role": "user", "content": "and a question"},
+    ]
+
+    repairs = AIAgent._repair_message_sequence(_bare_agent(), messages)
+
+    assert repairs == 1
+    assert len(messages) == 1
+
+
 def test_repair_does_not_rewind_ongoing_dialog_tool_pair():
     """assistant(tool_calls) + tool + user is a VALID pattern (user redirect
     before the model gets its continuation turn). Repair must not touch it —

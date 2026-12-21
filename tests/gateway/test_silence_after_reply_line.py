@@ -22,6 +22,7 @@ from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.response_filters import INTERNAL_NOTIFICATION_DISPLAY_KIND
 from gateway.session import SessionSource
+from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
 from tests.gateway.test_run_progress_topics import _ACTIVE_ADAPTER, ProgressCaptureAdapter, _make_runner
 
 
@@ -81,7 +82,11 @@ async def _run(monkeypatch, tmp_path, *, queued_reply_expected=None, queued=Fals
     ({}, True),  # unknown addressing on a human turn: the marker would warn
     ({"reply_expected": False}, False),
     ({"reply_expected": True, "persist_user_display_kind": INTERNAL_NOTIFICATION_DISPLAY_KIND}, False),
-], ids=["addressed", "unknown", "not-addressed", "machinery"])
+    ({"reply_expected": True, "persist_user_display_kind": "hidden",
+      "persist_user_display_metadata": {PLUGIN_NOTICE_METADATA_KEY: True}}, False),
+    # ``hidden`` alone also types a person's widget send: its marker would warn.
+    ({"reply_expected": True, "persist_user_display_kind": "hidden"}, True),
+], ids=["addressed", "unknown", "not-addressed", "machinery", "plugin-notice", "hidden-widget-send"])
 async def test_flag_follows_the_turns_silence_verdict(monkeypatch, tmp_path, turn_kwargs, expected):
     seen = await _run(monkeypatch, tmp_path, **turn_kwargs)
 

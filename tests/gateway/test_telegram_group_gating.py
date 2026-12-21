@@ -1347,7 +1347,7 @@ async def test_photo_batch_addressed_to_the_bot_keeps_the_silence_notice():
     runner._deliver_queued_first_response = AsyncMock()
     turn_ctx = SimpleNamespace(
         session_key="album", stream_consumer_holder=[None], mute_notification_reply=False,
-        persist_user_display_kind=None, reply_expected=False,
+        persist_user_display_kind=None, persist_user_display_metadata=None, reply_expected=False,
         source=pending["album"].source, _status_thread_metadata=None,
         event_message_id=None, inbound_message_id=None, run_generation=1,
     )

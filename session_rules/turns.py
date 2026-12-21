@@ -16,6 +16,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
+from session_rules.machinery_kind import is_plugin_notice
 from session_rules.recovery import (
     PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
 )
@@ -1627,6 +1628,12 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
             # A /steer row that ended the previous run is already persisted; merging the next
             # prompt into it would rewrite it in place and re-break replay parity.
             and prev.get("display_kind") != STEER_DISPLAY_KIND
+            # A plugin notice stays its own row on either side: merged into a human row it loses the
+            # marker that makes an empty reply quiet (and its text could reach a visible stored row);
+            # absorbing a human row would reclassify the notice. The request-only sanitizer joins the
+            # adjacent copies for the provider.
+            and not is_plugin_notice(prev.get("display_kind"), prev.get("display_metadata"))
+            and not is_plugin_notice(msg.get("display_kind"), msg.get("display_metadata"))
             # Plain-text only, and never a passive (``observed``) row into an addressed turn: the merged
             # row keeps observed=True, so replay would fold the addressed text into the group context.
             and _plain_text(prev.get("content", "")) and _plain_text(msg.get("content", ""))

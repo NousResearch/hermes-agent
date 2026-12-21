@@ -22,6 +22,7 @@ from agent.iteration_budget import IterationBudget
 from agent.wire_projection import project_tool_calls
 from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
+from session_rules.machinery_kind import effective_machinery_kind
 from session_rules.turns import (
     PRE_LLM_BLOCK_WITHHELD_PROMPT, VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text, message_uid_or_none,
     stamp_message_uid,
@@ -1409,9 +1410,11 @@ def build_turn_context(
         record_data_use(data_use_requirement(recovered_history))  # the turn's floor was seeded from the stale history
     # After recovery, so the bot-to-bot chain is keyed by the session id this turn's sends use.
     from agent.bot_chain import on_turn_start as _bot_chain_turn_start
-    _bot_chain_turn_start(agent, turn_author, persist_user_display_kind, persist_user_message or user_message)
+    # The persisted kind stays as stored; machinery decisions read the kind this turn's row classifies as.
+    machinery_kind = effective_machinery_kind(persist_user_display_kind, persist_user_display_metadata)
+    _bot_chain_turn_start(agent, turn_author, machinery_kind, persist_user_message or user_message)
     # Set every turn so a cached agent never carries a wake turn's kind into the human turn after it.
-    agent._turn_display_kind = persist_user_display_kind
+    agent._turn_display_kind = machinery_kind
 
     # Tag log records on this thread with the session ID for ``hermes logs``; bind the
     # skill write-origin ContextVar; restore the primary runtime after a fallback turn.

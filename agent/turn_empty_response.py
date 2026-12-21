@@ -21,6 +21,7 @@ from agent.message_sanitization import _sanitize_surrogates
 from agent.turn_context_compaction import _refund_api_call
 from agent.turn_interrupt_exit import interruptible_backoff_sleep
 from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
+from session_rules.machinery_kind import effective_machinery_kind
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -34,10 +35,15 @@ NOTIFICATION_NO_REPLY_EXIT = "notification_no_reply"
 MACHINERY_NO_REPLY_ROW = "[SILENT]"
 
 
+def _machinery_kind(msg: dict[str, Any]) -> Any:
+    """A user row's kind as machinery classification reads it (a plugin notice's ``hidden`` row included)."""
+    return effective_machinery_kind(msg.get("display_kind"), msg.get("display_metadata"))
+
+
 def _latest_user_display_kind(messages: list[dict[str, Any]]) -> str | None:
     for msg in reversed(messages):
         if isinstance(msg, dict) and msg.get("role") == "user":
-            return msg.get("display_kind")
+            return _machinery_kind(msg)
     return None
 
 
@@ -54,7 +60,7 @@ def _notification_turn_without_tool_round(messages: list[dict[str, Any]]) -> boo
         if msg.get("role") == "tool":
             return False
         if msg.get("role") == "user":
-            return msg.get("display_kind") in MACHINERY_DISPLAY_KINDS
+            return _machinery_kind(msg) in MACHINERY_DISPLAY_KINDS
     return False
 
 

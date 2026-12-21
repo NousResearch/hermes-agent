@@ -163,3 +163,54 @@ def test_a_disabled_guard_turns_the_bot_mode_rules_off(bot_chain, monkeypatch):
               message=f"{NO_REPLY_MARKER} hi")
         refusal, envelope, notify_only = _send(bot_chain, beta, "bot:alpha", "same")
         assert (refusal, envelope, notify_only) == (None, {}, False)
+
+
+@pytest.fixture
+def answering_agent(monkeypatch):
+    """A real ``AIAgent`` whose provider answers every call with ``ok``."""
+    from unittest.mock import MagicMock, patch
+
+    from run_agent import AIAgent
+
+    with (
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
+        patch("agent.process_bootstrap.OpenAI"),
+    ):
+        agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1", model="test/model",
+                        quiet_mode=True, skip_context_files=True, skip_memory=True)
+    message = SimpleNamespace(content="ok", tool_calls=None, reasoning=None, reasoning_content=None,
+                              reasoning_details=None)
+    response = SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")],
+                               model="test/model", usage=None)
+    agent.client = MagicMock()
+    agent.client.chat.completions.create.side_effect = lambda **_kwargs: response
+    agent._cached_system_prompt = "You are helpful."
+    agent._use_prompt_caching = False
+    agent.compression_enabled = False
+    agent.save_trajectories = False
+    for name in ("_persist_session", "_save_trajectory", "_cleanup_task_resources"):
+        monkeypatch.setattr(agent, name, MagicMock())
+    return agent
+
+
+def _hop_of_next_send(bot_chain, agent):
+    return _send(bot_chain, agent, "bot:delta", "second")[1].get("hops", 1)
+
+
+@pytest.mark.parametrize("marked, continues", [(True, True), (False, False)], ids=["plugin-notice", "widget-send"])
+def test_a_marked_hidden_notice_continues_the_chain_and_an_unmarked_one_is_a_person(
+        bot_chain, answering_agent, marked, continues):
+    """A plugin's ``hidden`` notice is a wake like an ``internal_notification`` one (it carries the answer, one
+    more hop); the same ``hidden`` kind from a person's widget send ends the chain."""
+    from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
+
+    agent = answering_agent
+    _turn(bot_chain, agent, {"id": "bot:alpha", "name": "alpha", "is_bot": True, "hops": 1})
+    assert _send(bot_chain, agent, "bot:gamma", "first")[1] == {"hops": 2}
+
+    agent.run_conversation(
+        "wake", conversation_history=[], persist_user_display_kind="hidden",
+        persist_user_display_metadata={PLUGIN_NOTICE_METADATA_KEY: True} if marked else None)
+
+    assert _hop_of_next_send(bot_chain, agent) == (4 if continues else 1)

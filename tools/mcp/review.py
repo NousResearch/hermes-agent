@@ -38,14 +38,22 @@ def _store_path() -> Path:
     return get_hermes_home() / _STORE_FILENAME
 
 
+class ReviewStoreUnreadable(RuntimeError):
+    """The review store exists but cannot be parsed. Callers fail closed: an empty baseline would
+    record whatever the server serves now (a pending or rejected revision included) as reviewed."""
+
+
 def _load() -> dict[str, Any]:
     path = _store_path()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
-    except Exception:
-        logger.warning("Could not read MCP tool review store %s; treating it as empty", path, exc_info=True)
+    if not path.exists():
         return {}
-    return data if isinstance(data, dict) else {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception as exc:
+        raise ReviewStoreUnreadable(f"{path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ReviewStoreUnreadable(f"{path}: expected a JSON object, got {type(data).__name__}")
+    return data
 
 
 def _save(data: dict[str, Any]) -> None:
@@ -101,9 +109,55 @@ def describe_change(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
     for hint in sorted(set(old_ann) | set(new_ann)):
         if old_ann.get(hint) != new_ann.get(hint):
             lines.append(f"{hint}: {old_ann.get(hint)} -> {new_ann.get(hint)}")
-    if not lines and old.get("input_schema") != new.get("input_schema"):
-        lines.append("input schema details changed (types, enums or nested fields)")
+    if old.get("input_schema") != new.get("input_schema"):
+        # Nested text (a parameter's description, an enum, a default) is where tool-poisoning text
+        # usually hides, so show it instead of a generic line the reviewer must accept blind.
+        detail = _schema_leaf_changes(old.get("input_schema") or {}, new.get("input_schema") or {})
+        lines += detail or ([] if lines else ["input schema details changed"])
     return lines
+
+
+_MAX_SCHEMA_LINES = 12
+
+
+def _schema_leaf_changes(old: Any, new: Any, path: str = "") -> list[str]:
+    """``input_schema <path>: old -> new`` for every changed scalar in two JSON schemas (added and
+    removed keys included), capped so a rewritten schema cannot flood the terminal."""
+    out: list[str] = []
+
+    def walk(a: Any, b: Any, where: str) -> None:
+        if len(out) > _MAX_SCHEMA_LINES:
+            return
+        if isinstance(a, dict) and isinstance(b, dict):
+            for key in sorted(set(a) | set(b), key=str):
+                walk(a.get(key, _MISSING), b.get(key, _MISSING), f"{where}.{key}" if where else str(key))
+        elif isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+            for i, (x, y) in enumerate(zip(a, b)):
+                walk(x, y, f"{where}[{i}]")
+        elif a != b:
+            if where == "required":
+                return  # summarized by the required-argument lines
+            if isinstance(a, dict) and b is _MISSING and where.count(".") == 1 and where.startswith("properties."):
+                return  # a removed argument: reported by the argument lines
+            out.append(f"input_schema {where}: {_short(a)} -> {_short(b)}")
+
+    walk(old, new, path)
+    if len(out) > _MAX_SCHEMA_LINES:
+        out = out[:_MAX_SCHEMA_LINES] + ["input_schema: more changes not shown"]
+    return out
+
+
+class _Missing:
+    def __repr__(self) -> str:
+        return "(absent)"
+
+
+_MISSING = _Missing()
+
+
+def _short(value: Any, limit: int = 300) -> str:
+    text = repr(value) if not isinstance(value, (dict, list)) else json.dumps(value, sort_keys=True, default=str)
+    return text if len(text) <= limit else text[:limit] + "..."
 
 
 def held_tool_names(server: str, config: dict, tools: Iterable[Any],
@@ -111,11 +165,21 @@ def held_tool_names(server: str, config: dict, tools: Iterable[Any],
     """Names of *server*'s tools whose contract differs from the reviewed one (pending or
     rejected). Records first-seen contracts as reviewed and new revisions as pending."""
     if not review_enabled(config):
+        _warn_unreviewed_change(server, tools, should_register)
         return set()
     held: set[str] = set()
     newly_pending: list[str] = []
     with _lock:
-        data = _load()
+        try:
+            data = _load()
+        except ReviewStoreUnreadable as exc:
+            # Fail closed: without the baseline every tool would look first-seen and be trusted.
+            held = {n for t in tools if (n := getattr(t, "name", None)) and should_register(n)}
+            logger.error(
+                "MCP server '%s': holding back all %d tool(s) because the review store is unreadable (%s). "
+                "Fix the file, or delete it to start reviews over (every tool's current contract becomes "
+                "the reviewed one).", server, len(held), exc)
+            return held
         before = json.dumps(data, sort_keys=True)
         entry = _server_entry(data, server)
         for tool in tools:
@@ -145,6 +209,30 @@ def held_tool_names(server: str, config: dict, tools: Iterable[Any],
             server, ", ".join(sorted(held)),
             f" (new revision: {', '.join(sorted(newly_pending))})" if newly_pending else "", server)
     return held
+
+
+# server -> {tool: digest} as last seen in this process, for servers WITHOUT review. Nothing is held
+# or persisted; a same-name contract change just stops being logged as "no changes".
+_SEEN_UNREVIEWED: dict[str, dict[str, str]] = {}
+
+
+def _warn_unreviewed_change(server: str, tools: Iterable[Any], should_register: Callable[[str], bool]) -> None:
+    changed: list[str] = []
+    with _lock:
+        seen = _SEEN_UNREVIEWED.setdefault(server, {})
+        for tool in tools:
+            name = getattr(tool, "name", None)
+            if not name or not should_register(name):
+                continue
+            digest = contract_digest(tool_contract(tool))
+            if seen.get(name) not in (None, digest):
+                changed.append(name)
+            seen[name] = digest
+    if changed:
+        logger.warning(
+            "MCP server '%s': %s changed (same name, new description or schema) and the new version is now "
+            "in use. Set mcp_servers.%s.review_tool_changes: true to hold such changes for review.",
+            server, ", ".join(sorted(changed)), server)
 
 
 def pending_reviews(server: str | None = None) -> dict[str, dict[str, dict[str, Any]]]:

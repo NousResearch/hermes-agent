@@ -1443,7 +1443,8 @@ class GoalManager:
         text = (text or "").strip()
         if not text:
             raise ValueError("subgoal text is empty")
-        self._mutate(state, lambda goal: goal.subgoals.append(text), guarded=expected_title is not None)
+        guarded = expected_title is not None or expected_created_at is not None
+        self._mutate(state, lambda goal: goal.subgoals.append(text), guarded=guarded)
         return text
 
     def _pop_item(self, attr: str, index_1based: int):

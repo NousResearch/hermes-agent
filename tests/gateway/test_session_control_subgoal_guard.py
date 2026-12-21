@@ -19,14 +19,16 @@ def test_subgoal_add_carries_the_goal_title_and_a_replaced_goal_refuses_it(herme
     assert manager.state.subgoals == ["For this goal"]
 
 
-def test_subgoal_add_never_lands_on_a_same_title_goal_set_after_it_was_read(hermes_home):
+@pytest.mark.parametrize("guard", ["expected_title", "expected_created_at"])
+def test_subgoal_add_never_lands_on_a_same_title_goal_set_after_it_was_read(hermes_home, guard):
     """A replacement with the very same text is still another goal: the add is a compare-and-set."""
     stale = GoalManager(session_id="subgoal-cas")
     stale.set("Ship it")
     GoalManager(session_id="subgoal-cas").set("Ship it")  # replaced by another writer, same title
 
     with pytest.raises(RuntimeError, match="Goal changed while saving"):
-        stale.add_subgoal("For the first round", expected_title="Ship it")
+        value = stale.state.created_at if guard == "expected_created_at" else "Ship it"
+        stale.add_subgoal("For the first round", **{guard: value})
     assert GoalManager(session_id="subgoal-cas").state.subgoals == []
 
 

@@ -454,6 +454,13 @@ def test_changed_scope_judges_changed_files_and_reruns_a_guard_whose_code_change
     proc = _check(repo, *only)
     assert proc.returncode == 0 and "2 skipped" in proc.stdout, proc.stdout + proc.stderr
 
+    # A staged file is judged even though `git diff BASE HEAD` (the guard's own diff) is empty.
+    _write(repo, {"pkg/notes.md": "write to " + "/tm" + "p/scratch\n"})
+    _git(repo, "add", "pkg/notes.md")
+    proc = _check(repo, "--staged", "--changed", "--only", "no-tmp", "--base", "HEAD")
+    assert proc.returncode == 1 and "pkg/notes.md" in proc.stdout, proc.stdout + proc.stderr
+    _git(repo, "rm", "-q", "--cached", "pkg/notes.md")
+
     footguns = repo / "scripts/check-windows-footguns.py"
     footguns.write_text(footguns.read_text(encoding="utf-8-sig") + "# edited\n", encoding="utf-8")
     proc = _check(repo, *only)

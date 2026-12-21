@@ -44,9 +44,11 @@ FOOTGUN_ROOTS = (
 _SHIMS_INPUTS = ("hermes_agent/compat/", "scripts/move/generate_shims.py", ".gitattributes", "pyproject.toml")
 
 
-def footgun_py_files(py_files: list[str]) -> list[str]:
+def footgun_py_files(paths: list[str]) -> list[str]:
+    """The changed files the whole-tree footgun scan reads: Python sources (``.py``, ``.pyw``,
+    ``.pyi``) under its roots."""
     prefixes = tuple(current_path(top) + "/" for top in FOOTGUN_ROOTS)
-    return [rel for rel in py_files if rel.startswith(prefixes)]
+    return [rel for rel in paths if rel.startswith(prefixes) and rel.endswith((".py", ".pyw", ".pyi"))]
 
 
 def detached_spawn_py_files(py_files: list[str]) -> list[str]:
@@ -71,10 +73,23 @@ def dotenv_py_files(py_files: list[str]) -> list[str]:
     ]
 
 
-def full_guard_triggers(changed: list[str], py_files: list[str], existing_sorted: list[str]) -> dict[str, bool]:
+def _state_db_allowlisted(root: Path) -> set[str]:
+    """Sources ``scripts/ci/state_db_access_allowlist.tsv`` names: the backend-imports guard checks
+    every entry is still needed, so a change to one re-runs it whole."""
+    try:
+        text = (root / "scripts/ci/state_db_access_allowlist.tsv").read_text(encoding="utf-8-sig")
+    except OSError:
+        return set()
+    rows = (line.split("\t", 1)[0].strip() for line in text.splitlines())
+    return {row for row in rows if row and not row.startswith("#")}
+
+
+def full_guard_triggers(changed: list[str], py_files: list[str], existing_sorted: list[str],
+                        root: Path | None = None) -> dict[str, bool]:
     """Guards whose config/definition/scale changed enough to require their full-repo run."""
     too_many_py = len(py_files) > PATH_ARG_LIMIT
     changed_set = set(changed)
+    allowlisted = _state_db_allowlisted(root) if root is not None else set()
     return {
         "shebangs": len(existing_sorted) > PATH_ARG_LIMIT or "scripts/check_bash_shebangs.py" in changed_set,
         "footguns": too_many_py or "scripts/check-windows-footguns.py" in changed_set,
@@ -97,6 +112,7 @@ def full_guard_triggers(changed: list[str], py_files: list[str], existing_sorted
         or "scripts/check_packaged_imports.py" in changed_set
         or any(Path(p).name == "__init__.py" for p in changed),
         "backend-imports": too_many_py
+        or bool(changed_set & allowlisted)
         or any(
             p.startswith("persistence/")
             or p
@@ -165,8 +181,11 @@ def select_fast_guards(
     return guards
 
 
+RUFF_SUFFIXES = (".py", ".pyi", ".ipynb")
+
+
 def ruff_needs_full(changed: list[str]) -> bool:
-    """Ruff judges each file alone, unless the config or the pinned version (pyproject) moved."""
-    return any(Path(p).name in {"pyproject.toml", "ruff.toml", ".ruff.toml"} for p in changed) or (
-        "scripts/code_health/ruff_runner.py" in changed
-    )
+    """Ruff judges each file alone, unless the config, the pinned version (pyproject) or an ignore
+    file (which decides what its discovery reaches) moved."""
+    names = {"pyproject.toml", "ruff.toml", ".ruff.toml", ".gitignore", ".ignore"}
+    return any(Path(p).name in names for p in changed) or "scripts/code_health/ruff_runner.py" in changed

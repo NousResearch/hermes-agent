@@ -274,11 +274,37 @@ describe('hosted first-reply receipt', () => {
     armed()
     privacy(signal)
     admitted('adm-1')
-    noteHostedFirstReply('adm-1')
+    expect(noteHostedFirstReply('adm-1')).toBe(false)
+    expect(sessionStorage.length).toBe(0)
 
     expect(notice()).toBeUndefined()
     expect(fetchMock).not.toHaveBeenCalled()
   })
+
+  it.each([{ gpc: true }, { dnt: '1' }])('rechecks %o after a notice or early completion', signal => {
+    armed()
+    admitted('first')
+    noteHostedFirstReply('first')
+    expect(notice()).toBeDefined()
+    privacy(signal)
+    expect(answerHostedReceipt(true)).toBe(false)
+    privacy({})
+    armed()
+    noteHostedFirstReply('early')
+    privacy(signal)
+    admitted('early')
+    expect(notice()).toBeUndefined()
+    expect(sessionStorage.length).toBe(0)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['?hermes_launch=1&hermes_launch=0', '?hermes_launch=0#/chat?hermes_launch=1'])(
+    'rejects conflicting flags in %s', query => {
+      at(`${HOSTED}/${query}`)
+      expect(consumeHostedLaunchMarker(T0)).toBe(false)
+      expect(sessionStorage.length).toBe(0)
+    }
+  )
 
   it('expires after 24 hours', () => {
     armed()

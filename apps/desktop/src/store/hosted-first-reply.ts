@@ -178,11 +178,10 @@ export function consumeHostedLaunchMarker(now = Date.now()): boolean {
     }
 
     const { hash, pathname, search } = window.location
-    const marker = new URLSearchParams(search).get(HOSTED_LAUNCH_PARAM)
     const strippedSearch = stripMarker(search)
     const queryAt = hash.indexOf('?')
     const hashQuery = queryAt >= 0 ? hash.slice(queryAt) : ''
-    const hashMarker = new URLSearchParams(hashQuery).get(HOSTED_LAUNCH_PARAM)
+    const markers = [search, hashQuery].flatMap(query => new URLSearchParams(query).getAll(HOSTED_LAUNCH_PARAM))
     const strippedHashQuery = stripMarker(hashQuery)
 
     if (strippedSearch === null && strippedHashQuery === null) {
@@ -192,7 +191,9 @@ export function consumeHostedLaunchMarker(now = Date.now()): boolean {
     const nextHash = strippedHashQuery === null ? hash : `${hash.slice(0, queryAt)}${strippedHashQuery}`
     window.history.replaceState(window.history.state, '', `${pathname}${strippedSearch ?? search}${nextHash}`)
 
-    if (!hostedReceiptDeployed() || (marker !== '1' && hashMarker !== '1') || privacySignalSet()) {
+    if (!hostedReceiptDeployed() || markers.some(value => value !== '1') || privacySignalSet()) {
+      disarm()
+
       return false
     }
 
@@ -273,18 +274,20 @@ function askForPermission(): void {
   })
 }
 
-function qualify(now: number): void {
+function qualify(now: number): boolean {
   if (!hostedWebappTab() || !armed(now)) {
-    return
+    return false
   }
 
   if (privacySignalSet()) {
     disarm()
 
-    return
+    return false
   }
 
   askForPermission()
+
+  return true
 }
 
 /** This renderer's own `prompt.submit` was accepted as `admissionId` (queued or started). */
@@ -327,9 +330,7 @@ export function noteHostedFirstReply(admissionId: string | undefined, now = Date
       return false
     }
 
-    qualify(now)
-
-    return true
+    return qualify(now)
   } catch {
     return false
   }

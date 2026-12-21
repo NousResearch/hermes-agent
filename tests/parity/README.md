@@ -9,7 +9,7 @@ Each fixture is a UTF-8 JSON object under `tests/parity/` consumed directly by a
 
 `storage_wal_quarantine_contract.json` also carries an integer `version` field, currently `1`.
 
-The 37 checked-in fixture families contain 1380 cases; `gateway_prompt_submit_contract.json` and `gateway_ws_rpc_contract.json` use structured contract fields rather than a `cases` array:
+The 38 checked-in fixture families contain 1416 cases; `gateway_prompt_submit_contract.json` and `gateway_ws_rpc_contract.json` use structured contract fields rather than a `cases` array:
 
 | Fixture | Golden test | Covered contract |
 |---|---|---|
@@ -50,6 +50,7 @@ The 37 checked-in fixture families contain 1380 cases; `gateway_prompt_submit_co
 | `turn_policy_retry_guidance_contract.json` | `crates/hermes-agent/tests/parity_golden_turn_policy.rs` | Failed-turn suffix boundaries and exact retry or verify-effects guidance. |
 | `updater_semver_contract.json` | `crates/hermes-ecosystem/tests/parity_golden_updater_semver.rs` | Strict SemVer parsing, single lowercase `v` tag prefix stripping, and numeric component ordering. |
 | `video_and_gui_tools_contract.json` | `crates/hermes-tools/tests/parity_golden_video_tools.rs` | Video input validation, provider video support, `video_analyze` tool contract, `"video"` toolset membership, and explicit GUI/desktop tool classifications across 63 deterministic cases. |
+| `voice_transcripts_contract.json` | `crates/hermes-core/tests/parity_golden_voice_transcripts.rs` | Bounded live-voice window overlap merging, display metadata stripping and batch folding, and budgeted user row transcript formatting across 36 deterministic cases. |
 
 Masking cases contain `input` and `expected` strings. Continuation cases contain `expected` wire strings in contract order.
 

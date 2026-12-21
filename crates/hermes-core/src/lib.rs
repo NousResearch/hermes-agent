@@ -17,6 +17,7 @@ mod subagent_schema;
 pub mod systemd_env;
 pub mod tool_outcomes;
 pub mod types;
+pub mod voice_transcripts;
 pub mod yaml;
 
 pub use config::{
@@ -78,6 +79,12 @@ pub use types::{
     AgentEvent, ApprovalAudience, ApprovalChoice, ImageInput, MAX_IMAGE_BASE64_BYTES,
     MAX_IMAGE_BYTES, MAX_VIDEO_BASE64_BYTES, MAX_VIDEO_BYTES, Message, Role, STEER_DISPLAY_KIND,
     SessionId, SessionMetadata, ThemeName, TokenUsage, ToolCall, VideoInput,
+};
+pub use voice_transcripts::{
+    MAX_VOICE_ENVELOPES, MAX_VOICE_LINES, MAX_VOICE_METADATA_BYTES, MAX_VOICE_METADATA_DEPTH,
+    MAX_VOICE_METADATA_NODES, MAX_VOICE_WINDOW_BYTES, MAX_VOICE_WINDOWS, VOICE_CONTEXT_LIMIT,
+    VOICE_TRANSCRIPT_HEADER, VOICE_TRANSCRIPT_METADATA_KEY, merge_voice_windows,
+    merged_batch_display_metadata, user_row_content, without_voice_transcript,
 };
 pub use yaml::reject_yaml_aliases;
 

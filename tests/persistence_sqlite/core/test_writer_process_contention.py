@@ -135,10 +135,13 @@ def test_failed_restore_preserves_begin_error_and_discards_writer(tmp_path, busy
 
 
 @pytest.mark.parametrize("detach", [False, True])
-def test_queued_writer_rechecks_quarantine_under_mutex(tmp_path, monkeypatch, detach):
+@pytest.mark.parametrize("sibling", [False, True])
+def test_queued_writer_rechecks_quarantine_under_mutex(tmp_path, monkeypatch, detach, sibling):
     from threading import Event
 
     from persistence.sqlite._schema import _enter_fts_fail_open
+    from persistence.sqlite._state.errors import StateDbCorruptError
+    from persistence.sqlite._state.health import mark_storage_corrupt
 
     with closing(StoreHolder(tmp_path / "state.db")) as db, ThreadPoolExecutor(1) as pool:
         checked = Event()
@@ -161,12 +164,12 @@ def test_queued_writer_rechecks_quarantine_under_mutex(tmp_path, monkeypatch, de
             else:
                 pending = pool.submit(db._execute_write, lambda _: None)
             assert checked.wait(5)
-            db._db_corrupt = True
-        if detach:
-            assert pending.result(timeout=5) is False
-        else:
-            with pytest.raises(type(db._corrupt_error())):
-                pending.result(timeout=5)
+            if sibling:
+                mark_storage_corrupt(db.db_path, "database disk image is malformed")
+            else:
+                db._db_corrupt = True
+        with pytest.raises(StateDbCorruptError):
+            pending.result(timeout=5)
         assert "BEGIN IMMEDIATE" not in statements
 
 

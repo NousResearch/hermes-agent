@@ -996,6 +996,12 @@ class StoreHolder:
             self._wal_lock_guard = _lockguard.hold(self.db_path)
         return conn
 
+    def _writer_conn_locked(self) -> sqlite3.Connection:
+        """Recheck this handle and sibling reports after queueing, before reopen or BEGIN."""
+        self._raise_if_db_corrupt(storage=True)
+        self._raise_if_db_replaced()
+        return self._conn if self._conn is not None else self._reopen_after_close_locked(context="write")
+
     def _execute_write(  # health: allow CC -- lock retry, rollback and repair share one deadline
         self, fn: Callable[[sqlite3.Connection], T], patience_s: Optional[float] = None,
     ) -> T:
@@ -1033,8 +1039,7 @@ class StoreHolder:
             attempt = WriteAttempt()
             try:
                 with writer_mutex_until(self._lock, deadline, db=self, site=write_site(fn)):
-                    self._raise_if_db_replaced()
-                    conn = self._conn if self._conn is not None else self._reopen_after_close_locked(context="write")
+                    conn = self._writer_conn_locked()
                     with attempt.transaction(self, conn, deadline):
                         fn_started = True
                         result = fn(conn)
@@ -1045,6 +1050,8 @@ class StoreHolder:
                 if self._write_count % self._FTS_MERGE_EVERY_N_WRITES == 0:
                     _try_incremental_merge_fts(self)
                 return result
+            except StateDbCorruptError:
+                raise
             except WriterMutexTimeout:
                 # No transaction began; preserve local contention attribution and never replay it.
                 raise

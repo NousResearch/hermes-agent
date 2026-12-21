@@ -236,8 +236,6 @@ class WriteAttempt:
     @contextmanager
     def transaction(self, holder, conn: sqlite3.Connection, deadline: float):
         """The caller holds the writer mutex, including during cleanup."""
-        # A previous owner may have quarantined the writer while we queued.
-        holder._raise_if_db_corrupt()
         try:
             self.begin(holder, conn, deadline)
             yield

@@ -23,7 +23,11 @@ turn's own provider leg (request headers sent -> first output byte), measured on
 | `send_headers`, `resp_headers` | httpcore trace on the provider request (`http11.send_request_headers.started`, `receive_response_headers.complete`) |
 | `first_output` | first response chunk that carries model output (not the role-only opener) |
 | `first_delta` | gateway `Turn timing` first visible output |
-| `client_recv` | first `message.delta` frame read by the client |
+| `client_recv` | first `message. The gateway's `Turn timing` record is joined on the session id the client put in its
+`prompt.submit` (each row says `turn_match: session`), because load sessions share the gateway and
+the witness file. Rows recorded without that id fall back to the turn whose `http_send` matches one
+of the body's own provider attempts within 50 ms, and are otherwise left unmatched. They are never
+matched by time order. `first_output` comes from a buffered SSE decoder, shared by both legs.delta` frame read by the client |
 | `client_cb` | classic only: the delta handed to the CLI's stream callback |
 | `screen` | first frame showing a reply `@` below this turn's prompt (tmux `capture-pane` every ~4 ms; Desktop: rAF sampler on the assistant row) |
 | `screen_body` | tmux only: first frame showing the reply body line itself (the classic CLI previews the first tokens in its spinner row before this) |
@@ -51,9 +55,12 @@ in the worktree, see `desktop_driver.py`).
     $PY overhead.py run --run $RUN --surface desktop --label desktop-quiet --n 10
     $PY overhead.py load start --run $RUN --sessions 8    # 8 looping `hermes -z` essays on a cheap model
     ...same three runs with *-loaded labels...
-    $PY overhead.py load stop --run $RUN
+    $PY overhead.py load stop --run $RUN             # (`load status` only reports; `load start` refuses a live batch)
     $PY overhead.py report $RUN/runs/*.jsonl --out $RUN/report.md
     $PY overhead.py gateway stop --run $RUN && $PY overhead.py forget --run $RUN
+
+`python selftest.py` checks the harness's own logic offline (SSE detector, turn matcher, config
+allowlist, `forget`, pid records), with no gateway and no spend.
 
 `--tree <checkout>` points every process at another checkout, for a main-vs-head A/B. `--pane-log`
 keeps every distinct tmux frame up to the reply, so you can see what the user saw. `reassemble`
@@ -68,6 +75,8 @@ rebuilds rows from the witness after a matcher change.
   resolved and comments are dropped. `agent.reasoning_effort` is set to `none` by default
   (`home --reasoning keep` keeps yours). Both legs send whatever Hermes sent, so the comparison holds
   either way, but no reasoning means less provider variance.
+- **Source home.** `auth.json` and `config.yaml` are read from `get_hermes_home()`, so `HERMES_HOME`
+  and profiles are honoured. Below, `~/.hermes` means that home.
 - **Key.** The Portal agent key is read read-only from `~/.hermes/auth.json` into the probe home's
   `.env` (0600) at `home` and at each `gateway start`. Both refuse if the key expires within 30
   minutes. Only non-reversible fingerprints of each copied key are kept (`<run>/key_fingerprints`:
@@ -88,7 +97,9 @@ rebuilds rows from the witness after a matcher change.
   explicitly. Any other checkout is refused, so prepare it yourself (pnpm install, node-pty build,
   bundle) and the harness only reads it.
 - **Processes.** Only processes the harness started are signalled: its own gateway, the load loops,
-  the tmux servers (each on a private `tmux -L` socket) and the Desktop rig.
+  the tmux servers (each on a private `tmux -L` socket) and the Desktop rig. Pid files record each
+  pid with its kernel start time, and nothing is signalled unless both still match. A reused PID, or
+  a bare-pid record from an older run, is never touched.
 
 ## Limits
 

@@ -33,18 +33,51 @@ def _emit(ev, **fields):
         pass
 
 
-def _has_output(chunk: bytes) -> bool:
-    """A streamed chunk carrying model output (text, reasoning or a tool call), not a role-only opener."""
-    if b'"tool_calls":[{' in chunk:
-        return True
-    for marker in (b'"content":"', b'"reasoning":"', b'"reasoning_content":"', b'"text":"', b'"thinking":"',
-                   b'"delta":"'):
-        i = chunk.find(marker)
-        while i >= 0:  # a role-only opener carries ``"content":""``: look past it in the same read
-            if chunk[i + len(marker):i + len(marker) + 1] not in (b'"', b''):
+class OutputDetector:
+    """Buffered SSE decoder for one streamed response: ``feed(raw read) -> bool`` is True once a complete
+    ``data:`` event carries model output (text, reasoning or a tool call), never for the role-only opener.
+    Events are parsed as JSON, so whitespace and event boundaries split across reads don't matter."""
+
+    def __init__(self):
+        self.buf = b""
+        self.seen = False
+
+    def feed(self, chunk: bytes) -> bool:
+        if self.seen:
+            return True
+        self.buf += chunk
+        *lines, self.buf = self.buf.split(b"\n")
+        for line in lines:
+            line = line.strip()
+            if line.startswith(b"data:") and _event_has_output(line[5:].strip()):
+                self.seen = True
+                self.buf = b""
                 return True
-            i = chunk.find(marker, i + 1)
-    return False
+        return False
+
+
+def _event_has_output(data: bytes) -> bool:
+    if not data or data == b"[DONE]":
+        return False
+    try:
+        ev = json.loads(data)
+    except ValueError:
+        return False
+    if not isinstance(ev, dict):
+        return False
+    for choice in ev.get("choices") or []:  # chat completions
+        delta = (choice or {}).get("delta") or {}
+        if delta.get("tool_calls") or any(delta.get(k) for k in ("content", "reasoning", "reasoning_content")):
+            return True
+    delta = ev.get("delta")  # Anthropic messages / Responses API shapes
+    if isinstance(delta, dict) and any(delta.get(k) for k in ("text", "thinking", "partial_json")):
+        return True
+    return isinstance(delta, str) and bool(delta)
+
+
+def _has_output(chunk: bytes) -> bool:
+    """One-shot form of ``OutputDetector`` for a single complete buffer."""
+    return OutputDetector().feed(chunk if chunk.endswith(b"\n") else chunk + b"\n")
 
 
 def _patch_httpx(mod):
@@ -94,12 +127,13 @@ def _patch_httpx(mod):
         class _Stream(mod.SyncByteStream if hasattr(mod, "SyncByteStream") else object):
             def __iter__(self_):
                 first = out = None
+                detector = OutputDetector()
                 try:
                     for chunk in stream:
                         now = time.time()
                         if first is None:
                             first = now
-                        if out is None and _has_output(chunk):
+                        if out is None and detector.feed(chunk):
                             out = now
                             _emit("http.call", **rec, trace=trace, first_chunk=first, first_output=out)
                         yield chunk
@@ -143,7 +177,7 @@ def _patch_client(mod):
     async def rpc(self, method, *a, **k):
         if method == "prompt.submit":
             state["armed"] = True
-            _emit("cli.submit")
+            _emit("cli.submit", session=k.get("session_id"))
         return await orig_rpc(self, method, *a, **k)
 
     async def _deliver(self, frame, size):

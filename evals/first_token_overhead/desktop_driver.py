@@ -66,6 +66,7 @@ INSTRUMENT = r"""
       const t = now();
       const r = origSend.call(this, data);
       S.submit = t; S.submitUrl = this.url.replace(/\?.*$/, ''); S.armed = true;
+      try { S.sid = JSON.parse(data).params.session_id || null; } catch (e) { S.sid = null; }
       return r;
     }
     return origSend.call(this, data);
@@ -339,7 +340,7 @@ class Rig:
         base = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(p["home"])}
         # Short private dir (0700) directly under the scratch root: sockets must fit sockaddr_un (108 bytes).
         # Chromium's SingletonSocket and the VNC socket live here; removed at teardown.
-        self.short_tmp = Path(os.path.expanduser(f"~/.hermes/cache/scratch/fto-{os.getpid()}"))
+        self.short_tmp = overhead.source_home() / "cache" / "scratch" / f"fto-{os.getpid()}"
         self.short_tmp.mkdir(mode=0o700, exist_ok=True)
         os.chmod(self.short_tmp, 0o700)
         overhead.record_outside_dir(p, self.short_tmp)
@@ -398,7 +399,7 @@ class Rig:
 
     def backend_proof(self):
         """Which gateway did the Desktop attach to? (pid files + desktop.log + spawned children)."""
-        ours = int(self.p["pid"].read_text())
+        ours = overhead.read_pids(self.p["pid"])[0][0]
         proof = {"overhead_gateway_pid": ours, "home_gateway_pid_file": self.gateway_pid(),
                  "gateway_pid_before_launch": self.info.get("gateway_pid_before")}
         logs = [str(self.p["hh"] / "logs" / "desktop.log")]
@@ -411,8 +412,15 @@ class Rig:
         proof["desktop_log_gateway_lines"] = lines[-12:]
         e = self.procs.get("electron")
         kids = descendants(e.pid) if e else []
-        py = [(k, proc_cmd(k)[:160]) for k in kids if "python" in proc_cmd(k) or "hermes_cli" in proc_cmd(k)]
-        proof["electron_python_descendants"] = py
+        # process identity via the canonical token matchers on the FULL command line (AGENTS.md HX003)
+        overhead.tree_on_path()
+        from gateway.status import looks_like_gateway_runtime_command_line
+        from hermes_cli.update_cmd_windows import _hermes_holder_subcommand
+        hermes_kids = [(k, proc_cmd(k)) for k in kids]
+        hermes_kids = [(k, c, _hermes_holder_subcommand(c)) for k, c in hermes_kids if _hermes_holder_subcommand(c)]
+        backends = [(k, c) for k, c, sub in hermes_kids
+                    if looks_like_gateway_runtime_command_line(c) or sub == "serve"]
+        proof["electron_hermes_descendants"] = [(k, sub, c[:160]) for k, c, sub in hermes_kids]
         # socket-level proof: Electron-tree TCP connections whose peer is a port OUR gateway pid listens on
         gw_tree = {ours, *descendants(ours)}
         el_tree = {e.pid, *kids} if e else set()
@@ -427,8 +435,7 @@ class Rig:
                 conns.append(f"{f_[2]} -> {f_[3]} pids={','.join(pids)}")
         proof["gateway_listen_ports"] = sorted(listen)
         proof["electron_conns_to_our_gateway"] = conns
-        proof["attached_to_ours"] = proof["home_gateway_pid_file"] == ours and bool(conns) and not any(
-            "gateway run" in c or " serve" in c for _, c in py)
+        proof["attached_to_ours"] = proof["home_gateway_pid_file"] == ours and bool(conns) and not backends
         return proof
 
     def stop(self):
@@ -613,7 +620,7 @@ def drive_desktop(a, p):
             while time.time() < deadline:
                 st = c.eval("(() => { const S = window.__fto; return {submit: S.submit, delta: S.delta, screen: S.screen,"
                             " screenPerf: S.screenPerf, frames: S.frames, deltaHandled: S.deltaHandled,"
-                            " url: S.submitUrl}; })()") or {}
+                            " url: S.submitUrl, sid: S.sid}; })()") or {}
                 if st.get("screen"):
                     break
                 if time.time() - t_enter > 3 and not st.get("submit") and \
@@ -626,7 +633,7 @@ def drive_desktop(a, p):
                 time.sleep(0.02)
             screen = st["screen"] / 1000 if st.get("screen") else None
             if st.get("submit"):
-                emit(p, "desktop.submit", st["submit"] / 1000, tag=tag, ws=st.get("url"))
+                emit(p, "desktop.submit", st["submit"] / 1000, tag=tag, ws=st.get("url"), session=st.get("sid"))
             if st.get("delta"):
                 emit(p, "desktop.recv_delta", st["delta"] / 1000, tag=tag,
                      handled=st["deltaHandled"] / 1000 if st.get("deltaHandled") else None)

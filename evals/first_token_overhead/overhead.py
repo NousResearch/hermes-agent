@@ -48,9 +48,24 @@ TURN_HOPS = CLI_STAGES[2:14] + ["headers", "first_chunk", "first_delta"]
 
 
 # ---------------------------------------------------------------- probe home / env
+def tree_on_path():
+    """Put this checkout on sys.path so the harness can use its canonical helpers (home, YAML, matchers)."""
+    root = str(HERE.parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+
+
+def source_home():
+    """The Hermes home being measured FROM (auth store, config): ``get_hermes_home()``, so HERMES_HOME /
+    a profile is honoured. Probe homes are separate dirs under the run."""
+    tree_on_path()
+    from hermes_constants import get_hermes_home
+    return Path(get_hermes_home())
+
+
 def auth_key():
-    """The Nous Portal agent key, read read-only from the real auth store (never refreshed, never copied)."""
-    a = json.load(open(os.path.expanduser("~/.hermes/auth.json"), encoding="utf-8"))["providers"]["nous"]
+    """The Nous Portal agent key, read read-only from the source home's auth store (never refreshed or copied)."""
+    a = json.load(open(source_home() / "auth.json", encoding="utf-8"))["providers"]["nous"]
     return a["agent_key"], a.get("agent_key_expires_at", "")
 
 
@@ -71,9 +86,7 @@ KEY_MIN_LIFETIME_S = 30 * 60
 
 def _hermes_yaml():
     """The checkout's own YAML facade (ruamel, safe loader); the Hermes env has no PyYAML."""
-    root = str(HERE.parents[1])
-    if root not in sys.path:
-        sys.path.insert(0, root)
+    tree_on_path()
     import hermes_yaml
     return hermes_yaml
 
@@ -84,7 +97,7 @@ def allowlisted_config(text, allow=CONFIG_ALLOW, reasoning=None):
     hy = _hermes_yaml()
     data = hy.safe_load(text) or {}
     if not isinstance(data, dict):
-        sys.exit("~/.hermes/config.yaml is not a mapping")
+        sys.exit("the source config.yaml is not a mapping")
     kept = {k: data[k] for k in allow if k in data}
     if reasoning is not None:  # one knob, both legs: the replay sends whatever Hermes sent
         agent = kept.get("agent")
@@ -110,7 +123,7 @@ def cmd_home(a):
     for k in ("hh", "work", "locks", "tmp", "bodies", "runs", "tools"):
         p[k].mkdir(mode=0o700, parents=True)
     (p["home"] / ".config").mkdir(mode=0o700)
-    text = allowlisted_config(open(os.path.expanduser("~/.hermes/config.yaml"), encoding="utf-8").read(),
+    text = allowlisted_config(open(source_home() / "config.yaml", encoding="utf-8").read(),
                               reasoning=None if a.reasoning == "keep" else a.reasoning)
     head = (f"model:\n  provider: custom\n  base_url: {NOUS}\n  api_key: \"${{NOUS_PROBE_KEY}}\"\n"
             f"  default: {MODEL}\n")
@@ -158,7 +171,7 @@ def hermes_env(p, tree, extra=None):
     env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "TERM": "xterm-256color", "LANG": "C.UTF-8",
            "HOME": str(p["home"]), "HERMES_HOME": str(p["hh"]), "XDG_CONFIG_HOME": str(p["home"] / ".config"),
            "HERMES_GATEWAY_LOCK_DIR": str(p["locks"]), "TMPDIR": str(p["tmp"]),
-           "HERMES_RUNTIME_DIR": str(p["tools"]),  # the run's own tool store, never the real ~/.hermes/tools
+           "HERMES_RUNTIME_DIR": str(p["tools"]),  # the run's own tool store, never the source home's
            "PYTHONPATH": f"{tree}:{WITNESS}", "FTO_WITNESS": str(p["witness"]), "FTO_BODIES": str(p["bodies"])}
     env.update(extra or {})
     return env
@@ -178,8 +191,9 @@ def cmd_gateway(a):
     if a.action == "stop":
         return stop_pidfile(p["pid"])
     if a.action == "status":
-        pid = int(p["pid"].read_text()) if p["pid"].exists() else 0
-        print(json.dumps({"pid": pid, "alive": bool(pid and alive(pid))}))
+        recs = read_pids(p["pid"])
+        pid = recs[0][0] if recs else 0
+        print(json.dumps({"pid": pid, "alive": bool(recs and ours_alive(*recs[0]))}))
         return
     stop_pidfile(p["pid"])
     write_key(p)
@@ -187,7 +201,7 @@ def cmd_gateway(a):
     proc = subprocess.Popen([a.python, "-m", "hermes_cli.main", "gateway", "run", "--force"], cwd=p["work"],
                             env=hermes_env(p, a.tree), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                             start_new_session=True)
-    p["pid"].write_text(str(proc.pid))
+    write_pids(p["pid"], [proc.pid])
     deadline = time.time() + 120
     agent_log = p["hh"] / "logs" / "gateway.log"
     while time.time() < deadline:
@@ -200,20 +214,55 @@ def cmd_gateway(a):
     print(json.dumps({"pid": proc.pid, "tree": a.tree}))
 
 
+def proc_start_time(pid):
+    """Kernel start time of ``pid`` (clock ticks since boot, /proc/<pid>/stat field 22), or None if gone."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return stat.rsplit(")", 1)[1].split()[19]  # fields after "(comm)": state is field 3, starttime field 22
+
+
+def write_pids(path, pids):
+    """One ``<pid> <starttime>`` line per process we started: a later signal goes only to that exact process."""
+    path.write_text("".join(f"{pid} {proc_start_time(pid)}\n" for pid in pids), encoding="utf-8")
+
+
+def read_pids(path):
+    """[(pid, recorded start time)] from ``write_pids``; the old bare-pid format has no start time."""
+    if not path.exists():
+        return []
+    out = []
+    for ln in path.read_text(encoding="utf-8").splitlines():
+        parts = ln.split()
+        if parts:
+            out.append((int(parts[0]), parts[1] if len(parts) > 1 else None))
+    return out
+
+
+def ours_alive(pid, start):
+    """Still the process we started: alive AND the same kernel start time (a reused PID never matches)."""
+    return start is not None and start != "None" and proc_start_time(pid) == start
+
+
+def live_pids(path):
+    return [pid for pid, start in read_pids(path) if ours_alive(pid, start)]
+
+
 def stop_pidfile(path):
     if not path.exists():
         return
-    for tok in path.read_text().split():
-        pid = int(tok)
-        if alive(pid):
+    recs = read_pids(path)
+    for pid, start in recs:
+        if ours_alive(pid, start):
             try:
                 os.killpg(pid, signal.SIGTERM)  # our own session leader (start_new_session) and its children
             except OSError:
                 os.kill(pid, signal.SIGTERM)
     time.sleep(2)
-    for tok in path.read_text().split():
-        if alive(int(tok)):
-            with_suppress(lambda: os.killpg(int(tok), signal.SIGKILL))
+    for pid, start in recs:
+        if ours_alive(pid, start):
+            with_suppress(lambda pid=pid: os.killpg(pid, signal.SIGKILL))
     path.unlink()
 
 
@@ -231,6 +280,12 @@ def cmd_load(a):
     p = run_paths(a.run)
     if a.action == "stop":
         return stop_pidfile(p["loadpid"])
+    running = live_pids(p["loadpid"])
+    if a.action == "status":
+        print(json.dumps({"load_pids": running, "running": len(running)}))
+        return
+    if running:  # never orphan a live batch by overwriting its record
+        sys.exit(f"load already running ({len(running)} loops: {running}); run `load stop` first")
     pids = []
     loop = (f"while true; do {a.python} -m hermes_cli.main -z {json.dumps(LOAD_PROMPT)} -m {a.load_model} --reasoning low "
             f">/dev/null 2>&1; done")
@@ -239,7 +294,7 @@ def cmd_load(a):
         proc = subprocess.Popen(["bash", "-c", loop], cwd=p["work"], env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         pids.append(proc.pid)
-    p["loadpid"].write_text(" ".join(map(str, pids)))
+    write_pids(p["loadpid"], pids)
     time.sleep(a.settle)
     print(json.dumps({"load_pids": pids}))
 
@@ -316,14 +371,14 @@ class Replayer:
         t0 = time.time()
         resp = self.client.send(req, stream=True)
         t_resp = time.time()
-        _has_output = witness_module()._has_output  # same output detector as the Hermes side
+        detector = witness_module().OutputDetector()  # same SSE decoder as the Hermes side
         first = out = None
         n = 0
         for chunk in resp.iter_raw():
             now = time.time()
             n += len(chunk)
             first = first or now
-            if out is None and _has_output(chunk):
+            if out is None and detector.feed(chunk):
                 out = now
         resp.close()
         sent = trace_time(trace, "http11.send_request_headers.started") or t0
@@ -453,23 +508,52 @@ def last_user_text(path):
     return ""
 
 
+HTTP_SEND_MATCH_S = 0.05  # gateway http_send mark vs the witness's call start (same thread; 1-20 ms apart under load)
+
+
+def match_turn(ev, submit, t_enter, attempts):
+    """This turn's gateway ``Turn timing`` record. Load sessions share the gateway and the witness file, so
+    time order alone can pick another session's turn. Join on the session id the client put in its
+    ``prompt.submit``; rows recorded before the client witness carried it fall back to the turn whose
+    ``http_send`` mark coincides with one of this body's own provider attempts (else no match)."""
+    anchor = submit["t"] if submit else t_enter
+    turns = [e for e in ev if e["ev"] == "turn" and e["marks"].get("received", 0) >= anchor - 0.005
+             and e["marks"]["received"] - anchor < 120]
+    sid = (submit or {}).get("session")
+    if sid:
+        mine = [e for e in turns if e.get("session") == sid]
+        return (min(mine, key=lambda e: e["marks"]["received"]), "session") if mine else (None, "session:none")
+    sends = [a["t_call"] for a in attempts if a.get("t_call")]
+    best, gap = None, None
+    for e in turns:
+        hs = e["marks"].get("http_send")
+        if hs is None or not sends:
+            continue
+        g = min(abs(hs - t) for t in sends)
+        if gap is None or g < gap:
+            best, gap = e, g
+    if best is not None and gap is not None and gap <= HTTP_SEND_MATCH_S:
+        return best, "http_send"
+    return None, "none"
+
+
 def assemble(p, surface, tag, t_enter, screen, extra=None, settle=1.0):
     """One Hermes turn's stage timeline (epoch seconds) from the witness lines after ``t_enter``."""
     time.sleep(settle)
     ev = witness_since(p, t_enter - 0.05)
     rec = {"enter": t_enter, "screen": screen}
-    calls = []
-    for e in ev:
-        if e["ev"] == "http.call":
-            if tag in last_user_text(p["bodies"] / f"{e['rid']}.body"):
-                calls.append(e)
+    # every attempt that sent this turn's body: answered (http.call) or failed before an answer (http.error)
+    attempts = [e for e in ev if e["ev"] in ("http.call", "http.error")
+                and tag in last_user_text(p["bodies"] / f"{e['rid']}.body")]
+    calls = [e for e in attempts if e["ev"] == "http.call"]
     if not calls:
         return None
-    # the attempt that delivered (a provider 5xx / empty stream makes Hermes retry the same body)
+    # the attempt that delivered (a provider 5xx / empty stream / connect failure makes Hermes retry the body)
     ok = [c for c in calls if c.get("status") == 200 and c.get("first_output")]
     call = ok[0] if ok else calls[-1]
-    rec["provider_attempts"] = len(calls)
-    rec["provider_failed_statuses"] = [c.get("status") for c in calls if c is not call]
+    rec["provider_attempts"] = len(attempts)
+    rec["provider_failed_statuses"] = [c.get("status") if c["ev"] == "http.call" else c.get("error")
+                                       for c in attempts if c is not call]
     rec["rid"] = call["rid"]
     rec["conn"] = connection_state(call["trace"])
     c0, c1 = trace_time(call["trace"], "connection.connect_tcp.started"), trace_time(call["trace"], "connection.start_tls.complete")
@@ -482,18 +566,14 @@ def assemble(p, surface, tag, t_enter, screen, extra=None, settle=1.0):
     sub = [e for e in ev if e["ev"] == f"{pre}.submit" and e["t"] >= t_enter - 0.01]
     recv = [e for e in ev if e["ev"] == f"{pre}.recv_delta" and e["t"] >= t_enter]
     cb = [e for e in ev if e["ev"] == "cli.on_delta" and e["t"] >= t_enter]
-    # this turn's gateway trace: the first one received after the client's submit (other sessions' turns
-    # interleave under load, so never match on http_send alone)
-    anchor = sub[0]["t"] if sub else t_enter
-    turns = [e for e in ev if e["ev"] == "turn" and e["marks"].get("received", 0) >= anchor - 0.005]
-    if turns:
-        turn = min(turns, key=lambda e: e["marks"]["received"])
-        if turn["marks"]["received"] - anchor < 1.0:
-            for h in TURN_HOPS:
-                if h in turn["marks"]:
-                    rec[h] = turn["marks"][h]
-            rec["turn_notes"] = turn.get("notes")
-            rec["session"] = turn.get("session")
+    turn, how = match_turn(ev, sub[0] if sub else None, t_enter, attempts)
+    if turn is not None:
+        for h in TURN_HOPS:
+            if h in turn["marks"]:
+                rec[h] = turn["marks"][h]
+        rec["turn_notes"] = turn.get("notes")
+        rec["session"] = turn.get("session")
+    rec["turn_match"] = how
     if sub:
         rec["client_submit"] = sub[0]["t"]
     if recv:
@@ -506,8 +586,7 @@ def assemble(p, surface, tag, t_enter, screen, extra=None, settle=1.0):
 
 def cmd_run(a):
     p = run_paths(a.run)
-    pid = int(p["pid"].read_text()) if p["pid"].exists() else 0
-    if not (pid and alive(pid)):
+    if not live_pids(p["pid"]):
         sys.exit("start this run's gateway first: overhead.py gateway start")
     if a.surface == "desktop":
         from desktop_driver import drive_desktop
@@ -516,7 +595,7 @@ def cmd_run(a):
         turns = drive_tmux(a, p, a.surface)
     rep = Replayer()
     out = p["runs"] / f"{a.label}.jsonl"
-    load = len(p["loadpid"].read_text().split()) if p["loadpid"].exists() else 0
+    load = len(live_pids(p["loadpid"]))
     for i, tag, t_enter, screen in turns:
         rec = assemble(p, a.surface, tag, t_enter, screen, {"screen_body": screen_body.get(tag)})
         if rec is None:
@@ -540,7 +619,8 @@ def cmd_reassemble(a):
         rows = [json.loads(ln) for ln in open(f, encoding="utf-8")]
         for r in rows:
             h = r["hermes"]
-            extra = {k: h[k] for k in ("client_submit", "client_recv") if r["surface"] == "desktop" and k in h}
+            # fields only the live sampler saw (not in the witness) survive the rebuild
+            extra = {k: h[k] for k in ("screen_body",) if k in h}
             rec = assemble(p, r["surface"], r["tag"], h["enter"], h.get("screen"), extra, settle=0)
             if rec:
                 r["hermes"] = rec
@@ -627,7 +707,7 @@ def cmd_report(a):
 
 
 _KEY_CHARS = rb"A-Za-z0-9._\-"
-_CHUNK = 4 << 20
+_CHUNK: int = 4 << 20
 
 
 def _windows_match(run: bytes, fps) -> bool:
@@ -635,14 +715,15 @@ def _windows_match(run: bytes, fps) -> bool:
     for length, group in fps.items():
         if len(run) < length:
             continue
-        rks = {f["rk"] for f in group}
+        rks = {f["rk"] for f in group if "rk" in f}
         shas = {f["sha256"] for f in group}
+        legacy = any("rk" not in f for f in group)  # no prefilter: hash every window (slower, still complete)
         top = pow(_RK_BASE, length - 1, _RK_MOD)
         h = rolling_hash(run[:length])
         for i in range(len(run) - length + 1):
             if i:
                 h = ((h - run[i - 1] * top) * _RK_BASE + run[i + length - 1]) % _RK_MOD
-            if h in rks and hashlib.sha256(run[i:i + length]).hexdigest() in shas:
+            if (legacy or h in rks) and hashlib.sha256(run[i:i + length]).hexdigest() in shas:
                 return True
     return False
 
@@ -680,7 +761,7 @@ def record_outside_dir(p, path):
     if Path(path).is_relative_to(p["run"]):
         return
     f = p["run"] / "outside_dirs"
-    known = set(f.read_text(encoding="utf-8").split("\n")) if f.exists() else set()
+    known = set(f.read_text(encoding="utf-8").splitlines()) if f.exists() else set()
     if path not in known:
         with open(f, "a", encoding="utf-8") as fh:
             fh.write(path + "\n")
@@ -697,13 +778,12 @@ def cmd_forget(a):
     fp_file = p["run"] / "key_fingerprints"
     raw = [json.loads(ln) for ln in open(fp_file, encoding="utf-8")] if fp_file.exists() else []
     fps = {}
-    for f in raw:
-        if "rk" in f:
-            fps.setdefault(f["len"], []).append(f)
+    for f in raw:  # records written before the rolling hash existed carry only sha256: checked window by window
+        fps.setdefault(f["len"], []).append(f)
     roots = [p["run"]]
     od = p["run"] / "outside_dirs"
     if od.exists():
-        roots += [Path(x) for x in od.read_text(encoding="utf-8").split() if x and Path(x).is_dir()]
+        roots += [Path(x) for x in od.read_text(encoding="utf-8").splitlines() if x and Path(x).is_dir()]
     hits, scanned, unreadable = [], 0, []
     for root in roots:
         for dirpath, _dirs, files in os.walk(root, followlinks=False):  # os.walk includes dot dirs/files

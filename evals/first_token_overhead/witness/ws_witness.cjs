@@ -5,9 +5,9 @@
 const fs = require('fs')
 const out = process.env.FTO_WITNESS
 const t0 = Date.now() - performance.now()
-const emit = (ev) => {
+const emit = (ev, extra = {}) => {
   try {
-    fs.appendFileSync(out, JSON.stringify({ ev, t: (t0 + performance.now()) / 1000, pid: process.pid }) + '\n')
+    fs.appendFileSync(out, JSON.stringify({ ev, t: (t0 + performance.now()) / 1000, pid: process.pid, ...extra }) + '\n')
   } catch {}
 }
 let armed = false
@@ -27,7 +27,11 @@ const wrap = (Base) =>
     send(data) {
       if (typeof data === 'string' && data.includes('"prompt.submit"')) {
         armed = true
-        emit('tui.submit')
+        let session = null
+        try {
+          session = JSON.parse(data).params.session_id || null
+        } catch {}
+        emit('tui.submit', { session })
       }
       return super.send(data)
     }

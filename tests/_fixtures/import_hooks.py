@@ -85,8 +85,14 @@ class _PostImportFinder(importlib.abc.MetaPathFinder):
         with self.lock:
             due = [callback for key, callback in self.pending.items() if key[0] == name]
         module = sys.modules.get(name, module)
-        for callback in due:
-            callback(module)
+        failure = None
+        for callback in due:  # one fixture's failing patch must not skip the others'
+            try:
+                callback(module)
+            except BaseException as exc:
+                failure = failure or exc
+        if failure is not None:
+            raise failure
 
 
 _FINDER = _PostImportFinder()

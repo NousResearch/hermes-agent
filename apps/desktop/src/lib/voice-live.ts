@@ -229,6 +229,9 @@ export interface VoiceLiveTransport {
    *  user's own words become the turn, and the voice's restated `request` reaches the model only.
    *  Absent: a delegation's `request`, when it has one, is the turn. */
   userWordsSettled?(): boolean
+  /** Now on the clock of the fragments' `startMs`/`endMs`, when those say when the words were
+   *  spoken (GPT-Live's session timeline); null or absent when they are only arrival times. */
+  spokenClockNow?(): null | number
 }
 
 export interface VoiceLiveHandlers {
@@ -1022,7 +1025,11 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
   /** Now on the call's clock (0 before any timed event: every user word then counts as new). */
   private callClockNow(): number {
-    return this.clockLagMs === null ? 0 : Date.now() - this.clockLagMs
+    return this.spokenClockNow() ?? 0
+  }
+
+  spokenClockNow(): null | number {
+    return this.clockLagMs === null ? null : Date.now() - this.clockLagMs
   }
 
   private appendCommentary(delegationId: null | string, content: string): void {

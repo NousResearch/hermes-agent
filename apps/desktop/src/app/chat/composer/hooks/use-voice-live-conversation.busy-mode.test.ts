@@ -818,6 +818,31 @@ describe('Live voice: each queued request is its own owner admission', () => {
     expect(onSubmit).toHaveBeenCalledTimes(2)
   })
 
+  // Gemini answers a tool call before it transcribes the words: a hand-off made before its own
+  // transcript arrived owns that late transcript, so the same request again 1 s later is no new
+  // speech. Words said after it, the same request included, are.
+  it('a late transcript belongs to the hand-off it came before', async () => {
+    const { handlersNow, onSubmit, start, wait } = await admissionChat()
+    const ask = (id: string, context: { endMs: number; speaker: 'assistant' | 'user'; startMs: number; text: string }[]) =>
+      act(async () => {
+        void handlersNow().onDelegation(id, context, { action: 'ask', request: 'Run the slow build' })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+    const late = { endMs: 1_000, speaker: 'user' as const, startMs: 0, text: 'Run the slow build' }
+    await ask('del-1', [])
+    start('adm-run', 'u-a', 'Run the slow build')
+    await wait(1_000)
+    await ask('del-2', [late])
+
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    const ack = { endMs: 2_000, speaker: 'assistant' as const, startMs: 1_500, text: 'On it.' }
+    await ask('del-3', [late, ack, { endMs: 4_000, speaker: 'user', startMs: 3_000, text: 'Run the slow build' }])
+
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+  })
+
   // A new call starts with no reply state of the last one: the same request, handed off before its
   // transcript arrives, is not taken for the last call's.
   it("a call started again never takes a request for the last call's", async () => {

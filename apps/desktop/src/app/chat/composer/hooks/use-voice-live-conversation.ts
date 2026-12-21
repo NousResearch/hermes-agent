@@ -42,7 +42,15 @@ import { LiveVoiceCaptions } from './live-voice-captions'
 import { LiveVoiceCorrections, type PendingVoiceResponse } from './live-voice-corrections'
 import { LiveFinishedNote } from './live-voice-finished-note'
 import { LiveHandOffs } from './live-voice-handoffs'
-import { answeredByVoice, delegationPrompt, delegationTurn, newUserSpeech, requestKey } from './live-voice-prompt'
+import {
+  answeredByVoice,
+  delegationPrompt,
+  delegationTurn,
+  handOffMark,
+  type HandOffMark,
+  newUserSpeech,
+  requestKey
+} from './live-voice-prompt'
 import { micError } from './use-mic-recorder'
 import type { ConversationStatus } from './use-voice-conversation'
 
@@ -691,6 +699,8 @@ export function useVoiceLiveConversation({
     // A new call: no reply state of an earlier one is retried, counted as heard or deduplicated.
     handOffs.clear()
     runningRequestRef.current = null
+    // When this call's last hand-off was made: words spoken after it are new speech (`newUserSpeech`).
+    let lastHandOff: HandOffMark | null = null
 
     /** Redirect the running turn. The redirect restarts it (a longer quiet spell before it counts as
      *  over). Its correction row goes into the chat as it is sent (flagged spoken), and only what
@@ -1005,6 +1015,7 @@ export function useVoiceLiveConversation({
         }
 
         const utterance = options?.utterance ?? utteranceIdRef.current
+        const madeAt = session.spokenClockNow?.() ?? null
         const { heard, owned } = heardForDelegation(context)
         // Snapshot before any await: a spoken cancel or a hang-up meanwhile takes this one too.
         const epoch = cancelEpochRef.current
@@ -1070,6 +1081,7 @@ export function useVoiceLiveConversation({
         const stopOnly = Boolean(heardPrompt) && isVoiceStopCommand(heardPrompt)
 
         let reread: null | ReturnType<typeof delegationPrompt> = null
+        let heardIn = context
 
         if (stopOnly) {
           await new Promise(resolve => window.setTimeout(resolve, UTTERANCE_SETTLE_MS))
@@ -1078,7 +1090,8 @@ export function useVoiceLiveConversation({
             return
           }
 
-          reread = delegationPrompt(session.contextWindow(), owned)
+          heardIn = session.contextWindow()
+          reread = delegationPrompt(heardIn, owned)
         }
 
         const source = reread ?? heard
@@ -1210,7 +1223,10 @@ export function useVoiceLiveConversation({
           })
         }
 
-        return joinRunningTurn(options?.action, prompt, generation, submit, request, newUserSpeech(source, owned))
+        const freshSpeech = newUserSpeech(heardIn, owned, lastHandOff)
+        lastHandOff = handOffMark(context, madeAt, Boolean(source.said))
+
+        return joinRunningTurn(options?.action, prompt, generation, submit, request, freshSpeech)
       },
       onError: whileCurrent((message, fatal) => {
         notify({ kind: fatal ? 'error' : 'warning', message, title: voiceCopy.liveError })

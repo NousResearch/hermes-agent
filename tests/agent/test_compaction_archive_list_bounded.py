@@ -45,6 +45,14 @@ def test_archive_list_is_capped_and_manifest_keeps_every_ref(home):
     assert _expand_archive_manifests(home, {match.group(0)}) >= refs
 
 
+def test_oversized_manifest_falls_back_to_all_paths(home, monkeypatch):
+    refs = _refs(ARCHIVE_LIST_MAX_ENTRIES + 1)
+    monkeypatch.setattr("tools.results._ARCHIVE_MANIFEST_MAX_BYTES", 64)
+    block = archive_list_for_summary(refs, [])
+    assert "manifest-" not in block
+    assert all(ref in block for ref in refs)
+
+
 def test_strip_archive_list_removes_the_capped_block(home):
     block = archive_list_for_summary(_refs(ARCHIVE_LIST_MAX_ENTRIES + 20), [])
     body = "## Goal\nship the feature"

@@ -2,6 +2,7 @@
 
 import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -40,6 +41,35 @@ def test_sweep_removes_only_unreferenced_files_past_the_old_row_cap(busy_home):
     archive_dir = _old_archives(busy_home)
     assert _sweep_archive_dir(archive_dir, time.time() - 3600) == 1
     assert {p.name for p in archive_dir.iterdir()} == {"0.json", "20000.json"}
+
+
+@pytest.mark.parametrize("failure", ["read", "oversized", "invalid_utf8", "missing"])
+def test_incomplete_manifest_keeps_every_archive(tmp_path, monkeypatch, failure):
+    archive_dir = _old_archives(tmp_path)
+    ref = "cache/pruned/manifest-0123456789abcdef.txt"
+    manifest = tmp_path / ref
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        store.sessions.create(NewSession("s1", "cli"))
+        store.messages.append_batch("s1", [NewMessage("user", ref)])
+
+    if failure == "read":
+        manifest.write_text("cache/pruned/0.json\n", encoding="utf-8")
+        read_text = Path.read_text
+
+        def fail_manifest(path, *args, **kwargs):
+            if path == manifest:
+                raise OSError("temporary read failure")
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", fail_manifest)
+    elif failure == "oversized":
+        manifest.write_bytes(b"x" * (4 * 1024 * 1024 + 1))
+    elif failure == "invalid_utf8":
+        manifest.write_bytes(b"\xff")
+
+    assert _sweep_archive_dir(archive_dir, time.time() - 3600) == 0
+    assert (archive_dir / "0.json").exists()
+    assert referenced_archive_refs(tmp_path) is None
 
 
 @pytest.mark.parametrize("error", [TransientStoreError, OSError])

@@ -124,6 +124,9 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         self._configs = {}
         # Session -> the owner's latest usage dict (``session.usage`` / ``session.stats``).
         self._usage = {}
+        # Session -> its skills (``slug -> description``) from the owner's ``commands.catalog``, which binds
+        # the session's profile and workspace, so a trusted repo's project skills are among them.
+        self._skills = {}
         self._background = set()
 
     def on_connect(self, conn):
@@ -353,13 +356,70 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
     async def _after_attach(self, session_id, editor_id):
         from acp_adapter.gateway_session_meta import available_commands_update
         await asyncio.sleep(0)  # after the session reply: the editor routes updates by a known id
+        client = None
         try:
             await self._conn.session_update(session_id=editor_id, update=available_commands_update())
-            await self._project_usage(session_id, editor_id,
-                                      await (await self._client()).rpc("session.stats", session_id=session_id))
+            client = await self._client()
+            await self._project_usage(session_id, editor_id, await client.rpc("session.stats", session_id=session_id))
         except Exception:
             # Boundary: a detached editor or a refused read is not the attach's failure.
             logger.debug("ACP post-attach notices for %s not delivered", session_id, exc_info=True)
+        # Then the session's skills, as the CLI and TUI offer them: the scan can take a moment, so the
+        # built-ins are already in the menu. Same connection: a background read never reconnects.
+        try:
+            # Re-read on every attach: a load or resume from another folder moves the session's workspace.
+            self._skills.pop(session_id, None)
+            skills = await self._skill_commands(session_id, client) if client is not None else None
+            if skills:
+                await self._conn.session_update(session_id=editor_id, update=available_commands_update(skills))
+        except Exception:
+            logger.debug("ACP skill commands for %s not advertised", session_id, exc_info=True)
+
+    async def _skill_commands(self, session_id, client=None):
+        """The session's skills (``slug -> description``), read once from the owner's ``commands.catalog``."""
+        if session_id not in self._skills:
+            from acp_adapter.gateway_session_meta import skill_commands
+            client = client or await self._client()
+            self._skills[session_id] = skill_commands(await client.rpc("commands.catalog", session_id=session_id))
+        return self._skills[session_id]
+
+    async def _expand_unless_stopped(self, session_id, text, attachments):
+        """``text`` with a skill's slash expanded like the CLI's (a registered command already ran in
+        ``_run_slash``), or None when the editor's Stop arrived while the skill loaded: that Stop is held
+        like one during staging, and the prompt is never sent."""
+        if attachments or _slash_command(text) is not None:
+            return text
+        self._submitting.add(session_id)
+        try:
+            text = await self._expand_skill(session_id, text) or text
+        finally:
+            self._submitting.discard(session_id)
+        if session_id in self._pending_cancels:
+            self._pending_cancels.discard(session_id)
+            return None
+        return text
+
+    async def _expand_skill(self, session_id, text):
+        """The owner's expansion of a typed ``/skill args``, or None to send ``text`` as it is.
+
+        ``command.dispatch`` builds the same message as the CLI's ``/skill`` ("The user has invoked the ...
+        skill", then its content), for the session's profile and workspace. Only a slug the session's catalog
+        lists as a skill is dispatched: dispatch also runs quick and plugin commands, which a typed word must
+        not start. Any failure keeps today's behaviour, the text going to the model as typed."""
+        parts = text.strip().split(None, 1)
+        slug = parts[0][1:].lower().replace("_", "-") if parts and parts[0].startswith("/") else ""
+        if not slug or "/" in slug:
+            return None
+        try:
+            if slug not in await self._skill_commands(session_id):
+                return None
+            reply = await (await self._client()).rpc(
+                "command.dispatch", session_id=session_id, name=slug, arg=parts[1].strip() if len(parts) > 1 else "")
+        except Exception:
+            logger.info("ACP /%s not expanded as a skill; sent as typed", slug, exc_info=True)
+            return None
+        message = reply.get("message") if isinstance(reply, dict) and reply.get("type") in ("skill", "send") else None
+        return message if isinstance(message, str) and message.strip() else None
 
     async def _attach_info(self, client, session_id):
         """``session.info`` for a session to attach. A thread main's in-process server wrote has no
@@ -786,6 +846,9 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         answered, text = await self._run_slash(held_id, session_id, text) if not attachments else (False, text)
         if answered:
             return PromptResponse(stop_reason='end_turn')
+        text = await self._expand_unless_stopped(session_id, text, attachments)
+        if text is None:
+            return PromptResponse(stop_reason='cancelled')
         # ... and every prepared control's (a slash keeps its own key: apply retires the rest).
         self._mutations.retire(session_id)
         submit = {'text': text}
@@ -803,7 +866,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             if not isinstance(exc, GatewayRPCError):
                 # Transport loss, timeout or cancel before the ack: the owner may hold this admission.
                 # Keep its identity for the editor's retry of the same prompt (latest 64 sessions).
-                self._unacked[session_id] = (retry_key, input_id, staged)
+                # The payload as submitted (a slash already expanded), so the retry resends it unchanged.
+                self._unacked[session_id] = (retry_key, input_id, (text, attachments))
                 while len(self._unacked) > 64:
                     self._unacked.pop(next(iter(self._unacked)))
             self._pending_cancels.discard(session_id)

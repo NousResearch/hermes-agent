@@ -1,6 +1,7 @@
 import { atom, type WritableAtom } from 'nanostores'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import type { OwnerScope } from '@/api/client'
 import { useI18n } from '@/i18n'
 import { sanitizeTextForSpeech } from '@/lib/speech-text'
 import {
@@ -69,6 +70,9 @@ interface VoiceLiveConversationOptions {
   onAuthFallback?: (fallback: LiveAuthFallback, mode: LiveEngineMode) => void
   /** Start a new call after the service ended this one (the end notice's "Call again"). */
   onReconnect?: () => void
+  /** The agent the call was pinned to when it started: every session of the call (the first and
+   *  each engine restart) opens for it, never for the composer's owner of the moment. */
+  callOwner?: () => null | OwnerScope
   /** Interrupt the in-flight Hermes turn (Stop-button seam). Fired when a new
    *  delegation supersedes one still running. */
   onInterrupt?: () => Promise<void> | void
@@ -140,6 +144,7 @@ export function useVoiceLiveConversation({
   onFatalError,
   onAside,
   onReconnect,
+  callOwner,
   onInterrupt,
   onStartFailed,
   onSteer,
@@ -282,6 +287,7 @@ export function useVoiceLiveConversation({
     onFatalError,
     onAuthFallback,
     onReconnect,
+    callOwner,
     onInterrupt,
     onStartFailed,
     onSteer,
@@ -301,6 +307,7 @@ export function useVoiceLiveConversation({
     onFatalError,
     onAuthFallback,
     onReconnect,
+    callOwner,
     onInterrupt,
     onStartFailed,
     onSteer,
@@ -791,7 +798,7 @@ export function useVoiceLiveConversation({
     }
 
     const sessionMode = modeRef.current
-    const session = LIVE_ENGINES[sessionMode].create(handlers, ownerRef.current)
+    const session = LIVE_ENGINES[sessionMode].create(handlers, latest.current.callOwner?.() ?? ownerRef.current)
 
     sessionRef.current = session
     startingRef.current = false

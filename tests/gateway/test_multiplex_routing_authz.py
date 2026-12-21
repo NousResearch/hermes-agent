@@ -101,6 +101,39 @@ def test_secondary_busy_followup_authorized_against_its_own_allowlist(mux):
     assert seen["scoped"] is True
 
 
+@pytest.mark.parametrize("route_to, paired_in, answered", [
+    ("ops", "ops", True), ("ops", "team_b", False), ("unserved", "team_b", False)])
+def test_line_postback_on_a_routed_secondary_bot_uses_the_pairing_its_messages_use(mux, route_to, paired_in, answered):
+    """team_b's LINE bot routes this chat elsewhere: a "Get answer" tap follows the routed profile's
+    pairings, as the chat's messages do, not team_b's; a route to an unserved profile drops both."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from plugins.platforms.line.adapter import LineAdapter
+
+    line, user = Platform("line"), "Uchat"
+    (mux.home / "profiles" / "team_b" / ".env").write_text("GATEWAY_ALLOWED_USERS=Uother\n")
+    mux.runner.config.profile_routes = parse_profile_routes(
+        [{"name": "r", "platform": "line", "profile": route_to, "chat_id": user, "bot_profile": "team_b"}])
+    mux.runner.pairing_stores = {name: PairingStore(profile=name) for name in ("ops", "team_b")}
+    store = mux.runner.pairing_stores[paired_in]
+    assert store.approve_code("line", store.generate_code("line", user))
+    bot = LineAdapter(PlatformConfig(enabled=True, extra={"allowed_users": [user]}))
+    bot.gateway_runner, bot._client = mux.runner, MagicMock(reply=AsyncMock(), push=AsyncMock())
+    bot.set_owner_profile("team_b")
+    bot.set_authorization_check(mux.runner._make_adapter_auth_check(line, profile_name="team_b"))
+    mux.runner._profile_adapters["team_b"][line] = bot
+    rid = bot._cache.register_pending(user)
+    bot._cache.set_ready(rid, "answer")
+    message = bot.build_source(chat_id=user, chat_type="dm", user_id=user)
+    bot._canonicalize(message)
+    accepted = not message.profile_route_rejected and mux.runner._is_user_authorized_for_source(message)
+    assert accepted is answered
+    asyncio.run(bot._dispatch_event({
+        "type": "postback", "source": {"type": "user", "userId": user}, "replyToken": "t",
+        "postback": {"data": f'{{"action": "show_response", "request_id": "{rid}"}}'}}))
+    assert bot._client.reply.await_count == int(answered)
+
+
 def test_mid_turn_authorization_reads_admitting_transport_allowlist(mux):
     """Inside a routed satellite's turn (its scope has no allowlist) ``_is_user_authorized_for_source``
     must admit the shared bot's owner without an ingress stamp — the seam /topic, sibling /stop, plugin

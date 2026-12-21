@@ -579,11 +579,29 @@ class LineAdapter(BasePlatformAdapter):
             text=text, message_type=_LINE_MESSAGE_TYPES.get(msg_type, MessageType.TEXT), source=source_obj,
             raw_message=event, message_id=message_id, media_urls=media_urls, media_types=media_types))
 
+    async def _may_answer_postback(self, source: dict[str, Any]) -> bool:
+        """The gateway's current verdict for the tapping sender. Postbacks are answered here, not by the
+        gateway's message handler, so this asks for the verdict a message from *source* would get: same
+        user-id fallback, configured bot flag and profile route. No runner, no answer."""
+        runner: Any = self.gateway_runner
+        if runner is None:
+            return False
+        chat_id, chat_type = _resolve_chat(source)
+        sender = self.build_source(chat_id=chat_id, chat_type=chat_type, user_id=source.get("userId", "") or chat_id)
+        self._canonicalize(sender)
+        if sender.profile_route_rejected:
+            return False
+        with runner._standalone_launch_scope():
+            return bool(await runner._authorize_source_prepared(sender))
+
     async def _handle_postback_event(self, event: dict[str, Any]) -> None:
         """User tapped the slow-LLM postback button — deliver the cached payload. READY replies (push
         fallback) and ERROR replies settle the entry; DELIVERED / PENDING just re-issue their notice."""
         reply_token = event.get("replyToken", "")
         chat_id, _ = _resolve_chat(event.get("source") or {})
+        if not await self._may_answer_postback(event.get("source") or {}):
+            logger.info("LINE: ignoring postback from unauthorized source %s", event.get("source"))
+            return
         try:
             parsed = json.loads((event.get("postback") or {}).get("data", "") or "")
         except (TypeError, json.JSONDecodeError):

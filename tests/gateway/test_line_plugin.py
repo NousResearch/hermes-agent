@@ -22,7 +22,8 @@ import base64
 import json
 from pathlib import Path
 import tempfile
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -305,8 +306,12 @@ class TestSlowLLMPostbackRegression:
         monkeypatch.delenv("LINE_CHANNEL_ACCESS_TOKEN", raising=False)
         monkeypatch.delenv("LINE_CHANNEL_SECRET", raising=False)
         from gateway.config import PlatformConfig
-        cfg = PlatformConfig(enabled=True, extra={"channel_access_token": "tok", "channel_secret": "sec"})
+        cfg = PlatformConfig(enabled=True, extra={"channel_access_token": "tok", "channel_secret": "sec",
+                                                  "allowed_users": ["Uchat-a"]})
         ad = LineAdapter(cfg)
+        ad.gateway_runner = SimpleNamespace(
+            _profile_name_for_source=lambda source, adapter_profile=None: None,
+            _standalone_launch_scope=nullcontext, _authorize_source_prepared=AsyncMock(return_value=True))
         ad._client = MagicMock()
         ad._client.reply = AsyncMock()
         ad._client.push = AsyncMock()
@@ -372,6 +377,99 @@ class TestSlowLLMPostbackRegression:
         assert adapter._client.reply.await_args.args == ("reply-Uchat-b", [{"type": "text", "text": adapter.expired_text}])
         assert adapter._cache.get(rid).state is state
         assert adapter._pending_buttons == {"Uchat-a": rid}
+
+    @pytest.mark.asyncio
+    async def test_postback_uses_current_pairing(self, adapter, monkeypatch):
+        from gateway.config import GatewayConfig
+        from gateway.pairing import PairingStore
+        from gateway.run import GatewayRunner
+
+        for key in ("LINE_ALLOWED_USERS", "LINE_ALLOW_ALL_USERS", "GATEWAY_ALLOW_ALL_USERS"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv("GATEWAY_ALLOWED_USERS", "Uother")
+        runner = object.__new__(GatewayRunner)
+        runner.config = GatewayConfig()
+        runner.adapters = {adapter.platform: adapter}
+        store = runner.pairing_store = PairingStore()
+        user = "Uchat-a"
+        code = store.generate_code("line", user)
+        assert code and store.approve_code("line", code)
+        assert user in adapter.allowed_users
+        adapter.gateway_runner = runner
+        source = adapter.build_source(chat_id=user, chat_type="dm", user_id=user)
+        assert runner._is_user_authorized_for_source(source)
+        rid = self._entry_in(adapter, State.READY)
+        adapter._pending_buttons[user] = rid
+        button = build_postback_button_message("Working", "Get answer", rid)
+        assert store.revoke("line", user)
+        assert not runner._is_user_authorized_for_source(source)
+        await adapter._dispatch_event({
+            "type": "postback", "source": {"type": "user", "userId": user},
+            "replyToken": "reply-token", "postback": button["template"]["actions"][0],
+        })
+        adapter._client.reply.assert_not_awaited()
+        adapter._client.push.assert_not_awaited()
+        assert adapter._cache.get(rid).state is State.READY
+        assert adapter._pending_buttons[user] == rid
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("user_id", ["Usender", "Upeer", None])
+    async def test_postback_is_judged_as_a_message_from_the_same_source(self, adapter, user_id):
+        """Same sender (LINE may omit userId), configured bot flag and routed profile; refused, no answer."""
+        adapter.allowed_groups = {"Gchat"}
+        adapter.config.extra["bot_users"] = ["Upeer"]
+        adapter.gateway_runner._profile_name_for_source = lambda source, adapter_profile=None: "routed"
+        adapter.handle_message = AsyncMock()
+        origin = {"type": "group", "groupId": "Gchat"} | ({"userId": user_id} if user_id else {})
+        rid = adapter._cache.register_pending("Gchat")
+        adapter._cache.set_ready(rid, "Group answer")
+        tap = {"type": "postback", "source": origin, "replyToken": "reply-token",
+               "postback": build_postback_button_message("Working", "Get answer", rid)["template"]["actions"][0]}
+
+        def judged(source):
+            return source.user_id, source.chat_id, source.chat_type, source.is_bot, source.profile
+
+        await adapter._dispatch_event({"type": "message", "source": origin, "message": {"type": "text", "text": "hi"}})
+        authorize = adapter.gateway_runner._authorize_source_prepared
+        authorize.return_value = False
+        await adapter._dispatch_event(tap)
+        assert judged(authorize.await_args.args[0]) == judged(adapter.handle_message.await_args.args[0].source)
+        adapter._client.reply.assert_not_awaited()
+        authorize.return_value, runner = True, adapter.gateway_runner
+        adapter.gateway_runner = None  # nobody to ask
+        await adapter._dispatch_event(tap)
+        adapter._client.reply.assert_not_awaited()
+        adapter.gateway_runner = runner
+        await adapter._dispatch_event(tap)
+        adapter._client.reply.assert_awaited_once()
+        assert adapter._cache.get(rid).state is State.DELIVERED
+
+    @pytest.mark.asyncio
+    async def test_postback_reads_the_launch_allowlist_after_a_hosted_room_starts(self, adapter, monkeypatch):
+        """A standalone gateway that also hosts a second profile's room keeps its own allowlist for taps."""
+        from agent import secret_scope
+        from gateway.config import GatewayConfig
+        from gateway.pairing import PairingStore
+        from gateway.run import GatewayRunner
+        from hermes_constants import get_hermes_home
+
+        (get_hermes_home() / ".env").write_text("LINE_ALLOWED_USERS=Uchat-a\n")
+        monkeypatch.setenv("GATEWAY_ALLOWED_USERS", "Uother")  # so the config list alone grants nothing
+        monkeypatch.delenv("LINE_ALLOWED_USERS", raising=False)
+        runner = adapter.gateway_runner = object.__new__(GatewayRunner)
+        runner.config, runner.adapters = GatewayConfig(), {adapter.platform: adapter}
+        runner.pairing_store = PairingStore()
+        rid = self._entry_in(adapter, State.READY)
+        was = secret_scope.is_multiplex_active()
+        secret_scope.set_multiplex_active(True)
+        try:
+            await adapter._dispatch_event({
+                "type": "postback", "source": {"type": "user", "userId": "Uchat-a"}, "replyToken": "reply-token",
+                "postback": build_postback_button_message("Working", "Get answer", rid)["template"]["actions"][0],
+            })
+        finally:
+            secret_scope.set_multiplex_active(was)
+        adapter._client.reply.assert_awaited_once()
 
     def test_originating_chat_still_receives_its_cached_answer(self, adapter):
         rid = self._entry_in(adapter, State.READY)

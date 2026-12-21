@@ -202,7 +202,10 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
     secret and returns the server-built ``session_update`` (persona + tools), which the renderer
     sends verbatim on connect; the secret itself does not lock it. ElevenLabs Realtime mints its
     secret with the whole session (persona + tools) and returns the same ``session_update``. Every
-    answer carries ``greeting`` (``voice.greeting``).
+    answer carries ``greeting`` (``voice.greeting``) and ``delegation`` — the delegation mode the
+    session was built with (the request's ``delegation`` override when it names one, else the
+    profile's ``voice.live_delegation``); conversation-only sessions are built without the
+    ask/steer hand-off tools.
     """
     from speech.voice.live_auth import KeyRejected
     from speech.voice.live_engines import LiveSessionRequest, create_live_session
@@ -211,7 +214,8 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
     # including the trailing CRLF (a stripped offer answers 400 "failed to unmarshal SDP: EOF").
     request = LiveSessionRequest(
         engine=payload.engine, sdp=payload.sdp or "", history=payload.history, model=payload.model,
-        voice=payload.voice, resume_handle=payload.resume_handle, no_search=payload.no_search)
+        voice=payload.voice, resume_handle=payload.resume_handle, no_search=payload.no_search,
+        delegation=payload.delegation)
     try:
         result = await _run_config_scoped(profile, lambda: create_live_session(request))
     except MissingLiveCredential as exc:

@@ -110,6 +110,32 @@ def test_cancelled_task_is_swallowed_silently(call):
     assert session.spoken == []
 
 
+def test_cancel_with_no_tracked_task_answers_honestly(call):
+    """A cancel with nothing tracked (every conversation-only cancel on these surfaces, where
+    ask_hermes is absent) must not confirm a stop that did not happen: the agent may be running
+    work from before the call that this controller does not track."""
+    ctrl, session, runner, tool = call
+    tool("cancel_hermes", "c1")
+    assert runner.interrupts == 0
+    call_id, output, _respond = session.outputs[-1]
+    assert call_id == "c1"
+    assert output["status"] == "no_task"
+    assert output["status"] != "cancelled"
+
+
+def test_repeated_cancel_while_the_interrupted_turn_drains_stays_cancelled(call):
+    """While a cancelled task's interrupted turn has not finished, a repeat cancel must confirm
+    idempotently (the task IS cancelled), never answer no_task or interrupt again."""
+    ctrl, session, runner, tool = call
+    tool("ask_hermes", "c1", request="research e-bikes")
+    assert ctrl.claim_turn("research e-bikes")
+    tool("cancel_hermes", "c2")
+    assert session.outputs[-1] == ("c2", {"status": "cancelled"}, True)
+    tool("cancel_hermes", "c3")
+    assert session.outputs[-1] == ("c3", {"status": "cancelled"}, True)
+    assert runner.interrupts == 1  # the repeat never interrupts an unrelated turn
+
+
 def test_long_answer_is_cut_for_speech_but_keeps_the_question_it_asks():
     session, runner = _Session(), _Runner()
     ctrl = LiveDelegationController(session, runner)

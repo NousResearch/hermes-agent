@@ -290,7 +290,9 @@ class VoiceLiveSessionRequest(BaseModel):
     ``engine`` names the row in ``speech.voice.live_engines.LIVE_ENGINES`` (``gpt-live`` when
     absent: the original GPT-Live-only body). GPT-Live needs the renderer's WebRTC ``sdp`` offer;
     the WebSocket engines mint a token instead. ``history`` seeds the voice model with prior text
-    turns; ``model``/``voice``/``resume_handle``/``no_search`` are Gemini Live's reconnect knobs."""
+    turns; ``model``/``voice``/``resume_handle``/``no_search`` are Gemini Live's reconnect knobs;
+    ``delegation`` optionally overrides ``voice.live_delegation`` for this conversation
+    (``agent`` | ``conversation``; anything else keeps the config's mode)."""
     engine: str = "gpt-live"
     sdp: str = ""
     history: Optional[list[Any]] = None
@@ -298,6 +300,10 @@ class VoiceLiveSessionRequest(BaseModel):
     voice: Optional[str] = None
     resume_handle: str = ""
     no_search: bool = False
+    # "agent" | "conversation" (hermes-agent#173638): per-conversation delegation override;
+    # "" keeps the profile's voice.live_delegation. Conversation-only sessions are built without
+    # the ask/steer hand-off tools so spoken discussion cannot become an agent turn.
+    delegation: str = ""
 
 class VoiceLiveReleaseRequest(BaseModel):
     """POST /api/audio/voice-live/release: the call on ``engine`` hung up; end the session the

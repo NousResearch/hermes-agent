@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any
+from typing import Any, Optional
 
 from agent.voice_turn_route import voice_instructions
 from utils.env import is_truthy_value
@@ -32,13 +32,21 @@ class MissingLiveCredential(ValueError):
 # memory. The split below is the answer contract: every question or request is Hermes' to answer
 # (one brain, its memory and tools), the voice keeps only the conversation itself; the instant
 # cached acknowledgement covers the wait.
-LIVE_PERSONA = (
+_PERSONA_STYLE = (
     "You are Hermes, a calm and friendly voice assistant. Speak naturally at an unhurried pace. "
     "Be clear and direct, not overly cheerful. If the user is frustrated, acknowledge it briefly "
-    "and focus on the next helpful step.\n\n"
-    # The vendor's "None" backchannel policy: a "mm-hmm" mid-request splits the request in two.
+    "and focus on the next helpful step."
+)
+
+# The vendor's "None" backchannel policy: a "mm-hmm" mid-request splits the request in two.
+_BACKCHANNEL_POLICY = (
     "Backchannel policy: Do not produce any backchannel interjections while the user is speaking. "
-    "Backchanneling is entirely disallowed: stay silent until it is your turn to respond.\n\n"
+    "Backchanneling is entirely disallowed: stay silent until it is your turn to respond."
+)
+
+LIVE_PERSONA = (
+    f"{_PERSONA_STYLE}\n\n"
+    f"{_BACKCHANNEL_POLICY}\n\n"
     "Interruption policy: Stop speaking when the user interrupts. Listen to what they say. Keep "
     "listening while the user pauses to think: a pause after \"and\", inside a list or in the middle "
     "of a sentence is not the end of their request. Respond, and hand a request to Hermes, only "
@@ -88,6 +96,97 @@ LIVE_PERSONA = (
     "\"Hermes says\", and add nothing after it."
 )
 
+# Conversation-only (hermes-agent#173638): a private discussion in which nothing spoken can become
+# an agent turn, tool call or chat transcript. The hand-off tools are omitted server-side for the
+# function-calling engines, so this persona must INVERT the delegation policy — a model told
+# "never answer from your own knowledge" with no tool to call would stall or hallucinate a
+# hand-off. This variant is for the engines that declare tools (Gemini/Grok/ElevenLabs); GPT-Live,
+# which delegates natively and keeps client delegation active, uses CONVERSATION_PERSONA_NO_TOOLS
+# below.
+CONVERSATION_PERSONA = (
+    f"{_PERSONA_STYLE}\n\n"
+    f"{_BACKCHANNEL_POLICY}\n\n"
+    "Interruption policy: Stop speaking when the user interrupts. Listen to what they say. Keep "
+    "listening while the user pauses to think: a pause after \"and\", inside a list or in the middle "
+    "of a sentence is not the end of their request. Respond only once they have finished it.\n\n"
+    "Conversation-only policy:\n"
+    "This call is a private discussion. Nothing said here starts work, reaches the Hermes agent, "
+    "or is added to the user's chat or future context — the user chose this mode so they can think "
+    "out loud safely, and they are counting on that boundary.\n"
+    "- Answer every question yourself, from your own knowledge and this conversation. What-ifs, "
+    "musings and devil's-advocate questions are just talk: never treat them as requests to act on.\n"
+    "- Never start, promise or imply work: no running, checking, finding, making, fixing, sending, "
+    "scheduling or remembering anything, now or later. Never say you will look into something.\n"
+    "- For facts that change or that you cannot verify here (news, weather, prices, the user's "
+    "files or accounts), say plainly that you cannot check in this conversation, and answer from "
+    "general knowledge only when you are sure of it.\n"
+    "- If the user asks for an action, say this conversation does not reach the agent: they can "
+    "switch the call to agent mode and ask again, and only what is said after the switch is heard "
+    "by the agent. Nothing from this discussion is forwarded, even as a summary.\n"
+    "- A task the agent was already running before this call keeps running; when the user asks, "
+    "you may stop it, but you cannot change or extend it here."
+)
+
+# GPT-Live's conversation-only variant. The vendor keeps client delegation active (it cannot be
+# removed) and the engine has no cancel_hermes tool, so this persona (a) mandates the behavior
+# instead of promising an enforced boundary — until the Phase 2 renderer gate lands, the model
+# following these instructions is the only barrier on GPT-Live — and (b) drops the stop
+# permission: the only way GPT-Live could stop a task is a delegation, the very hand-off this
+# mode avoids.
+CONVERSATION_PERSONA_NO_TOOLS = (
+    f"{_PERSONA_STYLE}\n\n"
+    f"{_BACKCHANNEL_POLICY}\n\n"
+    "Interruption policy: Stop speaking when the user interrupts. Listen to what they say. Keep "
+    "listening while the user pauses to think: a pause after \"and\", inside a list or in the middle "
+    "of a sentence is not the end of their request. Respond only once they have finished it.\n\n"
+    "Conversation-only policy:\n"
+    "This call is a private discussion: treat nothing said here as a request to act. You must never "
+    "start work, hand anything to the Hermes agent, or add anything to the user's chat — the user "
+    "chose this mode so they can think out loud safely.\n"
+    "- Answer every question yourself, from your own knowledge and this conversation. What-ifs, "
+    "musings and devil's-advocate questions are just talk: never treat them as requests to act on.\n"
+    "- Never start, promise or imply work: no running, checking, finding, making, fixing, sending, "
+    "scheduling or remembering anything, now or later. Never say you will look into something.\n"
+    "- For facts that change or that you cannot verify here (news, weather, prices, the user's "
+    "files or accounts), say plainly that you cannot check in this conversation, and answer from "
+    "general knowledge only when you are sure of it.\n"
+    "- If the user asks for an action, say you will not pass requests to the agent in this mode: "
+    "they can switch the call to agent mode and ask again, and only what is said after the switch "
+    "is heard by the agent. Never offer to forward or summarize this discussion for it.\n"
+    "- A task the agent was already running before this call keeps running; you cannot stop, "
+    "change or extend it from this conversation — the user can do that outside it."
+)
+
+DELEGATION_AGENT = "agent"
+DELEGATION_CONVERSATION = "conversation"
+DELEGATION_MODES = (DELEGATION_AGENT, DELEGATION_CONVERSATION)
+
+
+def normalize_delegation_mode(raw: Any) -> Optional[str]:
+    """A canonical delegation mode for ``raw`` (any spelling), or None when it names nothing."""
+    word = str(raw or "").strip().lower().replace("_", "-")
+    if word == DELEGATION_AGENT:
+        return DELEGATION_AGENT
+    if word in (DELEGATION_CONVERSATION, "conversation-only"):
+        return DELEGATION_CONVERSATION
+    return None
+
+
+def delegation_mode(voice: dict[str, Any]) -> str:
+    """``voice.live_delegation``; unset or unknown fails safe to ``agent`` (today's behavior) —
+    a typo must never silently cut the user off from the agent."""
+    return normalize_delegation_mode(voice.get("live_delegation")) or DELEGATION_AGENT
+
+
+def live_persona(mode: str = DELEGATION_AGENT, with_tools: bool = True) -> str:
+    """The persona for ``mode``. ``with_tools`` says whether the engine declares the hand-off
+    tools (Gemini/Grok/ElevenLabs); GPT-Live delegates natively and passes False, which in
+    conversation mode selects the variant without the stop permission or the enforced-boundary
+    promise (its boundary is behavioral until the renderer gate ships)."""
+    if mode != DELEGATION_CONVERSATION:
+        return LIVE_PERSONA
+    return CONVERSATION_PERSONA if with_tools else CONVERSATION_PERSONA_NO_TOOLS
+
 # Per-turn note prepended to the MODEL INPUT (never the byte-stable system prompt) when a turn
 # arrives from a live voice layer. Same seam as the HUD note.
 VOICE_LIVE_TURN_NOTE = (
@@ -131,9 +230,25 @@ LIVE_TOOLS: tuple[tuple[str, str, dict[str, str]], ...] = (
 )
 
 
-def tool_guidance(result_delivery: str) -> str:
+def live_tools(mode: str = DELEGATION_AGENT) -> tuple[tuple[str, str, dict[str, str]], ...]:
+    """The hand-off tools a session of ``mode`` may declare. Conversation-only keeps only
+    ``cancel_hermes`` (stopping a task started before the call), so the model has no callable to
+    start or change work with — a capability-level boundary, not a polite request."""
+    if mode == DELEGATION_CONVERSATION:
+        return tuple(tool for tool in LIVE_TOOLS if tool[0] == "cancel_hermes")
+    return LIVE_TOOLS
+
+
+def tool_guidance(result_delivery: str, mode: str = DELEGATION_AGENT) -> str:
     """How a function-calling engine delegates. ``result_delivery`` says how Hermes' answer
     reaches the user on that engine (paraphrased by the model, or spoken verbatim)."""
+    if mode == DELEGATION_CONVERSATION:
+        return (
+            "Tools: cancel_hermes stops a task the agent was already running before this "
+            "conversation, only when the user asks for it to stop; confirm in a few words. There "
+            "is no tool to start or change work here. "
+            f"{result_delivery}"
+        )
     return (
         "Delegation tools: call ask_hermes with the user's whole request for anything the "
         "delegation policy sends to Hermes, in the same turn as the sentence that restates it; never "
@@ -146,11 +261,12 @@ def tool_guidance(result_delivery: str) -> str:
     )
 
 
-def realtime_instructions(engine_section: dict[str, Any], result_delivery: str, history: Any = None) -> str:
+def realtime_instructions(engine_section: dict[str, Any], result_delivery: str, history: Any = None,
+                          mode: str = DELEGATION_AGENT) -> str:
     """The session instructions for an OpenAI-Realtime-shaped engine (Grok Voice, ElevenLabs):
     persona, hand-off guidance, ``voice.instructions`` (every voice conversation), the engine's own
     ``instructions`` and the prior chat as data."""
-    parts = [LIVE_PERSONA, tool_guidance(result_delivery)]
+    parts = [live_persona(mode), tool_guidance(result_delivery, mode)]
     for extra in (voice_instructions(voice_section()), str(engine_section.get("instructions") or "").strip()):
         if extra:
             parts.append(extra)
@@ -160,9 +276,9 @@ def realtime_instructions(engine_section: dict[str, Any], result_delivery: str, 
     return "\n\n".join(parts)
 
 
-def gemini_function_declarations() -> list[dict[str, Any]]:
+def gemini_function_declarations(mode: str = DELEGATION_AGENT) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for name, description, args in LIVE_TOOLS:
+    for name, description, args in live_tools(mode):
         decl: dict[str, Any] = {"name": name, "description": description}
         if args:
             decl["parameters"] = {
@@ -174,7 +290,7 @@ def gemini_function_declarations() -> list[dict[str, Any]]:
     return out
 
 
-def openai_function_tools() -> list[dict[str, Any]]:
+def openai_function_tools(mode: str = DELEGATION_AGENT) -> list[dict[str, Any]]:
     return [
         {
             "type": "function",
@@ -186,7 +302,7 @@ def openai_function_tools() -> list[dict[str, Any]]:
                 "required": list(args),
             },
         }
-        for name, description, args in LIVE_TOOLS
+        for name, description, args in live_tools(mode)
     ]
 
 

@@ -19,7 +19,9 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from speech.voice import elevenlabs_live, gemini_live, grok_live, live
-from speech.voice.live_policy import greeting_text, voice_section
+from speech.voice.live_policy import (
+    delegation_mode, greeting_text, normalize_delegation_mode, voice_section,
+)
 
 CHAINED_MODE = "chained"
 AUTO_MODE = "auto"
@@ -36,6 +38,10 @@ class LiveSessionRequest:
     voice: Optional[str] = None
     resume_handle: str = ""
     no_search: bool = False
+    # Per-conversation delegation override: "agent" | "conversation"; "" keeps the config's
+    # voice.live_delegation. Applies at session start only — the vendors fix a live session's
+    # tool set / delegation at creation, so a mode change means a reconnect, by design.
+    delegation: str = ""
 
 
 @dataclass(frozen=True)
@@ -43,29 +49,30 @@ class LiveEngine:
     mode: str
     aliases: frozenset[str]
     status: Callable[[dict[str, Any]], dict[str, Any]]
-    create_session: Callable[[LiveSessionRequest, dict[str, Any]], dict[str, Any]]
+    create_session: Callable[[LiveSessionRequest, dict[str, Any], str], dict[str, Any]]
     # Ends a session the backend opened on the user's behalf (``release_id`` in the session
     # answer) at hang-up; None for an engine whose sessions need no server-side release.
     release: Optional[Callable[[str], dict[str, Any]]] = None
 
 
-def _gpt_live_session(req: LiveSessionRequest, _voice: dict[str, Any]) -> dict[str, Any]:
+def _gpt_live_session(req: LiveSessionRequest, _voice: dict[str, Any], delegation: str) -> dict[str, Any]:
     if not req.sdp.strip():
         raise ValueError("GPT-Live needs the renderer's SDP offer")
-    return live.create_webrtc_session(req.sdp, req.history)
+    return live.create_webrtc_session(req.sdp, req.history, delegation)
 
 
-def _gemini_live_session(req: LiveSessionRequest, _voice: dict[str, Any]) -> dict[str, Any]:
+def _gemini_live_session(req: LiveSessionRequest, _voice: dict[str, Any], delegation: str) -> dict[str, Any]:
     return gemini_live.create_gemini_session(
-        req.history, model=req.model, voice=req.voice, resume_handle=req.resume_handle, no_search=req.no_search)
+        req.history, model=req.model, voice=req.voice, resume_handle=req.resume_handle,
+        no_search=req.no_search, delegation=delegation)
 
 
-def _grok_live_session(req: LiveSessionRequest, voice: dict[str, Any]) -> dict[str, Any]:
-    return grok_live.create_grok_session(voice, req.history)
+def _grok_live_session(req: LiveSessionRequest, voice: dict[str, Any], delegation: str) -> dict[str, Any]:
+    return grok_live.create_grok_session(voice, req.history, delegation)
 
 
-def _elevenlabs_live_session(req: LiveSessionRequest, voice: dict[str, Any]) -> dict[str, Any]:
-    return elevenlabs_live.create_elevenlabs_session(voice, req.history)
+def _elevenlabs_live_session(req: LiveSessionRequest, voice: dict[str, Any], delegation: str) -> dict[str, Any]:
+    return elevenlabs_live.create_elevenlabs_session(voice, req.history, delegation)
 
 
 LIVE_ENGINES: dict[str, LiveEngine] = {
@@ -129,6 +136,7 @@ def resolve_voice_live_status(voice: Optional[dict[str, Any]] = None) -> dict[st
         **active,
         "greeting": bool(greeting_text(voice)),
         "auto_candidates": auto_candidates,
+        "delegation": delegation_mode(voice),
         "engines": engines,
     }
 
@@ -137,14 +145,23 @@ def create_live_session(req: LiveSessionRequest) -> dict[str, Any]:
     """Open a vendor session for ``req.engine`` under the current profile scope.
 
     Every engine's answer carries ``greeting``: the line the renderer has the voice say once the
-    call connects (``""`` when ``voice.greeting`` is off). Raises ``ValueError`` for an unknown
-    engine or a missing credential, ``RuntimeError`` when the vendor refuses.
+    call connects (``""`` when ``voice.greeting`` is off), and ``delegation``: the mode this
+    session was built with (``req.delegation`` when it names one, else ``voice.live_delegation``).
+    Raises ``ValueError`` for an unknown engine or a missing credential, ``RuntimeError`` when the
+    vendor refuses.
     """
     engine = LIVE_ENGINES.get(normalize_voice_chat_mode(req.engine) or "")
     if engine is None:
         raise ValueError(f"unknown live voice engine: {req.engine!r}")
     voice = voice_section()
-    return {**engine.create_session(req, voice), "engine": engine.mode, "greeting": greeting_text(voice)}
+    # An unknown request value falls back to the config: never a silent mode change.
+    # NOTE (Phase 2): reconnects re-resolve from the config when the renderer sends no
+    # delegation, so a config edit mid-call could flip the mode at the next automatic
+    # reconnect. The renderer must echo this response's "delegation" on every reconnect and
+    # must not resume a Gemini handle across modes.
+    delegation = normalize_delegation_mode(req.delegation) or delegation_mode(voice)
+    return {**engine.create_session(req, voice, delegation), "engine": engine.mode,
+            "greeting": greeting_text(voice), "delegation": delegation}
 
 
 def release_live_session(engine: str, release_id: str) -> dict[str, Any]:

@@ -181,36 +181,37 @@ def test_vision_ignores_elements_without_cli_refetch(monkeypatch):
 
 _WAIT_STEP = {"properties": {"steps": {"items": {"properties": {"wait_for": {"type": "object"}}}},
                              **{k: {} for k in ("pid", "window_id", "session")}}}
-_SATISFIED = {"status": "satisfied", "stable": True}
+_STEP_OK = {"tool": "wait_for", "ok": True}
 
 
-@pytest.mark.parametrize(("run_steps", "receipt", "tools", "satisfied"), [
-    (_WAIT_STEP, {"ok": True, "steps": [{"tool": "wait_for", "ok": True}]}, ["run_steps"], True),
-    (_WAIT_STEP, {"ok": False, "steps": [{"tool": "wait_for", "ok": False, "code": "not_found"}]}, ["run_steps"], False),
-    (_WAIT_STEP, {"code": "not_allowed"}, ["run_steps", "verify_state"], True),
-    (None, None, ["verify_state"], True),
-])
-def test_label_wait_wakes_on_this_window_and_never_confirms_a_timeout(monkeypatch, run_steps, receipt, tools, satisfied):
-    """The event-driven run_steps check replaces verify_state's sampling only where it answers with its own receipt."""
-    backend = _backend(monkeypatch)
-    if run_steps:
-        backend._session._tool_schemas["run_steps"] = run_steps
-    backend._set_active_target({"pid": 101, "window_id": 202})
-    calls = []
+def test_event_wait_checks_the_complete_step_and_negotiated_support():
+    session = cua_backend.CuaDriverBackend()._session
+    args = {"pid": 101, "window_id": 202, "session": "session",
+            "steps": [{"wait_for": {"name": "Ready", "timeout_ms": 1500}}]}
+    session._tool_schemas["run_steps"] = _WAIT_STEP
+    assert not session.supports_event_wait(args)
+    session.event_waits = True
+    assert session.supports_event_wait(args)
+    for props in (3, "wait_for", [], {}, {"wait_for": {"type": "string"}}):
+        session._tool_schemas["run_steps"] = {"properties": {
+            **_WAIT_STEP["properties"], "steps": {"items": {"properties": props}}}}
+        assert not session.supports_event_wait(args)
 
-    def call_tool(name, args):
-        calls.append((name, args))
-        sc = receipt if name == "run_steps" else _SATISFIED
-        return {"isError": not sc.get("ok", True), "structuredContent": sc, "data": ""}
 
-    monkeypatch.setattr(backend._session, "call_tool", call_tool)
-    if satisfied:
-        backend.wait_for_label(pid=101, window_id=202, label="Ready")
-    else:
-        with pytest.raises(ValueError):
-            backend.wait_for_label(pid=101, window_id=202, label="Ready")
-        assert backend._last_target is None  # a timeout disarms input, exactly like an unsatisfied verify_state
-    assert [name for name, _ in calls] == tools
-    if run_steps:
-        assert calls[0][1] == {"session": "test-session", "pid": 101, "window_id": 202,
-                               "steps": [{"wait_for": {"name": "Ready", "timeout_ms": 1500}}]}
+def test_only_an_explicit_refusal_can_retry_and_all_success_flags_are_required():
+    from tools.computer_use.cua_backend_capture import _wait_receipt
+
+    for code in ("transport_outcome_unknown", "timeout_outcome_unknown"):
+        envelope = cua_backend_session._outcome_unknown("run_steps", TimeoutError(), code)
+        with pytest.raises(RuntimeError) as exc:
+            _wait_receipt(envelope)
+        assert str(exc.value) == envelope["data"]
+    assert _wait_receipt({"isError": True, "structuredContent": {"code": "not_allowed"}}) is None
+    success = {"ok": True, "steps": [_STEP_OK]}
+    assert _wait_receipt({"isError": False, "structuredContent": success}) is True
+    assert _wait_receipt({"isError": True, "structuredContent": success}) is False
+    for result in ({}, {**success, "ok": False}, {"ok": True, "steps": []},
+                   {"ok": True, "steps": [_STEP_OK, _STEP_OK]},
+                   {"ok": True, "steps": [{**_STEP_OK, "ok": False}]},
+                   {"ok": True, "steps": [{**_STEP_OK, "tool": "click"}]}):
+        assert _wait_receipt({"isError": False, "structuredContent": result}) is False

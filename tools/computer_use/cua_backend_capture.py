@@ -9,6 +9,7 @@ import logging
 import re
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 
@@ -143,6 +144,19 @@ def _png_metrics(png_b64: str, width: int, height: int) -> tuple[int, int, int]:
 
 def _is_desktop_window(w: dict[str, Any], names: tuple[str, ...] = _DESKTOP_WINDOW_NAMES) -> bool:
     return any(name in f"{w.get('app_name', '')} {w.get('title', '')}".lower() for name in names)
+
+
+def _wait_receipt(out: dict[str, Any]) -> Optional[bool]:
+    """Only an explicit unsupported/refused result can switch to the legacy check."""
+    result = out.get("structuredContent")
+    receipt = result.get("steps") if isinstance(result, dict) else None
+    if receipt is None and isinstance(result, dict) and result.get("code") in ("not_allowed", "unsupported"):
+        return None
+    if out.get("isError") is True and not receipt:
+        raise RuntimeError(out.get("data") or "cua-driver run_steps failed")
+    return (isinstance(result, dict) and out.get("isError") is not True and isinstance(receipt, list) and len(receipt) == 1
+            and isinstance(receipt[0], dict) and receipt[0].get("tool") == "wait_for"
+            and result.get("ok") is True and receipt[0].get("ok") is True)
 
 
 class _CaptureMixin:
@@ -334,32 +348,26 @@ class _CaptureMixin:
                 and all(accepts("get_window_state", k, v) for k, v in read.items()))
 
     def _native_wait(self, pid: int, window_id: int, label: str) -> Optional[bool]:
-        """A check-only ``run_steps`` ``wait_for`` on this window: True satisfied, False timed out, None when the
-        driver offers no such check or answered without a ``wait_for`` receipt (refused, unsupported)."""
-        steps = (self._session._tool_schemas.get("run_steps") or {}).get("properties", {}).get("steps")
-        items = steps.get("items") if isinstance(steps, dict) else None
-        if not (isinstance(items, dict) and "wait_for" in (items.get("properties") or {})
-                and all(self._session.supports_input_property("run_steps", k) for k in ("pid", "window_id", "session"))):
+        """None means no event wait was available. Never retry an uncertain outcome."""
+        args = {"session": self._session_id, "pid": pid, "window_id": window_id,
+                "steps": [{"wait_for": {"name": label, "timeout_ms": 1500}}]}
+        if not self._session.supports_event_wait(args):
             return None
         with self._disarming():
-            out = self._session.call_tool("run_steps", {
-                "session": self._session_id, "pid": pid, "window_id": window_id,
-                "steps": [{"wait_for": {"name": label, "timeout_ms": 1500}}]})
-        result = out.get("structuredContent")
-        receipt = result.get("steps") if isinstance(result, dict) else None
-        if not (isinstance(receipt, list) and len(receipt) == 1 and isinstance(receipt[0], dict)
-                and receipt[0].get("tool") == "wait_for"):
-            return None
-        return out.get("isError") is not True and result.get("ok") is True and receipt[0].get("ok") is True
+            out = self._session.call_tool("run_steps", args)
+            return _wait_receipt(out)
 
     def wait_for_label(self, *, pid: int, window_id: int, label: str) -> None:
-        """Wait on this window only. A substring hit wakes us; it is never an input target."""
-        # The run_steps check wakes on the driver's change events; verify_state samples about every 100 ms.
+        """A wake is not a target. Only an unsupported check may fall back, within one budget."""
+        args = self._wait_args(pid, window_id, label)
+        started = time.monotonic()
         satisfied = self._native_wait(pid, window_id, label)
         if satisfied is None:
-            out = self._call_capture_tool("verify_state", self._wait_args(pid, window_id, label))
-            result = out.get("structuredContent")
-            satisfied = isinstance(result, dict) and result.get("status") == "satisfied" and result.get("stable") is True
+            args["timeout_ms"] -= int((time.monotonic() - started) * 1000)
+            if args["timeout_ms"] > 0:
+                out = self._call_capture_tool("verify_state", args)
+                result = out.get("structuredContent")
+                satisfied = isinstance(result, dict) and result.get("status") == "satisfied" and result.get("stable") is True
         if not satisfied:
             self._clear_active_target()
             raise ValueError("Control not confirmed before refresh; inspect the current window")

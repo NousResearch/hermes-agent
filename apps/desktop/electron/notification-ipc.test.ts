@@ -159,6 +159,45 @@ it('flashes an unfocused source window until it regains focus, and leaves a focu
   expect(source.flashFrame).toHaveBeenCalledTimes(2)
 })
 
+it('shows one OS notification per coalesce key across distinct sessions, then releases it after its TTL', async () => {
+  const source = windowStub()
+  host.fromWebContents.mockReturnValue(source)
+  registerNativeNotifications({ getMainWindow: () => null, focusWindow: vi.fn(), platform: 'darwin' })
+
+  const notify = host.handle.mock.calls[0][1] as (
+    event: IpcMainInvokeEvent,
+    payload: HermesNotification
+  ) => Promise<boolean>
+  const event = { sender: source.webContents } as unknown as IpcMainInvokeEvent
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+
+  try {
+    const diskFull = (sessionId: string) => ({
+      body: 'Disk full',
+      coalesceKey: 'disk-full:local:default',
+      coalesceTtlMs: 30_000,
+      kind: 'turnError',
+      sessionId,
+      title: 'Turn failed'
+    })
+
+    // 24 failing chats, one disk: the first speaks, the rest share its delivery.
+    expect(await notify(event, diskFull('a'))).toBe(true)
+    expect(await notify(event, diskFull('b'))).toBe(true)
+    expect(host.shown).toHaveLength(1)
+
+    now.mockReturnValue(30_999)
+    await notify(event, diskFull('c'))
+    expect(host.shown).toHaveLength(1)
+
+    now.mockReturnValue(31_000)
+    await notify(event, diskFull('d'))
+    expect(host.shown).toHaveLength(2)
+  } finally {
+    now.mockRestore()
+  }
+})
+
 it.each([
   ['darwin', true, true],
   ['darwin', false, false],

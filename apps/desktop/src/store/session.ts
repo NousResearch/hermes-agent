@@ -354,9 +354,7 @@ function workspaceCwdKey(connection: HermesConnection | null = $connection.get()
     return profile === 'default' ? WORKSPACE_CWD_KEY : `${WORKSPACE_CWD_KEY}.profile.${encodeURIComponent(profile)}`
   }
 
-  const base = encodeURIComponent(connection.baseUrl || 'remote')
-
-  return `${WORKSPACE_CWD_KEY}.remote.${base}.${encodeURIComponent(profile)}`
+  return `${WORKSPACE_CWD_KEY}${connectionScopeSuffix(connection)}`
 }
 
 export const getRememberedWorkspaceCwd = (): string => storedString(workspaceCwdKey())?.trim() || ''
@@ -1590,9 +1588,12 @@ export const setActiveSessionStoredIdRotation = (next: Updater<ActiveSessionStor
 // session-states.ts (live busy→idle edge), cleared here on session open.
 export const $unreadFinishedSessionIds = atom<string[]>([])
 
-/** Sidebar "mark all as read" — clears every finished-unread dot. Purely
- *  renderer-local, like the atom itself. */
+// Hidden owner-qualified chats have no list row to ack. Distinguish this
+// explicit gesture from the same transient reset during a gateway switch.
+export const $markAllReadVersion = atom(0)
+
 export function markAllSessionsRead() {
+  $markAllReadVersion.set($markAllReadVersion.get() + 1)
   if ($unreadFinishedSessionIds.get().length > 0) {
     $unreadFinishedSessionIds.set([])
   }

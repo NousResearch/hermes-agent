@@ -13,7 +13,7 @@ import { setChatTextScale } from '@/store/chat-text-scale'
 
 // The redesigned (portal) transcript with the lines drawn at a fixed size that the chat text scale
 // must still move: a file edit's +/- counts and diff, a terminal tool's command and exit badge, a
-// /usage plan gauge, a single search's result count and duration, a live run's ticker row, and a group
+// /usage plan gauge, a single search's result count and duration, a live run's per-call rows, and a group
 // room's author, notice, paused and continued discussion and typing lines.
 document.documentElement.dataset.shell = 'portal'
 document.documentElement.classList.add('dark')
@@ -83,7 +83,7 @@ const MESSAGES = [
     status: { type: 'complete', reason: 'stop' }
   },
   { id: 'system-1', role: 'system', content: [{ type: 'text', text: USAGE }], createdAt: at, metadata },
-  // Still running: the collapsed run shows its latest call in the one-line ticker.
+  // Still running: the live work log shows one row per call.
   {
     id: 'assistant-4',
     role: 'assistant',

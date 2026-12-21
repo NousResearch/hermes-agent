@@ -122,6 +122,58 @@ class _InputMixin:
             args["modifier"] = modifiers
         return refusal if refusal is not None else self._run_input_action(tool, args, delivery_mode, bring_to_front)
 
+    def _gesture_supported(self, name: str, *fields: str) -> bool:
+        return self._session._has_tool(name) and all(
+            self._session.supports_input_property(name, field) for field in (*fields, "session"))
+
+    def move_cursor(self, x: int, y: int) -> ActionResult:
+        """Hover through the driver's synthetic window pointer, never its desktop pointer."""
+        refusal, target = self._target_args("move_cursor", need_window=True)
+        if refusal is not None:
+            return refusal
+        window = {"kind": "window", **target}
+        if not (self._gesture_supported("move_cursor", "target", "x", "y")
+                and self._session.supports_input_value("move_cursor", "target", window)):
+            return _refuse("move_cursor", "Window hover unavailable.", code="hover_unavailable")
+        result = self._action("move_cursor", {"target": window, "x": x, "y": y})
+        if result.meta.get("hover_delivered") is False:
+            result.ok = False
+            result.code = result.code or "hover_unavailable"
+        return result
+
+    def drag_path(self, path: list[list[int]], fence: Callable[[], None]) -> ActionResult:
+        """Hold once across validated window pixels. The caller owns approval and the live focus fence."""
+        refusal, target = self._target_args("drag_path", need_window=True)
+        if refusal is not None:
+            return refusal
+        if len(path) < 2:
+            return _refuse("drag_path", "A held path requires at least two points.")
+        if not (self._gesture_supported("mouse_button_down", *target, "x", "y")
+                and self._gesture_supported("mouse_drag", *target, "x", "y", "steps", "duration_ms")
+                and self._gesture_supported("mouse_button_up", *target)):
+            return _refuse("drag_path", "Window-scoped held drag unavailable.", code="drag_path_unsupported")
+        x, y = path[0]
+        fence()
+        try:
+            result = self._action("mouse_button_down", dict(target, x=x, y=y))
+            for x, y in path[1:]:
+                if not result.ok or result.effect == "suspected_noop":
+                    break
+                fence()
+                result = self._action("mouse_drag", dict(target, x=x, y=y, steps=1, duration_ms=6))
+        finally:
+            # Never consult the current target or require a passing fence to release the original hold.
+            released = self._action("mouse_button_up", target)
+        if not result.ok or result.effect == "suspected_noop":
+            # A refused down often means up reports "nothing held". Preserve the actionable cause.
+            if not released.ok or released.effect == "suspected_noop":
+                result.meta["release_error"] = released.message or released.code
+            return result
+        if not released.ok or released.effect == "suspected_noop":
+            return released
+        released.action = "drag_path"
+        return released
+
     def drag(self, *, from_element: Optional[int] = None, to_element: Optional[int] = None,
              from_xy: Optional[tuple[int, int]] = None, to_xy: Optional[tuple[int, int]] = None,
              button: str = "left", modifiers: Optional[list[str]] = None,
@@ -159,6 +211,8 @@ class _InputMixin:
 
     def type_text(self, text: str, *, delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult:
         refusal, args = self._target_args("type_text", need_window=True)
+        if refusal is None and self._session.supports_input_property("type_text", "literal"):
+            args["literal"] = True  # preserve the exact approved text, including markup
         return refusal if refusal is not None else self._run_input_action("type_text", {**args, "text": text},
                                                                           delivery_mode, bring_to_front)
 

@@ -17,6 +17,7 @@ from persistence.authority.admissions import (
     ApiTargetClaim,
     CapturedResult,
     AdmissionGate,
+    AdmissionHold,
     ClaimedAdmission,
     QueuedFold,
     QueuedReplacement,
@@ -24,6 +25,7 @@ from persistence.authority.admissions import (
     TurnBoundary,
     UnheldMedia,
 )
+from persistence.authority.admissions import AdmissionWait
 from persistence.core.errors import PermanentStoreError
 
 from .._backend import SQLiteStore, register_repository
@@ -60,7 +62,8 @@ def _record(row: Mapping[str, Any] | None) -> AdmissionRecord | None:
 
 def _claimed(row: Mapping[str, Any]) -> ClaimedAdmission:
     return ClaimedAdmission(**{name: row[name] for name in _RECORD_FIELDS}, transcript_mark=row["transcript_mark"],
-                            queued_owner_epoch=row["queued_owner_epoch"])
+                            queued_owner_epoch=row["queued_owner_epoch"],
+                            batch=tuple(_claimed(sibling) for sibling in row.get("batch", ())))
 
 
 class SQLiteAdmissionRepository:
@@ -75,26 +78,30 @@ class SQLiteAdmissionRepository:
               intent: Literal["queue", "steer", "redirect"] = "queue", gate: AdmissionGate = None,
               replaces: QueuedReplacement | None = None, supersedes: str | None = None,
               api_target: ApiTargetClaim | None = None, rewrite: TranscriptRewrite | None = None,
-              hosted: HostedMemberGuard | None = None, fold: QueuedFold | None = None) -> tuple[AdmissionRecord, bool]:
+              hosted: HostedMemberGuard | None = None, fold: QueuedFold | None = None,
+              resumes_hold: bool = False, inherits_hold_from: str | None = None,
+              hold_result: AdmissionHold | None = None) -> tuple[AdmissionRecord, bool]:
         with refused():
             row, created = store.admit_session_input(
                 self._store.holder(), epoch=epoch, principal_id=principal_id, session_id=session_id,
                 request_id=request_id, payload=payload, intent=intent, gate=gate, replaces=replaces,
-                supersedes=supersedes, api_target=api_target, rewrite=rewrite, hosted=hosted, fold=fold)
+                supersedes=supersedes, api_target=api_target, rewrite=rewrite, hosted=hosted, fold=fold,
+                resumes_hold=resumes_hold, inherits_hold_from=inherits_hold_from, hold_result=hold_result)
         return _record(row), created
 
     def claim(self, *, epoch: int, session_id: str, gate: AdmissionGate = None,
-              head: str | None | AnyHead = ANY_HEAD) -> ClaimedAdmission | Literal[False] | None:
+              head: str | None | AnyHead = ANY_HEAD, batch: tuple[str, ...] = ()) -> ClaimedAdmission | Literal[False] | None:
         with refused():
             row = store.claim_session_input(self._store.holder(), epoch=epoch, session_id=session_id, gate=gate,
-                                            head=store._ANY_HEAD if head is ANY_HEAD else head)
+                                            head=store._ANY_HEAD if head is ANY_HEAD else head, batch=batch)
         return row if row is None or row is False else _claimed(row)
 
     def return_claim(self, *, epoch: int, admission_id: str, generation: int,
-                     queued_owner_epoch: int | None) -> AdmissionRecord:
+                     queued_owner_epoch: int | None, batch: Mapping[str, int | None] | None = None) -> AdmissionRecord:
         with refused():
             return _record(store.return_session_claim(self._store.holder(), epoch=epoch, admission_id=admission_id,
-                                                      generation=generation, queued_owner_epoch=queued_owner_epoch))
+                                                      generation=generation, queued_owner_epoch=queued_owner_epoch,
+                                                      batch=batch))
 
     def settle(self, *, epoch: int, admission_id: str, generation: int,
                outcome: Literal["completed", "interrupted", "rejected", "failed"],
@@ -108,6 +115,15 @@ class SQLiteAdmissionRepository:
     def cancel(self, *, epoch: int, admission_id: str) -> AdmissionRecord:
         with refused():
             return _record(store.cancel_session_input(self._store.holder(), epoch=epoch, admission_id=admission_id))
+
+    def hold_queue(self, *, epoch: int, session_id: str, request_ids: Iterable[str]) -> frozenset[str]:
+        with refused():
+            return store.hold_session_queue(self._store.holder(), epoch=epoch, session_id=session_id,
+                                            request_ids=request_ids)
+
+    def release_queue_hold(self, *, epoch: int, session_id: str) -> bool:
+        with refused():
+            return store.release_session_queue_hold(self._store.holder(), epoch=epoch, session_id=session_id)
 
     def steer(self, *, epoch: int, admission_id: str, generation: int) -> tuple[AdmissionRecord, bool]:
         with refused():
@@ -126,6 +142,18 @@ class SQLiteAdmissionRepository:
             return owner._mark_unknown(self._store.holder(), epoch=epoch, admission_id=admission_id,
                                        generation=generation, transfers=transfers)
 
+    def record_wait(self, *, epoch: int, admission_id: str, generation: int, first_observed_at: float,
+                    deadline_at: float) -> AdmissionWait:
+        with refused():
+            return store.record_session_wait(self._store.holder(), epoch=epoch, admission_id=admission_id,
+                                             generation=generation, first_observed_at=first_observed_at,
+                                             deadline_at=deadline_at)
+
+    def clear_wait(self, *, epoch: int, admission_id: str, generation: int) -> bool:
+        with refused():
+            return store.clear_session_wait(self._store.holder(), epoch=epoch, admission_id=admission_id,
+                                            generation=generation)
+
     def rehome_queued(self, *, epoch: int, old_session_id: str, new_session_id: str, principal_prefix: str) -> builtins.list[str]:
         with refused():
             return store.rehome_queued_inputs(self._store.holder(), epoch=epoch, old_session_id=old_session_id,
@@ -143,11 +171,12 @@ class SQLiteAdmissionRepository:
             return store.recover_session_inputs(self._store.holder(), epoch=epoch)
 
     def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None,
-                        captured: CapturedResult | None = None) -> AdmissionRecord:
+                        captured: CapturedResult | None = None, owner_settle: bool = False) -> AdmissionRecord:
         with refused():
             return _record(store.resolve_unknown_session_input(
                 self._store.holder(), epoch=epoch, admission_id=admission_id, generation=generation, notice=notice,
-                _captured=None if captured is None else (captured.outcome, dict(captured.result))))
+                _captured=None if captured is None else (captured.outcome, dict(captured.result)),
+                owner_settle=owner_settle))
 
     def compact_api_payloads(self, *, admission_ids: Sequence[str]) -> int:
         with refused():
@@ -193,6 +222,14 @@ class SQLiteAdmissionRepository:
     def get(self, *, admission_id: str) -> AdmissionRecord | None:
         with refused():
             return _record(store.get_session_admission(self._store.holder(), admission_id=admission_id))
+
+    def queue_hold(self, *, session_id: str) -> frozenset[str]:
+        with refused():
+            return store.queue_hold(self._store.holder(), session_id=session_id)
+
+    def wait(self, *, admission_id: str) -> AdmissionWait | None:
+        with refused():
+            return store.read_session_wait(self._store.holder(), admission_id=admission_id)
 
     def latest_admission(self, *, session_id: str, payload_marker: str) -> AdmissionRecord | None:
         with refused():

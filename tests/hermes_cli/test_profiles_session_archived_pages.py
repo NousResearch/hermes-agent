@@ -1,6 +1,27 @@
-"""Archived profile pages count archived rows even when live pins back-fill."""
+"""Session page totals follow listing visibility, including archived recovery."""
 
 from starlette.testclient import TestClient
+
+
+def test_hidden_sessions_only_count_in_archived_recovery(_isolate_hermes_home):
+    from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    client = TestClient(app)
+    client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
+    with open_persistence(profile_scope()) as store:
+        for sid in ("visible", "hidden", "recoverable"):
+            seed_session(store, sid, "cli")
+        store.sessions.set_hidden("hidden", True)
+        store.sessions.set_hidden("recoverable", True)
+        store.sessions.set_archived("recoverable", True)
+
+    for route in ("/api/profiles/sessions", "/api/sessions"):
+        for mode, expected in (("exclude", "visible"), ("include", "visible"), ("only", "recoverable")):
+            page = client.get(route, params={"profile": "default", "archived": mode, "min_messages": 0}).json()
+            assert [row["id"] for row in page["sessions"]] == [expected]
+            assert page["total"] == 1
 
 
 def test_archived_profiles_pages_do_not_lose_rows_to_non_archived_pins(_isolate_hermes_home):

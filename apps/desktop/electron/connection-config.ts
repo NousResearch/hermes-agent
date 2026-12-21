@@ -18,7 +18,7 @@
  *     this via the public `/api/status` field `auth_required: true`.
  */
 
-import type { CloudSignInIpcSentinel } from '../../shared/src/cloud-signin-ipc'
+import { type HermesIpcResult, ipcOk } from '../../shared/src/cloud-signin-ipc'
 import { PROFILE_ID_ARG_RE } from '../../shared/src/profile-id'
 
 // Bare + prefixed variants of the session cookies the gateway may set,
@@ -243,16 +243,13 @@ async function withTransientRetries(run, options: any = {}) {
   throw lastError
 }
 
-/** Serialize a fresh-WS-URL attempt across Electron's IPC boundary. */
+/** Serialize a fresh-WS-URL attempt across Electron's IPC boundary, as main's envelope
+ *  (apps/shared/src/cloud-signin-ipc.ts): a refused Nous login is its sentinel, never a value. */
 async function gatewayWsUrlIpcResult(
   resolveWsUrl: () => Promise<string>
-): Promise<
-  | CloudSignInIpcSentinel
-  | { error: string; needsOauthLogin?: true; ok: false }
-  | { ok: true; wsUrl: string }
-> {
+): Promise<HermesIpcResult<{ error: string; needsOauthLogin?: true; ok: false } | { ok: true; wsUrl: string }>> {
   try {
-    return { ok: true as const, wsUrl: await resolveWsUrl() }
+    return ipcOk({ ok: true as const, wsUrl: await resolveWsUrl() })
   } catch (error) {
     const refusal = cloudSignInIpcSentinelOf(error)
 
@@ -260,11 +257,11 @@ async function gatewayWsUrlIpcResult(
       return refusal
     }
 
-    return {
+    return ipcOk({
       error: error instanceof Error ? error.message : String(error),
       ...(isGatewayAuthRejection(error) ? { needsOauthLogin: true as const } : {}),
       ok: false as const
-    }
+    })
   }
 }
 
@@ -329,6 +326,11 @@ async function resolveTestWsUrl(baseUrl, authMode, token, deps: any = {}) {
 // (default) connection. Shared by the resolver and the IPC layer.
 function connectionScopeKey(profile) {
   return String(profile ?? '').trim() || null
+}
+
+// SSH tunnel / ownership scope for a profile: its connection scope key, '' for the global connection.
+function sshScopeKey(profile) {
+  return connectionScopeKey(profile) || ''
 }
 
 /** Which Hermes profile the remote SSH dashboard should actually run as.
@@ -701,6 +703,8 @@ export interface ProfileRouteOptions {
   backendProfile?: null | string
   globalRemote?: boolean
   primaryProfile?: null | string
+  /** A named primary can itself be served by the root multiplexer. */
+  localPrimaryOwner?: null | string
   profileRemoteOverride?: boolean
   /** The primary profile's own backend resolves to a remote host. */
   primaryRemoteActive?: boolean
@@ -992,6 +996,13 @@ function resolveProfileBackendRoute(profile, opts: ProfileRouteOptions = {}): Pr
 
     // A stored local profile must not be redirected into the remote primary,
     // even when its REST endpoint supports profile scoping.
+    return { backend: 'pool', descriptorProfile: null, scopePath: false }
+  }
+
+  // Only the root can multiplex. A named profile owning its own socket cannot
+  // issue tickets for the root. Resolve default through its canonical gateway
+  // even for scopable reads, keeping the shared path for a root-owned primary.
+  if (scopedProfile === 'default' && opts.localPrimaryOwner && opts.localPrimaryOwner !== 'default') {
     return { backend: 'pool', descriptorProfile: null, scopePath: false }
   }
 
@@ -1322,6 +1333,7 @@ export {
   RT_COOKIE_VARIANTS,
   sanitizeRemoteHeaderValue,
   savedProfileSsh,
+  sshScopeKey,
   tokenPreview,
   translateSelfProfileQuery,
   withTransientRetries

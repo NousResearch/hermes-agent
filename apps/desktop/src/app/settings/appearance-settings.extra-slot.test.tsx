@@ -5,7 +5,9 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import { en } from '@/i18n/en'
 import { $chatTextScale } from '@/store/chat-text-scale'
+import { $interfaceMode, setInterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
 import { $tipsEnabled } from '@/store/tips'
@@ -79,6 +81,46 @@ describe('AppearanceSettings extra slot', () => {
 })
 
 describe('Appearance overview', () => {
+  it('shows the Simple / Advanced interface mode control on the overview itself', () => {
+    setInterfaceMode('simple')
+
+    try {
+      const { container } = renderPage('general')
+      const row = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.interfaceMode))
+
+      expect(row).not.toBeNull()
+      const simple = within(row!).getByRole('button', { name: en.interfaceMode.simple.label })
+      const advanced = within(row!).getByRole('button', { name: en.interfaceMode.advanced.label })
+
+      expect(simple.getAttribute('aria-pressed')).toBe('true')
+      fireEvent.click(advanced)
+      expect($interfaceMode.get()).toBe('advanced')
+      expect(advanced.getAttribute('aria-pressed')).toBe('true')
+    } finally {
+      setInterfaceMode('advanced')
+    }
+  })
+
+  it('renders one interface mode control on the flattened overview', () => {
+    const { container } = renderPage('general')
+
+    expect(container.querySelector('details')).toBeNull()
+
+    const controls = container.ownerDocument.querySelectorAll(
+      `[id="${settingElementId(SETTING_IDS.appearance.interfaceMode)}"]`
+    )
+
+    expect(controls).toHaveLength(1)
+  })
+
+  it('keeps the interface mode control on Classic’s window-layout page', () => {
+    $shellChoice.set(false)
+
+    const { container } = renderPage('window-layout')
+
+    expect(container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.interfaceMode))).not.toBeNull()
+  })
+
   it('applies Make it yours mode, text sizes and the combined tips preference through existing stores', () => {
     const { container } = renderPage('general')
 
@@ -105,15 +147,16 @@ describe('Appearance overview', () => {
     expect($toursEnabled.get()).toBe(true)
   })
 
-  it('keeps advanced controls collapsed until requested and never repeats the overview text size', () => {
+  it('shows every group at once without duplicating the overview rows', () => {
     const { container } = renderPage('general')
-    const advanced = container.querySelector('details')!
-    expect(advanced.open).toBe(false)
 
-    fireEvent.click(advanced.querySelector('summary')!)
-    expect(advanced.open).toBe(true)
-    // The overview's "Text size" row is the one chat text-size control; Advanced repeats neither
-    // it nor either half of the overview's one "Tips & guided tours" switch.
+    expect(container.querySelector('details')).toBeNull()
+    for (const title of ['Text', 'Chat', 'Layout', 'This device']) {
+      expect(screen.getByRole('heading', { level: 3, name: title })).toBeTruthy()
+    }
+
+    // The overview's "Text size" row is the one chat text-size control; the flat groups repeat
+    // neither it nor either half of the overview's one "Tips & guided tours" switch.
     expect(screen.queryByText('Chat Text Size')).toBeNull()
     expect(screen.queryByRole('switch', { name: 'In-App Tips' })).toBeNull()
     expect(screen.queryByRole('switch', { name: 'Guided Tours' })).toBeNull()
@@ -130,7 +173,6 @@ describe('Appearance overview', () => {
       .getAllByRole('button')
       .map(button => button.textContent)
     expect(redesignOptions).toEqual(['90%', '100%', '110%', '125%', '150%', '175%'])
-    fireEvent.click(redesign.container.querySelector('details summary')!)
     expect(screen.queryByText('Chat Text Size')).toBeNull()
     redesign.unmount()
 
@@ -157,12 +199,15 @@ describe('Appearance overview', () => {
     expect(tours?.contains(tips!)).toBe(true)
   })
 
-  it('reveals an advanced general-setting deep link before focusing its original target', async () => {
+  it('highlights and focuses an advanced deep link directly on the flat page', async () => {
     const target = SETTING_IDS.appearance.introSplash
     const { container } = renderPage('general', `/settings?tab=appearance&setting=${target}`)
 
-    expect(container.querySelector('details')!.open).toBe(true)
+    expect(container.querySelector('details')).toBeNull()
     await waitFor(() => expect(container.ownerDocument.activeElement?.id).toBe(settingElementId(target)))
+    expect(
+      container.ownerDocument.getElementById(settingElementId(target))?.classList.contains('setting-field-highlight')
+    ).toBe(true)
   })
 
   it('preserves specialized subpages and the classic general page', () => {

@@ -11,7 +11,7 @@ from hermes_cli import gateway_migrate_backends_plan as plan_mod
 from hermes_cli.web_server_boundary import public_hosts_engage_gate, public_url_hosts
 from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost
 
-_GUIDE = Path(__file__).resolve().parents[3] / "website" / "docs" / "user-guide" / "features" / "web-dashboard.md"
+_GUIDE = Path(__file__).resolve().parents[3] / "apps" / "docs" / "content" / "en" / "user-guide" / "features" / "web-dashboard.md"
 
 
 def _write_config(home: Path, body: str) -> None:
@@ -136,47 +136,12 @@ def test_secret_source_blocker_respects_other_managed_and_opt_out_markers(home, 
     assert "config set webapp.public_url http://127.0.0.1:9119" in unmanaged_plan.blockers[0]
 
 
-def test_secret_source_blocker_uses_kept_webapp_port_with_keep_webapp_address(home):
-    """With --keep-webapp-address, the loopback example uses the already-enabled Webapp's port."""
-    _write_config(
-        home,
-        "secrets:\n  vault:\n    enabled: true\nwebapp:\n  enabled: true\n  host: 127.0.0.1\n  port: 9200\n",
-    )
-    plan = plan_mod.build_plan(_host_on(home, bind="0.0.0.0", port=9119), keep_webapp=True)
-
+@pytest.mark.parametrize("supervisor", ["systemd", "nix-systemd"])
+def test_secret_source_example_uses_retiring_port_even_with_webapp_enabled(home, supervisor):
+    _write_config(home, "secrets:\n  vault:\n    enabled: true\nwebapp:\n  enabled: true\n  port: 9200\n")
+    plan = plan_mod.build_plan(_host_on(home, port=9119, supervisor=supervisor))
     assert plan.exit_code() == plan_mod.EXIT_BLOCKED
-    assert "http://127.0.0.1:9200" in plan.blockers[0]
-    assert "http://127.0.0.1:9119" not in plan.blockers[0]
-
-
-def test_secret_source_blocker_names_no_port_while_the_webapp_is_enabled_elsewhere(home):
-    """The Webapp already on 9200 blocks a move onto the old backend's 9119 until --keep-webapp-address keeps
-    it on 9200, so an example on 9119 would leave webapp.public_url on the port that re-run retires. With no
-    port known it prints no command either: saved as is, the placeholder would keep the Webapp off."""
-    _write_config(
-        home,
-        "secrets:\n  vault:\n    enabled: true\nwebapp:\n  enabled: true\n  host: 127.0.0.1\n  port: 9200\n",
-    )
-    plan = plan_mod.build_plan(_host_on(home, bind="0.0.0.0", port=9119))
-
-    blocker = next(b for b in plan.blockers if "external secret source" in b)
-    assert "http://127.0.0.1:<port>" in blocker
-    assert "9119" not in blocker
-    assert "config set" not in blocker
-
-
-def test_secret_source_blocker_ignores_keep_webapp_address_on_a_by_hand_move(home):
-    """A by-hand move refuses --keep-webapp-address, so its example never names the kept Webapp's port."""
-    _write_config(
-        home,
-        "secrets:\n  vault:\n    enabled: true\nwebapp:\n  enabled: true\n  host: 127.0.0.1\n  port: 9200\n",
-    )
-    plan = plan_mod.build_plan(_host_on(home, bind="0.0.0.0", port=9119, supervisor="nix-systemd"), keep_webapp=True)
-
-    blocker = next(b for b in plan.blockers if "external secret source" in b)
-    assert "http://127.0.0.1:<port>" in blocker
-    assert "9200" not in blocker
-    assert "9119" not in blocker
+    assert "http://127.0.0.1:9119" in plan.blockers[0] and "9200" not in plan.blockers[0]
 
 
 def test_secret_source_blocker_direct_call_without_address_uses_port_placeholder(home):

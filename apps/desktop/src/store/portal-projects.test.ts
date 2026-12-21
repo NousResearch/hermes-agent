@@ -48,6 +48,7 @@ import {
   mergeBackendPortalProjects,
   mergePortalProjectView,
   moveSessionToPortalProject,
+  pendingProjectClaimCandidate,
   PORTAL_PROJECT_NAME_MAX,
   portalProjectCacheKey,
   recordPortalBackendProjectSupport,
@@ -175,6 +176,17 @@ describe('portal-projects store', () => {
     expect(claimPendingPortalProjectSession(owner, 'new-1')).toBe(true)
     expect($pendingPortalProjectForNewChat.get()).toBeNull()
     expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['new-1']).toBe(p1.id)
+  })
+
+  it('never hands an armed project New chat a provisional draft', () => {
+    const draft = makeSessionInfo({ id: '__hermes-new-session-draft__', provisional: true })
+    const stub = makeSessionInfo({ id: 'draft-stub', provisional: true })
+    const real = makeSessionInfo({ id: 'real-new' })
+    const baseline = new Set(['existing-1'])
+
+    expect(pendingProjectClaimCandidate([draft, stub], baseline)).toBeUndefined()
+    expect(pendingProjectClaimCandidate([draft, stub, real], baseline)).toBe(real)
+    expect(pendingProjectClaimCandidate([draft], new Set())).toBeUndefined()
   })
 
   it('merges backend projects.db records and matches sessions by longest workspace folder prefix', () => {

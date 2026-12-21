@@ -186,6 +186,7 @@ export function CanonicalGroupHeader({
         busy={busy}
         canRename={canRename}
         canStop={canStop}
+        connectionId={binding.connectionId}
         detailsOpen={detailsOpen}
         disbandable={disbandable}
         driver={driver}
@@ -212,7 +213,7 @@ export function CanonicalGroupHeader({
           {disbandable && action(labels.disband, 'trash', () => setEnding(true), busy || !room)}
         </>}
         working={working}>
-        <CanonicalGroupRoster label={labels.members} labels={labels} members={room?.members} peerBadges={peerBadges} statuses={statuses} />
+        <CanonicalGroupRoster connectionId={binding.connectionId} label={labels.members} labels={labels} members={room?.members} peerBadges={peerBadges} statuses={statuses} />
         <CanonicalGroupAttention driver={driver} labels={labels} />
       </RoomHeader>
 
@@ -223,8 +224,8 @@ export function CanonicalGroupHeader({
     {renaming !== null && <form className="flex items-center gap-2 px-3 py-2" onSubmit={event => { event.preventDefault(); rename(renaming.trim()) }}>
       <div className="mx-auto flex w-full max-w-[var(--portal-conversation-column,48rem)] items-center gap-2 px-1">
       <Input aria-label={labels.renameLabel} autoFocus className="min-w-0 flex-1" onChange={event => setRenaming(event.target.value)} value={renaming} />
-      <Button disabled={busy || !renaming.trim()} size="sm" type="submit">{labels.save}</Button>
       <Button onClick={() => setRenaming(null)} size="sm" type="button" variant="text">{labels.cancel}</Button>
+      <Button disabled={busy || !renaming.trim()} size="sm" type="submit">{labels.save}</Button>
       </div>
     </form>}
     {ending && <ConfirmDialog busyLabel={labels.disbanding} confirmLabel={labels.disband}
@@ -237,6 +238,7 @@ interface PortalGroupHeaderBarProps {
   busy: boolean
   canRename: boolean
   canStop: boolean
+  connectionId: string
   detailsOpen: boolean
   disbandable: boolean
   driver?: CanonicalDriverStatus
@@ -256,12 +258,14 @@ interface PortalGroupHeaderBarProps {
 }
 
 function PortalGroupHeaderTitle({
+  connectionId,
   detailsOpen,
   labels,
   members,
   onDetails,
   roomName
 }: {
+  connectionId: string
   detailsOpen: boolean
   labels: CanonicalGroupLabels
   members: readonly CanonicalRoomMember[]
@@ -293,7 +297,12 @@ function PortalGroupHeaderTitle({
           <span aria-hidden className="portal-group-header-avatars" data-group-header-avatars="">
             {shownAvatars.map(member => (
               <span className="portal-group-header-orb" key={member.member_id}>
-                <RoomBotAvatar name={member.profile || member.handle || member.member_id} size={18} />
+                <RoomBotAvatar
+                  connectionId={connectionId}
+                  member={member}
+                  name={member.profile || member.handle || member.member_id}
+                  size={18}
+                />
               </span>
             ))}
           </span>
@@ -383,6 +392,7 @@ function PortalGroupHeaderBar({
   busy,
   canRename,
   canStop,
+  connectionId,
   detailsOpen,
   disbandable,
   driver,
@@ -424,6 +434,7 @@ function PortalGroupHeaderBar({
         )}
 
         <PortalGroupHeaderTitle
+          connectionId={connectionId}
           detailsOpen={detailsOpen}
           labels={labels}
           members={members}
@@ -452,6 +463,7 @@ function PortalGroupHeaderBar({
               type="button"
             >
               {StopFilled ? <StopFilled aria-hidden /> : <Codicon name="debug-stop" />}
+              <span>{labels.stopShort}</span>
             </button>
           </Tip>
         )}

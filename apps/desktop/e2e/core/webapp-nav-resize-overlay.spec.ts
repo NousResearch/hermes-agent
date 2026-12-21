@@ -203,40 +203,40 @@ async function verifyPopoversAndMenusAboveHandle(page: Page): Promise<void> {
   await page.keyboard.press('Escape')
   await expect(notificationsTray).toHaveCount(0)
 
-  // Right-click ContextMenu on a rail item near the trailing edge opens right across the seam.
+  // Right-click on a rail item near the trailing edge opens no menu at all (6f413e178dca dropped the
+  // rail's "Open in split" menu, dce10cd89eee its fall-through to the app-wide menu and the browser's
+  // own), so nothing lands across the seam and the handle beside the button stays grabbable.
   const agentsButton = page.locator('[data-slot="global-nav"] [data-nav-spot="profiles"]')
   const agentsBox = await agentsButton.boundingBox()
   if (!agentsBox) {
     throw new Error('Missing Agents nav button')
   }
-  await page.mouse.click(agentsBox.x + agentsBox.width - 4, agentsBox.y + agentsBox.height / 2, {
-    button: 'right'
-  })
-  const contextMenu = page.locator('[data-slot="context-menu-content"]')
-  await expect(contextMenu).toBeVisible()
-  const menuHit = await page.evaluate(() => {
-    const handle = document.querySelector<HTMLElement>('[data-slot="global-nav-resize-handle"]')
-    const menu = document.querySelector<HTMLElement>('[data-slot="context-menu-content"]')
-    if (!handle || !menu) {
-      throw new Error(`Missing handle=${Boolean(handle)} menu=${Boolean(menu)}`)
-    }
-    const handleRect = handle.getBoundingClientRect()
-    const menuRect = menu.getBoundingClientRect()
-    const sampleY = Math.round(menuRect.top + menuRect.height / 2)
-    const sampleX = Math.round(
-      Math.min(menuRect.right - 2, Math.max(menuRect.left + 2, handleRect.left + handleRect.width / 2))
+  await page.evaluate(() => {
+    const state = window as unknown as { __railContextMenu?: { defaultPrevented: boolean } }
+    delete state.__railContextMenu
+    window.addEventListener(
+      'contextmenu',
+      event => {
+        state.__railContextMenu = { defaultPrevented: event.defaultPrevented }
+      },
+      { once: true }
     )
-    const hit = document.elementFromPoint(sampleX, sampleY)
+  })
+  const railY = Math.round(agentsBox.y + agentsBox.height / 2)
+  await page.mouse.click(agentsBox.x + agentsBox.width - 4, railY, { button: 'right' })
+  const rightClick = await page.evaluate(async () => {
+    // Two frames: a menu opened by the right-click would have mounted by now.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const state = window as unknown as { __railContextMenu?: { defaultPrevented: boolean } }
     return {
-      handleZ: Number.parseInt(getComputedStyle(handle).zIndex, 10),
-      hitInsideMenu: hit === menu || menu.contains(hit),
-      menuZ: Number.parseInt(getComputedStyle(menu).zIndex, 10)
+      event: state.__railContextMenu ?? null,
+      menus: document.querySelectorAll('[role="menu"], [data-slot="context-menu-content"]').length
     }
   })
-  expect(menuHit.handleZ).toBeLessThan(menuHit.menuZ)
-  expect(menuHit.hitInsideMenu, 'ContextMenu over the rail seam intercepts clicks above handle').toBe(true)
-  await page.keyboard.press('Escape')
-  await expect(contextMenu).toHaveCount(0)
+  expect(rightClick.event, 'right-click reached the rail button').not.toBeNull()
+  expect(rightClick.event?.defaultPrevented, 'rail button keeps the browser menu off').toBe(true)
+  expect(rightClick.menus, 'right-click on a rail button opens no menu').toBe(0)
+  await assertFullStripHittable(page, railY, false, 'Rail right-click')
 }
 
 async function verifyShortViewportOverlay(page: Page): Promise<void> {
@@ -272,6 +272,16 @@ async function verifyMediumSheetAndCompactDrawer(page: Page): Promise<void> {
 
   const navToggle = page.locator('[data-slot="overlay-nav-toggle"]')
   await expect(navToggle).toBeVisible()
+  const back = page.locator('[data-slot="overlay-chrome-start"]').getByRole('button', { name: 'Back' })
+  const heading = page.locator('[data-slot="overlay-main"] .portal-page-header')
+  await expect(back).toBeVisible()
+  await expect(heading).toBeVisible()
+  const [toggleBox, backBox, headerBox] = await Promise.all([navToggle.boundingBox(), back.boundingBox(), heading.boundingBox()])
+  expect(toggleBox!.x + toggleBox!.width).toBeLessThan(backBox!.x)
+  for (const box of [toggleBox!, backBox!]) {
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(40)
+    expect(box.y + box.height).toBeLessThan(headerBox!.y)
+  }
   await navToggle.click()
   await expect(page.locator('[data-slot="global-nav"]')).toBeVisible()
   await expect(page.locator('[data-slot="global-nav-resize-handle"]')).toBeHidden()

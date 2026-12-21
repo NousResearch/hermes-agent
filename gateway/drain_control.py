@@ -86,6 +86,8 @@ def restart_wait_socket_ticket(runner, method, path, query, body: bytes | None =
         names = parse_socket_ticket_batch(body, default_socket)
     except BatchTicketParseError:
         return False
+    if names is None:  # ``{}`` is the single-ticket query form, like no body.
+        return query_sockets == [GATEWAY_SOCKET]
     return bool(names) and all(name == GATEWAY_SOCKET for name in names)
 
 # The WebSocket verbs an interactive client may still call during that wait: attach to and read the
@@ -100,6 +102,11 @@ RESTART_WAIT_WS_METHODS = frozenset({
     # The folded handshake a reconnecting interactive client opens with: it reads replay and applies
     # the connection's capabilities, what ``session.events.since`` above may already do in the wait.
     "client.hello",
+    # Connection-local handshake/presence verbs: allow a socket connecting during restart-wait to
+    # declare its identity and activity instead of staying permanently anonymous. ``client.capabilities``
+    # is the same declaration unfolded (one seam: connection_capabilities.py); refused, a client without
+    # the fold reads as one that cannot answer the parked prompt.
+    "client.capabilities", "client.activity",
 })
 
 

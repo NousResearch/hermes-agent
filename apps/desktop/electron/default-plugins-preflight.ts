@@ -536,6 +536,9 @@ export interface PreflightGatewayRunnerDeps<TResult> {
 
 export interface PreflightGatewayCallOptions {
   once?: { ran: boolean }
+  /** Run the preflight even after one settled in this app run (a restarted gateway may have
+   * outlived `hermes update`, so its defaults may have changed). */
+  recheck?: boolean
   onBefore?: () => Promise<void> | void
   onAfter?: () => Promise<void> | void
   timeoutSeconds?: number
@@ -552,13 +555,23 @@ function throwIfPreflightAborted(signal: AbortSignal | undefined, aborted = fals
   }
 }
 
+/** Exit codes after which nothing a start waits for is left: 0 (settled, installed, or only platform
+ * defaults still installing in the background). Not 4 (skipped by policy): that answers "denied right
+ * now", and a start after installs are enabled must run the preflight (it costs no catalog read). */
+const SETTLED_PREFLIGHT_EXIT_CODES = new Set([0])
+
 /**
  * Bind Desktop's shared local-gateway spawn environment, preflight runner, and
  * `runGatewayEnsure` so every local start/pool/restart call site shares one
  * preflight-before-ensure sequence without duplicating env assembly.
+ *
+ * Once a preflight in this app run settles, later starts (a reconnect re-running the
+ * boot, each pooled profile dial) skip it: the defaults are installed for this Hermes,
+ * and a profile created later runs its own ensure. A gateway restart passes `recheck`.
  */
 export function createPreflightGatewayRunner<TResult>(deps: PreflightGatewayRunnerDeps<TResult>) {
   const preflight = deps.runPreflight ?? runDefaultPluginsPreflight
+  let settled = false
 
   async function prepare<TBackend extends PreflightBackend>(
     backend: TBackend,
@@ -577,18 +590,22 @@ export function createPreflightGatewayRunner<TResult>(deps: PreflightGatewayRunn
         options.once.ran = true
       }
 
-      await options.onBefore?.()
+      if (!settled || options.recheck) {
+        await options.onBefore?.()
 
-      const result = await preflight(spawnBackend, {
-        cwd,
-        home: deps.hermesHome,
-        parentEnv,
-        log: deps.log,
-        signal,
-        ...(options.timeoutSeconds !== undefined ? { timeoutSeconds: options.timeoutSeconds } : {})
-      })
+        const result = await preflight(spawnBackend, {
+          cwd,
+          home: deps.hermesHome,
+          parentEnv,
+          log: deps.log,
+          signal,
+          ...(options.timeoutSeconds !== undefined ? { timeoutSeconds: options.timeoutSeconds } : {})
+        })
 
-      throwIfPreflightAborted(signal, result.aborted)
+        throwIfPreflightAborted(signal, result.aborted)
+        settled = !result.timedOut && result.exitCode !== null && SETTLED_PREFLIGHT_EXIT_CODES.has(result.exitCode)
+      }
+
       await options.onAfter?.()
     }
 

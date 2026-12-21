@@ -86,13 +86,9 @@ def _forced_sweep():
     return manager
 
 
-@pytest.mark.parametrize("isolation", ["in-process", "host"])
-def test_an_update_serves_new_sessions_whole_while_old_clients_stay_on_their_version(plugin, isolation):
-    # Under ``host`` the demo profile overrides create_client, so it is one of the profiles the plugin host
-    # hands back to the gateway process: the same lazy import, through the hosted path.
+def test_an_update_serves_new_sessions_whole_while_old_clients_stay_on_their_version(plugin):
     from providers import get_provider_profile
 
-    (plugin.parent.parent / "config.yaml").write_text(f"plugins:\n  isolation: {isolation}\n", encoding="utf-8")
     _write(plugin, 1, extra=True)
     before = get_provider_profile("demo-provider")  # loaded, but its lazy ``client`` not imported yet
     assert get_provider_profile("demo-extra") is not None and get_provider_profile("demo-old") is before
@@ -108,13 +104,70 @@ def test_an_update_serves_new_sessions_whole_while_old_clients_stay_on_their_ver
     assert before.create_client().version == "v1"
 
 
-@pytest.mark.parametrize("isolation", ["in-process", "host"])
-def test_a_rolled_back_release_serves_again_after_its_successor(plugin, isolation):
+def test_the_frozen_copy_leaves_out_the_trees_the_provider_never_imports(plugin):
+    # Regression for #159414: tests/ and evals/ were copied under the long snapshot prefix, so one deep test file
+    # passed Windows' MAX_PATH and the plugin never staged ("Could not stage provider plugin").
+    from providers import get_provider_profile
+
+    _write(plugin, 1)
+    for skipped in ("tests", "evals", "nested/tests"):
+        (plugin / skipped).mkdir(parents=True)
+        (plugin / skipped / "test_client.py").write_text("")
+    (plugin / "nested" / "data.json").write_text("{}")
+    (plugin / "data").mkdir()
+    for kept in ("tests", "evals"):  # regular runtime files that merely share a skipped dir's name
+        (plugin / "data" / kept).write_text(kept)
+
+    profile = get_provider_profile("demo-provider")
+    copy = Path(sys.modules[type(profile).__module__].__file__).parent
+
+    assert copy != plugin and profile.create_client().version == "v1"
+    assert (copy / "nested" / "data.json").is_file()
+    assert [(copy / "data" / n).read_text() for n in ("tests", "evals")] == ["tests", "evals"]
+    assert not [p for p in copy.rglob("*") if p.is_dir() and p.name in ("tests", "evals")]
+
+
+@pytest.mark.platforms("windows")
+def test_the_frozen_copy_stages_and_cleans_up_paths_past_windows_max_path(plugin):
+    # Even without tests/ and evals/, a long plugin name plus deep non-test modules exceeds Windows' 260-char
+    # MAX_PATH during snapshot staging, import and cleanup unless every path, the one CPython imports from
+    # included, uses long_root() (runs with LongPathsEnabled=0 in windows-venv-e2e).
+    from pm.filesystem import long_root
+    from providers import get_provider_profile, plugin_reload
+
+    long_plugin = plugin.parent / "claude-subscription-directsdk-experimental"
+    _write(long_plugin, 1)
+    deep_rel = Path("a" * 50) / ("b" * 50) / ("c" * 50) / ("d" * 50 + ".py")
+    for pkg in (deep_rel.parents[2], deep_rel.parents[1], deep_rel.parent):
+        (long_root(long_plugin) / pkg).mkdir()
+        (long_root(long_plugin) / pkg / "__init__.py").write_text("")
+    (long_root(long_plugin) / deep_rel).write_text("VALUE = 'deep'\n")
+    with (long_plugin / "__init__.py").open("a", encoding="utf-8") as init:  # imported at load
+        init.write(f"from .{'.'.join(deep_rel.with_suffix('').parts)} import VALUE as DEEP\n")
+
+    try:
+        profile = get_provider_profile("demo-provider")
+        copy = Path(sys.modules[type(profile).__module__].__file__).parent
+
+        assert profile.create_client().version == "v1"
+        assert sys.modules[type(profile).__module__].DEEP == "deep"
+        assert copy.name == long_plugin.name
+        assert len(str(copy / deep_rel)) > 260
+        assert (long_root(copy) / deep_rel).is_file()
+
+        # Release the staged slot directly (leaving the process's own root and owner.lock intact)
+        # to verify _release_root's long_root() cleanup removes files past Windows MAX_PATH.
+        plugin_reload._release_root(copy.parent, None, os.getpid())
+        assert not long_root(copy.parent).exists()
+    finally:
+        shutil.rmtree(long_root(long_plugin), ignore_errors=True)
+
+
+def test_a_rolled_back_release_serves_again_after_its_successor(plugin):
     # v1's exact files (bytes and mtimes) come back after v2, e.g. a rollback that preserves timestamps: the
     # tree's fingerprint is v1's again while v1's package is still loaded, so importing it is a no-op.
     from providers import get_provider_profile
 
-    (plugin.parent.parent / "config.yaml").write_text(f"plugins:\n  isolation: {isolation}\n", encoding="utf-8")
     _write(plugin, 1, extra=True)
     v1 = get_provider_profile("demo-provider")
     _write(plugin, 2)

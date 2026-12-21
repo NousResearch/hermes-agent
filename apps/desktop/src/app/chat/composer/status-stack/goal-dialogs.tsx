@@ -166,7 +166,9 @@ interface GoalBinding {
   ownerKey: string
   runtimeId: string
   missing: boolean
-  revision?: string
+  title?: string
+  createdAt?: number
+  done: boolean
 }
 
 /** What the owner said when this host last read it, fresh, over the live link. */
@@ -179,14 +181,16 @@ const OWNER_READ_RETRIES = 3
  * A fresh, successful read of the owner, redone every time the link to the owning machine (re)opens
  * or the runtime changes, even for an unchanged runtime id (a warm reconnect). A cached snapshot is
  * never trusted to enable Save; a failed read keeps Save waiting, and is retried: a few times on its
- * own, whenever the shared entry applies a NEW snapshot (a successful refresh elsewhere: still only
- * a trigger, the answer comes from a fresh read), and on demand.
+ * own and on demand. A shared refresh showing a goal can bring the next scheduled probe forward,
+ * never restart its budget or invalidate a matching read.
  */
-function useFreshOwnerRead(epoch: GoalBinding | null) {
+function useFreshOwnerRead(epoch: GoalBinding | null, revision?: string) {
   // Undefined means awaiting the first read. Null means unavailable, not a confirmed clear.
   const [read, setRead] = useState<{ epoch: typeof epoch; goal: OwnerRead }>()
   const [request, setRequest] = useState<{ epoch: typeof epoch; delayed: boolean }>()
+  const scheduled = useRef<(() => void) | null>(null)
 
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- a one-shot timer callback, not an atom mirror
   useEffect(() => {
     if (!epoch) {
       return
@@ -195,6 +199,18 @@ function useFreshOwnerRead(epoch: GoalBinding | null) {
     const { runtimeId } = epoch
     let live = true
     let timer: ReturnType<typeof setTimeout> | undefined
+    const schedule = (n: number) => {
+      if (n >= OWNER_READ_RETRIES) {
+        return
+      }
+      const run = () => {
+        clearTimeout(timer)
+        scheduled.current = null
+        void refresh(n + 1)
+      }
+      scheduled.current = run
+      timer = setTimeout(run, 1000 * 2 ** n)
+    }
     const refresh = async (n: number) => {
       const goal = await readFreshSessionControl(runtimeId).then(
         snapshot => snapshot.goal ?? null,
@@ -205,22 +221,29 @@ function useFreshOwnerRead(epoch: GoalBinding | null) {
       }
 
       setRead({ epoch, goal })
-      if (!goal && n < OWNER_READ_RETRIES) {
-        timer = setTimeout(() => void refresh(n + 1), 1000 * 2 ** n)
+      if (!goal) {
+        schedule(n)
       }
     }
 
     if (request?.epoch === epoch && request.delayed) {
-      timer = setTimeout(() => void refresh(1), 1000)
+      schedule(0)
     } else {
       void refresh(0)
     }
 
     return () => {
       live = false
+      scheduled.current = null
       clearTimeout(timer)
     }
   }, [epoch, request])
+
+  useEffect(() => {
+    if (revision && epoch && !epoch.missing) {
+      scheduled.current?.()
+    }
+  }, [epoch, revision])
 
   return {
     read: read?.epoch === epoch ? read.goal : undefined,
@@ -357,12 +380,12 @@ async function commitGoalDialog(runtimeId: string, stillBound: () => boolean, c:
       throw new Error('This dialog changed while saving. Review it and save again.')
     }
 
-    if (!snapshot.goal || snapshot.goal.status === 'done') {
-      c.reportPrewrite(snapshot.goal ?? null)
-      return
-    }
-
     if (!isSameGoalRound(snapshot.goal, c.round)) {
+      c.reportPrewrite(snapshot.goal ?? null)
+      if (!snapshot.goal || snapshot.goal.status === 'done') {
+        return
+      }
+
       throw new Error('Goal changed. Reopen the editor to see the current goal.')
     }
 
@@ -401,13 +424,16 @@ export function GoalDialogsHost({ ownerRouteKey, runtimeId, storedSessionId }: G
   const entry = useSessionValue($sessionControlBySession, runtimeId)
   const linkOpen = useMachineLinkOpen(owner.connectionId)
   const active = presenting && Boolean(drafts) && linkOpen
-  // Invalidate in-flight Save checks too: a result predating a newly empty card cannot
-  // authorize a write. A later owner read can recover while the cache is still empty.
-  const missing = entry?.snapshot?.goal === null
-  const revision = entry?.snapshot?.revision
+  // Only the owner and goal round invalidate a pending Save. A revision can change for
+  // every turn, heartbeat or loop tick without the goal being replaced.
+  const live = entry?.snapshot?.goal
+  const missing = live === null
+  const title = live?.title
+  const createdAt = live?.created_at
+  const done = live?.status === 'done'
   const binding = useMemo(
-    () => (active && ownerKey && runtimeId ? { ownerKey, runtimeId, missing, revision } : null),
-    [active, ownerKey, runtimeId, missing, revision]
+    () => (active && ownerKey && runtimeId ? { ownerKey, runtimeId, missing, title, createdAt, done } : null),
+    [active, ownerKey, runtimeId, missing, title, createdAt, done]
   )
   const current = useRef(binding)
   useLayoutEffect(() => {
@@ -417,7 +443,7 @@ export function GoalDialogsHost({ ownerRouteKey, runtimeId, storedSessionId }: G
       current.current = null
     }
   }, [binding])
-  const { read, retry, reportPrewrite } = useFreshOwnerRead(binding)
+  const { read, retry, reportPrewrite } = useFreshOwnerRead(binding, entry?.snapshot?.revision)
   const pending = Boolean(entry?.pendingAction)
   const edit = drafts?.edit
   const criterion = drafts?.criterion
@@ -434,7 +460,7 @@ export function GoalDialogsHost({ ownerRouteKey, runtimeId, storedSessionId }: G
     return null
   }
 
-  const readiness: Readiness = { linkOpen, live: entry?.snapshot?.goal, read, runtimeId }
+  const readiness: Readiness = { linkOpen, live, read, runtimeId }
   const blocker = (round: GoalRound) => saveBlocker(readiness, round, ctrl, t.desktop.chatUpdatesPaused)
   // The manual path: a read that failed (and is not being retried on its own any more) can be redone.
   const onRetry = linkOpen && read === null ? retry : undefined

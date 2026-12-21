@@ -1246,6 +1246,7 @@ describe('ComposerStatusStack session-control UI', () => {
     fireEvent.click(add())
     expect(await screen.findByRole('alert')).toBeTruthy()
     expect(mockRunSessionControlAction).toHaveBeenCalledTimes(1)
+    expect(add().disabled).toBe(true)
   })
 
   it.each(['bare', 'fields'])('keeps expected_title on edit after a %s refusal', async refusal => {
@@ -1452,23 +1453,109 @@ describe('ComposerStatusStack session-control UI', () => {
     expect(mockRunSessionControlAction).not.toHaveBeenCalled()
   })
 
-  it('does not let an older Save read override a newly missing goal on the same runtime', async () => {
-    const entry = goalEntry('Ship it')
-    $sessionControlBySession.set({ [SID]: entry })
+  it('keeps Save ready and accepts a same-round prewrite across turns and heartbeat revisions', async () => {
+    const update = (turns: number) => {
+      const goal = sampleGoal({ title: 'Ship it', created_at: 100, turns_used: turns })
+      const snapshot = sampleSnapshot({ goal, heartbeat: sampleHeartbeat(), revision: `turn-${turns}` })
+      $sessionControlBySession.set({ [SID]: mockEntry({ snapshot }) })
+    }
+    update(7)
+    renderStack()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Ship it better' } })
+    await waitFor(() => expect(saveButton().disabled).toBe(false))
+    act(() => update(8))
+    expect(saveButton().disabled).toBe(false)
+    let resolve!: (snapshot: SessionControlSnapshot) => void
+    mockReadFresh.mockReturnValueOnce(new Promise<SessionControlSnapshot>(done => (resolve = done)))
+    mockRunSessionControlAction.mockResolvedValueOnce({ type: 'exec' })
+    fireEvent.click(saveButton())
+    act(() => update(9))
+    await act(async () => resolve(goalEntry('Ship it').snapshot!))
+    expect(mockRunSessionControlAction.mock.calls).toEqual([
+      [SID, 'goal.edit', { expected_created_at: 100, expected_title: 'Ship it', text: 'Ship it better' }]
+    ])
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
+  it.each(['empty', 'failed'])('does not restart the %s read budget on ordinary revisions', async mode => {
+    $sessionControlBySession.set({ [SID]: goalEntry('Ship it') })
     renderStack()
     fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Keep this draft' } })
     await waitFor(() => expect(saveButton().disabled).toBe(false))
+    const update = (n: number) => {
+      const goal = mode === 'empty' ? null : sampleGoal({ title: 'Ship it', created_at: 100, turns_used: n })
+      const snapshot = sampleSnapshot({ goal, revision: `rev-${n}`, heartbeat: sampleHeartbeat({ fire_count: n }) })
+      $sessionControlBySession.set({ [SID]: mockEntry({ snapshot }) })
+    }
+    act(() => $gatewayState.set('closed'))
+    act(() => update(0))
+    mockReadFresh.mockClear()
+    if (mode === 'failed') {
+      mockReadFresh.mockRejectedValue(new Error('timeout'))
+    }
+    vi.useFakeTimers()
+    try {
+      await act(async () => $gatewayState.set('open'))
+      const retry = screen.getByRole('button', { name: 'Retry' })
+      for (let n = 1; n <= 8; n++) {
+        await act(async () => update(n))
+        expect(screen.getByRole('button', { name: 'Retry' })).toBe(retry)
+        expect(saveButton().disabled).toBe(true)
+        await act(async () => vi.advanceTimersByTimeAsync(1000))
+      }
+      await act(async () => vi.advanceTimersByTimeAsync(60000))
+      expect(mockReadFresh).toHaveBeenCalledTimes(4)
+      expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores a late successful probe from before a missing goal even after the same round returns', async () => {
+    const entry = goalEntry('Ship it')
+    $sessionControlBySession.set({ [SID]: entry })
     let resolve!: (snapshot: SessionControlSnapshot) => void
     mockReadFresh.mockReturnValueOnce(new Promise<SessionControlSnapshot>(done => (resolve = done)))
-    fireEvent.click(saveButton())
-    act(() => $sessionControlBySession.set({ [SID]: mockEntry({ snapshot: sampleSnapshot({ goal: null }) }) }))
-    await screen.findByRole('button', { name: 'Retry' })
+    mockReadFresh.mockResolvedValue(sampleSnapshot({ goal: null }))
+    renderStack()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Keep this draft' } })
+    await act(async () =>
+      $sessionControlBySession.set({ [SID]: mockEntry({ snapshot: sampleSnapshot({ goal: null }) }) })
+    )
+    await act(async () => $sessionControlBySession.set({ [SID]: entry }))
     await act(async () => resolve(entry.snapshot!))
-    expect(mockRunSessionControlAction).not.toHaveBeenCalled()
     expect(saveButton().disabled).toBe(true)
-    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Keep this draft')
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+    expect(mockRunSessionControlAction).not.toHaveBeenCalled()
   })
+
+  it.each(['missing', 'replaced'])(
+    'does not let an older Save read override a newly %s goal on the same runtime',
+    async state => {
+      const entry = goalEntry('Ship it')
+      $sessionControlBySession.set({ [SID]: entry })
+      renderStack()
+      fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Keep this draft' } })
+      await waitFor(() => expect(saveButton().disabled).toBe(false))
+      let resolve!: (snapshot: SessionControlSnapshot) => void
+      mockReadFresh.mockReturnValueOnce(new Promise<SessionControlSnapshot>(done => (resolve = done)))
+      fireEvent.click(saveButton())
+      const next =
+        state === 'missing' ? mockEntry({ snapshot: sampleSnapshot({ goal: null }) }) : goalEntry('Ship it', 200)
+      await act(async () => $sessionControlBySession.set({ [SID]: next }))
+      if (state === 'missing') {
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+      }
+      await act(async () => resolve(entry.snapshot!))
+      expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+      expect(saveButton().disabled).toBe(true)
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Keep this draft')
+    }
+  )
 
   it.each(['Save', 'Add'])('a null prewrite read blocks %s and retries only the read, with a limit', async label => {
     $sessionControlBySession.set({ [SID]: goalEntry('Ship it') })

@@ -499,7 +499,7 @@ def _windows_igpu_bytes(device: dict | None, engine_backend: str | None) -> int 
     return candidates[0].memory_bytes
 
 
-def probe_budget(*, planning: bool = False) -> HardwareBudget:
+def _probe_budget_raw(*, planning: bool = False) -> HardwareBudget:
     """Construct the budget per the source rules above.
 
     ``planning=False``: LIVE budget (free VRAM now) for launch-time fit and growth re-grants.
@@ -563,6 +563,19 @@ def probe_budget(*, planning: bool = False) -> HardwareBudget:
                           total_device_bytes=total,
                           ram_available_bytes=ram_total if planning else ram_avail,
                           uma=False, gpu_name=gpu_name, platform=sys.platform, gpu_pci_id=gpu_pci_id)
+
+
+def probe_budget(*, planning: bool = False) -> HardwareBudget:
+    """``_probe_budget_raw`` with explicit local_runtime.vram_gb / ram_gb ceilings applied."""
+    from hermes_cli.local_runtime.limits import ram_cap_bytes, vram_cap_bytes
+
+    budget = _probe_budget_raw(planning=planning)
+    vram_cap, ram_cap = vram_cap_bytes(), ram_cap_bytes()
+    if vram_cap > 0:
+        budget = replace(budget, usable_vram_bytes=min(budget.usable_vram_bytes, vram_cap))
+    if ram_cap > 0:
+        budget = replace(budget, ram_available_bytes=min(budget.ram_available_bytes, ram_cap))
+    return budget
 
 
 def launch_budget(capacity: HardwareBudget, *, own_bytes: int = 0) -> HardwareBudget | None:

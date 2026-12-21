@@ -2638,18 +2638,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "region": "global",
     },
     # Managed llama.cpp runtime (docs: user-guide/local-models): official binaries, one supervised
-    # llama-server in router mode. No context/VRAM knobs by design.
+    # llama-server in router mode. Context is automatic; vram_gb/ram_gb are optional hard ceilings.
     "local_runtime": {
         # Off = detection-only (Hermes still finds an external llama-server you run).
         "enabled": False,
-        # Engine versions and every dependent library are pinned by pm/lock.json.
-        # auto = CUDA on NVIDIA, Metal on macOS, Vulkan on other GPUs, else CPU. Explicit:
-        # cuda|metal|vulkan|hip|cpu.
+        # Engine versions and libs are pinned by pm/lock.json; auto = CUDA (NVIDIA), Metal, Vulkan,
+        # else CPU. Explicit: cuda|metal|vulkan|hip|cpu.
         "backend": "auto",
         "models_max": 4,  # Router process: how many models may be resident at once.
         "port": 0,  # Port for the managed server. 0 = pick a free port at spawn.
-        # Extra ports detection probes for an external llama-server (besides 8080).
-        "detect_ports": [],
+        "detect_ports": [],  # extra ports probed for an external llama-server (besides 8080)
+        "vram_gb": 0,  # hard GPU ceiling GiB (llama.cpp fit places layers under it); 0 = auto
+        "ram_gb": 0,  # hard RAM ceiling GiB (systemd MemoryMax scope on Linux); 0 = auto
     },
     "_config_version": 61,  # Config schema version - bump this when adding new required fields
 }

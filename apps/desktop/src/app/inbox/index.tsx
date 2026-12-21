@@ -26,7 +26,7 @@ import {
   markInboxItemRead,
   refreshInbox
 } from '@/store/inbox'
-import { notifyError } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile, $profiles, defaultAgentDisplayName, profileLabel } from '@/store/profile'
 import { forgetSessionOwnerHintsForSession, requestSessionResume } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
@@ -39,7 +39,7 @@ import { PageSearchShell } from '../page-search-shell'
 import { PageHeader } from '../redesign/page-header'
 import { CRON_ROUTE } from '../routes'
 
-import { openInboxMessage } from './open-message'
+import { InboxChatGoneError, openInboxMessage } from './open-message'
 
 type InboxRun = Pick<SessionInfo, 'ended_at' | 'id' | 'last_active' | 'profile' | 'scheduler_owned' | 'source'>
 
@@ -118,7 +118,12 @@ export function InboxView(props: InboxViewProps) {
             return markInboxItemRead(item)
           }
         })
-        .catch(error => notifyError(error, copy.openFailed))
+        .catch(error =>
+          // Its chat was deleted: nothing opened (no replacement), and the row says the message is gone.
+          error instanceof InboxChatGoneError
+            ? notify({ kind: 'info', message: copy.messageGone })
+            : notifyError(error, copy.openFailed)
+        )
 
       return
     }

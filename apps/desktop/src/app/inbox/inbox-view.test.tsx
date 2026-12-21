@@ -13,9 +13,12 @@ import { CRON_ROUTE } from '../routes'
 
 import { InboxView } from './index'
 
-const { openInboxMessage } = vi.hoisted(() => ({ openInboxMessage: vi.fn(async () => 'bot-chat-2') }))
+const { InboxChatGoneError, openInboxMessage } = vi.hoisted(() => ({
+  InboxChatGoneError: class InboxChatGoneError extends Error {},
+  openInboxMessage: vi.fn(async (): Promise<null | string> => 'bot-chat-2')
+}))
 
-vi.mock('./open-message', () => ({ openInboxMessage }))
+vi.mock('./open-message', () => ({ InboxChatGoneError, openInboxMessage }))
 
 // The gateway answers `inbox.list` with nothing filed by default; individual tests may override.
 vi.mock('@/store/gateway', async importActual => ({
@@ -164,4 +167,48 @@ it('lists a message with its sender, headline, source and why it mattered, and o
     ['default', { kind: 'message', read: true, record_id: 'r1', session_id: 'bot-chat-2' }]
   ])
   expect(screen.queryByRole('status', { name: 'Unread' })).toBeNull()
+})
+
+it('says the message is gone when its saved chat was deleted, opening nothing and keeping it unread', async () => {
+  const { $notifications } = await import('@/store/notifications')
+  $notifications.set([])
+  vi.mocked(Gateway.requestGatewayForAgent).mockClear()
+  openInboxMessage.mockRejectedValueOnce(new InboxChatGoneError('deleted'))
+  vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(async (_connection, _profile, method) =>
+    method === 'inbox.list'
+      ? {
+          items: [
+            {
+              chat_title: 'Bot Chat',
+              delivered_at: 1_800_000_000,
+              headline: 'Sam left a voicemail',
+              job_id: '',
+              job_name: 'Sam left a voicemail',
+              kind: 'message',
+              message_id: 42,
+              preview: 'Sam left a voicemail',
+              record_id: 'r-gone',
+              running: false,
+              session_id: 'deleted',
+              source: 'Watching gmail',
+              unread: true
+            }
+          ],
+          unread_count: 1
+        }
+      : {}
+  )
+  await renderInbox(true)
+
+  fireEvent.click(screen.getByText('Sam left a voicemail'))
+  await act(async () => {})
+
+  const shown = $notifications.get().map(n => [n.kind, n.message])
+  expect(shown).toContainEqual([
+    'info',
+    'That message is no longer in the chat. It may have been deleted or summarized.'
+  ])
+  expect(shown.filter(([kind]) => kind === 'error')).toEqual([]) // not "Couldn't open that chat"
+  expect(vi.mocked(Gateway.requestGatewayForAgent).mock.calls.filter(call => call[2] === 'inbox.read')).toEqual([])
+  expect(screen.getByRole('status', { name: 'Unread' })).toBeTruthy()
 })

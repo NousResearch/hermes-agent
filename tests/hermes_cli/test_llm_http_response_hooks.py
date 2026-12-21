@@ -1,8 +1,12 @@
 """Early HTTP observations use normal plugin discovery, profile and unload ownership."""
 
 import contextvars
+import os
+import subprocess
+import sys
 import threading
 from contextlib import ExitStack
+from pathlib import Path
 from types import SimpleNamespace
 
 import hermes_yaml as yaml
@@ -172,3 +176,14 @@ def test_plugin_host_refuses_response_header_access(plugin_home, keyword_hook):
         assert not manager.has_hook("llm_http_response")
     finally:
         manager._plugin_host().shutdown()
+
+
+def test_importing_the_observer_module_leaves_httpx_unloaded():
+    """The client builders import agent.served_model at startup; httpx loads when a client is built."""
+    root = Path(__file__).resolve().parents[2]
+    child = subprocess.run(
+        [sys.executable, "-c", "import sys, agent.served_model; print('httpx' in sys.modules)"],
+        cwd=root, env={**os.environ, "PYTHONPATH": str(root), "PYTHONDONTWRITEBYTECODE": "1"},
+        text=True, capture_output=True, timeout=60, check=False)
+    assert child.returncode == 0, child.stderr
+    assert child.stdout.strip() == "False"

@@ -13,9 +13,10 @@ value never outlives the request that produced it). Consumers: ``agent/turn_fina
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,9 @@ async def _anotify_response(response: httpx.Response) -> None:
 
 def install_llm_response_hook(client: Any) -> Any:
     """Observe headers before SDK parsing, without taking ownership of its HTTP client."""
+    # Imported at call time: startup paths import this module, and an SDK client has already loaded httpx.
+    import httpx
+
     http_client = getattr(client, "_client", None)
     if isinstance(http_client, (httpx.Client, httpx.AsyncClient)):
         hook = _anotify_response if isinstance(http_client, httpx.AsyncClient) else _notify_response

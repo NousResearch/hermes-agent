@@ -90,9 +90,14 @@ def test_verbatim_block_quotes_spoken_lines_once_and_no_other_view_carries_them(
     monkeypatch.setitem(server._sessions, "sid", session)
     server._methods["prompt.submit"]("r1", {"session_id": "sid", "text": "book it", "queued": True,
                                             "surface": "voice-live", "voice_context": "User: aisle seat\nUser: book it"})
-    server._methods["prompt.submit"]("r2", {"session_id": "sid", "text": "typed later", "queued": True})
+    server._methods["prompt.submit"]("r2", {"session_id": "sid", "text": "and a hotel", "queued": True,
+                                            "surface": "voice-live", "voice_context": "User: near the beach\nUser: and a hotel"})
+    server._methods["prompt.submit"]("r3", {"session_id": "sid", "text": "typed later", "queued": True})
     queued = [session["queued_prompt"], *session.get("queued_prompts", [])]
-    assert [(e.get("_queued_display_metadata") or {}).get(_KEY) for e in queued] == ["User: aisle seat\nUser: book it", None]
+    assert [(e.get("_queued_display_metadata") or {}).get(_KEY) for e in queued] == [
+        "User: aisle seat\nUser: book it", "User: near the beach\nUser: and a hotel", None]
+    # A drain never merges a voice envelope with another: its transcript is the turn's own.
+    assert [len(server._ac_claim_batch({**session, "queued_prompt": queued[0], "queued_prompts": queued[1:]}))] == [1]
     assert "User: aisle seat" in server._hud_surface_note(session, queued[0]["_queued_display_metadata"][_KEY])
     session["client_surface"], session["voice_live_context"] = "voice-live", "User: stale words"
     assert server._hud_surface_note(session, None) == ""  # an internal turn inherits nothing

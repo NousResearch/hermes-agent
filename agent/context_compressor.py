@@ -821,14 +821,14 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
         content = _typed_user_text(_content_text_for_contains(msg.get("content")))
         if _synthetic_user_row(content):
             continue
-        content = user_row_content(msg, content, quoted_lines=quoted)
         remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS - used
         if remaining <= 0:
             break
-        text = content.strip()
+        text = user_row_content(msg, content, quoted_lines=quoted).strip()
         if len(text) > remaining and remaining <= ELISION_MARKER_MAX_LEN:
             break  # no room for marker + content: a marker-only quote would overshoot the budget
         text = elide(text, min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining))
+        quoted.update(text.splitlines())  # only lines that survived the cap count as quoted
         collected.append("> " + text.replace("\n", "\n> "))
         used += len(text)
     if not collected:
@@ -3161,8 +3161,8 @@ class ContextCompressor(
                     _collect_paths_from_jsonish(parsed, relevant_files)
         for msg in turns_to_summarize:
             role = msg.get("role", "unknown")
-            content = user_row_content(msg)
-            text = _compact_fallback_turn(_typed_user_text(content) if role == "user" and isinstance(content, str) else content)
+            content = msg.get("content")
+            text = _compact_fallback_turn(user_row_content(msg, _typed_user_text(content)) if role == "user" and isinstance(content, str) else content)
             _collect_path_mentions(text, relevant_files)
             synthetic_user = role == "user" and self._is_synthetic_compression_user_turn(msg)
             tool_names = [_extract_tool_call_name_and_args(tc)[0] for tc in (msg.get("tool_calls") or [])] if role == "assistant" else []

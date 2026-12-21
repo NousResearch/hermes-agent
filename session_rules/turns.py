@@ -814,6 +814,19 @@ def split_user_originated_turn(message: Any) -> tuple[Optional[dict[str, Any]], 
     return handoff, candidate
 
 
+# Opens the spoken exchange in a live-voice delegation's note (speech/voice/live_policy.py).
+SPOKEN_CONVERSATION_OPEN = "\n[Recent spoken conversation, newest last:\n"
+
+
+def voice_live_transcript(api_content: Any) -> str:
+    """The spoken exchange a delegation's ``api_content`` note carries (``""`` without one)."""
+    if not isinstance(api_content, str) or "]" + SPOKEN_CONVERSATION_OPEN not in api_content:
+        return ""
+    rest = api_content.partition("]" + SPOKEN_CONVERSATION_OPEN)[2]
+    # Its ``]`` ends the request when the note is last; otherwise a later note follows a blank line.
+    return (rest[:-1] if rest.endswith("]") else rest.partition("]\n\n")[0]).strip()
+
+
 def user_row_content(msg: Mapping[str, Any], text: Any = None, *, quoted_lines: Optional[set[str]] = None) -> Any:
     """A row's ``content`` (or ``text``) plus what a GPT-Live delegation said aloud before it, which
     lives only in the user row's ``api_content`` note (#160155). With ``quoted_lines`` (the verbatim
@@ -821,11 +834,9 @@ def user_row_content(msg: Mapping[str, Any], text: Any = None, *, quoted_lines: 
     text = msg.get("content") if text is None else text
     if msg.get("role") != "user" or not isinstance(text, str):
         return text
-    from speech.voice.live_policy import voice_live_transcript
     spoken = voice_live_transcript(msg.get("api_content")).splitlines()
     if quoted_lines is not None:
         spoken = [line for line in spoken if line.startswith("User:") and line not in quoted_lines]
-        quoted_lines.update(spoken)
     head = "[Spoken in the live voice call before this message (transcript, newest last):\n"
     return f"{text}\n{head}" + "\n".join(spoken) + "]" if spoken else text
 

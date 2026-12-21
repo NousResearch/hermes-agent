@@ -16,7 +16,8 @@ _CALL = "User: leave on the fourteenth\nVoice assistant: The fourteenth it is.\n
 
 def test_summary_input_and_fallback_see_the_spoken_constraints():
     compressor = ContextCompressor(model="test/model", config_context_length=100_000, quiet_mode=True)
-    turns = [_voice_row("yes", f"{_CALL}\nUser: yes"), {"role": "assistant", "content": "Searching."}]
+    # A blank line after a bracket inside the transcript must not end it early.
+    turns = [_voice_row("yes", f"User: see my note [draft]\n\n{_CALL}\nUser: yes"), {"role": "assistant", "content": "Searching."}]
 
     assert "under two thousand dollars" in compressor._serialize_for_summary(turns)
     assert "under two thousand dollars" in "\n".join(compressor._fallback_anchors(turns)["user_asks"])

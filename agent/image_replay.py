@@ -40,11 +40,19 @@ _MARKER_RE = re.compile(r"^\[screenshot(?: detail=(?P<detail>low|high|auto))?\]$
 # Only the generated media notes on the final send copy change. Authored paths, stored hints,
 # pixels, history ownership and the API's retry digest all keep their original representation.
 _ATTACHMENT_LOCATION = re.compile(
-    r"(?P<label>\[(?:Image|Audio|Video) attached at: |vision_analyze (?:tool )?(?:with|using) image_url: |"
-    r"\[Video frames from |\[The user attached (?:an audio file|a video) at: |\[User attached file: |saved at: |; file at |"
-    r"\[User sent audio: |the audio is available at: |\[Shared attachment\] file: )"
+    r"(?P<label>\[(?:Image|Audio|Video) attached at: |\[Video frames from |"
+    r"\[The user attached (?:an audio file|a video) at: |\[User attached file: |"
+    r"\[User sent (?:audio|an image|a video|a file): |\[Shared attachment\] file: |"
+    r"\[If you need a closer look, use vision_analyze with image_url: |"
+    r"\[Examine it with the vision_analyze tool using image_url: |"
+    r"\[The user sent an image but [^\n]*?vision_analyze using image_url: |"
+    r"\[The user (?:sent|attached) [^\n]*? saved at: |"
+    r"(?<=look at it yourself with )vision_analyze using image_url: |"
+    r"\[(?:Replied-to )?(?:image|audio|video|document) '[^\n]*?' saved at: |"
+    r"\[(?:audio|video) omitted: [^\n]*?; file at |"
+    r"\[voice message could not be transcribed automatically; the audio is available at: )"
     r"(?P<root>[^\r\n\x00]{1,1024}?[/\\]native-inputs)[/\\](?P<digest>[a-f0-9]{64})[/\\]"
-    r"(?P<name>[^/\\\r\n\x00]{1,255}?)(?= \| | ~\]|\](?:\s|$)|\. Its | instead of asking |\n|$)")
+    r"(?P<name>[^/\\\r\n\x00]{1,255}?)(?= \| | ~\]|\](?:\n|$)|\. Its | instead of asking |\n|$)")
 
 
 def _shorten_note(text: str) -> str:

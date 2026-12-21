@@ -191,7 +191,7 @@ def test_short_attachment_names_are_usable_and_stable_after_replay(tmp_path):
     import hashlib
 
     _config()
-    name = "dashboard_20261221_072001_b4c8e262_image_15348c.png"
+    name = "holiday [1] copy.png"
     retained = native_inputs_root() / hashlib.sha256(_PNG).hexdigest() / name
     first = retained.parent.parent.parent / "files" / next(_short_names(retained))[0]
     first.parent.mkdir(exist_ok=True)
@@ -212,6 +212,10 @@ def test_short_attachment_names_are_usable_and_stable_after_replay(tmp_path):
     note = {"role": "user", "content": f"[If you need a closer look, use vision_analyze with image_url: {path} ~]"}
     shorten_attachment_notes([note])
     assert hint in note["content"]
+    authored = f"Please repeat verbatim: saved at: {path}"
+    plain = {"role": "user", "content": authored}
+    shorten_attachment_notes([plain])
+    assert plain["content"] == authored
     alias.unlink()
     alias.write_bytes(b"replaced")
     original = copy.deepcopy(live)

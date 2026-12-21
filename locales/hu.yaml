@@ -3065,8 +3065,8 @@ cli:
       resumed_all_other: "(^_^)b {count} feladat folytatva, amelyeket a /cron pause all szüneteltetett."
       resumed_all_none: "(._.) A /cron pause all egyetlen feladatot sem szüneteltetett."
       resumed_all_failed_only: "(x_x) Egyetlen feladat sem folytatódott."
-      kept_paused_one: "1 másik feladat továbbra is szünetel (a /cron resume <job_id> folytatja)."
-      kept_paused_other: "{count} másik feladat továbbra is szünetel (a /cron resume <job_id> egyet folytat)."
+      kept_paused_one: "1 másik feladat továbbra is szünetel."
+      kept_paused_other: "{count} másik feladat továbbra is szünetel."
       resume_all_failed: "(x_x) Továbbra is szünetel: {name} ({job_id}): {error}"
     suggestions:
       failed: "A suggestions parancs nem sikerült: {error}"

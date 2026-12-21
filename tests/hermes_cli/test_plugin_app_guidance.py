@@ -492,6 +492,22 @@ def test_a_failing_app_probe_makes_its_row_uncertain_and_leaves_the_others(monke
         ("nvidia-app", "uncertain", "unknown"), ("plain", "uncertain", "unknown")]
 
 
+def test_a_failing_app_lookup_does_not_hide_a_missing_sibling(monkeypatch):
+    from hermes_platform.resolver import availability as availability_mod
+
+    needed = NEEDS_APP["extensions"]["com.nousresearch.hermes"]["servers"]["paint"]
+    monkeypatch.setattr(presence, "_pinned_manifest", lambda *_: {"extensions": {"com.nousresearch.hermes": {
+        "servers": {"paint": needed, "print": needed}}}})
+
+    def lookup(decl):
+        if decl.name == "paint":
+            raise OSError("registry unreadable")
+        return Availability("missing_app")
+
+    monkeypatch.setattr(availability_mod, "availability", lookup)
+    assert presence.presence(_entry()).reason == "missing_app"
+
+
 def test_unreadable_installed_version_is_typed_non_looping_refusal(monkeypatch, tmp_path):
     from hermes_platform.resolver import availability as availability_mod
     from hermes_cli import agent_plugins

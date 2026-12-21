@@ -13,11 +13,12 @@ watermark-fenced commit keeps the turn's rows as concurrent tail.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
 from typing import Any
 
-from gateway.turn_setup_io import run_compression_probe_io
+from gateway.turn_setup_io import DECISION_PROBE, run_compression_probe_io
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,11 @@ _POLL_SECONDS = 0.25
 _DECISION_TIMEOUT_SECONDS = 1.0
 # ``_HygieneSettings.max_turn_hold_seconds`` default, for runners without the hygiene mixin.
 _DEFAULT_HOLD_SECONDS = 10.0
+
+
+def _session_tag(session_key: str) -> str:
+    """Correlate concurrent waits without writing chat or user identifiers to the log."""
+    return hashlib.sha256(session_key.encode("utf-8", "replace")).hexdigest()[:12]
 
 
 def _default_hold_budget(runner: Any) -> float:
@@ -38,12 +44,15 @@ def _default_hold_budget(runner: Any) -> float:
 
 async def compression_active_for_decision(runner: Any, session_key: str) -> bool:
     """Busy interrupts and hygiene have no outer deadline. Never interrupt on an unknown lock."""
+    token = DECISION_PROBE.set(True)
     try:
         async with asyncio.timeout(_DECISION_TIMEOUT_SECONDS):
             return await runner._session_has_compression_in_flight(session_key)
     except TimeoutError:
-        logger.warning("Compression check timed out; assuming active")
+        logger.warning("Compression check timed out; assuming active (session=%s)", _session_tag(session_key))
         return True
+    finally:
+        DECISION_PROBE.reset(token)
 
 
 async def hold_for_inflight_compression(runner: Any, session_key: str, run_generation: int) -> bool:
@@ -77,7 +86,7 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
             budget = settings.result()
             while await _ready(probe) and probe.result() and _waiting():
                 if not holding:
-                    logger.info("Holding new turn up to %.1fs for compression", budget)
+                    logger.info("Holding new turn up to %.1fs for compression (session=%s)", budget, _session_tag(session_key))
                     holding = True
                 await asyncio.sleep(min(_POLL_SECONDS, max(_left(), 0.0)))
                 if not _waiting():
@@ -88,12 +97,12 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
         probe.cancel()
         await asyncio.gather(settings, probe, return_exceptions=True)
     if not runner._is_session_run_current(session_key, run_generation):
-        logger.info("Held turn was displaced (stop/new) during compression")
+        logger.info("Held turn was displaced (stop/new) during compression (session=%s)", _session_tag(session_key))
         return False
     # A probe that already read "no lock" is a clear start even when the budget read ran long.
     cleared = probe.done() and not probe.cancelled() and probe.exception() is None and not probe.result()
     if not cleared and _left() <= 0:
-        logger.info("Compression hold reached %.1fs; starting the turn", budget)
+        logger.info("Compression hold reached %.1fs; starting the turn (session=%s)", budget, _session_tag(session_key))
     elif holding:
-        logger.info("Compression finished after %.1fs", time.monotonic() - started)
+        logger.info("Compression finished after %.1fs (session=%s)", time.monotonic() - started, _session_tag(session_key))
     return True

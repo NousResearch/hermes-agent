@@ -70,8 +70,6 @@ _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT = 5.0
 # Size of the separate pool for best-effort session HOUSEKEEPING; why it is separate: _run_housekeeping_in_executor.
 _HOUSEKEEPING_MAX_WORKERS = 4
 _TURN_SETUP_MAX_WORKERS = 8
-# Compression lock/budget probes: a timed-out probe keeps its worker, so it must not hold a setup worker.
-_COMPRESSION_PROBE_MAX_WORKERS = 4
 
 # End reasons meaning the USER deliberately closed this thread. Shared by _classify_completion_target and
 # _resolve_async_delegation_session so they never disagree (else a "delivered" reason is acked, then lost).
@@ -1979,7 +1977,7 @@ from gateway.slash_commands import GatewaySlashCommandsMixin
 from gateway.run_voice import GatewayVoiceMixin
 from gateway.run_adapters import GatewayAdapterLifecycleMixin
 from gateway.run_topics import GatewayTopicThreadsMixin
-from gateway.turn_setup_io import ExecutorShutdownError, run_pool_io
+from gateway.turn_setup_io import ExecutorShutdownError, compression_pool, run_pool_io
 from gateway.run_turn import GatewayTurnMixin
 from gateway.run_turn_context_overflow import is_context_overflow_failure_result
 from gateway.run_shutdown import GatewayShutdownMixin, _resolve_gateway_exit_verdict
@@ -3752,12 +3750,9 @@ class GatewayRunner(
             lambda: concurrent.futures.ThreadPoolExecutor(
                 max_workers=_TURN_SETUP_MAX_WORKERS, thread_name_prefix="hermes-gateway-setup"))
 
-    def _get_compression_probe_executor(self) -> concurrent.futures.Executor:
-        """Bounded pool for compression lock and hold-budget reads (see ``run_compression_probe_io``)."""
-        return GatewayRunner._get_or_create_pool(
-            self, "_compression_probe_executor",
-            lambda: concurrent.futures.ThreadPoolExecutor(
-                max_workers=_COMPRESSION_PROBE_MAX_WORKERS, thread_name_prefix="hermes-gateway-compress"))
+    def _get_compression_probe_executor(self, *, decision=False) -> concurrent.futures.Executor:
+        attr = "_compression_decision_executor" if decision else "_compression_probe_executor"
+        return GatewayRunner._get_or_create_pool(self, attr, lambda: compression_pool(decision))
 
     @staticmethod
     def _stop_pool(executor) -> list:
@@ -3777,7 +3772,10 @@ class GatewayRunner(
             return 0
         with lock:
             self._executor_closing = True
-            names = ("_executor", "_housekeeping_executor", "_turn_setup_executor", "_compression_probe_executor")
+            names = (
+                "_executor", "_housekeeping_executor", "_turn_setup_executor",
+                "_compression_probe_executor", "_compression_decision_executor",
+            )
             pools = [getattr(self, name, None) for name in names]
             for name in names:
                 setattr(self, name, None)

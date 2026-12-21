@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import time
@@ -19,14 +20,21 @@ from approval.context import (
     get_current_session_key,
 )
 from approval.prompt import request_elicitation_consent
-from hermes_cli.config import load_config, require_env_writable, save_config, save_env_value
+from hermes_cli.config import (
+    load_config,
+    read_raw_config_readonly,
+    require_env_writable,
+    save_config,
+    save_env_value,
+    validate_env_var_name_for_write,
+)
 from hermes_cli.mcp_config import _get_mcp_servers, _probe_single_server, _remove_mcp_server, _save_mcp_server
 from hermes_cli.plugins import discover_plugins, get_plugin_manager
 from hermes_cli.web_routers._common import config_write_scope
 from hermes_constants import get_hermes_home
 from tools.connectors.mcp_launch import launch_target
 from tools.connectors.mcp_oauth import fence_server_mutation, server_mutation_guard
-from tools.connectors.targets import McpTarget, StatusFilter
+from tools.connectors.targets import McpTarget, StatusFilter, env_var_refs
 from tools.terminal_tool import _get_approval_callback
 
 logger = logging.getLogger(__name__)
@@ -50,6 +58,8 @@ class McpInstallPlan:
     is_update: bool
     previous_target: Optional[str]
     needs_oauth: bool
+    # ``authorize`` on a saved server's ``${VAR}`` secrets: .env is rewritten, config.yaml never is.
+    rotate_secrets: bool = False
 
 
 @dataclass(frozen=True)
@@ -85,22 +95,65 @@ def build_install_plan(target: McpTarget) -> McpInstallPlan:
     if launch is not None and previous_target and previous_target != launch.get("target"):
         launch = {**launch, "previous_target": previous_target}
     secrets = build_profile_secret_scope(Path(get_hermes_home())) if is_update and target.env_keys else {}
-    env_fields = tuple(
-        {
-            "name": key,
-            "required": not bool(secrets.get(key)),
-            "secret": True,
-            "default": "",
-            "prompt": f"{key} (saved in .env; leave blank to keep)" if secrets.get(key) else f"Enter {key}",
-        }
-        for key in target.env_keys
-    )
+    env_fields = _env_fields(target.env_keys, secrets)
     return McpInstallPlan(target.name, cfg, launch, env_fields, is_update, previous_target, target.auth == "oauth")
 
 
+def _env_fields(keys: Sequence[str], saved: Mapping[str, str], *, always_required: bool = False) -> tuple[dict[str, Any], ...]:
+    """The card's masked fields: a key already saved in .env may be left blank to keep it, unless
+    *always_required* (a rotation whose only key is the one being replaced)."""
+    def keep(key: str) -> bool:
+        return not always_required and bool(saved.get(key))
+
+    return tuple(
+        {
+            "name": key,
+            "required": not keep(key),
+            "secret": True,
+            "default": "",
+            "prompt": f"{key} (saved in .env; leave blank to keep)" if keep(key) else f"Enter {key}",
+        }
+        for key in keys
+    )
+
+
+def _saved_raw_server(name: str) -> Optional[dict[str, Any]]:
+    """``mcp_servers.<name>`` exactly as written: ``${VAR}`` placeholders unexpanded."""
+    servers = read_raw_config_readonly().get("mcp_servers")
+    cfg = servers.get(name) if isinstance(servers, dict) else None
+    return copy.deepcopy(cfg) if isinstance(cfg, dict) else None
+
+
+def build_secret_rotation_plan(name: str) -> Optional[McpInstallPlan]:
+    """The plan for ``authorize`` on a saved non-OAuth server whose env or headers reference
+    ``${VAR}`` secrets: the card asks for those values again. None means authorize is OAuth."""
+    cfg = _saved_raw_server(name)
+    if cfg is None or str(cfg.get("auth") or "").lower() == "oauth":
+        return None
+    keys = _rotatable_env_refs(cfg)
+    if not keys:
+        return None
+    saved = build_profile_secret_scope(Path(get_hermes_home()))
+    launch = launch_target(cfg.get("url"), cfg.get("command"), cfg.get("args"), cfg.get("env"), cfg.get("cwd"))
+    # One key: approving with it blank would reconnect with the value that just failed.
+    fields = _env_fields(keys, saved, always_required=len(keys) == 1)
+    return McpInstallPlan(name, cfg, launch, fields, True, None, False, rotate_secrets=True)
+
+
+def _rotatable_env_refs(cfg: Mapping[str, Any]) -> list[str]:
+    """The ``.env`` names a saved server's url, env and headers reference."""
+    values = [cfg["url"]] if isinstance(cfg.get("url"), str) else []
+    values += [v for section in ("env", "headers") if isinstance(cfg.get(section), dict)
+               for v in cfg[section].values() if isinstance(v, str)]
+    return env_var_refs(values)
+
+
 def validate_env_writable(env_values: Mapping[str, str]) -> dict[str, str]:
+    """The non-empty submitted values, or ``ValueError`` before any write when one key is locked or
+    on the writer denylist (``save_env_value`` would refuse it after earlier keys were written)."""
     cleaned = {k.strip(): v for k, v in env_values.items() if k and k.strip() and v}
     for key in cleaned:
+        validate_env_var_name_for_write(key)
         require_env_writable(key, "set")
     return cleaned
 
@@ -172,15 +225,19 @@ class _ConfigRejected(RuntimeError):
     failure_class = "config_rejected"
 
 
-def probe_and_commit_plain_install(server_name: str, cfg: dict[str, Any], submitted_env: Mapping[str, str]) -> McpInstallOutcome:
+def _probe_with_submitted_env(server_name: str, cfg: dict[str, Any], cleaned_env: Mapping[str, str]) -> tuple[str, ...]:
+    """Connect to *cfg* once with the submitted values over the profile's saved secrets; nothing is written."""
     from tools.mcp.auth import login_connect_timeout, suppress_interactive_oauth  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 
-    cleaned_env = validate_env_writable(submitted_env)
     home = Path(get_hermes_home()).expanduser().resolve(strict=False)
     ephemeral = {**build_profile_secret_scope(home), **cleaned_env}
     with bind_state(scope_for_profile(home), secrets=ephemeral, terminal=False), suppress_interactive_oauth():
-        probed = tuple(t for t, _ in _probe_single_server(server_name, cfg, connect_timeout=login_connect_timeout(cfg)))
+        return tuple(t for t, _ in _probe_single_server(server_name, cfg, connect_timeout=login_connect_timeout(cfg)))
 
+
+def probe_and_commit_plain_install(server_name: str, cfg: dict[str, Any], submitted_env: Mapping[str, str]) -> McpInstallOutcome:
+    cleaned_env = validate_env_writable(submitted_env)
+    probed = _probe_with_submitted_env(server_name, cfg, cleaned_env)
     commit_env_secrets(cleaned_env)
     with config_write_scope(None):
         if not _save_mcp_server(server_name, cfg):
@@ -188,6 +245,33 @@ def probe_and_commit_plain_install(server_name: str, cfg: dict[str, Any], submit
     if not sync_live_mcp_runtime():
         return McpInstallOutcome(probed, False, "Live MCP reconciliation failed after saving configuration; retry enable to reload.")
     registered, reg_err = _live_server_registration_state(server_name, cfg)
+    return McpInstallOutcome(probed, registered, reg_err)
+
+
+def rotate_plain_server_secrets(server_name: str, cfg: dict[str, Any], submitted_env: Mapping[str, str]) -> McpInstallOutcome:
+    """Probe the saved server *cfg* (raw, ``${VAR}`` unexpanded) with the new values, then write them
+    to .env and reconnect it.
+
+    The saved entry already references the values as ``${VAR}``, so config.yaml is never written: a
+    rejected value leaves both files as they were, and an accepted one cannot clobber a field."""
+    cleaned_env = validate_env_writable(submitted_env)
+    probed = _probe_with_submitted_env(server_name, cfg, cleaned_env)
+
+    with server_mutation_guard(server_name):
+        commit_env_secrets(cleaned_env)
+    try:
+        if not reconcile_and_register_server(server_name):
+            return McpInstallOutcome(probed, False, f"'{server_name}' is disabled; enable it to connect.")
+    except Exception:
+        logger.debug("MCP reconnect after secret rotation failed for %s", server_name, exc_info=True)
+        return McpInstallOutcome(probed, False, "Live MCP reconnect failed after saving the new value(s); retry enable to reload.")
+    registered, reg_err = _live_server_registration_state(server_name, cfg)
+    if not registered:
+        from tools.mcp.runtime import reconnect_mcp_server  # health: allow PLC0415 -- avoid connectors<->mcp startup import
+
+        # Same transport identity (a kept value) leaves a parked server parked: wake it once.
+        if reconnect_mcp_server(server_name):
+            registered, reg_err = _live_server_registration_state(server_name, cfg)
     return McpInstallOutcome(probed, registered, reg_err)
 
 
@@ -235,11 +319,15 @@ def remove_plain_server(server_name: str) -> None:
         sync_live_mcp_runtime()
 
 
-def _normalize_mcp_state(row: Mapping[str, Any]) -> tuple[str, Optional[str]]:
+def _normalize_mcp_state(row: Mapping[str, Any], raw_cfg: Optional[Mapping[str, Any]] = None) -> tuple[str, Optional[str]]:
     if row.get("disabled"):
         return "disabled", "enable"
     if row.get("needs_auth"):
         return "needs_auth", "authorize"
+    if row.get("credentials_rejected"):
+        # A literal header has nothing in .env for authorize to replace: the fix is editing config.yaml.
+        literal_headers = bool(raw_cfg and raw_cfg.get("headers")) and not _rotatable_env_refs(raw_cfg or {})
+        return "needs_auth", None if literal_headers else "authorize"
     if row.get("connected") or row.get("status") == "lazy":
         return "connected", None
     if row.get("error"):
@@ -251,13 +339,16 @@ def build_mcp_status_rows(names: Sequence[str], flt: StatusFilter) -> list[dict[
     from tools.mcp.manager import get_mcp_status  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 
     configured = {k: v for k, v in _get_mcp_servers().items() if isinstance(v, dict)}
+    raw_servers = read_raw_config_readonly().get("mcp_servers")
+    raw_servers = raw_servers if isinstance(raw_servers, dict) else {}
     wanted = {n.lower() for n in names} if names else None
     out: list[dict[str, Any]] = []
     for row in get_mcp_status(configured=configured, include_runtime=True):
         name = str(row.get("name") or "")
         if not name or (wanted is not None and name.lower() not in wanted):
             continue
-        state, next_action = _normalize_mcp_state(row)
+        raw_cfg = raw_servers.get(name)
+        state, next_action = _normalize_mcp_state(row, raw_cfg if isinstance(raw_cfg, dict) else None)
         if flt.state and state != flt.state:
             continue
         if flt.query and flt.query not in name.lower() and flt.query not in str(row.get("transport", "")).lower():

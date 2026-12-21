@@ -2,17 +2,13 @@ import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import { $apiRequestScope } from '@/api/client'
+import { $apiRequestScope, type OwnerScope } from '@/api/client'
 import { useSessionView } from '@/app/chat/session-view'
+import type { GatewayRequester } from '@/app/contrib/types'
 import { useI18n } from '@/i18n'
-import { chatMessageText, collectUnspokenTurnSpeech, lastTextPartText } from '@/lib/chat-messages'
+import { chatMessageText } from '@/lib/chat-messages'
 import { triggerHaptic } from '@/lib/haptics'
-import {
-  adoptSpokenReplySession,
-  assistantTurnKey,
-  markAssistantIdSpoken,
-  resolveSpokenReply
-} from '@/lib/spoken-reply'
+import { adoptSpokenReplySession } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
 import { spokenAside, type VoiceAside } from '@/lib/voice-aside'
 import {
@@ -27,8 +23,10 @@ import {
 import { authFallbackNotice, engineShortName } from '@/lib/voice-live-copy'
 import { type VoiceToolActivity, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
+import type { BusyInputMode } from '@/store/busy-input-mode'
 import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
+import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { notify, notifyError } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
@@ -65,6 +63,7 @@ import { onComposerDictationRequest, onComposerVoiceToggleRequest } from '../foc
 import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
 
+import { type LiveAdmission, sendForAdmission, useLiveVoiceAdmissions, voiceReplyReaders } from './live-voice-admissions'
 import { useAutoSpeakReplies } from './use-auto-speak-replies'
 import { useVoiceConversation } from './use-voice-conversation'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
@@ -75,6 +74,10 @@ import { useVoiceSpokenLineBinding } from './use-voice-spoken-line-binding'
 
 interface UseComposerVoiceArgs {
   busy: boolean
+  /** Gateway reads for this chat (a queued live request's `prompt.receipt`). */
+  requestGateway?: GatewayRequester
+  /** The chat's `display.busy_input_mode` (null until loaded). */
+  busyInputMode?: BusyInputMode | null
   clearDraft: () => void
   disabled: boolean
   focusInput: () => void
@@ -110,10 +113,13 @@ interface UseComposerVoiceArgs {
  * so it lifts cleanly out of ChatBar.
  */
 const DROPPED_ASIDE: Promise<boolean> = Promise.resolve(false) // an aside its call's agent never got
+const DROPPED_SUBMIT: Promise<LiveAdmission> = Promise.resolve(false) // a request its call's agent never got: refused
 
 // health: allow FUNC_LINES -- #170929: voice ownership is part of this lifecycle; splitting the existing wake/TTS/session-switch wiring is separate work
 export function useComposerVoice({
   busy,
+  requestGateway,
+  busyInputMode = null,
   clearDraft,
   disabled,
   focusInput,
@@ -241,57 +247,12 @@ export function useComposerVoice({
     }
   }, [capturing, surfaceId])
 
-  /** Auto-speak selector: the latest unspoken reply only — a backlog collapses to the newest. */
-  const pendingResponse = () => {
-    const messages = $messages.get()
-    const last = messages.findLast(m => m.role === 'assistant' && !m.hidden)
-    const spoken = resolveSpokenReply(sessionId, messages)
-
-    if (!last || last.id === spoken?.id) {
-      return null
-    }
-
-    const text = chatMessageText(last).trim()
-
-    if (!text) {
-      return null
-    }
-
-    return {
-      id: last.id,
-      pending: Boolean(last.pending),
-      segmentText: lastTextPartText(last),
-      text,
-      turnKey: assistantTurnKey(sessionId, messages, last.id)
-    }
-  }
-
-  /**
-   * Voice-conversation selector: every unspoken assistant bubble of the turn,
-   * in order — narration interims AND the final answer, not just whichever
-   * bubble happens to be last. See `collectUnspokenTurnSpeech`. An aside the
-   * turn could not take any more (it was already finishing) runs as its own
-   * follow-up turn; the backend flags that row (`voiceAside`): it continues the turn.
-   */
-  const pendingTurnResponse = () => {
-    const messages = $messages.get()
-
-    return collectUnspokenTurnSpeech(
-      messages,
-      resolveSpokenReply(sessionId, messages)?.id ?? null,
-      message => message.voiceAside === true,
-      { turnRunning: busyRef.current }
-    )
-  }
-
-  const consumePendingResponse = () => {
-    const messages = $messages.get()
-    const last = messages.findLast(m => m.role === 'assistant' && !m.hidden)
-
-    if (last) {
-      markAssistantIdSpoken(sessionId, messages, last.id)
-    }
-  }
+  // The chat's reply readers: auto-speak's newest reply, and a voice turn's unspoken speech.
+  const { consumePendingResponse, pendingResponse, pendingTurnResponse } = voiceReplyReaders(
+    () => $messages.get(),
+    sessionId,
+    () => busyRef.current
+  )
 
   // A call started from dictation keeps the words dictated into the draft: its spoken turns never
   // clear them (the user may still send or edit them after the call).
@@ -316,12 +277,22 @@ export function useComposerVoice({
 
   /** A GPT-Live delegation → Hermes turn. The bubble and the persisted row are
    *  what the user said; the transcript window rides the model input only. */
-  const submitLiveDelegation = async (text: string, voiceContext: string) => {
+  const submitLiveDelegation = async (text: string, voiceContext: string): Promise<LiveAdmission> => {
     triggerHaptic('submit')
     resetBrowseState(sessionId)
     clearDraftForVoice()
-    await submitFromVoice(() => onSubmit(text, { surface: 'voice-live', voiceContext }))
+
+    return sendForAdmission(submissionId =>
+      submitFromVoice(() => onSubmit(text, { submission_id: submissionId, surface: 'voice-live', voiceContext }))
+    )
   }
+
+  // Each live request's owner admission: the call's turn starts, receipt reads and cancels.
+  const { admissionStatus, cancelAdmission, turnStarts } = useLiveVoiceAdmissions(
+    sessionId,
+    requestGateway,
+    voiceConversationActive
+  )
 
   /** Recent text turns of this chat, as the live voice model's startup history. */
   const seedLiveHistory = () => chatLiveHistory($messages.get())
@@ -504,7 +475,8 @@ export function useComposerVoice({
     pendingResponse: pendingTurnResponse,
     // Before the conversation opens the mic, wait for any in-flight wake.pause
     // to finish releasing the capture device (see wakePauseBarrierRef).
-    beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined
+    beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined,
+    callOwner: onCall((): false | null | OwnerScope => callOwnerRef.current?.resolved ?? null, false)
   })
 
   /** Auto promised the best voice that works, not the first one with a credential: when that
@@ -638,6 +610,8 @@ export function useComposerVoice({
     voicePrompts,
     beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined,
     busy,
+    // A legacy gateway keeps its queue in the renderer and refuses a busy send: keep the interrupt there.
+    busyInputMode: serverOwnsComposerQueue(sessionId ?? sessionKey) ? busyInputMode : null,
     consumePendingResponse,
     enabled: voiceConversationActive && activeLiveMode !== null,
     mode: activeLiveMode ?? 'gpt-live',
@@ -659,11 +633,19 @@ export function useComposerVoice({
     onStopWord: () => setVoiceConversationActive(false),
     // A live voice's steer_hermes, marked spoken: its correction row continues the voice turn (and is
     // where the redirected answer starts: live-voice-corrections.ts).
-    onSteer: onSteer ? onCall((text: string) => onSteer(text, 'interrupt', spokenAside('live')), false) : undefined,
+    onSteer: onSteer
+      ? onCall((text: string, steerMode: 'interrupt' | 'steer' = 'interrupt') => onSteer(text, steerMode, spokenAside('live')), false)
+      : undefined,
     beginSpokenLine,
-    onSubmit: onCall(submitLiveDelegation, undefined),
+    // Dispatched only while the composer still resolves to the call's agent: a dropped submit was
+    // never sent, so it is a refusal (the hook releases the call), never an unbound legacy ack.
+    onSubmit: onCall(submitLiveDelegation, DROPPED_SUBMIT),
+    admissionStatus,
+    cancelAdmission,
     pendingResponse: pendingTurnResponse,
-    seedHistory: seedLiveHistory
+    seedHistory: seedLiveHistory,
+    // Admission tracking only where the owner admits prompts (a legacy gateway's ack names none).
+    turnStarts: serverOwnsComposerQueue(sessionId ?? sessionKey) ? turnStarts : undefined
   })
 
   // Chained Voice Chat's waveform is the shared mic's level; its live words are the turn's live STT.
@@ -865,18 +847,18 @@ export function useComposerVoice({
 
   useEffect(() => resumeWakeIfPaused, [resumeWakeIfPaused])
 
-  // Speech-output toggles are TTS warm-up / release signals. Entering a voice
-  // conversation acquires this window's lease (pre-loads the engine so the
-  // first spoken reply doesn't start with dead air); ending it releases the
-  // lease, and the backend unloads resident local models once no surface holds
-  // one. Fire-and-forget — the toggle never waits on or fails from this.
+  // Speech-output toggles are TTS warm-up / release signals. A voice conversation holds this
+  // window's lease on its call's agent (pre-loads the engine so the first spoken reply doesn't
+  // start with dead air), only while the composer still shows that agent; ending it releases the
+  // lease. Fire-and-forget — the toggle never waits on or fails from this.
   useEffect(() => {
-    const wanted = voiceConversationActive && !liveEngineActive
+    const pin = callOwnerRef.current
+    const wanted = voiceConversationActive && !liveEngineActive && (!pin || voiceOwnerPinHeld(voiceActionHost, pin))
 
     if (wanted || !conversationElsewhere(voiceToken, true)) {
-      void syncTtsLease(CONVERSATION_LEASE, wanted)
+      void syncTtsLease(CONVERSATION_LEASE, wanted, pin?.resolved)
     }
-  }, [liveEngineActive, voiceConversationActive, voiceToken])
+  }, [liveEngineActive, voiceActionHost, voiceConversationActive, voiceToken])
 
   useEffect(
     () => () => {
@@ -985,6 +967,8 @@ export function useComposerVoice({
 
   return {
     cancelDictation,
+    // The chat's Stop/Esc: what a live call still has in flight is cancelled with the run.
+    cancelVoicePending: liveConversation.cancelPending,
     conversation,
     dictate,
     endConversation,

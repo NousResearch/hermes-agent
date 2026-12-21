@@ -76,14 +76,12 @@ import {
   setAwaitingResponse,
   setBusy,
   setCurrentBranch,
-  setCurrentCwd,
   setCurrentCwdExplicit,
   setCurrentCwdTransient,
   setCurrentUsage,
   setFreshDraftReady,
   setIntroSeed,
   setMessages,
-  setNewChatWorkspaceTarget,
   setResumeFailedSessionId,
   setResumeReattachSessionId,
   setSelectedStoredSessionId,
@@ -142,7 +140,8 @@ import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
 import { captureDisplayHydration } from './display-hydration'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn, shouldPaintSnapshot } from './fallback-journal-recovery'
-import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
+import { type FreshSessionDraftOptions, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
+import { applyFreshDraftWorkspace } from './fresh-draft-workspace'
 import { applyNewSessionTitle } from './new-session-title'
 import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
 import {
@@ -464,13 +463,6 @@ export function useSessionActions({
       createIntentRef.current = null
       const replaceRoute = draftOptions.replaceRoute ?? false
 
-      const hasWorkspaceTarget =
-        Object.hasOwn(draftOptions, 'workspaceTarget') && draftOptions.workspaceTarget !== undefined
-
-      const workspaceTarget = hasWorkspaceTarget
-        ? normalizeNewChatWorkspaceTarget(draftOptions.workspaceTarget)
-        : undefined
-
       if (draftOptions.rotateFreshDraftKey !== false) {
         rotateFreshDraftKey()
       }
@@ -515,23 +507,7 @@ export function useSessionActions({
       restoreComposerModelSelection()
       // Keep effort/fast/service tier: clearing the tier could downgrade Ultrafast.
       setYoloActive(false)
-      setNewChatWorkspaceTarget(hasWorkspaceTarget ? workspaceTarget : undefined)
-      // #52589 provenance: only a deliberate string workspace target is an explicit
-      // cwd choice. A plain new chat (or a detached `null`) is not — its inherited
-      // launch/project workspace must yield to a named profile's configured cwd.
-      setCurrentCwdExplicit(typeof workspaceTarget === 'string')
-
-      if (!hasWorkspaceTarget) {
-        // In a project → the repo's default-branch checkout; not in a project →
-        // detached. So cmd-n does not inherit an unrelated linked worktree.
-        // Transient: a resolved default is not the user naming a workspace, and
-        // remembering it here would make the NEXT new chat inherit it.
-        setCurrentCwdTransient(resolveNewSessionCwd())
-      } else if (workspaceTarget === null) {
-        setCurrentCwdTransient('')
-      } else if (typeof workspaceTarget === 'string') {
-        setCurrentCwd(workspaceTarget)
-      }
+      applyFreshDraftWorkspace(draftOptions)
 
       // A fresh draft resolves its own workspace right here, so it owns it. The
       // selected stored id is null for a draft, and so is the owner — they match,

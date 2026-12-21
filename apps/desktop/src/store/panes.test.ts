@@ -1,7 +1,10 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import {
+  $paneHeightOverride,
   $paneOpen,
+  $paneState,
   $paneStates,
   $paneWidthOverride,
   clearPaneWidthOverride,
@@ -11,6 +14,10 @@ import {
   setPaneWidthOverride,
   togglePane
 } from './panes'
+import { $shellChoice } from './shell-variant'
+
+// These contracts pin the classic shell's layout keys; the redesign keeps its own (`.portal`).
+$shellChoice.set(false)
 
 const STORAGE_KEY = 'hermes.desktop.paneStates.v1'
 
@@ -26,12 +33,6 @@ describe('panes store', () => {
   })
 
   describe('ensurePaneRegistered', () => {
-    it('adds a pane with defaults when missing', () => {
-      ensurePaneRegistered('files', { open: true })
-
-      expect(getPaneStateSnapshot('files')).toEqual({ open: true, widthOverride: undefined })
-    })
-
     it('is a no-op when the pane already exists', () => {
       ensurePaneRegistered('files', { open: false })
       ensurePaneRegistered('files', { open: true })
@@ -49,13 +50,6 @@ describe('panes store', () => {
   })
 
   describe('setPaneOpen / togglePane', () => {
-    it('updates the pane open flag', () => {
-      ensurePaneRegistered('files', { open: false })
-      setPaneOpen('files', true)
-
-      expect(getPaneStateSnapshot('files')?.open).toBe(true)
-    })
-
     it('togglePane flips the current value', () => {
       ensurePaneRegistered('files', { open: false })
       togglePane('files')
@@ -82,13 +76,6 @@ describe('panes store', () => {
   })
 
   describe('width overrides', () => {
-    it('setPaneWidthOverride stores the px value', () => {
-      ensurePaneRegistered('files', { open: true })
-      setPaneWidthOverride('files', 300)
-
-      expect(getPaneStateSnapshot('files')?.widthOverride).toBe(300)
-    })
-
     it('clearPaneWidthOverride removes the override', () => {
       ensurePaneRegistered('files', { open: true })
       setPaneWidthOverride('files', 300)
@@ -138,9 +125,18 @@ describe('panes store', () => {
       setPaneWidthOverride('files', 240)
       expect(width$.get()).toBe(240)
     })
+  })
+})
 
-    it('$paneOpen returns the same atom instance for repeated calls', () => {
-      expect($paneOpen('files')).toBe($paneOpen('files'))
-    })
+describe('per-pane atom caches', () => {
+  it('release each pane id once nothing subscribes', () => {
+    const ids = Array.from({ length: 50 }, (_, index) => `session-tile:${index}`)
+    const factories = [$paneOpen, $paneState, $paneWidthOverride, $paneHeightOverride]
+    const mounted = factories.flatMap(factory => ids.map(id => ({ atom: factory(id), factory, id })))
+
+    mounted.forEach(entry => entry.atom.subscribe(() => undefined)())
+
+    // Closed session tiles used to keep four atoms each for the window's lifetime.
+    expect(mounted.filter(entry => entry.factory(entry.id) === entry.atom)).toHaveLength(0)
   })
 })

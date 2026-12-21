@@ -10,6 +10,7 @@ from unittest.mock import patch, MagicMock
 import pytest
 
 from agent.anthropic_credentials import (
+    CredentialPersistError,
     _read_claude_code_credentials_from_keychain,
     read_claude_code_credentials,
     _refresh_oauth_token,
@@ -25,11 +26,11 @@ from agent.anthropic_credentials import (
 pytestmark = pytest.mark.allow_macos_keychain
 
 
-@pytest.mark.macos_only
+@pytest.mark.platforms("macos")
 class TestReadClaudeCodeCredentialsFromKeychain:
     """Bug 4: macOS Keychain support for Claude Code >=2.1.114.
 
-    ``macos_only``: the reader is gated on ``platform.system() == "Darwin"``
+    ``platforms("macos")``: the reader is gated on ``platform.system() == "Darwin"``
     and shells out to the ``security`` CLI. Faking Darwin on Linux selected
     the branch but proved nothing about the host it exists for; on the real
     macOS runner only ``subprocess.run`` is mocked (via the
@@ -57,7 +58,7 @@ class TestReadClaudeCodeCredentialsFromKeychain:
 
 
 
-@pytest.mark.macos_only
+@pytest.mark.platforms("macos")
 class TestReadClaudeCodeCredentialsPriority:
     """Bug 4: Keychain must be checked before the JSON file."""
 
@@ -128,7 +129,7 @@ class TestReadClaudeCodeCredentialsPriority:
         assert creds is None
 
 
-@pytest.mark.macos_only
+@pytest.mark.platforms("macos")
 class TestReadClaudeCodeCredentialsDesync:
     """Reconciliation when Keychain and JSON file disagree.
 
@@ -380,6 +381,17 @@ class TestMergeKeychainCredentialPayload:
             k: v for k, v in existing.items() if k != "claudeAiOauth"}
         assert existing["claudeAiOauth"]["refreshToken"] == "old-refresh"  # input not mutated
 
+    def test_drops_the_spent_refresh_tokens_expiry(self):
+        """``refreshTokenExpiresAt`` describes the refresh token the rotation just spent (#83338)."""
+        existing = {"claudeAiOauth": {
+            "accessToken": "a", "refreshToken": "r", "expiresAt": 1, "refreshTokenExpiresAt": 2,
+            "subscriptionType": "pro",
+        }}
+        oauth = _merge_keychain_credential_payload(existing, "new-access", "new-refresh", 42)["claudeAiOauth"]
+        assert "refreshTokenExpiresAt" not in oauth
+        assert oauth["subscriptionType"] == "pro"
+        assert existing["claudeAiOauth"]["refreshTokenExpiresAt"] == 2  # input not mutated
+
 
 class TestKeychainMirrorCommand:
     """``_keychain_mirror_command`` — host-agnostic: it builds the ``security`` invocation
@@ -402,7 +414,7 @@ class TestFindClaudeCodeKeychainItem:
     """``_find_claude_code_keychain_item`` parses one ``find-generic-password -g`` call. ``security``
     prints plain-ASCII attributes quoted but UNescaped, anything else as ``0x<HEX>  "<echo>"``."""
 
-    @pytest.mark.macos_only
+    @pytest.mark.platforms("macos")
     @pytest.mark.parametrize(
         "acct_line, expected_account",
         [
@@ -419,12 +431,26 @@ class TestFindClaudeCodeKeychainItem:
 
         assert _find_claude_code_keychain_item() == (expected_account, payload)
 
+    @pytest.mark.platforms("macos")
+    @pytest.mark.parametrize("returncode, stderr", [(51, ""), (36, ""), (0, "password: \"not json\"\n")])
+    def test_an_item_that_cannot_be_read_is_not_reported_as_absent(self, monkeypatch, returncode, stderr):
+        """Only errSecItemNotFound (exit 44) means "no item"; a locked or denied item, or a payload that does
+        not parse, must not let a refresh proceed as though Claude Code kept no Keychain login."""
+        from agent.anthropic_credentials import KeychainUnreadableError
+        fake = MagicMock(returncode=returncode, stdout='    "acct"<blob>="bob"\n', stderr=stderr)
+        monkeypatch.setattr(subprocess, "run", lambda argv, **k: fake)
+        with pytest.raises(KeychainUnreadableError):
+            _find_claude_code_keychain_item()
+
+        fake.returncode, fake.stdout, fake.stderr = 44, "", "The specified item could not be found in the keychain.\n"
+        assert _find_claude_code_keychain_item() is None
+
 
 class TestMirrorClaudeCodeCredentialsToKeychain:
     """The #98334 write mirror shells out to ``security``; ``subprocess.run`` is mocked so no
     real Keychain is touched."""
 
-    @pytest.mark.macos_only
+    @pytest.mark.platforms("macos")
     def test_no_write_when_no_entry_exists(self, monkeypatch):
         """Never create a Keychain item the user has not."""
         monkeypatch.setattr("agent.anthropic_credentials._find_claude_code_keychain_item", lambda: None)
@@ -435,7 +461,7 @@ class TestMirrorClaudeCodeCredentialsToKeychain:
 
         run.assert_not_called()
 
-    @pytest.mark.macos_only
+    @pytest.mark.platforms("macos")
     def test_only_the_item_holding_the_spent_pair_is_updated(self, monkeypatch):
         """A different pair in the Keychain is another login or a rotation Claude Code already made;
         overwriting it would be the bug in the other direction."""
@@ -451,4 +477,41 @@ class TestMirrorClaudeCodeCredentialsToKeychain:
         (argv,), kwargs = run.call_args
         assert argv == ["security", "-i"]
         assert json.loads(bytes.fromhex(kwargs["input"].split(" -X ", 1)[1].strip()))["claudeAiOauth"] == {
+            "accessToken": "A1", "refreshToken": "R1", "expiresAt": 1}
+
+    @pytest.mark.platforms("macos")
+    def test_no_write_when_the_command_line_exceeds_the_security_i_line_limit(self, monkeypatch):
+        """``security -i`` reads stdin in lines of at most 4095 bytes: a longer line runs its first
+        4095 bytes as the command (a truncated ``-X`` value) and the tail as a bogus second one,
+        so ``add-generic-password -U`` clobbers the item with a truncated payload. An oversized
+        line is never handed to the tool, and the rotation it could not take is a failed commit."""
+        item = ("bob", {"claudeAiOauth": {"accessToken": "A0", "refreshToken": "R0"},
+                        "mcpOAuth": {f"srv-{i}": {"t": "x" * 40} for i in range(60)}})
+        monkeypatch.setattr(
+            "agent.anthropic_credentials._find_claude_code_keychain_item", lambda: item
+        )
+        run = MagicMock(return_value=MagicMock(returncode=0))
+        monkeypatch.setattr(subprocess, "run", run)
+
+        with pytest.raises(CredentialPersistError, match="security -i command line is .* 4095-byte"):
+            _mirror_claude_code_credentials_to_keychain("A1", "R1", 1, spent_refresh_token="R0")
+
+        run.assert_not_called()
+
+    @pytest.mark.platforms("macos")
+    def test_a_fitting_payload_still_writes_unchanged(self, monkeypatch):
+        """The guard only rejects lines past the limit: a payload that fits (the shape before
+        ``mcpOAuth`` entries grew the item) keeps the exact command line the mirror always built."""
+        item = ("bob", {"claudeAiOauth": {"accessToken": "A0", "refreshToken": "R0"}})
+        monkeypatch.setattr("agent.anthropic_credentials._find_claude_code_keychain_item", lambda: item)
+        run = MagicMock(return_value=MagicMock(returncode=0))
+        monkeypatch.setattr(subprocess, "run", run)
+
+        _mirror_claude_code_credentials_to_keychain("A1", "R1", 1, spent_refresh_token="R0")
+
+        (argv,), kwargs = run.call_args
+        line = kwargs["input"]
+        assert argv == ["security", "-i"]
+        assert len(line.rstrip("\n")) <= 4095
+        assert json.loads(bytes.fromhex(line.split(" -X ", 1)[1].strip()))["claudeAiOauth"] == {
             "accessToken": "A1", "refreshToken": "R1", "expiresAt": 1}

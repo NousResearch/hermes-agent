@@ -1,5 +1,7 @@
 import { atom } from 'nanostores'
 
+import { gatewayRefusalDetail } from '@/lib/gateway-rpc'
+
 import { $gateway } from './gateway'
 import { refreshSessionGoal } from './goals'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
@@ -86,6 +88,7 @@ export interface SessionControlSnapshot {
 
 export type SessionControlAction =
   | 'goal.clear'
+  | 'goal.edit'
   | 'goal.pause'
   | 'goal.resume'
   | 'goal.unwait'
@@ -99,9 +102,10 @@ export type SessionControlAction =
   | 'subgoal.clear'
   | 'subgoal.remove'
 
-export type SessionControlActionArgs = { index: number } | { text: string }
+export type SessionControlActionArgs = { index: number } | { text: string; expected_title?: string }
 
 export interface SessionControlDispatch {
+  goalResume?: string
   display: string | null
   message: string | null
   notice: string | null
@@ -661,11 +665,12 @@ function beginAction(sessionId: string, action: SessionControlAction): number {
 
 function boundedError(error: unknown): string {
   const message =
-    error instanceof Error
+    gatewayRefusalDetail(error) ||
+    (error instanceof Error
       ? error.message
       : isRecord(error) && typeof error.message === 'string'
         ? error.message
-        : 'Session control request failed'
+        : 'Session control request failed')
 
   return message.trim().slice(0, ERROR_LIMIT) || 'Session control request failed'
 }
@@ -842,7 +847,9 @@ export async function runSessionControlAction(
       applyParsedSnapshot(sessionId, snapshot)
     }
 
-    return dispatch
+    return isRecord(response) && typeof response.goal_resume === 'string'
+      ? { ...dispatch, goalResume: response.goal_resume }
+      : dispatch
   } catch (error) {
     if (isMethodNotFound(error)) {
       const transitioned = eventVersion === currentEventVersion(sessionId) ? markUnsupported(sessionId, token) : false
@@ -858,7 +865,9 @@ export async function runSessionControlAction(
       publishFailure(sessionId, token, error, true)
     }
 
-    throw error
+    const detail = gatewayRefusalDetail(error)
+
+    throw detail ? new Error(detail, { cause: error }) : error
   }
 }
 

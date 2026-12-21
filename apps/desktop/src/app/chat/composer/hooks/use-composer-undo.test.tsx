@@ -170,17 +170,26 @@ describe('useComposerUndo', () => {
     editor.remove()
   })
 
-  it('is inert when the editor ref is empty', () => {
-    const ref = createRef<HTMLDivElement>() as RefObject<HTMLDivElement | null>
-    const sync = vi.fn(() => '')
+  it('reads the caret once for a burst of typing, not on every keystroke', () => {
+    const { editor, ref } = makeEditor('draft')
+    placeCaretAtEnd(editor)
 
-    const { api, view } = mountUndo(ref, sync)
+    const { api, view } = mountUndo(ref, () => editor.textContent || '')
+    const getSelection = vi.spyOn(window, 'getSelection')
 
-    api.current!.recordUndoPoint()
+    for (const char of 'twenty typed keys!!!') {
+      api.current!.recordUndoPoint({ coalesce: true })
+      editor.append(char)
+    }
 
-    expect(api.current!.undo()).toBe(false)
-    expect(sync).not.toHaveBeenCalled()
+    expect(getSelection).toHaveBeenCalledTimes(1)
+    getSelection.mockRestore()
+
+    // The one banked snapshot is still the state before the burst.
+    api.current!.undo()
+    expect(editor.textContent).toBe('draft')
 
     view.unmount()
+    editor.remove()
   })
 })

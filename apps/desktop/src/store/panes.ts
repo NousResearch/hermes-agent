@@ -1,4 +1,8 @@
-import { atom, computed, type ReadableAtom } from 'nanostores'
+import { computed, onStop, type ReadableAtom } from 'nanostores'
+
+import { LAYOUT_KEYS } from '@/lib/layout-persistence'
+import { Codecs } from '@/lib/persisted'
+import { modeLayout } from '@/store/interface-mode'
 
 export interface PaneStateSnapshot {
   open: boolean
@@ -11,8 +15,6 @@ export interface PaneRegisterDefaults {
   open: boolean
   widthOverride?: number
 }
-
-const STORAGE_KEY = 'hermes.desktop.paneStates.v1'
 
 function isSnapshot(value: unknown): value is PaneStateSnapshot {
   if (!value || typeof value !== 'object') {
@@ -34,52 +36,19 @@ function isSnapshot(value: unknown): value is PaneStateSnapshot {
   return widthOk && heightOk
 }
 
-function load(): Record<string, PaneStateSnapshot> {
-  if (typeof window === 'undefined') {
-    return {}
-  }
+const paneDefaults: Record<string, PaneStateSnapshot> = {}
 
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
-
-    if (raw) {
-      const parsed = JSON.parse(raw) as unknown
-
-      if (parsed && typeof parsed === 'object') {
-        const out: Record<string, PaneStateSnapshot> = {}
-
-        for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
-          if (isSnapshot(value)) {
-            out[id] = { open: value.open, widthOverride: value.widthOverride, heightOverride: value.heightOverride }
-          }
-        }
-
-        return out
-      }
+export const $paneStates = modeLayout.atom<Record<string, PaneStateSnapshot>>(
+  LAYOUT_KEYS.panes,
+  () => ({ ...paneDefaults }),
+  Codecs.json(parsed => {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ...paneDefaults }
     }
-  } catch {
-    // Treat unparseable persisted state as missing.
-  }
 
-  return {}
-}
-
-// Persists both open state and resize width; load() validates each snapshot.
-function persist(states: Record<string, PaneStateSnapshot>) {
-  if (typeof window === 'undefined') {
-    return
-  }
-
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(states))
-  } catch {
-    // Storage failures are nonfatal.
-  }
-}
-
-export const $paneStates = atom<Record<string, PaneStateSnapshot>>(load())
-
-$paneStates.subscribe(persist)
+    return { ...paneDefaults, ...Object.fromEntries(Object.entries(parsed).filter(([, value]) => isSnapshot(value))) }
+  })
+)
 
 // Cached per-pane derived atoms keep useStore subscriptions referentially stable.
 function memoized<T>(
@@ -90,8 +59,15 @@ function memoized<T>(
   let cached = cache.get(id)
 
   if (!cached) {
-    cached = computed($paneStates, states => selector(states[id]))
-    cache.set(id, cached)
+    const store = computed($paneStates, states => selector(states[id]))
+    // Closed session tiles mint fresh pane ids; release them once unsubscribed.
+    onStop(store, () => {
+      if (cache.get(id) === store) {
+        cache.delete(id)
+      }
+    })
+    cache.set(id, store)
+    cached = store
   }
 
   return cached
@@ -108,6 +84,7 @@ export const $paneWidthOverride = (id: string) => memoized(widthCache, id, s => 
 export const $paneHeightOverride = (id: string) => memoized(heightCache, id, s => s?.heightOverride)
 
 export function ensurePaneRegistered(id: string, defaults: PaneRegisterDefaults) {
+  paneDefaults[id] = { ...defaults }
   const current = $paneStates.get()
 
   if (current[id] !== undefined) {
@@ -156,7 +133,22 @@ export function setPaneHeightOverride(id: string, height: number | undefined) {
   $paneStates.set({ ...current, [id]: { ...existing, heightOverride: height } })
 }
 
-export const clearPaneWidthOverride = (id: string) => setPaneWidthOverride(id, undefined)
+type PaneWidthResetListener = (id: string | null) => void
+
+const widthResetListeners = new Set<PaneWidthResetListener>()
+
+export function onPaneWidthReset(listener: PaneWidthResetListener): () => void {
+  widthResetListeners.add(listener)
+
+  return () => {
+    widthResetListeners.delete(listener)
+  }
+}
+
+export const clearPaneWidthOverride = (id: string) => {
+  setPaneWidthOverride(id, undefined)
+  widthResetListeners.forEach(listener => listener(id))
+}
 export const clearPaneHeightOverride = (id: string) => setPaneHeightOverride(id, undefined)
 
 /** Drop every pane's drag-resize override (open state untouched). Layout
@@ -178,6 +170,8 @@ export function clearAllPaneSizeOverrides() {
   if (changed) {
     $paneStates.set(next)
   }
+
+  widthResetListeners.forEach(listener => listener(null))
 }
 
 export const getPaneStateSnapshot = (id: string) => $paneStates.get()[id]

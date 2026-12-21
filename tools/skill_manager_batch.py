@@ -2,12 +2,17 @@
 (``skill_manage``/``_find_skill``/``_skill_gate_bypass``) is reached lazily
 through ``tools.skill_manager_tool`` so that module owns it."""
 
+from contextlib import suppress
 import json
 import logging
+import os
 import posixpath
 import shutil
 import tempfile
 from pathlib import Path
+
+from tools.skill_manager_guards import _is_path_redirect
+from utils import atomic_write_bytes
 
 logger = logging.getLogger("tools.skill_manager_tool")
 
@@ -85,6 +90,7 @@ def _op_shape_error(action: str, args: dict):
 def _validate_batch_ops(operations, default_name, tool_error):
     """Shape checks with no side effects. Returns (names, None) or (None, error_json)."""
     from tools.skill_manager_guards import _background_review_preflight
+    from tools.skill_manager_tool import _validate_category
     def fail(i, msg):
         return None, tool_error(f"operations[{i}]{msg}", success=False)
     names = []
@@ -102,6 +108,10 @@ def _validate_batch_ops(operations, default_name, tool_error):
         # op[1] would first apply op[0] and then roll the whole batch back.
         if (shape_err := _op_shape_error(act, op)) is not None:
             return fail(i, f" ({act} on '{nm}'): {shape_err}")
+        # create's category is resolved to a target dir before the snapshot: reject a bad one here
+        # so it returns a JSON error (not a TypeError) and never leaks the snapshot tempdir.
+        if act == "create" and (cat_err := _validate_category(op.get("category"))) is not None:
+            return fail(i, f" ({act} on '{nm}'): {cat_err}")
         names.append(nm)
         if act == "create" and nm in names[:-1]:
             return fail(i, f": create for '{nm}' must precede that skill's other ops.")
@@ -128,64 +138,129 @@ def _validate_batch_ops(operations, default_name, tool_error):
     return names, None
 
 
-def _snapshot_skills(names, snap_root, find_skill):
-    """Copy every touched skill aside. Returns (snapshots, None) or (None, error_text)."""
-    snapshots = {}  # skill name -> (pre_dir or None, snapshot_dir or None)
+def _snapshot_skills(names, snap_root, find_skill, create_targets):
+    """Copy every touched skill aside. Returns (snapshots, None) or (None, error_text).
+
+    ``create_targets`` maps a name with no skill yet to the dir its ``create`` op will use.
+    An EMPTY pre-existing dir there has no SKILL.md to snapshot, yet create adopts it (see
+    ``_create_skill``): record that it pre-dated the batch so rollback never rmtree()s it."""
+    snapshots = {}  # skill name -> (pre_dir | None, snapshot_dir | None, dir_pre_existed, external | None)
     for nm in dict.fromkeys(names):  # ordered unique
         pre = find_skill(nm)
         pre_dir = Path(pre["path"]) if pre else None
         snap = snap_root / nm if pre_dir is not None and pre_dir.is_dir() else None
-        if snap is not None:
+        external = None
+        if snap is not None and pre_dir is not None:
             try:
-                shutil.copytree(pre_dir, snap)
-            except Exception as exc:  # noqa: BLE001 — no snapshot, no atomicity
+                shutil.copytree(pre_dir, snap, symlinks=True)
+                external = _external_skill_md_bytes(pre_dir)
+            except Exception as exc:
                 return None, f"Could not snapshot '{nm}' for atomic batch: {exc}"
-        snapshots[nm] = (pre_dir, snap)
+        target = create_targets.get(nm) if pre is None else None
+        snapshots[nm] = (pre_dir, snap, target is not None and target.is_dir(), external)
     return snapshots, None
 
 
-def _restore_snapshot(pre_dir, snap, post_dir) -> None:
+def _external_skill_md_bytes(skill_dir):
+    """(real target, bytes) when SKILL.md is a symlink to a file OUTSIDE the skill, else None.
+    Only SKILL.md (patch/edit) is written through such a link; supporting-file writes reject
+    links that leave the skill, so no other linked asset is read, snapshotted or restored."""
+    link = Path(skill_dir, "SKILL.md")
+    real = Path(os.path.realpath(link))
+    if link.is_symlink() and real.is_file() and not real.is_relative_to(Path(os.path.realpath(skill_dir))):
+        return real, real.read_bytes()
+    return None
+
+
+def _wrote_skill_md(nm, results) -> bool:
+    """True when an applied op of this batch wrote skill *nm*'s root SKILL.md."""
+    return any(r["name"] == nm and r["action"] in ("edit", "patch") and not r.get("file_path")
+               for r in results)
+
+
+def _restore_external_bytes(external) -> None:
+    real, data = external
+    if not real.is_file() or real.read_bytes() != data:
+        # Mode and owner carry over, matching the forward write (atomic_write_text preserve_mode).
+        atomic_write_bytes(real, data, preserve_owner=True)
+
+
+def _restore_snapshot(pre_dir, snap, post_dir, dir_pre_existed=False, written=()) -> None:
     post_exists = post_dir is not None and post_dir.is_dir()
     if snap is None:
-        if post_exists:  # Batch created this skill: remove the partial result.
+        if not post_exists:
+            return
+        if not dir_pre_existed:  # Batch created this skill: remove the partial result.
             shutil.rmtree(post_dir)
+            return
+        # The dir predates the batch (adopted empty leftover): unlink exactly the files the
+        # batch wrote there, then rmdir() the now-empty dirs up to and including the skill dir.
+        # rmdir() fails on anything left, so a file that landed out-of-band survives.
+        for rel in ("SKILL.md", *written):
+            target = post_dir / rel
+            with suppress(OSError):
+                target.unlink()
+            for parent in target.parents:
+                if parent == post_dir or not parent.is_relative_to(post_dir):
+                    break
+                with suppress(OSError):
+                    parent.rmdir()
+        with suppress(OSError):
+            post_dir.rmdir()
         return
     if not post_exists:
-        shutil.copytree(snap, pre_dir)
+        shutil.copytree(snap, pre_dir, symlinks=True)
         return
-    # Move the broken state aside and delete it only after the snapshot is
-    # back, so a failed copytree (disk full, locked file) can't mean total loss.
-    aside = post_dir.with_name(post_dir.name + ".rollback-broken")
-    shutil.rmtree(aside, ignore_errors=True)
-    post_dir.rename(aside)
+    # A symlinked/junctioned skill dir must be restored at its target so rollback repairs the
+    # shared skill in place instead of renaming the link aside and replacing it with a copy.
+    if _is_path_redirect(post_dir):
+        post_dir = post_dir.resolve()
+        pre_dir = pre_dir.resolve()
+    # Move the broken state aside and delete it only after the snapshot is back, so a failed
+    # copytree (disk full, locked file) can't mean total loss. The aside lives in a fresh mkdtemp
+    # container owned by this rollback, so no neighbor (a shared dir's sibling) is renamed over or deleted.
+    holder = Path(tempfile.mkdtemp(prefix=f".{post_dir.name}.rollback-", dir=post_dir.parent))
+    aside = holder / post_dir.name
     try:
-        shutil.copytree(snap, pre_dir)
+        post_dir.rename(aside)
+    except Exception:
+        holder.rmdir()
+        raise
+    try:
+        shutil.copytree(snap, pre_dir, symlinks=True)
     except Exception:
         # Restore failed: put the half-applied state back rather than nothing.
         shutil.rmtree(pre_dir, ignore_errors=True)
         aside.rename(pre_dir)
+        holder.rmdir()
         raise
-    shutil.rmtree(aside, ignore_errors=True)
+    shutil.rmtree(holder, ignore_errors=True)
 
 
-def _rollback(snapshots, find_skill):
-    """Restore every snapshot. Returns (note, failed)."""
+def _rollback(snapshots, find_skill, results):
+    """Restore every snapshot. ``results`` are the ops applied so far (their name/file_path
+    tell an adopted dir's rollback which files were the batch's). Returns (note, failed)."""
     notes = []
-    for nm, (pre_dir, snap) in snapshots.items():
+    for nm, (pre_dir, snap, dir_pre_existed, external) in snapshots.items():
+        written = [posixpath.normpath(r["file_path"].lstrip("/")) for r in results
+                   if r["name"] == nm and r["action"] == "write_file" and r["file_path"]]
         try:
             post = find_skill(nm)
-            _restore_snapshot(pre_dir, snap, Path(post["path"]) if post else None)
-        except Exception as exc:  # noqa: BLE001
+            _restore_snapshot(pre_dir, snap, Path(post["path"]) if post else None,
+                              dir_pre_existed, written)
+            if external is not None and _wrote_skill_md(nm, results):
+                _restore_external_bytes(external)
+        except Exception as exc:
             notes.append(f"ROLLBACK FAILED for '{nm}' ({exc})"
                          + (f"; snapshot preserved at '{snap}'" if snap is not None else ""))
     return ("; ".join(notes) if notes else "all touched skills rolled back"), bool(notes)
 
 
-_ADVISORY_KEYS = ("lint_warnings", "lint_hint", "org_sharing")
+_ADVISORY_KEYS = ("lint_warnings", "lint_hint")
 
 
-def _skill_manage_batch(operations, default_name: str = None, task_id: str = None,
-                        session_id: str = None) -> str:
+def _skill_manage_batch(operations, default_name: str | None = None, task_id: str | None = None,
+                        session_id: str | None = None) -> str:
     """Apply operations atomically: every touched skill is snapshotted first and any
     failure rolls ALL of them back (batch-created skills are removed). ``delete`` is
     only legal as the SOLE op (its recoverable-archive path doesn't compose with
@@ -223,7 +298,9 @@ def _skill_manage_batch(operations, default_name: str = None, task_id: str = Non
     # between the snapshot and a rollback would be silently reverted.
     with _smt._skill_mutation_locks(names):
         snap_root = Path(tempfile.mkdtemp(prefix="skill_batch_"))
-        snapshots, snap_err = _snapshot_skills(names, snap_root, _smt._find_skill)
+        create_targets = {names[i]: _smt._resolve_skill_dir(names[i], op.get("category"))
+                          for i, op in enumerate(operations) if op.get("action") == "create"}
+        snapshots, snap_err = _snapshot_skills(names, snap_root, _smt._find_skill, create_targets)
         if snap_err is not None:
             shutil.rmtree(snap_root, ignore_errors=True)
             return tool_error(snap_err, success=False)
@@ -237,10 +314,10 @@ def _skill_manage_batch(operations, default_name: str = None, task_id: str = Non
                                               task_id=task_id, session_id=session_id)
                 try:
                     parsed = json.loads(raw)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     parsed = {"success": False, "error": "unparseable op result"}
                 if not parsed.get("success"):
-                    note, rollback_failed = _rollback(snapshots, _smt._find_skill)
+                    note, rollback_failed = _rollback(snapshots, _smt._find_skill, results)
                     fail = {  # key order is wire-visible
                         "success": False,
                         "error": (f"operations[{i}] ({op['action']} on '{names[i]}') failed: "

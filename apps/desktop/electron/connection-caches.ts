@@ -24,7 +24,15 @@ export const sshInventoryAttemptedAt = new Map<string, number>()
  */
 export const connectionInstallIds = new Map<string, { id?: string; ts: number }>()
 
-const CONNECTION_SCOPED_CACHES: Map<string, unknown>[] = [sshRosterCache, sshInventoryAttemptedAt, connectionInstallIds]
+/** Last logged roster failure per connection, so repeat polls do not spam the log. */
+export const rosterSourceErrors = new Map<string, string>()
+
+const CONNECTION_SCOPED_CACHES: Map<string, unknown>[] = [
+  sshRosterCache,
+  sshInventoryAttemptedAt,
+  connectionInstallIds,
+  rosterSourceErrors
+]
 
 /**
  * Forget everything cached about a connection id. Call whenever that id stops naming the machine
@@ -41,4 +49,17 @@ export function evictConnectionCaches(connectionId: string): void {
   for (const cache of CONNECTION_SCOPED_CACHES) {
     cache.delete(id)
   }
+
+  for (const listener of evictionListeners) {
+    listener(id)
+  }
+}
+
+const evictionListeners = new Set<(connectionId: string) => void>()
+
+/** State kept outside this module that is also about "the machine at <id>" (a user's per-agent settings). */
+export function onConnectionEvicted(listener: (connectionId: string) => void): () => void {
+  evictionListeners.add(listener)
+
+  return () => evictionListeners.delete(listener)
 }

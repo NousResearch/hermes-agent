@@ -2,11 +2,44 @@
 
 from __future__ import annotations
 
+import hashlib
+import logging
 from typing import Any
+
+logger = logging.getLogger(__name__)
+
+# Fingerprints (sha256 of the dropped-entry descriptions) of configs already warned
+# about. ``get_fallback_chain`` runs on per-turn hot paths (gateway, TUI, cron, aux client),
+# so warning per call would spam once per turn; warn once per distinct set of rejections,
+# and again when that set changes.
+_WARNED_DROPPED_FINGERPRINTS: set[str] = set()
 
 
 def _normalized_base_url(value: Any) -> str:
     return value.strip().rstrip("/") if isinstance(value, str) else ""
+
+
+def _normalize_provider_id(value: str) -> str:
+    """Collapse provider aliases to the canonical id (lazy to avoid import cycles).
+
+    ``opencode-zen`` is the legacy pre-rename id of ``opencode``; ``zen`` is a
+    short alias. Without normalization, two fallback entries naming the same
+    backend under different ids are kept as separate slots, shifting the chain
+    and letting an alias slip past the same-backend skip (#85235).
+    """
+    try:
+        from hermes_cli.providers import normalize_provider
+    except Exception:  # pragma: no cover - import resilience
+        # Silent degradation: alias collapse is disabled and we fall back to a
+        # bare lowercase. Log so a future import cycle/refactor can't regress
+        # the dedup invisibly.
+        logger.warning(
+            "fallback provider alias collapse degraded to lowercase: "
+            "could not import hermes_cli.providers.normalize_provider",
+            exc_info=True,
+        )
+        return value.lower()
+    return normalize_provider(value)
 
 
 def resolve_entry_api_key(entry: dict[str, Any] | None) -> str | None:
@@ -28,6 +61,19 @@ def resolve_entry_api_key(entry: dict[str, Any] | None) -> str | None:
     return None
 
 
+def fallback_entry_runtime_kwargs(entry: dict[str, Any]) -> dict[str, Any]:
+    """``resolve_runtime_provider`` kwargs for one fallback entry: its provider pin, model, ``base_url``
+    and :func:`resolve_entry_api_key`. The one shape every resolution-time walker (CLI, gateway, TUI,
+    cron) and ``hermes fallback check`` resolve an entry with, so a readiness verdict is the switch's."""
+    kwargs: dict[str, Any] = {
+        "requested": str(entry.get("provider") or "").strip(), "target_model": str(entry.get("model") or "").strip()}
+    if entry.get("base_url"):
+        kwargs["explicit_base_url"] = entry["base_url"]
+    if entry_key := resolve_entry_api_key(entry):
+        kwargs["explicit_api_key"] = entry_key
+    return kwargs
+
+
 def effective_runtime_provider(
     entry: dict[str, Any] | None, runtime: dict[str, Any] | None
 ) -> str:
@@ -39,7 +85,7 @@ def effective_runtime_provider(
     that persist ``runtime["provider"]`` as the agent identity therefore label
     sessions/billing rows ``custom`` instead of the configured provider name —
     while the manual ``/model`` switch path correctly persists the named id
-    (#98739). Same class as the delegation fix in ``tools/delegate_tool.py``.
+    (#98739). Same class as the delegation fix in ``agent/subagents/spawn.py``.
 
     Returns the entry's requested identity when the resolved provider is the
     bare ``custom`` class; a genuinely ad-hoc endpoint (requested provider IS
@@ -71,27 +117,89 @@ def pre_agent_fallback_notice(
 
 
 
-def _iter_fallback_entries(raw: Any) -> list[dict[str, Any]]:
-    candidates = [raw] if isinstance(raw, dict) else raw if isinstance(raw, list) else []
+def _is_blank(entry: Any) -> bool:
+    return entry is None or entry == {} or (isinstance(entry, str) and not entry.strip())
+
+
+def _fallback_candidates(key: str, raw: Any) -> list[tuple[str, Any]]:
+    """Declared entries before normalization, each with its config location (``key[i]``): a lone
+    dict is one entry, a list is many, and any other scalar is one (unusable) declared entry.
+    ``None``, ``{}`` and a blank string declare nothing, matching how ``hermes config`` reads an
+    unconfigured fallback."""
+    if not isinstance(raw, list):
+        return [] if _is_blank(raw) else [(key, raw)]
+    return [(f"{key}[{index}]", entry) for index, entry in enumerate(raw) if not _is_blank(entry)]
+
+
+def _dropped_description(where: str, entry: Any) -> str | None:
+    """Why the entry at ``where`` is dropped, or ``None`` when it is usable. Names the location,
+    the rejected field and the reason, never the entry's values: a dropped entry can still carry
+    an inline credential in any shape (an unquoted numeric ``api_key`` included)."""
+    if not isinstance(entry, dict):
+        kind = "a string" if isinstance(entry, str) else f"a {type(entry).__name__}"
+        return f"{where}: {kind}, not a {{provider, model}} mapping"
+    missing = [
+        key for key in ("provider", "model") if not str(entry.get(key) or "").strip()
+    ]
+    if not missing:
+        return None
+    return f"{where}: missing {' and '.join(repr(key) for key in missing)}"
+
+
+def describe_dropped_fallback_entries(config: dict[str, Any] | None) -> list[str]:
+    """Declared fallback entries (both config keys) that normalization drops, each named by
+    location and reason (no entry values). Empty when nothing is declared or everything declared
+    is usable. Used by the CLI to distinguish 'nothing declared' from 'declared but 0 usable'."""
+    config = config or {}
+    return [
+        description
+        for key in ("fallback_providers", "fallback_model")
+        for where, entry in _fallback_candidates(key, config.get(key))
+        if (description := _dropped_description(where, entry)) is not None
+    ]
+
+
+def _warn_dropped_once(dropped: list[str]) -> None:
+    """Warn about dropped entries once per profile home per distinct set of rejections (see
+    ``_WARNED_DROPPED_FINGERPRINTS``): one process serving several profiles warns each of them.
+    The descriptions carry no entry values, so neither the log nor the set holds a credential."""
+    from hermes_constants import hermes_home_key
+
+    fingerprint = hashlib.sha256("\n".join([hermes_home_key(), *dropped]).encode()).hexdigest()
+    if fingerprint in _WARNED_DROPPED_FINGERPRINTS:
+        return
+    _WARNED_DROPPED_FINGERPRINTS.add(fingerprint)
+    noun = "entry" if len(dropped) == 1 else "entries"
+    logger.warning(
+        "Ignoring %d unusable fallback %s declared in config: %s. Each entry must be a "
+        "mapping with non-empty 'provider' and 'model' keys; a string entry must be a "
+        "{provider, model} mapping.",
+        len(dropped), noun, "; ".join(dropped),
+    )
+
+
+def _iter_fallback_entries(key: str, raw: Any) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
-    for entry in candidates:
-        if not isinstance(entry, dict):
+    dropped: list[str] = []
+    for where, entry in _fallback_candidates(key, raw):
+        if (description := _dropped_description(where, entry)) is not None:
+            dropped.append(description)
             continue
         provider = str(entry.get("provider") or "").strip()
         model = str(entry.get("model") or "").strip()
-        if not provider or not model:
-            continue
         normalized = {**entry, "provider": provider, "model": model}
         base_url = _normalized_base_url(entry.get("base_url"))
         if base_url:
             normalized["base_url"] = base_url
         entries.append(normalized)
+    if dropped:
+        _warn_dropped_once(dropped)
     return entries
 
 
 def _entry_identity(entry: dict[str, Any]) -> tuple[str, str, str]:
     return (
-        str(entry.get("provider") or "").strip().lower(),
+        _normalize_provider_id(str(entry.get("provider") or "").strip()),
         str(entry.get("model") or "").strip().lower(),
         _normalized_base_url(entry.get("base_url")).lower(),
     )
@@ -109,9 +217,33 @@ def get_fallback_chain(config: dict[str, Any] | None) -> list[dict[str, Any]]:
     chain: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
     for key in ("fallback_providers", "fallback_model"):
-        for entry in _iter_fallback_entries(config.get(key)):
+        for entry in _iter_fallback_entries(key, config.get(key)):
             identity = _entry_identity(entry)
             if identity not in seen:
                 seen.add(identity)
                 chain.append(entry)
     return chain
+
+
+def scoped_fallback_chain(
+    inherited: list[dict[str, Any]] | None, declared: Any, *, pinned: bool, owner: str,
+) -> list[dict[str, Any]] | None:
+    """Fallback chain for a route owner that can pin its own primary (delegated child, cron job).
+
+    A pinned owner (explicit provider, endpoint or model) never borrows the *inherited* chain: the
+    operator chose that route, and a chain entry is a different provider and usually a different
+    model. Predictability beats liveness for an explicit pin. An unpinned owner inherits the chain
+    when *declared* is absent/None. An explicit ``[]`` disables fallback either way; any other
+    *declared* value is the owner's own chain, normalized by :func:`get_fallback_chain` (malformed
+    entries are dropped; nothing usable left falls back to the pinned/inherited default).
+    """
+    default = None if pinned else (inherited or None)
+    if declared is None:
+        return default
+    if declared == []:
+        return None
+    normalized = get_fallback_chain({"fallback_providers": declared})
+    if not normalized:
+        logger.warning("%s fallback_providers has no usable routes; using the %s default",
+                       owner, "pinned" if pinned else "inherited")
+    return normalized or default

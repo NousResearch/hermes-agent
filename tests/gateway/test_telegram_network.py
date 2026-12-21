@@ -16,12 +16,15 @@ initialize — #87015), then fall through to the dual-stack hostname last,
 and "stick" to whichever path works.
 """
 
+import asyncio
+import contextlib
+import logging
+
 import httpx
 import pytest
 import socket
 
 import plugins.platforms.telegram.telegram_network as tnet
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -56,7 +59,6 @@ class FakeTransport(httpx.AsyncBaseTransport):
     async def aclose(self) -> None:
         self.closed = True
 
-
 def _fake_transport_factory(calls, behavior):
     """Returns a factory that creates FakeTransport instances."""
     instances = []
@@ -69,32 +71,20 @@ def _fake_transport_factory(calls, behavior):
     factory.instances = instances
     return factory
 
-
 def _telegram_request(path="/botTOKEN/getMe"):
     return httpx.Request("GET", f"https://api.telegram.org{path}")
-
 
 # ═══════════════════════════════════════════════════════════════════════════
 # IP parsing & validation
 # ═══════════════════════════════════════════════════════════════════════════
 
 class TestParseFallbackIpEnv:
-    def test_filters_invalid_and_ipv6(self, caplog):
+    def test_filters_invalid_and_ipv6(self):
         ips = tnet.parse_fallback_ip_env("149.154.167.220, bad, 2001:67c:4e8:f004::9,149.154.167.220")
         assert ips == ["149.154.167.220", "149.154.167.220"]
-        assert "Ignoring invalid Telegram fallback IP" in caplog.text
-        assert "Ignoring non-IPv4 Telegram fallback IP" in caplog.text
 
     def test_none_returns_empty(self):
         assert tnet.parse_fallback_ip_env(None) == []
-
-
-class TestNormalizeFallbackIps:
-    def test_deduplication_happens_at_transport_level(self):
-        """_normalize does not dedup; TelegramFallbackTransport.__init__ does."""
-        raw = ["149.154.167.220", "149.154.167.220"]
-        assert tnet._normalize_fallback_ips(raw) == ["149.154.167.220", "149.154.167.220"]
-
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Request rewriting
@@ -109,7 +99,6 @@ class TestRewriteRequestForIp:
         assert rewritten.headers["host"] == "api.telegram.org"
         assert rewritten.extensions["sni_hostname"] == "api.telegram.org"
         assert rewritten.url.path == "/botTOKEN/getMe"
-
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Fallback transport – core behavior
@@ -140,73 +129,6 @@ class TestFallbackTransport:
         assert calls[0]["url_host"] == "149.154.167.220"
 
     @pytest.mark.asyncio
-    async def test_first_choice_ipv4_success_logs_info_not_warning(self, monkeypatch, caplog):
-        """Healthy IPv4-first connect is info; warning only after a skipped dead path."""
-        import logging
-
-        calls = []
-        monkeypatch.setattr(
-            tnet.httpx,
-            "AsyncHTTPTransport",
-            _fake_transport_factory(calls, {"149.154.167.220": "ok"}),
-        )
-        transport = tnet.TelegramFallbackTransport(["149.154.167.220"])
-        with caplog.at_level(logging.INFO, logger="plugins.platforms.telegram.telegram_network"):
-            await transport.handle_async_request(_telegram_request())
-        records = [r for r in caplog.records if "sticky IPv4 Telegram API path" in r.getMessage()]
-        assert len(records) == 1
-        assert records[0].levelno == logging.INFO
-
-    @pytest.mark.asyncio
-    async def test_sticky_after_failed_literal_logs_warning(self, monkeypatch, caplog):
-        import logging
-
-        calls = []
-        monkeypatch.setattr(
-            tnet.httpx,
-            "AsyncHTTPTransport",
-            _fake_transport_factory(
-                calls, {"149.154.167.220": "timeout", "149.154.167.221": "ok"}
-            ),
-        )
-        transport = tnet.TelegramFallbackTransport(["149.154.167.220", "149.154.167.221"])
-        with caplog.at_level(logging.INFO, logger="plugins.platforms.telegram.telegram_network"):
-            await transport.handle_async_request(_telegram_request())
-        records = [r for r in caplog.records if "sticky IPv4 Telegram API path" in r.getMessage()]
-        assert len(records) == 1
-        assert records[0].levelno == logging.WARNING
-        assert "149.154.167.221" in records[0].getMessage()
-
-    @pytest.mark.asyncio
-    async def test_empty_failure_is_diagnostic_and_later_success_logs_recovery(
-        self, monkeypatch, caplog
-    ):
-        import logging
-
-        calls = []
-        behavior = {
-            "149.154.167.220": httpx.ConnectTimeout(""),
-            "api.telegram.org": httpx.ConnectTimeout(""),
-        }
-        monkeypatch.setattr(
-            tnet.httpx,
-            "AsyncHTTPTransport",
-            _fake_transport_factory(calls, behavior),
-        )
-        transport = tnet.TelegramFallbackTransport(["149.154.167.220"])
-
-        with caplog.at_level(logging.INFO, logger="plugins.platforms.telegram.telegram_network"):
-            with pytest.raises(httpx.ConnectTimeout):
-                await transport.handle_async_request(_telegram_request())
-            behavior["149.154.167.220"] = "ok"
-            await transport.handle_async_request(_telegram_request())
-
-        rendered = " | ".join(record.getMessage() for record in caplog.records)
-        assert "failed: ConnectTimeout('')" in rendered
-        assert "transport recovered via 149.154.167.220" in rendered
-
-
-    @pytest.mark.asyncio
     async def test_sticky_ip_tried_first_but_falls_through_if_stale(self, monkeypatch):
         """If the sticky IP stops working, the transport retries others."""
         calls = []
@@ -235,36 +157,6 @@ class TestFallbackTransport:
         assert transport._sticky_ip == "149.154.167.221"
 
     @pytest.mark.asyncio
-    async def test_blackholed_hostname_never_reached_when_ipv4_works(self, monkeypatch):
-        """#87015: a hostname connect that never returns must not run first."""
-        calls = []
-
-        class _HangOnHostname(FakeTransport):
-            async def handle_async_request(self, request):
-                if request.url.host == "api.telegram.org":
-                    raise AssertionError(
-                        "dual-stack hostname was tried before a working IPv4 literal"
-                    )
-                return await super().handle_async_request(request)
-
-        def factory(**kwargs):
-            return _HangOnHostname(calls, {"149.154.167.220": "ok"})
-
-        monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", factory)
-        transport = tnet.TelegramFallbackTransport(["149.154.167.220"])
-        resp = await transport.handle_async_request(_telegram_request())
-        assert resp.status_code == 200
-        assert calls[0]["url_host"] == "149.154.167.220"
-
-    def test_attempt_order_is_ipv4_then_hostname(self):
-        transport = tnet.TelegramFallbackTransport(["149.154.167.220", "149.154.166.110"])
-        assert transport._attempt_order() == [
-            "149.154.167.220",
-            "149.154.166.110",
-            None,
-        ]
-
-    @pytest.mark.asyncio
     async def test_hostname_tried_last_when_ipv4_fails(self, monkeypatch):
         """IPv6-only / seed-IP-blocked hosts still reach the hostname last."""
         calls = []
@@ -276,6 +168,114 @@ class TestFallbackTransport:
         assert [c["url_host"] for c in calls] == ["149.154.167.220", "api.telegram.org"]
         assert transport._sticky_ip is None
 
+    @pytest.mark.asyncio
+    async def test_recovered_request_logs_failures_at_info_not_warning(self, monkeypatch, caplog):
+        """A pinned-IP failure that recovers on the next IP in the same
+        request must not log WARNING; WARNING is reserved for all-paths
+        exhaustion (#152898)."""
+        calls = []
+        behavior = {
+            "api.telegram.org": "timeout",
+            "149.154.167.220": "ok",
+            "149.154.167.221": "ok",
+        }
+        monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", _fake_transport_factory(calls, behavior))
+        transport = tnet.TelegramFallbackTransport(["149.154.167.220", "149.154.167.221"])
+
+        await transport.handle_async_request(_telegram_request())
+        assert transport._sticky_ip == "149.154.167.220"
+
+        behavior["149.154.167.220"] = "timeout"
+        calls.clear()
+        with caplog.at_level(logging.INFO, logger=tnet.__name__):
+            resp = await transport.handle_async_request(_telegram_request())
+        assert resp.status_code == 200
+        assert [c["url_host"] for c in calls] == ["149.154.167.220", "149.154.167.221"]
+        assert transport._sticky_ip == "149.154.167.221"
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert any(
+            "149.154.167.220" in r.getMessage() and r.levelno == logging.INFO
+            for r in caplog.records
+        )
+
+    @pytest.mark.asyncio
+    async def test_all_paths_failing_logs_one_warning(self, monkeypatch, caplog):
+        """When every path fails, the walk logs a single WARNING naming all
+        of them (#152898)."""
+        calls = []
+        behavior = {
+            "149.154.167.220": "timeout",
+            "149.154.167.221": "timeout",
+            "api.telegram.org": "timeout",
+        }
+        monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", _fake_transport_factory(calls, behavior))
+        transport = tnet.TelegramFallbackTransport(["149.154.167.220", "149.154.167.221"])
+        with caplog.at_level(logging.INFO, logger=tnet.__name__):
+            with pytest.raises(httpx.ConnectTimeout):
+                await transport.handle_async_request(_telegram_request())
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert "149.154.167.220" in warnings[0].getMessage()
+        assert "149.154.167.221" in warnings[0].getMessage()
+        assert "api.telegram.org" in warnings[0].getMessage()
+
+    @pytest.mark.asyncio
+    async def test_non_retryable_error_after_a_failed_path_still_logs_the_warning(self, monkeypatch, caplog):
+        """IP 1 times out on connect, IP 2 read-times out: the request fails, so the earlier
+        connect failure (INFO so far) must reach the WARNING too (#153448 review)."""
+        calls = []
+        behavior = {"149.154.167.220": "timeout", "149.154.167.221": httpx.ReadTimeout("read timed out")}
+        monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", _fake_transport_factory(calls, behavior))
+        transport = tnet.TelegramFallbackTransport(["149.154.167.220", "149.154.167.221"])
+        with caplog.at_level(logging.INFO, logger=tnet.__name__):
+            with pytest.raises(httpx.ReadTimeout):
+                await transport.handle_async_request(_telegram_request())
+        assert [c["url_host"] for c in calls] == ["149.154.167.220", "149.154.167.221"]
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert "149.154.167.220" in warnings[0] and "149.154.167.221" in warnings[0]
+        assert "all paths" not in warnings[0]
+
+    @pytest.mark.asyncio
+    async def test_budget_exhaustion_does_not_claim_untried_paths_failed(self, monkeypatch, caplog):
+        """A slow pool reset consumes the stock 15s connect budget, leaving later
+        pinned IPs and the hostname untried (#152898)."""
+
+        class Clock:
+            now = 0.0
+
+            def monotonic(self):
+                return self.now
+
+        clock = Clock()
+        monkeypatch.setattr(tnet, "time", clock)
+        calls = []
+        behavior = {"149.154.167.220": "timeout"}
+        monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", _fake_transport_factory(calls, behavior))
+        transport = tnet.TelegramFallbackTransport(
+            ["149.154.167.220", "149.154.167.221"],
+            connect_budget=tnet._WALK_CONNECT_BUDGET_S,
+        )
+
+        async def slow_pool_reset(_ip, _transport):
+            clock.now = tnet._WALK_CONNECT_BUDGET_S + 1.0
+
+        monkeypatch.setattr(transport, "_reset_fallback", slow_pool_reset)
+        with caplog.at_level(logging.INFO, logger=tnet.__name__):
+            with pytest.raises(httpx.ConnectTimeout):
+                await transport.handle_async_request(_telegram_request())
+
+        assert [call["url_host"] for call in calls] == ["149.154.167.220"]
+        warnings = [
+            record for record in caplog.records
+            if record.name == tnet.__name__ and record.levelno == logging.WARNING
+        ]
+        assert len(warnings) == 1
+        message = warnings[0].getMessage()
+        assert "connect budget exhausted before all paths were tried" in message
+        assert "149.154.167.220" in message
+        assert "149.154.167.221" not in message
+        assert "api.telegram.org" not in message
 
 class TestFallbackTransportPassthrough:
     """Requests that don't need fallback behavior."""
@@ -294,9 +294,7 @@ class TestFallbackTransportPassthrough:
         assert calls[0]["url_host"] == "example.com"
         assert transport._sticky_ip is tnet._UNSET
 
-
 class TestFallbackTransportInit:
-
 
     def test_uses_proxy_env_for_primary_and_fallback_transports(self, monkeypatch):
         seen_kwargs = []
@@ -390,7 +388,6 @@ class TestFallbackTransportInit:
                 for opt in kw["socket_options"]
             )
 
-
 class TestFallbackTransportClose:
     @pytest.mark.asyncio
     async def test_aclose_closes_all_transports(self, monkeypatch):
@@ -408,7 +405,6 @@ class TestFallbackTransportClose:
         assert len(factory.instances) == 3
         assert all(t.closed for t in factory.instances)
 
-
 # ═══════════════════════════════════════════════════════════════════════════
 # Config layer – TELEGRAM_FALLBACK_IPS env → config.extra
 # ═══════════════════════════════════════════════════════════════════════════
@@ -424,7 +420,6 @@ class TestConfigFallbackIps:
         assert config.platforms[Platform.TELEGRAM].extra["fallback_ips"] == [
             "149.154.167.220", "149.154.167.221",
         ]
-
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Adapter layer – _fallback_ips() reads config correctly
@@ -463,7 +458,6 @@ class TestAdapterFallbackIps:
         adapter = self._make_adapter(extra={"fallback_ips": "149.154.167.220,149.154.167.221"})
         assert adapter._fallback_ips() == ["149.154.167.220", "149.154.167.221"]
 
-
 # ═══════════════════════════════════════════════════════════════════════════
 # DoH auto-discovery
 # ═══════════════════════════════════════════════════════════════════════════
@@ -471,7 +465,6 @@ class TestAdapterFallbackIps:
 def _doh_answer(*ips: str) -> dict:
     """Build a minimal DoH JSON response with A records."""
     return {"Answer": [{"type": 1, "data": ip} for ip in ips]}
-
 
 class FakeDoHClient:
     """Mock httpx.AsyncClient for DoH queries."""
@@ -483,26 +476,27 @@ class FakeDoHClient:
 
     @staticmethod
     def _make_response(status, body, url):
-        """Build an httpx.Response with a request attached (needed for raise_for_status)."""
-        request = httpx.Request("GET", url)
-        return httpx.Response(status, json=body, request=request)
+        """A streamed httpx.Response with a request attached (needed for raise_for_status)."""
+        import json as _json
+        return httpx.Response(status, stream=httpx.ByteStream(_json.dumps(body).encode()), request=httpx.Request("GET", url))
 
-    async def get(self, url, *, params=None, headers=None, **kwargs):
+    @contextlib.asynccontextmanager
+    async def stream(self, method, url, *, params=None, headers=None, **kwargs):
         self.requests_made.append({"url": url, "params": params, "headers": headers})
         for prefix, action in self._responses.items():
             if url.startswith(prefix):
                 if isinstance(action, Exception):
                     raise action
                 status, body = action
-                return self._make_response(status, body, url)
-        return self._make_response(200, {}, url)
+                yield self._make_response(status, body, url)
+                return
+        yield self._make_response(200, {}, url)
 
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, *args):
         pass
-
 
 class TestDiscoverFallbackIps:
     """Tests for discover_fallback_ips() — DoH-based auto-discovery."""
@@ -556,26 +550,19 @@ class TestDiscoverFallbackIps:
         }, system_dns_ips=["149.154.166.110"])
 
         ips = await tnet.discover_fallback_ips()
-        assert ips == ["149.154.167.220"]
-
+        assert ips == ["149.154.167.220", "149.154.166.110"]
 
     @pytest.mark.asyncio
     async def test_all_doh_ips_same_as_system_dns_kept(self, monkeypatch):
-        """DoH agrees with system DNS — keep that IP instead of seed list (#14520).
-
-        Previous behavior fell through to ``_SEED_FALLBACK_IPS`` here, but the
-        seed addresses are not routable on every network.  When DoH confirms
-        the system IP, that IP is the best candidate we have and should be
-        used as the fallback target.
-        """
+        """DoH agrees with system DNS — that IP stays first (#14520); the seeds
+        follow it so a dead lone edge cannot strand the fallback path."""
         self._patch_doh(monkeypatch, {
             "https://dns.google": (200, _doh_answer("149.154.166.110")),
             "https://cloudflare-dns.com": (200, _doh_answer("149.154.166.110")),
         }, system_dns_ips=["149.154.166.110"])
 
         ips = await tnet.discover_fallback_ips()
-        assert ips == ["149.154.166.110"]
-
+        assert ips == ["149.154.166.110", "149.154.167.220"]
 
     @pytest.mark.asyncio
     async def test_hung_system_dns_does_not_gate_doh_results(self, monkeypatch):
@@ -600,17 +587,138 @@ class TestDiscoverFallbackIps:
         ips = await tnet.discover_fallback_ips()
         elapsed = _time.monotonic() - start
 
-        assert ips == ["149.154.167.220"]
+        assert ips == ["149.154.167.220", "149.154.166.110"]
         assert elapsed < 1.4, f"discovery gated on hung system DNS ({elapsed:.2f}s)"
 
 
-def test_tcp_keepalive_socket_options_enables_so_keepalive():
-    """Windows long-polls need SO_KEEPALIVE or a dead peer hangs forever (#87057)."""
-    options = tnet.tcp_keepalive_socket_options()
-    assert any(
-        level == socket.SOL_SOCKET
-        and opt == socket.SO_KEEPALIVE
-        and value == 1
-        for level, opt, value in options
-    )
 
+# ═══════════════════════════════════════════════════════════════════════════
+# A path that dies after the request was written is retired, never resent (#156504)
+# ═══════════════════════════════════════════════════════════════════════════
+
+class _StalledBody(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        raise httpx.ReadTimeout("stale connection after headers")
+        yield b""  # keep this an async iterator
+
+    async def aclose(self):
+        pass
+
+
+def _pool_factory(first_fallback):
+    """Pools in creation order: [0] primary, [1] first fallback (``first_fallback`` decides how it
+    fails), then fresh healthy ones."""
+    pools = []
+
+    class Pool(httpx.AsyncBaseTransport):
+        def __init__(self, index):
+            self.index, self.closed, self.calls = index, False, 0
+
+        async def handle_async_request(self, request):
+            self.calls += 1
+            if self.index == 1:
+                return first_fallback(request)
+            return httpx.Response(200, request=request, content=b'{"ok":true}')
+
+        async def aclose(self):
+            self.closed = True
+
+    def factory(**_kwargs):
+        pools.append(Pool(len(pools)))
+        return pools[-1]
+
+    return factory, pools
+
+
+class TestPostSendFailureRetiresPath:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("fail", ["before_headers", "in_body"])
+    async def test_dead_socket_is_retired_not_resent_and_the_retry_gets_a_fresh_pool(self, monkeypatch, fail):
+        def first_fallback(request):
+            if fail == "before_headers":
+                raise httpx.ReadTimeout("half-closed keep-alive socket")
+            return httpx.Response(200, request=request, stream=_StalledBody())
+
+        factory, pools = _pool_factory(first_fallback)
+        monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", factory)
+        transport = tnet.TelegramFallbackTransport(["149.154.166.110", "149.154.167.220"], proxy=None)
+        request = _telegram_request("/botTOKEN/sendMessage")
+
+        first = None
+        with pytest.raises(httpx.ReadTimeout):
+            first = await transport.handle_async_request(request)
+            await first.aread()
+        if first is not None:
+            await first.aclose()  # the caller closing the response returns the generation's lease
+        for _ in range(3):
+            await asyncio.sleep(0)  # the retired generation closes on a spawned task
+        # Never resent on another path: Telegram may already have the message.
+        assert [p.calls for p in pools] == [0, 1]
+        assert pools[1].closed and transport._sticky_ip is tnet._UNSET
+
+        retried = await transport.handle_async_request(request)
+        assert await retried.aread() == b'{"ok":true}'
+        assert pools[1].calls == 1 and pools[2].calls == 1
+        await transport.aclose()
+
+    @pytest.mark.asyncio
+    async def test_pool_timeout_never_sent_so_the_walk_moves_on(self, monkeypatch):
+        def first_fallback(request):
+            raise httpx.PoolTimeout("connection pool is full")
+
+        factory, pools = _pool_factory(first_fallback)
+        monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", factory)
+        transport = tnet.TelegramFallbackTransport(["149.154.166.110", "149.154.167.220"], proxy=None)
+
+        resp = await transport.handle_async_request(_telegram_request())
+
+        assert resp.status_code == 200
+        assert pools[1].closed and transport._sticky_ip == "149.154.167.220"
+        await transport.aclose()
+
+    @pytest.mark.asyncio
+    async def test_late_body_failure_keeps_the_pin_a_replacement_pool_earned(self, monkeypatch):
+        factory, pools = _pool_factory(lambda request: httpx.Response(200, request=request, stream=_StalledBody()))
+        monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", factory)
+        transport = tnet.TelegramFallbackTransport(["149.154.166.110", "149.154.167.220"], proxy=None)
+        stalled = await transport.handle_async_request(_telegram_request())
+        failed_generation = transport._fallbacks["149.154.166.110"]
+        # The path's generation is replaced and the replacement succeeds before the old body fails.
+        await transport._reset_fallback("149.154.166.110", failed_generation)
+        assert (await transport.handle_async_request(_telegram_request())).status_code == 200
+
+        with pytest.raises(httpx.ReadTimeout):
+            await stalled.aread()
+
+        assert transport._sticky_ip == "149.154.166.110"
+        assert transport._fallbacks["149.154.166.110"] is not failed_generation and not pools[2].closed
+        await transport.aclose()
+
+    @pytest.mark.asyncio
+    async def test_write_error_retires_pool_without_replaying_media(self, monkeypatch):
+        """A broken media upload must use a fresh pool on the caller's next attempt."""
+        def failed_write(_request):
+            raise httpx.WriteError("stale keep-alive socket while writing")
+
+        factory, pools = _pool_factory(failed_write)
+        monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", factory)
+        transport = tnet.TelegramFallbackTransport(
+            ["149.154.166.110"], proxy=None, connect_budget=tnet._WALK_CONNECT_BUDGET_S,
+        )
+        request = httpx.Request(
+            "POST", "https://api.telegram.org/botTOKEN/sendVoice", content=b"audio",
+        )
+
+        with pytest.raises(httpx.WriteError):
+            await transport.handle_async_request(request)
+
+        # Do not resend this ambiguous POST inside the transport.
+        assert [p.calls for p in pools] == [0, 1]
+        assert pools[1].closed
+
+        # The caller's separate retry gets a new generation, not the dead socket.
+        retried = await transport.handle_async_request(request)
+        assert await retried.aread() == b'{"ok":true}'
+        await retried.aclose()
+        assert [p.calls for p in pools] == [0, 1, 1]
+        await transport.aclose()

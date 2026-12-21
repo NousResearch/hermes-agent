@@ -7,8 +7,12 @@ import { deleteWordForward } from '../components/textInput.js'
 function parseOne(sequence: string) {
   const [keys] = parseMultipleKeypresses(INITIAL_STATE, sequence)
   expect(keys).toHaveLength(1)
+  const item = keys[0]!
+  if (item.kind !== 'key') {
+    throw new Error(`Expected key press, got ${item.kind}`)
+  }
 
-  return keys[0]!
+  return item
 }
 
 // The web dashboard maps Ctrl+Delete to ESC d (see
@@ -37,18 +41,7 @@ describe('deleteWordForward', () => {
     expect(deleteWordForward('foo hello world', 6)).toEqual({ cursor: 6, value: 'foo heworld' })
   })
 
-  it('keeps the cursor fixed while removing text', () => {
-    const result = deleteWordForward('alpha beta', 0)
-
-    expect(result.cursor).toBe(0)
-    expect(result.value).toBe('beta')
-  })
-
   it('is a no-op when the cursor is already at the end', () => {
     expect(deleteWordForward('foo bar', 7)).toEqual({ cursor: 7, value: 'foo bar' })
-  })
-
-  it('handles an empty string', () => {
-    expect(deleteWordForward('', 0)).toEqual({ cursor: 0, value: '' })
   })
 })

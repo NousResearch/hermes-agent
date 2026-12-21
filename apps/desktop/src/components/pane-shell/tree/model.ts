@@ -125,6 +125,58 @@ export function allPaneIds(node: LayoutNode): string[] {
   return node.type === 'group' ? [...node.panes] : node.children.flatMap(allPaneIds)
 }
 
+/** Every group in the tree, pre-order — a row reads left→right and a column top→bottom, which
+ *  is the order the zones are painted in. */
+export function collectGroups(node: LayoutNode | null): GroupNode[] {
+  if (!node) {
+    return []
+  }
+
+  return node.type === 'group' ? [node] : node.children.flatMap(collectGroups)
+}
+
+/**
+ * The two matching groups that own the window's top-LEFT and top-RIGHT corners.
+ *
+ * The corners are not "first and last in reading order": in a `column` split the
+ * TOP child reaches both corners — the bar at the top-right of the window sits
+ * on that child, not down at the bottom of the stack. So a row takes its first
+ * child for leading and its last for trailing, while a column takes its first
+ * child for BOTH. Recursing with that rule keeps nested row-of-column (and
+ * column-of-row) layouts geometrically exact.
+ */
+export function edgeGroupIds(
+  node: LayoutNode | null,
+  match: (group: GroupNode) => boolean
+): { leadingId: string; trailingId: string } | null {
+  if (!node) {
+    return null
+  }
+
+  const walk = (child: LayoutNode, trailing: boolean): GroupNode | null => {
+    if (child.type === 'group') {
+      return match(child) ? child : null
+    }
+
+    const ordered = trailing && child.orientation === 'row' ? [...child.children].reverse() : child.children
+
+    for (const grandchild of ordered) {
+      const hit = walk(grandchild, trailing)
+
+      if (hit) {
+        return hit
+      }
+    }
+
+    return null
+  }
+
+  const leading = walk(node, false)
+  const trailing = walk(node, true)
+
+  return leading && trailing ? { leadingId: leading.id, trailingId: trailing.id } : null
+}
+
 /** The split whose DIRECT child carries `childId`, or null. */
 export function findParentSplit(node: LayoutNode, childId: string): SplitNode | null {
   if (node.type !== 'split') {
@@ -144,6 +196,42 @@ export function findParentSplit(node: LayoutNode, childId: string): SplitNode | 
   }
 
   return null
+}
+
+/** The row split holding the primary `'workspace'` pane, or null when none exists. */
+export function rowHoldingChat(node: LayoutNode): SplitNode | null {
+  if (node.type !== 'split') {
+    return null
+  }
+
+  if (node.orientation === 'row' && node.children.some(child => allPaneIds(child).includes('workspace'))) {
+    return node
+  }
+
+  for (const child of node.children) {
+    const hit = rowHoldingChat(child)
+
+    if (hit) {
+      return hit
+    }
+  }
+
+  return null
+}
+
+/** True when `paneId` lives in a dedicated horizontal band outside the row holding `'workspace'`. */
+export function isOutsideChatRow(tree: LayoutNode | null, paneId: string): boolean {
+  if (!tree || tree.type !== 'split' || tree.orientation !== 'column') {
+    return false
+  }
+
+  const row = rowHoldingChat(tree)
+
+  if (!row) {
+    return false
+  }
+
+  return Boolean(findGroupOfPane(tree, paneId)) && !allPaneIds(row).includes(paneId)
 }
 
 // ---------------------------------------------------------------------------
@@ -238,6 +326,19 @@ export function removePane(node: LayoutNode, paneId: string): LayoutNode | null 
   }
 
   return normalize(walk(node))
+}
+
+/**
+ * Order panes for one adoption pass so a pane docked against another pane in
+ * the SAME pass comes after it. Adopted first, its anchor isn't in the tree yet
+ * and it would fall back into main's zone (a session's preview tabs returning
+ * stacked behind the chat). Stable: everything else keeps its order.
+ */
+export function anchorsFirst<T extends { id: string }>(panes: T[], anchorOf: (id: string) => string | undefined): T[] {
+  const ids = new Set(panes.map(pane => pane.id))
+  const waits = (pane: T) => Number(ids.has(anchorOf(pane.id) ?? ''))
+
+  return [...panes].sort((a, b) => waits(a) - waits(b))
 }
 
 /**
@@ -368,8 +469,13 @@ export function movePanes(
   target: { groupId: string; pos: DropPosition; before?: null | string },
   activeId: string = paneIds[0] ?? ''
 ): LayoutNode {
-  if (paneIds.length <= 1) {
-    return paneIds.length === 1 ? movePane(root, paneIds[0], target) : root
+  if (!paneIds.length) {
+    return root
+  }
+
+  // Closing a split keeps the destination's active tab, even for a one-tab source.
+  if (paneIds.length === 1 && activeId === paneIds[0]) {
+    return movePane(root, paneIds[0], target)
   }
 
   let without: LayoutNode | null = root

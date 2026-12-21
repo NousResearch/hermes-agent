@@ -83,7 +83,7 @@ function Harness({ messages }: { messages: ThreadMessage[] }) {
 const DELIVERY = 'Message from 🤖 Hermes (@hermes): please check the build'
 
 /** This bot's own `message_agent` dispatch to a teammate (a Bot Chat turn). */
-function dispatch(id: string, target: string): ThreadMessage {
+function dispatch(id: string, target: string, result?: unknown): ThreadMessage {
   return {
     id,
     role: 'assistant',
@@ -93,7 +93,8 @@ function dispatch(id: string, target: string): ThreadMessage {
         toolCallId: `${id}-call`,
         toolName: 'message_agent',
         args: { target, message: 'send me the list' },
-        argsText: JSON.stringify({ target, message: 'send me the list' })
+        argsText: JSON.stringify({ target, message: 'send me the list' }),
+        ...(result === undefined ? {} : { result })
       }
     ],
     status: { type: 'complete', reason: 'stop' },
@@ -156,6 +157,28 @@ describe('inter-agent collapse gate', () => {
     expect(screen.getByText('show reply')).toBeTruthy()
   })
 
+  it('collapses the reply to a teammate whose earlier message_agent from this bot was refused (HADESK-819)', async () => {
+    // The same-turn reply guard refused this bot's message_agent to @hermes: nothing was queued, so
+    // hermes' next message is unsolicited and the reply to it folds like any other.
+    render(
+      <Harness
+        messages={[
+          user('u1', 'Message from 🤖 Hermes (@hermes): what is the build status?'),
+          dispatch('a0', 'hermes', {
+            error: '@hermes messaged you this turn and your final response already goes back to them.',
+            reason: 'unknown'
+          }),
+          assistant('a1', 'the build is green', false),
+          user('u2', 'Message from 🤖 Hermes (@hermes): unrelated: deploy at five'),
+          assistant('a2', 'noted, deploy at five', false)
+        ]}
+      />
+    )
+
+    await screen.findAllByText(/Replied to/)
+    expect(screen.getAllByText(/Replied to/)).toHaveLength(2)
+  })
+
   it('collapses a settled reply to an inter-agent delivery', async () => {
     render(<Harness messages={[user('u1', DELIVERY), assistant('a1', 'build is green', false)]} />)
 
@@ -177,16 +200,5 @@ describe('inter-agent collapse gate', () => {
 
     await screen.findByText('ordinary answer')
     expect(screen.queryByText(/Replied to/)).toBeNull()
-  })
-
-  it('clears the streaming marker once the turn settles', async () => {
-    const { container } = render(<Harness messages={[user('u1', 'q'), assistant('a1', 'done', false)]} />)
-
-    await screen.findByText('done')
-    expect(container.querySelector('[data-message-streaming="true"]')).toBeNull()
-    // The marker element itself stays mounted (attribute toggles, no remount).
-    expect(
-      container.querySelector('[data-slot="aui_assistant-message-root"] [data-slot="aui_message-streaming-marker"]')
-    ).toBeTruthy()
   })
 })

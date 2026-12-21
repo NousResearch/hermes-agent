@@ -1,52 +1,72 @@
-import { describe, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 
 import type { ChatMessage } from '@/lib/chat-messages'
 import { mergeInFlightMessages } from '@/lib/inflight-turn-journal'
 
-function user(id: string, text: string, extra: Partial<ChatMessage> = {}): ChatMessage {
-  return { id, role: 'user', parts: [{ type: 'text', text }], ...extra }
+function row(role: 'user' | 'assistant', id: string, text: string, rowId?: number): ChatMessage {
+  return { id, role, parts: [{ type: 'text', text }], rowId }
 }
 
-function assistant(id: string, text: string, extra: Partial<ChatMessage> = {}): ChatMessage {
-  return { id, role: 'assistant', parts: [{ type: 'text', text }], ...extra }
+// The first prompt is missing inside the page, not before its oldest row.
+const page: ChatMessage[] = [
+  row('user', 'earlier', 'Before', 1),
+  row('assistant', 'reply', 'Still working.', 3),
+  row('user', 'next', 'And then?', 4),
+  { ...row('assistant', 'done', 'Done.', 5), durableComplete: true }
+]
+
+function snapshot(promptRowId?: number) {
+  return [row('user', 'missing', 'Inspect', promptRowId), row('assistant', 'stream', 'Still working.')]
 }
 
-/** A journal snapshot only ever describes the turn that was streaming. Once the
- *  transcript holds that reply AND a newer committed turn, replaying the
- *  snapshot puts an already committed reply below newer content (#70108). */
-describe('stale journal tail against superseded turns', () => {
-  const base: ChatMessage[] = [
-    user('u1', 'first prompt'),
-    assistant('a1', 'first reply', { rowId: 101, durableComplete: true }),
-    user('u2', 'second prompt'),
-    assistant('a2', 'second reply', { rowId: 102, durableComplete: true })
+it('retires an idle replay between a missing durable prompt and a later completed turn', () => {
+  const result = mergeInFlightMessages(page, snapshot(2), { keepPending: false })
+  expect(result.caughtUp).toBe(true)
+  expect(result.messages).toBe(page)
+})
+
+it('retires a prompt older than all 120 loaded rows even when neither original row remains', () => {
+  const latest = Array.from({ length: 120 }, (_, i) => ({
+    ...row('assistant', `a${i}`, `later ${i}`, 100 + i),
+    durableComplete: i === 119
+  }))
+  const result = mergeInFlightMessages(latest, snapshot(2), { keepPending: false })
+  expect(result.caughtUp).toBe(true)
+  expect(result.messages).toBe(latest)
+})
+
+it.each([undefined, 6])('preserves an independent repeated reply (prompt row %s)', promptRowId => {
+  const result = mergeInFlightMessages(page, snapshot(promptRowId), { keepPending: false })
+  expect(result.caughtUp).toBe(false)
+  expect(result.messages.at(-1)?.id).toBe('stream')
+})
+
+it('does not count one durable gap reply twice for two equal journal replies', () => {
+  const tail = [...snapshot(2), row('assistant', 'repeat', 'Still working.')]
+  expect(mergeInFlightMessages(page, tail, { keepPending: false }).caughtUp).toBe(false)
+})
+
+it('keeps journal replies when the durable gap contains them in reverse order', () => {
+  const reversed = [
+    page[0],
+    row('assistant', 'second', 'Almost done.', 3),
+    { ...page[1], rowId: 4 },
+    { ...page[2], rowId: 5 },
+    { ...page[3], rowId: 6 }
   ]
+  const tail = [...snapshot(2), row('assistant', 'progress', 'Almost done.')]
+  expect(mergeInFlightMessages(reversed, tail, { keepPending: false }).caughtUp).toBe(false)
+})
 
-  it('retires a stale tail whose prompt row no longer matches the transcript', () => {
-    // Snapshot taken while turn 1 streamed: the reply row carries no durable id
-    // yet, and its prompt row drifted from the transcript (rewritten prompt or a
-    // changed attachment signature), so no base user matches it.
-    const tail: ChatMessage[] = [
-      user('j1', 'first prompt', { attachmentRefs: ['@file:notes.md'] }),
-      assistant('live-1', 'first reply')
-    ]
+it('keeps a match outside the gap and a reply with additional progress', () => {
+  const earlier = [page[0], { ...page[1], rowId: 2 }, ...page.slice(2)]
+  expect(mergeInFlightMessages(earlier, snapshot(3)).caughtUp).toBe(false)
+  const tail = snapshot(2)
+  tail[1].parts.push({ type: 'text', text: ' More progress.' })
+  expect(mergeInFlightMessages(page, tail).caughtUp).toBe(false)
+})
 
-    const recovered = mergeInFlightMessages(base, tail, { keepPending: false })
-
-    expect(recovered.caughtUp).toBe(true)
-    expect(recovered.messages).toBe(base)
-  })
-
-  it('still appends a tail the transcript never committed', () => {
-    const tail: ChatMessage[] = [user('j2', 'third prompt'), assistant('live-2', 'third reply')]
-
-    const recovered = mergeInFlightMessages(base, tail, { keepPending: false })
-
-    expect(recovered.applied).toBe(true)
-    expect(recovered.messages.map(message => message.id)).toEqual([
-      ...base.map(message => message.id),
-      'j2',
-      'live-2'
-    ])
-  })
+it('does not infer supersession for a live turn or an unfinished later turn', () => {
+  expect(mergeInFlightMessages(page, snapshot(2), { keepPending: true }).caughtUp).toBe(false)
+  expect(mergeInFlightMessages(page.slice(0, -1), snapshot(2)).caughtUp).toBe(false)
 })

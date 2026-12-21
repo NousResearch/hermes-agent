@@ -75,7 +75,6 @@ def _make_runner_with_cached_agent(close_fn):
     runner.session_store._generate_session_key.return_value = session_key
     runner._running_agents = {}
     runner._pending_messages = {}
-    runner._pending_approvals = {}
     runner._session_db = None
     runner._is_user_authorized = lambda _source: True
     runner._format_session_info = lambda: ""
@@ -87,6 +86,25 @@ def _make_runner_with_cached_agent(close_fn):
     agent.shutdown_memory_provider = MagicMock()
     runner._agent_cache = {session_key: agent}
     return runner
+
+
+@pytest.mark.asyncio
+async def test_new_session_reset_hook_has_distinct_transition_ids(monkeypatch):
+    """#156607: removing resume resets must preserve the real /new boundary."""
+    calls = []
+    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook",
+                        lambda name, **kwargs: calls.append((name, kwargs)) or [])
+    runner = _make_runner_with_cached_agent(lambda: None)
+    try:
+        await runner._handle_reset_command(_make_event("/new"))
+    finally:
+        runner._housekeeping_executor.shutdown(wait=True)
+    resets = [kwargs for name, kwargs in calls if name == "on_session_reset"]
+    assert resets == [{
+        "session_id": "sess-new", "platform": "telegram", "reason": "new_session",
+        "old_session_id": "sess-old", "new_session_id": "sess-new",
+    }]
+    runner.session_store.reset_session.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -185,7 +203,7 @@ async def test_reset_completes_when_cleanup_times_out(caplog):
     async def _instant_timeout(aw, timeout=None):
         if asyncio.iscoroutine(aw):
             aw.close()
-        raise asyncio.TimeoutError
+        raise TimeoutError
 
     runner = _make_runner_with_cached_agent(lambda: None)
 

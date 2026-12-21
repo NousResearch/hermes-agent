@@ -1,20 +1,31 @@
 import { applyDocumentLocale, isRecord } from '@hermes/shared/i18n'
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  createContext,
+  type ReactNode,
+  startTransition,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 
 import { getHermesConfigRecord, type HermesConfigRecord, retainConfigReadOrigin, saveHermesConfig } from '@/hermes'
+import { usePortalPresentation } from '@/store/shell-presentation'
 
 import { TRANSLATIONS } from './catalog'
 import {
   DEFAULT_LOCALE,
+  isRtlLocale,
   isSupportedLocaleValue,
   localeConfigValue,
   normalizeLocale,
   resolveInitialLocale
 } from './languages'
-import { setRuntimeI18nLocale } from './runtime'
+import { $appLocaleVersion, normalizeLocaleId, resolveTranslations, shellWordingFor } from './registry'
+import { $requestedLocale, setRuntimeI18nLocale } from './runtime'
 import type { Locale, Translations } from './types'
-
-export { LOCALE_META } from './languages'
 
 export interface I18nConfigClient {
   getConfig: () => Promise<HermesConfigRecord>
@@ -67,8 +78,6 @@ function toError(error: unknown): Error {
 }
 
 export interface I18nContextValue {
-  configLoadError: Error | null
-  isLoadingConfig: boolean
   isSavingLocale: boolean
   locale: Locale
   saveError: Error | null
@@ -76,9 +85,15 @@ export interface I18nContextValue {
   t: Translations
 }
 
+/** The language read of the window's config owner, re-run on every agent
+ *  switch. A context of its own: in the translated value it re-rendered every
+ *  `useI18n` consumer (the whole window) twice per switch for no visible change. */
+export interface I18nConfigStatus {
+  configLoadError: Error | null
+  isLoadingConfig: boolean
+}
+
 const I18nContext = createContext<I18nContextValue>({
-  configLoadError: null,
-  isLoadingConfig: false,
   isSavingLocale: false,
   locale: DEFAULT_LOCALE,
   saveError: null,
@@ -86,31 +101,92 @@ const I18nContext = createContext<I18nContextValue>({
   t: TRANSLATIONS[DEFAULT_LOCALE]
 })
 
+const I18nConfigStatusContext = createContext<I18nConfigStatus>({ configLoadError: null, isLoadingConfig: false })
+
 export interface I18nProviderProps {
   children: ReactNode
   configClient?: I18nConfigClient | null
   initialLocale?: unknown
+  /** Reconcile when the window's config owner changes, without remounting its children. */
+  scopeKey?: string
 }
 
-export function I18nProvider({ children, configClient = defaultConfigClient, initialLocale }: I18nProviderProps) {
+/**
+ * `$appLocaleVersion`, applied as a transition. Every bump hands each `useI18n`
+ * consumer (the whole window) a new value, and an agent switch bumps twice — its
+ * backend packs drop, then re-register — so urgent work such as the opened
+ * chat's transcript paints first instead of queueing behind both re-renders.
+ */
+function useLocaleRegistryVersion(): number {
+  const [version, setVersion] = useState(() => $appLocaleVersion.get())
+
+  useEffect(() => {
+    setVersion($appLocaleVersion.get())
+
+    return $appLocaleVersion.listen(next => startTransition(() => setVersion(next)))
+  }, [])
+
+  return version
+}
+
+export function I18nProvider({
+  children,
+  configClient = defaultConfigClient,
+  initialLocale,
+  scopeKey
+}: I18nProviderProps) {
   const [locale, setLocaleState] = useState<Locale>(() => normalizeLocale(initialLocale))
   const [isLoadingConfig, setIsLoadingConfig] = useState(false)
   const [isSavingLocale, setIsSavingLocale] = useState(false)
   const [configLoadError, setConfigLoadError] = useState<Error | null>(null)
   const [saveError, setSaveError] = useState<Error | null>(null)
   const localeRef = useRef(locale)
-  // Set once the user picks a language through setLocale: a startup read that
-  // resolves (or fails) after that must never overwrite an explicit choice.
+  // An explicit pick beats a late read in its own scope, not in other profiles.
   const userLocaleRef = useRef(false)
+  const scopeGenerationRef = useRef(0)
+  // Registered languages (plugin packs, backend `.desktop.yaml`) change the
+  // catalog without a locale change; the version keys re-resolution.
+  const registryVersion = useLocaleRegistryVersion()
+  // The shell picks the wording (classic vs the redesign overlay); a toggle flip re-resolves `t`.
+  const shell = shellWordingFor(usePortalPresentation())
+  // The language THIS scope's config asked for (what $requestedLocale was last
+  // set to from here). A ref, not the atom: another provider's or an earlier
+  // scope's ask must never be promoted into this one.
+  const requestedRef = useRef<null | string>(null)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     localeRef.current = locale
     setRuntimeI18nLocale(locale)
-    applyDocumentLocale(locale)
-  }, [locale])
+    applyDocumentLocale(locale, isRtlLocale(locale))
+  }, [locale, registryVersion])
 
+  // A saved `display.language` the app could not render at read time (`pl`
+  // before its pack arrived) is parked in $requestedLocale; the moment a
+  // registration makes it renderable, promote it — unless the user has since
+  // picked something else in this scope.
   useEffect(() => {
+    const requested = requestedRef.current
+
+    if (!requested || userLocaleRef.current || !isSupportedLocaleValue(requested)) {
+      return
+    }
+
+    const next = normalizeLocale(requested)
+
+    if (next !== localeRef.current) {
+      setLocaleState(next)
+    }
+  }, [registryVersion])
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- scope-local request generation and user intent, not an atom mirror
+  useEffect(() => {
+    scopeGenerationRef.current += 1
+    userLocaleRef.current = false
+    requestedRef.current = null
+    setSaveError(null)
+    setIsSavingLocale(false)
+
     if (!configClient) {
       return
     }
@@ -141,6 +217,11 @@ export function I18nProvider({ children, configClient = defaultConfigClient, ini
 
           const saved = getConfigDisplayLanguage(config)
 
+          // Publish the raw ask even when it names a language only a pack
+          // can render; the backend-pack sync fetches that pack by this id.
+          requestedRef.current = typeof saved === 'string' && saved.trim() ? normalizeLocaleId(saved) : null
+          $requestedLocale.set(requestedRef.current)
+
           // A saved choice needs no machine probe and always takes precedence.
           if (isSupportedLocaleValue(saved)) {
             setLocaleState(normalizeLocale(saved))
@@ -149,11 +230,12 @@ export function I18nProvider({ children, configClient = defaultConfigClient, ini
           }
 
           // Keep inference unsaved so OS language changes apply on the next boot
-          // until the user explicitly picks a language.
+          // until the user explicitly picks a language. The saved ask is checked
+          // again after the probe: its pack may have arrived in the meantime.
           const machineProfile = await window.hermesDesktop?.getMachineProfile?.().catch(() => null)
 
           if (!cancelled && !userLocaleRef.current) {
-            setLocaleState(resolveInitialLocale(undefined, machineProfile?.locale))
+            setLocaleState(resolveInitialLocale(requestedRef.current, machineProfile?.locale))
           }
         })
         .catch(error => {
@@ -182,20 +264,24 @@ export function I18nProvider({ children, configClient = defaultConfigClient, ini
 
     return () => {
       cancelled = true
+      scopeGenerationRef.current += 1
 
       if (retryTimer) {
         clearTimeout(retryTimer)
       }
     }
-  }, [configClient, initialLocale])
+  }, [configClient, initialLocale, scopeKey])
 
   const setLocale = useCallback(
     async (next: Locale) => {
       const previousLocale = localeRef.current
+      const generation = scopeGenerationRef.current
 
       userLocaleRef.current = true
       setSaveError(null)
       setLocaleState(next)
+      requestedRef.current = next
+      $requestedLocale.set(next)
 
       if (!configClient) {
         return
@@ -213,12 +299,18 @@ export function I18nProvider({ children, configClient = defaultConfigClient, ini
       } catch (error) {
         const nextError = toError(error)
 
-        setLocaleState(previousLocale)
-        setSaveError(nextError)
+        // The write still belongs to the GET's captured origin, but its late
+        // outcome must not roll another profile's chrome back to this one.
+        if (generation === scopeGenerationRef.current) {
+          setLocaleState(previousLocale)
+          setSaveError(nextError)
+        }
 
         throw nextError
       } finally {
-        setIsSavingLocale(false)
+        if (generation === scopeGenerationRef.current) {
+          setIsSavingLocale(false)
+        }
       }
     },
     [configClient]
@@ -226,20 +318,45 @@ export function I18nProvider({ children, configClient = defaultConfigClient, ini
 
   const value = useMemo<I18nContextValue>(
     () => ({
-      configLoadError,
-      isLoadingConfig,
       isSavingLocale,
       locale,
       saveError,
       setLocale,
-      t: TRANSLATIONS[locale]
+      t: resolveTranslations(locale, shell)
     }),
-    [configLoadError, isLoadingConfig, isSavingLocale, locale, saveError, setLocale]
+    // `registryVersion` is the registry's change token: a pack landing after
+    // first paint re-resolves `t` without a locale change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isSavingLocale, locale, registryVersion, saveError, setLocale, shell]
   )
 
-  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>
+  const status = useMemo<I18nConfigStatus>(
+    () => ({ configLoadError, isLoadingConfig }),
+    [configLoadError, isLoadingConfig]
+  )
+
+  return (
+    <I18nConfigStatusContext.Provider value={status}>
+      <I18nContext.Provider value={value}>{children}</I18nContext.Provider>
+    </I18nConfigStatusContext.Provider>
+  )
 }
 
 export function useI18n(): I18nContextValue {
   return useContext(I18nContext)
+}
+
+export function useI18nConfigStatus(): I18nConfigStatus {
+  return useContext(I18nConfigStatusContext)
+}
+
+/** The plugin SDK's `useI18n` shape: strings plus config status, as before the
+ *  two contexts split. App code keeps the cheaper `useI18n`. */
+export type I18nContextWithConfigStatus = I18nConfigStatus & I18nContextValue
+
+export function useI18nWithConfigStatus(): I18nContextWithConfigStatus {
+  const value = useI18n()
+  const status = useI18nConfigStatus()
+
+  return useMemo(() => ({ ...value, ...status }), [value, status])
 }

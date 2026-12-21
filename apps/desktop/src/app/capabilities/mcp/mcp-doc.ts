@@ -1,4 +1,3 @@
-// oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- `isServerShape` is main's exported name; it is bound to a domain name here instead of renaming the export.
 import { type McpServerEntry, type McpServers, isServerShape as namesAServer, normalizeEntry } from '@/lib/mcp-servers'
 
 export const STARTER_ENTRY = { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '/path/to/dir'] }
@@ -27,10 +26,11 @@ export function parseServersDoc(raw: string): McpServers {
   return Object.fromEntries(Object.entries(map).map(([name, entry]) => [name, normalizeEntry(entry)]))
 }
 
-export const serverEnabled = (server: McpServerEntry) => server.enabled !== false
-
 export function withEnabled(server: McpServerEntry, enabled: boolean): McpServerEntry {
   const next = { ...server }
+
+  // A legacy `disabled` wins over `enabled` in every reader, so it goes in the same write.
+  delete next.disabled
 
   if (enabled) {
     delete next.enabled

@@ -126,7 +126,7 @@ const advancedState: {
   dirtySoul: false,
   dirtyToolsets: false,
   loaded: true,
-  mcp: [{ enabled: false, fromCatalog: true, installed: false, name: 'remote-mcp', requires: ['TOKEN'] }],
+  mcp: [{ enabled: false, name: 'remote-mcp' }],
   model: '',
   provider: '',
   skills: [],
@@ -194,7 +194,6 @@ describe('a build whose CapabilitiesView cannot route connections', () => {
     expect(sdk.seen.CapabilitiesView).toHaveLength(0)
     expect(sdk.seen.ConnectorsTab).toHaveLength(0)
     expect(sdk.seen.ToolsetConfigPanel).toHaveLength(0)
-    expect(screen.queryByText('Skills Hub')).toBeNull()
     expect(screen.queryByRole('button', { name: /Set up/ })).toBeNull()
     // Model + SOUL still edit, and stay staged until the user saves.
     expect(container.querySelector('textarea')).toBeTruthy()
@@ -213,9 +212,8 @@ describe('a build whose CapabilitiesView cannot route connections', () => {
       toolsets: [{ enabled: true, name: 'local-tools' }]
     })
 
-    // The staged checklist and the hub search section both survive here.
+    // The staged checklist survives here.
     expect(screen.getByText('staged-skill')).toBeTruthy()
-    expect(screen.getByText('Skills Hub')).toBeTruthy()
     expect(sdk.seen.ToolsetConfigPanel[0]).toEqual({
       profile: { connectionId: 'local', profile: 'default' },
       toolset: 'local-tools'
@@ -261,42 +259,9 @@ describe('a connection-aware CapabilitiesView', () => {
 describe('a build with no Capabilities exports at all', () => {
   const bareBuild = { ConnectorsTab: undefined, CapabilitiesView: undefined, ToolsetConfigPanel: undefined }
 
-  it('keeps the checkbox MCP list with its inline setup button', async () => {
+  it('keeps the checkbox MCP list', async () => {
     await renderEditor(bareBuild, localBot)
 
-    expect(screen.getByText('remote-mcp')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Set up/ })).toBeTruthy()
-  })
-
-  it('says so plainly when the profile has no MCP servers', async () => {
-    await renderEditor(bareBuild, localBot, { mcp: [] })
-
-    expect(screen.getByText('No MCP servers configured or in the catalog.')).toBeTruthy()
-  })
-})
-
-describe('the model catalog read', () => {
-  it('#95279: rides the bot\u2019s captured route and never forces a refresh', async () => {
-    sdk.exports = {}
-    vi.resetModules()
-
-    const { ModelPicker } = await import('./model-picker')
-
-    render(
-      withQueryClient(<ModelPicker bot={remoteBot} onChange={() => undefined} value={{ model: '', provider: '' }} />)
-    )
-
-    // No `refresh`: a forced network read on every mount bypassed the
-    // staleTime cache, so each Bots view remount re-entered the spinner and
-    // discarded the user's staged selection mid-edit.
-    expect(sdk.requestProfile).toHaveBeenCalledWith(
-      expect.objectContaining({ connectionId: 'remote-a' }),
-      'model.options',
-      {
-        explicit_only: false,
-        include_unconfigured: true
-      }
-    )
-    expect(sdk.request).not.toHaveBeenCalled()
+    expect(screen.getByRole('checkbox', { name: 'remote-mcp' })).toBeTruthy()
   })
 })

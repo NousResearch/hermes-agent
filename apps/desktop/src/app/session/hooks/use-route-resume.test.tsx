@@ -1,12 +1,18 @@
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { $resumeExhaustedSessionId, setResumeExhaustedSessionId } from '@/store/session'
+import { ResumeExhaustedOverlay } from '@/app/chat/resume-exhausted-overlay'
+import {
+  $resumeExhaustedSessionId,
+  _resetSessionOwnerHintsForTests,
+  setResumeExhaustedSessionId,
+  setSessionOwnerHint
+} from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import { markSelectionRestore } from '@/store/session-states'
 
-import { useRouteResume } from './use-route-resume'
+import { retryManualRouteResume, useRouteResume } from './use-route-resume'
 
 // The hook only arms the boot-restore one-shot; the listener consuming it lives
 // in the real store (covered by session-states.test.ts). Mock the module so the
@@ -21,15 +27,25 @@ interface HarnessProps {
   freshDraftReady: boolean
   gatewayState: string
   locationPathname: string
-  resumeSession: (sessionId: string, focus: boolean, ownerRoute?: SessionProfileRoute) => Promise<unknown>
+  resumeSession: (
+    sessionId: string,
+    focus: boolean,
+    ownerRoute?: SessionProfileRoute,
+    options?: { authoritativeSnapshot?: boolean }
+  ) => Promise<unknown>
   resumeFailedSessionId?: null | string
   resumeExhaustedSessionId?: null | string
-  sessionResumeRequest?: null | { ownerRoute?: SessionProfileRoute; sequence: number; sessionId: string }
+  sessionResumeRequest?: null | {
+    authoritativeSnapshot?: boolean
+    ownerRoute?: SessionProfileRoute
+    sequence: number
+    sessionId: string
+  }
   routedSessionId: null | string
   runtimeIdByStoredSessionIdRef: MutableRefObject<Map<string, string>>
   selectedStoredSessionId: null | string
   selectedStoredSessionIdRef: MutableRefObject<null | string>
-  startFreshSessionDraft: (focus: boolean) => unknown
+  startFreshSessionDraft: (options: boolean | { replaceRoute?: boolean; rotateFreshDraftKey?: boolean }) => unknown
 }
 
 function RouteResumeHarness({
@@ -47,6 +63,150 @@ describe('useRouteResume', () => {
   afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+  })
+
+  it('does not resume stale routed session A while the create guard holds selection on B (#66057)', () => {
+    // createBackendSessionForSend updates refs/atoms to B and navigates, but the
+    // router can still report A for a tick. While creatingSessionRef is true,
+    // stuckOnRoutedSession must NOT treat that as "stranded on A" and call
+    // resumeSession(A) (jump-back bug).
+    const resumeSession = vi.fn(async () => undefined)
+    const startFreshSessionDraft = vi.fn()
+    const activeSessionIdRef: MutableRefObject<null | string> = { current: 'runtime-B' }
+    const creatingSessionRef = { current: true }
+    const runtimeIdByStoredSessionIdRef = { current: new Map([['session-B', 'runtime-B']]) }
+    const selectedStoredSessionIdRef: MutableRefObject<null | string> = { current: 'session-B' }
+
+    const { rerender } = render(
+      <RouteResumeHarness
+        activeSessionId="runtime-A"
+        activeSessionIdRef={{ current: 'runtime-A' }}
+        creatingSessionRef={{ current: false }}
+        currentView="chat"
+        freshDraftReady={false}
+        gatewayState="open"
+        locationPathname="/session-A"
+        resumeSession={resumeSession}
+        routedSessionId="session-A"
+        runtimeIdByStoredSessionIdRef={{ current: new Map([['session-A', 'runtime-A']]) }}
+        selectedStoredSessionId="session-A"
+        selectedStoredSessionIdRef={{ current: 'session-A' }}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    expect(resumeSession).not.toHaveBeenCalled()
+
+    // Simulate post-create: refs/atoms already on B, route still on A, create
+    // guard still held until the router catches up.
+    rerender(
+      <RouteResumeHarness
+        activeSessionId="runtime-B"
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={false}
+        gatewayState="open"
+        locationPathname="/session-A"
+        resumeSession={resumeSession}
+        routedSessionId="session-A"
+        runtimeIdByStoredSessionIdRef={runtimeIdByStoredSessionIdRef}
+        selectedStoredSessionId="session-B"
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    expect(resumeSession).not.toHaveBeenCalled()
+  })
+
+  it('holds the create guard until the route catches up to the created session (#66057)', () => {
+    // While creatingSessionRef is true, even the stale-route + moved-selection
+    // shape must not resume. (Belt + guard: selectionMovedAheadOfRoute alone
+    // also blocks; this asserts the creatingSessionRef gate still works.)
+    const resumeSession = vi.fn(async () => undefined)
+    const startFreshSessionDraft = vi.fn()
+    const creatingSessionRef = { current: true }
+    const activeSessionIdRef: MutableRefObject<null | string> = { current: 'runtime-B' }
+    const selectedStoredSessionIdRef: MutableRefObject<null | string> = { current: 'session-B' }
+
+    render(
+      <RouteResumeHarness
+        activeSessionId="runtime-B"
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={false}
+        gatewayState="open"
+        locationPathname="/session-A"
+        resumeSession={resumeSession}
+        routedSessionId="session-A"
+        runtimeIdByStoredSessionIdRef={{ current: new Map([['session-B', 'runtime-B']]) }}
+        selectedStoredSessionId="session-B"
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    expect(resumeSession).not.toHaveBeenCalled()
+  })
+
+  it('recovers by resuming A after create timeout when the route never catches up to B', () => {
+    // Post-timeout shape: creatingSessionRef false, selection/active on B, route
+    // still on A. selectionMovedAheadOfRoute must NOT keep blocking once the
+    // pending-create hold is gone — stuckOnRoutedSession should resume A so
+    // ChatView leaves its route/selection mismatch loading state.
+    const resumeSession = vi.fn(async () => undefined)
+    const startFreshSessionDraft = vi.fn()
+    const activeSessionIdRef: MutableRefObject<null | string> = { current: 'runtime-A' }
+    const creatingSessionRef = { current: false }
+    const selectedStoredSessionIdRef: MutableRefObject<null | string> = { current: 'session-A' }
+
+    const { rerender } = render(
+      <RouteResumeHarness
+        activeSessionId="runtime-A"
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={false}
+        gatewayState="open"
+        locationPathname="/session-A"
+        resumeSession={resumeSession}
+        routedSessionId="session-A"
+        runtimeIdByStoredSessionIdRef={{ current: new Map([['session-A', 'runtime-A']]) }}
+        selectedStoredSessionId="session-A"
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    expect(resumeSession).not.toHaveBeenCalled()
+
+    // Create moved selection/runtime to B; safety timeout already released the
+    // guard; router never left A.
+    activeSessionIdRef.current = 'runtime-B'
+    selectedStoredSessionIdRef.current = 'session-B'
+    creatingSessionRef.current = false
+    rerender(
+      <RouteResumeHarness
+        activeSessionId="runtime-B"
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={false}
+        gatewayState="open"
+        locationPathname="/session-A"
+        resumeSession={resumeSession}
+        routedSessionId="session-A"
+        runtimeIdByStoredSessionIdRef={{ current: new Map([['session-B', 'runtime-B']]) }}
+        selectedStoredSessionId="session-B"
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    expect(resumeSession).toHaveBeenCalledTimes(1)
+    expect(resumeSession).toHaveBeenCalledWith('session-A', true)
   })
 
   it('does not re-resume the old session during a /:sid -> /new transition', () => {
@@ -86,11 +246,11 @@ describe('useRouteResume', () => {
         activeSessionIdRef={activeSessionIdRef}
         creatingSessionRef={creatingSessionRef}
         currentView="chat"
-        freshDraftReady
+        freshDraftReady={false}
         gatewayState="open"
-        locationPathname="/session-1"
+        locationPathname="/new"
         resumeSession={resumeSession}
-        routedSessionId="session-1"
+        routedSessionId={null}
         runtimeIdByStoredSessionIdRef={runtimeIdByStoredSessionIdRef}
         selectedStoredSessionId={null}
         selectedStoredSessionIdRef={selectedStoredSessionIdRef}
@@ -429,6 +589,58 @@ describe('useRouteResume', () => {
     expect(resumeSession).toHaveBeenCalledWith('session-2', true)
   })
 
+  it('preserves an active new-chat session when the gateway reconnects (#53374)', () => {
+    const resumeSession = vi.fn(async () => undefined)
+    const startFreshSessionDraft = vi.fn()
+    const activeSessionIdRef: MutableRefObject<null | string> = { current: 'runtime-1' }
+    const creatingSessionRef = { current: false }
+    const runtimeIdByStoredSessionIdRef = { current: new Map<string, string>() }
+    const selectedStoredSessionIdRef: MutableRefObject<null | string> = { current: null }
+
+    // First render: gateway CLOSED on the new-chat route with an active runtime
+    // session (the machine just woke; the WS dropped mid-chat).
+    const { rerender } = render(
+      <RouteResumeHarness
+        activeSessionId="runtime-1"
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={false}
+        gatewayState="closed"
+        locationPathname="/"
+        resumeSession={resumeSession}
+        routedSessionId={null}
+        runtimeIdByStoredSessionIdRef={runtimeIdByStoredSessionIdRef}
+        selectedStoredSessionId={null}
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    // Sleep/wake: the gateway reopens, nothing navigated. The active chat must
+    // survive — no forced fresh draft, no new session.
+    rerender(
+      <RouteResumeHarness
+        activeSessionId="runtime-1"
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={false}
+        gatewayState="open"
+        locationPathname="/"
+        resumeSession={resumeSession}
+        routedSessionId={null}
+        runtimeIdByStoredSessionIdRef={runtimeIdByStoredSessionIdRef}
+        selectedStoredSessionId={null}
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    expect(startFreshSessionDraft).not.toHaveBeenCalled()
+    expect(resumeSession).not.toHaveBeenCalled()
+  })
+
   it('does not re-resume the old session when the new profile gateway opens before /new commits (#68594)', () => {
     const resumeSession = vi.fn(async () => undefined)
     const startFreshSessionDraft = vi.fn()
@@ -711,5 +923,72 @@ describe('useRouteResume bounded auto-retry after a failed resume', () => {
     }
 
     expect($resumeExhaustedSessionId.get()).toBeNull()
+  })
+
+  it('pins a relayed secondary pop-out resume to the connectionId and profile from its URL', () => {
+    const resumeSession = vi.fn(async () => undefined)
+    window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=research#/m1')
+
+    try {
+      render(
+        <RouteResumeHarness
+          activeSessionId={null}
+          activeSessionIdRef={{ current: null }}
+          creatingSessionRef={{ current: false }}
+          currentView="chat"
+          freshDraftReady={false}
+          gatewayState="open"
+          locationPathname="/m1"
+          resumeSession={resumeSession}
+          routedSessionId="m1"
+          runtimeIdByStoredSessionIdRef={{ current: new Map() }}
+          selectedStoredSessionId={null}
+          selectedStoredSessionIdRef={{ current: null }}
+          startFreshSessionDraft={vi.fn()}
+        />
+      )
+
+      expect(resumeSession).toHaveBeenCalledWith('m1', true, { connectionId: 'mini', profile: 'research' })
+    } finally {
+      window.history.replaceState(null, '', '/#/')
+    }
+  })
+
+  it('passes the secondary pop-out URL owner on manual Retry on the browser host only', () => {
+    const resumeSession = vi.fn(async () => undefined)
+    window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=research#/m1')
+    setSessionOwnerHint('m1', { connectionId: 'local', mode: 'local', profile: 'default' })
+
+    try {
+      // Native Electron keeps the prior resumeSession(sessionId, true) call.
+      delete window.document.documentElement.dataset.hermesDesktopHost
+      const { unmount } = render(
+        <ResumeExhaustedOverlay
+          onRetryResume={sessionId => retryManualRouteResume(resumeSession, sessionId)}
+          sessionId="m1"
+        />
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      expect(resumeSession).toHaveBeenLastCalledWith('m1', true)
+      unmount()
+
+      // Browser Webapp pins manual Retry to the relayed secondary pop-out URL owner.
+      window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+      render(
+        <ResumeExhaustedOverlay
+          onRetryResume={sessionId => retryManualRouteResume(resumeSession, sessionId)}
+          sessionId="m1"
+        />
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+      expect(resumeSession).toHaveBeenLastCalledWith('m1', true, { connectionId: 'mini', profile: 'research' })
+    } finally {
+      delete window.document.documentElement.dataset.hermesDesktopHost
+      _resetSessionOwnerHintsForTests({ storage: true })
+      window.history.replaceState(null, '', '/#/')
+    }
   })
 })

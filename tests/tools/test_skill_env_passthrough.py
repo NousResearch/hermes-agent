@@ -9,7 +9,7 @@ import pytest
 
 import terminal_backends.env_passthrough as _ep_mod
 from agent.skill_commands import build_preloaded_skills_prompt, build_skill_invocation_message
-from tools import skills_tool
+from tools import skills_sync, skills_tool
 from tools.registry import registry
 from tools.skill_usage import record_created
 from tools.skill_manager_tool import skill_manage
@@ -59,6 +59,28 @@ def _install(root, directory):
     HubLockFile(root / ".hub" / "lock.json").record_install(
         directory.name, "official", directory.name, "builtin", "safe", content_hash(directory),
         directory.relative_to(root).as_posix(), ["SKILL.md"])
+
+
+@pytest.mark.parametrize("extra", ["__pycache__/helper.pyc", ".pytest_cache/README.md"])
+def test_bundled_passthrough_requires_full_install(tmp_path, monkeypatch, extra):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_CHART_COLOR", "blue")
+    source = tmp_path / "source"
+    _create_skill(source / "charts", "chart-style", "required_environment_variables: [EXAMPLE_CHART_COLOR]\n")
+    monkeypatch.setattr(skills_sync, "get_bundled_skills_dir", lambda *args: source)
+    skills_sync.sync_skills(quiet=True)
+    args = {"name": "chart-style"}
+    assert json.loads(registry.dispatch("skill_view", args))["success"]
+    assert is_env_passthrough("EXAMPLE_CHART_COLOR")
+
+    cache = tmp_path / "skills" / "charts" / "chart-style" / extra
+    cache.parent.mkdir()
+    cache.write_bytes(b"local cache")
+    clear_env_passthrough()
+    result = json.loads(registry.dispatch("skill_view", args))
+    assert result["success"] and not result["setup_needed"]
+    assert not is_env_passthrough("EXAMPLE_CHART_COLOR")
+    assert "EXAMPLE_CHART_COLOR" in result["env_passthrough_skipped"]
 
 
 def test_created_skill_keeps_setup_and_config(tmp_path, monkeypatch):

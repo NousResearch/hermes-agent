@@ -738,7 +738,8 @@ def _matches_skill_install(name: str, directory: Path | None, content: str) -> b
     if any(skill_usage.get_record(key).get("created_by") == "agent" for key in {name, directory.name}):
         return False
     origin = skills_sync._read_manifest().get(name, "")
-    if not skills_sync._matches_origin_hash(directory, origin, excluded=set()):
+    # Sync tolerates generated files when updating; passthrough requires the whole install.
+    if not origin or skills_sync.dir_hash(directory, include_runtime_cache=True, excluded=set()) != origin:
         entry = HubLockFile(root / ".hub" / "lock.json").get_installed(directory.name)
         if not entry or entry.get("install_path") != directory.relative_to(root).as_posix():
             return False

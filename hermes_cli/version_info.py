@@ -245,8 +245,13 @@ def _stamp_version_info() -> VersionInfo | None:
 
     commit = data.get("commit") or None
     if not commit or set(commit) == {"0"}:
-        # All-zero placeholder = fallback stamp, not real provenance.
-        return None
+        # Source archives have no Git metadata. Their package stamp can still
+        # provide a useful version without claiming commit provenance.
+        base_version = data.get("baseVersion")
+        display_version = data.get("displayVersion")
+        if not isinstance(base_version, str) or not base_version or not isinstance(display_version, str) or not display_version:
+            return None
+        commit = None
     stamp_source = str(data.get("source") or "")
     if stamp_source == "git" and (stamp_file.parent / ".git").exists():
         live_commit = _run_git(stamp_file.parent, "rev-parse", "HEAD")

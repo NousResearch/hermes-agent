@@ -242,6 +242,7 @@ async fn run_chat(
             cli.effective_no_color(),
             &session,
             &runtime.store,
+            environment.secrets.as_ref(),
         )?;
         let driver = Arc::new(AgentTuiDriver::new(
             Arc::clone(&runtime.agent),

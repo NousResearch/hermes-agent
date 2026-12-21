@@ -54,6 +54,12 @@ const BUNDLED_SKILLS_ENV: &str = "HERMES_BUNDLED_SKILLS";
 /// Environment variable naming the packaged bundled-locales directory.
 const BUNDLED_LOCALES_ENV: &str = "HERMES_BUNDLED_LOCALES";
 
+/// Trusted system-wide installation directory for the web dashboard bundle.
+const SYSTEM_WEB_DIST_DIR: &str = "/usr/share/hermes/web";
+
+/// Child name marking the non-serving fallback beneath a rejected web bundle.
+const WEB_DIST_UNAVAILABLE_SENTINEL: &str = ".hermes-web-dist-unavailable";
+
 /// Resolve an optional directory override from a raw environment value.
 ///
 /// The value must name a real directory without symlink components: the
@@ -435,7 +441,7 @@ impl Tool for NativeToolPlaceholder {
     }
 }
 
-/// Build the full 27-tool native registry, optionally filtered by `toolsets`.
+/// Build the full 28-tool native registry, optionally filtered by `toolsets`.
 pub(crate) fn build_full_native_registry(
     kernel_root: &Path,
     kanban_path: &Path,
@@ -599,26 +605,96 @@ pub(crate) fn build_terminal_backend(
     }
 }
 
-/// Resolve the React 19 dashboard static bundle directory from CLI override, environment, or defaults.
+/// Resolve the React 19 dashboard static bundle directory from CLI override,
+/// environment, trusted installed locations, or the current workspace.
 pub(crate) fn resolve_web_dist_dir(explicit: Option<&Path>) -> PathBuf {
+    let environment_bundle = std::env::var_os("HERMES_WEB_DIST_DIR").map(PathBuf::from);
+    let trusted_install = PathBuf::from(SYSTEM_WEB_DIST_DIR);
+    let executable_parent = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf));
+    let workspace_bundle = PathBuf::from("web/dist");
+    resolve_web_dist_dir_with(
+        explicit,
+        environment_bundle,
+        &trusted_install,
+        executable_parent.as_deref(),
+        &workspace_bundle,
+    )
+}
+
+/// Resolve a dashboard bundle with explicit inputs, preserving precedence:
+/// CLI override, non-empty environment override, trusted system install,
+/// executable-adjacent bundle, and only then the untrusted current directory.
+///
+/// Every trusted or current-directory candidate must pass
+/// [`is_safe_web_dist_dir`]; an untrusted CWD bundle can never shadow an
+/// installed one. When no candidate is safe, a non-serving sentinel beneath
+/// the rejected trusted system path is returned so callers that probe
+/// `index.html` through symlinks can never treat a rejected bundle as
+/// available.
+pub(crate) fn resolve_web_dist_dir_with(
+    explicit: Option<&Path>,
+    environment_bundle: Option<PathBuf>,
+    trusted_install: &Path,
+    executable_parent: Option<&Path>,
+    workspace_bundle: &Path,
+) -> PathBuf {
     if let Some(dir) = explicit {
         return dir.to_path_buf();
     }
-    if let Some(dir) = std::env::var_os("HERMES_WEB_DIST_DIR")
-        .map(PathBuf::from)
-        .filter(|path| !path.as_os_str().is_empty())
-    {
+    if let Some(dir) = environment_bundle.filter(|path| !path.as_os_str().is_empty()) {
         return dir;
     }
-    let local_dist = PathBuf::from("web/dist");
-    if local_dist.join("index.html").is_file() {
-        return local_dist;
+    if is_safe_web_dist_dir(trusted_install) {
+        return trusted_install.to_path_buf();
     }
-    let container_dist = PathBuf::from("/usr/share/hermes/web");
-    if container_dist.join("index.html").is_file() {
-        return container_dist;
+    if let Some(dir) = executable_parent {
+        for candidate in [dir.join("web/dist"), dir.join("share/hermes/web")] {
+            if is_safe_web_dist_dir(&candidate) {
+                return candidate;
+            }
+        }
     }
-    local_dist
+    if is_safe_web_dist_dir(workspace_bundle) {
+        return workspace_bundle.to_path_buf();
+    }
+    trusted_install.join(WEB_DIST_UNAVAILABLE_SENTINEL)
+}
+
+/// Validate that `path` is a real dashboard directory containing a real
+/// regular `index.html`, without symlinks or `..` components anywhere.
+pub(crate) fn is_safe_web_dist_dir(path: &Path) -> bool {
+    if path.as_os_str().is_empty() {
+        return false;
+    }
+    let (anchor, tail) = hermes_core::paths::split_trusted_os_prefix(path);
+    let mut current = anchor;
+    let mut saw_component = false;
+    for component in tail.components() {
+        match component {
+            std::path::Component::Normal(part) => {
+                saw_component = true;
+                current.push(part);
+                let Ok(metadata) = std::fs::symlink_metadata(&current) else {
+                    return false;
+                };
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return false;
+                }
+            }
+            std::path::Component::CurDir => {}
+            std::path::Component::Prefix(_)
+            | std::path::Component::RootDir
+            | std::path::Component::ParentDir => return false,
+        }
+    }
+    if !saw_component {
+        return false;
+    }
+    let index = current.join("index.html");
+    std::fs::symlink_metadata(&index)
+        .is_ok_and(|metadata| !metadata.file_type().is_symlink() && metadata.is_file())
 }
 
 /// Parse `HERMES_MCP_REQUIRE_PINS`, aligning with `telegram_bool_setting` and failing closed on invalid values.
@@ -669,6 +745,23 @@ where
 fn mcp_oauth_cimd_secret_key(server_name: &str) -> String {
     let digest = hermes_security::Redactor::sha256_hex(server_name.as_bytes());
     format!("{MCP_OAUTH_CIMD_SECRET_PREFIX}{}", &digest[..16])
+}
+
+/// Return a server's CIMD metadata URL from profile-local secrets only.
+///
+/// `SecretScope::get` falls back to the launching process environment for the
+/// default profile. An ambient `HERMES_MCP_OAUTH_CIMD_*` variable must never
+/// activate CIMD for a server whose parsed configuration omitted `oauth`, so
+/// only keys explicitly present in this scope are consulted.
+pub(crate) fn mcp_oauth_cimd_setting(secrets: &SecretScope, server_name: &str) -> Option<String> {
+    let key = mcp_oauth_cimd_secret_key(server_name);
+    if !secrets.keys().contains(&key) {
+        return None;
+    }
+    secrets
+        .get_respecting_empty(&key)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_string())
 }
 
 fn clear_mcp_oauth_cimd_settings(secrets: &mut SecretScope) {
@@ -752,17 +845,50 @@ fn parse_mcp_oauth_cimd_url(
     Ok(Some(validated.as_str().to_owned()))
 }
 
+/// Sanitize one MCP diagnostic fragment for logging.
+///
+/// Profile-scoped secrets and credential-shaped values are redacted first.
+/// Control characters and Unicode bidirectional overrides are then stripped
+/// before a second scoped redaction, so a secret split by such characters is
+/// reassembled and redacted rather than emitted. Length capping and any
+/// remaining controls are handled by [`sanitize_mcp_error_text`] only after
+/// both redaction passes.
+pub(crate) fn sanitize_mcp_diagnostic(text: &str, secrets: &SecretScope) -> String {
+    let redacted = crate::output::redact_display_text(text, secrets);
+    let stripped: String = redacted
+        .chars()
+        .filter(|character| !character.is_control() && !is_bidi_control(*character))
+        .collect();
+    let redacted_again = crate::output::redact_display_text(&stripped, secrets);
+    sanitize_mcp_error_text(&redacted_again)
+}
+
+/// Whether `character` is a Unicode bidirectional formatting control.
+pub(crate) fn is_bidi_control(character: char) -> bool {
+    matches!(
+        character,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Log one sanitized MCP server error without exposing secrets or control text.
+pub(crate) fn warn_mcp_error(
+    server: &str,
+    error: &HermesError,
+    secrets: &SecretScope,
+    message: &str,
+) {
+    let server = sanitize_mcp_diagnostic(server, secrets);
+    let error = sanitize_mcp_diagnostic(&error.to_string(), secrets);
+    tracing::warn!(server = %server, %error, "{message}");
+}
+
 /// Discover and register tools from enabled stdio or HTTP/SSE MCP servers.
 ///
 /// Unreachable servers, invalid endpoints, and tools that fail pin verification
 /// are logged and skipped without hiding their names or pin failures. Stdio
 /// credentials are passed only to the child environment; HTTP credentials use
 /// an authorization header and are never placed in the URL.
-fn warn_mcp_error(server: &str, error: &HermesError, secrets: &SecretScope, message: &str) {
-    let error = crate::output::redact_display_text(&error.to_string(), secrets);
-    tracing::warn!(server = %server, %error, "{message}");
-}
-
 pub(crate) async fn register_mcp_tools(
     config: &HermesConfig,
     secrets: &SecretScope,
@@ -788,109 +914,33 @@ pub(crate) async fn register_mcp_tools(
             continue;
         }
         let Some(effective_server_name) =
-            mcp_server_prefix(name, &prefix_counts, &mut used_server_prefixes)
+            mcp_server_prefix(name, &prefix_counts, &mut used_server_prefixes, secrets)
         else {
             continue;
         };
-        let token_env = mcp_token_env(name, server);
-        let credential = if let Some(key) = token_env {
-            let token = secrets.get(&key);
-            if token.is_none() && server.bearer_token_env.is_some() {
-                tracing::warn!(
-                    server = %name,
-                    env_key = %key,
-                    "skipping MCP server with missing configured bearer credential"
-                );
-                continue;
-            }
-            token.map(|token| (key, token))
-        } else {
-            if server.bearer_token_env.is_some() {
-                tracing::warn!(
-                    server = %name,
-                    "skipping MCP server with blank configured bearer credential"
-                );
-                continue;
-            }
-            None
-        };
-        let require_pins = server.require_pinned_tools || env_require_pins;
-        let pins = Arc::new(
-            ToolPinStore::from_pins(server.pinned_tool_hashes.clone()).with_strict(require_pins),
-        );
-        let allowed_tools = if server.allowed_tools.is_empty() {
-            None
-        } else {
-            Some(server.allowed_tools.iter().cloned().collect())
-        };
-        let oauth_cimd = secrets.get(&mcp_oauth_cimd_secret_key(name));
+        let log_server = sanitize_mcp_diagnostic(name, secrets);
         let transport = server.transport.trim().to_ascii_lowercase();
-        let client_result: HermesResult<Arc<dyn McpClient>> = match transport.as_str() {
-            "stdio" => {
-                let command = server.command.clone().ok_or_else(|| {
-                    HermesError::Config(format!("MCP stdio server '{name}' has no command"))
-                });
-                command.map(|command| {
-                    let mut client = McpStdioClient::new(command, server.args.clone())
-                        .with_pin_store(pins)
-                        .with_allowed_tools(allowed_tools);
-                    if let Some((key, token)) = credential {
-                        client = client
-                            .with_environment(std::collections::BTreeMap::from([(key, token)]));
-                    }
-                    Arc::new(client) as Arc<dyn McpClient>
-                })
-            }
-            "http" | "https" | "sse" => {
-                let url = server.url.as_deref().ok_or_else(|| {
-                    HermesError::Config(format!("MCP HTTP server '{name}' has no URL"))
-                });
-                url.and_then(|url| {
-                    let client = if server.allow_private {
-                        McpHttpClient::new_allow_private(url)?
-                    } else {
-                        McpHttpClient::new(url)?
-                    };
-                    let mut client = client
-                        .with_pin_store(pins)
-                        .with_allowed_tools(allowed_tools)
-                        .with_sse(transport == "sse")
-                        .with_secret_scope(Arc::new(secrets.clone()));
-                    if let Some(cimd) = oauth_cimd.as_ref() {
-                        client = client.with_cimd_client_id(cimd.as_str())?;
-                    }
-                    if let Some((_key, token)) = credential {
-                        client = client.with_bearer_token(token.as_str());
-                    }
-                    Ok(Arc::new(client) as Arc<dyn McpClient>)
-                })
-            }
-            _ => Err(HermesError::Config(format!(
-                "MCP server '{name}' has unsupported transport '{transport}'"
-            ))),
+        let Some(client) =
+            build_mcp_transport_client(name, server, &transport, secrets, env_require_pins)
+        else {
+            continue;
         };
-        let client = match client_result {
-            Ok(client) => client,
-            Err(error) => {
-                let m = "skipping MCP server with invalid transport configuration";
-                warn_mcp_error(name, &error, secrets, m);
-                continue;
-            }
-        };
-        let descriptors = match tokio::time::timeout(MCP_DISCOVERY_TIMEOUT, client.list_tools())
-            .await
-        {
-            Ok(Ok(descriptors)) => descriptors,
-            Ok(Err(error)) => {
-                let m = "MCP server unreachable; continuing without its tools";
-                warn_mcp_error(name, &error, secrets, m);
-                continue;
-            }
-            Err(_) => {
-                tracing::warn!(server = %name, "MCP discovery timed out; continuing without its tools");
-                continue;
-            }
-        };
+        let descriptors =
+            match tokio::time::timeout(MCP_DISCOVERY_TIMEOUT, client.list_tools()).await {
+                Ok(Ok(descriptors)) => descriptors,
+                Ok(Err(error)) => {
+                    let m = "MCP server unreachable; continuing without its tools";
+                    warn_mcp_error(name, &error, secrets, m);
+                    continue;
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        server = %log_server,
+                        "MCP discovery timed out; continuing without its tools"
+                    );
+                    continue;
+                }
+            };
         let mut count = 0;
         for descriptor in descriptors {
             count += usize::from(register_mcp_descriptor(
@@ -900,9 +950,113 @@ pub(crate) async fn register_mcp_tools(
                 Arc::clone(&client),
                 descriptor,
                 registry,
+                secrets,
             ));
         }
-        tracing::info!(server = %name, tools = count, transport = %transport, "registered MCP tools");
+        tracing::info!(server = %log_server, tools = count, transport = %transport, "registered MCP tools");
+    }
+}
+
+/// Build the transport client for one enabled MCP server.
+///
+/// The bearer credential is resolved from the profile secret scope: stdio
+/// servers receive it only through the child environment, while HTTP/SSE
+/// servers carry it as an authorization header and never in the URL. Returns
+/// `None` after logging a warning when the server must be skipped because its
+/// configured credential is missing or blank, its stdio command or HTTP URL is
+/// absent, or its transport is unsupported.
+fn build_mcp_transport_client(
+    name: &str,
+    server: &hermes_core::McpServerConfig,
+    transport: &str,
+    secrets: &SecretScope,
+    env_require_pins: bool,
+) -> Option<Arc<dyn McpClient>> {
+    let log_server = sanitize_mcp_diagnostic(name, secrets);
+    let token_env = mcp_token_env(name, server);
+    let credential = if let Some(key) = token_env {
+        let token = secrets.get(&key);
+        if token.is_none() && server.bearer_token_env.is_some() {
+            tracing::warn!(
+                server = %log_server,
+                env_key = %sanitize_mcp_diagnostic(&key, secrets),
+                "skipping MCP server with missing configured bearer credential"
+            );
+            return None;
+        }
+        token.map(|token| (key, token))
+    } else {
+        if server.bearer_token_env.is_some() {
+            tracing::warn!(
+                server = %log_server,
+                "skipping MCP server with blank configured bearer credential"
+            );
+            return None;
+        }
+        None
+    };
+    let require_pins = server.require_pinned_tools || env_require_pins;
+    let pins = Arc::new(
+        ToolPinStore::from_pins(server.pinned_tool_hashes.clone()).with_strict(require_pins),
+    );
+    let allowed_tools = if server.allowed_tools.is_empty() {
+        None
+    } else {
+        Some(server.allowed_tools.iter().cloned().collect())
+    };
+    let oauth_cimd = mcp_oauth_cimd_setting(secrets, name);
+    let client_result: HermesResult<Arc<dyn McpClient>> = match transport {
+        "stdio" => {
+            let command = server.command.clone().ok_or_else(|| {
+                HermesError::Config(format!("MCP stdio server '{name}' has no command"))
+            });
+            command.map(|command| {
+                let mut client = McpStdioClient::new(command, server.args.clone())
+                    .with_pin_store(pins)
+                    .with_allowed_tools(allowed_tools);
+                if let Some((key, token)) = credential {
+                    client =
+                        client.with_environment(std::collections::BTreeMap::from([(key, token)]));
+                }
+                Arc::new(client) as Arc<dyn McpClient>
+            })
+        }
+        "http" | "https" | "sse" => {
+            let url = server
+                .url
+                .as_deref()
+                .ok_or_else(|| HermesError::Config(format!("MCP HTTP server '{name}' has no URL")));
+            url.and_then(|url| {
+                let client = if server.allow_private {
+                    McpHttpClient::new_allow_private(url)?
+                } else {
+                    McpHttpClient::new(url)?
+                };
+                let mut client = client
+                    .with_pin_store(pins)
+                    .with_allowed_tools(allowed_tools)
+                    .with_sse(transport == "sse")
+                    .with_secret_scope(Arc::new(secrets.clone()));
+                if let Some(cimd) = oauth_cimd.as_ref() {
+                    client = client.with_cimd_client_id(cimd.as_str())?;
+                }
+                if let Some((_key, token)) = credential {
+                    client = client.with_bearer_token(token.as_str());
+                }
+                Ok(Arc::new(client) as Arc<dyn McpClient>)
+            })
+        }
+        _ => Err(HermesError::Config(format!(
+            "MCP server '{name}' has unsupported transport '{transport}'"
+        ))),
+    };
+    match client_result {
+        Ok(client) => Some(client),
+        Err(error) => {
+            let m = "skipping MCP server with invalid transport configuration";
+            warn_mcp_error(name, &error, secrets, m);
+            None
+        }
     }
 }
 
@@ -910,11 +1064,17 @@ fn mcp_server_prefix(
     name: &str,
     prefix_counts: &std::collections::BTreeMap<String, usize>,
     used_server_prefixes: &mut std::collections::BTreeSet<String>,
+    secrets: &SecretScope,
 ) -> Option<String> {
     let base_prefix = match McpToolAdapter::sanitize_server_segment(name) {
         Ok(prefix) => prefix,
         Err(error) => {
-            tracing::warn!(%error, "skipping MCP server with invalid name");
+            warn_mcp_error(
+                name,
+                &error,
+                secrets,
+                "skipping MCP server with invalid name",
+            );
             return None;
         }
     };
@@ -926,7 +1086,7 @@ fn mcp_server_prefix(
     };
     if !used_server_prefixes.insert(effective_server_name.clone()) {
         tracing::warn!(
-            server_prefix = %effective_server_name,
+            server_prefix = %sanitize_mcp_diagnostic(&effective_server_name, secrets),
             "skipping MCP server whose disambiguated prefix collides with an earlier server"
         );
         return None;
@@ -941,11 +1101,13 @@ fn register_mcp_descriptor(
     client: Arc<dyn McpClient>,
     descriptor: hermes_tools::McpToolDescriptor,
     registry: &mut ToolRegistry,
+    secrets: &SecretScope,
 ) -> bool {
+    let log_server = sanitize_mcp_diagnostic(name, secrets);
     if !server.allowed_tools.is_empty() && !server.allowed_tools.contains(&descriptor.name) {
         tracing::info!(
-            server = %name,
-            tool = %sanitize_mcp_error_text(&descriptor.name),
+            server = %log_server,
+            tool = %sanitize_mcp_diagnostic(&descriptor.name, secrets),
             "skipping MCP tool outside configured allowlist"
         );
         return false;
@@ -957,18 +1119,19 @@ fn register_mcp_descriptor(
                 true
             } else {
                 tracing::warn!(
-                    server = %name,
-                    tool = %exposed_tool,
+                    server = %log_server,
+                    tool = %sanitize_mcp_diagnostic(&exposed_tool, secrets),
                     "skipping MCP tool whose namespaced name collides with an existing tool"
                 );
                 false
             }
         }
         Err(error) => {
-            tracing::warn!(
-                server = %name,
-                %error,
-                "skipping MCP tool that failed validation or pin verification"
+            warn_mcp_error(
+                name,
+                &error,
+                secrets,
+                "skipping MCP tool that failed validation or pin verification",
             );
             false
         }
@@ -1041,6 +1204,7 @@ pub(crate) fn initial_tui_state(
     no_color: bool,
     session: &SessionMetadata,
     store: &StateStore,
+    secrets: &SecretScope,
 ) -> HermesResult<AppState> {
     let theme = config.display.theme;
     let mut state = AppState::new(
@@ -1088,17 +1252,17 @@ pub(crate) fn initial_tui_state(
         home,
         bundled_locales.as_deref(),
         &config.display.language,
+        secrets,
     ))
 }
 
 /// Redact a locale catalog load failure for logging.
 ///
 /// Catalog errors may quote file paths or parse fragments from locale files,
-/// so credential-shaped values and URL userinfo are stripped before the
-/// message reaches logs. No scoped secrets are reachable on this path, so the
-/// built-in pattern redaction runs over an empty scope.
-fn redact_i18n_error(error: &HermesError) -> String {
-    crate::output::redact_display_text(&error.to_string(), &SecretScope::in_memory())
+/// so profile-scoped secrets, credential-shaped values, and URL userinfo are
+/// stripped before the message reaches logs.
+fn redact_i18n_error(error: &HermesError, secrets: &SecretScope) -> String {
+    crate::output::redact_display_text(&error.to_string(), secrets)
 }
 
 /// Attach the terminal UI translation catalog, falling back to English when the
@@ -1108,11 +1272,12 @@ fn attach_tui_i18n_catalog(
     home: &HermesHome,
     bundled_locales_dir: Option<&Path>,
     language: &str,
+    secrets: &SecretScope,
 ) -> AppState {
     match I18nCatalog::load_with_tui_overlay(home, bundled_locales_dir, language) {
         Ok(catalog) => state.with_i18n_catalog(catalog),
         Err(error) => {
-            let error = redact_i18n_error(&error);
+            let error = redact_i18n_error(&error, secrets);
             tracing::warn!(
                 %error,
                 language,
@@ -1124,7 +1289,7 @@ fn attach_tui_i18n_catalog(
             match I18nCatalog::load_with_tui_overlay(home, bundled_locales_dir, "en") {
                 Ok(catalog) => state.with_i18n_catalog(catalog),
                 Err(english_error) => {
-                    let english_error = redact_i18n_error(&english_error);
+                    let english_error = redact_i18n_error(&english_error, secrets);
                     tracing::warn!(
                         %english_error,
                         "failed to load English terminal UI translation catalog"
@@ -1378,10 +1543,13 @@ mod tests {
     use std::path::PathBuf;
 
     use hermes_core::{
-        HermesConfig, HermesHome, SecretScope, SessionId, ThemeName, ToolsetsConfig,
+        HermesConfig, HermesError, HermesHome, SecretScope, SessionId, ThemeName, ToolsetsConfig,
     };
     use hermes_tui::AppState;
     use tempfile::tempdir;
+
+    /// Child-process marker proving the ambient-CIMD regression branch ran.
+    const AMBIENT_CIMD_TEST_MARKER: &str = "HERMES_APP_SEC_TEST_AMBIENT_CIMD_CHILD";
 
     fn test_tui_state() -> AppState {
         AppState::new(
@@ -1392,6 +1560,11 @@ mod tests {
             true,
             SessionId("test-session".to_owned()),
         )
+    }
+
+    fn write_test_web_dist(path: &std::path::Path) {
+        std::fs::create_dir_all(path).unwrap();
+        std::fs::write(path.join("index.html"), "<html></html>").unwrap();
     }
 
     #[test]
@@ -1472,6 +1645,145 @@ mod tests {
         assert_eq!(
             super::configured_directory(Some(real_directory.as_os_str().to_os_string())),
             Some(real_directory)
+        );
+    }
+
+    #[test]
+    fn web_dist_resolution_prefers_trusted_installs_over_cwd_bundle() {
+        let root = tempdir().unwrap();
+        let installed_bundle = root.path().join("system-web");
+        let executable_parent = root.path().join("bin");
+        let adjacent_bundle = executable_parent.join("web/dist");
+        let shared_bundle = executable_parent.join("share/hermes/web");
+        let workspace_bundle = root.path().join("cwd-web");
+        write_test_web_dist(&installed_bundle);
+        write_test_web_dist(&adjacent_bundle);
+        write_test_web_dist(&shared_bundle);
+        write_test_web_dist(&workspace_bundle);
+
+        assert_eq!(
+            super::resolve_web_dist_dir_with(
+                None,
+                None,
+                &installed_bundle,
+                Some(&executable_parent),
+                &workspace_bundle
+            ),
+            installed_bundle
+        );
+
+        std::fs::remove_dir_all(&installed_bundle).unwrap();
+        assert_eq!(
+            super::resolve_web_dist_dir_with(
+                None,
+                None,
+                &installed_bundle,
+                Some(&executable_parent),
+                &workspace_bundle
+            ),
+            adjacent_bundle
+        );
+
+        std::fs::remove_dir_all(&adjacent_bundle).unwrap();
+        assert_eq!(
+            super::resolve_web_dist_dir_with(
+                None,
+                None,
+                &installed_bundle,
+                Some(&executable_parent),
+                &workspace_bundle
+            ),
+            shared_bundle
+        );
+
+        std::fs::remove_dir_all(&executable_parent).unwrap();
+        assert_eq!(
+            super::resolve_web_dist_dir_with(
+                None,
+                None,
+                &installed_bundle,
+                Some(&executable_parent),
+                &workspace_bundle
+            ),
+            workspace_bundle
+        );
+
+        let explicit_bundle = root.path().join("explicit-web");
+        assert_eq!(
+            super::resolve_web_dist_dir_with(
+                Some(&explicit_bundle),
+                Some(workspace_bundle.clone()),
+                &installed_bundle,
+                Some(&executable_parent),
+                &workspace_bundle,
+            ),
+            explicit_bundle
+        );
+
+        let environment_bundle = root.path().join("env-web");
+        assert_eq!(
+            super::resolve_web_dist_dir_with(
+                None,
+                Some(environment_bundle.clone()),
+                &installed_bundle,
+                Some(&executable_parent),
+                &workspace_bundle,
+            ),
+            environment_bundle
+        );
+        assert_eq!(
+            super::resolve_web_dist_dir_with(
+                None,
+                Some(PathBuf::new()),
+                &installed_bundle,
+                Some(&executable_parent),
+                &workspace_bundle,
+            ),
+            workspace_bundle
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn web_dist_resolution_rejects_symlinked_cwd_bundle_and_index() {
+        let root = tempdir().unwrap();
+        let real = root.path().join("real-web");
+        write_test_web_dist(&real);
+
+        // A trusted install that is itself a symlink is rejected, yet probing
+        // through it with `join("index.html").is_file()` would follow the link.
+        let installed_bundle = root.path().join("system-web");
+        std::os::unix::fs::symlink(&real, &installed_bundle).unwrap();
+        let fallback = installed_bundle.join(super::WEB_DIST_UNAVAILABLE_SENTINEL);
+        assert!(installed_bundle.join("index.html").is_file());
+
+        let linked_dist = root.path().join("linked-web");
+        std::os::unix::fs::symlink(&real, &linked_dist).unwrap();
+        assert_eq!(
+            super::resolve_web_dist_dir_with(None, None, &installed_bundle, None, &linked_dist),
+            fallback
+        );
+        assert_ne!(fallback, installed_bundle);
+        assert!(!fallback.join("index.html").is_file());
+
+        let index_dir = root.path().join("index-web");
+        std::fs::create_dir_all(&index_dir).unwrap();
+        std::os::unix::fs::symlink(real.join("index.html"), index_dir.join("index.html")).unwrap();
+        assert_eq!(
+            super::resolve_web_dist_dir_with(None, None, &installed_bundle, None, &index_dir),
+            fallback
+        );
+
+        let parent_component = real.join("..").join("real-web");
+        assert_eq!(
+            super::resolve_web_dist_dir_with(
+                None,
+                None,
+                &installed_bundle,
+                None,
+                &parent_component
+            ),
+            fallback
         );
     }
 
@@ -1664,7 +1976,13 @@ mod tests {
         let profile = root.path().join("profile");
         let home = HermesHome::resolve(Some(profile.as_path()), None).unwrap();
 
-        let state = super::attach_tui_i18n_catalog(test_tui_state(), &home, Some(&bundled), "fr");
+        let state = super::attach_tui_i18n_catalog(
+            test_tui_state(),
+            &home,
+            Some(&bundled),
+            "fr",
+            &SecretScope::in_memory(),
+        );
 
         assert_eq!(state.translate("greeting", "fallback"), "Bonjour");
     }
@@ -1679,10 +1997,77 @@ mod tests {
         let profile = root.path().join("profile");
         let home = HermesHome::resolve(Some(profile.as_path()), None).unwrap();
 
-        let state = super::attach_tui_i18n_catalog(test_tui_state(), &home, Some(&bundled), "fr");
+        let state = super::attach_tui_i18n_catalog(
+            test_tui_state(),
+            &home,
+            Some(&bundled),
+            "fr",
+            &SecretScope::in_memory(),
+        );
 
         assert_eq!(state.translate("greeting", "fallback"), "Hello");
         assert_eq!(state.translate("missing", "fallback"), "fallback");
+    }
+
+    #[test]
+    fn i18n_error_redaction_uses_profile_secret_scope() {
+        let mut secrets = SecretScope::in_memory();
+        let secret = concat!("test-app-", "fixture-i18n-secret");
+        secrets.set("I18N_TEST_TOKEN", secret).unwrap();
+        let error = HermesError::Config(format!("failed to parse locale containing {secret}"));
+
+        let redacted = super::redact_i18n_error(&error, &secrets);
+
+        assert!(!redacted.contains(secret));
+        assert!(redacted.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn mcp_diagnostics_redact_secrets_controls_bidi_and_cap_length() {
+        let mut secrets = SecretScope::in_memory();
+        let secret = concat!("test-app-", "fixture-mcp-secret");
+        secrets.set("MCP_TEST_TOKEN", secret).unwrap();
+        let raw = format!("remote error {secret}\u{0007}\u{001b}\u{202e}\u{2066}tail");
+
+        let sanitized = super::sanitize_mcp_diagnostic(&raw, &secrets);
+
+        assert!(!sanitized.contains(secret));
+        assert!(sanitized.contains("[REDACTED]"));
+        assert!(sanitized.contains("tail"));
+        assert!(!sanitized.chars().any(char::is_control));
+        assert!(!sanitized.chars().any(super::is_bidi_control));
+
+        let capped = super::sanitize_mcp_diagnostic(&"x".repeat(400), &secrets);
+        assert_eq!(capped.chars().count(), 300);
+    }
+
+    #[test]
+    fn mcp_diagnostics_redact_secret_split_by_control_or_bidi_characters() {
+        let mut secrets = SecretScope::in_memory();
+        let secret = concat!("mcp-split-", "fixture-val");
+        secrets.set("MCP_SPLIT_TOKEN", secret).unwrap();
+        let (left, right) = secret.split_at(secret.len() / 2);
+
+        for separator in ['\u{202E}', '\u{0007}'] {
+            let raw = format!("remote error {left}{separator}{right} tail");
+            let sanitized = super::sanitize_mcp_diagnostic(&raw, &secrets);
+
+            assert!(
+                !sanitized.contains(secret),
+                "secret split by {separator:?} was reassembled: {sanitized}"
+            );
+            assert!(sanitized.contains("[REDACTED]"));
+            assert!(sanitized.contains("tail"));
+            assert!(!sanitized.chars().any(char::is_control));
+            assert!(!sanitized.chars().any(super::is_bidi_control));
+        }
+
+        // The second redaction must run before the 300-character cap, so a
+        // secret reassembled across that boundary is redacted, not truncated.
+        let padding = "p".repeat(285);
+        let across_cap = format!("{padding}{left}\u{0007}{right}");
+        let sanitized = super::sanitize_mcp_diagnostic(&across_cap, &secrets);
+        assert_eq!(sanitized, format!("{padding}[REDACTED]"));
     }
 
     #[test]
@@ -1740,6 +2125,46 @@ mod tests {
         super::apply_runtime_overrides(&mut config, &mut secrets).unwrap();
         let key = super::mcp_oauth_cimd_secret_key("oauth-docs");
         assert_eq!(secrets.get(&key).unwrap().as_str(), url);
+    }
+
+    #[test]
+    fn ambient_cimd_environment_cannot_activate_unconfigured_server() {
+        let server = "ambient-cimd-server";
+        let key = super::mcp_oauth_cimd_secret_key(server);
+        let url = "https://client.example.com/oauth/client-metadata.json";
+
+        if std::env::var_os(AMBIENT_CIMD_TEST_MARKER).is_some() {
+            let root = tempdir().unwrap();
+            let mut scope = SecretScope::load(&root.path().join(".env"), true).unwrap();
+            // The ambient value is visible through the process-env fallback...
+            assert_eq!(scope.get(&key).unwrap().as_str(), url);
+            // ...but CIMD stays disabled because the server config has no `oauth`.
+            assert_eq!(super::mcp_oauth_cimd_setting(&scope, server), None);
+
+            scope.set(&key, url).unwrap();
+            assert_eq!(
+                super::mcp_oauth_cimd_setting(&scope, server).as_deref(),
+                Some(url)
+            );
+            return;
+        }
+
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("app::tests::ambient_cimd_environment_cannot_activate_unconfigured_server")
+            .arg("--exact")
+            .arg("--nocapture")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env(AMBIENT_CIMD_TEST_MARKER, "1")
+            .env(key.as_str(), url)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "child failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]

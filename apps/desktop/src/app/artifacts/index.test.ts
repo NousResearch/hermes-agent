@@ -544,6 +544,33 @@ ${payload}
     expect(fromNow[0]?.timestamp).toBe(now)
   })
 
+  it.each([String.raw`\\wsl.localhost\Ubuntu\chart.png`, String.raw`\\wsl$\Ubuntu\chart.png`])(
+    'keeps local WSL thumbnails for %s',
+    async path => {
+      const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,TE9DQUw=')
+      vi.stubGlobal('window', { hermesDesktop: { readFileDataUrl } })
+
+      await expect(artifactImageSrc(path)).resolves.toBe('data:image/png;base64,TE9DQUw=')
+      expect(readFileDataUrl).toHaveBeenCalledWith(path, 'automatic')
+    }
+  )
+
+  it('shows local Windows drive URL thumbnails', async () => {
+    const readFileDataUrl = vi.fn().mockResolvedValue('data:image/png;base64,TE9DQUw=')
+    vi.stubGlobal('window', { hermesDesktop: { readFileDataUrl } })
+
+    await expect(artifactImageSrc('file://C:/work/chart.png')).resolves.toBe('data:image/png;base64,TE9DQUw=')
+    expect(readFileDataUrl.mock.calls[0]?.[0]).toBe(String.raw`C:\work\chart.png`)
+  })
+
+  it('does not load network share thumbnails when listing artifacts', async () => {
+    const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,TE9DQUw=')
+    vi.stubGlobal('window', { hermesDesktop: { readFileDataUrl } })
+
+    await expect(artifactImageSrc('file://nas/share/chart.png')).resolves.toBe('')
+    expect(readFileDataUrl).not.toHaveBeenCalled()
+  })
+
   it('resolves local file image artifacts through the desktop fs bridge', async () => {
     const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,TE9DQUw=')
     vi.stubGlobal('window', { hermesDesktop: { readFileDataUrl } })
@@ -554,7 +581,7 @@ ${payload}
     const path = '/home/me/.hermes/cache/image_generate/out.png'
 
     await expect(artifactImageSrc(path)).resolves.toBe('data:image/png;base64,TE9DQUw=')
-    expect(readFileDataUrl).toHaveBeenCalledWith(path)
+    expect(readFileDataUrl).toHaveBeenCalledWith(path, 'automatic')
   })
 
   it('resolves remote image artifact thumbnails through the desktop fs bridge', async () => {

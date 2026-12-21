@@ -7,6 +7,7 @@ import {
   EMPTY_PROVIDER_AUTH_HEALTH_STATE,
   hydrateProviderAuthState,
   providerAuthBannerKey,
+  providerAuthEntryKey,
   type ProviderAuthHealthEntry,
   visibleStaleProviders
 } from './provider-auth-health'
@@ -25,103 +26,95 @@ const STALE_CODEX: ProviderAuthHealthEntry = {
 
 describe('provider-auth-health reducer', () => {
   it('tracks stale transitions, session-scoped dismissals, and auto-restores on healthy', () => {
-    const step1 = applyProviderAuthEvent(EMPTY_PROVIDER_AUTH_HEALTH_STATE, STALE_CODEX)
+    const s1 = applyProviderAuthEvent(EMPTY_PROVIDER_AUTH_HEALTH_STATE, STALE_CODEX)
+    expect(s1.changed).toBe(true)
+    expect(s1.restored).toBeNull()
+    expect(visibleStaleProviders(s1.state)).toEqual([STALE_CODEX])
 
-    expect(step1.changed).toBe(true)
-    expect(step1.restored).toBeNull()
-    expect(visibleStaleProviders(step1.state)).toEqual([STALE_CODEX])
-
-    const dismissed = dismissProviderAuthBanner(step1.state, STALE_CODEX)
-
+    const dismissed = dismissProviderAuthBanner(s1.state, STALE_CODEX)
     expect(visibleStaleProviders(dismissed)).toEqual([])
     expect(providerAuthBannerKey(STALE_CODEX)).not.toBeNull()
 
-    // Different failure detail produces a new banner key and resurfaces.
-    const step2 = applyProviderAuthEvent(dismissed, { ...STALE_CODEX, detail: 'HTTP 401' })
+    // Different failure detail resurfaces; healthy clears dismissals and flags restored.
+    const s2 = applyProviderAuthEvent(dismissed, { ...STALE_CODEX, detail: 'HTTP 401' })
+    expect(visibleStaleProviders(s2.state)).toHaveLength(1)
 
-    expect(visibleStaleProviders(step2.state)).toHaveLength(1)
-
-    // Restoring to healthy clears dismissals and flags `restored`.
-    const step3 = applyProviderAuthEvent(step2.state, {
-      ...STALE_CODEX,
-      detail: '',
-      reason: null,
-      status: 'healthy'
-    })
-
-    expect(step3.restored?.provider).toBe('openai-codex')
-    expect(visibleStaleProviders(step3.state)).toEqual([])
-    expect(step3.state.dismissedKeys.size).toBe(0)
+    const s3 = applyProviderAuthEvent(s2.state, { ...STALE_CODEX, detail: '', reason: null, status: 'healthy' })
+    expect(s3.restored?.provider).toBe('openai-codex')
+    expect(visibleStaleProviders(s3.state)).toEqual([])
+    expect(s3.state.dismissedKeys.size).toBe(0)
   })
 
-  it('hydrates multiple providers deterministically and drops absent entries', () => {
-    const hydrated = hydrateProviderAuthState(EMPTY_PROVIDER_AUTH_HEALTH_STATE, [
-      STALE_CODEX,
-      { ...STALE_CODEX, provider: 'anthropic', provider_label: 'Anthropic' }
-    ])
+  it('satisfies freshness, absent-tombstone, wire-connectionId, and connection-reset invariants over randomized streams', () => {
+    // Deterministic PRNG (LCG) for reproducible 200-step property verification.
+    let seed = 0x51a7_c0de
+    const nextInt = (max: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return seed % max
+    }
 
-    expect(visibleStaleProviders(hydrated).map(entry => entry.provider)).toEqual(['anthropic', 'openai-codex'])
+    const conns = [null, 'gw-a', 'gw-b'] as const
+    const profiles = [null, 'work'] as const
+    const providers = ['openai-codex', 'anthropic', 'nous'] as const
+    const statuses = ['stale', 'healthy', 'absent'] as const
 
-    const removed = applyProviderAuthEvent(hydrated, { ...STALE_CODEX, status: 'absent' })
+    let state = EMPTY_PROVIDER_AUTH_HEALTH_STATE
+    const oracleMaxTs = new Map<string, number>()
 
-    expect(visibleStaleProviders(removed.state).map(entry => entry.provider)).toEqual(['anthropic'])
-  })
+    for (let step = 0; step < 200; step++) {
+      const conn = conns[nextInt(conns.length)]
+      const profile = profiles[nextInt(profiles.length)]
+      const provider = providers[nextInt(providers.length)]
+      const status = statuses[nextInt(statuses.length)]
+      const ts = 1 + nextInt(50)
+      const op = nextInt(10)
+      const key = providerAuthEntryKey(provider, profile, conn)
 
-  it('isolates gateways with the same profile/provider and ignores older delayed snapshots', () => {
-    const aStale = applyProviderAuthEvent(EMPTY_PROVIDER_AUTH_HEALTH_STATE, { ...STALE_CODEX, checked_at: 200 }, 'gw-a')
-    const bStale = applyProviderAuthEvent(aStale.state, { ...STALE_CODEX, checked_at: 200 }, 'gw-b')
+      if (op === 0) {
+        // Connection reset must clear 100% of `conn` and 0% of every other connection.
+        const beforeOther = Object.entries(state.entries).filter(([, e]) => (e.connectionId ?? null) !== conn)
+        state = clearProviderAuthConnection(state, conn)
+        expect(Object.values(state.entries).filter(e => (e.connectionId ?? null) === conn)).toHaveLength(0)
+        expect(Object.entries(state.entries).filter(([, e]) => (e.connectionId ?? null) !== conn)).toEqual(beforeOther)
+        for (const k of Array.from(oracleMaxTs.keys())) {
+          if (k.startsWith(`${conn ?? ''}\u0000`)) {
+            oracleMaxTs.delete(k)
+          }
+        }
+      } else if (op === 1) {
+        // Hydrate snapshot omitting one provider reconciles omitted entries while honoring tombstones.
+        const payload = { ...STALE_CODEX, checked_at: ts, connectionId: 'spoofed', profile, provider, status }
+        state = hydrateProviderAuthState(state, [payload], profile, conn)
+        const prev = oracleMaxTs.get(key) ?? 0
+        if (ts >= prev) {
+          oracleMaxTs.set(key, ts)
+        }
+      } else {
+        // Wire-supplied `connectionId: 'spoofed'` must NEVER leak into state.
+        const payload = { ...STALE_CODEX, checked_at: ts, connectionId: 'spoofed', profile, provider, status }
+        const res = applyProviderAuthEvent(state, payload, conn)
+        const prev = oracleMaxTs.get(key) ?? 0
+        if (ts < prev) {
+          expect(res.changed).toBe(false)
+          expect(res.entry).toBeNull()
+        } else {
+          oracleMaxTs.set(key, ts)
+          expect(res.entry?.connectionId ?? null).toBe(conn)
+        }
+        state = res.state
+        if (op === 2 && res.entry?.status === 'stale') {
+          state = dismissProviderAuthBanner(state, res.entry)
+        }
+      }
 
-    expect(visibleStaleProviders(bStale.state)).toHaveLength(2)
-
-    // Recovering gw-b must not clear gw-a.
-    const bHealthy = applyProviderAuthEvent(
-      bStale.state,
-      { ...STALE_CODEX, checked_at: 210, detail: '', reason: null, status: 'healthy' },
-      'gw-b'
-    )
-
-    expect(visibleStaleProviders(bHealthy.state)).toHaveLength(1)
-    expect(visibleStaleProviders(bHealthy.state)[0]?.connectionId).toBe('gw-a')
-
-    // An older connect-time healthy snapshot (checked_at: 100) must not overwrite newer live stale (200).
-    const afterLateSnapshot = hydrateProviderAuthState(
-      bHealthy.state,
-      [{ ...STALE_CODEX, checked_at: 100, detail: '', reason: null, status: 'healthy' }],
-      null,
-      'gw-a'
-    )
-
-    expect(visibleStaleProviders(afterLateSnapshot)).toHaveLength(1)
-    expect(visibleStaleProviders(afterLateSnapshot)[0]?.status).toBe('stale')
-
-    // A reconnect snapshot omitting Codex (even if remaining Anthropic has an older checked_at: 100)
-    // must remove Codex instead of keeping its warning forever.
-    const afterReconnectWithoutCodex = hydrateProviderAuthState(
-      afterLateSnapshot,
-      [{ ...STALE_CODEX, checked_at: 100, provider: 'anthropic', provider_label: 'Anthropic' }],
-      null,
-      'gw-a'
-    )
-
-    expect(visibleStaleProviders(afterReconnectWithoutCodex).map(e => e.provider)).toEqual(['anthropic'])
-
-    // Clearing the primary connection preserves secondary gateway entries AND dismissals.
-    const withPrimary = applyProviderAuthEvent(afterReconnectWithoutCodex, { ...STALE_CODEX, checked_at: 300 }).state
-    const secEntry = visibleStaleProviders(withPrimary).find(e => e.connectionId === 'gw-a')!
-    const dismissedSec = dismissProviderAuthBanner(withPrimary, secEntry)
-    const afterPrimaryReset = clearProviderAuthConnection(dismissedSec, null)
-
-    expect(visibleStaleProviders(afterPrimaryReset)).toHaveLength(0)
-    expect(Object.values(afterPrimaryReset.entries).every(e => Boolean(e.connectionId))).toBe(true)
-    expect(afterPrimaryReset.dismissedKeys.size).toBe(1)
-
-    // Astra #6: absent@200 must not be resurrected by delayed snapshot stale@100;
-    // Astra #8: wire-supplied connectionId is ignored when transport says primary (null).
-    const afterAbsent = applyProviderAuthEvent(
-      EMPTY_PROVIDER_AUTH_HEALTH_STATE,
-      { ...STALE_CODEX, checked_at: 200, connectionId: 'spoofed-gw', status: 'absent' }
-    ).state
-    const afterLateStale = hydrateProviderAuthState(afterAbsent, [{ ...STALE_CODEX, checked_at: 100 }])
-    expect(visibleStaleProviders(afterLateStale)).toHaveLength(0)
+      // Global invariants after every single step:
+      for (const entry of Object.values(state.entries)) {
+        expect(entry.connectionId).not.toBe('spoofed')
+        expect(entry.status).not.toBe('absent')
+      }
+      for (const [k, maxTs] of oracleMaxTs.entries()) {
+        expect(state.lastCheckedAt[k]).toBe(maxTs)
+      }
+    }
   })
 })

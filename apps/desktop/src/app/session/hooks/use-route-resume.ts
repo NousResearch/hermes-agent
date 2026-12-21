@@ -149,6 +149,7 @@ function reconcileResumeVisit(
   locationPathname: string,
   handledSequence: number,
   ownerChangedOnSamePath: boolean,
+  routeOwner: SessionProfileRoute | null,
   routedSessionId: string | null,
   selectedStoredSessionId: string | null,
   runtimes: Map<string, string>,
@@ -165,9 +166,11 @@ function reconcileResumeVisit(
   // or a same-runtime compression that advances the URL.
   if (pathnameChanged && !alreadyActive && (routedSessionId || isNewChatRoute(locationPathname))) {
     expireResumeVisit(handledSequence)
+  } else if (alreadyActive && routedSessionId) {
+    rememberResumeRuntime(routedSessionId, cachedRuntime, routeOwner)
   }
 
-  return { alreadyActive, cachedRuntime }
+  return { alreadyActive, activeRuntime: alreadyActive ? cachedRuntime : undefined }
 }
 
 function isPendingResumeRequest(
@@ -519,11 +522,12 @@ export function useRouteResume({
       return
     }
 
-    const { alreadyActive, cachedRuntime } = reconcileResumeVisit(
+    const { alreadyActive, activeRuntime } = reconcileResumeVisit(
       pathnameChanged,
       locationPathname,
       handledResumeRequestRef.current,
       ownerChangedOnSamePath,
+      currentRouteOwner,
       routedSessionId,
       selectedStoredSessionIdRef.current,
       runtimeIdByStoredSessionIdRef.current,
@@ -587,7 +591,7 @@ export function useRouteResume({
       if ((gatewayBecameOpen || explicitlyRequested || !alreadyActive) && shouldResume && !creatingSessionRef.current) {
         if (explicitlyRequested && sessionResumeRequest) {
           handledResumeRequestRef.current = sessionResumeRequest.sequence
-          beginResumeVisit(sessionResumeRequest)
+          beginResumeVisit(sessionResumeRequest, activeRuntime)
         }
 
         // The window's FIRST resume re-attaches the pre-reload route rather
@@ -603,8 +607,6 @@ export function useRouteResume({
 
         dispatchRouteResume(resumeSession, routedSessionId, sessionResumeRequest, currentRouteOwner, explicitlyRequested)
       }
-
-      rememberResumeRuntime(routedSessionId, cachedRuntime, alreadyActive)
 
       return
     }

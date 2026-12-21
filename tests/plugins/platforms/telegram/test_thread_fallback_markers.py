@@ -217,3 +217,57 @@ async def test_album_chunk_thread_fallback_reports_marker():
     assert "thread_id" not in metadata
     assert [call.get("message_thread_id") for call in adapter.bot_calls] == [631677, None]
     assert adapter.pruned == [("167384518", "631677")]
+
+
+@pytest.mark.asyncio
+async def test_album_chunk_dm_topic_inner_ladder_clears_dead_thread_for_next_chunk():
+    """The live adapter's own DM-topic ladder reports thread_fallback and retries at the chat root.
+    ``_send_chunk`` must return metadata without the dead route so later chunks and per-photo sends
+    go straight to the root instead of replaying the same retries."""
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+    from plugins.platforms.telegram.telegram_album import _send_chunk
+
+    class _Bot:
+        def __init__(self):
+            self.calls = []
+
+        async def send_media_group(self, **kwargs):
+            self.calls.append(kwargs)
+            if kwargs.get("reply_to_message_id"):
+                raise _BadRequest("Bad Request: message to be replied not found")
+            if kwargs.get("message_thread_id") or kwargs.get("direct_messages_topic_id"):
+                raise _BadRequest("Bad Request: message thread not found")
+            return [SimpleNamespace(message_id=1)]
+
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="fake-token"))
+    bot = adapter._bot = _Bot()
+    metadata = {
+        "thread_id": "20197",
+        "direct_messages_topic_id": "20197",
+        "telegram_dm_topic_reply_fallback": True,
+        "telegram_reply_to_message_id": "462",
+    }
+
+    returned = await _send_chunk(adapter, "167384518", [], [], dict(metadata))
+
+    assert isinstance(returned, dict)
+    assert returned["thread_fallback"] is True
+    assert returned["requested_thread_id"] == 20197
+    assert "thread_id" not in returned and "message_thread_id" not in returned
+    assert "direct_messages_topic_id" not in returned
+    assert "telegram_reply_to_message_id" not in returned
+    # anchor dropped, same-thread flake retried once, then the chat root
+    assert [(call.get("message_thread_id"), call.get("reply_to_message_id")) for call in bot.calls] == [
+        (20197, 462), (20197, None), (20197, None), (None, None)]
+
+    bot.calls.clear()
+    returned_again = await _send_chunk(adapter, "167384518", [], [], returned)
+
+    assert isinstance(returned_again, dict)
+    # The next chunk lands at the chat root on its first call: no dead thread, native topic or anchor.
+    assert len(bot.calls) == 1
+    assert bot.calls[0].get("message_thread_id") is None
+    assert bot.calls[0].get("direct_messages_topic_id") is None
+    assert bot.calls[0].get("reply_to_message_id") is None
+    assert returned_again["thread_fallback"] is True
+    assert returned_again["requested_thread_id"] == 20197

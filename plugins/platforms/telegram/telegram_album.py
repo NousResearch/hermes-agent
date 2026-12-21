@@ -41,7 +41,11 @@ def _stale_topic(adapter: Any, error: Exception, metadata: Optional[dict]) -> bo
 
 
 def _without_thread(metadata: Optional[dict]) -> dict:
-    return {k: v for k, v in (metadata or {}).items() if k not in ("thread_id", "message_thread_id")}
+    """Metadata without the dead topic route: its thread id, native DM-topic id and the reply
+    anchor pointing into it (``dead_topic_retry_kwargs`` drops the same keys from a retried send)."""
+    dead = ("thread_id", "message_thread_id", "direct_messages_topic_id",
+            "telegram_direct_messages_topic_id", "telegram_reply_to_message_id")
+    return {k: v for k, v in (metadata or {}).items() if k not in dead}
 
 
 def _local_path(url: str) -> Optional[str]:
@@ -190,7 +194,7 @@ async def _send_chunk(adapter: Any, chat_id: str, media: list, opened: list, met
         reset()
         await send(metadata)
     if thread_fallback:
-        metadata = {**(metadata or {}), "thread_fallback": True,
+        metadata = {**_without_thread(metadata), "thread_fallback": True,
                     "requested_thread_id": thread_fallback.get("requested_thread_id")}
     return metadata
 

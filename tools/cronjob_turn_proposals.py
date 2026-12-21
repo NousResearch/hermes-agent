@@ -115,6 +115,8 @@ def _save(proposal: _Proposal) -> Optional[str]:
 
 
 _GRANTED = "granted"
+# Key on a proposal's shown record (never saved: keep_shown_run copies named keys only).
+SCRIPTS_SEEN = "_scripts_seen"
 
 
 def _ask(proposals: list[_Proposal]) -> tuple[set[int], str]:
@@ -122,6 +124,8 @@ def _ask(proposals: list[_Proposal]) -> tuple[set[int], str]:
     from tools import cronjob_consent as consent  # health: allow PLC0415 -- consent imports this module
     request = consent.turn_user_request()
     jobs = [p.job for p in proposals]
+    for job in jobs:  # the code each row shows, by content, for the save to check against
+        job[SCRIPTS_SEEN] = consent.scripts_seen(job)
     if len(jobs) == 1:
         description = f"Schedule {consent._summary(jobs[0])}\n{consent._why(request)}"
     else:

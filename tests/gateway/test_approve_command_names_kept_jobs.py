@@ -133,3 +133,28 @@ def test_an_app_selection_is_checked_and_settled_on_the_same_card(monkeypatch):
     monkeypatch.setattr(gate, "resolve_gateway_approval", lambda *a, **k: seen.append(k.get("request_id")) or real(*a, **k))
     assert resolve_checked(gate, key, "once", include=[2]) == 1  # no request id: the oldest, pinned by its id
     assert seen == ["r1"] and first.include == [2] and second.result is None
+
+
+@pytest.mark.parametrize("typed", ["/approve none", "/approve one", "/approve first", "/approve 1 and 2"])
+def test_a_word_that_is_no_choice_selects_no_job_on_a_batched_card(monkeypatch, typed):
+    """Review of e1e6ee1f: ``/approve none`` and ``/approve one`` kept every job. On a batched job card the
+    grammar is closed: a word that is neither a choice, ``all`` nor job numbers answers nothing."""
+    runner, entry = _job_card(monkeypatch)
+    reply = asyncio.run(runner._handle_approve_command(_event(ADMIN, typed)))
+    assert entry.result is None and "nothing was answered" in reply, reply
+
+
+@pytest.mark.parametrize("typed, include", [("/approve", None), ("/approve session", None), ("/approve 2", [2])])
+def test_bare_and_valid_approvals_of_a_batched_card_still_answer(monkeypatch, typed, include):
+    runner, entry = _job_card(monkeypatch)
+    asyncio.run(runner._handle_approve_command(_event(ADMIN, typed)))
+    assert entry.result in {"once", "session"} and entry.include == include
+
+
+def test_a_command_approval_keeps_its_open_grammar(monkeypatch):
+    """Unrelated approval types are unchanged: ``/approve please`` on a command card still approves it."""
+    runner, entry = _job_card(monkeypatch)
+    entry.data.pop("jobs")
+    entry.data["kind"] = "command"
+    asyncio.run(runner._handle_approve_command(_event(ADMIN, "/approve please")))
+    assert entry.result == "once"

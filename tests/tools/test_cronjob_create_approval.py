@@ -873,13 +873,71 @@ def test_a_jitter_delay_is_on_the_card_and_an_edit_to_it_asks(cron_store, monkey
     from tools.cronjob_consent import approval_when
     shown = approval_when({"schedule": {"kind": "cron"}, "schedule_display": "0 9 * * *", "jitter_seconds": 3600})
     assert "each run starts up to 1h late" in shown
-    for seconds, text in ((119, "2m"), (60, "1m"), (59, "59s"), (3601, "1h 1m"), (7200, "2h")):
+    for seconds, text in ((119, "1m 59s"), (61, "1m 1s"), (60, "1m"), (59, "59s"), (3601, "1h 1s"), (7200, "2h")):
         late = approval_when({"schedule": {"kind": "cron"}, "schedule_display": "0 9 * * *", "jitter_seconds": seconds})
         assert f"up to {text} late" in late, (seconds, late)
     job = _existing_job(cron_store)
     asked = _asking(monkeypatch, "deny")
     registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "jitter_seconds": 1800})
     assert len(asked) == 1 and "start delay" in asked[0][1] and "up to 30m late" in asked[0][1], asked
+
+
+def test_a_jitter_edit_that_renders_alike_still_asks(cron_store, monkeypatch):
+    """Review of e1e6ee1f: 61 s -> 119 s both read "up to 2m", so the edit saved with no card. The exact saved
+    values are compared, and non-whole minutes show their seconds."""
+    job = cron_store.update_job(_existing_job(cron_store)["id"], {"jitter_seconds": 61})
+    asked = _asking(monkeypatch, "deny")
+    registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "jitter_seconds": 119})
+    assert len(asked) == 1 and "1m 1s" in asked[0][1] and "1m 59s" in asked[0][1], asked
+    assert cron_store.get_job(job["id"])["jitter_seconds"] == 61
+
+
+def _replacing(monkeypatch, path, code, answer="once"):
+    """A card answered after the script file it showed was replaced."""
+    asked = []
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+
+    def callback(command, description, *, kind="command", **_):
+        asked.append(description)
+        path.write_text(code, encoding="utf-8")
+        return answer
+    terminal_tool.set_approval_callback(callback)
+    return asked
+
+
+def _script(code="print(1)\n"):
+    from hermes_constants import get_hermes_home
+    (get_hermes_home() / "scripts").mkdir(parents=True, exist_ok=True)
+    path = get_hermes_home() / "scripts" / "check.py"
+    path.write_text(code, encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("field", ["script", "monitor_script"])
+def test_a_script_replaced_while_its_edit_card_waits_is_not_saved(cron_store, monkeypatch, field):
+    """Review of e1e6ee1f: the card showed print(1), check.py became print(2), and save_edit compared two
+    re-renders of the same file, so the unseen code was saved. The content is captured when the card is drawn."""
+    job = _existing_job(cron_store)
+    asked = _replacing(monkeypatch, _script(), "print(2)\n")
+    out = json.loads(registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], field: "check.py"}))
+    assert "print(1)" in asked[0] and out.get("success") is False and "changed after its card" in out["error"], out
+    assert not cron_store.get_job(job["id"]).get(field)
+
+
+def test_an_unchanged_script_edit_still_saves(cron_store, monkeypatch):
+    job = _existing_job(cron_store)
+    _asking(monkeypatch, "once")
+    _script()
+    out = json.loads(registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "script": "check.py"}))
+    assert out.get("success") is not False and cron_store.get_job(job["id"])["script"] == "check.py", out
+
+
+def test_a_script_replaced_while_its_create_card_waits_is_not_saved(cron_store, monkeypatch):
+    """The same for a create outside a turn (its own card): the job is not saved with code nobody saw."""
+    asked = _replacing(monkeypatch, _script(), "print(2)\n")
+    out = json.loads(registry.dispatch("cronjob_manage", {**_CREATE, "script": "check.py"}))
+    assert asked and "print(1)" in asked[0], asked
+    assert out.get("success") is False and cron_store.load_jobs() == [], out
 
 
 def test_a_huge_run_count_renders_without_walking_every_run():

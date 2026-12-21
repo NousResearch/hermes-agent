@@ -234,3 +234,47 @@ def test_a_text_undo_tells_the_chat_that_saved_the_job(chat, monkeypatch):
     assert jobs.load_jobs() == []
     assert pop_session_notes("sess-proposals") == (
         '[Schedule] The user removed "Call the bank" with Undo; it is no longer scheduled.')
+
+
+def test_a_script_replaced_while_the_turn_end_card_waits_is_not_saved(chat, monkeypatch):
+    """Review of e1e6ee1f, turn-end path: the card's code is captured when the card is drawn, and the replay
+    refuses a job whose script changed since; the note says it was not saved."""
+    import json as _json
+    from hermes_constants import get_hermes_home
+    from tools import terminal_tool
+    from tools import cronjob_turn_proposals as turn
+    from tools.registry import registry
+    agent, _cards, jobs = chat
+    (get_hermes_home() / "scripts").mkdir(parents=True, exist_ok=True)
+    path = get_hermes_home() / "scripts" / "check.py"
+    path.write_text("print(1)\n", encoding="utf-8")
+    shown = []
+
+    def swap(command, description, **_):
+        shown.append(description)
+        path.write_text("print(2)\n", encoding="utf-8")
+        return "once"
+    terminal_tool.set_approval_callback(swap)
+    with turn.turn_job_proposals(agent) as proposals:
+        result = _json.loads(registry.dispatch("cronjob_manage", {
+            "action": "create", "name": "Check", "schedule": "every day at 9am", "prompt": "Check.",
+            "script": "check.py"}))
+        # A job that runs a script is asked on its own card at once (scripts are always shown): either way
+        # the code is captured when its card is drawn and re-checked before the save.
+        proposals.result = {"completed": True}
+    assert shown and "print(1)" in shown[0]
+    assert jobs.load_jobs() == [] and (result.get("proposed") or "changed after its card" in result["error"]), result
+
+
+def test_a_turn_end_replay_refuses_a_job_whose_script_changed_since_its_card(cron_store_and_consent=None):
+    """The turn-end replay's own check, direct: the shown record carries the code by content."""
+    from tools import cronjob_consent as consent
+    from tools import cronjob_turn_proposals as turn
+    job = {"name": "x", "script": "/nonexistent/check.py"}
+    shown = {**job, turn.SCRIPTS_SEEN: (("script", "/nonexistent/check.py", "0" * 64),)}
+    token = turn._replaying.set(shown)
+    try:
+        with __import__("pytest").raises(consent.ScheduleDeclined):
+            consent.NewJobConsent({})(dict(job))
+    finally:
+        turn._replaying.reset(token)

@@ -202,15 +202,19 @@ def _all_job_cards(cards: list) -> bool:
 _JOB_NUMBERS = re.compile(r"\d+(?:,\d+)*,?")
 
 
-def _job_selection(args: list[str]) -> Optional[list[int]] | str:
+def _job_selection(args: list[str], *, closed: bool = False) -> Optional[list[int]] | str:
     """The 1-based jobs ``/approve 1,3`` / ``/approve 1 3`` keeps, None when it names none, or the first
-    malformed argument (``1-2``, ``-1``, ``1,x``): that selects nothing, never "every job"."""
+    argument that is not readable (``1-2``, ``-1``, ``1,x``): that selects nothing, never "every job".
+
+    ``closed`` (a batched job card is waiting): the grammar is closed, so every argument must be a known
+    choice word, ``all`` or job numbers; ``/approve none`` or ``/approve one`` answers nothing rather
+    than keeping every job. Other approvals keep their open grammar (unknown words are ignored)."""
     numbers = []
     for arg in args:
         if arg in _APPROVE_CHOICE_BY_ARG or arg == "all":
             continue
         if not _JOB_NUMBERS.fullmatch(arg):
-            if re.search(r"[\d,-]", arg):  # meant as job numbers, but not readable as them
+            if closed or re.search(r"[\d,-]", arg):  # meant as a selection, but not readable as one
                 return arg
             continue
         numbers += [int(n) for n in arg.split(",") if n]
@@ -1562,7 +1566,7 @@ class GatewaySlashCommandsMixin(
         # ``/approve 1,3`` (or ``1 3``) keeps only those jobs of a batched schedule card; without numbers
         # the card keeps every job, and the reply names them (a Desktop viewer may have unticked some).
         cards = pending_gateway_approvals(session_key, request_ids)
-        include = _job_selection(args)
+        include = _job_selection(args, closed=any(card.get("jobs") for card in cards))
         if isinstance(include, str) or (include is not None and "all" in args):  # nothing is answered
             return t("gateway.approve.no_such_jobs", numbers=include if isinstance(include, str) else " ".join(args))
         if include is not None:

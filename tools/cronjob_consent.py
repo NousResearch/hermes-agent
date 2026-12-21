@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import hashlib
 import logging
 from dataclasses import dataclass
 from datetime import datetime
@@ -83,9 +84,10 @@ def approval_jitter(job: dict[str, Any]) -> str:
     seconds = int(job.get("jitter_seconds") or 0)
     if seconds <= 0:
         return ""
-    minutes = -(-seconds // 60)  # rounded UP: an upper bound never understates the delay (119 s is "2m")
-    amount = (f"{seconds}s" if seconds < 60 else f"{minutes}m" if minutes < 60
-              else f"{minutes // 60}h" + (f" {minutes % 60}m" if minutes % 60 else ""))
+    # Exact, never rounded: 61 s and 119 s must read differently, or an edit between them shows no change.
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    amount = " ".join(f"{n}{unit}" for n, unit in ((hours, "h"), (minutes, "m"), (secs, "s")) if n)
     return f", each run starts up to {amount} late"
 
 
@@ -108,13 +110,37 @@ def approval_ends(job: dict[str, Any]) -> str:
     return f", {times} runs, last {_local(last)}" if last else f", {times} runs"
 
 
+def _script_path(script: str) -> Path:
+    path = Path(script).expanduser()
+    return path if path.is_absolute() else get_hermes_home() / "scripts" / path
+
+
+def scripts_seen(job: dict[str, Any]) -> tuple:
+    """Which code the job would run, by content: ``(key, path, sha256 or None)`` for its script and monitor
+    script. Taken when a card is rendered and taken again at save; a file replaced while the card waited
+    (``print(1)`` shown, ``print(2)`` saved) is a different job from the one approved."""
+    seen = []
+    for key in ("script", "monitor_script"):
+        if not job.get(key):
+            continue
+        try:
+            path = _script_path(job[key])
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        except (OSError, ValueError):
+            path, digest = job[key], None
+        seen.append((key, str(path), digest))
+    return tuple(seen)
+
+
+SCRIPT_CHANGED = ("A script this job runs was changed after its card was shown; nothing was saved. Offer it "
+                  "again so the user sees the code it would run now.")
+
+
 def _script_shown(job: dict[str, Any], key: str = "script") -> str:
     """The script a job runs, with its first lines when it can be read: a card never hides code."""
     script = job.get(key) or ""
     try:
-        path = Path(script).expanduser()
-        path = path if path.is_absolute() else get_hermes_home() / "scripts" / path
-        lines = path.read_text(encoding="utf-8-sig").splitlines()
+        lines = _script_path(script).read_text(encoding="utf-8-sig").splitlines()
     except (OSError, ValueError):
         return f"script {script}"
     body = "\n".join(lines[:40]) + (f"\n... ({len(lines) - 40} more lines)" if len(lines) > 40 else "")
@@ -362,6 +388,9 @@ def ask_card(*, action: str, name: str, description: str, display_target: str, k
         "denied": "The user declined this on the schedule card; nothing was saved. Tell them in one line "
                   "what you wanted to schedule, and do not retry it.",
         "timeout": "The user did not answer the schedule card in time; nothing was saved. Do not retry it.",
+        # Withdrawn before anyone answered (nobody in the chat could): not the user's refusal.
+        "cancelled": "Nobody could answer the schedule card (nobody is in this chat to approve it right now); nothing "
+                     "was saved. Do not retry it: say what you would schedule, and the user can ask for it.",
     }.get(result.get("outcome"), "The schedule card was not approved; nothing was saved. Do not retry it.")
     deny_reason = result.get("deny_reason")
     if deny_reason:  # ``/deny <reason>``: the user's own words, so the model can adapt instead of guessing
@@ -440,6 +469,9 @@ class NewJobConsent:
         # if it can now act outward (an MCP server took a read-only toolset's name meanwhile) it still asks.
         if (shown := turn_proposals.replaying()) is not None:
             turn_proposals.keep_shown_run(job, shown)
+            # The code its card showed, by content (taken when the turn-end card was drawn).
+            if scripts_seen(job) != shown.get(turn_proposals.SCRIPTS_SEEN, ()):
+                raise _declined(SCRIPT_CHANGED)
         outward = outward_reasons(job)
         request = turn_user_request()
         if outward:
@@ -459,12 +491,15 @@ class NewJobConsent:
         return self._proposal_card(job, request)
 
     def _own_card(self, job: dict[str, Any], request: Optional[str], outward: list[str]) -> None:
+        seen = scripts_seen(job)
         shown = ask_card(action="create", name=job["name"], once_only=True, pattern_key=_OUTWARD_KEY,
                          description=f"Schedule {_summary(job)}\n{_why(request)}\nAsks every time: {'; '.join(outward)}"
                                      f"{_answer_by(job.get('next_run_at'))}",
                          display_target=f"<cronjob_manage> (schedule \"{job['name']}\")")
         if shown is not None and _passed_while_waiting(job.get("next_run_at")):
             raise _stale()
+        if shown is not None and scripts_seen(job) != seen:
+            raise _declined(SCRIPT_CHANGED)
 
     def _proposal_card(self, job: dict[str, Any], request: Optional[str]) -> None:
         """A proposed job outside a turn (no turn-end card to join): its own card, now."""
@@ -473,11 +508,14 @@ class NewJobConsent:
             if gate.is_approved(gate.get_current_session_key(), CREATE_KEY):
                 self.notice = undo_line(job)
             return
+        seen = scripts_seen(job)
         result = ask_card(action="create", name=job["name"],
                           description=f"Schedule {_summary(job)}\n{_why(request)}{_answer_by(job.get('next_run_at'))}",
                           display_target=f"<cronjob_manage> (schedule \"{job['name']}\")")
         if result is not None and _passed_while_waiting(job.get("next_run_at")):
             raise _stale()
+        if result is not None and scripts_seen(job) != seen:
+            raise _declined(SCRIPT_CHANGED)
 
 
 # ---- edits --------------------------------------------------------------------------------------
@@ -531,11 +569,21 @@ EDIT_CARD_FIELDS = (
 )
 
 
+# Fields compared by their exact saved value as well as by how the card shows them: two values that
+# render alike (a rounding, a truncation) are still a change the user must see and approve.
+_EXACT_FIELDS = {"jitter_seconds": lambda j: int(j.get("jitter_seconds") or 0)}
+
+
+def _edit_changed(key: str, show, job: dict[str, Any], after: dict[str, Any]) -> bool:
+    exact = _EXACT_FIELDS.get(key)
+    return show(job) != show(after) or (exact is not None and exact(job) != exact(after))
+
+
 def _edit_fingerprint(job: dict[str, Any]) -> tuple:
     """What an edit card was built from and the user can change while it waits. Run bookkeeping
     (completed count, next run) is left out: a run that finishes meanwhile is kept."""
-    return (*(show(job) for _key, _label, show in EDIT_CARD_FIELDS), schedule_key(job.get("schedule")),
-            bool(job.get("enabled", True)))
+    return (*(show(job) for _key, _label, show in EDIT_CARD_FIELDS), *(f(job) for f in _EXACT_FIELDS.values()),
+            schedule_key(job.get("schedule")), bool(job.get("enabled", True)))
 
 
 def _ran_since(job: dict[str, Any], current: dict[str, Any]) -> bool:
@@ -546,7 +594,7 @@ def _ran_since(job: dict[str, Any], current: dict[str, Any]) -> bool:
 
 
 def save_edit(job: dict[str, Any], updates: dict[str, Any], *, asked: bool, apply=None,
-              shown_next_run: Optional[str] = None):
+              shown_next_run: Optional[str] = None, shown_scripts: Optional[tuple] = None):
     """Save an edit unless the job is gone or (``asked``) changed since it was read: ``(saved job, None)``
     or ``(None, why nothing was saved)``. ``apply(job_id)`` replaces ``update_job`` (resume). Caller
     holds the jobs lock.
@@ -560,6 +608,10 @@ def save_edit(job: dict[str, Any], updates: dict[str, Any], *, asked: bool, appl
     if asked and _edit_fingerprint(current) != _edit_fingerprint(job):
         return None, ("That job was changed while this card waited (paused, resumed or edited elsewhere); "
                       "nothing was saved. Look at the job again before offering the change.")
+    # The code the card showed, by content, against the code the saved job would run now: never two
+    # re-renders of the same (possibly replaced) file.
+    if shown_scripts is not None and scripts_seen(merged_edit(current, updates)) != shown_scripts:
+        return None, SCRIPT_CHANGED
     saved = apply(job["id"]) if apply else cron_jobs.update_job(job["id"], updates)
     if (saved is not None and shown_next_run and saved.get("next_run_at") != shown_next_run
             and not _passed_while_waiting(shown_next_run) and not _ran_since(job, current)
@@ -568,19 +620,21 @@ def save_edit(job: dict[str, Any], updates: dict[str, Any], *, asked: bool, appl
     return saved, None
 
 
-def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[str, Any]) -> Optional[str]:
+def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[str, Any]) -> tuple:
     """Show a model-initiated update (or resume) on a "Change this job?" card before it is saved: each
     changed field as old -> new, from the merged record that would be stored. Returns the next run the
-    card previewed (None when no card showed one), for ``save_edit`` to keep. Raises
+    card previewed (None when no card showed one) and the scripts it showed (``scripts_seen``; None with no
+    card), for ``save_edit`` to keep and re-check. Raises
     ``ScheduleDeclined`` when the user does not approve, or when a one-shot's new time passed while the
     card waited (a decline, never an error after consent)."""
     changes = [f"{label}: {show(job) or '(none)'} -> {show(after) or '(none)'}"
-               for _key, label, show in EDIT_CARD_FIELDS if show(job) != show(after)]
+               for key, label, show in EDIT_CARD_FIELDS if _edit_changed(key, show, job, after)]
     done = (job.get("repeat") or {}).get("completed") or 0
     if "repeat" in updates and done:  # "runs: 5 -> 2" with 3 done leaves none: say so
         changes.append(f"{done} runs already done")
     if not changes:
-        return None  # only fields the card does not list (name, response wrapper): nothing new to consent to
+        return None, None  # only fields the card does not list (name, response wrapper): nothing to consent to
+    seen = scripts_seen(after)  # read with the card: the code it shows is the code that may be saved
     previewed = after.get("next_run_at") if cron_jobs.effective_job_state(after) != "paused" else None
     if previewed:
         changes.append(f"next run {_local(previewed)}")
@@ -594,7 +648,9 @@ def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[s
     if shown is not None and moved_once and _passed_while_waiting(after.get("next_run_at")):
         raise _declined("The change card was answered after the new run time it showed had passed; nothing "
                         "was saved. Offer the change again with a later time if it is still wanted.")
-    return previewed if shown is not None else None
+    if shown is not None and scripts_seen(after) != seen:  # replaced while the card was being drawn
+        raise _declined(SCRIPT_CHANGED)
+    return (previewed, seen) if shown is not None else (None, None)
 
 
 def merged_edit(job: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:

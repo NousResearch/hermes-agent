@@ -18,7 +18,7 @@ import logging
 import time
 from typing import Any
 
-from gateway.turn_setup_io import DECISION_PROBE, run_compression_probe_io
+from gateway.turn_setup_io import DECISION_PROBE, read_hold_budget
 
 logger = logging.getLogger(__name__)
 
@@ -76,11 +76,11 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
                 break
         return task.done()
 
-    # The settings read can itself queue behind stalled compression-probe workers. Until it
+    # The configuration read has its own worker, independent of lock probes. Until it
     # returns, use the default hold limit and observe /stop during both waits.
     holding = False
     probe = asyncio.ensure_future(runner._session_has_compression_in_flight(session_key))
-    settings = asyncio.create_task(run_compression_probe_io(runner, runner._hygiene_turn_hold_budget))
+    settings = asyncio.create_task(read_hold_budget(runner))
     try:
         if await _ready(settings):
             budget = settings.result()

@@ -6,7 +6,7 @@ from contextvars import ContextVar, copy_context
 from functools import partial
 
 
-# Keep the four-worker compression budget split: a cancelled decision may still occupy
+# Keep the four lock readers split: a cancelled decision may still occupy
 # its physical thread, so fresh turns must have capacity that decisions cannot borrow.
 DECISION_PROBE = ContextVar("gateway_decision_probe", default=False)
 
@@ -14,6 +14,11 @@ DECISION_PROBE = ContextVar("gateway_decision_probe", default=False)
 def compression_pool(decision: bool) -> ThreadPoolExecutor:
     lane = "decision" if decision else "fresh"
     return ThreadPoolExecutor(max_workers=2, thread_name_prefix=f"hermes-gateway-compress-{lane}")
+
+
+def hold_budget_pool() -> ThreadPoolExecutor:
+    # The deadline must be readable even when both lock-reader lanes are wedged.
+    return ThreadPoolExecutor(max_workers=1, thread_name_prefix="hermes-gateway-hold-budget")
 
 
 class ExecutorShutdownError(RuntimeError):
@@ -32,19 +37,23 @@ def run_pool_io(pool, func, /, *args, **kwargs):
 
 
 async def run_setup_io(runner, func, /, *args, **kwargs):
-    get_pool = getattr(type(runner), "_get_turn_setup_executor", None)
-    if get_pool is None:
-        return await asyncio.to_thread(func, *args, **kwargs)
-    return await run_pool_io(get_pool(runner), func, *args, **kwargs)
+    return await _offload(runner, "_get_turn_setup_executor", func, args, kwargs)
+
+
+async def read_hold_budget(runner):
+    return await _offload(runner, "_get_hold_budget_executor", runner._hygiene_turn_hold_budget, (), {})
 
 
 async def run_compression_probe_io(runner, func, /, *args, **kwargs):
-    """Compression lock and hold-budget reads: their own bounded pool, so reads abandoned by a
-    decision timeout keep only compression workers and never queue unrelated turn setup."""
-    get_pool = getattr(type(runner), "_get_compression_probe_executor", None)
+    return await _offload(runner, "_get_compression_probe_executor", func, args, kwargs,
+                          decision=DECISION_PROBE.get())
+
+
+async def _offload(runner, getter, func, args, kwargs, **pool_options):
+    get_pool = getattr(type(runner), getter, None)
     if get_pool is None:
         return await asyncio.to_thread(func, *args, **kwargs)
-    return await run_pool_io(get_pool(runner, decision=DECISION_PROBE.get()), func, *args, **kwargs)
+    return await run_pool_io(get_pool(runner, **pool_options), func, *args, **kwargs)
 
 
 async def run_store_setup(runner, operation, /, *args, **kwargs):

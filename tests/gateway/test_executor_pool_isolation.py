@@ -244,8 +244,8 @@ def test_compression_probe_io_preserves_context_on_its_own_pool():
         runner._shutdown_executor()
 
 
-@pytest.mark.parametrize("decision", [False, True])
-def test_shutdown_drains_and_fences_the_compression_probe_pool(decision):
+@pytest.mark.parametrize("lane", ["fresh", "decision", "budget"])
+def test_shutdown_drains_and_fences_the_compression_probe_pool(lane):
     wedge = threading.Event()
     entered = threading.Event()
 
@@ -254,7 +254,12 @@ def test_shutdown_drains_and_fences_the_compression_probe_pool(decision):
         assert wedge.wait(60)
 
     runner = _runner()
-    probes = runner._get_compression_probe_executor(decision=decision)
+    def get_pool():
+        if lane == "budget":
+            return runner._get_hold_budget_executor()
+        return runner._get_compression_probe_executor(decision=lane == "decision")
+
+    probes = get_pool()
     probes.submit(wedged)
     assert entered.wait(5)
     try:
@@ -266,7 +271,7 @@ def test_shutdown_drains_and_fences_the_compression_probe_pool(decision):
     assert live == 1 and elapsed < 5
     assert probes._shutdown
     with pytest.raises(ExecutorShutdownError):
-        runner._get_compression_probe_executor(decision=decision)
+        get_pool()
     with pytest.raises(ExecutorShutdownError):
         asyncio.run(run_compression_probe_io(runner, lambda: None))
 

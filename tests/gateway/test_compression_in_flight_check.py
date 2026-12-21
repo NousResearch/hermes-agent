@@ -141,7 +141,7 @@ async def test_stop_during_stalled_budget_read_drops_turn():
     check = asyncio.create_task(asyncio.Event().wait())
     runner._session_has_compression_in_flight = lambda _: check
     try:
-        _park_pool(runner._get_compression_probe_executor(), release)
+        _park_pool(runner._get_hold_budget_executor(), release)
         assert await asyncio.wait_for(hold_for_inflight_compression(runner, "k", 1), 2) is False
         assert check.cancelled()
     finally:
@@ -160,11 +160,41 @@ async def test_stalled_budget_read_still_honours_default_hold_deadline():
     check = asyncio.create_task(asyncio.Event().wait())
     runner._session_has_compression_in_flight = lambda _: check
     try:
-        _park_pool(runner._get_compression_probe_executor(), release)
+        _park_pool(runner._get_hold_budget_executor(), release)
         assert await asyncio.wait_for(hold_for_inflight_compression(runner, "k", 1), 2) is True
         assert check.cancelled()
     finally:
         release.set()
+        runner._shutdown_executor(drain_timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_stalled_fresh_probes_cannot_shorten_configured_hold():
+    from gateway.run_compression_hold import hold_for_inflight_compression
+
+    runner = _make_runner()
+    release = threading.Event()
+    configured = threading.Event()
+    runner._hygiene_default_settings = lambda: SimpleNamespace(max_turn_hold_seconds=0.5)
+
+    def budget():
+        configured.set()
+        return 30.0
+
+    runner._hygiene_turn_hold_budget = budget
+    generation = runner._begin_session_run_generation("k")
+    _park_pool(runner._get_compression_probe_executor(), release)
+    turn = asyncio.create_task(hold_for_inflight_compression(runner, "k", generation))
+    try:
+        done, _ = await asyncio.wait({turn}, timeout=1.0)  # past the fallback but inside the configured hold
+        assert not done, "fresh turn started before the configured hold elapsed"
+        assert configured.is_set()
+        runner._begin_session_run_generation("k")
+        assert await asyncio.wait_for(turn, 2) is False
+    finally:
+        release.set()
+        turn.cancel()
+        await asyncio.gather(turn, return_exceptions=True)
         runner._shutdown_executor(drain_timeout=5)
 
 

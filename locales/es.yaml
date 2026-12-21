@@ -8,6 +8,16 @@ approval:
   prompt_smart_deny: "      Opción [o/D]: "
   smart_deny_once_inputs: "o,once,vez"
   smart_deny_deny_inputs: "d,deny,denegar,no"
+  why:
+    manual: "Se pregunta porque las aprobaciones están en Manual y ninguna aprobación guardada para este chat o perfil lo cubre. Una aprobación de sesión solo cubre el chat donde se dio."
+    smart_escalated: "Se pregunta porque la revisión inteligente no pudo aprobarlo por sí sola y ninguna aprobación guardada para este chat o perfil lo cubre. Una aprobación de sesión solo cubre el chat donde se dio."
+    smart_denied: "Se pregunta porque la revisión inteligente lo consideró arriesgado, así que solo se ofrece una respuesta única."
+    one_run: "Se pregunta porque este tipo de comando se aprueba una ejecución cada vez, así que las aprobaciones guardadas nunca lo cubren."
+    partial: "Una aprobación guardada ya cubre {covered}, pero no {pending}."
+    near_rule: "La regla guardada `{rule}` de este perfil no coincide con este comando exacto."
+    chained: "La regla guardada `{rule}` de este perfil no puede coincidir: las reglas de comandos guardadas nunca se aplican a comandos unidos con operadores de shell."
+    scope_session: "aprobación de sesión, solo este chat"
+    scope_permanent: "aprobación Siempre, este perfil"
   timeout: "      ⏱ Sin respuesta en {waited} — el comando no se ejecutó. Pide de nuevo para reintentar, o sube el límite: hermes config set approvals.timeout {suggested}"
   allowed_once: "      ✓ Permitido una vez"
   allowed_session: "      ✓ Permitido en esta sesión"
@@ -29,6 +39,7 @@ approval:
     notify_failed: "No se pudo entregar la solicitud de aprobación: el {noun} no se ejecutó."
     cancelled: "La solicitud de aprobación se retiró o nunca te llegó: el {noun} no se ejecutó."
     blocked: "Este {noun} no está permitido en una sesión sin supervisión: no se ejecutó."
+    preapproved: "Este chat solo ejecuta acciones aprobadas de antemano: se omitió el {noun}."
     default: "Este {noun} no se ejecutó."
   noun:
     command: "comando"
@@ -591,6 +602,8 @@ gateway:
     no_data: "No hay datos de uso disponibles para esta sesión."
     unknown_subcommand: "Subcomando /usage desconocido: `{args}`. Prueba `/usage` o `/usage reset [--force]`."
     reset_wrong_provider: "Los reinicios de límite acumulados solo están disponibles con el proveedor openai-codex. Cambia primero con `/model`."
+    private_only: "🔒 El uso de la cuenta (plan, gasto y reinicios) solo se muestra al propietario en un chat privado. Envíame {command} en un mensaje directo para verlo."
+    account_unknown: "📈 Uso de la cuenta: desconocido ({provider} no informó el plan, el gasto ni los reinicios)."
   credits:
     not_logged_in: "No has iniciado sesión en Nous Portal. Inicia sesión para ver tu saldo de créditos y recargar."
   verbose:
@@ -666,6 +679,9 @@ gateway:
     deadline: "Si no respondes en {window}, NO se ejecutará."
     not_requester: "Solo {requester} puede responder a esta aprobación."
     not_requester_admins_only: "Solo un administrador o un aprobador de la lista puede responder a esta aprobación."
+    audience_requester: "Pueden responder: {requester}, un aprobador de la lista o un administrador."
+    audience_listed: "Pueden responder: un aprobador de la lista o un administrador."
+    audience_reviewer: "Pueden aprobar: un aprobador de la lista o un administrador. Cualquiera aquí puede denegar."
     text_choice_once: "Responde `{prefix}approve` para ejecutarlo una vez"
     text_choice_session: "`{prefix}approve session` para permitir este patrón durante el resto de la sesión"
     text_choice_always: "`{prefix}approve always` para permitirlo de forma permanente"

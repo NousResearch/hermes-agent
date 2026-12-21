@@ -238,8 +238,8 @@ function ComposerAboveStrip({
 }) {
   return (
     <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')} data-slot="composer-above">
-      {connection?.notice && (
-        <ComposerConnectionNotice machine={connection.connectionName} message={connection.notice} onRetry={connection.retry} />
+      {connection?.banner && (
+        <ComposerConnectionNotice machine={connection.connectionName} message={connection.banner} onRetry={connection.retry} />
       )}
       <SendTargetHint />
       <ActionBadges sessionId={statusSessionId} />

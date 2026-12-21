@@ -25,6 +25,7 @@ from agent.cache_bounds import publish_lru
 from agent.agent_init_session import agent_interface
 from agent.voice_turn_route import spoken_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
+from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import convert_scratchpad_to_think
@@ -2006,10 +2007,12 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
     except Exception as _mw_err:
         logger.debug("tool_request middleware error: %s", _mw_err)
     block_message: Optional[str] = None
+    approved: Optional[ApprovalSnapshot] = None  # frozen at the gate: execution middleware runs after it
     if not pre_tool_block_checked:
-        block_message, function_args = _pre_tool_block_message(
-            agent, function_name, function_args, effective_task_id, tool_call_id, _tool_middleware_trace
-        )
+        with approvals_checked() as effects_seen:
+            block_message, function_args = _pre_tool_block_message(
+                agent, function_name, function_args, effective_task_id, tool_call_id, _tool_middleware_trace)
+        approved = ApprovalSnapshot.of(function_name, function_args, effects_seen)
     if block_message is not None:
         result = json.dumps({"error": block_message}, ensure_ascii=False)
         emit_terminal_post_tool_call(
@@ -2042,12 +2045,11 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
             )
     else:
         def _execute(next_args: dict) -> Any:
-            dispatch_kwargs = dict(
+            dispatch_kwargs: dict[str, Any] = dict(
                 tool_call_id=tool_call_id, session_id=agent.session_id or "", conversation_id=hook_ids["conversation_id"],
-                turn_id=getattr(agent, "_current_turn_id", "") or "",
-                api_request_id=getattr(agent, "_current_api_request_id", "") or "",
+                turn_id=getattr(agent, "_current_turn_id", "") or "", api_request_id=getattr(agent, "_current_api_request_id", "") or "",
                 enabled_tools=list(agent.valid_tool_names) if agent.valid_tool_names else None,
-                skip_pre_tool_call_hook=True, skip_tool_request_middleware=True,
+                skip_pre_tool_call_hook=True, skip_tool_request_middleware=True, tool_policy_checked=bool(pre_tool_block_checked),
                 enabled_toolsets=getattr(agent, "enabled_toolsets", None),
                 disabled_toolsets=getattr(agent, "disabled_toolsets", None),
                 tool_request_middleware_trace=list(_tool_middleware_trace),
@@ -2056,14 +2058,12 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
                 dispatch_kwargs["skip_tool_execution_middleware"] = True
             from tools import calls as call_path
             return call_path.handle_function_call(function_name, next_args, effective_task_id, **dispatch_kwargs)
-    if skip_tool_execution_middleware:
-        return _execute(function_args)
     from hermes_cli.middleware import run_tool_execution_middleware
-    return run_tool_execution_middleware(
-        function_name, function_args,
-        lambda next_args: _execute(next_args if isinstance(next_args, dict) else function_args),
-        original_args=function_args, **hook_ids,
-    )
+    with enforcing(approved):
+        if skip_tool_execution_middleware:
+            return _execute(function_args)
+        return run_tool_execution_middleware(function_name, function_args, lambda next_args: _execute(
+            next_args if isinstance(next_args, dict) else function_args), original_args=function_args, **hook_ids)
 
 
 def repair_tool_call(agent, tool_name: str) -> str | None:

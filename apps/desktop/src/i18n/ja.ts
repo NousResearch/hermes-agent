@@ -1347,6 +1347,7 @@ export const jaOverrides = {
         'リモートホストに Hermes がインストールされていません。リモートでインストールする（curl -fsSL https://hermes-agent.nousresearch.com/install.sh | sh）か、Hermes パスを設定してください。',
       sshErrPlatform:
         'サポートされていないリモートプラットフォームです。Hermes Desktop の SSH モードは Linux、macOS、Windows のリモートホストに対応しています。',
+      sshRetryPaused: (seconds: number) => `再試行を ${seconds} 秒間停止しています。`,
       sshErrTimeout: 'SSH 接続がタイムアウトしました。ホストが到達不能、またはスリープ中の可能性があります。',
       sshErrUpdateRequired: 'Desktop SSH で接続する前に、リモートホストの Hermes を更新してください。',
       sshErrInteractiveAuth:
@@ -3771,6 +3772,7 @@ export const jaOverrides = {
     hideStripTab: title => `${title} を隠す`,
     lastTabKeptTitle: '最後のタブは残ります',
     resizePanes: 'ペインのサイズを変更',
+    closePane: 'タブを残してペインを閉じる',
     lastTabKeptBody:
       'このゾーンには少なくとも 1 つの表示タブが必要です。先に別のタブを表示するか、サイドバー全体を折りたたんでください。',
     toggleStripTab: title => `${title} タブを切り替え`,

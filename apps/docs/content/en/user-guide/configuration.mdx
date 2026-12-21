@@ -2792,7 +2792,10 @@ Signal is listed as a valid platform key because the setting can be saved per pl
 ```yaml
 privacy:
   redact_pii: false  # Strip PII from LLM context (gateway only)
+  private_account_usage: false  # /usage and /billing account detail only in the owner's private chat (gateway only)
 ```
+
+When `private_account_usage` is `true`, the gateway's `/usage` shows account detail (provider plan and limits, Nous credits and plan, reset times) only in a one-to-one chat with the bot's owner. The owner is any allowed user, or an admin when [slash-command access](./messaging/index.md) is restricted. In a group, channel, thread or broadcast chat, or a DM from a non-admin, `/usage` still shows this session's token stats but fetches no account data and invites the user to send `/usage` in a direct message; `/usage reset` is refused there. `/billing` (bare, `topup`, `upgrade`) and `/topup` follow the same rule: outside the owner's private chat they fetch no balance or plan and point to a direct message instead. In the owner's private chat, a provider that reports no account data is shown as `unknown` rather than left out. The default (`false`) keeps the previous behaviour: account detail in every chat. The CLI and TUI `/usage` are unaffected, and Desktop chats count as private.
 
 When `redact_pii` is `true`, the gateway redacts personally identifiable information from the system prompt before sending it to the LLM on supported platforms:
 
@@ -3599,12 +3602,15 @@ The gateway can serve the [Desktop workspace in a browser](./desktop.md#use-the-
 ```yaml
 webapp:
   enabled: false     # true: the gateway serves the Webapp (set automatically by `hermes webapp`)
+  isolate_listener: false  # Linux, fixed 127.0.0.1 port only
   host: 127.0.0.1    # 127.0.0.1, ::1, localhost, 0.0.0.0, ::, or one IP of this machine (remote binds require sign-in)
   port: 9120         # fixed port so browser URLs stay stable across gateway restarts
   public_url: ""     # external https:// URL served by a reverse proxy or tunnel (always requires sign-in)
 ```
 
 - `enabled` — turns the Webapp listener on or off. `hermes webapp` sets this to `true` automatically; manual edits take effect after `hermes gateway restart`.
+- `isolate_listener` — on Linux with `host: 127.0.0.1` and a fixed port, let a separate process accept new connections. Enable it and restart the gateway once when idle. After that, `hermes gateway restart --listener-only` replaces just that process. Open connections, turns and jobs stay with the same gateway. Only the live listener holds the listening socket; if it dies, new connections are refused until the gateway starts a replacement and rebinds the port. This does not reload the gateway code or protect against losing the gateway itself.
+  - A normal source update waits for a detected isolated gateway to finish its work. If the pause is not confirmed or the wait expires, the update stops before moving the checkout. Retry when idle. `--force` can interrupt work and `--no-gateway-restart` bypasses the pause.
 - `host` — controls which network interface the gateway binds:
   - **Loopback (`127.0.0.1`, `::1`, or `localhost`):** reachable only from this machine. No sign-in provider is needed unless `public_url` is set.
   - **All interfaces (`0.0.0.0` or `::`):** reachable from other machines and requires a [Webapp sign-in provider](./features/webapp-auth.md) (`hermes webapp register` or `hermes webapp password`). Without one, the gateway stays up for native clients only and `hermes webapp --status` explains why. Always use `0.0.0.0` inside Docker containers ([Docker → Running the Webapp](./docker.md#running-the-webapp)).

@@ -408,6 +408,30 @@ method("approval.respond", params=ApprovalRespondParams, result=ApprovalRespondR
        doc="Deliver the user's decision on a dangerous command (falls back to durable identity on a stale sid).")
 
 
+class ApprovalSaveRuleParams(SessionParams):
+    request_id: str
+
+
+class ApprovalSaveRuleStatus(WireEnum):
+    saved = "saved"
+    already_covered = "already_covered"
+    already_saved = "already_saved"
+    pending = "pending"
+    unknown = "unknown"
+    not_allowed = "not_allowed"
+    profile_gone = "profile_gone"
+    not_saved = "not_saved"
+
+
+class ApprovalSaveRuleResult(Result):
+    status: ApprovalSaveRuleStatus
+    pattern_keys: list[str] | None = None
+
+
+method("approval.save_rule", params=ApprovalSaveRuleParams, result=ApprovalSaveRuleResult,
+       doc="Save an expired approval's proposed rule for next time; never runs the expired action.")
+
+
 # ── voice ─────────────────────────────────────────────────────────────────────────────────────
 
 

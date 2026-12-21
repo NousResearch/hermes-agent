@@ -327,7 +327,7 @@ Subcommands:
 | `tickets` | Mint single-use HTTP and WebSocket tickets for a client that reaches the gateway over SSH. Emits JSON; see below. |
 | `start` | Start the installed systemd/launchd background service. |
 | `stop` | Stop the service (or foreground process). |
-| `restart` | Restart the service. |
+| `restart` | Restart the service. With `--listener-only`, replace only the Linux Webapp connection acceptor (`webapp.isolate_listener: true`). If unavailable, the command fails rather than restarting the service. |
 | `status` | Show service status. |
 | `list` | List **all agents** and whether each agent's gateway is currently running (with PID where available). Handy when you run multiple agents side-by-side and want a single overview. |
 | `install` | Install as a systemd (Linux) or launchd (macOS) background service. |

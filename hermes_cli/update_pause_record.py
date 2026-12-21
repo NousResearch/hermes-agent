@@ -580,6 +580,7 @@ def sync(token: dict) -> None:
         if token.get("resume_needed") or token.get("resume_deferred"):
             owed = {**token, "resume_needed": True}
             owed.pop("resume_deferred", None)
+            owed.pop("resume_deferred_keys", None)
             write(owed)
         else:
             discharge(token)
@@ -1024,6 +1025,8 @@ def _resume_fenced(claim_path: Path, body: dict) -> None:
         draining = split_draining(token)
     _hold_backing_off(token, draining)
     attempted = _relaunch_keys(token)
+    token.pop("resume_deferred", None)
+    token.pop("resume_deferred_keys", None)
     token.update(resume_needed=True, recovery=True)
     try:
         if _has_work(token):
@@ -1050,10 +1053,20 @@ _RELAUNCH_RETRY_BASE_S = 60.0
 _RELAUNCH_RETRY_MAX_S = 3600.0
 
 
+def _unmapped_key(entry: dict) -> str:
+    return f"unmapped:{json.dumps([entry.get('pid'), entry.get('ct'), entry.get('home')], separators=(',', ':'))}"
+
+
+def _unit_key(entry: dict) -> str:
+    name = entry.get("unit") or entry.get("label")
+    scope = entry.get("scope") or entry.get("domain")
+    return f"unit:{json.dumps([scope, name, entry.get('pid'), entry.get('ct')], separators=(',', ':'))}"
+
+
 def _relaunch_keys(token: dict) -> set[str]:
     return ({f"profile:{name}" for name in token.get("profiles") or {}}
-            | {f"unmapped:{u.get('pid')}" for u in token.get("unmapped") or [] if u.get("argv")}
-            | {f"unit:{u.get('unit') or u.get('label')}" for u in token.get("posix_units") or []})
+            | {_unmapped_key(u) for u in token.get("unmapped") or [] if u.get("argv")}
+            | {_unit_key(u) for u in token.get("posix_units") or []})
 
 
 def _hold_backing_off(token: dict, held: dict) -> None:
@@ -1062,21 +1075,23 @@ def _hold_backing_off(token: dict, held: dict) -> None:
     now = time.time()
     waiting = {key for key, state in (token.get("relaunch_retry") or {}).items() if now < float(state.get("next_at") or 0)}
     held["profiles"].update({n: p for n, p in token["profiles"].items() if f"profile:{n}" in waiting})
-    held["unmapped"].extend(u for u in token["unmapped"] if u.get("argv") and f"unmapped:{u.get('pid')}" in waiting)
+    held["unmapped"].extend(u for u in token["unmapped"] if u.get("argv") and _unmapped_key(u) in waiting)
     token["profiles"] = {n: p for n, p in token["profiles"].items() if f"profile:{n}" not in waiting}
     token["unmapped"] = [u for u in token["unmapped"] if u not in held["unmapped"]]
     if units := token.get("posix_units"):
-        held["posix_units"].extend(u for u in units if f"unit:{u.get('unit') or u.get('label')}" in waiting)
+        held["posix_units"].extend(u for u in units if _unit_key(u) in waiting)
         token["posix_units"] = [u for u in units if u not in held["posix_units"]]
 
 
 def _back_off_unready(token: dict, attempted: set[str], held: dict) -> None:
     """Start or extend the backoff of each attempted entry the resume left owed (not ready, not
-    launched); forget it for one that came back. A tree-gate deferral attempted nothing."""
+    launched); forget it for one that came back. A whole-token deferral attempted nothing; a
+    per-entry deferral (``resume_deferred_keys``) skips only the deferred keys."""
     retry = dict(token.get("relaunch_retry") or {})
-    if not token.get("resume_deferred"):
+    deferred = token.get("resume_deferred_keys") if token.get("resume_deferred") else ()
+    if deferred is not None:
         unready = _relaunch_keys(token)
-        for key in attempted:
+        for key in attempted - set(deferred):
             if key not in unready:
                 retry.pop(key, None)
                 continue
@@ -1100,7 +1115,8 @@ def _hand_back(claim_path: Path, body: dict, token: dict, draining: dict) -> Non
                 or draining["unmapped"] or draining.get("posix_units"))
     with suppress(OSError), _mutex():
         if owed:
-            kept = {key: value for key, value in token.items() if key not in ("recovery", "resume_deferred")}
+            kept = {key: value for key, value in token.items()
+                    if key not in ("recovery", "resume_deferred", "resume_deferred_keys")}
             _atomic_write(claim_path, {**body, "token": {**kept, "resume_needed": True}, "claimer": UNOWNED})
         else:
             _retire(record_path(), [(claim_path, read(claim_path) or body)])

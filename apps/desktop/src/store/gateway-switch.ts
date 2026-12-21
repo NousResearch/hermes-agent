@@ -18,6 +18,7 @@ import { clearNotifications } from '@/store/notifications'
 import { resetPendingOnboardingDecision } from '@/store/onboarding-run'
 import { invalidateProfileListFetches } from '@/store/profile'
 import { exitProjectScope } from '@/store/project-scope'
+import { resetProviderAuthHealthForGatewaySwitch } from '@/store/provider-auth-health'
 import { clearLiveReactionOverlays } from '@/store/reactions-local'
 import { $seenGroupRooms } from '@/store/seen-group-rooms'
 import {
@@ -240,6 +241,7 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // would ride the new connection (and could hit an unrelated same-id copy),
   // so drop the entry and its toast with the rest of that backend's state.
   resetArchiveUndoHistory()
+  resetProviderAuthHealthForGatewaySwitch()
   clearNotifications()
   // Project ids belong to the outgoing backend's projects.db; a scope left
   // entered would root the next draft's cwd in the old source's project.

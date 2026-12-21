@@ -803,7 +803,7 @@ class TestSend:
 
     @pytest.mark.asyncio
     async def test_with_typing_card_patches_instead_of_creating(self, adapter):
-        adapter._typing_messages["spaces/S"] = "spaces/S/messages/THINK"
+        adapter._typing_messages["spaces/S/threads/T"] = "spaces/S/messages/THINK"
         adapter._patch_message = AsyncMock(
             return_value=type("R", (), {"success": True,
                                         "message_id": "spaces/S/messages/THINK",
@@ -821,7 +821,7 @@ class TestSend:
         # base class's _keep_typing loop cannot post a fresh marker that
         # the cleanup pass would later delete and tombstone.
         from plugins.platforms.google_chat.adapter import _TYPING_CONSUMED_SENTINEL
-        assert adapter._typing_messages["spaces/S"] == _TYPING_CONSUMED_SENTINEL
+        assert adapter._typing_messages["spaces/S/threads/T"] == _TYPING_CONSUMED_SENTINEL
 
 
     @pytest.mark.asyncio
@@ -975,8 +975,7 @@ class TestTypingLifecycle:
                                         "error": None})()
         )
         event = MagicMock()
-        event.source = MagicMock()
-        event.source.chat_id = "spaces/S"
+        event.source = MagicMock(chat_id="spaces/S", thread_id=None)
         await adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
         # Both orphans patched (typing_messages cleared too).
         assert adapter._patch_message.await_count == 2
@@ -1014,8 +1013,7 @@ class TestTypingLifecycle:
                                         "error": None})()
         )
         event = MagicMock()
-        event.source = MagicMock()
-        event.source.chat_id = "spaces/S"
+        event.source = MagicMock(chat_id="spaces/S", thread_id=None)
         await adapter.on_processing_complete(event, ProcessingOutcome.CANCELLED)
         adapter._patch_message.assert_awaited_once()
         # Patched with a final-state label, not deleted.

@@ -17,7 +17,7 @@ import gzip
 import importlib
 import importlib.util
 import json
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -44,6 +44,7 @@ class _McpError(Exception):
 
 CLOSED = _McpError("SSE stream ended without a response", -32000)  # the SDK's synthesized closure
 SERVER_SAYS = _McpError("Validation failed", -32000)
+OPAQUE = _McpError("Server returned an error response", -32603)  # the SDK's fold of a non-JSON-RPC 4xx/5xx
 
 
 def _body(httpx_mod, chunks: list, end=None):
@@ -70,9 +71,15 @@ async def _read_request(request) -> None:
 
 
 def _scenario(httpx_mod, kind: str):
-    """(inner transport handler, what the SDK raises after the POST) for one attempt."""
+    """(POST handler, what the SDK raises after the POST, GET legs) for one attempt. A GET leg is
+    ``(when, last_event_id, chunks)``: "before" opens it ahead of the POST and reads it after (the legacy
+    SSE transport's stream, or the standalone GET), "after" opens it once the POST is done (the SDK
+    resuming the request's stream)."""
     sse, js = {"content-type": "text/event-stream"}, {"content-type": "application/json"}
     gz = gzip.compress(SSE_ANSWER)
+    priming = b"id: ev-1\ndata: \n\n"  # a resumable server's priming event, then it closes the POST stream
+    other_id = SSE_ANSWER.replace(b'"id":3', b'"id":99')
+    string_id = SSE_ANSWER.replace(b'"id":3', b'"id":"3"')
     replies = {
         "ping-eof": (200, sse, [b": ping\n\n"], None, CLOSED),
         "notification-eof": (200, sse, [PROGRESS], None, CLOSED),
@@ -81,22 +88,35 @@ def _scenario(httpx_mod, kind: str):
         "sse-hangs": (200, sse, [b": ping\n\n"], "hang", None),
         "json-200-other-id": (200, js, [VALIDATION.replace(b'"id":3', b'"id":99')], None, CLOSED),
         "json-200-server-32000": (200, js, [VALIDATION], None, SERVER_SAYS),
+        "json-200-string-id": (200, js, [VALIDATION.replace(b'"id":3', b'"id":"3"')], None, SERVER_SAYS),
         "sse-chunked-server-32000": (200, sse, [b": ping\n\n", PROGRESS, SSE_ANSWER[:9], SSE_ANSWER[9:40],
                                                 SSE_ANSWER[40:-1], SSE_ANSWER[-1:]], None, SERVER_SAYS),
         "sse-gzip-server-32000": (200, {**sse, "content-encoding": "gzip"}, [gz[:10], gz[10:]], None, SERVER_SAYS),
         "403-stalled-body": (403, js, [], "hang", None),
+        # A gateway that forwarded the request and then gave up on the upstream: no answer.
         "503-stalled-body": (503, js, [], "hang", None),
+        "504-proxy-html": (504, {"content-type": "text/html"}, [b"<html>504 Gateway Time-out</html>"], None, OPAQUE),
+        "502-json-rpc-error": (502, js, [VALIDATION], None, SERVER_SAYS),  # the server's own error at a 5xx
         "403-json-rpc-error": (403, js, [b'{"jsonrpc":"2.0","id":3,"error":{"code":-32001,"message":"no scope"}}'],
                                None, _McpError("no scope", -32001)),
         "auth-401": (401, js, [b'{"error":"invalid token"}'], None, "http-401"),
+        # Streamable HTTP resumption: the answer arrives on the GET the SDK resumes the stream with.
+        "resumed-get-server-32000": (200, sse, [priming], None, SERVER_SAYS, [("after", "ev-1", [SSE_ANSWER])]),
+        "resumed-get-ping-eof": (200, sse, [priming], None, CLOSED, [("after", "ev-1", [b": ping\n\n"])]),
+        # The standalone GET (no resumption) carrying another request's answer is not this one's.
+        "standalone-get-other-id": (200, sse, [b": ping\n\n"], None, CLOSED, [("before", None, [other_id])]),
+        # Legacy SSE: the POST is accepted with 202 and the answer rides the GET opened at connect.
+        "legacy-sse-answer": (202, {}, [], None, SERVER_SAYS, [("before", None, [b": ping\n\n", SSE_ANSWER])]),
+        "legacy-sse-string-id": (202, {}, [], None, SERVER_SAYS, [("before", None, [string_id])]),
+        "legacy-sse-other-id": (202, {}, [], None, TimeoutError("loop timeout"), [("before", None, [other_id])]),
     }
     if kind in replies:
-        status, headers, chunks, end, raised = replies[kind]
+        status, headers, chunks, end, raised, *gets = replies[kind]
 
         async def handler(request):
             await _read_request(request)
             return httpx_mod.Response(status, headers=headers, stream=_body(httpx_mod, chunks, end), request=request)
-        return handler, raised
+        return handler, raised, (gets[0] if gets else [])
 
     async def failing(request):
         if kind == "no-headers":  # the server took the request, then the connection dropped
@@ -105,7 +125,7 @@ def _scenario(httpx_mod, kind: str):
         if kind == "connect-error":
             raise httpx_mod.ConnectError("connection refused")
         raise httpx_mod.WriteTimeout("timed out writing the request")  # "write-timeout": the body never went
-    return failing, None
+    return failing, None, []
 
 
 def _wire(monkeypatch, httpx_mod, kinds: list, *, write: bool, before_send=None) -> list:
@@ -121,27 +141,42 @@ def _wire(monkeypatch, httpx_mod, kinds: list, *, write: bool, before_send=None)
             raise before_send
         yield
 
-    async def _count(_request):
-        posts.append("tools/call")
+    async def _count(request):
+        if request.method == "POST":
+            posts.append("tools/call")
 
     class _Inner(httpx_mod.AsyncBaseTransport):
-        def __init__(self, handler):
-            self._handler = handler
+        def __init__(self, handler, gets):
+            self._handler, self._gets = handler, gets
 
         async def handle_async_request(self, request):
+            if request.method == "GET":
+                chunks = self._gets.pop(0)
+                return httpx_mod.Response(200, headers={"content-type": "text/event-stream"},
+                                          stream=_body(httpx_mod, chunks), request=request)
             return await self._handler(request)
 
+    async def _drain(response) -> None:
+        async for _ in response.aiter_bytes():
+            pass
+
     async def _call_tool(*_a, **_k):
-        handler, raised = _scenario(httpx_mod, kinds.pop(0))
-        transport = _make_mcp_body_cap_transport(httpx_mod, _Inner(handler))
+        handler, raised, gets = _scenario(httpx_mod, kinds.pop(0))
+        transport = _make_mcp_body_cap_transport(httpx_mod, _Inner(handler, [chunks for *_w, chunks in gets]))
         hooks = {"request": [_clear_prior_rpc_status, _count], "response": [_make_http_rejection_recorder({})]}
-        async with httpx_mod.AsyncClient(transport=transport, event_hooks=hooks) as client:
+        async with httpx_mod.AsyncClient(transport=transport, event_hooks=hooks) as client, AsyncExitStack() as stack:
+            early = [await stack.enter_async_context(client.stream("GET", URL)) for when, *_ in gets if when == "before"]
             async with client.stream("POST", URL, json={"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                                                         "params": {"name": "write_item"}}) as response:
-                async for _ in response.aiter_bytes():
-                    pass
+                await _drain(response)
                 if raised == "http-401":
                     raise httpx_mod.HTTPStatusError("401", request=response.request, response=response)
+            for stream in early:  # the long-lived stream delivers after the POST went out
+                await _drain(stream)
+            for when, last_event_id, _chunks in gets:
+                if when == "after":
+                    async with client.stream("GET", URL, headers={"Last-Event-ID": last_event_id}) as resumed:
+                        await _drain(resumed)
         raise raised or AssertionError("the server answered; the SDK would have returned a result")
 
     server = SimpleNamespace(name="lostw", _is_http=lambda: True)
@@ -201,18 +236,32 @@ CASES = [
     ("sse-hangs", True, True, None),  # the loop's TimeoutError after the request went out
     ("json-200-other-id", True, True, None),  # a JSON body answering another request
     ("json-200-server-32000", True, False, None),
+    ("json-200-string-id", True, False, None),  # "3" answers request 3, as the SDK correlates it
     ("sse-chunked-server-32000", True, False, None),
     ("sse-gzip-server-32000", True, False, None),
     ("403-stalled-body", True, False, 403),  # the status at the headers, then the loop timed out
-    ("503-stalled-body", True, False, 503),
+    ("503-stalled-body", True, True, 503),  # a 5xx without a JSON-RPC error: forwarded, then lost
+    ("504-proxy-html", True, True, 504),
+    ("502-json-rpc-error", True, False, 502),
     ("403-json-rpc-error", True, False, 403),
+    ("resumed-get-server-32000", True, False, None),
+    ("resumed-get-ping-eof", True, True, None),
+    ("standalone-get-other-id", True, True, None),
+    ("legacy-sse-answer", True, False, None),
+    ("legacy-sse-string-id", True, False, None),
+    ("legacy-sse-other-id", True, True, None),
     ("connect-error", True, False, None),  # the connection never took the request
     ("write-timeout", True, False, None),
     ("ping-eof", False, False, None),  # reads keep the ordinary failure
     ("sse-hangs", False, False, None),
+    ("504-proxy-html", False, False, 504),
 ]
 RECOVERY = ("ping-eof", "notification-eof", "sse-hangs", "json-200-server-32000", "sse-chunked-server-32000",
-            "403-stalled-body")
+            "403-stalled-body", "504-proxy-html", "resumed-get-server-32000", "legacy-sse-answer")
+
+
+def raised_by(kind: str):
+    return _scenario(importlib.import_module(HTTPX_MODULES[0]), kind)[1]
 
 
 @pytest.mark.parametrize("httpx_name", HTTPX_MODULES)
@@ -223,7 +272,7 @@ def test_first_attempt(monkeypatch, strikes, httpx_name, kind, write, uncertain,
     assert payload.get("http_status") == status, payload
     assert posts == ["tools/call"]  # one POST, never replayed
     assert strikes == ["lostw"]  # one breaker strike, as for any failed call
-    if kind.endswith("server-32000"):
+    if raised_by(kind) is SERVER_SAYS:
         assert "Validation failed" in payload["error"]  # the server's own words survive
 
 
@@ -236,7 +285,7 @@ def test_retry_after_oauth_recovery(monkeypatch, strikes, oauth_recovers, httpx_
     assert payload.get("http_status") == status, payload
     assert posts == ["tools/call", "tools/call"]  # the 401, then one retry; never a third
     assert strikes == ["lostw"]
-    if kind.endswith("server-32000"):
+    if raised_by(kind) is SERVER_SAYS:
         assert "Validation failed" in payload["error"]
 
 
@@ -258,10 +307,113 @@ def test_an_answer_wins_over_any_exception_shape() -> None:
         assert handlers._answer_lost(exc, unanswered) is True
 
 
-def test_stdio_counts_only_the_loop_timeout_after_dispatch() -> None:
-    """No wire view on stdio: a -32000 is the server's (or the session's) word; the loop timeout after
-    dispatch is the one lost answer it can tell."""
+def test_a_refusal_status_is_definitive_but_a_gateway_5xx_is_not() -> None:
+    """A 3xx/4xx turns the request away before any answer; a 5xx without a JSON-RPC error is what a proxy
+    says after it forwarded the request, so the write may have run."""
+    exc = _McpError("Server returned an error response", -32603)
+    for status, lost in ((302, False), (400, False), (404, False), (429, False), (500, True), (502, True),
+                         (503, True), (504, True)):
+        wire = handlers._AttemptWire(http=True, sent=True, status=status, answered=False)
+        assert handlers._answer_lost(exc, wire) is lost, status
+        assert handlers._answer_lost(exc, handlers._AttemptWire(http=True, sent=True, status=status,
+                                                                 answered=True)) is False
+
+
+def test_stdio_counts_the_loop_timeout_or_the_sdks_closure_after_dispatch() -> None:
+    """No wire view on stdio: a server's own -32000 is its answer; the loop timeout after dispatch, or the
+    SDK's synthesized closure when the child's output ended, is a lost answer."""
     sent = handlers._AttemptWire(http=False, sent=True)
     assert handlers._answer_lost(_McpError("Validation failed", -32000), sent) is False
+    assert handlers._answer_lost(_McpError("Connection closed", -32000), sent) is True
+    assert handlers._answer_lost(ExceptionGroup("tg", [_McpError("Connection closed", -32000)]), sent) is True
     assert handlers._answer_lost(TimeoutError("loop timeout"), sent) is True
-    assert handlers._answer_lost(TimeoutError("loop timeout"), handlers._AttemptWire(http=False, sent=False)) is False
+    unsent = handlers._AttemptWire(http=False, sent=False)
+    assert handlers._answer_lost(TimeoutError("loop timeout"), unsent) is False
+    assert handlers._answer_lost(_McpError("Connection closed", -32000), unsent) is False
+
+
+RESULT = b'event: message\ndata: {"jsonrpc":"2.0","id":3,"result":{"content":[]}}\n\n'
+
+
+@pytest.mark.parametrize("httpx_name", HTTPX_MODULES)
+@pytest.mark.parametrize("broken", ["parser", "decoder", "adapter", "encoding"])
+def test_a_failing_watch_never_breaks_the_stream(monkeypatch, httpx_name, broken) -> None:
+    """The answer watch is a side channel: when a piece of it fails, the body still reaches the SDK
+    whole, and the request is left unanswered (uncertain if the call then fails), never errored."""
+    import httpx2._decoders
+    import httpx2._sse
+    import mcp_types
+    from tools.mcp.errors import _TOOL_CALL_WIRE
+
+    def boom(*_a, **_k):
+        raise RuntimeError("watch piece failed")
+    headers = {"content-type": "text/event-stream"}
+    body = RESULT
+    if broken == "parser":
+        monkeypatch.setattr(httpx2._sse._SSEParser, "decode", boom)
+    elif broken == "decoder":
+        monkeypatch.setattr(httpx2._decoders, "MultiDecoder", boom)
+        headers["content-encoding"] = "gzip"
+        body = gzip.compress(RESULT)
+    elif broken == "adapter":
+        monkeypatch.setattr(mcp_types, "jsonrpc_message_adapter", SimpleNamespace(validate_json=boom))
+    else:  # more content codings than the decoder takes: it refuses at construction
+        headers["content-encoding"] = ", ".join(["identity"] * 6)
+    mod = importlib.import_module(httpx_name)
+
+    class _Inner(mod.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            await _read_request(request)
+            return mod.Response(200, headers=headers, stream=_body(mod, [body[:7], body[7:]]), request=request)
+
+    async def run():
+        marks: dict = {}
+        _TOOL_CALL_WIRE.set(marks)
+        transport = _make_mcp_body_cap_transport(mod, _Inner())
+        async with mod.AsyncClient(transport=transport, event_hooks={"request": [_clear_prior_rpc_status]}) as client:
+            async with client.stream("POST", URL, json={"jsonrpc": "2.0", "id": 3, "method": "tools/call"}) as resp:
+                raw = b"".join([chunk async for chunk in resp.aiter_raw()])
+        return raw, marks[3]
+
+    raw, mark = asyncio.run(run())
+    assert raw == body
+    assert mark["sent"] is True and not mark.get("answered")
+
+
+@pytest.mark.parametrize("httpx_name", HTTPX_MODULES)
+def test_the_answer_book_correlates_as_the_sdk_does(httpx_name) -> None:
+    """Unit view of the out-of-band paths: "3" answers 3, a resumed stream's answer is its request's
+    whatever id it carries, an unrelated id answers nothing, and a notification is never an answer."""
+    from tools.mcp.errors import _AnswerBook, _AnswerWatch, _coerce_rpc_id
+
+    assert _coerce_rpc_id("3") == 3 and _coerce_rpc_id("abc") == "abc" and _coerce_rpc_id(True) is None
+    book, mark, other = _AnswerBook(), {"sent": True}, {"sent": True}
+    book.register(3, mark)
+    book.register("x-7", other)
+    sse = {"content-type": "text/event-stream"}
+    stream = _AnswerWatch(book, None, 200, sse, sse_only=True)
+    stream.feed(PROGRESS + b'event: message\ndata: {"jsonrpc":"2.0","id":99,"result":{}}\n\n')
+    assert not mark.get("answered") and not other.get("answered")
+    stream.feed(b'event: message\ndata: {"jsonrpc":"2.0","id":"3","result":{}}\n\n')
+    assert mark["answered"] is True and not other.get("answered")
+    own = _AnswerWatch(book, other, 200, sse)
+    own.feed(b"id: ev-9\ndata: \n\n")
+    assert book.by_event("ev-9") is other and not other.get("answered")
+    resumed = _AnswerWatch(book, book.by_event("ev-9"), 200, sse, sse_only=True)
+    resumed.feed(b'event: message\ndata: {"jsonrpc":"2.0","id":0,"error":{"code":-32000,"message":"x"}}\n\n')
+    assert other["answered"] is True and book.by_event("ev-9") is None and not book.waiting()
+
+
+def test_a_refused_json_body_counts_only_as_a_json_rpc_error() -> None:
+    """At 4xx/5xx the SDK reads the body only as a JSON-RPC error (bound to the request whatever its id)."""
+    from tools.mcp.errors import _AnswerBook, _AnswerWatch
+
+    js = {"content-type": "application/json; charset=utf-8"}
+    for body, answered in ((b'{"jsonrpc":"2.0","id":null,"error":{"code":-32602,"message":"bad"}}', True),
+                           (b'{"jsonrpc":"2.0","id":3,"result":{}}', False), (b"<html>bad gateway</html>", False)):
+        book, mark = _AnswerBook(), {"sent": True}
+        book.register(3, mark)
+        watch = _AnswerWatch(book, mark, 502, js)
+        watch.feed(body)
+        watch.close()
+        assert bool(mark.get("answered")) is answered, body

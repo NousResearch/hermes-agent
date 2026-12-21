@@ -38,7 +38,7 @@ from tools.mcp.schema import (
     _truncate_mcp_text_result)
 from tools.mcp.errors import (
     _TOOL_CALL_REJECTIONS, _TOOL_CALL_STATUSES, _TOOL_CALL_WIRE, _auth_error_detail, _http_rejection_detail, _is_auth_error,
-    _is_session_expired_error, _is_ts_session_gate_error, _mcp_call_failed_message)
+    _is_session_expired_error, _is_ts_session_gate_error, _iter_exception_nodes, _mcp_call_failed_message)
 from tools.mcp.errors import liveness_for
 from tools.mcp.policy import (
     RetrySafety,
@@ -192,19 +192,35 @@ def _attempt_wire(server: Any, statuses: dict, marks: dict, dispatched: dict) ->
                         answered=bool(mark and mark.get("answered")))
 
 
+# The SDK's own end-of-stream closure (``mcp.shared.jsonrpc_dispatcher``): CONNECTION_CLOSED with this
+# message wakes a waiter whose transport ended. Literals, like errors._TS_SESSION_GATE_CODE, so this module
+# does not import the optional SDK; a server's own -32000 carries its own words.
+_CONNECTION_CLOSED = -32000
+_SDK_CLOSED_MESSAGE = "Connection closed"
+
+
+def _sdk_closed_stream(exc: BaseException) -> bool:
+    return any(getattr(err := getattr(node, "error", None), "code", None) == _CONNECTION_CLOSED
+               and getattr(err, "message", None) == _SDK_CLOSED_MESSAGE
+               for node in _iter_exception_nodes(exc))
+
+
 def _answer_lost(exc: BaseException, wire: Optional[_AttemptWire]) -> bool:
     """The final attempt's request reached the server and no answer came back, so a write may have run.
 
-    Over HTTP one positive rule: the server's answer is an HTTP status of 300 or more, or a JSON-RPC
-    result/error received for this attempt; a request fully sent without either is lost, however it
-    ended (a clean end of stream after heartbeats, a cut-off body, the loop's timeout, the SDK's
-    synthesized closure). Not sent, or never reached the server (auth, admission): not lost. stdio has
-    no wire view; there only the MCP loop's own timeout after dispatch counts."""
+    Over HTTP one positive rule, the SDK's: the answer is a JSON-RPC result or error the server sent for
+    this request (on its POST, on a GET resuming its stream, or on the legacy transport's GET, matched as
+    the SDK matches it; ``errors._AnswerWatch``), or a 3xx/4xx status, which refuses the request before
+    any answer. A request fully sent without either is lost, however it ended: a clean end of stream
+    after heartbeats, a cut-off body, the loop's timeout, the SDK's synthesized -32000 closure, or a
+    5xx with no JSON-RPC error (a gateway's 502/503/504 after it forwarded the request). Not sent, or
+    never reached the server (auth, admission): not lost. stdio has no wire view; there the loop's own
+    timeout after dispatch, or the SDK's closure when the child's output ended, counts."""
     if wire is None or not wire.sent or _never_reached_server(exc):
         return False
     if wire.http:
-        return not wire.answered and not (wire.status is not None and wire.status >= 300)
-    return isinstance(exc, TimeoutError)
+        return not wire.answered and not (wire.status is not None and 300 <= wire.status < 500)
+    return isinstance(exc, TimeoutError) or _sdk_closed_stream(exc)
 
 
 def _retry_once(server_name: str, retry_call, op_description: str, what: str):
@@ -497,7 +513,8 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
             # The write went out and its answer was lost or never came in time: the outcome is unknown, so
             # say so (as for a session expiry on a write) instead of a plain failure inviting a replay.
             msg = _LOST_RESPONSE_OUTCOME_UNCERTAIN_MSG if final is exc else _RETRY_OUTCOME_UNCERTAIN_MSG
-            return tool_error(msg.format(s=server_name), outcome_uncertain=True, server=server_name)
+            return tool_error(msg.format(s=server_name), outcome_uncertain=True, server=server_name,
+                              **({"http_status": status} if status else {}))  # e.g. a gateway's 504
         # The final attempt's recorded status rides as data, whatever body shape the server sent (an
         # opaque -32603 or a parsed JSON-RPC error), so a caller can class it (an auth or access refusal
         # is not an outage) without reading the text; the text keeps the opaque-only detail rule.

@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple, TYPE_CHECKING, Union
 from urllib.parse import urlparse, parse_qs, urlunparse
 
+from agent.served_model import install_llm_response_hook
 from agent.conversation_compression_deadline import compression_call_clock
 from agent.local_prompt_progress import (
     PromptReadingClock, current_prompt_reading_hook, prompt_progress, prompt_reading_hook, with_prompt_progress)
@@ -203,7 +204,7 @@ def _create_openai_client(*, api_key: str, base_url: str, **kwargs: Any) -> Any:
     apply_xai_grok_proxy_headers(kwargs, base_url=base_url)
     # Hermes owns aux retry/fallback policy (#54465); disable SDK-internal retries by default.
     kwargs.setdefault("max_retries", 0)
-    return OpenAI(api_key=api_key, base_url=base_url, **kwargs)
+    return install_llm_response_hook(OpenAI(api_key=api_key, base_url=base_url, **kwargs))
 
 
 # Interrupt protection for atomic aux tasks: a compression summary killed by an ordinary
@@ -4494,10 +4495,9 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
     _apply_required_codex_headers(async_kwargs, access_token=sync_client.api_key, base_url=sync_base_url)
     apply_xai_grok_proxy_headers(async_kwargs, base_url=sync_base_url)
     async_kwargs = {**_openai_http_client_kwargs(sync_base_url, async_mode=True), **async_kwargs}
-    # Hermes owns the auxiliary retry/timeout budget; disable SDK-internal retries.
-    # See #54465.
+    # Hermes owns the auxiliary retry/timeout budget (#54465); disable SDK retries.
     async_kwargs.setdefault("max_retries", 0)
-    return AsyncOpenAI(**async_kwargs), model
+    return install_llm_response_hook(AsyncOpenAI(**async_kwargs)), model
 
 
 def _normalize_resolved_model(model_name: Optional[str], provider: str) -> Optional[str]:
@@ -4559,7 +4559,7 @@ def _build_bedrock_client(provider: str, model: Optional[str], *, raw_codex: boo
             "base_url": bedrock_openai_base_url(region),
         }
         configure_bedrock_openai_client_kwargs(client_kwargs)
-        client = OpenAI(**client_kwargs)
+        client = install_llm_response_hook(OpenAI(**client_kwargs))
         logger.debug("resolve_provider_client: bedrock-openai (%s, %s)", final_model, region)
         return (client if raw_codex else CodexAuxiliaryClient(client, final_model)), final_model
     base_url = f"https://bedrock-runtime.{region}.amazonaws.com"
@@ -4595,7 +4595,7 @@ def _build_vertex_client(provider: str, model: Optional[str]) -> tuple[Optional[
     try:
         # Aliased import: a bare `from openai import OpenAI` would shadow the module-level lazy proxy.
         from openai import OpenAI as _VertexOpenAI
-        client = _VertexOpenAI(api_key=token, base_url=base_url)
+        client = install_llm_response_hook(_VertexOpenAI(api_key=token, base_url=base_url))
     except Exception as exc:
         logger.warning("resolve_provider_client: cannot create Vertex client: %s", exc)
         return None, None
@@ -4994,7 +4994,7 @@ def _api_key_profile_supplied_client(provider: str, *, auxiliary_chain: bool = F
     if auxiliary_chain:
         client_kwargs = {**client_kwargs, "auxiliary_chain": True}
     try:
-        return profile.create_client(**client_kwargs)
+        return install_llm_response_hook(profile.create_client(**client_kwargs))
     except Exception:
         if strict:
             raise

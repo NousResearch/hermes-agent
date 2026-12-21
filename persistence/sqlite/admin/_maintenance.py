@@ -670,6 +670,38 @@ class _FtsStorageOptimizer:
         return {"ok": True, "vacuumed": vacuum_ok, **({"vacuum_skipped": "in_use"} if vacuum_skipped else {})}
 
 
+class _AlwaysHeld(_HolderWatch):
+    """A holder watch that always reports another holder, so every chunk is short and followed by a pause."""
+
+    def __init__(self) -> None:
+        super().__init__(list, _HOLDER_SCAN_INTERVAL_S)
+
+    @property
+    def held(self) -> bool:
+        return True
+
+
+class _SelfRepairOptimizer(_FtsStorageOptimizer):
+    """The optimizer as the self-repair runs it inside a live gateway: the gateway's own writers share the holder's
+    lock, so chunks are always paced, and once shutdown closes the store no chunk reopens it."""
+
+    def _optimize_drive(self, step: Callable[[], bool], info: Optional[Callable[[], dict[str, Any]]],
+                        emit: Callable[[dict[str, Any]], None], watch: _HolderWatch) -> None:
+        super()._optimize_drive(step, info, emit, _AlwaysHeld())
+
+    def fts_rebuild_step(self, progress: Optional[_BackfillProgress] = None) -> bool:
+        self._stop_once_closed()
+        return super().fts_rebuild_step(progress)
+
+    def _fts_teardown_trash_step(self, progress: Optional[_TeardownProgress] = None) -> bool:
+        self._stop_once_closed()
+        return super()._fts_teardown_trash_step(progress)
+
+    def _stop_once_closed(self) -> None:
+        if self._holder._conn is None:
+            raise StoreContention("the store closed; the search index rebuild resumes at a later start")
+
+
 class MaintenanceAdmin(AdminFile):
     """VACUUM, page statistics, the auto-maintenance lock, the FTS storage rewrite and layout probe, and declarative
     schema drift on the handle's file."""
@@ -771,9 +803,9 @@ class MaintenanceAdmin(AdminFile):
         """Rebuild every search index from the messages, so the store stays in use and the write lock is only held a
         chunk at a time: one schema-only transaction demotes the indexes (either layout) to trash and creates empty
         current ones, then the storage optimizer fills them in chunks and deletes the trash in chunks.
-        ``restart=False`` resumes an unfinished run from its saved progress. Holds the rebuild authority throughout
-        and refuses a file whose (device, inode) is not ``expected_identity``. Returns
-        :meth:`optimize_fts_storage`'s answer; an unfinished run stays marked for the next call."""
+        ``restart=False`` resumes an unfinished run from its saved progress. Holds the rebuild authority throughout,
+        refuses a file whose (device, inode) is not ``expected_identity``, and stops between chunks once the store
+        closes. Returns :meth:`optimize_fts_storage`'s answer; an unfinished run stays marked for the next call."""
         with self._writer("rebuild_fts_indexes") as holder:
             holder._raise_if_db_corrupt(storage=True)
             stat = os.stat(holder.db_path)
@@ -783,7 +815,7 @@ class MaintenanceAdmin(AdminFile):
                 if not admitted:
                     raise StoreContention(
                         f"another process holds the search index rebuild authority for {self.db_path}")
-                optimizer = _FtsStorageOptimizer(holder)
+                optimizer = _SelfRepairOptimizer(holder)
                 if holder._execute_write(partial(_stage_fts_rebuild, holder, optimizer, restart)) == "done":
                     return {"ok": True, "vacuumed": None}
                 result = optimizer.optimize_fts_storage(progress_cb=progress_cb, vacuum=False)

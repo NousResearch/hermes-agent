@@ -39,6 +39,9 @@ def _no_other_holders(monkeypatch):
     monkeypatch.setattr(doctor, "foreign_state_db_holders", lambda path: [])
     monkeypatch.setattr(doctor, "iter_deleted_sqlite_sidecar_holders", lambda path: [])
     monkeypatch.setattr(holder_module, "_foreign_state_db_holders", lambda path: [])
+    # The rebuild always paces its chunks inside a gateway; the pauses only slow these small stores down.
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "_FTS_REBUILD_MIN_PAUSE", 0.0)
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "_FTS_REBUILD_DUTY_FACTOR", 0.0)
 
 
 def _run(home: Path) -> str:

@@ -8,6 +8,7 @@ from __future__ import annotations
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -96,6 +97,9 @@ def table_sql(path: Path, name: str) -> str:
 def _no_other_holders(monkeypatch):
     """Nothing else holds these temporary stores; the real scan would walk this host's processes."""
     monkeypatch.setattr(holder_module, "_foreign_state_db_holders", lambda path: [])
+    # The rebuild always paces its chunks inside a gateway; the pauses only slow these small stores down.
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "_FTS_REBUILD_MIN_PAUSE", 0.0)
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "_FTS_REBUILD_DUTY_FACTOR", 0.0)
 
 
 def hits(path: Path, word: str) -> tuple[int, int]:
@@ -325,3 +329,12 @@ def test_a_pending_recovery_of_the_store_is_left_to_it(tmp_path):
         registry.release_or_close(live)
 
     assert quick_check(path) == [LEGACY_FINDING]
+
+
+def test_a_chunk_after_the_store_closed_is_refused():
+    optimizer = maintenance._SelfRepairOptimizer(SimpleNamespace(_conn=None))
+
+    with pytest.raises(StoreContention):
+        optimizer.fts_rebuild_step()
+    with pytest.raises(StoreContention):
+        optimizer._fts_teardown_trash_step()

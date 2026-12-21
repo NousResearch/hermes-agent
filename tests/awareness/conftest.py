@@ -19,8 +19,8 @@ class MainChat:
         self.admitted: dict[str, str] = {}  # request_id -> chat: the admission's replay dedupe
         self.lose_reply = False  # admit, then report a timeout (the owner never confirmed)
 
-    def post(self, home, text, request_id=None):
-        from awareness.session import open_store
+    def post(self, home, text, request_id=None, before_post=None):
+        from awareness.session import carries_awareness_data, open_store
         from persistence.conversation.messages import NewMessage
         from persistence.conversation.sessions import NewSession
         from persistence.core.identity import SessionId
@@ -38,6 +38,9 @@ class MainChat:
                 store.sessions.set_hidden("bot-chat-main", True)
                 row = store.sessions.get("bot-chat-main")
             chat_id = str(store.lineage.tip(row.session_id) or row.session_id)
+            if before_post is not None:
+                before_post(chat_id)
+            self.marked_when_admitted = carries_awareness_data(store, chat_id)
             store.messages.append(chat_id, NewMessage.from_live({"role": "assistant", "content": text}))
         finally:
             store.close()

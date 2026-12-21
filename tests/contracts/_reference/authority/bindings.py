@@ -262,7 +262,8 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
         sessions: dict[str, Any] = self._backend.scope_store(self._backend.scope).setdefault("sessions", {})
         return self._state().snapshot["meta"], sessions
 
-    def reserve(self, *, epoch: int, binding: NewSessionBinding, client_request: Mapping[str, JsonValue] | None = None, owner: OwnerRule | None) -> ReservedBinding:
+    def reserve(self, *, epoch: int, binding: NewSessionBinding, client_request: Mapping[str, JsonValue] | None = None, owner: OwnerRule | None,
+                hidden: bool = False) -> ReservedBinding:
         request: Mapping[str, Any] = client_request if client_request is not None else {}
         if client_request is None and binding.policy.get("client_env_json") is not None:
             raise AuthorityRefusal("invalid_params")
@@ -294,6 +295,7 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
                 _bind_legacy_target(self._backend, self._backend.scope, staged.authority, staged.scope, receipt, owner)
             if sid not in sessions:
                 sessions[sid] = _reserved_row(self._backend, binding, receipt)
+                sessions[sid]["hidden"] = bool(hidden)
             state.failpoints.hit(BETWEEN_SESSION_AND_ROUTE)
             store_route(staged.scope, route, receipt["entry"])
             state.failpoints.hit(BETWEEN_ROUTE_AND_RECEIPT)

@@ -14,9 +14,11 @@ unchanged.
 
 from __future__ import annotations
 
+import contextvars
 import dataclasses
 import json
-from typing import Any, Optional
+from contextlib import contextmanager
+from typing import Any, Iterator, Optional
 
 from awareness.accounts import AccountGone, confirm_addressed, readable
 from awareness.consent import WatchAccount, watched_accounts
@@ -26,7 +28,7 @@ from awareness.watch_jobs import running_watches
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest, error_payload, raise_failure
 from tools.connectors.reads import connector_read
 
-__all__ = ["CONNECTOR_READ_SCHEMA", "TOOLSET", "handle_connector_read"]
+__all__ = ["CONNECTOR_READ_SCHEMA", "TOOLSET", "collecting_reads", "handle_connector_read"]
 
 TOOLSET = "awareness_reads"
 
@@ -87,6 +89,24 @@ def _watched_for(request: ReadRequest) -> tuple[Optional[WatchAccount], Optional
     return None, f"The {app} account {request.account!r} is not watched; connector_read reads only watched accounts."
 
 
+# The watched accounts the current turn read successfully, when the caller collects them (a check-in
+# advances only those, ``awareness.checkin``). A context variable: tool calls inherit it from the turn
+# that runs them (the agent carries context into its tool workers, parallel ones too), so a read in
+# another session, thread or process of the same profile is never counted for this turn.
+_TURN_READS: contextvars.ContextVar[Optional[set[str]]] = contextvars.ContextVar("connector_read_turn", default=None)
+
+
+@contextmanager
+def collecting_reads() -> Iterator[set[str]]:
+    """The set the reads made inside the block (this context and the tool workers it starts) fill."""
+    reads: set[str] = set()
+    token = _TURN_READS.set(reads)
+    try:
+        yield reads
+    finally:
+        _TURN_READS.reset(token)
+
+
 def handle_connector_read(args: Any, **kw: Any) -> str:
     """The read as JSON (the shared tool-result path bounds and saves large ones), or the refusal.
     A named MCP server is connected first: the awareness job may run in a worker that never
@@ -105,6 +125,8 @@ def handle_connector_read(args: Any, **kw: Any) -> str:
         except AccountGone as exc:
             raise_failure(exc.failure, str(exc))
         note_read(account.key)  # per-account evidence: a read of it worked
+        if (turn := _TURN_READS.get()) is not None:
+            turn.add(account.key)
     except ConnectorReadError as exc:
         return error_payload(exc)
     # Each mail item says whether its sender is who it claims (a spoof of a known person says so).

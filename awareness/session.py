@@ -16,15 +16,50 @@ A profile with no Inbox client (Desktop or the Web app) but a home channel gets 
 from __future__ import annotations
 
 import logging
+import threading
 import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 __all__ = ["AWARENESS_DATA_KEY", "AWARENESS_SESSION_ID", "AWARENESS_TITLE", "Target", "append_note", "aux_cost",
            "carries_awareness_data", "ensure_session", "open_store", "post_to_main_chat", "resolve_target",
-           "session_tip"]
+           "session_owner", "session_tip"]
 
 logger = logging.getLogger(__name__)
+
+# Longer than one read-only turn (``max_iterations=8``): a second job waits for the first, never fails.
+_OWNER_WAIT_SECONDS = 1800.0
+_OWNER_ATTEMPT_SECONDS = 1.0  # one lock attempt; a stop is noticed between attempts
+_OWNER_HOLDER = threading.local()
+
+
+@contextmanager
+def session_owner() -> Iterator[None]:
+    """The one writer of the awareness session, across every process of the profile (the Awareness
+    tick, the check-in and the digest are separate cron jobs; managed cron runs them in separate
+    processes). Held across a turn's staging, history and turn, a wake's reply with the choices line
+    under it, and every note (notices, the digest), so nothing lands between a staged input and the
+    turn reading it "just above", nor between a reply and its choices. Re-entrant in one thread (a
+    wake runs inside the tick's hold), so nesting never deadlocks."""
+    from cron.builtin_jobs import check_run
+    from hermes_cli.auth import _file_lock  # health: allow PLC0415 -- the auth module is heavy; only awareness writes need it
+    from hermes_constants import get_hermes_home
+
+    # Waited for in short attempts (each releases its file on timeout), with a stop check before each:
+    # a job stopped while another one holds the session gives up at once, holding and writing nothing.
+    deadline = time.monotonic() + _OWNER_WAIT_SECONDS
+    with ExitStack() as stack:
+        while True:
+            check_run()
+            try:
+                stack.enter_context(_file_lock(get_hermes_home() / "awareness-session.lock", _OWNER_HOLDER,
+                                               _OWNER_ATTEMPT_SECONDS, "Timed out waiting for another awareness run"))
+                break
+            except TimeoutError:
+                if time.monotonic() >= deadline:
+                    raise
+        yield
 
 AWARENESS_SESSION_ID = "awareness"
 AWARENESS_TITLE = "Awareness"
@@ -191,10 +226,12 @@ def post_to_main_chat(store: Any, text: str, *, headline: str, source: str, reas
     from hermes_constants import get_hermes_home
 
     home = get_hermes_home().resolve()
-    error, chat_id = post_to_bot_chat(home, text, request_id=f"awareness-post:{post_id}" if post_id else None)
+    # Marked before the post is admitted: a reply to the alert must already find the chat carrying
+    # awareness data (``awareness.outward``), even when the producer stops right after admission.
+    error, chat_id = post_to_bot_chat(home, text, request_id=f"awareness-post:{post_id}" if post_id else None,
+                                      before_post=lambda chat: mark_awareness_chat(store, chat))
     if error is not None:
         return error
-    mark_awareness_chat(store, chat_id)
     record_message(home, chat_title=BOT_CHAT_TITLE, session_id=chat_id, anchor_text=text, headline=headline,
                    source=source, reason=reason,
                    delivery_id=f"awareness-post:{post_id}" if post_id else "")

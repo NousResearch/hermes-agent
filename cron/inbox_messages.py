@@ -196,6 +196,7 @@ def deliver_routine_result(home: Path, owner: dict, message: str, job: dict, **k
         try:
             record_message(home, chat_title="Bot Chat", session_id=str(owner.get("session_id") or ""),
                            anchor_text=message, anchor_role="user", source="Routine",
+                           delivery_id=str(kwargs.get("delivery_id") or ""),
                            headline=_redact_cron_payload(job.get("name") or job.get("id") or "Routine", "job name"))
         except Exception:  # health: allow BLE001 -- the result reached the chat; only its Inbox row is missing
             logger.warning("Job '%s': Bot Chat result not indexed for the Inbox", job.get("id", "?"), exc_info=True)

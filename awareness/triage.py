@@ -16,7 +16,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from awareness import queue
 from awareness.consent import account_labels
@@ -202,34 +202,134 @@ def _clock(now: datetime, settings: AwarenessSettings) -> str:
 
 
 _REPLY_KEYS = (Verdict.ignore, Verdict.digest, Verdict.needs_now)  # an id listed twice keeps the last (most urgent)
+_KEY_NAMES = {v.value: v for v in _REPLY_KEYS}
+_INDEX = re.compile(r"\s*\d+\s*")
+_MAX_REPAIRS = 400  # cut points tried on a cut-off reply
+
+
+def _index(value: Any, count: int) -> Optional[int]:
+    """The item index an entry names, only when it clearly names one: a JSON integer (never a
+    boolean or a fraction) or a string of digits, inside the batch."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        index = value
+    elif isinstance(value, str) and _INDEX.fullmatch(value):
+        index = int(value)
+    else:
+        return None
+    return index if 0 <= index < count else None
+
+
+def _reply_buckets(data: Any) -> Optional[dict[Verdict, Any]]:
+    """A decoded object's verdict buckets (key spelling normalised), or None when it has none."""
+    if not isinstance(data, dict):
+        return None
+    buckets = {}
+    for key, value in data.items():
+        verdict = _KEY_NAMES.get(re.sub(r"[\s-]+", "_", str(key).strip().lower()))
+        if verdict is not None:
+            buckets[verdict] = value
+    return buckets or None
+
+
+def _objects(text: str) -> list[dict[Verdict, Any]]:
+    """Every complete JSON object in ``text`` that carries a verdict bucket, in order."""
+    decoder, found, at = json.JSONDecoder(), [], text.find("{")
+    while at != -1:
+        try:
+            data, end = decoder.raw_decode(text, at)
+        except json.JSONDecodeError:
+            at = text.find("{", at + 1)
+            continue
+        buckets = _reply_buckets(data)
+        if buckets is not None:
+            found.append(buckets)
+        at = text.find("{", end)
+    return found
+
+
+def _repaired(text: str) -> Optional[dict[Verdict, Any]]:
+    """A cut-off or comma-damaged reply's complete entries: the longest prefix ending just before a
+    separating comma (outside any string), closed again. Only whole entries survive."""
+    first = text.find("{")
+    if first == -1:
+        return None
+    cuts: list[tuple[int, str]] = []
+    stack: list[str] = []
+    in_string = escaped = False
+    for pos in range(first, len(text)):
+        char = text[pos]
+        if in_string:
+            escaped = not escaped and char == "\\"
+            if char == '"' and not escaped:
+                in_string = False
+            continue
+        if char == '"':
+            in_string, escaped = True, False
+        elif char in "{[":
+            stack.append("}" if char == "{" else "]")
+        elif char in "}]":
+            if not stack:
+                break
+            stack.pop()
+            if not stack:
+                break
+        elif char == "," and stack:
+            cuts.append((pos, "".join(reversed(stack))))
+    for pos, closers in reversed(cuts[-_MAX_REPAIRS:]):
+        try:
+            buckets = _reply_buckets(json.loads(text[first:pos] + closers))
+        except json.JSONDecodeError:
+            continue
+        if buckets is not None:
+            return buckets
+    return None
+
+
+def _entries(verdict: Verdict, value: Any) -> list[tuple[Any, str]]:
+    """(id, why) pairs of one bucket: a mapping of id to why, or a list of ids. Anything else names no item."""
+    if isinstance(value, dict):
+        return [(key, "" if verdict is Verdict.ignore else str(why or "")) for key, why in value.items()]
+    if isinstance(value, list):
+        return [(entry, "") for entry in value]
+    return []
+
+
+def _verdicts(buckets: dict[Verdict, Any], count: int) -> dict[int, tuple[Verdict, str]]:
+    verdicts: dict[int, tuple[Verdict, str]] = {}
+    for verdict in _REPLY_KEYS:
+        for key, reason in _entries(verdict, buckets.get(verdict)):
+            index = _index(key, count)
+            if index is None:
+                continue  # not clearly one item: it stays undecided
+            why = " ".join(reason.split())[:_MAX_REASON]
+            verdicts[index] = (verdict, "" if _REFERS_ELSEWHERE.search(why) else why)
+    return verdicts
 
 
 def _parse(text: str, count: int) -> Optional[dict[int, tuple[Verdict, str]]]:
-    """``{"needs_now": {id: why}, "digest": {id: why}, "ignore": [id]}`` as verdicts by item index;
-    None for any other shape."""
-    match = re.search(r"\{.*\}", text or "", re.DOTALL)
-    try:
-        data = json.loads(match.group(0)) if match else None
-    except json.JSONDecodeError:
+    """``{"needs_now": {id: why}, "digest": {id: why}, "ignore": [id]}`` as verdicts by item index,
+    keeping each entry that clearly names one item: prose or reasoning around the reply, unknown keys,
+    a key's spelling, a bucket in the other shape (a list of ids, a map of id to why), a bad entry
+    among good ones, and a cut-off reply's complete entries all keep what the model clearly said. An
+    entry that does not clearly name an item, and an item two replies in one answer disagree on, is
+    left out: undecided, so a digest item (``TriageResult.verdict``), never a guess. None when the
+    text holds no verdict bucket at all (the call's reply was unusable)."""
+    objects = _objects(text or "")
+    if not objects:
+        repaired = _repaired(text or "")
+        objects = [repaired] if repaired is not None else []
+    if not objects:
         return None
-    if not isinstance(data, dict) or not data or set(data) - {v.value for v in _REPLY_KEYS}:
-        return None
-    verdicts: dict[int, tuple[Verdict, str]] = {}
-    for verdict in _REPLY_KEYS:
-        shape = list if verdict is Verdict.ignore else dict
-        entries = data.get(verdict.value, shape())
-        if not isinstance(entries, shape):
-            return None
-        pairs = [(entry, "") for entry in entries] if isinstance(entries, list) else entries.items()
-        for key, reason in pairs:
-            try:
-                index = int(key)
-            except (TypeError, ValueError):
-                return None
-            if 0 <= index < count:
-                why = " ".join(str(reason or "").split())[:_MAX_REASON]
-                verdicts[index] = (verdict, "" if _REFERS_ELSEWHERE.search(why) else why)
-    return verdicts
+    merged: dict[int, tuple[Verdict, str]] = {}
+    disputed: set[int] = set()
+    for buckets in objects:
+        for index, (verdict, why) in _verdicts(buckets, count).items():
+            if index in merged and merged[index][0] is not verdict:
+                disputed.add(index)
+            merged.setdefault(index, (verdict, why))
+    return {index: value for index, value in merged.items() if index not in disputed}
 
 
 def _reasoning() -> Optional[dict]:

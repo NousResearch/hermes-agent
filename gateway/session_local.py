@@ -250,12 +250,13 @@ def create_local_session(authority, actor, params, *, trusted_policy=None, trust
     return staged
 
 
-def commit_local_session(store, *, epoch, receipt, owner=None):
+def commit_local_session(store, *, epoch, receipt, owner=None, hidden=False):
     """Reserve the row, route and immutable policy of a staged creation *receipt* together on *store*, before
     publication. A staged receipt's ``on_create`` (owner memory, never stored) reads before the write, is held
     before the row is visible, so no reader lazy-loads around it, and stays only when this write created the
     session: an exact retry, a refused or a losing attempt withdraws its own snapshot. *owner* is the owner rule a
-    legacy adoption's arm reads the old row by."""
+    legacy adoption's arm reads the old row by. *hidden*: the row is born hidden in that same write (row state, not
+    part of the request, so a replay of an older creation is judged as before)."""
     from gateway.session_policy import created_surface
     from persistence.authority.bindings import NewSessionBinding
     on_create = getattr(receipt, 'on_create', None)
@@ -270,7 +271,8 @@ def commit_local_session(store, *, epoch, receipt, owner=None):
         on_create.hold()
     try:
         reserved = store.bindings.reserve(epoch=epoch, binding=binding,
-                                          client_request=getattr(receipt, 'client_request', None), owner=owner)
+                                          client_request=getattr(receipt, 'client_request', None), owner=owner,
+                                          hidden=hidden)
     except BaseException:
         if on_create is not None:
             on_create.withdraw()  # only this attempt's own snapshot, never another winner's

@@ -84,16 +84,13 @@ def _measure_lock(store: Any) -> threading.Lock:
         return _MEASURE_LOCKS.setdefault(key, threading.Lock())
 
 
-_DELIVERY_LOCKS: dict[str, threading.Lock] = {}
+def _delivery_lock(store: Any):
+    """Held while anything writes to the awareness session (a wake's turn, its reply and the choices
+    line under it, a tick's notices, the digest, a check-in): the session's one owner across processes
+    (``awareness.session.session_owner``); cron runs these jobs in parallel."""
+    from awareness.session import session_owner
 
-
-def _delivery_lock(store: Any) -> threading.Lock:
-    """Held while a delivery writes to the awareness session (a wake's reply and its choices line, a
-    tick's notices, the digest): cron runs jobs in parallel, and the digest's note must never land
-    between a wake's reply and the choices under it."""
-    key = str(getattr(getattr(store, "scope", None), "hermes_home_key", "") or id(store))
-    with _MEASURE_LOCKS_GUARD:
-        return _DELIVERY_LOCKS.setdefault(key, threading.Lock())
+    return session_owner()
 
 
 @contextmanager

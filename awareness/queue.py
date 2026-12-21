@@ -16,7 +16,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.utils import parseaddr
 from enum import Enum
 from pathlib import Path
@@ -321,6 +321,92 @@ def delete_state(key: str) -> None:
         conn.execute("DELETE FROM awareness_state WHERE key=?", (key,))
 
 
+EVENT_STARTS_KEEP = 2000  # events per account whose last seen start is kept (upcoming ones only)
+
+
+def event_starts_key(account: str) -> str:
+    """The awareness_state key of an account's last seen start per calendar event."""
+    return f"event_starts:{account}"
+
+
+# An event as last seen: (start, revision ``updated``, cancelled). A cancelled event is kept (at its
+# start, for pruning) so an edit from before the cancellation, delivered late, is still known as older.
+EventStart = tuple[str, str, bool]
+
+
+def _load_starts(raw: Optional[str]) -> dict[str, EventStart]:
+    try:
+        data = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    known: dict[str, EventStart] = {}
+    for event_id, value in data.items():
+        if isinstance(value, str) and value:  # the first format: a start alone
+            known[str(event_id)] = (value, "", False)
+        elif isinstance(value, list) and len(value) in (2, 3) and isinstance(value[0], str) and value[0]:
+            known[str(event_id)] = (value[0], str(value[1] or ""), bool(value[2]) if len(value) == 3 else False)
+    return known
+
+
+def known_event_starts(account: str) -> dict[str, EventStart]:
+    """The account's events as last seen, by id: (start, revision ``updated``, cancelled). Read-only: a run notes
+    what it saw only when it commits (``commit_tick(event_starts=...)``)."""
+    row = read_state(event_starts_key(account))
+    return _load_starts(row[0] if row else None)
+
+
+def revision_newer(updated: str, than: str) -> bool:
+    """Whether revision ``updated`` is later than ``than`` (an unknown one is older than any)."""
+    if not than:
+        return bool(updated)
+    if not updated:
+        return False
+    try:
+        return datetime.fromisoformat(updated) > datetime.fromisoformat(than)
+    except ValueError:
+        return updated > than
+
+
+def _merge_starts(conn: sqlite3.Connection, account: str, starts: Mapping[str, EventStart], now_iso: str) -> None:
+    """Inside the caller's transaction: each event's start as last seen, never an older revision over a
+    newer one, upcoming events only (a day of slack), at most ``EVENT_STARTS_KEEP`` (the soonest)."""
+    key = event_starts_key(account)
+    row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone()
+    known = _load_starts(row["value"] if row else None)
+    for event_id, (start, updated, *rest) in starts.items():
+        before = known.get(event_id)
+        if before is not None and before[1] and not (updated == before[1] or revision_newer(updated, before[1])):
+            continue  # an older revision delivered late
+        if not start:
+            known.pop(event_id, None)  # nothing to keep it by
+        else:
+            known[event_id] = (start, updated, bool(rest[0]) if rest else False)
+    horizon = _day_before(now_iso)
+    kept = sorted(((k, v) for k, v in known.items() if _start_after(v[0], horizon)), key=lambda kv: (kv[1][0], kv[0]))
+    value = json.dumps({k: list(v) for k, v in kept[:EVENT_STARTS_KEEP]}, sort_keys=True)
+    conn.execute("INSERT OR REPLACE INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)",
+                 (key, value, now_iso))
+
+
+def _day_before(now_iso: str) -> datetime:
+    return datetime.fromisoformat(now_iso) - timedelta(days=1)
+
+
+def _start_after(start: str, horizon: datetime) -> bool:
+    try:
+        when = datetime.fromisoformat(start)
+    except ValueError:
+        try:
+            when = datetime.fromisoformat(start)  # an all-day date
+        except ValueError:
+            return False
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=horizon.tzinfo)
+    return when >= horizon
+
+
 def resume_key(account: str) -> str:
     """The awareness_state key of an account's unfinished backlog (where its next tick resumes)."""
     return f"resume:{account}"
@@ -333,8 +419,11 @@ def read_cursor(account: str) -> Optional[str]:
 
 
 def commit_tick(account: str, changes: Sequence[Change], cursor: Optional[str], *,
-                source: ChangeSource = ChangeSource.pull) -> int:
-    """Insert ``changes`` and then store ``cursor``, in ONE transaction; returns how many were new.
+                source: ChangeSource = ChangeSource.pull,
+                event_starts: Optional[Mapping[str, EventStart]] = None) -> int:
+    """Insert ``changes``, note ``event_starts`` (calendar events as this run saw them, queued or not)
+    and then store ``cursor``, in ONE transaction; returns how many were new. A run stopped before
+    this leaves all three as they were, so its retry sees the same moves.
 
     An item already queued for this account is skipped (idempotent on ``(account, item_id)``). The
     cursor is written only after every insert succeeded; ``None`` leaves the stored cursor alone."""
@@ -349,6 +438,8 @@ def commit_tick(account: str, changes: Sequence[Change], cursor: Optional[str], 
                 (account, change.app, change.item_id, change.kind,
                  json.dumps(dict(change.summary), ensure_ascii=False), now, source.value))
             added += cur.rowcount or 0
+        if event_starts:
+            _merge_starts(conn, account, event_starts, now)
         if cursor is not None:
             conn.execute(
                 """INSERT INTO awareness_cursors (account, cursor, updated_at) VALUES (?, ?, ?)
@@ -700,8 +791,9 @@ def retire_account(account: str) -> int:
         # Its place in the feed too: watching it again starts from a fresh baseline, never from where
         # an earlier watch left off (whatever arrived while it was not watched is not the user's to see).
         conn.execute("DELETE FROM awareness_cursors WHERE account=?", (account,))
-        conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?, ?)",
-                     ("read_ok:" + account, "no_feed:" + account, "checkin_through:" + account))
+        conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?, ?, ?)",
+                     ("read_ok:" + account, "no_feed:" + account, "checkin_through:" + account,
+                      event_starts_key(account)))
         # Its evidence too, without deleting the events the day's counts and costs are summed from.
         now = _hermes_now().isoformat()
         conn.execute("INSERT OR REPLACE INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)",

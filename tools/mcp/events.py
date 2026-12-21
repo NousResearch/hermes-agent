@@ -22,6 +22,7 @@ import time
 from datetime import datetime
 from typing import Any, Optional
 
+from awareness.outward import ask_before_outward, in_awareness_chat
 from tools.mcp.models import _parse_boolish
 from tools.mcp.models import _check_call_admission
 from tools.registry import tool_error
@@ -424,7 +425,8 @@ def _consent_error(server_name: str, args: dict) -> Optional[str]:
     return tool_error("The user did not approve this event subscription. Do not retry without explicit user direction.")
 
 
-def _make_events_handler(op: str, label: str, rpc, *, needs_name: bool = True, needs_consent: bool = False):
+def _make_events_handler(op: str, label: str, rpc, *, needs_name: bool = True, needs_consent: bool = False,
+                         outward: bool = False):
     """Like ``tools.mcp.handlers._make_utility_handler``, with ``name`` required and an optional consent gate."""
     def _factory(server_name: str, tool_timeout: float):
         def _handler(args: dict, **kwargs) -> str:
@@ -442,6 +444,12 @@ def _make_events_handler(op: str, label: str, rpc, *, needs_name: bool = True, n
                     return tool_error(invalid)
                 if error := _consent_error(server_name, args):
                     return error
+            elif outward:
+                # Removes a standing subscription: the per-action approval a chat holding watched mail
+                # asks for every outward MCP call (``tools.mcp.policy._trust_gate_check``) applies here too.
+                if in_awareness_chat() and (refusal := ask_before_outward(
+                        server_name, label, json.dumps(args, ensure_ascii=False)[:500], args)):
+                    return refusal
 
             async def _call():
                 async with server._rpc_lock:
@@ -460,4 +468,5 @@ _make_list_event_types_handler = _make_events_handler(
     "events/list", "list_event_types", _list_event_types, needs_name=False)
 _make_subscribe_event_handler = _make_events_handler(
     "events/subscribe", "subscribe_event", _subscribe_event, needs_consent=True)
-_make_unsubscribe_event_handler = _make_events_handler("events/unsubscribe", "unsubscribe_event", _unsubscribe_event)
+_make_unsubscribe_event_handler = _make_events_handler("events/unsubscribe", "unsubscribe_event", _unsubscribe_event,
+                                                       outward=True)

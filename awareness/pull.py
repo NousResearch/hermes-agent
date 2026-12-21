@@ -13,14 +13,15 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from awareness.accounts import AccountGone, confirm_addressed, readable
 from awareness.consent import WatchAccount
 from awareness.filters import CATCH_UP, FILTERS, TickContext, automated_mail, caught_up
 from awareness.people_signals import sent_from_watcher
-from awareness.queue import (EVENT_SORTED_IN_CODE, Change, commit_tick, delete_state, known_item_ids, prune, read_cursor, read_state,
-                             record_event, resume_key, write_state)
+from awareness.queue import (EVENT_SORTED_IN_CODE, Change, EventStart, commit_tick, delete_state, known_event_starts,
+                             known_item_ids, prune, read_cursor, read_state, record_event, resume_key, revision_newer,
+                             write_state)
 from awareness.watchers import BODY_EXCERPT_CHARS, DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
 from cron.builtin_jobs import check_run
 from hermes_time import now as _hermes_now
@@ -275,6 +276,46 @@ def body_excerpt(text: str) -> str:
     return folded[:BODY_EXCERPT_CHARS].rsplit(" ", 1)[0] + " …"
 
 
+def event_moves_in(account: str, items: Sequence[Mapping[str, Any]], seen: Optional[dict[str, EventStart]] = None,
+                   ) -> tuple[dict[str, str], dict[str, EventStart], set[str]]:
+    """Calendar items, in the order they happened: by event id, the earlier start of each event Hermes
+    had seen at a different start in an older revision; each event as now seen (to save with the rows:
+    ``commit_tick(event_starts=...)``); and the item keys (``<id>:<updated>``) of revisions older than
+    one already seen, which are not queued (the calendar has moved past them). The same revision
+    again is neither stale nor a move. Reads only. ``seen`` carries what an earlier item of the same
+    run saw (two pushed edits of one event in one batch), and is updated in place."""
+    seen = {} if seen is None else seen
+    known: Optional[dict[str, EventStart]] = None
+    moves: dict[str, str] = {}
+    stale: set[str] = set()
+    for item in items:
+        event_id, updated = item.get("id"), str(item.get("updated") or "")
+        if not isinstance(event_id, str) or not event_id:
+            continue
+        start = path_get(item, ("start", "dateTime")) or path_get(item, ("start", "date"))
+        start = start if isinstance(start, str) else ""
+        if known is None:
+            known = known_event_starts(account)
+        before = seen.get(event_id) or known.get(event_id)
+        if before is not None and before[1] and updated != before[1] and not revision_newer(updated, before[1]):
+            stale.add(f"{event_id}:{updated}")  # an older revision delivered late
+            continue
+        cancelled = item.get("status") == "cancelled"
+        if before is not None and before[0] and not before[2] and start and start != before[0] \
+                and not cancelled and updated != before[1]:
+            moves[event_id] = before[0]
+        seen[event_id] = (start, updated, cancelled)
+    return moves, seen, stale
+
+
+def with_move(summary: dict[str, str], item: Mapping[str, Any], moves: Mapping[str, str]) -> dict[str, str]:
+    """``summary`` plus ``moved_from`` (the start it had when Hermes last saw it) for a moved event."""
+    before = moves.get(str(item.get("id") or ""))
+    if before and item.get("status") != "cancelled":
+        summary["moved_from"] = before
+    return summary
+
+
 def summarize(definition: WatcherDefinition, item: Mapping[str, Any]) -> dict[str, str]:
     """Short string fields, plus a bounded body excerpt: a summary is for triage and the wake, never a
     copy of the item."""
@@ -296,6 +337,15 @@ def summarize(definition: WatcherDefinition, item: Mapping[str, Any]) -> dict[st
     return summary
 
 
+def _settled(definition: WatcherDefinition, item: Mapping[str, Any]) -> bool:
+    """Whether the listing alone already settles that the item is dropped, exactly as it would be after
+    its detail read: a label in ``skip_detail_labels`` (Gmail: spam, trash, a draft). Such an item
+    costs no detail read and none of the tick's detail budget."""
+    labels = item.get("labelIds")
+    return bool(definition.skip_detail_labels) and isinstance(labels, list) and \
+        bool(definition.skip_detail_labels.intersection(str(label) for label in labels))
+
+
 def _with_details(reader: _Reader, definition: WatcherDefinition, account: str, items: list[Mapping[str, Any]],
                   values: Mapping[str, Optional[str]]) -> tuple[list[Mapping[str, Any]], int]:
     """Items with their detail read, and how many leading items were handled: an item already queued
@@ -308,7 +358,7 @@ def _with_details(reader: _Reader, definition: WatcherDefinition, account: str, 
     reads = 0
     for index, item in enumerate(items):
         item_id = item_key(definition, item)
-        if definition.detail_unless in item or item_id is None or item_id in known:
+        if definition.detail_unless in item or item_id is None or item_id in known or _settled(definition, item):
             detailed.append(item)
             continue
         if reads == _MAX_DETAILS:
@@ -459,6 +509,9 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     if cursor is None and backlog is None:
         values["catch_up"] = (started - CATCH_UP).isoformat()
     catch_up_since = datetime.fromisoformat(str(values["catch_up"])) if cursor is None and values.get("catch_up") else None
+    # Every listed event's start is noted, queued or not, so a later move can say where it was.
+    moves, starts, stale = event_moves_in(account.key, items) if definition.app == "googlecalendar" \
+        else ({}, {}, set())
     changes: dict[str, Change] = {}
     automated = 0
     for item in items:
@@ -467,9 +520,9 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
             continue
         kind = rule(item, ctx) if item_id else None
         automated += bool(item_id and not kind and definition.app == "gmail" and automated_mail(item))
-        if item_id and kind:
+        if item_id and kind and item_id not in stale:
             changes[item_id] = Change(app=definition.app, item_id=item_id, kind=kind,
-                                      summary=summarize(definition, item))
+                                      summary=with_move(summarize(definition, item), item, moves))
     high = _highest([backlog.high if backlog else None, *(str(i.get("_stamp") or "") for i in listing.items)])
     resume: Optional[_Backlog] = None
     if start_response is not None:
@@ -489,7 +542,7 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     else:
         new_cursor = _partial_cursor(definition, listing.items, handled, cursor)
     check_run()
-    queued = commit_tick(account.key, list(changes.values()), new_cursor)
+    queued = commit_tick(account.key, list(changes.values()), new_cursor, event_starts=starts)
     # Saved only after the items are committed: a crash in between re-reads them, never skips them.
     if resume is not None:
         resume.save(account.key)

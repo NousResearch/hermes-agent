@@ -1474,15 +1474,24 @@ mod tests {
         let secrets = SecretScope::in_memory();
         let scratch_dir = kernel_root.join("hermes-kernel-sessions");
 
-        let coding_disabled = ToolsetsConfig {
-            disabled: vec!["coding".to_owned()],
+        // Leaf toolsets own their members outright, so subtract-only
+        // selection still removes the whole set. Upstream only narrows
+        // hermes-* bundles and posture toolsets (#33924).
+        let leaf_disabled = ToolsetsConfig {
+            disabled: vec![
+                "code_execution".to_owned(),
+                "browser".to_owned(),
+                "terminal".to_owned(),
+                "file".to_owned(),
+                "vision".to_owned(),
+            ],
             ..ToolsetsConfig::default()
         };
         let names = super::build_full_native_registry(
             &kernel_root,
             &kanban_path,
             &secrets,
-            Some(&coding_disabled),
+            Some(&leaf_disabled),
         )
         .unwrap()
         .names();
@@ -1497,24 +1506,28 @@ mod tests {
         ] {
             assert!(
                 !names.iter().any(|name| name == absent),
-                "'{absent}' survived a disabled toolset: {names:?}"
+                "'{absent}' survived a disabled leaf toolset: {names:?}"
             );
         }
         assert!(names.iter().any(|name| name == "kanban"));
-        // A disabled toolset must not construct its on-disk state either.
+        // A filtered-out code_execution must not construct its scratch root.
         assert!(!scratch_dir.exists());
 
-        let bundle_disabled = ToolsetsConfig {
-            disabled: vec!["hermes-cli".to_owned()],
+        // `all` still subtracts every resolved member, including the native
+        // stand-ins and the non-core bundle tools.
+        let all_disabled = ToolsetsConfig {
+            disabled: vec!["all".to_owned()],
             ..ToolsetsConfig::default()
         };
+        // KanbanTool::open rejects a directory, so a successful build proves
+        // the filtered registry never constructed a board at this path.
         let rejected_kanban_path = root.path().join("rejected-kanban");
         std::fs::create_dir(&rejected_kanban_path).unwrap();
         let names = super::build_full_native_registry(
             &kernel_root,
             &rejected_kanban_path,
             &secrets,
-            Some(&bundle_disabled),
+            Some(&all_disabled),
         )
         .unwrap()
         .names();
@@ -1530,10 +1543,12 @@ mod tests {
         ] {
             assert!(
                 !names.iter().any(|name| name == absent),
-                "'{absent}' survived a disabled toolset: {names:?}"
+                "'{absent}' survived disabled 'all': {names:?}"
             );
         }
         assert!(!scratch_dir.exists());
+        // The sentinel path must survive untouched as a directory.
+        assert!(rejected_kanban_path.is_dir());
 
         let bundle_enabled = ToolsetsConfig {
             enabled: vec!["hermes-cli".to_owned()],
@@ -1584,6 +1599,50 @@ mod tests {
             );
         }
         assert!(scratch_dir.is_dir());
+    }
+
+    #[test]
+    fn upstream_posture_and_bundle_disabling_preserves_core_tools() {
+        let root = tempdir().unwrap();
+        let kernel_root = root.path().join("kernel");
+        let kanban_path = root.path().join("kanban.json");
+        let secrets = SecretScope::in_memory();
+
+        // Platform bundles (`hermes-*`) and posture toolsets (`coding`)
+        // re-list shared core tools without owning them, so disabling them
+        // subtracts only their non-core delta and preserves the core.
+        for disabled in ["coding", "hermes-cli"] {
+            let bundle_or_posture = ToolsetsConfig {
+                disabled: vec![disabled.to_owned()],
+                ..ToolsetsConfig::default()
+            };
+            let names = super::build_full_native_registry(
+                &kernel_root,
+                &kanban_path,
+                &secrets,
+                Some(&bundle_or_posture),
+            )
+            .unwrap()
+            .names();
+            for present in [
+                "code_execution",
+                "browser",
+                "browser_dialog",
+                "browser_exec",
+                "terminal",
+                "read_file",
+                "vision_analyze",
+                "kanban",
+                "computer_use",
+                "speak",
+                "image_generation",
+            ] {
+                assert!(
+                    names.iter().any(|name| name == present),
+                    "'{present}' was stripped by disabled '{disabled}': {names:?}"
+                );
+            }
+        }
     }
 
     #[test]

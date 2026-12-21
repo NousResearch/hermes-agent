@@ -24,6 +24,19 @@ const STALE_CODEX: ProviderAuthHealthEntry = {
   status: 'stale'
 }
 
+function assertGlobalInvariants(
+  state: typeof EMPTY_PROVIDER_AUTH_HEALTH_STATE,
+  oracleMaxTs: Map<string, number>
+): void {
+  for (const entry of Object.values(state.entries)) {
+    expect(entry.connectionId).not.toBe('spoofed')
+    expect(entry.status).not.toBe('absent')
+  }
+  for (const [k, maxTs] of oracleMaxTs.entries()) {
+    expect(state.lastCheckedAt[k]).toBe(maxTs)
+  }
+}
+
 describe('provider-auth-health reducer', () => {
   it('tracks stale transitions, session-scoped dismissals, and auto-restores on healthy', () => {
     const s1 = applyProviderAuthEvent(EMPTY_PROVIDER_AUTH_HEALTH_STATE, STALE_CODEX)
@@ -46,11 +59,11 @@ describe('provider-auth-health reducer', () => {
   })
 
   it('satisfies freshness, absent-tombstone, wire-connectionId, and connection-reset invariants over randomized streams', () => {
-    // Deterministic PRNG (LCG) for reproducible 200-step property verification.
+    // Deterministic PRNG (LCG high bits — avoids low-bit parity alternation) for 200-step verification.
     let seed = 0x51a7_c0de
     const nextInt = (max: number) => {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
-      return seed % max
+      return (seed >>> 16) % max
     }
 
     const conns = [null, 'gw-a', 'gw-b'] as const
@@ -60,6 +73,9 @@ describe('provider-auth-health reducer', () => {
 
     let state = EMPTY_PROVIDER_AUTH_HEALTH_STATE
     const oracleMaxTs = new Map<string, number>()
+    let hydrateCount = 0
+    let namedProfileCount = 0
+    let resetCount = 0
 
     for (let step = 0; step < 200; step++) {
       const conn = conns[nextInt(conns.length)]
@@ -69,8 +85,12 @@ describe('provider-auth-health reducer', () => {
       const ts = 1 + nextInt(50)
       const op = nextInt(10)
       const key = providerAuthEntryKey(provider, profile, conn)
+      if (profile !== null) {
+        namedProfileCount++
+      }
 
       if (op === 0) {
+        resetCount++
         // Connection reset must clear 100% of `conn` and 0% of every other connection.
         const beforeOther = Object.entries(state.entries).filter(([, e]) => (e.connectionId ?? null) !== conn)
         state = clearProviderAuthConnection(state, conn)
@@ -82,12 +102,19 @@ describe('provider-auth-health reducer', () => {
           }
         }
       } else if (op === 1) {
-        // Hydrate snapshot omitting one provider reconciles omitted entries while honoring tombstones.
+        hydrateCount++
+        // Hydrate snapshot omitting other providers reconciles omitted entries while honoring tombstones.
         const payload = { ...STALE_CODEX, checked_at: ts, connectionId: 'spoofed', profile, provider, status }
         state = hydrateProviderAuthState(state, [payload], profile, conn)
         const prev = oracleMaxTs.get(key) ?? 0
         if (ts >= prev) {
           oracleMaxTs.set(key, ts)
+        }
+        // Every other provider in the same (conn, profile) scope was omitted and must be removed.
+        for (const entry of Object.values(state.entries)) {
+          if ((entry.connectionId ?? null) === conn && (entry.profile ?? null) === profile) {
+            expect(entry.provider).toBe(provider)
+          }
         }
       } else {
         // Wire-supplied `connectionId: 'spoofed'` must NEVER leak into state.
@@ -107,14 +134,11 @@ describe('provider-auth-health reducer', () => {
         }
       }
 
-      // Global invariants after every single step:
-      for (const entry of Object.values(state.entries)) {
-        expect(entry.connectionId).not.toBe('spoofed')
-        expect(entry.status).not.toBe('absent')
-      }
-      for (const [k, maxTs] of oracleMaxTs.entries()) {
-        expect(state.lastCheckedAt[k]).toBe(maxTs)
-      }
+      assertGlobalInvariants(state, oracleMaxTs)
     }
+
+    expect(hydrateCount).toBeGreaterThan(0)
+    expect(namedProfileCount).toBeGreaterThan(0)
+    expect(resetCount).toBeGreaterThan(0)
   })
 })

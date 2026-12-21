@@ -391,7 +391,7 @@ declare global {
       }
       readFileText: (
         filePath: string,
-        options?: { automatic?: boolean; full?: boolean }
+        options?: { automatic?: boolean; full?: boolean; workspaceRoot?: string }
       ) => Promise<HermesReadFileTextResult | HermesReadFileErrorResult>
       /** Full-source read for runtime desktop plugins (readFileText truncates
        *  at the default preview cap unless `{ full: true }`). Absent on older

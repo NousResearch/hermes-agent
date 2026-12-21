@@ -374,11 +374,11 @@ profile in one step and prints how many it paused and how to undo it:
 
 ```
 (^_^)b Paused 3 jobs. Runs already in progress finish; nothing was stopped.
-  Undo: /cron resume all
+  Undo: /cron resume --all
 ```
 
 Each job it pauses gets the pause reason `Paused by pause all (resume all resumes it)`.
-`/cron resume all` (`hermes cron resume --all`) resumes only the jobs still carrying that reason,
+`/cron resume --all` (`hermes cron resume --all`) resumes only the jobs still carrying that reason,
 so a job you paused yourself, one created paused, or one Hermes paused (a revoked pairing, a
 scheduler auto-pause) stays paused:
 
@@ -392,8 +392,9 @@ one-shot whose time passed while it was paused cannot be resumed and is listed a
 Both commands act on the calling profile's jobs only; other profiles are untouched. They run from
 the classic CLI, the TUI and the Desktop composer; in the TUI and Desktop, `pause all`,
 `resume all` and `/cron list` are the `/cron` forms that run (pausing one job there still points
-you to the classic CLI or the Routines page). If a job is named `all`, `/cron pause all` pauses
-that job; `/cron pause --all` still pauses every job. A run in flight when you pause all cannot
+you to the classic CLI or the Routines page). If a job is named `all`, the classic CLI treats bare
+`all` as that job's name, and the TUI and Desktop refuse the single-job command. Use `/cron pause --all`
+and `/cron resume --all` for the whole profile. A run in flight when you pause all cannot
 resume its job afterwards: a pause already in place keeps its reason.
 
 Unlike [`hermes pause`](#pausing-everything-hermes-pause), which holds every scheduled fire behind

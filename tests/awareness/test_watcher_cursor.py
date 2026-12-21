@@ -59,11 +59,16 @@ def _calendar_feed(total: int, page_size: int = 10):
     queries: list[dict] = []
 
     def read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
+        from datetime import datetime
+
         args = request.arguments
         queries.append(dict(args))
         offset = int(args.get("pageToken") or 0)
-        rows = list(range(offset, min(offset + page_size, total)))
-        more = offset + page_size < total
+        # Every event starts (and ends) on 8 Dec: a listing bounded to end after a later time has none.
+        ends_after = args.get("timeMin")
+        none = bool(ends_after) and datetime.fromisoformat(ends_after) >= datetime.fromisoformat("2026-12-08T10:00:00+00:00")
+        rows = [] if none else list(range(offset, min(offset + page_size, total)))
+        more = not none and offset + page_size < total
         return {"response": {"data": {
             "items": [{"id": f"e{n}", "updated": "2026-12-07T10:00:00Z", "summary": f"Event {n}",
                        "status": "confirmed", "start": {"dateTime": "2026-12-08T10:00:00Z"},
@@ -105,7 +110,8 @@ def test_a_calendar_backlog_resumes_with_its_own_query_and_ends_at_its_start(mon
         assert read_cursor("googlecalendar") == "2026-12-07T00:00:00+00:00"  # not past an unread page
     pull.run_watch_tick(account, now=start + timedelta(minutes=10))
     assert sorted(int(c.item_id.split(":")[0][1:]) for c in list_changes(None, limit=1000)) == list(range(45))
-    assert {q["timeMin"] for q in queries} == {start.isoformat(timespec="seconds")}  # one query, resumed
+    window = [q for q in queries if "timeMax" in q]  # the window's feed (each tick also asks past it)
+    assert {q["timeMin"] for q in window} == {start.isoformat(timespec="seconds")}  # one query, resumed
     assert read_cursor("googlecalendar") == start.isoformat(timespec="seconds")  # the backlog's own start
 
 

@@ -151,6 +151,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         self._max_fallback_flood_retry_seconds = 5.0
 
         self._queue: queue.Queue = queue.Queue()
+        self._consumer_loop: asyncio.AbstractEventLoop | None = None
+        self._boundary_ready = asyncio.Event()
         # Every real preview id on screen this response (fresh-final deletes them all);
         # the per-segment set holds only the active segment so failure recovery never
         # deletes an earlier finalized preamble/commentary.
@@ -441,6 +443,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             self._queue.put((_FLUSH, evt))
         except Exception:
             return False
+        self._wake_for_boundary()
         return evt.wait(timeout=max(0.0, float(timeout)))
 
     def _reopen_seed_pending(self) -> bool:
@@ -573,6 +576,16 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         if final_text is not None:
             self._queue.put((_FINAL_TEXT, final_text))
         self._queue.put(_DONE)
+        self._wake_for_boundary()
+
+    def _wake_for_boundary(self) -> None:
+        """Wake only for a completed reply or a worker waiting for delivery.
+        Ordinary deltas still batch on the preview timer, even during bursts.
+        """
+        loop = self._consumer_loop
+        if loop is not None:
+            with contextlib.suppress(RuntimeError):  # loop closed during shutdown
+                loop.call_soon_threadsafe(self._boundary_ready.set)
 
     async def run(self) -> None:
         """Async task that drains the queue and edits the platform message. Its sends are pieces of
@@ -583,6 +596,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
     async def _run_loop(self) -> None:
         self._len_fn, self._safe_limit = self._resolve_length_budget()
         await self._start_transports()
+        self._consumer_loop = asyncio.get_running_loop()
         try:
             while True:
                 # Session reset (/new, /stop): abandon rather than deliver stale deltas.
@@ -665,13 +679,18 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                 if tick.got_flush:
                     self._signal_flush(tick.flush_event)
 
-                await asyncio.sleep(0.05)  # Small yield to not busy-loop
+                # Keep the periodic tick for timed edits and session resets.
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(0.05):
+                        await self._boundary_ready.wait()
+                self._boundary_ready.clear()
 
         except asyncio.CancelledError:
             await self._on_cancelled()
         except Exception as e:  # health: allow BLE001 -- the run loop's existing boundary, moved into _run_loop
             logger.error("Stream consumer error: %s", e)
         finally:
+            self._consumer_loop = None
             self._wake_flush_waiters()
 
     # ── run() collaborators ─────────────────────────────────────────────

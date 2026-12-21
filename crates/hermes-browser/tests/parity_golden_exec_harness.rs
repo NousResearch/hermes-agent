@@ -432,12 +432,15 @@ fn concurrent_owners_cannot_claim_or_double_close_the_same_target() {
     let mut owner_a = ExecTabOwnership::with_registry("owner-a", Arc::clone(&registry)).unwrap();
     let mut owner_b = ExecTabOwnership::with_registry("owner-b", Arc::clone(&registry)).unwrap();
     let barrier = Arc::new(std::sync::Barrier::new(2));
+    let after_claim = Arc::new(std::sync::Barrier::new(2));
     let (a_result, b_result) = std::thread::scope(|scope| {
         let a_task = {
             let barrier = Arc::clone(&barrier);
+            let after_claim = Arc::clone(&after_claim);
             scope.spawn(move || {
                 barrier.wait();
                 let claimed = owner_a.record_created("shared-target").is_ok();
+                after_claim.wait();
                 let manual_close = owner_a.remove_created("shared-target");
                 let double_close = owner_a.remove_created("shared-target");
                 (claimed, manual_close, double_close)
@@ -445,9 +448,11 @@ fn concurrent_owners_cannot_claim_or_double_close_the_same_target() {
         };
         let b_task = {
             let barrier = Arc::clone(&barrier);
+            let after_claim = Arc::clone(&after_claim);
             scope.spawn(move || {
                 barrier.wait();
                 let claimed = owner_b.record_created("shared-target").is_ok();
+                after_claim.wait();
                 let foreign_close = owner_b.remove_created("shared-target");
                 (claimed, foreign_close, owner_b.drain_owned_for_teardown())
             })

@@ -1747,8 +1747,9 @@ impl AIAgent {
         }
     }
 
-    /// Evict all cached in-memory per-session state (approvals, steering queues,
-    /// preapproved-only state, and live event subscribers) for `session_id`.
+    /// Evict all cached in-memory per-session state (approvals, pinned approval
+    /// audiences, steering queues, preapproved-only state, and live event
+    /// subscribers) for `session_id`.
     pub fn evict_session_state(&self, session_id: &SessionId) {
         self.preapproved.clear(session_id.as_str());
         match self.session_approvals.lock() {
@@ -1760,6 +1761,14 @@ impl AIAgent {
             }
         }
         match self.session_approved_tools.lock() {
+            Ok(mut map) => {
+                map.remove(session_id);
+            }
+            Err(poisoned) => {
+                poisoned.into_inner().remove(session_id);
+            }
+        }
+        match self.approval_audiences.lock() {
             Ok(mut map) => {
                 map.remove(session_id);
             }
@@ -4475,6 +4484,14 @@ fn approval_pattern_for_call(call: &ToolCall) -> Option<String> {
 
 const MAX_STRUCTURED_OUTPUT_BYTES: usize = 65_536;
 
+/// Generous depth bound for redacting full trajectory, hook, and tool metadata
+/// documents without truncating legitimate multi-turn payloads.
+const MAX_JSON_REDACTION_DEPTH: usize = 64;
+
+/// Generous node bound for redacting full trajectory, hook, and tool metadata
+/// documents while still bounding adversarial payloads.
+const MAX_JSON_REDACTION_NODES: usize = 65_536;
+
 fn finish_subagent_callback(
     outcome: crate::delegate::SubagentOutcome,
     structured_output_requested: bool,
@@ -4490,7 +4507,7 @@ fn finish_subagent_callback(
             .ok_or_else(|| HermesError::Tool("structured subagent output is missing".to_owned()))?;
         return serialize_structured_output(structured_output, secrets);
     }
-    Ok(outcome.summary)
+    Ok(Redactor::redact_text(&outcome.summary, Some(secrets)))
 }
 
 fn serialize_structured_output(
@@ -4538,6 +4555,12 @@ fn redact_structured_strings(
                 }
             }
             serde_json::Value::Object(map) => {
+                let original = std::mem::take(map);
+                let mut redacted = serde_json::Map::with_capacity(original.len());
+                for (key, value) in original {
+                    redacted.insert(Redactor::redact_text(&key, Some(secrets)), value);
+                }
+                *map = redacted;
                 for value in map.values_mut() {
                     push_structured_node(&mut stack, value, next_depth, visited)?;
                 }
@@ -4569,33 +4592,81 @@ fn push_structured_node<'a>(
     Ok(())
 }
 
+type RedactionEntry<'a> = (usize, bool, &'a mut serde_json::Value);
+
 pub(crate) fn redact_json_value(root: &mut serde_json::Value, secrets: Option<&SecretScope>) {
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
+    redact_json_value_with_limits(
+        root,
+        secrets,
+        MAX_JSON_REDACTION_DEPTH,
+        MAX_JSON_REDACTION_NODES,
+    );
+}
+
+fn redact_json_value_with_limits(
+    root: &mut serde_json::Value,
+    secrets: Option<&SecretScope>,
+    max_depth: usize,
+    max_nodes: usize,
+) {
+    let mut stack = vec![(0_usize, false, root)];
+    let mut visited = 0_usize;
+    while let Some((depth, parent_sensitive, node)) = stack.pop() {
+        if depth > max_depth || visited >= max_nodes {
+            *node = serde_json::Value::String("[REDACTED]".to_owned());
+            continue;
+        }
+        visited = visited.saturating_add(1);
+        let next_depth = depth.saturating_add(1);
         match node {
             serde_json::Value::String(text) => {
-                *text = Redactor::redact_text(text, secrets);
+                if parent_sensitive && !text.is_empty() {
+                    "[REDACTED]".clone_into(text);
+                } else {
+                    *text = Redactor::redact_text(text, secrets);
+                }
             }
             serde_json::Value::Array(items) => {
                 for item in items.iter_mut() {
-                    stack.push(item);
+                    push_redaction_node(
+                        &mut stack,
+                        item,
+                        next_depth,
+                        parent_sensitive,
+                        visited,
+                        max_depth,
+                        max_nodes,
+                    );
                 }
             }
             serde_json::Value::Object(map) => {
                 let original = std::mem::take(map);
                 let mut redacted = serde_json::Map::with_capacity(original.len());
-                for (key, mut value) in original {
-                    if is_sensitive_json_key(&key)
-                        && let serde_json::Value::String(ref mut text) = value
-                        && !text.is_empty()
-                    {
-                        "[REDACTED]".clone_into(text);
-                    }
-                    redacted.insert(Redactor::redact_text(&key, secrets), value);
+                let mut sensitive_children = HashMap::with_capacity(original.len());
+                for (key, value) in original {
+                    let child_sensitive = parent_sensitive || is_sensitive_json_key(&key);
+                    let redacted_key = Redactor::redact_text(&key, secrets);
+                    sensitive_children
+                        .entry(redacted_key.clone())
+                        .and_modify(|sensitive| *sensitive |= child_sensitive)
+                        .or_insert(child_sensitive);
+                    redacted.insert(redacted_key, value);
                 }
                 *map = redacted;
-                for value in map.values_mut() {
-                    stack.push(value);
+                for (key, value) in map.iter_mut() {
+                    let child_sensitive = sensitive_children
+                        .get(key)
+                        .copied()
+                        .unwrap_or(parent_sensitive);
+                    push_redaction_node(
+                        &mut stack,
+                        value,
+                        next_depth,
+                        child_sensitive,
+                        visited,
+                        max_depth,
+                        max_nodes,
+                    );
                 }
             }
             serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
@@ -4604,8 +4675,32 @@ pub(crate) fn redact_json_value(root: &mut serde_json::Value, secrets: Option<&S
     }
 }
 
+fn push_redaction_node<'a>(
+    stack: &mut Vec<RedactionEntry<'a>>,
+    node: &'a mut serde_json::Value,
+    depth: usize,
+    parent_sensitive: bool,
+    visited: usize,
+    max_depth: usize,
+    max_nodes: usize,
+) {
+    if depth > max_depth || visited.saturating_add(stack.len()) >= max_nodes {
+        *node = serde_json::Value::String("[REDACTED]".to_owned());
+        return;
+    }
+    stack.push((depth, parent_sensitive, node));
+}
+
 fn is_sensitive_json_key(key: &str) -> bool {
-    const KEYWORDS: &[&str] = &["password", "secret", "token", "api_key", "api-key"];
+    const KEYWORDS: &[&str] = &[
+        "password",
+        "secret",
+        "token",
+        "api_key",
+        "api-key",
+        "credential",
+        "credentials",
+    ];
     let trimmed = key.trim();
     let lower = trimmed.to_ascii_lowercase();
     KEYWORDS.iter().any(|keyword| {
@@ -5331,6 +5426,185 @@ mod tests {
         let tools = agent.session_approved_tools.lock().unwrap();
         assert_eq!(tools.entries.len(), MAX_TRACKED_APPROVAL_SESSIONS);
         assert_eq!(tools.order.len(), MAX_TRACKED_APPROVAL_SESSIONS);
+    }
+
+    #[test]
+    fn evict_session_state_removes_pinned_approval_audience() {
+        let agent = scripted_agent(HermesConfig::default());
+        let evicted = SessionId("evict-audience".to_owned());
+        let retained = SessionId("retain-audience".to_owned());
+        agent.set_approval_audience(
+            evicted.clone(),
+            hermes_core::ApprovalAudience::for_chat_type("group"),
+        );
+        agent.set_approval_audience(
+            retained.clone(),
+            hermes_core::ApprovalAudience::for_chat_type("direct"),
+        );
+        {
+            let audiences = agent.approval_audiences.lock().unwrap();
+            assert!(audiences.entries.contains_key(&evicted));
+            assert!(audiences.entries.contains_key(&retained));
+        }
+
+        agent.evict_session_state(&evicted);
+
+        let audiences = agent.approval_audiences.lock().unwrap();
+        assert!(!audiences.entries.contains_key(&evicted));
+        assert!(!audiences.order.contains(&evicted));
+        assert!(audiences.entries.contains_key(&retained));
+    }
+
+    #[test]
+    fn redact_json_value_propagates_sensitive_keys_through_containers() {
+        let secret = concat!("engine-sec-", "fixture-val");
+        let mut value = serde_json::json!({
+            "auth_token": [secret, {"nested": secret}],
+            "credentials": {"nested": secret},
+            "prompt_tokens": "1234",
+            "public": ["visible-value"],
+        });
+
+        super::redact_json_value(&mut value, None);
+
+        assert_eq!(value["auth_token"][0], "[REDACTED]");
+        assert_eq!(value["auth_token"][1]["nested"], "[REDACTED]");
+        assert_eq!(value["credentials"]["nested"], "[REDACTED]");
+        assert_eq!(value["prompt_tokens"], "1234");
+        assert_eq!(value["public"][0], "visible-value");
+    }
+
+    #[test]
+    fn redact_json_value_fails_closed_at_depth_and_node_bounds() {
+        fn node_count(value: &serde_json::Value) -> usize {
+            match value {
+                serde_json::Value::Array(items) => 1 + items.iter().map(node_count).sum::<usize>(),
+                serde_json::Value::Object(map) => 1 + map.values().map(node_count).sum::<usize>(),
+                serde_json::Value::Null
+                | serde_json::Value::Bool(_)
+                | serde_json::Value::Number(_)
+                | serde_json::Value::String(_) => 1,
+            }
+        }
+
+        fn max_depth(value: &serde_json::Value) -> usize {
+            match value {
+                serde_json::Value::Array(items) => {
+                    1 + items.iter().map(max_depth).max().unwrap_or(0)
+                }
+                serde_json::Value::Object(map) => {
+                    1 + map.values().map(max_depth).max().unwrap_or(0)
+                }
+                serde_json::Value::Null
+                | serde_json::Value::Bool(_)
+                | serde_json::Value::Number(_)
+                | serde_json::Value::String(_) => 0,
+            }
+        }
+
+        // A realistic multi-turn trajectory can exceed the subagent structured
+        // output bounds (depth 8 / 512 nodes) without being adversarial.
+        let nested = (0..8).fold(
+            serde_json::json!("leaf-value"),
+            |value, _| serde_json::json!({"nested": value}),
+        );
+        let messages: Vec<serde_json::Value> = (0..120)
+            .map(|turn| {
+                serde_json::json!({
+                    "role": "assistant",
+                    "content": [
+                        {"type": "text", "text": format!("turn {turn}")},
+                        {
+                            "type": "tool_use",
+                            "id": format!("call-{turn}"),
+                            "input": {"path": "/tmp/file"},
+                        },
+                    ],
+                })
+            })
+            .collect();
+        let mut payload = serde_json::json!({
+            "model": "mock-model",
+            "messages": messages,
+            "metadata": {"context": nested, "prompt_tokens": 1234},
+        });
+
+        assert_eq!(max_depth(&payload), 10);
+        assert!(node_count(&payload) > 600);
+
+        super::redact_json_value(&mut payload, None);
+
+        let mut leaf = &payload["metadata"]["context"];
+        for _ in 0..8 {
+            leaf = &leaf["nested"];
+        }
+        assert_eq!(leaf.as_str(), Some("leaf-value"));
+        assert_eq!(
+            payload["metadata"]["prompt_tokens"],
+            serde_json::json!(1234)
+        );
+        assert!(!payload.to_string().contains("[REDACTED]"));
+
+        let secret = concat!("engine-sec-", "fixture-val");
+        let mut deep = serde_json::Value::String(secret.to_owned());
+        for _ in 0..=super::MAX_JSON_REDACTION_DEPTH {
+            deep = serde_json::json!({"nested": deep});
+        }
+
+        super::redact_json_value(&mut deep, None);
+
+        let rendered = deep.to_string();
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains(secret));
+
+        let nodes: Vec<serde_json::Value> = (0..32)
+            .map(|index| {
+                if index == 20 {
+                    serde_json::Value::String(secret.to_owned())
+                } else {
+                    serde_json::Value::String(format!("node-{index}"))
+                }
+            })
+            .collect();
+        let mut wide = serde_json::Value::Array(nodes);
+
+        super::redact_json_value_with_limits(&mut wide, None, super::MAX_JSON_REDACTION_DEPTH, 16);
+
+        let items = wide.as_array().unwrap();
+        assert_eq!(items.len(), 32);
+        assert_eq!(items[0], serde_json::json!("node-0"));
+        assert_eq!(items[20], serde_json::json!("[REDACTED]"));
+        assert!(!wide.to_string().contains(secret));
+    }
+
+    #[test]
+    fn redact_structured_strings_redacts_object_keys_and_values() {
+        let secret = concat!("engine-structured-", "fixture-secret");
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("ENGINE_STRUCTURED_SECRET", secret).unwrap();
+        let mut nested = serde_json::Map::new();
+        nested.insert(
+            format!("nested-{secret}"),
+            serde_json::json!(format!("nested value {secret}")),
+        );
+        let mut map = serde_json::Map::new();
+        map.insert(format!("field-{secret}"), serde_json::json!("visible"));
+        map.insert(
+            "payload".to_owned(),
+            serde_json::json!(format!("payload value {secret}")),
+        );
+        map.insert("object".to_owned(), serde_json::Value::Object(nested));
+        let mut value = serde_json::Value::Object(map);
+
+        super::redact_structured_strings(&mut value, &secrets).unwrap();
+
+        assert_eq!(value["field-[REDACTED]"], "visible");
+        assert_eq!(value["payload"], "payload value [REDACTED]");
+        assert_eq!(
+            value["object"]["nested-[REDACTED]"],
+            "nested value [REDACTED]"
+        );
+        assert!(!value.to_string().contains(secret));
     }
 
     #[test]
@@ -6353,6 +6627,25 @@ mod tests {
         assert!(matches!(error, HermesError::Tool(_)), "{error}");
         assert!(!error.to_string().contains(secret));
         assert!(error.to_string().contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn successful_callback_summary_is_redacted_before_return() {
+        let secret = concat!("engine-sec-", "fixture-val");
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("ENGINE_FIXTURE_SECRET", secret).unwrap();
+        let outcome = crate::delegate::SubagentOutcome {
+            child_session_id: SessionId("successful-child".to_owned()),
+            summary: format!("child finished with {secret}"),
+            usage: TokenUsage::default(),
+            ok: true,
+            structured_output: None,
+        };
+
+        let output = super::finish_subagent_callback(outcome, false, &secrets).unwrap();
+
+        assert!(!output.contains(secret));
+        assert!(output.contains("[REDACTED]"));
     }
 
     #[tokio::test]

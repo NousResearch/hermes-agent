@@ -2,6 +2,8 @@ import { atom } from 'nanostores'
 
 import { $sessionResumeRequest, $sessions, lineageAliases, type SessionResumeRequest } from '@/store/session'
 import { sessionOwnerMatchesRoute, type SessionProfileRoute } from '@/store/session-request-router'
+import { runtimeSessionOwner } from '@/store/session-runtime-owners'
+import { $sessionStates } from '@/store/session-states'
 import { relayedWindowOwnerRoute, secondaryWindowOwnerRoute } from '@/store/windows'
 
 // A pop-out's explicit profile choice lasts for one visit. Keep its runtime
@@ -10,6 +12,7 @@ interface ResumeVisit {
   expiredSequence: number
   request?: SessionResumeRequest
   runtimeId?: string
+  successorId?: string
 }
 export const $resumeVisit = atom<ResumeVisit>({ expiredSequence: 0 })
 
@@ -32,7 +35,9 @@ export function activePopoutVisit(
   const sameRuntime = Boolean(
     request && request === visit.request && display && visit.runtimeId === display.runtimeId
   )
-  const inLineage = Boolean(request && aliases.includes(request.sessionId))
+  const inLineage = Boolean(
+    request && (aliases.includes(request.sessionId) || (request === visit.request && visit.successorId === routedId))
+  )
 
   if (
     request &&
@@ -58,20 +63,41 @@ export function resumeRetryOwner(routedId: string, route: null | SessionProfileR
 
 // The picker also queues requests that only focus another tile. Only the
 // request consumed by the main route can replace its current visit.
-export function beginResumeVisit(request: SessionResumeRequest) {
-  $resumeVisit.set({ expiredSequence: $resumeVisit.get().expiredSequence, request })
+export function beginResumeVisit(request: SessionResumeRequest, runtimeId?: string) {
+  $resumeVisit.set({ expiredSequence: $resumeVisit.get().expiredSequence, request, runtimeId })
 }
 
-export function rememberResumeRuntime(storedId: string, runtimeId: string | undefined, alreadyActive: boolean) {
+export function rememberResumeRuntime(
+  storedId: string,
+  runtimeId: string | undefined,
+  route: null | SessionProfileRoute
+) {
   const visit = $resumeVisit.get()
+  if (!runtimeId || !visit.request?.ownerRoute) {
+    return
+  }
+
+  if (activePopoutVisit(storedId, route)) {
+    if (visit.runtimeId !== runtimeId) {
+      $resumeVisit.set({ ...visit, runtimeId })
+    }
+    return
+  }
+
+  // Compression advances the route before the sidebar knows the lineage.
+  // Remember only the exact tip proved by this visit's still-bound runtime;
+  // the next reconnect can arrive after the runtime has disappeared.
+  const state = $sessionStates.get()[runtimeId]
   if (
-    alreadyActive &&
-    runtimeId &&
-    visit.request?.ownerRoute &&
-    visit.request.sessionId === storedId &&
-    visit.runtimeId !== runtimeId
+    visit.runtimeId === runtimeId &&
+    state?.storedSessionId === storedId &&
+    sessionOwnerMatchesRoute(state.owner ?? runtimeSessionOwner(runtimeId), visit.request.ownerRoute) &&
+    activePopoutVisit(visit.request.sessionId, route)
   ) {
-    $resumeVisit.set({ ...visit, runtimeId })
+    $resumeVisit.set({ ...visit, successorId: storedId })
+  } else if (storedId !== visit.request.sessionId && storedId !== visit.successorId) {
+    // A warm navigation skips resume dispatch, but still ends this visit.
+    expireResumeVisit(visit.request.sequence)
   }
 }
 

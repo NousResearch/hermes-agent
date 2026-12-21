@@ -20,7 +20,9 @@ import {
 import { $slashCompletionsEpoch, cachedSlashCompletion, hasCachedSlashCompletion } from '@/lib/slash-completion-cache'
 import { normalize } from '@/lib/text'
 import { onboardingChatStore } from '@/store/onboarding-session'
+import { $profiles, $profilesByConnection } from '@/store/profile'
 import { $sessions } from '@/store/session'
+import { isSessionOwnerRoute, type SessionOwnerScope } from '@/store/session-request-router'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 
 import { completionOwner, completionOwnerKey, requestCompletion } from './completion-route'
@@ -59,6 +61,42 @@ function commandText(value: string): string {
 /** How many recent sessions to surface inline before the "Browse all…" entry. */
 const SESSION_INLINE_LIMIT = 7
 
+type ProfileRow = ReturnType<typeof $profiles.get>[number]
+
+/**
+ * The roster the app already fetched for the backend that owns this draft.
+ * Session-owned drafts have their own connection (the ambient socket is a
+ * different profile on a multiplexed gateway), so prefer that source when we
+ * know it; fall back to the active gateway's roster for new chats.
+ */
+function profilesForCompletion(owner: SessionOwnerScope): readonly ProfileRow[] {
+  if (isSessionOwnerRoute(owner)) {
+    const byConnection = $profilesByConnection.get().get(owner.connectionId)
+    // $profiles mirrors the ACTIVE backend; a draft can belong to a session owned
+    // by a different connection. Returning the ambient roster here would offer
+    // names from the wrong backend and point the next chat at a profile that is
+    // not there. An empty/unloaded entry must fall through to the owner-scoped
+    // complete.slash RPC below, which asks the backend that actually owns it.
+    return byConnection ?? []
+  }
+
+  return $profiles.get()
+}
+
+/** `/profile <name>` from the loaded roster: no RPC, no catalog, no 1 h query cache. */
+function localProfileCompletions(owner: SessionOwnerScope, arg: string): CompletionEntry[] {
+  const needle = normalize(arg ?? '').toLowerCase()
+
+  return profilesForCompletion(owner)
+    .filter(profile => profile.name.toLowerCase().startsWith(needle))
+    .map(profile => ({
+      text: `/profile ${profile.name}`,
+      display: profile.name,
+      meta: [profile.model, profile.is_default ? 'default' : ''].filter(Boolean).join(' · ') || 'profile',
+      kind: 'command'
+    }))
+}
+
 export interface SlashCompletions {
   /** Null while this session offers no `/` menu: the onboarding chat before its setup ends. */
   adapter: Unstable_TriggerAdapter | null
@@ -66,6 +104,89 @@ export interface SlashCompletions {
 }
 
 /** Live `/` completions backed by the gateway's `complete.slash` RPC. */
+/** Bare `/` rows: the categorized catalog, plus skill commands the backend leaves uncategorized. */
+function catalogCompletionItems(catalog: CommandsCatalogLike): CompletionEntry[] {
+  const sections = catalog.categories?.length ? catalog.categories : [{ name: '', pairs: catalog.pairs ?? [] }]
+
+  const items = sections.flatMap<CompletionEntry>(section =>
+    section.pairs.map(([command, meta]) => ({
+      text: command,
+      display: command,
+      group: section.name || undefined,
+      meta
+    }))
+  )
+
+  // Skill commands reach us only through the flat `pairs` list — the backend
+  // categorizes registry commands but appends skills uncategorized, so the
+  // categorized layout alone drops every skill from the bare `/` list even
+  // though typing `/wo` offers them. Re-add the leftovers under one Skills
+  // header (which also gives them the skill pill accent and makes them
+  // offerable mid-message).
+  const categorized = new Set(items.map(item => item.text.toLowerCase()))
+  const skillRows: CompletionEntry[] = []
+
+  for (const [command, meta] of catalog.pairs ?? []) {
+    if (!categorized.has(command.toLowerCase()) && isDesktopSlashExtensionCommand(command)) {
+      skillRows.push({ text: command, display: command, group: 'Skills', meta })
+    }
+  }
+
+  // Browsing, not searching: rank the skills the user actually reaches for to
+  // the top and drop never-used built-ins entirely.
+  items.push(...rankSkillCommands(skillRows, catalog.skills, { pruneUnusedBuiltins: true }))
+
+  return items
+}
+
+/** Arg-stub rewrite, alias gate, group and meta decoration for a `complete.slash` reply. */
+function decorateCompletionItems(
+  result: { items?: CompletionEntry[]; replace_from?: number },
+  text: string,
+  query: string
+): CompletionEntry[] {
+  const replaceFrom = typeof result.replace_from === 'number' ? result.replace_from : 1
+  const isArgCompletion = replaceFrom > 1
+  const prefix = isArgCompletion ? text.slice(0, replaceFrom) : ''
+
+  // Commands narrowed by `desktop_subcommands` (e.g. /skills exposes only its
+  // review slice here) must not suggest the subcommands the exec gate would
+  // refuse — filter before the arg-stub rewrite so the token under test is the
+  // bare subcommand word.
+  const scopedItems = filterDesktopSubcommandCompletions(text, result.items ?? [], { isArgCompletion })
+
+  // An alias the user typed to completion (`/reset`) must surface even though
+  // aliases are hidden while browsing — otherwise the popover says "no matches"
+  // for a command Enter happily executes (#57641). Only an EXACT match unlocks
+  // it; a partial prefix keeps hiding.
+  const exactAliasQuery = isArgCompletion ? undefined : commandText(query).toLowerCase()
+
+  return scopedItems
+    .map(item => {
+      if (!isArgCompletion) {
+        return item
+      }
+
+      const argText = typeof item.text === 'string' ? item.text : ''
+
+      return { ...item, text: `${prefix}${argText}` }
+    })
+    .filter(item => isArgCompletion || isDesktopSlashSuggestionWithOptions(item.text, { exactAlias: exactAliasQuery }))
+    .map(item => ({
+      ...item,
+      // Arg suggestions (e.g. `/handoff <platform>`) live under one header;
+      // otherwise split skills out from built-in commands. Kind comes from the
+      // backend — the desktop table is a visibility gate, not a classifier.
+      group: isArgCompletion ? 'Options' : slashCompletionGroup(item.text, item.kind),
+      // Arg items carry their own meta (the personality/toolset/platform
+      // blurb). Only command rows get the registry description — looking one up
+      // for `/personality none` would clobber it with the parent's text.
+      meta: isArgCompletion ? textValue(item.meta) : desktopSlashDescription(item.text, textValue(item.meta))
+    }))
+}
+
+const GROUP_ORDER = ['Commands', 'Skills', 'Options']
+
 export function useSlashCompletions(options: {
   gateway: HermesGateway | null
   /** Skill completions are per session: project-local skills follow the
@@ -185,6 +306,21 @@ export function useSlashCompletions(options: {
         return { items, query }
       }
 
+      // /profile completes from the roster the app already holds for the
+      // profile picker. The gateway RPC path depends on a warmed catalog and a
+      // 1 h query cache, which made this list intermittent; the picker roster
+      // is loaded up front on both desktop and webapp. Only fall back to the
+      // backend provider when that roster is still empty.
+      const profileArg = /^\/profile\s+(.*)$/is.exec(text)
+
+      if (profileArg) {
+        const owner = keysFor().owner
+
+        if (profilesForCompletion(owner).length) {
+          return { items: localProfileCompletions(owner, profileArg[1] ?? ''), query }
+        }
+      }
+
       const { catalogKey, owner, scopeKey } = keysFor()
 
       try {
@@ -196,41 +332,7 @@ export function useSlashCompletions(options: {
             sessionId
           )
 
-          // Prefer the categorized layout so the popover renders section headers
-          // (Session, Tools & Skills, ...). Fall back to the flat list when the
-          // backend didn't categorize.
-          const sections = catalog.categories?.length ? catalog.categories : [{ name: '', pairs: catalog.pairs ?? [] }]
-
-          const items = sections.flatMap<CompletionEntry>(section =>
-            section.pairs.map(([command, meta]) => ({
-              text: command,
-              display: command,
-              group: section.name || undefined,
-              meta
-            }))
-          )
-
-          // Skill commands reach us only through the flat `pairs` list — the
-          // backend categorizes registry commands but appends skills
-          // uncategorized, so the categorized layout alone drops every skill
-          // from the bare `/` list even though typing `/wo` offers them.
-          // Re-add the leftovers under one Skills header (which also gives them
-          // the skill pill accent and makes them offerable mid-message).
-          const categorized = new Set(items.map(item => item.text.toLowerCase()))
-          const skillRows: CompletionEntry[] = []
-
-          for (const [command, meta] of catalog.pairs ?? []) {
-            if (!categorized.has(command.toLowerCase()) && isDesktopSlashExtensionCommand(command)) {
-              skillRows.push({ text: command, display: command, group: 'Skills', meta })
-            }
-          }
-
-          // Browsing, not searching: rank the skills the user actually reaches
-          // for to the top and drop never-used built-ins entirely. Typing a
-          // query takes the other branch, where nothing is hidden.
-          items.push(...rankSkillCommands(skillRows, catalog.skills, { pruneUnusedBuiltins: true }))
-
-          return { items, query }
+          return { items: catalogCompletionItems(catalog), query }
         }
 
         const result = await cachedSlashCompletion(`slash:${scopeKey}:${text.toLowerCase()}`, () =>
@@ -240,69 +342,21 @@ export function useSlashCompletions(options: {
           })
         )
 
-        // Arg-completion items (replace_from > 1) carry just the arg stub —
-        // e.g. complete.slash returns `{text: "alice"}` for `/personality alic`
-        // with replace_from = 14. Rewrite those entries so the popover inserts
-        // the full `/personality alice` token instead of stranding `/alice`.
-        const replaceFrom = typeof result.replace_from === 'number' ? result.replace_from : 1
-        const isArgCompletion = replaceFrom > 1
-        const prefix = isArgCompletion ? text.slice(0, replaceFrom) : ''
+        const decorated = decorateCompletionItems(result, text, query)
 
-        // Commands narrowed by `desktop_subcommands` (e.g. /skills exposes
-        // only its review slice here) must not suggest the subcommands the
-        // exec gate would refuse — filter before the arg-stub rewrite so the
-        // token under test is the bare subcommand word.
-        const scopedItems = filterDesktopSubcommandCompletions(text, result.items ?? [], { isArgCompletion })
-
-        // An alias the user typed to completion (`/reset`) must surface even
-        // though aliases are hidden while browsing — otherwise the popover
-        // says "no matches" for a command Enter happily executes (#57641).
-        // Only an EXACT match unlocks it; a partial prefix keeps hiding.
-        const exactAliasQuery = isArgCompletion ? undefined : commandText(query).toLowerCase()
-
-        const decorated = scopedItems
-          .map(item => {
-            if (!isArgCompletion) {
-              return item
-            }
-
-            const argText = typeof item.text === 'string' ? item.text : ''
-
-            return { ...item, text: `${prefix}${argText}` }
-          })
-          .filter(
-            item => isArgCompletion || isDesktopSlashSuggestionWithOptions(item.text, { exactAlias: exactAliasQuery })
-          )
-          .map(item => ({
-            ...item,
-            // Arg suggestions (e.g. `/handoff <platform>`) live under one
-            // header; otherwise split skills out from built-in commands.
-            // Kind comes from the backend — the desktop table is a visibility
-            // gate (`isDesktopSlashSuggestion`), not a classifier.
-            group: isArgCompletion ? 'Options' : slashCompletionGroup(item.text, item.kind),
-            // Arg items carry their own meta (the personality/toolset/platform
-            // blurb). Only command rows get the registry description — looking
-            // one up for `/personality none` would clobber it with the parent
-            // command's text.
-            meta: isArgCompletion ? textValue(item.meta) : desktopSlashDescription(item.text, textValue(item.meta))
-          }))
+        if (typeof result.replace_from === 'number' && result.replace_from > 1) {
+          return { items: decorated, query }
+        }
 
         // Keep each group contiguous so headers render once: Commands before
         // Skills (stable within a group, preserving backend relevance order).
         // Do not re-sort skills by usage here — complete.slash already ranked
         // by fuzzy score, then usage. A second usage pass buried exact name
         // matches that the table had mis-filed as skills.
-        const groupOrder = ['Commands', 'Skills', 'Options']
-
-        if (isArgCompletion) {
-          return { items: decorated, query }
+        return {
+          items: [...decorated].sort((a, b) => GROUP_ORDER.indexOf(a.group ?? '') - GROUP_ORDER.indexOf(b.group ?? '')),
+          query
         }
-
-        const items = [...decorated].sort(
-          (a, b) => groupOrder.indexOf(a.group ?? '') - groupOrder.indexOf(b.group ?? '')
-        )
-
-        return { items, query }
       } catch {
         return { items: [], query }
       }

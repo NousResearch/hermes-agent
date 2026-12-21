@@ -1,0 +1,17 @@
+name: claude-mem
+title: Claude-Mem
+repo: https://github.com/thedotmack/claude-mem
+sha: 84ada7e01a2799fb836fc3fbeb2c8459b3ee7fc1
+subdir: hermes/claude-mem
+version: "1.0.1"
+description: "Share project notes across Hermes and other coding agents. When selected, sends prompts, tool arguments and results, memory writes and final replies to a separate Claude-Mem worker or configured hosted server."
+maintainer: thedotmack
+category: memory
+tier: community
+requires_hermes: ">=0.21"
+docs_url: https://github.com/thedotmack/claude-mem/blob/84ada7e01a2799fb836fc3fbeb2c8459b3ee7fc1/hermes/claude-mem/README.md
+known_issues:
+  - "Requires a running Claude-Mem worker or hosted service. Select claude-mem as your memory provider after installation. Built-in Hermes memory stays enabled."
+capabilities:
+  provides_hooks:
+    - post_tool_call

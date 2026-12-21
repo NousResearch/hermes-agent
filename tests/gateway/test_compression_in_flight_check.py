@@ -169,15 +169,16 @@ async def test_stalled_budget_read_still_honours_default_hold_deadline():
 
 
 @pytest.mark.asyncio
-async def test_decision_check_times_out_as_active_on_stalled_probe_pool():
+async def test_decision_check_times_out_as_active_on_stalled_probe_pool(caplog):
     """Busy interrupt and hygiene callers have no outer deadline: an unknown lock is active."""
     from gateway.run_compression_hold import compression_active_for_decision
 
     runner = _make_runner()
     release = threading.Event()
     try:
-        _park_pool(runner._get_compression_probe_executor(), release)
-        assert await asyncio.wait_for(compression_active_for_decision(runner, "k"), 3) is True
+        _park_pool(runner._get_compression_probe_executor(decision=True), release)
+        assert await asyncio.wait_for(compression_active_for_decision(runner, "private-chat-key"), 3) is True
+        assert "session=" in caplog.text and "private-chat-key" not in caplog.text
     finally:
         release.set()
         runner._shutdown_executor(drain_timeout=5)
@@ -301,13 +302,22 @@ async def test_timed_out_compression_checks_do_not_starve_foreground_setup():
         release.wait(10)
 
     runner.session_store._ensure_loaded = stalled_load
-    checks = max(run_mod._TURN_SETUP_MAX_WORKERS, getattr(run_mod, "_COMPRESSION_PROBE_MAX_WORKERS", 0))
+    checks = run_mod._TURN_SETUP_MAX_WORKERS
     try:
         decisions = await asyncio.wait_for(
             asyncio.gather(*(compression_active_for_decision(runner, "k") for _ in range(checks))), 3
         )
         assert decisions == [True] * checks
         assert blocked and not release.is_set()
+        # Only the already-running calls stay stuck. A new session can read its own state.
+        from gateway.run_compression_hold import hold_for_inflight_compression
+
+        runner.session_store._ensure_loaded = lambda: None
+        runner.session_store._entries["other"] = SimpleNamespace(session_id="unrelated")
+        runner._hygiene_turn_hold_budget = lambda: 5.0
+        generation = runner._begin_session_run_generation("other")
+        assert await asyncio.wait_for(hold_for_inflight_compression(runner, "other", generation), 2)
+        runner.persistence.coordination.get_compression_lock_holder.assert_called_once_with(session_id="unrelated")
         assert await asyncio.wait_for(run_setup_io(runner, lambda: "foreground"), 2) == "foreground"
         assert not release.is_set(), "foreground setup only ran after the stalled reads released"
         assert all(name.startswith("hermes-gateway-compress") for name in blocked), blocked

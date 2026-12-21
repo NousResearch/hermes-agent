@@ -1,8 +1,19 @@
 """Select the setup pool at the turn boundary, not for background users of the same store."""
 
 import asyncio
-from contextvars import copy_context
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
 from functools import partial
+
+
+# Keep the four-worker compression budget split: a cancelled decision may still occupy
+# its physical thread, so fresh turns must have capacity that decisions cannot borrow.
+DECISION_PROBE = ContextVar("gateway_decision_probe", default=False)
+
+
+def compression_pool(decision: bool) -> ThreadPoolExecutor:
+    lane = "decision" if decision else "fresh"
+    return ThreadPoolExecutor(max_workers=2, thread_name_prefix=f"hermes-gateway-compress-{lane}")
 
 
 class ExecutorShutdownError(RuntimeError):
@@ -33,7 +44,7 @@ async def run_compression_probe_io(runner, func, /, *args, **kwargs):
     get_pool = getattr(type(runner), "_get_compression_probe_executor", None)
     if get_pool is None:
         return await asyncio.to_thread(func, *args, **kwargs)
-    return await run_pool_io(get_pool(runner), func, *args, **kwargs)
+    return await run_pool_io(get_pool(runner, decision=DECISION_PROBE.get()), func, *args, **kwargs)
 
 
 async def run_store_setup(runner, operation, /, *args, **kwargs):

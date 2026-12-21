@@ -208,7 +208,7 @@ def test_wedged_compression_probe_pool_does_not_block_setup_turn_or_housekeeping
     runner = _runner()
     probes = runner._get_compression_probe_executor()
     try:
-        assert probes._max_workers == 4
+        assert probes._max_workers == 2
         for _ in range(probes._max_workers):
             probes.submit(wedge.wait, 60)
 
@@ -244,7 +244,8 @@ def test_compression_probe_io_preserves_context_on_its_own_pool():
         runner._shutdown_executor()
 
 
-def test_shutdown_drains_and_fences_the_compression_probe_pool():
+@pytest.mark.parametrize("decision", [False, True])
+def test_shutdown_drains_and_fences_the_compression_probe_pool(decision):
     wedge = threading.Event()
     entered = threading.Event()
 
@@ -253,7 +254,7 @@ def test_shutdown_drains_and_fences_the_compression_probe_pool():
         assert wedge.wait(60)
 
     runner = _runner()
-    probes = runner._get_compression_probe_executor()
+    probes = runner._get_compression_probe_executor(decision=decision)
     probes.submit(wedged)
     assert entered.wait(5)
     try:
@@ -263,9 +264,9 @@ def test_shutdown_drains_and_fences_the_compression_probe_pool():
     finally:
         wedge.set()
     assert live == 1 and elapsed < 5
-    assert probes._shutdown and runner._compression_probe_executor is None
+    assert probes._shutdown
     with pytest.raises(ExecutorShutdownError):
-        runner._get_compression_probe_executor()
+        runner._get_compression_probe_executor(decision=decision)
     with pytest.raises(ExecutorShutdownError):
         asyncio.run(run_compression_probe_io(runner, lambda: None))
 

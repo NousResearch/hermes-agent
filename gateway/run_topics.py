@@ -47,6 +47,13 @@ def _collapse_title(title: str) -> str:
     return re.sub(r"\s+", " ", str(title or "")).strip() or t("gateway.topic.default_title")
 
 
+async def telegram_dm_io(operation, source: SessionSource):
+    """Skip the worker hop entirely for traffic outside Telegram DM topic mode."""
+    if not GatewayTopicThreadsMixin._is_telegram_dm(source):
+        return None
+    return await asyncio.to_thread(operation, source)
+
+
 class GatewayTopicThreadsMixin:
     """Telegram forum-topic and Discord auto-thread binding/rename methods for GatewayRunner."""
 

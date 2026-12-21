@@ -1,0 +1,499 @@
+{
+  "upstream_sha": "db230aed6d41b1bd3e48133980a7b491474c0bee",
+  "upstream_paths": [
+    "gateway/drain_control.py",
+    "gateway/memory_status.py"
+  ],
+  "derivation": "Upstream Python oracle extraction covering external drain-request marker staleness, epoch mismatch, max-age expiry, fail-safe parse semantics, restart-wait HTTP read allowlist, and WebSocket drain verb gating.",
+  "family": "gateway_drain_control_contract",
+  "description": "Deterministic gateway drain-control marker parsing, instantiation-epoch and max-age staleness rules, notification suppression, restart-wait read allowlist, and WebSocket drain verb refusal.",
+  "cases": [
+    {
+      "name": "read_health_allowed",
+      "kind": "restart_wait_read",
+      "method": "GET",
+      "path": "/api/health",
+      "draining": true,
+      "running": true,
+      "drain_reason": "restart_wait",
+      "expected": true
+    },
+    {
+      "name": "read_status_allowed",
+      "kind": "restart_wait_read",
+      "method": "GET",
+      "path": "/api/status",
+      "draining": true,
+      "running": true,
+      "drain_reason": "restart_wait",
+      "expected": true
+    },
+    {
+      "name": "read_update_status_allowed",
+      "kind": "restart_wait_read",
+      "method": "GET",
+      "path": "/api/actions/hermes-update/status",
+      "draining": true,
+      "running": true,
+      "drain_reason": "restart_wait",
+      "expected": true
+    },
+    {
+      "name": "read_active_work_allowed",
+      "kind": "restart_wait_read",
+      "method": "GET",
+      "path": "/api/hermes/update/active-work",
+      "draining": true,
+      "running": true,
+      "drain_reason": "restart_wait",
+      "expected": true
+    },
+    {
+      "name": "read_profiles_sessions_allowed",
+      "kind": "restart_wait_read",
+      "method": "GET",
+      "path": "/api/profiles/sessions",
+      "draining": true,
+      "running": true,
+      "drain_reason": "restart_wait",
+      "expected": true
+    },
+    {
+      "name": "read_profiles_sidebar_allowed",
+      "kind": "restart_wait_read",
+      "method": "GET",
+      "path": "/api/profiles/sessions/sidebar",
+      "draining": true,
+      "running": true,
+      "drain_reason": "restart_wait",
+      "expected": true
+    },
+    {
+      "name": "read_session_detail_allowed",
+      "kind": "restart_wait_read",
+      "method": "GET",
+      "path": "/api/sessions/sess-1",
+      "draining": true,
+      "running": true,
+      "drain_reason": "restart_wait",
+      "expected": true
+    },
+    {
+      "name": "read_session_messages_allowed",
+      "kind": "restart_wait_read",
+      "method": "GET",
+      "path": "/api/sessions/sess-1/messages",
+      "draining": true,
+      "running": true,
+      "drain_reason": "restart_wait",
+      "expected": true
+    },
+    {
+      "name": "read_session_messages_around_allowed",
+      "kind": "restart_wait_read",
+      "method": "GET",
+      "path": "/api/sessions/sess-1/messages/around",
+      "draining": true,
+      "running": true,
+      "drain_reason": "restart_wait",
+      "expected": true
+    },
+    {
+      "name": "read_session_messages_index_allowed",
+      "kind": "restart_wait_read",
+      "method": "GET",
+      "path": "/api/sessions/sess-1/messages/42",
+      "draining": true,
+      "running": true,
+      "drain_reason": "restart_wait",
+      "expected": true
+    },
+    {
+      "name": "read_session_timeline_allowed",
+      "kind": "restart_wait_read",
+      "method": "GET",
+      "path": "/api/sessions/sess-1/timeline",
+      "draining": true,
+      "running": true,
+      "drain_reason": "restart_wait",
+      "expected": true
+    },
+    {
+      "name": "read_post_rejected",
+      "kind": "restart_wait_read",
+      "method": "POST",
+      "path": "/api/status",
+      "draining": true,
+      "running": true,
+      "drain_reason": "restart_wait",
+      "expected": false
+    },
+    {
+      "name": "read_other_route_rejected",
+      "kind": "restart_wait_read",
+      "method": "GET",
+      "path": "/api/files",
+      "draining": true,
+      "running": true,
+      "drain_reason": "restart_wait",
+      "expected": false
+    },
+    {
+      "name": "read_nested_slash_rejected",
+      "kind": "restart_wait_read",
+      "method": "GET",
+      "path": "/api/sessions/a/b/messages",
+      "draining": true,
+      "running": true,
+      "drain_reason": "restart_wait",
+      "expected": false
+    },
+    {
+      "name": "read_non_numeric_msg_id_rejected",
+      "kind": "restart_wait_read",
+      "method": "GET",
+      "path": "/api/sessions/sess-1/messages/abc",
+      "draining": true,
+      "running": true,
+      "drain_reason": "restart_wait",
+      "expected": false
+    },
+    {
+      "name": "read_not_draining_false",
+      "kind": "restart_wait_read",
+      "method": "GET",
+      "path": "/api/status",
+      "draining": false,
+      "running": true,
+      "drain_reason": "restart_wait",
+      "expected": false
+    },
+    {
+      "name": "read_not_running_false",
+      "kind": "restart_wait_read",
+      "method": "GET",
+      "path": "/api/status",
+      "draining": true,
+      "running": false,
+      "drain_reason": "restart_wait",
+      "expected": false
+    },
+    {
+      "name": "read_other_reason_false",
+      "kind": "restart_wait_read",
+      "method": "GET",
+      "path": "/api/status",
+      "draining": true,
+      "running": true,
+      "drain_reason": "operator_drain",
+      "expected": false
+    },
+    {
+      "name": "ws_allow_approval_pending",
+      "kind": "ws_method_refused_while_draining",
+      "method": "approval.pending",
+      "draining": true,
+      "expected": false
+    },
+    {
+      "name": "ws_allow_approval_received",
+      "kind": "ws_method_refused_while_draining",
+      "method": "approval.received",
+      "draining": true,
+      "expected": false
+    },
+    {
+      "name": "ws_allow_approval_respond",
+      "kind": "ws_method_refused_while_draining",
+      "method": "approval.respond",
+      "draining": true,
+      "expected": false
+    },
+    {
+      "name": "ws_allow_clarify_lock",
+      "kind": "ws_method_refused_while_draining",
+      "method": "clarify.lock",
+      "draining": true,
+      "expected": false
+    },
+    {
+      "name": "ws_allow_clarify_respond",
+      "kind": "ws_method_refused_while_draining",
+      "method": "clarify.respond",
+      "draining": true,
+      "expected": false
+    },
+    {
+      "name": "ws_allow_client_activity",
+      "kind": "ws_method_refused_while_draining",
+      "method": "client.activity",
+      "draining": true,
+      "expected": false
+    },
+    {
+      "name": "ws_allow_client_capabilities",
+      "kind": "ws_method_refused_while_draining",
+      "method": "client.capabilities",
+      "draining": true,
+      "expected": false
+    },
+    {
+      "name": "ws_allow_client_hello",
+      "kind": "ws_method_refused_while_draining",
+      "method": "client.hello",
+      "draining": true,
+      "expected": false
+    },
+    {
+      "name": "ws_allow_ping",
+      "kind": "ws_method_refused_while_draining",
+      "method": "ping",
+      "draining": true,
+      "expected": false
+    },
+    {
+      "name": "ws_allow_prompt_receipt",
+      "kind": "ws_method_refused_while_draining",
+      "method": "prompt.receipt",
+      "draining": true,
+      "expected": false
+    },
+    {
+      "name": "ws_allow_prompt_submit",
+      "kind": "ws_method_refused_while_draining",
+      "method": "prompt.submit",
+      "draining": true,
+      "expected": false
+    },
+    {
+      "name": "ws_allow_runtime_describe",
+      "kind": "ws_method_refused_while_draining",
+      "method": "runtime.describe",
+      "draining": true,
+      "expected": false
+    },
+    {
+      "name": "ws_allow_session_detach",
+      "kind": "ws_method_refused_while_draining",
+      "method": "session.detach",
+      "draining": true,
+      "expected": false
+    },
+    {
+      "name": "ws_allow_session_events_since",
+      "kind": "ws_method_refused_while_draining",
+      "method": "session.events.since",
+      "draining": true,
+      "expected": false
+    },
+    {
+      "name": "ws_allow_session_info",
+      "kind": "ws_method_refused_while_draining",
+      "method": "session.info",
+      "draining": true,
+      "expected": false
+    },
+    {
+      "name": "ws_allow_session_interrupt",
+      "kind": "ws_method_refused_while_draining",
+      "method": "session.interrupt",
+      "draining": true,
+      "expected": false
+    },
+    {
+      "name": "ws_allow_session_list",
+      "kind": "ws_method_refused_while_draining",
+      "method": "session.list",
+      "draining": true,
+      "expected": false
+    },
+    {
+      "name": "ws_allow_session_resume",
+      "kind": "ws_method_refused_while_draining",
+      "method": "session.resume",
+      "draining": true,
+      "expected": false
+    },
+    {
+      "name": "ws_refuse_config_set",
+      "kind": "ws_method_refused_while_draining",
+      "method": "config.set",
+      "draining": true,
+      "expected": true
+    },
+    {
+      "name": "ws_refuse_session_save",
+      "kind": "ws_method_refused_while_draining",
+      "method": "session.save",
+      "draining": true,
+      "expected": true
+    },
+    {
+      "name": "ws_refuse_rollback_restore",
+      "kind": "ws_method_refused_while_draining",
+      "method": "rollback.restore",
+      "draining": true,
+      "expected": true
+    },
+    {
+      "name": "ws_refuse_process_kill",
+      "kind": "ws_method_refused_while_draining",
+      "method": "process.kill",
+      "draining": true,
+      "expected": true
+    },
+    {
+      "name": "ws_refuse_reload_config",
+      "kind": "ws_method_refused_while_draining",
+      "method": "reload.config",
+      "draining": true,
+      "expected": true
+    },
+    {
+      "name": "ws_refuse_mcp_servers_add",
+      "kind": "ws_method_refused_while_draining",
+      "method": "mcp.servers.add",
+      "draining": true,
+      "expected": true
+    },
+    {
+      "name": "ws_not_draining_allows_config_set",
+      "kind": "ws_method_refused_while_draining",
+      "method": "config.set",
+      "draining": false,
+      "expected": false
+    },
+    {
+      "name": "marker_absent",
+      "kind": "evaluate_drain_marker",
+      "raw": null,
+      "current_epoch": "boot1:100",
+      "now_iso": "2026-12-21T12:00:00+00:00",
+      "expected": {
+        "active": false,
+        "suppress_notification": false
+      }
+    },
+    {
+      "name": "marker_active_same_epoch_fresh",
+      "kind": "evaluate_drain_marker",
+      "raw": "{\"epoch\": \"boot1:100\", \"requested_at\": \"2026-12-21T11:30:00Z\", \"suppress_notification\": false}",
+      "current_epoch": "boot1:100",
+      "now_iso": "2026-12-21T12:00:00+00:00",
+      "expected": {
+        "active": true,
+        "suppress_notification": false
+      }
+    },
+    {
+      "name": "marker_active_suppress_true",
+      "kind": "evaluate_drain_marker",
+      "raw": "{\"epoch\": \"boot1:100\", \"requested_at\": \"2026-12-21T11:59:00+00:00\", \"suppress_notification\": true}",
+      "current_epoch": "boot1:100",
+      "now_iso": "2026-12-21T12:00:00+00:00",
+      "expected": {
+        "active": true,
+        "suppress_notification": true
+      }
+    },
+    {
+      "name": "marker_stale_epoch_mismatch",
+      "kind": "evaluate_drain_marker",
+      "raw": "{\"epoch\": \"boot0:50\", \"requested_at\": \"2026-12-21T11:59:00Z\", \"suppress_notification\": true}",
+      "current_epoch": "boot1:100",
+      "now_iso": "2026-12-21T12:00:00+00:00",
+      "expected": {
+        "active": false,
+        "suppress_notification": false
+      }
+    },
+    {
+      "name": "marker_stale_expired_3601s",
+      "kind": "evaluate_drain_marker",
+      "raw": "{\"epoch\": \"boot1:100\", \"requested_at\": \"2026-12-21T10:59:59Z\", \"suppress_notification\": true}",
+      "current_epoch": "boot1:100",
+      "now_iso": "2026-12-21T12:00:00+00:00",
+      "expected": {
+        "active": false,
+        "suppress_notification": false
+      }
+    },
+    {
+      "name": "marker_exact_boundary_3600s_still_active",
+      "kind": "evaluate_drain_marker",
+      "raw": "{\"epoch\": \"boot1:100\", \"requested_at\": \"2026-12-21T11:00:00Z\", \"suppress_notification\": false}",
+      "current_epoch": "boot1:100",
+      "now_iso": "2026-12-21T12:00:00+00:00",
+      "expected": {
+        "active": true,
+        "suppress_notification": false
+      }
+    },
+    {
+      "name": "marker_future_clock_skew_still_active",
+      "kind": "evaluate_drain_marker",
+      "raw": "{\"epoch\": \"boot1:100\", \"requested_at\": \"2026-12-21T13:00:00Z\", \"suppress_notification\": false}",
+      "current_epoch": "boot1:100",
+      "now_iso": "2026-12-21T12:00:00+00:00",
+      "expected": {
+        "active": true,
+        "suppress_notification": false
+      }
+    },
+    {
+      "name": "marker_malformed_json_fails_safe_active",
+      "kind": "evaluate_drain_marker",
+      "raw": "{not valid json",
+      "current_epoch": "boot1:100",
+      "now_iso": "2026-12-21T12:00:00+00:00",
+      "expected": {
+        "active": true,
+        "suppress_notification": false
+      }
+    },
+    {
+      "name": "marker_json_array_fails_safe_active",
+      "kind": "evaluate_drain_marker",
+      "raw": "[1, 2, 3]",
+      "current_epoch": "boot1:100",
+      "now_iso": "2026-12-21T12:00:00+00:00",
+      "expected": {
+        "active": true,
+        "suppress_notification": false
+      }
+    },
+    {
+      "name": "marker_utf8_bom_active",
+      "kind": "evaluate_drain_marker",
+      "raw": "\ufeff{\"epoch\": \"boot1:100\", \"requested_at\": \"2026-12-21T11:50:00Z\", \"suppress_notification\": true}",
+      "current_epoch": "boot1:100",
+      "now_iso": "2026-12-21T12:00:00+00:00",
+      "expected": {
+        "active": true,
+        "suppress_notification": true
+      }
+    },
+    {
+      "name": "marker_missing_epoch_and_timestamp_active",
+      "kind": "evaluate_drain_marker",
+      "raw": "{}",
+      "current_epoch": "boot1:100",
+      "now_iso": "2026-12-21T12:00:00+00:00",
+      "expected": {
+        "active": true,
+        "suppress_notification": false
+      }
+    },
+    {
+      "name": "marker_empty_current_epoch_disables_epoch_check",
+      "kind": "evaluate_drain_marker",
+      "raw": "{\"epoch\": \"boot0:50\", \"requested_at\": \"2026-12-21T11:55:00Z\"}",
+      "current_epoch": "",
+      "now_iso": "2026-12-21T12:00:00+00:00",
+      "expected": {
+        "active": true,
+        "suppress_notification": false
+      }
+    }
+  ]
+}

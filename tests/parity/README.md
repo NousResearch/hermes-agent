@@ -9,7 +9,7 @@ Each fixture is a UTF-8 JSON object under `tests/parity/` consumed directly by a
 
 `storage_wal_quarantine_contract.json` also carries an integer `version` field, currently `1`.
 
-The 41 checked-in fixture families contain 1562 cases; `gateway_prompt_submit_contract.json` and `gateway_ws_rpc_contract.json` use structured contract fields rather than a `cases` array:
+The 42 checked-in fixture families contain 1617 cases; `gateway_prompt_submit_contract.json` and `gateway_ws_rpc_contract.json` use structured contract fields rather than a `cases` array:
 
 | Fixture | Golden test | Covered contract |
 |---|---|---|
@@ -24,6 +24,7 @@ The 41 checked-in fixture families contain 1562 cases; `gateway_prompt_submit_co
 | `error_surface_contract.json` | `crates/hermes-agent/tests/parity_golden_error_surface.rs` | Failed-turn result and auth-error descriptor classification covering disk-full precedence, billing and usage-window enrichment, free-tier notices, auth-kind resolution, tools_may_have_run retry suppression, and safe billing URLs across 50 deterministic cases. |
 | `file_safety_and_upload_scan_contract.json` | `crates/hermes-security/tests/parity_golden_file_safety.rs` | Device and process pseudo-file classification, pseudo-filesystem write blocking, project dotenv basename folding, workspace read/write guard decisions, and scoped-secret, private-key-header, size-cap, and credential-path upload scanning. Relative cases are materialized under fixed workspace, home, and sibling-profile roles inside an ephemeral directory. |
 | `gateway_detached_dispatch_contract.json` | `crates/hermes-gateway/tests/parity_golden_detached.rs` | Injective detached route keys with Unicode-whitespace rejection, canonical length-prefixed payload hashing, exactly-once delivery, active-turn deferral, display-kind persistence across reopen, redact-before-truncate byte boundaries, scoped secret redaction, and retention pruning. |
+| `gateway_drain_control_contract.json` | `crates/hermes-gateway/tests/parity_golden_drain_control.rs` | Deterministic gateway drain-control marker parsing, instantiation-epoch and max-age staleness rules, notification suppression, restart-wait read allowlist, and WebSocket drain verb refusal across 55 cases. |
 | `gateway_files_and_upload_transport_contract.json` | `crates/hermes-gateway/tests/parity_golden_files_upload.rs` | Pure-Rust RFC 7578 multipart framing and header sanitization, fail-closed media classification, strict Ogg page-0 BOS voice-header identification, case-insensitive remote URL handling, and workspace file confinement contracts. |
 | `gateway_prompt_submit_contract.json` | `crates/hermes-gateway/tests/parity_golden_prompt_submit.rs` | Scripted prompt submission with an immediate streaming result and ordered message events. |
 | `gateway_ws_rpc_contract.json` | `crates/hermes-gateway/tests/parity_golden_gateway_ws_rpc.rs` | Complete 73-method WebSocket JSON-RPC lane table, response envelope invariants, and explicit telemetry, billing, and raw-exec exclusions. |

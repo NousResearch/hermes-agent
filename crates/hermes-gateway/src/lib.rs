@@ -11,6 +11,7 @@ pub mod acp;
 pub mod adapters;
 pub mod dashboard_api;
 pub mod detached;
+pub mod drain_control;
 pub mod guard;
 pub mod media_upload;
 pub mod protocol;

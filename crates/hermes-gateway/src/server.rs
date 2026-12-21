@@ -1596,6 +1596,19 @@ impl RuntimeState {
         Some(self.redaction_secrets.as_ref())
     }
 
+    /// True when the profile home carries an active external drain marker.
+    pub(crate) fn drain_requested(&self) -> bool {
+        let home = self.hermes_home.clone().or_else(|| {
+            self.agent
+                .hermes_home()
+                .map(|home| home.root().to_path_buf())
+        });
+        match home {
+            Some(home) => crate::drain_control::drain_requested(&home),
+            None => false,
+        }
+    }
+
     /// Build a dispatcher sharing this runtime's storage, semaphores, leases,
     /// and redaction scope.
     pub fn detached_dispatcher(&self) -> DetachedResultDispatcher {
@@ -4259,6 +4272,29 @@ async fn serve_websocket(
                             }
                             authenticated = true;
                             drop(preauth_permit.take());
+                            continue;
+                        }
+                        if let Some(method) = value.get("method").and_then(Value::as_str)
+                            && value.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
+                            && crate::drain_control::ws_method_refused_while_draining(
+                                state.drain_requested(),
+                                method,
+                            )
+                        {
+                            let response_id = match value.get("id") {
+                                Some(id) => id.clone(),
+                                None => Value::Null,
+                            };
+                            let response = ws_rpc_error(
+                                response_id,
+                                4001,
+                                "runtime_draining",
+                                Some(json!({ "reason": "runtime_draining" })),
+                                state.secrets(),
+                            );
+                            if outgoing_tx.try_send(ws_text(&response)).is_err() {
+                                break;
+                            }
                             continue;
                         }
                         if dispatch_ws_read(
@@ -12189,6 +12225,94 @@ mod security_hardening_tests {
             DetachedDeliveryOutcome::Duplicate { .. }
         ));
         assert_eq!(runtime.store.load_messages(&session).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn drain_marker_gates_live_websocket_methods_and_allows_ping() {
+        let home = tempfile::tempdir().unwrap();
+        let (addr, server) = spawn_test_router(TestRouterOptions {
+            hermes_home: Some(home.path().to_path_buf()),
+            ..TestRouterOptions::default()
+        })
+        .await;
+        crate::drain_control::write_drain_request(home.path(), "ws-test", false).unwrap();
+
+        let (mut socket, head, mut pending) = ws_handshake(addr, &addr.to_string(), "").await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+
+        let ping = ws_rpc_call(&mut socket, &mut pending, 1, "ping", json!({})).await;
+        assert_eq!(ping["result"]["ok"], true);
+        assert_eq!(ping["result"]["pong"], true);
+
+        for (id, method) in [(2_i64, "config.set"), (3, "session.save"), (4, "health")] {
+            let response = ws_rpc_call(&mut socket, &mut pending, id, method, json!({})).await;
+            assert_eq!(response["error"]["code"], 4001, "{method}: {response}");
+            assert_eq!(
+                response["error"]["message"], "runtime_draining",
+                "{method}: {response}"
+            );
+            assert_eq!(
+                response["error"]["data"]["reason"], "runtime_draining",
+                "{method}: {response}"
+            );
+        }
+
+        assert!(crate::drain_control::cancel_drain_request(home.path()).unwrap());
+        let health = ws_rpc_call(&mut socket, &mut pending, 5, "health", json!({})).await;
+        assert_eq!(health["result"]["status"], "ok", "{health}");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn stale_epoch_and_expired_drain_markers_do_not_refuse_websocket_methods() {
+        let current_epoch = crate::drain_control::current_instantiation_epoch();
+        let mut markers = Vec::new();
+        if !current_epoch.is_empty() {
+            markers.push((
+                "stale-epoch",
+                json!({
+                    "action": "drain",
+                    "requested_at": OffsetDateTime::now_utc()
+                        .format(&time::format_description::well_known::Rfc3339)
+                        .unwrap(),
+                    "principal": "ws-test",
+                    "epoch": "prior-instantiation:0",
+                    "suppress_notification": true,
+                }),
+            ));
+        }
+        markers.push((
+            "expired",
+            json!({
+                "action": "drain",
+                "requested_at": (OffsetDateTime::now_utc() - time::Duration::seconds(3601))
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .unwrap(),
+                "principal": "ws-test",
+                "epoch": current_epoch,
+                "suppress_notification": true,
+            }),
+        ));
+        for (name, marker) in markers {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::write(
+                crate::drain_control::drain_request_path(home.path()),
+                marker.to_string(),
+            )
+            .unwrap();
+            let (addr, server) = spawn_test_router(TestRouterOptions {
+                hermes_home: Some(home.path().to_path_buf()),
+                ..TestRouterOptions::default()
+            })
+            .await;
+            let (mut socket, head, mut pending) = ws_handshake(addr, &addr.to_string(), "").await;
+            assert!(head.starts_with("HTTP/1.1 101"), "{name}: {head}");
+            let health = ws_rpc_call(&mut socket, &mut pending, 1, "health", json!({})).await;
+            assert_eq!(health["result"]["status"], "ok", "{name}: {health}");
+            let ping = ws_rpc_call(&mut socket, &mut pending, 2, "ping", json!({})).await;
+            assert_eq!(ping["result"]["pong"], true, "{name}: {ping}");
+            server.abort();
+        }
     }
 }
 

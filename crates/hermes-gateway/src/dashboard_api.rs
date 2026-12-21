@@ -1186,6 +1186,16 @@ async fn api_status(State(state): State<Arc<RuntimeState>>) -> Response {
                 state.gateway_running,
                 state.gateway_state.as_deref(),
             );
+            let draining = state.drain_requested();
+            let gateway_state = if draining {
+                "draining"
+            } else {
+                match state.gateway_state.as_deref() {
+                    Some(gateway_state) => gateway_state,
+                    None if state.gateway_running => "running",
+                    None => "stopped",
+                }
+            };
             (
                 StatusCode::OK,
                 Json(json!({
@@ -1193,7 +1203,9 @@ async fn api_status(State(state): State<Arc<RuntimeState>>) -> Response {
                     "version": env!("CARGO_PKG_VERSION"),
                     "session_count": session_count,
                     "job_count": job_count,
-                    "platforms": platforms
+                    "platforms": platforms,
+                    "draining": draining,
+                    "gateway_state": gateway_state
                 })),
             )
                 .into_response()
@@ -3636,6 +3648,97 @@ mod tests {
                 .to_string()
                 .contains("stopped-error-must-not-leak")
         );
+    }
+
+    #[tokio::test]
+    async fn api_status_reports_live_drain_state_and_ignores_stale_markers() {
+        let fixture = dashboard_fixture().await;
+        let client = test_client();
+
+        crate::drain_control::write_drain_request(fixture.home.path(), "dashboard-test", false)
+            .unwrap();
+        let active: Value = client
+            .get(format!("{}/api/status", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(active["status"], "ok");
+        assert_eq!(active["draining"], true);
+        assert_eq!(active["gateway_state"], "draining");
+
+        let expired_at = (OffsetDateTime::now_utc() - time::Duration::seconds(3601))
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        let expired = json!({
+            "action": "drain",
+            "requested_at": expired_at,
+            "principal": "dashboard-test",
+            "epoch": crate::drain_control::current_instantiation_epoch(),
+            "suppress_notification": true,
+        });
+        std::fs::write(
+            crate::drain_control::drain_request_path(fixture.home.path()),
+            expired.to_string(),
+        )
+        .unwrap();
+        let normal: Value = client
+            .get(format!("{}/api/status", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(normal["status"], "ok");
+        assert_eq!(normal["draining"], false);
+        assert_ne!(normal["gateway_state"], "draining");
+
+        let current_epoch = crate::drain_control::current_instantiation_epoch();
+        if !current_epoch.is_empty() {
+            let stale_epoch = json!({
+                "action": "drain",
+                "requested_at": OffsetDateTime::now_utc()
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .unwrap(),
+                "principal": "dashboard-test",
+                "epoch": "prior-instantiation:0",
+                "suppress_notification": true,
+            });
+            std::fs::write(
+                crate::drain_control::drain_request_path(fixture.home.path()),
+                stale_epoch.to_string(),
+            )
+            .unwrap();
+            let normal: Value = client
+                .get(format!("{}/api/status", fixture.base))
+                .bearer_auth("dashboard-token")
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(normal["draining"], false);
+            assert_ne!(normal["gateway_state"], "draining");
+        }
+
+        assert!(crate::drain_control::cancel_drain_request(fixture.home.path()).unwrap());
+        let cancelled: Value = client
+            .get(format!("{}/api/status", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cancelled["draining"], false);
+        fixture.server.abort();
     }
 
     #[tokio::test]

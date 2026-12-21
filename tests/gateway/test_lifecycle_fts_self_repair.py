@@ -225,3 +225,42 @@ def test_a_resume_finding_damage_outside_the_search_indexes_leaves_the_store_as_
     assert [r["result"] for r in _rebuild_records(tmp_path)][-1] == (
         "not rebuilt: the full check reports row 7 missing from index idx_messages_session")
     assert path.read_bytes() == before
+
+
+def test_a_clean_start_resumes_an_unfinished_rebuild_and_stays_quiet_otherwise(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "_FTS_REBUILD_CHUNK_ROWS", 5)
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "_next_chunk_rows", lambda self, rows, cost, target: 5)
+    path = legacy_store(tmp_path / "state.db", rows=60)
+    damage_legacy_trigram(path)
+    step = maintenance._FtsStorageOptimizer.fts_rebuild_step
+    calls = iter(range(10**6))
+
+    def dies_after_two_chunks(self, progress=None):
+        if next(calls) == 2:
+            raise RuntimeError("process killed")
+        return step(self, progress)
+
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "fts_rebuild_step", dies_after_two_chunks)
+    _run(tmp_path)
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "fts_rebuild_step", step)
+
+    ledger.resume_interrupted_search_index_rebuild(home=tmp_path, deadline_s=60.0)
+
+    assert [r["result"] for r in _rebuild_records(tmp_path)] == ["not rebuilt: process killed", "rebuilt"]
+    assert leftovers(path) == []
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger=_LOGGER):
+        ledger.resume_interrupted_search_index_rebuild(home=tmp_path, deadline_s=60.0)
+    assert len(_rebuild_records(tmp_path)) == 2
+    assert not any(m.startswith("state.db search ind") for m in caplog.messages)
+
+
+def test_too_little_free_disk_does_not_stop_a_resume(tmp_path, monkeypatch):
+    path = _store(tmp_path / "state.db")
+    with connect(path) as conn:
+        conn.execute("INSERT INTO state_meta (key, value) VALUES ('fts_self_repair', '1')")
+    monkeypatch.setattr(ledger.shutil, "disk_usage", lambda _: SimpleNamespace(total=1, used=1, free=0))
+
+    assert _run(tmp_path) == "ok"
+
+    assert [r["result"] for r in _rebuild_records(tmp_path)] == ["rebuilt"]

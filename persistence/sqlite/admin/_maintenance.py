@@ -17,7 +17,7 @@ from typing import Any, Callable, Optional
 
 from persistence import StoreContention, StoreReplaced
 from persistence.sqlite._state.common import fts_rebuild_admission
-from persistence.sqlite._state.holders import foreign_state_db_holders, in_process_state_db_holders
+from persistence.sqlite._state.holders import foreign_state_db_holders, in_process_state_db_holders, read_only_db_uri
 from persistence.sqlite._state.repair import _release_auto_maintenance_lock, _try_acquire_auto_maintenance_lock
 
 from .._backend import translated
@@ -756,9 +756,13 @@ class MaintenanceAdmin(AdminFile):
             return _FtsStorageOptimizer(holder).optimize_fts_storage(progress_cb=progress_cb, vacuum=vacuum)
 
     def fts_rebuild_interrupted(self) -> bool:
-        """Whether a rebuild started by :meth:`rebuild_fts_indexes` has not finished."""
-        with self._reader() as holder, holder._read_ctx() as conn:
-            if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'state_meta'").fetchone() is None:
+        """Whether a rebuild started by :meth:`rebuild_fts_indexes` has not finished. One read on a plain read-only
+        connection: no store handle opens, so nothing initialises or records an open error."""
+        from hermes_cli.sqlite_safe_read import connect_tracked
+
+        with translated(), contextlib.closing(connect_tracked(read_only_db_uri(self.db_path), uri=True, timeout=1.0,
+                                                              tracking_path=self.db_path)) as conn:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'state_meta'").fetchone():
                 return False
             return _meta_row(conn, FTS_SELF_REPAIR_KEY) is not None
 

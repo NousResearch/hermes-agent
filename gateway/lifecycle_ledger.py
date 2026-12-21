@@ -326,8 +326,10 @@ def _unclean_exit_evidence(sentinel: Optional[dict[str, Any]], home: Optional[Pa
     return evidence
 
 
-# Bound on the deferred post-connect scan: a pathological store cannot pin its thread forever.
+# Bound on the deferred post-connect scan: a pathological store cannot pin its thread forever. A search index
+# rebuild that follows it runs in short transactions for as long as it takes.
 STATE_DB_INTEGRITY_DEADLINE_S = 1800.0
+
 
 def check_state_db_integrity(home: Optional[Path] = None, *, deadline_s: Optional[float] = None) -> str:
     """``"ok"``, ``"absent"``, or the first ``quick_check`` complaint.  Never raises.
@@ -487,7 +489,8 @@ def run_deferred_integrity_check(
     thread cannot be pinned forever.
 
     Appends ``{"tag": "gateway.state_db_integrity", "deferred": true, "state_db_integrity":
-    <verdict>, "prior_pid": ...}`` and logs the existing ERROR text on a bad verdict.  NEVER
+    <verdict>, "prior_pid": ...}`` and logs the existing ERROR text on a bad verdict. When the only damage is in
+    search indexes, the same thread then rebuilds them (:func:`_rebuild_damaged_search_index`).  NEVER
     raises -- a forensic scan must not disturb a running gateway (the alerting path is the
     bounded per-poll readiness probe ``gateway/readiness.py::_probe_state_db``).
 
@@ -538,14 +541,22 @@ def run_deferred_integrity_check(
 
 def _search_index_rebuild_refusal(reader, path: Path, deadline_s: Optional[float], *,
                                   resuming: bool) -> tuple[Optional[str], list[str]]:
-    """Why the search indexes must not be rebuilt now, or None; and the indexes a full check finds damaged."""
+    """Why the search indexes must not be rebuilt now, or None; and the indexes a full check finds damaged (none
+    when an unfinished rebuild resumes on a sound store)."""
     from storage_errors import fts_index_in_finding
 
+    findings = reader.integrity_findings(deadline_s=deadline_s, quick=False)
+    if findings == ("ok",) and not resuming:
+        return "the full check finds nothing to rebuild", []
+    other_finding = next((f for f in findings if f != "ok" and fts_index_in_finding(f) is None), None)
+    if other_finding is not None:
+        return f"the full check reports {other_finding}", []
+    indexes = sorted({name for finding in findings if (name := fts_index_in_finding(finding))})
     size = reader.logical_size_bytes()
     if size is None:
         return "its size could not be read", []
-    # The new index is built beside the old one, which is only deleted afterwards.
-    if shutil.disk_usage(path.parent).free < size:
+    # A fresh index is built beside the old one, which is only deleted afterwards.
+    if indexes and shutil.disk_usage(path.parent).free < size:
         return f"the disk has less free space than the store's {size >> 20} MB", []
     # Another process may keep the current file open, as the dashboard does; anything else it holds may be an
     # older copy of the file, and a scan that cannot tell counts as such.
@@ -553,23 +564,17 @@ def _search_index_rebuild_refusal(reader, path: Path, deadline_s: Optional[float
     other = reader.deleted_sidecar_holders() + [h for h in reader.foreign_holders() if h[1] not in current]
     if other:
         return f"a process may hold an older copy of the file ({other})", []
-    findings = reader.integrity_findings(deadline_s=deadline_s, quick=False)
-    if findings == ("ok",):
-        return (None, []) if resuming else ("the full check finds nothing to rebuild", [])
-    other_finding = next((finding for finding in findings if fts_index_in_finding(finding) is None), None)
-    if other_finding is not None:
-        return f"the full check reports {other_finding}", []
-    return None, sorted({name for finding in findings if (name := fts_index_in_finding(finding))})
+    return None, indexes
 
 
 def _rebuild_damaged_search_index(verdict: str, *, home: Optional[Path], deadline_s: Optional[float]) -> None:
     """When the only damage the check finds is in search indexes, rebuild them from the messages, or resume such a
     rebuild an earlier life did not finish.
 
-    Runs on the deferred scan's thread, after the platforms connected. The store's FTS storage optimizer does the
-    work in short transactions, so the store stays in use. Logs one line before and one after (indexes, seconds,
-    result), or one line saying why it did not run, and appends a ``gateway.state_db_fts_rebuild`` exit-diag record.
-    Never raises."""
+    Runs on the deferred scan's thread, or after a clean start on the resume thread, once the platforms connected.
+    The store's FTS storage optimizer does the work in short transactions, so the store stays in use. Logs one line
+    before and one after (indexes, seconds, result), or one line saying why it did not run, and appends a
+    ``gateway.state_db_fts_rebuild`` exit-diag record. Never raises."""
     from storage_errors import fts_index_in_finding
 
     first = fts_index_in_finding(verdict)
@@ -629,6 +634,23 @@ def _rebuild_damaged_search_index(verdict: str, *, home: Optional[Path], deadlin
     finally:
         if "result" in record:
             _append_exit_diag(record, home)
+
+
+def resume_interrupted_search_index_rebuild(home: Optional[Path] = None, *,
+                                            deadline_s: float = STATE_DB_INTEGRITY_DEADLINE_S) -> None:
+    """After a clean exit the deferred check does not run, so resume here a search index rebuild an earlier life did
+    not finish: one read of a marker when there is none, else the same checks and rebuild. WAL stores only, like
+    the scan. Never raises."""
+    try:
+        from persistence_assembly import profile_scope, store_location
+
+        path = store_location(profile_scope(home=_home_path(home)))
+        if path is None or not path.exists() or _state_db_journal_mode(path) != "wal":
+            return
+    except Exception:  # health: allow BLE001 -- nothing to resume is the safe reading
+        logger.debug("Could not look for an unfinished search index rebuild", exc_info=True)
+        return
+    _rebuild_damaged_search_index("ok", home=home, deadline_s=deadline_s)
 
 
 def mark_exited(exit_code: Optional[int] = None, reason: str = "graceful_shutdown", home: Optional[Path] = None,

@@ -144,6 +144,16 @@ def _installed(candidates: tuple[str, ...], allow_outdated: bool) -> Engine | No
     return None
 
 
+def missing_engine_hint(config: dict) -> str | None:
+    """Only diagnose a missing engine after the caller has ruled out a serving endpoint."""
+    section = config.get("local_runtime") or {}
+    if installed_engine(section.get("backend") or "auto") is not None:
+        return None
+    return ("The local model server isn't running because the llama.cpp runtime is missing. "
+            "Choose Install runtime in the Hermes desktop app under Local models, or run "
+            "`hermes model` → Local models in a terminal. You can also switch models with /model.")
+
+
 def installed_engine(backend: str = "auto", *, allow_outdated: bool = True) -> Engine | None:
     """Boot may retain a prior PM pin and moves a pre-PM engine into PM's store once; it never downloads."""
     vendor = None

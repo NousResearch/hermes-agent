@@ -78,6 +78,21 @@ def test_integrity_check_and_journal_mode_are_tracked(state_db, tracked):
     assert tracked.count(_key(state_db)) >= 2
 
 
+@pytest.mark.parametrize("probe", ["journal_mode", "integrity_findings"])
+def test_doctor_probes_do_not_recreate_a_store_that_disappears_during_open(state_db, monkeypatch, probe):
+    admin = SQLiteStoreAdmin(state_db)
+    open_db = safe_read.connect_tracked
+
+    def move_then_open(*args, **kwargs):
+        state_db.rename(state_db.with_name("moved.db"))
+        return open_db(*args, **kwargs)
+
+    monkeypatch.setattr(safe_read, "connect_tracked", move_then_open)
+    result = getattr(admin, probe)()
+    assert not state_db.exists()
+    assert result is None if probe == "journal_mode" else result[0].startswith("check-failed:")
+
+
 def test_set_journal_mode_switch_connection_is_tracked(state_db, tracked):
     assert SQLiteStoreAdmin(state_db, read_only=False).set_journal_mode("delete", force=True) == ("wal", "delete")
     assert _key(state_db) in tracked

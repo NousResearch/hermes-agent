@@ -189,7 +189,8 @@ class DoctorAdmin(AdminFile):
         try:
             from hermes_cli.sqlite_safe_read import connect_tracked  # tracked: raw byte probes must see this reader
 
-            with closing(connect_tracked(str(path), tracking_path=path)) as conn:
+            uri = path.resolve().as_uri() + "?mode=rw"
+            with closing(connect_tracked(uri, uri=True, tracking_path=path)) as conn:
                 _install_integrity_check_lease(conn, phase=_INTEGRITY_CHECK_LEASE_PHASE, deadline_at=deadline_at)
                 pragma = "quick_check" if quick else "integrity_check"
                 rows = conn.execute(f"PRAGMA {pragma}({max(1, int(limit))})").fetchall()
@@ -207,7 +208,8 @@ class DoctorAdmin(AdminFile):
         try:
             from hermes_cli.sqlite_safe_read import connect_tracked
 
-            with closing(connect_tracked(str(self.db_path), timeout=1.0, tracking_path=self.db_path)) as conn:
+            uri = self.db_path.resolve().as_uri() + "?mode=rw"
+            with closing(connect_tracked(uri, uri=True, timeout=1.0, tracking_path=self.db_path)) as conn:
                 return _on_disk_journal_mode(conn) or None
         except Exception:
             logger.debug("Could not read state.db journal mode", exc_info=True)

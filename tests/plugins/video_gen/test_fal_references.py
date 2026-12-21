@@ -106,7 +106,6 @@ def test_reference_jobs_use_the_reference_endpoint_and_the_routes_field_names(mo
     (True, "pixverse-v6", {"reference_image_urls": ["https://e/a.png"]}, "reference_unsupported"),
     (True, "happy-horse", {"reference_video_urls": ["https://e/v.mp4"]}, "reference_unsupported"),  # the endpoint takes images only
     (True, "seedance-2.0", {"reference_image_urls": ["https://e/a.png"]}, "reference_unsupported"),  # fal publishes no price
-    (True, "happy-wan", {"reference_audio_urls": ["https://e/a.wav"], "duration": 5}, "reference_not_owned"),  # uploads only
     (False, "wan-3.0", {"reference_video_urls": [f"https://e/v{i}.mp4" for i in range(6)]}, "too_many_references"),
     (False, "minimax-h3", {"reference_image_urls": [f"https://e/{i}.png" for i in range(9)],
                            "reference_video_urls": [f"https://e/{i}.mp4" for i in range(3)],
@@ -152,36 +151,23 @@ def test_every_kind_is_read_and_checked_before_any_upload(monkeypatch, tmp_path)
     assert uploads == [] and jobs == []
 
 
-@pytest.mark.parametrize(("clip", "error"), [
-    ("HtTpS://e.com/a.wav", "must be local"),
-    (_data_url(_wav(3)[:-2], "audio/wav"), "incomplete"),
-    (_data_url(_wav(3)[:36] + _wav(3)[12:], "audio/wav"), "fmt"),
-    (_data_url(_wav(3)[:12] + b"data\0\0\0\0" + _wav(3)[12:], "audio/wav"), "incomplete"),
-    (_data_url(b"ID3\x04\0\0\0\0\0\0" + b"\xff\xfb" * 4000, "audio/mpeg"), "ffmpeg -i in.mp3"),  # MP3: actionable conversion hint
-    (_data_url(_wav(2.0, width=3), "audio/wav"), "16-bit PCM"),
-    (_data_url(_wav(2.0, rate=11025), "audio/wav"), "16-bit PCM"),
-    (_data_url(_wav(2.0)[:28] + (1).to_bytes(4, "little") + _wav(2.0)[32:], "audio/wav"), "16-bit PCM"),  # byte rate the gateway refuses
-    (_data_url(_wav(1.0), "audio/wav"), "each clip must be 2-45 s"),
-])
-def test_managed_reference_audio_must_be_owned_pcm_wav_with_a_duration(monkeypatch, clip, error):
+def test_managed_reference_audio_takes_what_the_endpoint_takes(monkeypatch):
+    """The production gateway forwards reference audio as sent (hermes-portal#2765 dropped the owned-PCM-WAV contract):
+    remote MP3 URLs, local files and no explicit duration all reach the endpoint, as on direct FAL."""
     from plugins.video_gen import fal as fal_plugin
-    from plugins.video_gen.fal import references
 
     jobs, uploads = [], []
     _stub_route(monkeypatch, managed=True, jobs=jobs, uploads=uploads)
     provider = fal_plugin.FALVideoGenProvider()
-    bad = provider.generate("go", model="happy-wan", duration=5, reference_audio_urls=[clip],
-                            reference_image_urls=["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="])
-    assert error in bad["error"] and jobs == [] and uploads == []
-    assert provider.generate("go", model="happy-wan", reference_audio_urls=[_data_url(_wav(2.0), "audio/wav")])["error_type"] == \
-        "reference_needs_duration"
-    assert provider.generate("go", model="happy-wan", duration=5, reference_audio_urls=["https://e.com/a.wav"])["error_type"] == \
-        "reference_not_owned"
-    two_long = [_data_url(_wav(30.0, rate=16000), "audio/wav")] * 2
-    assert "at most 45 s" in provider.generate("go", model="happy-wan", duration=5, reference_audio_urls=two_long)["error"]
-    good = provider.generate("go", model="happy-wan-prime", duration=5, reference_audio_urls=[_data_url(_wav(2.0), "audio/wav")])
-    assert good["success"] is True and jobs[-1][1]["reference_audio_urls"] == ["https://v3.fal.media/files/audio0"]
-    assert uploads == [("audio", "audio/wav")]
+    mp3 = _data_url(b"ID3\x04\0\0\0\0\0\0" + b"\xff\xfb\x90\x64" * 400, "audio/mpeg")
+    result = provider.generate("go", model="happy-wan", reference_audio_urls=["https://e.com/a.mp3", mp3])
+    assert result["success"] is True, result
+    (_endpoint, payload), = jobs
+    assert payload["reference_audio_urls"] == ["https://e.com/a.mp3", "https://v3.fal.media/files/audio0"] and "duration" not in payload
+    assert uploads == [("audio", "audio/mpeg")]
+    monkeypatch.setenv("FAL_VIDEO_MODEL", "happy-wan")
+    caps = provider.capabilities()
+    assert caps["max_reference_audios"] == 10 and "reference_audio_requires_pcm_wav" not in caps
 
 
 def test_managed_route_offers_what_the_production_gateway_admits(monkeypatch):

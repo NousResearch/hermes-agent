@@ -17,8 +17,6 @@ nor sends that input, and says why when a caller asks for it.
 
 from __future__ import annotations
 
-import io
-import struct
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -36,16 +34,13 @@ _SEEDANCE_KEYS = {"image": "image_urls", "video": "video_urls", "audio": "audio_
 # Managed-route features gated on a Nous tool gateway deploy. A switch is True only once that gateway change is live in
 # production; the developer guide lists the same switches.
 MANAGED_ROLLOUT: dict[str, bool] = {
-    # Live: hermes-portal#2746 (owned PCM WAV reference audio, explicit duration) and #2733 (Kling 4.5 Preview
-    # end_image_url beside start_image_url), both in the production tool gateway deploy of hermes-portal 68f46a52b.
-    "happy_wan_reference_audio": True,
+    # Live: hermes-portal#2733 (Kling 4.5 Preview end_image_url beside start_image_url), deployed in hermes-portal 68f46a52b.
     "kling_45_end_frame": True,
     # Live: hermes-portal#2765 admits every fal endpoint with a positive price (first-request pricing writes the row);
     # fal prices xai/grok-imagine-video/v1.5/reference-to-video at $0.01/s.
     "grok_15_reference_billing": True,
 }
 _ROLLOUT_REASONS = {
-    "happy_wan_reference_audio": "reference audio is not available on the Nous managed route yet (it waits on a gateway update)",
     "kling_45_end_frame": "an end frame is not available on the Nous managed route yet (it waits on a gateway update)",
     "grok_15_reference_billing": "reference-to-video is not enabled for billing on the Nous managed route yet",
 }
@@ -85,8 +80,7 @@ def _seedance_20(endpoint: str, **kwargs: Any) -> RefSpec:
 
 
 def _happy_wan(endpoint: str) -> RefSpec:
-    # Managed audio: owned PCM WAV uploads with an explicit duration (hermes-portal#2746).
-    return RefSpec(endpoint, _WAN_KEYS, {"image": 50, "video": 10, "audio": 10}, managed_rollout={"audio": "happy_wan_reference_audio"})
+    return RefSpec(endpoint, _WAN_KEYS, {"image": 50, "video": 10, "audio": 10})
 
 
 REFERENCE_SPECS: dict[str, RefSpec] = {
@@ -180,7 +174,6 @@ def capability_fields(family_id: str, *, managed: bool) -> dict[str, Any]:
     reasons = {TOOL_KEYS[k]: r for k in KINDS if (r := pending_reason(family_id, k, managed=managed))}
     overrides = reference_overrides(family_id, managed=managed)
     return {**{CAPABILITY_KEYS[k]: caps.get(k, 0) for k in KINDS},
-            **({"reference_audio_requires_pcm_wav": True} if managed and caps.get("audio") else {}),
             "min_reference_images": spec.min_images if spec and caps.get("image") else 0,
             "min_reference_videos": spec.min_videos if spec and caps.get("video") else 0,
             **({"reference_overrides": overrides} if overrides else {}),
@@ -193,7 +186,9 @@ def families_taking(kind: str, *, managed: bool, catalog: Any = None) -> list[st
 
 def refusal(family_id: str, refs: dict[str, list[str]], *, managed: bool, image_url: Optional[str], end_image_url: Optional[str],
             camera_motion: Optional[str], duration: Optional[int] = None, catalog: Any = None) -> Optional[tuple[str, str]]:
-    """``(error, error_type)`` when these references cannot be honoured exactly as given on this route, else None."""
+    """``(error, error_type)`` when these references cannot be honoured exactly as given on this route, else None.
+    ``duration`` is accepted for callers; fal applies each endpoint's own default when it is omitted."""
+    del duration
     if not refs:
         return None
     route = "the Nous managed FAL route" if managed else "direct FAL (FAL_KEY)"
@@ -223,13 +218,6 @@ def refusal(family_id: str, refs: dict[str, list[str]], *, managed: bool, image_
     if spec.audio_needs_visual and "audio" in refs and not (refs.get("image") or refs.get("video")):
         return (f"{family_id} needs at least one reference image or video alongside reference audio; add one.",
                 "audio_reference_without_visual")
-    if managed and "audio" in refs:
-        if duration is None:
-            return ("reference_audio_urls on the Nous managed route needs an explicit duration: pass duration (seconds, 2-45).",
-                    "reference_needs_duration")
-        if any(item.lstrip()[:8].lower().startswith(("http://", "https://")) for item in refs["audio"]):
-            return ("reference_audio_urls on the Nous managed route must be local PCM WAV files (or data: URLs): the gateway takes "
-                    "only audio uploaded through it. Download the clip and pass the local path.", "reference_not_owned")
     combined = [name for name, value in (("image_url", image_url), ("end_image_url", end_image_url), ("camera_motion", camera_motion)) if value]
     if combined:
         return (f"{', '.join(combined)} cannot be combined with reference inputs: reference-to-video takes only the prompt and the "
@@ -237,68 +225,12 @@ def refusal(family_id: str, refs: dict[str, list[str]], *, managed: bool, image_
     return None
 
 
-# The managed gateway's reference-audio contract (hermes-portal#2746): plain PCM s16le WAV, mono or stereo, one of these
-# rates, a consistent fmt chunk (block align and byte rate), 2-45 s per clip, at most 45 s in all, at most 15 MB per file.
-_WAV_RATES = frozenset((16000, 22050, 24000, 32000, 44100, 48000))
-_WAV_MAX_BYTES = 15 * 1024 * 1024
-_WAV_CLIP_SECONDS = (2.0, 45.0)
-_WAV_TOTAL_SECONDS = 45.0
-_WAV_FIX = "convert it with: ffmpeg -i in.mp3 -ac 2 -ar 44100 -c:a pcm_s16le -map_metadata -1 out.wav"
-
-
-def pcm_wav_seconds(data: bytes) -> float:
-    """Length in seconds of a plain PCM s16le WAV the managed gateway accepts; ``ValueError`` (model-safe) otherwise."""
-    if len(data) > _WAV_MAX_BYTES:
-        raise ValueError(f"is {len(data)} bytes, over the 15 MB per-file limit; trim or downmix it")
-    buf = io.BytesIO(data)
-    riff, _size, wave = buf.read(4), buf.read(4), buf.read(4)
-    if riff != b"RIFF" or wave != b"WAVE":
-        raise ValueError(f"is not a WAV file; {_WAV_FIX}")
-    fmt = None
-    while len(header := buf.read(8)) == 8:
-        chunk_id, size = header[:4], struct.unpack("<I", header[4:])[0]
-        body = buf.read(size + (size & 1))
-        if chunk_id == b"fmt ":
-            if fmt is not None or size < 16 or len(body) < size:
-                raise ValueError(f"has a duplicate or malformed WAV fmt chunk; {_WAV_FIX}")
-            fmt = struct.unpack("<HHIIHH", body[:16])
-        elif chunk_id == b"data":
-            if fmt is None or len(body) < size:
-                raise ValueError(f"has an incomplete WAV header or data chunk; {_WAV_FIX}")
-            tag, channels, rate, byte_rate, block_align, bits = fmt
-            if (tag != 1 or bits != 16 or channels not in (1, 2) or rate not in _WAV_RATES or block_align != channels * 2
-                    or byte_rate != rate * block_align):
-                raise ValueError(f"must be 16-bit PCM WAV, mono or stereo, at 16/22.05/24/32/44.1/48 kHz (got format {tag}, "
-                                 f"{bits}-bit, {channels} ch, {rate} Hz); {_WAV_FIX}")
-            return (size // block_align) / rate
-    raise ValueError(f"is not a complete PCM WAV file (no fmt/data chunks); {_WAV_FIX}")
-
-
-def _check_managed_audio(staged: list[Any]) -> None:
-    """Preflight for the managed audio contract, run on every staged clip before anything is uploaded."""
-    total = 0.0
-    for index, item in enumerate(staged):
-        try:
-            seconds = pcm_wav_seconds(item.read())
-        except ValueError as exc:
-            raise ValueError(f"reference_audio_urls[{index}] {exc}") from exc
-        if not _WAV_CLIP_SECONDS[0] <= seconds <= _WAV_CLIP_SECONDS[1]:
-            raise ValueError(f"reference_audio_urls[{index}] is {seconds:.1f} s; each clip must be 2-45 s. Trim or replace it.")
-        total += seconds
-    if total > _WAV_TOTAL_SECONDS:
-        raise ValueError(f"reference_audio_urls add up to {total:.1f} s; all clips together must be at most 45 s. Trim or drop some.")
-
-
-def _check_staged(staged: list[Any]) -> None:
-    _check_managed_audio([item for item in staged if item.kind == "audio"])
-
-
 def prepare(refs: dict[str, list[str]], *, managed: bool, task_id: Optional[str] = None) -> dict[str, list[str]]:
     """Turn local paths and ``data:`` URLs into fetchable URLs (managed CDN upload or direct fal storage) as ONE mixed-kind
-    batch through the core media helper: every input of every kind is read, staged and checked (managed WAV rules
-    included) before the first upload. Remote ``http(s)`` URLs pass through. Raises ``ValueError`` (model-safe)."""
+    batch through the core media helper: every input of every kind is read, staged and type-checked before the first
+    upload. Remote ``http(s)`` URLs pass through on both routes. Raises ``ValueError`` (model-safe)."""
     items = [(value, kind) for kind, values in refs.items() for value in values]
-    urls = iter(prepare_media_batch(items, managed=managed, task_id=task_id, check=_check_staged if managed else None))
+    urls = iter(prepare_media_batch(items, managed=managed, task_id=task_id))
     return {kind: [next(urls) for _ in values] for kind, values in refs.items()}
 
 

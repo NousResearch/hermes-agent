@@ -26,6 +26,7 @@ and once per digest, and wakes the main model only through ``rationing``.
 - ``pipeline``: the built-in ``Awareness`` and ``Awareness digest`` jobs that run the above.
 - ``status``: the last 24 hours per account, the people who matter and the quiet hours in force,
   for ``hermes awareness status``.
+- ``overview``: those numbers plus the settings and each watcher's last check, for the Desktop.
 """
 
 from __future__ import annotations

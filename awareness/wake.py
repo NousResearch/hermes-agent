@@ -19,7 +19,7 @@ from typing import Any, Sequence
 
 from awareness.consent import account_labels
 from awareness.queue import QueuedChange
-from awareness.session import WAKE_TOOLSETS, session_tip
+from awareness.session import WAKE_TOOLSETS, WAKE_TURN_PROMPT, session_tip, turn_opener
 from persistence.core.errors import CompressionClosed
 
 __all__ = ["WAKE_TOOLSETS", "WakeResult", "read_with", "run_turn", "run_wake"]
@@ -151,8 +151,8 @@ def _save_items(store: Any, session_id: str, payload: str, tool: str = "flagged_
         "id": call_id, "type": "function",
         "function": {"name": "connector_read", "arguments": json.dumps({"app": "awareness", "tool": tool})}}]}
     result = {**make_tool_result_message("connector_read", payload, call_id), "display_kind": _HIDDEN}
-    for row in (call, result):
-        store.messages.append(session_id, NewMessage.from_live(row))
+    rows = [turn_opener(WAKE_TURN_PROMPT), NewMessage.from_live(call), NewMessage.from_live(result)]
+    store.messages.append_batch(session_id, rows)
 
 
 def _staged(store: Any, payload: str, tool: str = "flagged_changes") -> str:

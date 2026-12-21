@@ -86,7 +86,8 @@ def _message_item(store, home, message):
     return {'session_id': chat_id, 'job_id': '', 'job_name': message.headline, 'delivered_at': message.delivered_at,
             'preview': message.headline, 'unread': message.unread, 'running': False, 'kind': 'message',
             'record_id': message.record_id, 'message_id': row_id, 'chat_title': message.chat_title,
-            'headline': message.headline, 'source': message.source}
+            'headline': message.headline, 'source': message.source,
+            **({'reason': message.reason} if message.reason else {})}
 
 
 def _messages(store, limit):

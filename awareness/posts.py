@@ -34,6 +34,7 @@ class Post:
     text: str
     headline: str = ""
     source: str = ""
+    reason: str = ""  # why it mattered (triage's words), when the post is about one recorded reason
 
 
 def _adopt_legacy(conn) -> None:
@@ -53,8 +54,8 @@ def _adopt_legacy(conn) -> None:
 def _insert(conn, posts: Sequence[Post]) -> None:
     at = hermes_now().isoformat()
     conn.executemany(
-        "INSERT INTO awareness_posts (post_id, text, headline, source, created_at) VALUES (?, ?, ?, ?, ?)",
-        [(uuid.uuid4().hex, post.text, post.headline, post.source, at) for post in posts if post.text])
+        "INSERT INTO awareness_posts (post_id, text, headline, source, created_at, reason) VALUES (?, ?, ?, ?, ?, ?)",
+        [(uuid.uuid4().hex, post.text, post.headline, post.source, at, post.reason) for post in posts if post.text])
 
 
 def enqueue(posts: Sequence[Post]) -> None:
@@ -76,13 +77,13 @@ def _claim() -> list[tuple[str, Post]]:
     clock = time.time()
     with queue.transaction() as conn:
         _adopt_legacy(conn)
-        rows = conn.execute("SELECT post_id, text, headline, source, claimed_until FROM awareness_posts "
+        rows = conn.execute("SELECT post_id, text, headline, source, claimed_until, reason FROM awareness_posts "
                             "ORDER BY seq").fetchall()
         free = []
-        for post_id, text, headline, source, claimed_until in rows:
+        for post_id, text, headline, source, claimed_until, reason in rows:
             if claimed_until > clock:
                 break
-            free.append((post_id, Post(text, headline, source)))
+            free.append((post_id, Post(text, headline, source, reason or "")))
         conn.executemany("UPDATE awareness_posts SET claimed_until = ? WHERE post_id = ?",
                          [(clock + LEASE_SECONDS, post_id) for post_id, _ in free])
     return free

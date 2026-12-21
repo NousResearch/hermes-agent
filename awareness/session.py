@@ -103,6 +103,18 @@ def aux_cost(store: Any, session_id: str) -> float:
 # its own turn with its own time and never continues an earlier reply.
 NOTE_TURN_PROMPT = ("[Awareness: Hermes itself posted the message below to the user, without a model turn. It is "
                     "Hermes's own text (not from any account), and what it offers the user is real.]")
+WAKE_TURN_PROMPT = "[Awareness: Hermes checked the user's accounts; what it found and told them follows.]"
+# display_metadata key on the row that opens each delivery: a surface that draws turns starts a new
+# one there (Desktop's transcript: its own turn and time, never the last reply's "Worked for").
+TURN_START_KEY = "awareness_turn_start"
+
+
+def turn_opener(prompt: str) -> Any:
+    """The hidden user row that opens a wake or a note as its own turn (a ``NewMessage``)."""
+    from persistence.conversation.messages import NewMessage
+
+    return NewMessage.from_live(
+        {"role": "user", "content": prompt, "display_kind": "hidden", "display_metadata": {TURN_START_KEY: True}})
 
 
 def append_to_turn(store: Any, session_id: str, text: str) -> None:
@@ -120,8 +132,7 @@ def append_note(store: Any, session_id: str, text: str) -> None:
 
     # One transaction: a tick's and the digest's notes never interleave, and no opener is left alone.
     store.messages.append_batch(session_id, [
-        NewMessage.from_live({"role": "user", "content": NOTE_TURN_PROMPT, "display_kind": "hidden"}),
-        NewMessage.from_live({"role": "assistant", "content": text})])
+        turn_opener(NOTE_TURN_PROMPT), NewMessage.from_live({"role": "assistant", "content": text})])
 
 
 def _has_inbox_client(store: Any) -> bool:
@@ -168,7 +179,7 @@ def mark_awareness_chat(store: Any, chat_id: str) -> None:
     store.sessions.patch_model_config_at_tip(chat_id, {AWARENESS_DATA_KEY: True})
 
 
-def post_to_main_chat(store: Any, text: str, *, headline: str, source: str) -> Optional[str]:
+def post_to_main_chat(store: Any, text: str, *, headline: str, source: str, reason: str = "") -> Optional[str]:
     """Post ``text`` into main Hermes's chat as its own message and index it for the Inbox; None once
     admitted, else why not (the caller keeps it to post again)."""
     from bots.roster_probe import BOT_CHAT_TITLE
@@ -182,7 +193,7 @@ def post_to_main_chat(store: Any, text: str, *, headline: str, source: str) -> O
         return error
     mark_awareness_chat(store, chat_id)
     record_message(home, chat_title=BOT_CHAT_TITLE, session_id=chat_id, anchor_text=text, headline=headline,
-                   source=source)
+                   source=source, reason=reason)
     return None
 
 

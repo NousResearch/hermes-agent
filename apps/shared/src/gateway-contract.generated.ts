@@ -3,9 +3,86 @@
 // tests/tui_gateway/contracts/test_generated.py fails when this file is stale.
 /* eslint-disable */
 // ── Types ──
+/** ``account`` is spelled like the CLI's: ``<app>``, ``<app>/<name>``, ``<app>@<connection id>`` or ``mcp:<server>``. */
+export interface AwarenessWatchSetParams {
+  profile?: string | null
+  account: string
+  on: boolean
+}
+export interface AwarenessWatchSetResult {
+  key: string
+  label: string
+  watching: boolean
+  changed: boolean
+  warning?: string | null
+  portal?: 'withdrawn' | 'cleanup_pending' | 'unconfirmed' | null
+}
 /** Any method the desktop may route to a named profile (``requestGatewayForProfile`` adds ``profile``). */
 export interface ProfileParams {
   profile?: string | null
+}
+/** Counts cover the last 24 hours except the ``*_today`` ones (the profile's local day so far, the day the wake cap applies to). */
+export interface AwarenessStatusResult {
+  accounts: AwarenessAccountStatus[]
+  watchable_apps: string[]
+  wakes_today: number
+  held_by_cap_today: number
+  triage_calls: number
+  triaged_today: number
+  total_cost_usd: number
+  cost_today_usd: number
+  waiting: number
+  in_digest: number
+  quiet_start: string
+  quiet_end: string
+  in_quiet_hours: boolean
+  digest_at: string
+  next_digest_at?: string | null
+  quiet_label?: string
+  quiet_source?: string
+  digest_label?: string
+  digest_source?: string
+  triage_model?: string
+  people?: AwarenessPerson[]
+  stopping?: AwarenessStopping[]
+}
+export interface AwarenessAccountStatus {
+  key: string
+  label: string
+  app?: string | null
+  mcp_server?: string | null
+  connection_id?: string | null
+  seen: number
+  queued: number
+  triage_calls: number
+  triaged: number
+  wakes: number
+  cap_holds: number
+  cost_usd: number
+  last_check_at?: string | null
+  last_status?: string | null
+  last_ok_at?: string | null
+  paused: boolean
+  broken?: string | null
+  coverage?: string
+  check_every_minutes?: number | null
+  last_received?: string | null
+  last_received_via?: string | null
+  last_verdict?: string | null
+  last_reason?: string | null
+  push?: string | null
+}
+export interface AwarenessPerson {
+  name: string
+  reason: string
+  reasons?: string[]
+  sent?: number
+}
+/** A hosted account the user stopped watching whose unwatch the Portal has not confirmed yet. Consent is already withdrawn and Hermes drops anything still pushed for it; it keeps asking. */
+export interface AwarenessStopping {
+  connection_id: string
+  app?: string | null
+  state?: 'unconfirmed'
 }
 /** ``_serialize_usage_model`` — also embedded as ``usage`` in the billing / subscription states, where the fail-open form is a bare ``{available: false}`` (no ``ok``). */
 export interface UsageModel {
@@ -5561,6 +5638,7 @@ export interface InboxItem {
   chat_title?: string | null
   headline?: string | null
   source?: string | null
+  reason?: string | null
 }
 export interface InboxReadParams {
   profile?: string | null
@@ -7084,6 +7162,10 @@ export interface RpcMethods {
   'approval.respond': { params: ApprovalRespondParams; result: ApprovalRespondResult }
   /** Save an expired approval's proposed rule for next time; never runs the expired action. */
   'approval.save_rule': { params: ApprovalSaveRuleParams; result: ApprovalSaveRuleResult }
+  /** The scoped profile's watched accounts, today's wakes against the cap, triage and cost, and settings. */
+  'awareness.status': { params: ProfileParams; result: AwarenessStatusResult }
+  /** Turn watching of one account on or off for the scoped profile (the CLI's consent path). */
+  'awareness.watch.set': { params: AwarenessWatchSetParams; result: AwarenessWatchSetResult }
   /** Enable/disable auto top-up with its threshold and reload amount (billing:manage). */
   'billing.auto_reload': { params: BillingAutoReloadParams; result: BillingMutationResult }
   /** Start a one-off top-up charge (billing:manage, idempotent). */
@@ -7628,6 +7710,8 @@ export const RPC_METHODS = [
   'approval.received',
   'approval.respond',
   'approval.save_rule',
+  'awareness.status',
+  'awareness.watch.set',
   'billing.auto_reload',
   'billing.charge',
   'billing.charge_status',

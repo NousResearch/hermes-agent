@@ -17,7 +17,7 @@ from awareness import pipeline, queue
 from awareness.session import AWARENESS_DATA_KEY, open_store
 
 WAKE = "Hey, Dana needs your OK on the contract."
-POST = Post(WAKE, "Dana needs your OK on the contract", "From Gmail")
+POST = Post(WAKE, "Dana needs your OK on the contract", "From Gmail", "Dana asks for a signature by 5pm")
 
 
 def _session(store, session_id: str, source: str, title: str = "") -> None:
@@ -154,7 +154,22 @@ def test_a_wake_waits_for_the_chat_owner_and_is_posted_by_the_next_tick(monkeypa
     monkeypatch.setattr(pipeline, "_ration_and_wake", lambda store, session_id, now: None)
     assert pipeline.run_awareness_tick(job=tick) == ""
     assert main_chat.texts() == [WAKE] and len(_rows()) == 1
+    # The Inbox row keeps triage's reason through the durable wait.
+    assert [(r.source, r.reason) for r in _rows()] == [("From Gmail", "Dana asks for a signature by 5pm")]
     assert pipeline.run_awareness_tick(job=tick) == "" and main_chat.texts() == [WAKE]  # posted once
+
+
+def test_an_inbox_row_names_a_reason_only_when_the_wake_had_one():
+    from awareness.queue import ChangeSource, ChangeState, QueuedChange
+
+    def item(reason):
+        return QueuedChange(account="gmail@c1", app="gmail", item_id=reason or "x", kind="message", summary={},
+                            received_at="", source=ChangeSource.pull, state=ChangeState.wake, reason=reason)
+
+    assert pipeline._reason_of([item("Dana asks for a signature"), item("Dana asks for a signature")]) == \
+        "Dana asks for a signature"
+    assert pipeline._reason_of([item("a deadline"), item("an outage")]) == ""  # never pin one on the batch
+    assert pipeline._reason_of([item("")]) == ""
 
 
 def test_the_digest_and_a_broken_watcher_notice_are_their_own_messages_and_rows(monkeypatch, main_chat):

@@ -237,6 +237,7 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
              created_at    TEXT NOT NULL,
              claimed_until REAL NOT NULL DEFAULT 0
            )""")
+    add_column_if_missing(conn, "awareness_posts", "reason", "reason TEXT NOT NULL DEFAULT ''")
     # Small profile-wide values: when the user last spoke to Hermes, the last digest's text.
     conn.execute(
         """CREATE TABLE IF NOT EXISTS awareness_state (

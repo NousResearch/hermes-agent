@@ -42,6 +42,7 @@ class InboxMessage:
     source: str
     delivered_at: float
     unread: bool
+    reason: str = ""  # why it mattered, in triage's words, when it was about one recorded reason
 
 
 def _initialize(conn: sqlite3.Connection) -> None:
@@ -60,6 +61,9 @@ def _initialize(conn: sqlite3.Connection) -> None:
              unread       INTEGER NOT NULL DEFAULT 1
            )""")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_inbox_messages_at ON inbox_messages(delivered_at)")
+    from hermes_cli.sqlite_util import add_column_if_missing
+
+    add_column_if_missing(conn, "inbox_messages", "reason", "reason TEXT NOT NULL DEFAULT ''")
 
 
 @contextmanager
@@ -84,15 +88,15 @@ def headline_of(text: str) -> str:
 
 def record_message(home: Path, *, chat_title: str, session_id: str, anchor_text: str, headline: str,
                    source: str, anchor_role: str = "assistant", message_uid: str = "",
-                   message_ts: float = 0.0) -> str:
+                   message_ts: float = 0.0, reason: str = "") -> str:
     """Index one posted message as unread; returns its record id. The oldest past ``_KEEP`` go."""
     record_id = uuid.uuid4().hex
     with _db(home) as conn:
         conn.execute(
             "INSERT INTO inbox_messages (record_id, chat_title, session_id, message_uid, message_ts, anchor_text,"
-            " anchor_role, headline, source, delivered_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            " anchor_role, headline, source, delivered_at, reason) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (record_id, chat_title, session_id, message_uid, float(message_ts), anchor_text, anchor_role,
-             headline_of(headline), source, time.time()))
+             headline_of(headline), source, time.time(), reason))
         conn.execute("DELETE FROM inbox_messages WHERE record_id NOT IN (SELECT record_id FROM inbox_messages"
                      " ORDER BY delivered_at DESC LIMIT ?)", (_KEEP,))
     return record_id
@@ -111,9 +115,9 @@ def list_messages(home: Path, *, limit: int = 50) -> list[InboxMessage]:
     with _db(home) as conn:
         rows = conn.execute(
             "SELECT record_id, chat_title, session_id, message_uid, message_ts, anchor_text, anchor_role,"
-            " headline, source, delivered_at, unread FROM inbox_messages ORDER BY delivered_at DESC LIMIT ?",
+            " headline, source, delivered_at, unread, reason FROM inbox_messages ORDER BY delivered_at DESC LIMIT ?",
             (max(1, int(limit)),)).fetchall()
-    return [InboxMessage(*row[:10], unread=bool(row[10])) for row in rows]
+    return [InboxMessage(*row[:10], unread=bool(row[10]), reason=row[11] or "") for row in rows]
 
 
 def mark_read(home: Path, record_id: str, read: bool = True) -> Optional[InboxMessage]:

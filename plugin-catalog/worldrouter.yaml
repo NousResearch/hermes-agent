@@ -1,0 +1,16 @@
+name: worldrouter
+title: WorldRouter
+repo: https://github.com/Opgeek-1/hermes-worldrouter
+sha: 90aa0db93f9f0732339e8a7346c120d057d3f5af
+description: "WorldRouter — OpenAI-compatible gateway; one key for GPT, Claude, Gemini, DeepSeek and GLM models, with the /model picker fed by the live GET /v1/models catalog. Disclosure — sends your prompts, conversation history, tool definitions, tool results and WORLDROUTER_API_KEY to inference-api.worldrouter.ai, which forwards each request to a third-party AI model provider serving the chosen model; that provider's handling of inputs and outputs varies per provider. Per WorldRouter's privacy policy (https://www.worldrouter.ai/privacy-policy), personal information, including inputs to the extent they contain personal information, is kept only as long as reasonably necessary to provide the service and meet legal, tax and security obligations, and inputs are not used to train WorldRouter's own models unless it gives specific notice first. Requests carry a `User-Agent: HermesAgent-worldrouter/<version>` header so WorldRouter can count usage from Hermes. Models are billed per token from a prepaid WorldRouter credit balance (top-ups by card, Alipay, WeChat Pay or stablecoin); the plugin itself makes no payments."
+maintainer: Opgeek-1
+tier: community
+category: models
+docs_url: https://github.com/Opgeek-1/hermes-worldrouter#readme
+version: "0.1.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - WORLDROUTER_API_KEY

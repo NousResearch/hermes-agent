@@ -193,7 +193,8 @@ def _fully_authored_job(home):
 
 def test_split_keeps_the_definition_schema_in_jobs_json_and_round_trips(hermes_env):
     from cron.constants import DECLARATIVE_JOB_EXTRAS, JOB_DEFINITION_FIELDS
-    from cron.jobs import _merge_job, _split_job, get_job
+    from cron.job_store import _merge_job, _split_job
+    from cron.jobs import get_job
 
     job = get_job(_fully_authored_job(hermes_env))
     definition, runtime = _split_job(job)

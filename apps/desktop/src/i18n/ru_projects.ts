@@ -25,8 +25,10 @@ export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   menuRename: 'Переименовать',
   menuAppearance: 'Внешний вид',
   noColor: 'Без цвета',
+  defaultIcon: 'Значок по умолчанию',
   menuAddFolder: 'Добавить папку',
   menuSetActive: 'Сделать активным',
+  menuClearActive: 'Сделать неактивным',
   menuDelete: 'Удалить',
   moveToProject: 'Переместить в проект',
   movedTo: name => `Перемещено в ${name}`,
@@ -55,6 +57,14 @@ export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   startWorkFailed: 'Не удалось создать worktree',
   worktreeStaleBackend:
     'Обновите бэкенд Hermes, чтобы создавать worktrees по этому удалённому соединению — он старше git worktree API.',
+  lowDiskTitle: 'Недостаточно места на диске для нового worktree',
+  lowDiskBody: (free, need) =>
+    `Новому worktree нужно ${need} свободного места на этом диске, а осталось только ${free}. Освободите место командой \`hermes worktree prune --emergency\` или задайте \`worktree_min_free_gb: 0\` в config.yaml, чтобы отключить эту проверку.`,
+  lowDiskFree: 'Свободно',
+  lowDiskNeeded: 'Нужно',
+  lowDiskRepo: 'Репозиторий',
+  lowDiskCreateAnyway: 'Всё равно создать',
+  lowDiskCreating: 'Создание…',
   worktreeProjectLabel: 'Проект',
   worktreeProjectPlaceholder: 'Поиск проектов…',
   worktreeProjectNone: 'Нет проектов с папкой',
@@ -80,5 +90,18 @@ export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   reorder: label => `Изменить порядок ${label}`,
   toggle: (label, open) => `${open ? 'Показать' : 'Скрыть'} сеансы ${label}`,
   showAllCount: count => `Показать все сессии (${count})`,
-  back: 'Все проекты'
+  back: 'Все проекты',
+  shareAgents: 'Поделиться с агентами…',
+  shareAgentsTitle: name => `Поделиться «${name}»`,
+  shareAgentsHint: 'Выберите, какие агенты на этой машине увидят этот проект.',
+  shareAgentsRequired: 'Оставьте хотя бы одного агента.',
+  shareAgentsSave: 'Сохранить',
+  sharedWith: agents => `Доступно агентам: ${agents}`,
+  deleteSharedTitle: name => `Удалить «${name}»?`,
+  deleteSharedBody:
+    'Этот проект доступен нескольким агентам. Отсоедините его только от этого агента или удалите для всех агентов.',
+  removeFromAgent: agent => `Отсоединить от ${agent}`,
+  deleteForAllAgents: 'Удалить для всех агентов',
+  createShareAgents: 'Поделиться с агентами',
+  createShareHint: 'Необязательно — отмеченные агенты тоже увидят этот проект.'
 }

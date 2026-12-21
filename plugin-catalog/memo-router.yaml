@@ -1,0 +1,16 @@
+name: memo-router
+repo: https://github.com/Gens-ai/hermes-memo-router
+sha: 1725452b0f9beb5c5cc02d379c2e4907ea08f350
+description: "You say \"memo\" in a sentence and the thing you said ends up in the note file you already keep. One hook watches the messages you send, classifies them against the markdown files that already exist in your notes directory, and suggests a destination in chat. You can reply yes, no, or name a different category. The filing instruction is stripped, so the file gets the memo and not the sentence you said to a robot. Ships a plain-markdown backend and an Obsidian vault backend behind one interface, so a new destination needs no change to the classification or trigger logic. Disclosure: reads and appends markdown inside the notes directory you configure, which is outside the plugin's own data directory, with every write gated on containment, the Hermes home and Hermes's own write denylist. Injects turn context through one pre_llm_call hook and registers no gateway-inbound hook, so it cannot consume, drop or rewrite a message and nothing runs before the gateway has authorized the sender. Stores nothing of its own. No direct network calls, subprocesses, credentials held or telemetry. The configured host model may be remote. By default, ordinary messages and note categories can go to the configured model for classification, which can cost extra. Keyword routing may use multiple calls. Disabling implicit classification does not disable explicit requests. Injects filing suggestions into chat context. Confirmation is conversational, not an enforced approval gate. The tool and /memo can append to Markdown files or an Obsidian vault in the configured notes directory outside Hermes."
+maintainer: Joe-Kneeland
+tier: community
+category: general
+requires_hermes: ">=0.21.5"
+version: "0.6.0"
+capabilities:
+  provides_tools:
+    - memo_route
+  provides_hooks:
+    - pre_llm_call
+  provides_middleware: []
+  requires_env: []

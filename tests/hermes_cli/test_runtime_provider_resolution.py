@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_cli import runtime_provider as rp
+from hermes_constants import get_hermes_home
 
 
 def test_configured_api_key_provider_without_key_fails_closed(monkeypatch):
@@ -476,9 +477,9 @@ def test_resolve_runtime_provider_openrouter_explicit(monkeypatch):
         (
             "matching_provider_still_honors_persisted_api_mode",
             {
-                "provider": "gemini",
+                "provider": "deepseek",
                 "api_mode": "anthropic_messages",
-                "default": "gemini-2.5-pro",
+                "default": "deepseek-chat",
             },
             "anthropic_messages",
         ),
@@ -486,13 +487,13 @@ def test_resolve_runtime_provider_openrouter_explicit(monkeypatch):
             "no_persisted_provider_still_honors_api_mode",
             {
                 "api_mode": "anthropic_messages",
-                "default": "gemini-2.5-pro",
+                "default": "deepseek-chat",
             },
             "anthropic_messages",
         ),
     ],
 )
-def test_resolve_runtime_provider_gemini_explicit_api_mode_provider_guard(
+def test_resolve_runtime_provider_explicit_api_mode_provider_guard(
     monkeypatch, case_name, model_cfg, expected_api_mode
 ):
     """A persisted model.api_mode from a different provider must not leak
@@ -501,22 +502,21 @@ def test_resolve_runtime_provider_gemini_explicit_api_mode_provider_guard(
     Only when ``model_cfg["provider"]`` matches the provider actually being
     resolved (or is unset) should the persisted api_mode be honoured.
     """
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "gemini")
+    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "deepseek")
     monkeypatch.setattr(rp, "_get_model_config", lambda: model_cfg)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GEMINI_BASE_URL", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DEEPSEEK_BASE_URL", raising=False)
 
     resolved = rp.resolve_runtime_provider(
-        requested="gemini",
-        explicit_api_key="fake-gemini-key",
-        explicit_base_url="https://fake-gemini-endpoint.example.com/v1beta/",
+        requested="deepseek",
+        explicit_api_key="fake-deepseek-key",
+        explicit_base_url="https://fake-deepseek-endpoint.example.com/v1/",
     )
 
-    assert resolved["provider"] == "gemini", case_name
+    assert resolved["provider"] == "deepseek", case_name
     assert resolved["api_mode"] == expected_api_mode, case_name
-    assert resolved["api_key"] == "fake-gemini-key", case_name
-    assert resolved["base_url"] == "https://fake-gemini-endpoint.example.com/v1beta", case_name
+    assert resolved["api_key"] == "fake-deepseek-key", case_name
+    assert resolved["base_url"] == "https://fake-deepseek-endpoint.example.com/v1", case_name
     assert resolved["source"] == "explicit", case_name
 
 
@@ -719,9 +719,7 @@ def test_openrouter_env_file_key_survives_exhausted_pool(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     or_env_name = "OPENROUTER_" + "API_KEY"
     monkeypatch.delenv(or_env_name, raising=False)
-    monkeypatch.setattr(
-        "hermes_cli.config.load_env", lambda: {or_env_name: "dotenv-or-key"}
-    )
+    (get_hermes_home() / ".env").write_text(f"{or_env_name}=dotenv-or-key\n")
 
     resolved = rp.resolve_runtime_provider(requested="openrouter")
 
@@ -748,9 +746,7 @@ def test_openrouter_raw_op_ref_in_dotenv_loses_to_resolved_env(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     or_env_name = "OPENROUTER_" + "API_KEY"
     monkeypatch.setenv(or_env_name, "resolved-or-key")
-    monkeypatch.setattr(
-        "hermes_cli.config.load_env", lambda: {or_env_name: "op://Vault/Item/field"}
-    )
+    (get_hermes_home() / ".env").write_text(f"{or_env_name}=op://Vault/Item/field\n")
 
     resolved = rp.resolve_runtime_provider(requested="openrouter")
 
@@ -775,9 +771,7 @@ def test_openai_env_file_key_used_as_fallback_without_openrouter_key(monkeypatch
     or_env_name = "OPENROUTER_" + "API_KEY"
     monkeypatch.delenv(oa_env_name, raising=False)
     monkeypatch.delenv(or_env_name, raising=False)
-    monkeypatch.setattr(
-        "hermes_cli.config.load_env", lambda: {oa_env_name: "sk-or-dotenv-openai-key"}
-    )
+    (get_hermes_home() / ".env").write_text(f"{oa_env_name}=sk-or-dotenv-openai-key\n")
 
     resolved = rp.resolve_runtime_provider(requested="openrouter")
 

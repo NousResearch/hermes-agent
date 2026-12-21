@@ -3,11 +3,11 @@
 ``jobs.json`` holds what an operator declares (prompt, schedule, delivery, enabled, ...). Scheduler
 bookkeeping (``next_run_at``, ``last_*``, claims, ``pending_slot``, repeat progress, ...) lives in
 ``<cron dir>/runtime.db`` so an ordinary fire never rewrites the artifact operators back up, review
-or keep in source control. ``cron.jobs`` owns the field split and the merge; this module is only the
+or keep in source control. ``cron.job_store`` owns the field split and the merge; this module is only the
 SQLite store, plus a one-row journal that makes a save touching both artifacts crash-recoverable:
 runtime rows and the next definition snapshot commit in ONE transaction, then ``jobs.json`` is
 replaced, then the journal row is acknowledged. A crash in between leaves a journal the next load
-finishes (see ``cron.jobs._recover_pending_definitions``).
+finishes (see ``cron.job_store._recover_pending_definitions``).
 
 Every call takes the cron dir explicitly: profile scoping (``use_cron_store``) is resolved by the
 caller, never by ``get_hermes_home()`` here.

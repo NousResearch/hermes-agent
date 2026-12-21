@@ -21,6 +21,37 @@ from agent.turn_truncation import (
 
 logger = logging.getLogger("agent.conversation_loop")
 
+from agent.codex_responses_adapter import REASONING_DEADLINE_EXCEEDED
+
+PERSISTENT_DEADLINE_EXPIRED_NOTICE = (
+    "⏱️ GPT-6.3 Astra's Persistent reasoning deadline (24h) expired before the model finished this turn. "
+    "Partial work above was kept; send a new message to start a fresh 24-hour window."
+)
+
+
+def end_turn_on_expired_deadline(
+    agent: Any, assistant_message: Any, finish_reason: str, *, messages: list, conversation_history: Any,
+    api_call_count: int, effective_task_id: Any,
+) -> dict[str, Any]:
+    """``incomplete`` + ``reasoning_deadline_exceeded``: end the turn with ONE request. Repeating ``"24h"`` does
+    not renew the cutoff, so the generic incomplete-continuation path would only burn identical requests.
+    Keeps any partial text/reasoning/timing items in history and reports the deadline to the user."""
+    from agent.message_metadata import append_message
+
+    agent._codex_incomplete_retries = 0
+    agent._codex_reasoning_only_streak = 0
+    interim_msg = agent._build_assistant_message(assistant_message, finish_reason)
+    partial_text = (interim_msg.get("content") or "").strip() if isinstance(interim_msg.get("content"), str) else ""
+    if partial_text or interim_msg.get("reasoning") or interim_msg.get("codex_reasoning_items"):
+        append_message(messages, interim_msg)
+    logger.warning("%sPersistent reasoning deadline exceeded; ending turn without continuation.", agent.log_prefix)
+    if not agent.quiet_mode:
+        agent._vprint(f"{agent.log_prefix}{PERSISTENT_DEADLINE_EXPIRED_NOTICE}", force=True)
+    agent._cleanup_task_resources(effective_task_id)
+    agent._persist_session(messages, conversation_history)
+    final = f"{partial_text}\n\n{PERSISTENT_DEADLINE_EXPIRED_NOTICE}" if partial_text else PERSISTENT_DEADLINE_EXPIRED_NOTICE
+    return partial_result(messages, api_call_count, final, error=REASONING_DEADLINE_EXCEEDED)
+
 # One alternation over the shared tag list so this path tracks every tag the scrubber hides
 # (the old 3-of-9 list leaked <thinking>/<思考>/... previews), case-insensitive like the scrubber.
 _THINK_TAG_ALT = "|".join(re.escape(name) for name in THINK_TAG_NAMES)
@@ -70,6 +101,11 @@ def _fire_post_api_request_hook(
 ) -> None:
     from agent.conversation_loop import _moa_reference_metrics_for_hook
 
+    if getattr(agent, "_loop_aux_task", None):  # a plugin session fork (begin_loop_aux_attempt)
+        from agent.auxiliary_hooks import end_loop_aux_attempt
+        end_loop_aux_attempt(agent, response, normalized=(
+            assistant_message, finish_reason, agent._usage_summary_for_api_request_hook(response)))
+        return
     try:
         from hermes_cli.lifecycle import has_hook, invoke_hook as _invoke_hook
         if has_hook("post_api_request"):
@@ -170,6 +206,9 @@ def normalize_model_response(
     """Normalize ``response`` into ``assistant_message`` (str content, never dict/list) and run
     the post-response hooks and continuation guards, in the original order."""
     assistant_message = normalize_response_for_agent(agent, response)
+    # A request-local recovery hint has now been consumed. Clear it before any
+    # response guard can continue; another empty response may queue a fresh hint.
+    agent._empty_response_retry_hint = None
     finish_reason = assistant_message.finish_reason
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ResponseIntakeVerdict:
@@ -223,6 +262,11 @@ def normalize_model_response(
         ))
     agent._incomplete_scratchpad_retries = 0
 
+    if agent.api_mode == "codex_responses" and finish_reason == REASONING_DEADLINE_EXCEEDED:
+        return _verdict("return", end_turn_on_expired_deadline(
+            agent, assistant_message, finish_reason, messages=messages,
+            conversation_history=conversation_history, api_call_count=api_call_count, effective_task_id=effective_task_id,
+        ))
     if agent.api_mode == "codex_responses" and finish_reason == "incomplete":
         _codex_result = continue_codex_incomplete(
             agent, assistant_message, finish_reason, messages=messages,

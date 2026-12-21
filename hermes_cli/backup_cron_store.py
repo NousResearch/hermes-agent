@@ -92,7 +92,7 @@ def _restore_cron_jobs_with_runtime(home: Path, snap_path: Path, live_path: Path
     a lost job would return with its repeat progress, claims, next run and run history forgotten
     whenever its live runtime row was deleted with it. So every snapshot job with no row in the
     live runtime.db gets its snapshot row folded back into its record
-    as legacy scheduler fields (``cron.jobs._merge_job``), which the next ``load_jobs()`` migrates
+    as legacy scheduler fields (``cron.job_store._merge_job``), which the next ``load_jobs()`` migrates
     into runtime.db. A job with a live row keeps it: live state is newer than the snapshot's. A
     pre-split snapshot (no runtime.db) already carries the state in its jobs.json, and an
     unreadable runtime.db falls back to the plain copy with a warning.
@@ -102,7 +102,8 @@ def _restore_cron_jobs_with_runtime(home: Path, snap_path: Path, live_path: Path
     brought back without its runtime row."""
     import copy
 
-    from cron.jobs import _merge_job, _parse_jobs_file, _write_definitions_file
+    from cron.job_store import _merge_job
+    from cron.jobs import _parse_jobs_file, _write_definitions_file
     from cron.runtime_state import RUNTIME_DB_NAME, read_store
 
     snap_rows: dict[str, Any] = {}

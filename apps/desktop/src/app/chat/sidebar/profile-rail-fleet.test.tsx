@@ -2,7 +2,11 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ConfirmHost } from '@/components/confirm-host'
+import { $firstRunRemoteSetupOpen, FirstRunRemoteSetupHost } from '@/components/shell-modal-hosts'
 import type { DesktopAgentRoster, DesktopConnectionsRegistry } from '@/global'
+import { $confirmRequest } from '@/store/confirm'
+import { _resetConnectionSocketsForTests, reportConnectionSocket } from '@/store/connection-sockets'
 
 import { ProfileRail } from './profile-switcher'
 
@@ -49,14 +53,10 @@ vi.mock('@/i18n', () => ({
           installDeviceConfirm: 'Install locally',
           installDeviceDesc:
             'This will install Hermes locally, then open a fresh session on this computer. Nothing is installed until you confirm.',
-          installDeviceTitle: 'Switch to This device?',
+          installDeviceTitle: 'Install Hermes on This device?',
           localDevice: 'This device (local backend — installs Hermes if missing, otherwise opens a fresh session)',
           onGateway: (name: string, gateway: string) => `${name} · ${gateway}`,
-          switchDeviceConfirm: 'Switch',
-          switchDeviceDesc:
-            'This opens a fresh session on this computer. The conversation you are in stays on the other gateway.',
-          switchDeviceTitle: 'Switch to This device?',
-          switchTo: (name: string, gateway: string) => `Switch to ${name} on ${gateway}`
+          switchTo: (name: string, gateway: string) => `Open ${name} on ${gateway}`
         },
         importProfile: 'Import profile…',
         manageProfiles: 'Manage profiles…',
@@ -75,6 +75,7 @@ vi.mock('@/i18n', () => ({
         switchToProfile: (name: string) => `Switch to ${name}`,
         title: 'Profiles'
       },
+      composer: { switchProfileFailed: (name: string) => `Couldn’t switch to ${name}` },
       settings: { connections: { kindCloud: 'Cloud', kindLocal: 'This device', kindRemote: 'Remote', kindSsh: 'SSH' } }
     }
   })
@@ -95,8 +96,9 @@ vi.mock('@/store/profile', () => ({
   ALL_PROFILES: '*',
   normalizeProfileKey: (name: string) => name,
   prewarmProfilePick: vi.fn(),
-  profileLabel: (profile: { display_name?: string; name: string }) =>
-    (profile.display_name ?? '').trim() || profile.name,
+  profileLabel: (profile: { display_name?: string; name: string }, machineName?: null | string) =>
+    (profile.display_name ?? '').trim() ||
+    (profile.name === 'default' && machineName && machineName !== 'This device' ? machineName : profile.name),
   refreshActiveProfile: vi.fn().mockResolvedValue(undefined),
   selectProfile: (name: string) => selectProfile(name),
   setProfileColor: vi.fn(),
@@ -153,6 +155,7 @@ const activeGatewayProfile = $activeGatewayProfile as ReturnType<typeof atom<str
 const profiles = $profiles as ReturnType<typeof atom<Array<{ is_default: boolean; name: string }>>>
 const profileScope = $profileScope as ReturnType<typeof atom<string>>
 const { _resetFleetRosterForTests } = await import('@/store/fleet-roster')
+const { $profileSwitchFailure, $profileSwitchPending } = await import('@/store/profile-switch-state')
 
 const registry: DesktopConnectionsRegistry = {
   connections: [
@@ -215,7 +218,13 @@ function armFleet() {
 }
 
 async function renderFleet() {
-  const view = render(<ProfileRail />)
+  const view = render(
+    <>
+      <ProfileRail />
+      <ConfirmHost />
+      <FirstRunRemoteSetupHost />
+    </>
+  )
 
   // The roster arrives asynchronously via the Electron bridge.
   await act(async () => {
@@ -238,10 +247,13 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $confirmRequest.set(null)
+  $firstRunRemoteSetupOpen.set(false)
   $profileOrder.set([])
   vi.clearAllMocks()
   vi.restoreAllMocks()
   _resetFleetRosterForTests()
+  _resetConnectionSocketsForTests()
   hasMultipleConnections.set(false)
   connectionsRegistry.set(null)
   activeConnectionId.set(null)
@@ -340,6 +352,30 @@ describe('ProfileRail overflow', () => {
   })
 })
 
+describe('ProfileRail local profile switch', () => {
+  it('marks the picked square busy while it activates, then failed when the switch rejects', () => {
+    profiles.set([
+      { is_default: true, name: 'default' },
+      { is_default: false, name: 'ops' }
+    ])
+    render(<ProfileRail />)
+    const square = () => screen.getByRole('button', { name: /^ops/ })
+
+    act(() => $profileSwitchPending.set('ops'))
+    expect(square().getAttribute('aria-busy')).toBe('true')
+
+    act(() => {
+      $profileSwitchPending.set(null)
+      $profileSwitchFailure.set({ profile: 'ops', retry: vi.fn() })
+    })
+    expect(square().getAttribute('aria-busy')).toBeNull()
+    expect(square().getAttribute('aria-label')).toContain('Couldn’t switch to ops')
+
+    act(() => $profileSwitchFailure.set(null))
+    expect(square().getAttribute('aria-label')).toBe('ops')
+  })
+})
+
 describe('ProfileRail fleet mode', () => {
   it.each([false, true])(
     'keeps right-click launch routes exact without selecting a profile (condensed=%s)',
@@ -356,7 +392,7 @@ describe('ProfileRail fleet mode', () => {
       for (const target of [
         { label: 'builder', connectionId: null, profile: 'builder' },
         { label: 'scout · Gateway A', connectionId: 'gateway-a', profile: 'scout' },
-        { label: 'default · Gateway A', connectionId: 'gateway-a', profile: 'default' }
+        { label: 'Gateway A', connectionId: 'gateway-a', profile: 'default' }
       ]) {
         if (condensed) {
           fireEvent.pointerDown(screen.getByRole('button', { name: 'Profiles' }), { button: 0, ctrlKey: false })
@@ -478,12 +514,12 @@ describe('ProfileRail fleet mode', () => {
       '[data-slot="profile-rail-gateway"][data-connection-id="gateway-b"]'
     ) as HTMLElement
 
-    const gatewayBHome = within(gatewayB).getByRole('button', { name: 'default · Gateway B' })
+    const gatewayBHome = within(gatewayB).getByRole('button', { name: 'Gateway B' })
     expect(gatewayBHome.querySelector('.codicon-home')).toBeTruthy()
 
     // The active gateway's own squares are unchanged and unqualified.
     expect(screen.getByRole('button', { name: 'scout' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'default' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Gateway A' })).toBeTruthy()
 
     // Fleet pill: "all on this gateway" replaces the default↔all toggle.
     expect(screen.getByRole('button', { name: 'All profiles on this gateway' })).toBeTruthy()
@@ -501,7 +537,30 @@ describe('ProfileRail fleet mode', () => {
         '[data-slot="profile-rail-divider"][data-connection-id="gateway-b"] [data-slot="profile-rail-unreachable"]'
       )
     ).toBeTruthy()
-    expect(within(gatewayB as HTMLElement).getByRole('button', { name: 'default · Gateway B' })).toBeTruthy()
+    expect(within(gatewayB as HTMLElement).getByRole('button', { name: 'Gateway B' })).toBeTruthy()
+  })
+
+  it('marks a stopped gateway unreachable from its dropped socket while the roster still says reachable', async () => {
+    // The roster was asked while gateway B was up; it has stopped since, and this window's socket to it dropped.
+    getAgentRoster.mockResolvedValue({
+      ...roster,
+      sources: roster.sources.map(source =>
+        source.connectionId === 'gateway-b' ? { ...source, error: undefined, reachable: true } : source
+      )
+    })
+    armFleet()
+    const container = await renderFleet()
+    const gatewayB = () => container.querySelector('[data-slot="profile-rail-gateway"][data-connection-id="gateway-b"]')
+    expect(gatewayB()?.getAttribute('data-reachable')).toBe('true')
+
+    act(() => reportConnectionSocket({}, 'gateway-b', 'closed'))
+
+    expect(gatewayB()?.getAttribute('data-reachable')).toBe('false')
+    expect(
+      container.querySelector(
+        '[data-slot="profile-rail-divider"][data-connection-id="gateway-b"] [data-slot="profile-rail-unreachable"]'
+      )
+    ).toBeTruthy()
   })
 
   it('re-homes onto the exact (gateway, profile) when an at-rest square is clicked', async () => {
@@ -531,7 +590,7 @@ describe('ProfileRail fleet mode', () => {
     expect(builder.getAttribute('aria-busy')).toBeNull()
   })
 
-  it('asks before a fresh session when This device is already installed', async () => {
+  it('opens an installed This device with no prompt', async () => {
     armFleet()
     await renderFleet()
 
@@ -541,21 +600,8 @@ describe('ProfileRail fleet mode', () => {
       })
     )
 
-    expect(selectConnection).not.toHaveBeenCalled()
-    expect(await screen.findByRole('dialog', { name: 'Switch to This device?' })).toBeTruthy()
-    expect(
-      screen.getByText(
-        'This opens a fresh session on this computer. The conversation you are in stays on the other gateway.'
-      )
-    ).toBeTruthy()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Switch' }))
-
-    await act(async () => {
-      await Promise.resolve()
-    })
-
-    expect(selectConnection).toHaveBeenCalledWith('local', { profile: 'default' })
+    await vi.waitFor(() => expect(selectConnection).toHaveBeenCalledWith('local', { profile: 'default' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('confirms before installing and offers connect-to-existing inline', async () => {
@@ -582,22 +628,52 @@ describe('ProfileRail fleet mode', () => {
     expect(await screen.findByText('Connect to existing Hermes')).toBeTruthy()
   })
 
-  it('does not switch when the fresh-session cue is cancelled', async () => {
+  // The install gate's "Connect to existing" step must outlive the sidebar
+  // picker that opened it: the confirm host and the remote-setup host are
+  // shell-level, so a resize that unmounts the picker mid-question still opens
+  // the setup flow.
+  it('opens connect-to-existing from the shared host after the picker unmounts', async () => {
     armFleet()
-    await renderFleet()
+    probeLocalBackend.mockResolvedValue({ bootstrapNeeded: true })
+
+    const view = render(
+      <>
+        <ProfileRail />
+        <ConfirmHost />
+        <FirstRunRemoteSetupHost />
+      </>
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
 
     fireEvent.click(
       screen.getByRole('button', {
         name: 'This device (local backend — installs Hermes if missing, otherwise opens a fresh session)'
       })
     )
-    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
 
-    await act(async () => {
-      await Promise.resolve()
-    })
+    expect(
+      await screen.findByText(
+        'This will install Hermes locally, then open a fresh session on this computer. Nothing is installed until you confirm.'
+      )
+    ).toBeTruthy()
+
+    // The sidebar unmounts at the narrow breakpoint; the question and its
+    // secondary action stay answerable.
+    view.rerender(
+      <>
+        <ConfirmHost />
+        <FirstRunRemoteSetupHost />
+      </>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect to existing instead' }))
 
     expect(selectConnection).not.toHaveBeenCalled()
+    expect(await screen.findByText('Connect to existing Hermes')).toBeTruthy()
   })
 
   it('keeps the active gateway click on the plain profile path', async () => {
@@ -663,7 +739,7 @@ describe('ProfileRail fleet mode', () => {
     expect(localDevice.querySelector('.codicon-device-desktop')).toBeTruthy()
     expect(localDevice.querySelector('.codicon-home')).toBeNull()
 
-    const gatewayBHome = screen.getByRole('menuitem', { name: 'default · Gateway B' })
+    const gatewayBHome = screen.getByRole('menuitem', { name: 'Gateway B' })
     expect(gatewayBHome.querySelector('.codicon-home')).toBeTruthy()
   })
 

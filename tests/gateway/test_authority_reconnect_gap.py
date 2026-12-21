@@ -5,11 +5,15 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.fixtures.storage_seed import seed_session
 
-def _drain(peer):
+
+def _drain(peer, through):
+    """The peer's frames up to sequence ``through`` (what its stream has published): a fanout peer is
+    written by its own daemon thread, so a published frame can still be on its way to the socket."""
     frames = []
-    while not peer.frames.empty():
-        frames.append(peer.frames.get_nowait()['params'])
+    while not frames or frames[-1]['seq'] < through:
+        frames.append(peer.frames.get(timeout=10)['params'])
     return frames
 
 
@@ -23,15 +27,14 @@ async def test_resume_after_replay_delivers_the_frames_published_in_between(tmp_
 
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
-    db = store._db
 
     async def answer(event):
         return f'reply to {event.text}'
-    runner = SimpleNamespace(_session_db=db, session_store=store, _draining=False,
+    runner = SimpleNamespace(_session_db=store.persistence, session_store=store, _draining=False,
                              _handle_message=answer, _adapter_for_source=lambda source: None)
     authority = await initialize_session_authority(runner, profile_id='gap', instance_id='owner')
     ref = SessionRef('gap', 'chat')
-    db.create_session('chat', source='telegram')
+    seed_session(store.persistence, 'chat', 'telegram')
     authority.sessions['chat'] = LiveSession(SessionSource(platform=Platform.TELEGRAM, chat_id='gap'), 'chat')
 
     class Peer:
@@ -52,14 +55,15 @@ async def test_resume_after_replay_delivers_the_frames_published_in_between(tmp_
 
     attached = await old.resume(ref, {})
     await turn('one')
-    seen = _drain(dropped)[-1]['seq']
+    stream = authority.sessions['chat'].event_stream
+    seen = _drain(dropped, stream.sequence)[-1]['seq']
     # The reconnect: the replay is answered on the new socket before its resume rebinds it.
     replay = (await new.dispatch({'id': 1, 'method': 'session.events.since', 'params': {
         'session_id': 'chat', 'replay_epoch': attached['replay_epoch'], 'last_sequence': seen}}))['result']
     assert replay['events'] == []
     await turn('two')  # commits in the gap: only the dead socket is subscribed
     await new.resume(ref, {})
-    caught_up = _drain(reconnected)
+    caught_up = _drain(reconnected, stream.sequence)
     assert caught_up and caught_up[0]['seq'] == seen + 1
     assert [f['seq'] for f in caught_up] == list(range(seen + 1, seen + 1 + len(caught_up)))
     complete = [f for f in caught_up if f['type'] == 'message.complete']
@@ -67,4 +71,4 @@ async def test_resume_after_replay_delivers_the_frames_published_in_between(tmp_
 
     # A viewer that never replayed opens from the snapshot alone: no backlog is pushed to it.
     await AuthorityConnection(authority, fresh, {'user_id': 'viewer'}).resume(ref, {})
-    assert _drain(fresh) == []
+    assert fresh.frames.empty()

@@ -15,6 +15,9 @@ FIRE_CLAIM_SKEW_SECONDS = 60
 # wall-clock cap, so healthy runs may legitimately exceed it and a TTL of exactly the timeout
 # would expire live claims.
 CLAIM_TTL_INACTIVITY_HEADROOM = 3
+# Every manual-run surface (cronjob tool, `hermes cron run`, gateway /cron run, console) refuses a
+# paused/disabled job with this text; resuming stays an explicit operator action.
+NOT_RUNNABLE_ERROR = "Job is paused/disabled; resume it before running."
 
 # Persisted fields the operator AUTHORS (create_job / profile distributions). Cron owns the split:
 # importers merging an authored store into a live one refresh exactly these (cron/job_definition.py),
@@ -25,11 +28,11 @@ JOB_DEFINITION_FIELDS = frozenset({
     "script", "no_agent", "monitor_script", "monitor_url", "context_from",
     "schedule", "schedule_display", "deliver", "origin", "enabled_toolsets",
     "workdir", "attach_to_session", "reasoning_effort", "failure_deliver",
-    "timezone", "grace_minutes", "catch_up",
+    "timezone", "grace_minutes", "jitter_seconds", "catch_up", "wrap_response",
 })
 # Also kept in jobs.json, though profile distributions do not refresh them: identity and operator
 # intent (``enabled`` flips only on pause/resume/trigger and terminal completion, never per fire).
-DECLARATIVE_JOB_EXTRAS = frozenset({"id", "enabled", "created_at"})
+DECLARATIVE_JOB_EXTRAS = frozenset({"id", "enabled", "created_at", "paused_draft", "interpreter"})
 
 def is_recurring(job: dict) -> bool:
     """A cron/interval job (vs a one-shot); a null ``schedule`` counts as not recurring."""

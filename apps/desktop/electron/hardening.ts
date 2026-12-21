@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -13,12 +14,20 @@ import {
   DATA_URL_READ_MIN_MAX_MB
 } from '../../shared/src/data-url-read-max'
 
+import { percentDecodedResolvedPathCandidate } from './percent-path-candidate'
+import { shellMessages } from './shell-wording'
+
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000
 // Remote file.attach sends one base64 JSON-RPC frame. Cap the dedicated attach
 // reader so the payload still fits uvicorn's raised ws_max_size (384 MiB)
 // after base64 + framing. Preview stays on the Settings-configurable path.
 const ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES = 256 * 1024 * 1024
 const TEXT_PREVIEW_SOURCE_MAX_BYTES = 64 * 1024 * 1024
+// Renderer-supplied composer writes (pasted/dropped images, large text pastes)
+// land on disk under userData/HERMES_HOME; cap them like the attach reader so
+// one IPC call can't allocate or write unbounded bytes in the main process.
+const COMPOSER_IMAGE_MAX_BYTES = ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES
+const COMPOSER_PASTE_MAX_BYTES = TEXT_PREVIEW_SOURCE_MAX_BYTES
 
 function dataUrlReadMaxBytesFromMb(maxMb) {
   return clampDataUrlReadMaxMb(maxMb) * 1024 * 1024
@@ -26,6 +35,28 @@ function dataUrlReadMaxBytesFromMb(maxMb) {
 
 const SAFE_ENV_SUFFIXES = new Set(['dist', 'example', 'sample', 'template'])
 const SENSITIVE_EXTENSIONS = new Set(['.kdbx', '.p12', '.pem', '.pfx'])
+
+// Credential stores under a Hermes home or a profile home, relative POSIX paths.
+// Mirrors agent/file_safety.py _CREDENTIAL_FILE_NAMES / _READ_DENIED_DIRS (the
+// canonical read guard) plus hermes_cli/home_data_layout.py SECRET_CACHE_STORES.
+const HERMES_CREDENTIAL_FILES = new Set([
+  '.env',
+  'auth.json',
+  'auth.lock',
+  '.anthropic_oauth.json',
+  'webhook_subscriptions.json',
+  'auth/google_oauth.json',
+  'bws_cache.json',
+  'bws_cache.enc.json',
+  'op_cache.json',
+  'photon-sidecar.json',
+  'cache/bws_cache.json',
+  'cache/bws_cache.enc.json',
+  'cache/op_cache.json',
+  'runtime/photon-sidecar.json'
+])
+
+const HERMES_CREDENTIAL_DIRS = ['mcp-tokens', 'browser-profile', 'vault', 'webapp']
 
 // Owner-only mode for userData files that carry credentials (the encrypted
 // gateway token in connection.json, and the URL/SSH fields alongside it).
@@ -35,6 +66,23 @@ const SENSITIVE_EXTENSIONS = new Set(['.kdbx', '.p12', '.pem', '.pfx'])
 // `_nativeTokenStoreIo`) — while connection.json was written with no mode at
 // all and landed at the 0644 umask default. This makes the three consistent.
 const SECRET_FILE_MODE = 0o600
+
+// Windows equivalents of owner-only. A protected DACL naming the user, SYSTEM
+// and Administrators is exactly what the OS puts on a file created with
+// `mode: 0o600` since CPython 3.13 / modern Node installers: the machine can
+// still back the file up and service it, and no other account can read it.
+// Matched by SID because every non-English Windows localizes the names.
+const WINDOWS_SYSTEM_SID = 'S-1-5-18'
+const WINDOWS_ADMINISTRATORS_SID = 'S-1-5-32-544'
+const WINDOWS_SID_RE = /^S-\d+(?:-\d+)+$/
+const WINDOWS_SID_SCAN_RE = /S-\d+(?:-\d+)+/
+// Bounded so a wedged ACL call can never hang the synchronous main process.
+const WINDOWS_ACL_TIMEOUT_MS = 10_000
+
+// The SID is the same for the life of the process; resolving it on every
+// secret write would spawn `whoami` on each keystroke-driven config save.
+// `undefined` = not asked yet, `null` = lookup failed (fall back to the name).
+let cachedWindowsUserSid: null | string | undefined
 
 // The encoding tag that marks a payload as OS-encrypted. One constant because
 // the writer (encryptDesktopSecret, here) and the reader
@@ -50,15 +98,137 @@ interface SecretFileFs {
   writeFileSync: typeof fs.writeFileSync
 }
 
+type SecretFileExecFileSync = (file: string, args: readonly string[], options?: object) => Buffer | string
+
 interface SecretFileOptions {
+  /** Test seam: use this SID instead of asking `whoami`. */
+  currentUserSid?: string
   encoding?: BufferEncoding
+  /** Test seam: identity used when the SID lookup fails. */
+  env?: NodeJS.ProcessEnv
+  /** Injectable so the Windows path is testable without mocking node:child_process. */
+  execFileSync?: SecretFileExecFileSync
   fs?: SecretFileFs
   platform?: string
 }
 
+/** `%SystemRoot%\System32\whoami.exe`, so Git for Windows' GNU `whoami` cannot shadow it. */
+function windowsWhoamiExecutable(env: NodeJS.ProcessEnv): string {
+  const root = String(env.SystemRoot || env.SYSTEMROOT || env.windir || '').trim()
+
+  return root ? path.win32.join(root, 'System32', 'whoami.exe') : 'whoami'
+}
+
+/** `DOMAIN\user` or `user`; icacls accepts either when a SID could not be resolved. */
+function windowsFallbackUser(env: NodeJS.ProcessEnv): string {
+  const user = String(env.USERNAME || env.USER || '').trim()
+
+  if (!user) {
+    return ''
+  }
+
+  const domain = String(env.USERDOMAIN || '').trim()
+
+  return domain ? `${domain}\\${user}` : user
+}
+
 /**
- * Tighten an existing credential file to owner-only (0600), returning whether
- * the file now has that mode.
+ * The current user's SID, or null when it cannot be resolved.
+ *
+ * `whoami /user /fo csv /nh` prints `"DOMAIN\user","S-1-5-21-…"` — parse the
+ * last cell rather than any fixed column so a localized header/label cannot
+ * break it. Injecting a runner or an explicit environment is a test-only path
+ * and must not poison the module-level cache.
+ */
+function windowsUserSid(options: SecretFileOptions): string | null {
+  if (options.currentUserSid !== undefined) {
+    return options.currentUserSid || null
+  }
+
+  const cacheable = !options.execFileSync && !options.env
+
+  if (cacheable && cachedWindowsUserSid !== undefined) {
+    return cachedWindowsUserSid
+  }
+
+  const env = options.env || process.env
+  let sid: null | string = null
+
+  try {
+    const whoami = windowsWhoamiExecutable(env)
+    const args = ['/user', '/fo', 'csv', '/nh']
+    const execOptions = { encoding: 'utf8' as const, timeout: WINDOWS_ACL_TIMEOUT_MS, windowsHide: true }
+    const raw = options.execFileSync
+      ? options.execFileSync(whoami, args, execOptions)
+      : execFileSync(whoami, args, execOptions)
+    const output = String(raw)
+    const last = output.trim().split(',').pop()?.trim().replace(/^"|"$/g, '') || ''
+
+    sid = WINDOWS_SID_RE.test(last) ? last : (output.match(WINDOWS_SID_SCAN_RE)?.[0] ?? null)
+  } catch {
+    sid = null
+  }
+
+  if (cacheable) {
+    cachedWindowsUserSid = sid
+  }
+
+  return sid
+}
+
+/**
+ * Replace a Windows file's DACL with a protected one: no inherited permissions,
+ * full control for the current user, SYSTEM and Administrators only.
+ *
+ * `icacls` is the same tool the rest of Hermes uses on Windows (see
+ * `hermes_dir_acl.py` and `windows-sandbox-fallback.ts`). `/L` keeps a link
+ * swapped in after the caller's lstat from being followed, `/Q` keeps normal
+ * saves quiet, `windowsHide` stops a console flash, and the timeout bounds the
+ * synchronous spawn so a wedged ACL service cannot hang the main process.
+ *
+ * SIDs (`*S-1-5-…`) are locale-independent; the `%USERDOMAIN%\%USERNAME%`
+ * fallback only exists for a host where `whoami` is unavailable.
+ */
+function tightenWindowsSecretFileAcl(filePath: string, options: SecretFileOptions): boolean {
+  const env = options.env || process.env
+  const sid = windowsUserSid(options)
+  const user = sid ? `*${sid}` : windowsFallbackUser(env)
+
+  if (!user) {
+    return false
+  }
+
+  try {
+    const args = [
+      String(filePath),
+      '/inheritance:r',
+      '/grant:r',
+      `${user}:F`,
+      '/grant:r',
+      `*${WINDOWS_SYSTEM_SID}:F`,
+      '/grant:r',
+      `*${WINDOWS_ADMINISTRATORS_SID}:F`,
+      '/L',
+      '/Q'
+    ]
+    const execOptions = { stdio: 'ignore' as const, timeout: WINDOWS_ACL_TIMEOUT_MS, windowsHide: true }
+
+    if (options.execFileSync) {
+      options.execFileSync('icacls', args, execOptions)
+    } else {
+      execFileSync('icacls', args, execOptions)
+    }
+
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Tighten an existing credential file to owner-only (0600 on POSIX, a
+ * protected current-user/SYSTEM/Administrators DACL on Windows), returning
+ * whether the file now has that protection.
  *
  * Exists because `fs.writeFileSync(path, data, { mode })` only applies `mode`
  * when it CREATES the file — rewriting an existing path silently keeps the old
@@ -67,32 +237,28 @@ interface SecretFileOptions {
  * chmod; a fresh `mode:` alone would never tighten it.
  *
  * Guards match `readInstallationId` in desktop-installation.ts, which does the
- * same job for the sibling userData credential file: only ever chmod a regular
+ * same job for the sibling userData credential file: only ever touch a regular
  * file we own, never a symlink and never another user's file. Without them a
- * symlink planted at the path would send the chmod to whatever it resolves to.
+ * symlink planted at the path would send the chmod/ACL write to whatever it
+ * resolves to.
  *
- * POSIX only. Windows has no meaningful chmod (Node maps it to the read-only
- * bit), and userData there is already ACL'd to the user profile, so we report
- * success without touching the file rather than flipping it read-only and
- * breaking the next write.
- *
- * Never throws: a chmod can legitimately fail (read-only mount, file owned by
- * another user), and failing to tighten a file is not a reason to lose the
- * user's configured gateway.
+ * Never throws: a chmod or ACL write can legitimately fail (read-only mount,
+ * file owned by another user, policy-blocked DACL), and failing to tighten a
+ * file is not a reason to lose the user's configured gateway.
  */
 function tightenSecretFileMode(filePath, options: SecretFileOptions = {}) {
   const fsImpl = options.fs || fs
   const platform = options.platform || process.platform
-
-  if (platform === 'win32') {
-    return true
-  }
 
   try {
     const stat = fsImpl.lstatSync(filePath)
 
     if (!stat.isFile() || stat.isSymbolicLink()) {
       return false
+    }
+
+    if (platform === 'win32') {
+      return tightenWindowsSecretFileAcl(filePath, options)
     }
 
     if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
@@ -112,23 +278,17 @@ function tightenSecretFileMode(filePath, options: SecretFileOptions = {}) {
 }
 
 /**
- * Atomically write a credential file, owner-only wherever the OS expresses
- * permissions as mode bits.
- *
- * On POSIX the file is owner-only from the moment it exists. On Windows this
- * only gets the atomic rename: `tightenSecretFileMode` no-ops there (Node maps
- * chmod to the read-only bit), so the file inherits the userData directory's
- * ACL rather than an explicit owner-only one. Tightening Windows ACLs is being
- * handled once, for the Python `_secure_file`, in PR #77527 — the desktop
- * should follow that rather than start a second ACL story here.
+ * Atomically write a credential file, owner-only from the moment it is visible
+ * at `targetPath`.
  *
  * The temp-then-rename dance is what makes the mode subtle: `renameSync` keeps
  * the TEMP file's permissions, so writing the temp at the default umask (0644)
- * hands those bits to the target — and a crashed earlier write can leave a
- * stale temp file whose existing loose bits `mode:` will not correct. Hence the
- * unlink of any stale temp (which also drops a planted symlink, so the write
- * cannot be redirected), the create-time `mode`, and the chmod before the
- * rename.
+ * hands those bits to the destination — and a crashed earlier write can leave
+ * a stale temp file whose `mode:` will not be applied again. So the temp is
+ * created with the private mode, checked/tightened (chmod on POSIX, DACL on
+ * Windows) before the rename, and written over a removed path so a planted
+ * symlink cannot redirect it. NTFS rename preserves the source file's explicit,
+ * non-inherited DACL, so the destination is owner-only as soon as it appears.
  */
 function writeSecretFileAtomic(targetPath, data, options: SecretFileOptions = {}) {
   const fsImpl = options.fs || fs
@@ -184,7 +344,7 @@ function encryptDesktopSecret(value, safeStorageApi, options: { allowPlainText?:
     throw new Error(
       'Secure token storage is unavailable (no OS keyring service was found), so Hermes Desktop cannot save remote gateway tokens. ' +
         'Either enable an OS keyring (e.g. GNOME Keyring or KWallet providing org.freedesktop.secrets) and try again, ' +
-        'confirm the plain-text storage option when prompted in Settings → Gateway, ' +
+        shellMessages.plainTextStoragePrompt() +
         'or set HERMES_DESKTOP_REMOTE_URL and HERMES_DESKTOP_REMOTE_TOKEN in your environment.'
     )
   }
@@ -282,10 +442,124 @@ function resolveRemoteTokenPlainText({ envOverride, token, secureTokenStorage }:
   return token?.encoding === 'plain' && secureTokenStorage === false
 }
 
-function sensitiveFileBlockReason(filePath) {
-  const normalized = String(filePath || '')
+function normalizeSensitivePath(filePath) {
+  return String(filePath || '')
     .replace(/\\/g, '/')
     .toLowerCase()
+}
+
+let hermesHomes: string[] = []
+// Store targets only move when a home, profile or store is re-linked, so the
+// realpath sweep runs at most once per window instead of on every preview,
+// media-stream and image read (~17 realpaths per home and profile).
+const RELOCATED_STORES_TTL_MS = 1000
+let relocatedStoresCache: null | { at: number; stores: string[] } = null
+
+/** Register the Hermes home whose credential stores (and every profile's under
+ *  `profiles/<name>/`) preview reads must refuse. Both the given spelling and
+ *  its realpath are kept, since callers check the requested and the real path. */
+function setSensitiveHermesHome(hermesHome: null | string | undefined) {
+  relocatedStoresCache = null
+
+  if (!hermesHome) {
+    hermesHomes = []
+
+    return
+  }
+
+  const homes = [path.resolve(hermesHome)]
+  const real = realpathOrNull(hermesHome)
+
+  if (real) {
+    homes.push(real)
+  }
+
+  hermesHomes = [...new Set(homes)]
+}
+
+/** The Hermes homes registered with `setSensitiveHermesHome` (given spelling and realpath). */
+function sensitiveHermesHomes(): readonly string[] {
+  return hermesHomes
+}
+
+function realpathOrNull(filePath: string): null | string {
+  try {
+    return fs.realpathSync.native(filePath)
+  } catch {
+    return null
+  }
+}
+
+function credentialStoreRel(normalized: string, root: string): null | string {
+  if (!normalized.startsWith(`${root}/`)) {
+    return null
+  }
+
+  const fromRoot = normalized.slice(root.length + 1)
+
+  return fromRoot.match(/^profiles\/[^/]+\/(.+)$/)?.[1] ?? fromRoot
+}
+
+function isCredentialStoreRel(rel: string): boolean {
+  return HERMES_CREDENTIAL_FILES.has(rel) || HERMES_CREDENTIAL_DIRS.some(dir => rel === dir || rel.startsWith(`${dir}/`))
+}
+
+// Where each home's and profile's stores really live: a symlinked profile home,
+// vault/ or auth.json puts the secret outside every registered root, so the
+// lexical match alone would let its real path through (Python's read guard
+// resolves the same targets).
+function relocatedCredentialStores(): string[] {
+  const now = Date.now()
+
+  if (relocatedStoresCache && now - relocatedStoresCache.at < RELOCATED_STORES_TTL_MS) {
+    return relocatedStoresCache.stores
+  }
+
+  const stores: string[] = []
+
+  for (const home of hermesHomes) {
+    let profiles: string[] = []
+
+    try {
+      profiles = fs.readdirSync(path.join(home, 'profiles')).map(name => path.join(home, 'profiles', name))
+    } catch {
+      // No profiles directory.
+    }
+
+    for (const base of [home, ...profiles]) {
+      for (const rel of [...HERMES_CREDENTIAL_FILES, ...HERMES_CREDENTIAL_DIRS]) {
+        const real = realpathOrNull(path.join(base, rel))
+
+        if (real) {
+          stores.push(normalizeSensitivePath(real).replace(/\/+$/, ''))
+        }
+      }
+    }
+  }
+
+  relocatedStoresCache = { at: now, stores }
+
+  return stores
+}
+
+function hermesCredentialStoreReason(normalized: string): null | string {
+  const reason = 'Hermes credential stores are blocked.'
+
+  for (const home of hermesHomes) {
+    const rel = credentialStoreRel(normalized, normalizeSensitivePath(home).replace(/\/+$/, ''))
+
+    if (rel !== null && isCredentialStoreRel(rel)) {
+      return reason
+    }
+  }
+
+  return relocatedCredentialStores().some(store => normalized === store || normalized.startsWith(`${store}/`))
+    ? reason
+    : null
+}
+
+function sensitiveFileBlockReason(filePath) {
+  const normalized = normalizeSensitivePath(filePath)
 
   const basename = path.basename(normalized)
   const ext = path.extname(basename)
@@ -330,7 +604,7 @@ function sensitiveFileBlockReason(filePath) {
     return `${basename} is blocked because it may include auth credentials.`
   }
 
-  return null
+  return hermesCredentialStoreReason(normalized)
 }
 
 function ipcPathError(code: any, message: string): Error & { code: any } {
@@ -339,6 +613,44 @@ function ipcPathError(code: any, message: string): Error & { code: any } {
   ;(error as any).code = code
 
   return error
+}
+
+/** Validate saveImageBuffer's payload: raw bytes only, non-empty, size-capped. */
+function composerImageBufferFromIpc(data: unknown, maxBytes = COMPOSER_IMAGE_MAX_BYTES): Buffer {
+  let buffer: Buffer | null = null
+
+  if (Buffer.isBuffer(data)) {
+    buffer = data
+  } else if (ArrayBuffer.isView(data)) {
+    buffer = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+  } else if (data instanceof ArrayBuffer) {
+    buffer = Buffer.from(data)
+  }
+
+  if (!buffer || buffer.byteLength === 0) {
+    throw ipcPathError('invalid-image-data', 'saveImageBuffer: missing data')
+  }
+
+  if (buffer.byteLength > maxBytes) {
+    throw ipcPathError('EFBIG', `saveImageBuffer: image is too large (${buffer.byteLength} bytes; limit ${maxBytes}).`)
+  }
+
+  return buffer
+}
+
+/** Validate savePastedText's payload: a non-empty string under the paste cap. */
+function composerPasteTextFromIpc(text: unknown, maxBytes = COMPOSER_PASTE_MAX_BYTES): string {
+  if (typeof text !== 'string' || !text) {
+    throw ipcPathError('invalid-text', 'savePastedText: missing text')
+  }
+
+  const size = Buffer.byteLength(text, 'utf8')
+
+  if (size > maxBytes) {
+    throw ipcPathError('EFBIG', `savePastedText: text is too large (${size} bytes; limit ${maxBytes}).`)
+  }
+
+  return text
 }
 
 function rejectUnsafePathSyntax(filePath, purpose = 'File read') {
@@ -466,7 +778,7 @@ async function statForIpc(fsImpl: { promises: { stat: typeof fs.promises.stat } 
   try {
     return await fsImpl.promises.stat(resolvedPath)
   } catch (error) {
-    const code = error && typeof error === 'object' ? error.code : ''
+    const code = errorCode(error) || ''
 
     if (code === 'ENOENT' || code === 'ENOTDIR') {
       throw ipcPathError(code || 'ENOENT', `${purpose} failed: ${typeLabel} does not exist.`)
@@ -490,7 +802,7 @@ async function realpathForIpc(fsImpl, resolvedPath, purpose) {
 
     return realPath
   } catch (error) {
-    const code = error && typeof error === 'object' ? error.code : ''
+    const code = errorCode(error) || ''
     throw ipcPathError(
       code || 'read-error',
       `${purpose} failed: ${error instanceof Error ? error.message : String(error)}`
@@ -528,11 +840,10 @@ async function resolveDirectoryForIpc(
   return { realPath, resolvedPath, stat }
 }
 
-async function resolveReadableFileForIpc(
-  filePath,
+async function validateReadableResolvedPathForIpc(
+  resolvedPath: string,
   options: {
     purpose?: string
-    baseDir?: fs.PathOrFileDescriptor
     fs?: typeof fs
     blockSensitive?: boolean
     maxBytes?: number
@@ -540,7 +851,6 @@ async function resolveReadableFileForIpc(
 ) {
   const purpose = String(options.purpose || 'File read')
   const fsImpl = options.fs || fs
-  const resolvedPath = resolveRequestedPathForIpc(filePath, { baseDir: options.baseDir, purpose })
 
   if (options.blockSensitive !== false) {
     rejectSensitiveFilePath(resolvedPath, purpose)
@@ -577,6 +887,22 @@ async function resolveReadableFileForIpc(
   return { realPath, resolvedPath, stat }
 }
 
+async function resolveReadableFileForIpc(
+  filePath,
+  options: {
+    purpose?: string
+    baseDir?: fs.PathOrFileDescriptor
+    fs?: typeof fs
+    blockSensitive?: boolean
+    maxBytes?: number
+  } = {}
+) {
+  const purpose = String(options.purpose || 'File read')
+  const resolvedPath = resolveRequestedPathForIpc(filePath, { baseDir: options.baseDir, purpose })
+
+  return validateReadableResolvedPathForIpc(resolvedPath, options)
+}
+
 async function readFileDataUrlForIpc(
   filePath,
   options: {
@@ -588,9 +914,27 @@ async function readFileDataUrlForIpc(
     mimeType: string
   }
 ): Promise<string> {
+  const purpose = String(options.purpose || 'File read')
   const fsImpl = options.fs || fs
-  const { resolvedPath } = await resolveReadableFileForIpc(filePath, options)
-  const data = await fsImpl.promises.readFile(resolvedPath)
+  const initialResolvedPath = resolveRequestedPathForIpc(filePath, { baseDir: options.baseDir, purpose })
+  let resolved: { realPath: string; resolvedPath: string; stat: fs.Stats }
+
+  try {
+    resolved = await validateReadableResolvedPathForIpc(initialResolvedPath, options)
+  } catch (error) {
+    const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
+    const decoded =
+      code === 'ENOENT' ? percentDecodedResolvedPathCandidate(filePath, initialResolvedPath, options.baseDir) : null
+
+    if (!decoded) {
+      throw error
+    }
+
+    rejectUnsafePathSyntax(decoded, purpose)
+    resolved = await validateReadableResolvedPathForIpc(decoded, options)
+  }
+
+  const data = await fsImpl.promises.readFile(resolved.resolvedPath)
 
   return `data:${options.mimeType};base64,${data.toString('base64')}`
 }
@@ -626,10 +970,22 @@ function missingFileResult(requestedPath: unknown, error: unknown) {
   }
 }
 
+function errorMessage<T>(error: T): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function errorCode<T>(error: T): string | undefined {
+  return error instanceof Object && 'code' in error && error.code ? String(error.code) : undefined
+}
+
 export {
   assertExistingPathForOpen,
   ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES,
   clampDataUrlReadMaxMb,
+  COMPOSER_IMAGE_MAX_BYTES,
+  COMPOSER_PASTE_MAX_BYTES,
+  composerImageBufferFromIpc,
+  composerPasteTextFromIpc,
   DATA_URL_READ_DEFAULT_MAX_MB,
   DATA_URL_READ_MAX_MAX_MB,
   DATA_URL_READ_MIN_MAX_MB,
@@ -637,6 +993,8 @@ export {
   DEFAULT_FETCH_TIMEOUT_MS,
   enableBasicPasswordStoreEncryption,
   encryptDesktopSecret,
+  errorCode,
+  errorMessage,
   homeRelativeAttachmentCandidates,
   isMissingFileError,
   missingFileResult,
@@ -651,6 +1009,8 @@ export {
   SAFE_STORAGE_ENCODING,
   SECRET_FILE_MODE,
   sensitiveFileBlockReason,
+  sensitiveHermesHomes,
+  setSensitiveHermesHome,
   TEXT_PREVIEW_SOURCE_MAX_BYTES,
   tightenSecretFileMode,
   writeSecretFileAtomic

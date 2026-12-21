@@ -293,12 +293,18 @@ update_committed_after_exit() { # -> 0 iff this run's receipt shows the commit p
   local root="$HERMES_HOME" f outcome
   # hermes_constants.get_default_hermes_root: a <root>/profiles/<name> home files under <root>
   [ "$(basename "$(dirname "$root")")" != profiles ] || root="$(dirname "$(dirname "$root")")"
-  f="$root/logs/update_receipts/latest.json"
-  [ -f "$f" ] && [ -n "$UPDATE_CORRELATION" ] || return 1
-  [ "$(receipt_json_field "$f" correlation_id)" = "$UPDATE_CORRELATION" ] || return 1
-  [ -n "$(receipt_json_field "$f" finished_at)" ] || return 1
-  outcome="$(receipt_json_field "$f" outcome)"
-  case "$outcome" in success|partial|interrupted) RECEIPT_OUTCOME="$outcome"; return 0 ;; esac
+  [ -n "$UPDATE_CORRELATION" ] || return 1
+  # The first pointer holding this run closed: latest.json when latest-update.json is missing or
+  # unreadable, or still shows the run open because a pre-PMF-01 parent closed it in latest.json.
+  for f in "$root/logs/update_receipts/latest-update.json" "$root/logs/update_receipts/latest.json"; do
+    [ -f "$f" ] || continue
+    [ "$(receipt_json_field "$f" correlation_id)" = "$UPDATE_CORRELATION" ] || continue
+    [ -n "$(receipt_json_field "$f" finished_at)" ] || continue
+    outcome="$(receipt_json_field "$f" outcome)"
+    [ -n "$outcome" ] || continue # cut off before its outcome: as unreadable as a missing file
+    case "$outcome" in success|partial|interrupted) RECEIPT_OUTCOME="$outcome"; return 0 ;; esac
+    return 1
+  done
   return 1
 }
 handoff_committed() { # -> 0 iff the update itself is committed (whatever happens to us now)
@@ -375,7 +381,12 @@ publish_stage() { # a long wait the orchestrator is already gating on. No poll
 
 publish() { # terminal event -- the page must render it before teardown
   write_status "$1" "$2"
-  [ -n "$UI_SERVER_PID" ] && sleep 1  # one poll beat to render the state
+  # Relaunch has already happened. Let the panel render success before teardown.
+  if [ -n "$UI_SERVER_PID" ] && [ "$1" = done ]; then
+    sleep 1.5  # 400ms progress poll plus the 900ms exit
+  elif [ -n "$UI_SERVER_PID" ] || { [ -n "$UI_PANEL_PID" ] && [ "$1" = done ]; }; then
+    sleep 1
+  fi
   [ -z "$UI_SERVER_PID" ] && notify_fallback "$1" "$2"
 }
 
@@ -430,7 +441,7 @@ start_status_panel() { # the macOS no-browser shim: osascript (JXA) panel.
   local py="$1" panel="$SCRIPT_DIR/update-panel.js"
   [ -n "$py" ] || py="/usr/bin/python3"  # unused by osascript; keeps the wrapper shape
   "$py" -c 'import os, signal, sys; os.setsid(); signal.signal(signal.SIGTERM, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])' \
-    /usr/bin/osascript -l JavaScript "$panel" "$STATUS" >>"$LOG" 2>&1 &
+    /usr/bin/osascript -l JavaScript "$panel" "$STATUS" "$SCRIPT_DIR/ui.html" >>"$LOG" 2>&1 &
   UI_PANEL_PID=$!
   sleep 1
   kill -0 "$UI_PANEL_PID" 2>/dev/null || { UI_PANEL_PID=""; return; }
@@ -1024,6 +1035,9 @@ if [ "$HANDOFF_DAEMONIZED" -ne 1 ]; then
   /usr/bin/nohup /usr/bin/python3 -c '
 import os, signal, sys
 env = os.environ.copy()
+if sys.platform == "darwin":
+    # The /usr/bin/python3 shim can set SDKROOT even when Desktop removed it.
+    env.pop("SDKROOT", None)
 os.setsid()
 signal.signal(signal.SIGHUP, signal.SIG_DFL)
 os.execve("/bin/bash", ["/bin/bash", sys.argv[1], *sys.argv[2:]], env)

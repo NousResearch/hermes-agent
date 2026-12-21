@@ -3,7 +3,7 @@
 // Owned namespace: `userMessages`.
 //
 // Every slash command cited here exists in ui-tui/src/app/slash/commands
-// (/logs, /retry, /model, /update, /resume, /sessions, /quit, /compress,
+// (/logs, /retry, /model, /update, /resume, /quit, /compress,
 // /skills, /setup) and `hermes doctor` is a real subcommand — keep them as-is.
 
 export const userMessagesEn = {
@@ -58,9 +58,12 @@ export const userMessagesEn = {
         'This chat has child sessions (such as subagent runs) that deleting it would remove too, so it was not deleted.',
       notConnected:
         'Hermes is not connected right now, so that was not sent. It reconnects automatically; wait a moment and try again, or type /logs if this persists.',
-      /** `{0}` = timeout in seconds. */
-      timedOut: (secs: string) =>
-        `Hermes did not answer within ${secs}s. Try again; if it keeps happening, type /logs and report the last lines.`,
+      noReply:
+        'Hermes is taking too long to answer; it may be busy. Wait a moment and try again; if it keeps happening, type /logs and report the last lines.',
+      disconnected: 'Lost the connection to Hermes. It reconnects automatically; wait a moment and try again.',
+      connectionChanged: 'Hermes reconnected while this was in progress. Try again.',
+      unreachable: 'Hermes is not reachable. If it does not come back, quit and run `hermes doctor`.',
+      restarting: 'Hermes is restarting. Wait a moment and try again.',
       /** `{0}` = slash command name without the slash. */
       slashTimedOut: (command: string) =>
         `/${command} did not finish: the command helper timed out. Try again; if it keeps happening, type /logs and report the last lines.`,
@@ -95,6 +98,10 @@ export const userMessagesEn = {
           hint: 'Rephrase and send again.'
         },
         contextOverflow: { title: 'The conversation is too long for this model', hint: 'Run /compress, then /retry.' },
+        dataPolicyDenied: {
+          title: 'This model may train on your data, and this chat holds a connected-app result',
+          hint: 'Switch to a no-training model with /model, or start a new chat with /new.'
+        },
         formatError: {
           title: 'The model provider rejected the request format',
           hint: 'Try /retry; if it persists, switch with /model.',

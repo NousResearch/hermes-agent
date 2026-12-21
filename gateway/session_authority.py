@@ -1131,14 +1131,14 @@ class SessionAuthority:
             session_queue_hold.retire(self, request.ref, request.request_id)
             return self._wake_full_fifo(request.ref, exc)
         stops = self.sessions[request.ref.session_id].hold_stops  # a Stop after this enqueue outranks this input
-        return await tracked_write(self, admit, then=admitted, ordered=True,
+        # A refused media capture can run filesystem collection; keep that path off the store pool.
+        hop = None if payload.get('attachments_v1', {}).get('media') else store.aio.call
+        return await tracked_write(self, admit, then=admitted, ordered=True, runner=hop,
                                    after=partial(self._schedule_admitted, request.ref), refused=refused)
 
     def _release_refused_capture(self, request, payload):
-        """A refused submission's captured bytes have no owner unless another admission holds the
-        same bytes. They become durable retirement candidates (collected again by delete/prune if
-        this pass fails), then a holder-aware release runs. Its failure is logged and never replaces
-        the refusal the client must see (e.g. ``admission_conflict``)."""
+        """Retire refused captures without deleting shared bytes or masking the original refusal.
+        Failed collection is retried by delete/prune."""
         media = payload.get('attachments_v1', {}).get('media', [])
         if not media:
             return
@@ -1689,7 +1689,7 @@ class SessionAuthority:
             # it for the drain's retry of this exact refusal (or an explicit cancel) to pay.
             self.cancel_obligations.add(admission_id)
         try:
-            row = await tracked_write(self, partial(store.admissions.cancel, epoch=self.epoch, admission_id=admission_id))
+            row = await tracked_write(self, partial(store.admissions.cancel, epoch=self.epoch, admission_id=admission_id), runner=store.aio.call)
         except AuthorityRefusal:
             self.cancel_obligations.discard(admission_id)
             return False

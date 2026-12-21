@@ -429,6 +429,8 @@ def _recall_operators(raw: Any) -> set[str]:
 
 
 _UNREADABLE_CONFIG_RECALL = {"group_sessions": {"recall_scope": "sender"}}
+# A blank sender admits nothing (SenderScope).
+_UNKNOWN_CALLER_SCOPE = SenderScope(source="", user_id="", chat_id="")
 
 
 def _recall_config() -> dict:
@@ -476,10 +478,20 @@ def _sender_recall_scope(config: dict, persistence, current_session_id: str | No
     in a messaging group/channel/thread chat (:func:`_caller_origin`; ``chat_type`` set and not ``dm``)
     recalls only sessions stored with its own platform, chat and sender ``user_id``; a sender listed in
     ``group_sessions.recall_operators`` (``"<platform>:<user id>"``) also recalls their DMs on that
-    platform. A group caller with no sender id gets a scope that admits nothing.
+    platform. A group caller with no sender id gets a scope that admits nothing, and so does a caller
+    whose stored row cannot be read while no live chat is bound: its origin is unknown, not absent.
     """
-    meta = _get_session_meta(persistence, current_session_id) if current_session_id else None
+    meta, lookup_failed = None, False
+    if current_session_id:
+        try:
+            meta = persistence.sessions.get(current_session_id)
+        except Exception:
+            lookup_failed = True
+            logging.warning("session_search: caller session %s unreadable; judging recall scope without it",
+                            current_session_id, exc_info=True)
     source, chat_id, chat_type, user_id = _caller_origin(meta)
+    if lookup_failed and not chat_type:
+        return _UNKNOWN_CALLER_SCOPE
     if not chat_type or chat_type == "dm":
         return None  # CLI, Desktop, cron and direct messages keep today's recall
     operator = bool(user_id) and f"{source}:{user_id}" in _recall_operators(

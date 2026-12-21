@@ -117,6 +117,48 @@ def test_unparseable_config_does_not_reopen_shared_group_recall(db, current, exp
                                  persistence=db)) == expected
 
 
+def _caller_row_unreadable(monkeypatch, db, caller: str) -> None:
+    """``sessions.get`` raises for *caller*'s own row only (a transient store error)."""
+    real_get = db.sessions.get
+
+    def get(session_id, *args, **kwargs):
+        if session_id == caller:
+            raise RuntimeError("database is locked")
+        return real_get(session_id, *args, **kwargs)
+    monkeypatch.setattr(db.sessions, "get", get)
+
+
+ALL = {"alice_group", "bob_group", "anon_group", "alice_dm", "bob_dm"}
+
+
+@pytest.mark.parametrize("config, live, expected", [
+    (SENDER, None, set()),  # no live chat: an unknown origin admits nothing
+    ("", None, ALL),  # default `shared` never reads the caller's row
+    (SENDER, {**LIVE_GROUP, "HERMES_SESSION_ACTOR_ID": "222"}, {"bob_group"}),  # the live chat still scopes
+    (SENDER, {"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_CHAT_ID": "222",
+              "HERMES_SESSION_CHAT_TYPE": "dm", "HERMES_SESSION_ACTOR_ID": "222"}, ALL),  # a live DM is unlimited
+], ids=["sender-no-live", "shared-default", "sender-live-group", "sender-live-dm"])
+def test_unreadable_caller_row_does_not_broaden_scoped_recall(db, monkeypatch, config, live, expected):
+    _set_config(config)
+    for name, value in (live or {}).items():
+        monkeypatch.setenv(name, value)
+    _caller_row_unreadable(monkeypatch, db, "bob_now")
+    assert _found(session_search(query="budget", limit=10, db=db, current_session_id="bob_now",
+                                 persistence=db)) == expected
+
+
+@pytest.mark.parametrize("config, opens_profile", [("", True), (SENDER, False)])
+def test_unreadable_caller_row_cannot_select_another_profile(db, monkeypatch, config, opens_profile):
+    opened = []
+    monkeypatch.setattr(session_search_tool, "_resolve_profile_db", lambda profile, handles: opened.append(profile) or db)
+    _set_config(config)
+    _caller_row_unreadable(monkeypatch, db, "bob_now")
+    payload = json.loads(session_search(query="budget", limit=10, db=db, current_session_id="bob_now",
+                                        profile="other", persistence=db))
+    assert bool(opened) == opens_profile
+    assert (payload.get("success") is False) == (not opens_profile)
+
+
 def test_browse_hides_an_out_of_scope_compression_root_title(db):
     # Bob's live tip continues a compressed root nobody is stored as the sender of.
     seed_session(db, "anon_root", "telegram", title="alice launch codename", end_reason="compression", **GROUP)

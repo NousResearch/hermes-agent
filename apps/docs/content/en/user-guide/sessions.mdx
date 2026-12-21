@@ -1136,7 +1136,8 @@ reaches sessions stored with the same platform, the same chat and that person's 
 sender listed in `recall_operators` (as `<platform>:<user id>`) can also reach their own direct
 messages with the agent on that platform. Sessions with no stored sender, other members' sessions,
 other chats, CLI/TUI/Desktop sessions and other profiles are not reachable from a group chat; a
-session outside the scope reads as not found.
+session outside the scope reads as not found. If the asking session's stored origin cannot be read
+and no live chat says where the question came from, recall finds nothing rather than everything.
 
 The sender is the person whose message the agent is answering now, not whoever started the
 session, so it also holds in a session several people share. It is designed for per-user group

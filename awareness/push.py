@@ -112,15 +112,17 @@ class _Reads:
         """One read, or None: the budget is spent, or the account or the read failed (logged)."""
         if self.left <= 0 or time.monotonic() > self.deadline:
             return None
-        if account.key in self._readers and self._readers[account.key] is None:
+        reader = self._readers.get(account.key)
+        if reader is None and account.key in self._readers:
             return None  # the account could not be resolved this run: no read spent on it again
         self.left -= 1
         check_run()
         try:
-            if account.key not in self._readers:
+            if reader is None:
                 self._readers[account.key] = None
-                self._readers[account.key] = account_reader(account)[1]
-            return self._readers[account.key](tool, arguments)
+                reader = account_reader(account)[1]
+                self._readers[account.key] = reader
+            return reader(tool, arguments)
         except WatcherBroken as exc:
             logger.info("awareness: pushed %s change left to the pull: %s", account.key, exc)
             return None

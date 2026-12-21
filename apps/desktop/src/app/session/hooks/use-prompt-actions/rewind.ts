@@ -813,6 +813,12 @@ function startsTurn(m: ChatMessage): boolean {
   return m.role === 'user' || (m.role === 'system' && m.asyncResult !== undefined)
 }
 
+function userPromptAt(messages: ChatMessage[], index: number): ChatMessage | undefined {
+  const message = messages[index]
+
+  return message?.role === 'user' ? message : undefined
+}
+
 /** The user turn to re-run for a reload from `parentId` (or the last turn). */
 export function planReload(messages: ChatMessage[], parentId: null | string): null | ReloadPlan {
   const parentIndex = parentId ? messages.findIndex(m => m.id === parentId) : messages.length - 1
@@ -824,7 +830,7 @@ export function planReload(messages: ChatMessage[], parentId: null | string): nu
   }
 
   const userIndex = parentIndex - userBack
-  const userMessage = messages[userIndex]?.role === 'user' ? messages[userIndex] : undefined
+  const userMessage = userPromptAt(messages, userIndex)
   const text = userMessage ? chatMessageText(userMessage).trim() : ''
   const attachmentRefs = userMessage?.attachmentRefs ?? []
 

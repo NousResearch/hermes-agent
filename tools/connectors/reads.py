@@ -16,7 +16,7 @@ execute_code cell's turn scope, so it always uses that profile's connector ident
 from __future__ import annotations
 
 import json
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
 
 from tools.connectors.gateway import config as gateway_config
 from tools.connectors.gateway.bridge import gateway_auth_code

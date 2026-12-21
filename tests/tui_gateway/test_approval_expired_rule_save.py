@@ -463,6 +463,51 @@ def test_fallback_read_back_is_not_a_verified_write(gateway_session, monkeypatch
     assert expired_rules._expired[SESSION_KEY]["fallback"]["state"] == "expired"  # retryable
 
 
+@pytest.mark.parametrize("managed", [False, True], ids=["write-failed", "managed"])
+def test_memory_only_always_is_not_reported_as_a_saved_rule(gateway_session, monkeypatch, managed):
+    """A live Always whose save failed (or a managed install refused) governs this process only. An
+    expired card's save for the same key must write it, not report it covered, and ``already_saved``
+    must not stand on that memory-only grant either."""
+    from hermes_cli import config
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    monkeypatch.setattr(gate, "_unsaved_permanent_by_home", {})
+    _record(SESSION_KEY, "memory")
+
+    def broken_save(*_a, **_k):
+        raise OSError("disk full")
+    real_save = config.save_config
+    if managed:
+        monkeypatch.setattr(config, "is_managed", lambda: True)
+    else:
+        monkeypatch.setattr(config, "save_config", broken_save)
+    gate._persist_choice("chat-b", "always", ["recursive delete"])
+    assert _keys_active(["recursive delete"])  # the live answer still governs this process
+    assert "recursive delete" not in _saved_rules()
+    assert gate.permanently_covers(["recursive delete"]) is False
+
+    if managed:  # still managed: nothing can be saved, and nothing is reported saved
+        assert expired_rules.save_rule(SESSION_KEY, "memory") == {"status": "not_saved"}
+        assert _keys_active(["recursive delete"]) and "recursive delete" not in _saved_rules()
+        return
+    monkeypatch.setattr(config, "save_config", real_save)  # storage recovers
+    assert expired_rules.save_rule(SESSION_KEY, "memory") == {"status": "saved", "pattern_keys": ["recursive delete"]}
+    assert "recursive delete" in _saved_rules() and gate.permanently_covers(["recursive delete"])
+    assert expired_rules.save_rule(SESSION_KEY, "memory") == {"status": "already_saved"}
+
+    # The operator removes the saved rule; a later live Always fails to save: ``already_saved``
+    # must not lean on that memory-only grant, the record saves it again.
+    cfg = config.load_config()
+    cfg["command_allowlist"] = [k for k in cfg.get("command_allowlist") or [] if k != "recursive delete"]
+    config.save_config(cfg)
+    assert not _keys_active(["recursive delete"])
+    monkeypatch.setattr(config, "save_config", broken_save)
+    gate._persist_choice("chat-b", "always", ["recursive delete"])
+    assert _keys_active(["recursive delete"]) and "recursive delete" not in _saved_rules()
+    monkeypatch.setattr(config, "save_config", real_save)
+    assert expired_rules.save_rule(SESSION_KEY, "memory")["status"] == "saved"
+    assert "recursive delete" in _saved_rules()
+
+
 def test_second_save_is_not_blocked_by_a_stalled_write(gateway_session, monkeypatch):
     """A first save stuck inside save_config holds no approval-state lock: the second save of the
     same request returns ``not_saved`` within its wait budget."""

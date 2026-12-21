@@ -578,20 +578,20 @@ def approve_permanent(pattern_key: str):
 
 
 def permanently_covers(pattern_keys: list[str]) -> bool:
-    """True when the active profile's permanent allowlist already approves every key.
-
-    The config read runs under ``_allowlist_write_lock`` alone, as a save's does: ``_lock`` is taken
-    only for the in-memory sync and lookup, so a stalled read never blocks ``has_pending_request``
-    (an expired-rule save's first step), and no concurrent save lands between the read and the sync."""
+    """True when a successful config read finds every key saved; a grant held only in memory (a live Always
+    whose save failed or was refused) governs but is no saved rule. The read runs under
+    ``_allowlist_write_lock`` alone, as a save's does: ``_lock`` is taken only for the in-memory sync, so a
+    stalled read never blocks ``has_pending_request`` (an expired-rule save's first step), and no
+    concurrent save lands between the read and the sync."""
     if _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys:
         return False
     with _allowlist_write_lock:
         on_disk = _read_permanent_allowlist_logged(_baseline_key())
+        if on_disk is None:
+            return False
         with _lock:
-            approved, key = _governing_set()
-            if on_disk is not None:
-                _sync_permanent_from_disk(approved, key, on_disk)
-            return all(any(alias in approved for alias in _approval_key_aliases(k)) for k in pattern_keys)
+            _sync_permanent_from_disk(*_governing_set(), on_disk)
+        return all(any(alias in on_disk for alias in _approval_key_aliases(k)) for k in pattern_keys)
 
 
 def save_permanent_grants(pattern_keys: list[str]) -> bool:

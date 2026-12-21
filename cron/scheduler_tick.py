@@ -80,9 +80,10 @@ def _advance_or_drop_recurring(_sched, due_jobs: list) -> list:
         return [j for j in due_jobs if not is_recurring(j)]
 
 
-def _pre_dispatch_housekeeping(_sched, headless: bool) -> None:
+def _pre_dispatch_housekeeping(_sched, headless: bool, adapters=None, loop=None) -> None:
     """Admission reconcile, legacy upgrade drain and dead-owner reap, run under the tick lock
-    before due jobs are read."""
+    before due jobs are read. *adapters*/*loop*: the tick's live gateway delivery context, so a
+    parked result the drain reroutes reaches a gateway-served target (relay, E2EE) as a fire does."""
     from cron.scheduler_authority import reconcile_pending
     if headless:
         reconcile_pending(allow_connect=False)
@@ -91,7 +92,7 @@ def _pre_dispatch_housekeeping(_sched, headless: bool) -> None:
     # Upgrade drain for the retired CLI lane's records: never let it stop due jobs below.
     try:
         from cron.bot_chat_legacy import drain_legacy_pending
-        drain_legacy_pending()
+        drain_legacy_pending(adapters, loop)
     except Exception as _legacy_exc:
         _sched.logger.warning("Legacy Bot Chat pending drain failed: %s", _legacy_exc, exc_info=True)
     _sched._maybe_reap_dead_owners()
@@ -130,7 +131,7 @@ def _tick_admitted(
             _sched.logger.debug("Cron dispatch paused while gateway drains existing work")
             return 0
 
-        _pre_dispatch_housekeeping(_sched, headless)
+        _pre_dispatch_housekeeping(_sched, headless, adapters, loop)
         # Periodic worktree GC (6h, threaded) — the only sweep gateway-only boxes get.
         try:
             _sched._maybe_run_worktree_maintenance()

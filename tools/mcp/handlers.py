@@ -37,9 +37,8 @@ from tools.mcp.schema import (
     _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
     _truncate_mcp_text_result)
 from tools.mcp.errors import (
-    _TOOL_CALL_REJECTIONS, _TOOL_CALL_STATUSES, _auth_error_detail, _http_rejection_detail, _is_auth_error,
-    _is_session_expired_error, _is_ts_session_gate_error, _iter_exception_nodes, _mcp_call_failed_message,
-    _optional_types)
+    _TOOL_CALL_REJECTIONS, _TOOL_CALL_STATUSES, _TOOL_CALL_WIRE, _auth_error_detail, _http_rejection_detail, _is_auth_error,
+    _is_session_expired_error, _is_ts_session_gate_error, _iter_exception_nodes, _mcp_call_failed_message)
 from tools.mcp.errors import liveness_for
 from awareness.sender_checks import label_mcp_result
 from tools.mcp.policy import (
@@ -90,9 +89,15 @@ _STDIO_DIED_AGAIN_MSG = (
 _STDIO_OUTCOME_UNCERTAIN_MSG = (
     "MCP server '{s}' lost its stdio subprocess after the tool call began. The operation may have completed, so "
     "Hermes did not replay it. Do NOT retry automatically; inspect the external state first.")
+_LOST_RESPONSE_OUTCOME_UNCERTAIN_MSG = (
+    "This write-capable call to MCP server '{s}' was sent, but its answer was lost or did not arrive before the "
+    "timeout, so the outcome is UNKNOWN — the operation may or may not have taken effect server-side. It was NOT "
+    "automatically retried to avoid a duplicate side effect. Verify whether the operation took effect (e.g. with "
+    "a read-only tool) before re-invoking it.")
+
 _RETRY_OUTCOME_UNCERTAIN_MSG = (
-    "The connection to MCP server '{s}' was lost while this write-capable call was being retried after a "
-    "recovery, so the outcome is UNKNOWN — the operation may or may not have taken effect server-side. It was "
+    "This write-capable call to MCP server '{s}' was sent again after a recovery, but its answer was lost or did "
+    "not arrive before the timeout, so the outcome is UNKNOWN — the operation may or may not have taken effect server-side. It was "
     "NOT retried again to avoid a duplicate side effect. Verify whether the operation took effect (e.g. with a "
     "read-only tool) before re-invoking it.")
 
@@ -158,30 +163,67 @@ def _lookup_reconnectable_server(server_name: str, require_loop: bool = False):
 @dataclass(frozen=True)
 class _FinalAttempt:
     """A recoverer's answer when its retry raised: stop recovering and report THIS attempt's failure,
-    whose exception and recorded HTTP rejection belong together (the first attempt's may be another kind)."""
+    whose exception and recorded HTTP rejection belong together (the first attempt's may be another kind).
+    ``message`` replaces the generic failure text when the outcome is not uncertain."""
 
     exc: BaseException
+    message: Optional[str] = None
 
 
-# mcp_types.CONNECTION_CLOSED: the code the SDK gives a request whose stream ended without an answer
-# (a literal, like errors._TS_SESSION_GATE_CODE, so this module does not import the optional SDK).
+@dataclass(frozen=True)
+class _AttemptWire:
+    """What the wire showed for ONE attempt's tools/call, from Hermes's own HTTP client (``http``): ``sent``
+    once the connection took the whole request body, ``status`` the last HTTP status at response headers
+    (before any body read), ``answered`` once the response carried the JSON-RPC result or error
+    (``errors._AnswerWatch``). stdio has no such view: ``sent`` is only "the call was dispatched"."""
+
+    http: bool
+    sent: bool
+    status: Optional[int] = None
+    answered: bool = False
+
+
+def _attempt_wire(server: Any, statuses: dict, marks: dict, dispatched: dict) -> _AttemptWire:
+    """The latest attempt's wire facts: HTTP hooks when the server speaks HTTP, else the dispatch flag.
+    One tools/call id per attempt, so the latest entry is this attempt's request."""
+    is_http = getattr(server, "_is_http", None)
+    if not (callable(is_http) and is_http() is True):
+        return _AttemptWire(http=False, sent=bool(dispatched.get("this_attempt")))
+    mark = next(reversed(marks.values()), None) if marks else None
+    return _AttemptWire(http=True, sent=bool(mark and mark.get("sent")),
+                        status=next(reversed(statuses.values()), None) if statuses else None,
+                        answered=bool(mark and mark.get("answered")))
+
+
+# The SDK's own end-of-stream closure (``mcp.shared.jsonrpc_dispatcher``): CONNECTION_CLOSED with this
+# message wakes a waiter whose transport ended. Literals, like errors._TS_SESSION_GATE_CODE, so this module
+# does not import the optional SDK; a server's own -32000 carries its own words.
 _CONNECTION_CLOSED = -32000
+_SDK_CLOSED_MESSAGE = "Connection closed"
 
 
-def _lost_in_flight(exc: BaseException, rejection: Optional[dict]) -> bool:
-    """The request went out and no answer came back: the SDK's synthesized ``CONNECTION_CLOSED``
-    (a stream that ended without a response) with no HTTP response recorded for it, or a transport
-    error from the stream itself. A recorded HTTP status (even with the same -32000 code, as the TS
-    session gate's 400) is the server's answer, and a failed connect never sent the request."""
-    if rejection is not None or _never_reached_server(exc):
+def _sdk_closed_stream(exc: BaseException) -> bool:
+    return any(getattr(err := getattr(node, "error", None), "code", None) == _CONNECTION_CLOSED
+               and getattr(err, "message", None) == _SDK_CLOSED_MESSAGE
+               for node in _iter_exception_nodes(exc))
+
+
+def _answer_lost(exc: BaseException, wire: Optional[_AttemptWire]) -> bool:
+    """The final attempt's request reached the server and no answer came back, so a write may have run.
+
+    Over HTTP one positive rule, the SDK's: the answer is a JSON-RPC result or error the server sent for
+    this request (on its POST, on a GET resuming its stream, or on the legacy transport's GET, matched as
+    the SDK matches it; ``errors._AnswerWatch``), or a 3xx/4xx status, which refuses the request before
+    any answer. A request fully sent without either is lost, however it ended: a clean end of stream
+    after heartbeats, a cut-off body, the loop's timeout, the SDK's synthesized -32000 closure, or a
+    5xx with no JSON-RPC error (a gateway's 502/503/504 after it forwarded the request). Not sent, or
+    never reached the server (auth, admission): not lost. stdio has no wire view; there the loop's own
+    timeout after dispatch, or the SDK's closure when the child's output ended, counts."""
+    if wire is None or not wire.sent or _never_reached_server(exc):
         return False
-    in_flight_types = tuple(
-        t for mod in ("httpx2", "httpx")
-        for t in _optional_types(mod, "ReadError", "WriteError", "RemoteProtocolError", "ReadTimeout"))
-    return any(
-        getattr(getattr(node, "error", None), "code", None) == _CONNECTION_CLOSED
-        or (in_flight_types and isinstance(node, in_flight_types))
-        for node in _iter_exception_nodes(exc)) or _is_session_expired_error(exc)
+    if wire.http:
+        return not wire.answered and not (wire.status is not None and 300 <= wire.status < 500)
+    return isinstance(exc, TimeoutError) or _sdk_closed_stream(exc)
 
 
 def _retry_once(server_name: str, retry_call, op_description: str, what: str):
@@ -367,7 +409,9 @@ def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry
         return _strike(server_name, _STDIO_DIED_AGAIN_MSG.format(s=server_name))
     except Exception as retry_exc:
         logger.warning("MCP %s/%s retry after stdio respawn failed: %s", server_name, op_description, retry_exc)
-        return _strike(server_name, _sanitize_error(
+        # ``_dispatch`` decides this attempt like any final one: a write the respawned child took and
+        # never answered (the loop's timeout, the SDK's closure) is uncertain; anything else keeps this text.
+        return _FinalAttempt(retry_exc, _sanitize_error(
             f"MCP call failed after respawning the stdio subprocess for '{server_name}': "
             f"{type(retry_exc).__name__}: {_exc_str(retry_exc)}"))
 
@@ -435,7 +479,8 @@ def _run_admitted(server_name: str, server: Any, call, tool_timeout: float):
 
 def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float, recoverers,
               on_final_failure: Callable[[BaseException], None], record_outcome: bool = False,
-              rejections: Optional[dict] = None, call_may_have_side_effects: bool = False) -> str:
+              rejections: Optional[dict] = None, call_may_have_side_effects: bool = False,
+              wire: Callable[[], Optional[_AttemptWire]] = lambda: None) -> str:
     """Mark the call started on *server* (doubles may lack ``mark_tool_call``), run coroutine function *call*
     on the MCP loop and, on failure, walk ``recoverers`` (``(server_name, exc, retry_call, op) -> Optional[str]``,
     None = not its kind; order matters). Unrecovered exceptions go through ``on_final_failure`` and become the
@@ -453,6 +498,7 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
         return tool_error("MCP call interrupted: user sent a new message")
     except Exception as exc:
         final = exc  # the failure reported: the last attempt's (each attempt resets ``rejections``)
+        final_message = None
         for recover in recoverers:
             recovered = recover(server_name, exc, call_once, op)
             if isinstance(recovered, _FinalAttempt):
@@ -460,21 +506,27 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
                 # recoverer would re-send a call the server refused (403, 429) or, for a write, report it
                 # as an uncertain outcome.
                 final = recovered.exc
+                final_message = recovered.message
                 break
             if recovered is not None:
                 return recovered
         on_final_failure(final)
         rejection = next(reversed(rejections.values()), None) if rejections else None
-        if call_may_have_side_effects and final is not exc and _lost_in_flight(final, rejection):
-            # A recovery's retry of a write went out and its answer was lost: like a session expiry on a
-            # write, the outcome is unknown, and it is not sent a third time.
-            return tool_error(_RETRY_OUTCOME_UNCERTAIN_MSG.format(s=server_name),
-                              outcome_uncertain=True, server=server_name)
+        evidence = wire()  # the final attempt's: each attempt resets it, with ``rejections``
+        # The status comes from the headers when the body never arrived (a stalled 403 still has one).
+        status = rejection.get("status") if rejection else (
+            evidence.status if evidence is not None and (evidence.status or 0) >= 400 else None)
+        if call_may_have_side_effects and _answer_lost(final, evidence):
+            # The write went out and its answer was lost or never came in time: the outcome is unknown, so
+            # say so (as for a session expiry on a write) instead of a plain failure inviting a replay.
+            msg = _LOST_RESPONSE_OUTCOME_UNCERTAIN_MSG if final is exc else _RETRY_OUTCOME_UNCERTAIN_MSG
+            return tool_error(msg.format(s=server_name), outcome_uncertain=True, server=server_name,
+                              **({"http_status": status} if status else {}))  # e.g. a gateway's 504
         # The final attempt's recorded status rides as data, whatever body shape the server sent (an
         # opaque -32603 or a parsed JSON-RPC error), so a caller can class it (an auth or access refusal
         # is not an outage) without reading the text; the text keeps the opaque-only detail rule.
-        status = rejection.get("status") if rejection else None
-        return tool_error(_mcp_call_failed_message(final, rejection), **({"http_status": status} if status else {}))
+        return tool_error(final_message or _mcp_call_failed_message(final, rejection),
+                          **({"http_status": status} if status else {}))
 
 
 @asynccontextmanager
@@ -824,14 +876,19 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
 
         statuses: dict = {}
         rejections: dict = {}
+        wire_marks: dict = {}
+        dispatched = {"this_attempt": False}
         reached_server = False
 
         async def _call():
             nonlocal reached_server
             statuses.clear()
             rejections.clear()
+            wire_marks.clear()
+            dispatched["this_attempt"] = False
             _TOOL_CALL_STATUSES.set(statuses)
             _TOOL_CALL_REJECTIONS.set(rejections)
+            _TOOL_CALL_WIRE.set(wire_marks)
             async with _tool_call_scope(server, parallel, turn_callbacks), _track_inflight_rpc(
                     server, server_name, op, retry_safe=read_only):
                 _check_call_admission(server)
@@ -839,7 +896,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                 if (refused := read_only_refusal(server_name, tool_name, active=read_only_only)) is not None:
                     return _RefusedRetry(refused)  # a local refusal: no breaker strike, never sent
                 prev_reached = reached_server
-                reached_server = True
+                reached_server = dispatched["this_attempt"] = True
                 try:
                     result = await _call_tool_racing_stdio_death(
                         server, server_name, tool_name, args, _on_progress if report is not None else None)
@@ -870,7 +927,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             text = _dispatch(
                 server_name, server, op, _call, tool_timeout,
                 (_handle_stdio_child_exited_and_retry, auth, session_expired),
-                _on_failure, record_outcome=True, rejections=rejections, call_may_have_side_effects=not read_only)
+                _on_failure, record_outcome=True, rejections=rejections, call_may_have_side_effects=not read_only,
+                wire=partial(_attempt_wire, server, statuses, wire_marks, dispatched))
         finally:
             if not reached_server:
                 for charge in booked:

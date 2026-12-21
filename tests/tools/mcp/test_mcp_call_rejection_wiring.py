@@ -17,7 +17,7 @@ import pytest
 
 from tools.mcp import handlers
 from tools.mcp import models as mcp_models
-from tools.mcp.errors import _make_http_rejection_recorder
+from tools.mcp.errors import _TOOL_CALL_STATUSES, _TOOL_CALL_WIRE, _make_http_rejection_recorder
 
 
 class _OpaqueError(Exception):
@@ -95,7 +95,7 @@ async def _record_then_raise(status: int, *, rpc_body: bool) -> None:
     raise (_RpcError("insufficient scope") if rpc_body else _OpaqueError("Server returned an error response"))
 
 
-def _wire_tool_call(monkeypatch, attempts: list, *, write: bool = False) -> None:
+def _wire_tool_call(monkeypatch, attempts: list, *, write: bool = False, http: bool = False) -> None:
     """The real tools/call handler and _dispatch; each attempt runs the next scripted coroutine."""
     @asynccontextmanager
     async def _noop_scope(*_args, **_kwargs):
@@ -104,7 +104,7 @@ def _wire_tool_call(monkeypatch, attempts: list, *, write: bool = False) -> None
     async def _call_tool(server, server_name, tool_name, args, progress_callback=None):
         return await attempts.pop(0)()
 
-    server = SimpleNamespace(name="quota")
+    server = SimpleNamespace(name="quota", _is_http=lambda: http)
     monkeypatch.setattr(handlers, "_trust_gate_check", lambda *a, **k: None)
     monkeypatch.setattr(handlers, "_check_circuit_breaker", lambda name: None)
     monkeypatch.setattr(handlers, "_acquire_call_server", lambda name, timeout: (server, None))
@@ -198,6 +198,10 @@ class _ConnectionClosed(Exception):
 
 
 async def _lost() -> None:
+    """The POST was fully sent and its 200 SSE body carried no answer: what the transport records, then the
+    SDK's synthesized closure (test_mcp_lost_write_response.py drives those hooks for real)."""
+    _TOOL_CALL_WIRE.get()[3] = {"sent": True, "answered": False}
+    _TOOL_CALL_STATUSES.get()[3] = 200
     raise _ConnectionClosed("SSE stream ended without a response")
 
 
@@ -231,7 +235,7 @@ def test_a_write_whose_recovery_retry_loses_its_answer_is_uncertain(monkeypatch,
     async def _third():
         sent.append("third")
     strikes: list[str] = []
-    _wire_tool_call(monkeypatch, [_auth_401, _retry, _third], write=write)
+    _wire_tool_call(monkeypatch, [_auth_401, _retry, _third], write=write, http=True)
     monkeypatch.setattr(mcp_models, "_bump_server_error", strikes.append)
     payload = json.loads(handlers._make_tool_handler("quota", "search", 5.0)({}))
     assert {k: payload.get(k) for k in expected} == expected
@@ -239,9 +243,13 @@ def test_a_write_whose_recovery_retry_loses_its_answer_is_uncertain(monkeypatch,
     assert strikes == ["quota"]
 
 
-def test_a_write_lost_on_its_first_attempt_keeps_the_ordinary_failure(monkeypatch, run_inline) -> None:
-    """Scope: only a recovery's retry is reported uncertain here; a first attempt that loses its answer
-    keeps today's error (no recovery ran, nothing was re-sent)."""
-    _wire_tool_call(monkeypatch, [_lost], write=True)
+def test_a_write_lost_on_its_first_attempt_is_uncertain_without_a_retry(monkeypatch, run_inline) -> None:
+    """A first attempt that loses its answer is uncertain too (no recovery ran, nothing was re-sent)."""
+    sent: list[str] = []
+
+    async def _first():
+        sent.append("first")
+        await _lost()
+    _wire_tool_call(monkeypatch, [_first], write=True, http=True)
     payload = json.loads(handlers._make_tool_handler("quota", "search", 5.0)({}))
-    assert payload.get("outcome_uncertain") is None and "SSE stream ended" in payload["error"]
+    assert payload.get("outcome_uncertain") is True and sent == ["first"]

@@ -280,3 +280,32 @@ def test_one_failed_page_keeps_the_accounts_window_whatever_the_order(turns, mai
     assert run_checkin_job(_checkin_job(), "") == (True, "")
     assert checkin.checked_through(account.key) == ""
     assert last_read(account.key)
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_page_whose_account_lookup_failed_keeps_the_accounts_window(turns, main_chat, watch, monkeypatch, named):
+    """Page 1 reads, then the Portal's account list fails while page 2 resolves the account: page 2 was
+    never read, so the account is not covered (its window stays) even though no account was resolved
+    for the failed read."""
+    from awareness.accounts import AccountGone
+    from tools.connectors import read_tool
+    from tools.connectors.read_request import Failure
+
+    account = watch("linear/work@conn_7")
+    other = watch("linear/home@conn_8")
+    for each in (account, other):
+        assert run_watch_job(ensure_watcher_job(each), each.key) == (True, "")
+    real, calls = read_tool.readable, []
+
+    def portal_down_on_page_2(watched):
+        calls.append(watched.key)
+        if len(calls) > 2:  # page 1 resolved both linear accounts; page 2's lookup fails
+            raise AccountGone(Failure.failed, "Nous Portal did not list the accounts: 503")
+        return real(watched)
+
+    monkeypatch.setattr(read_tool, "readable", portal_down_on_page_2)
+    page = {"app": "linear", "tool": "LINEAR_SEARCH_ISSUES", **({"account": "work"} if named else {})}
+    turns.reads = [{**page, "account": "work", "arguments": {"page": 1}}, {**page, "arguments": {"page": 2}}]
+    turns.workers = 1
+    assert run_checkin_job(_checkin_job(), "") == (True, "")
+    assert checkin.checked_through(account.key) == ""

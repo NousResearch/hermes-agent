@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Iterator, Optional
 
 __all__ = ["AWARENESS_DATA_KEY", "AWARENESS_SESSION_ID", "AWARENESS_TITLE", "Target", "append_note", "aux_cost",
-           "carries_awareness_data", "ensure_session", "open_store", "post_to_main_chat", "resolve_target",
+           "carries_awareness_data", "chat_store", "ensure_session", "open_store", "post_to_main_chat", "resolve_target",
            "session_owner", "session_tip"]
 
 logger = logging.getLogger(__name__)
@@ -236,6 +236,47 @@ def post_to_main_chat(store: Any, text: str, *, headline: str, source: str, reas
                    source=source, reason=reason,
                    delivery_id=f"awareness-post:{post_id}" if post_id else "")
     return None
+
+
+class _WorkerChat:
+    """A managed worker's own bound store read as the session store the chat checks take: the
+    compression lineage of the session it serves and the rows on it, each fetched through the owner's
+    RPC (``RuntimeSessionStore``), never the canonical database."""
+
+    def __init__(self, store: Any):
+        from types import SimpleNamespace
+
+        self._store = store
+        self.lineage = SimpleNamespace(lineage=self._lineage)
+        self.sessions = SimpleNamespace(get=self._get)
+
+    def _lineage(self, session_id: str) -> tuple[str, ...]:
+        return tuple(str(row_id) for row_id in self._store.get_compression_lineage(session_id) or ())
+
+    def _get(self, session_id: str) -> Any:
+        from types import SimpleNamespace
+
+        from persistence.conversation.sessions import parse_model_config
+
+        row = self._store.get_session(session_id)
+        return None if row is None else SimpleNamespace(title=row.get("title"),
+                                                        model_config=parse_model_config(row.get("model_config")))
+
+
+def chat_store(persistence: Any, session_db: Any) -> Any:
+    """The store the chat checks (``scoped_toolsets``, ``carries_awareness_data``) read for an agent
+    built on ``persistence`` / ``session_db``: its storage interface handle, the one a writable SessionDB
+    forwards to, or, in a managed worker, its own bound store read through the owner (``_WorkerChat``);
+    else None (the session reads as an ordinary one)."""
+    from agent.agent_init_session import stand_in_interface
+    from agent.subagents.worker_ledger import bound_worker_store
+
+    if persistence is not None:
+        return persistence
+    if (handle := stand_in_interface(session_db)) is not None:
+        return handle
+    bound = bound_worker_store()
+    return _WorkerChat(bound) if bound is not None and session_db is bound else None
 
 
 def _main_chat_of_a_watcher(store: Any, session_id: Optional[str]) -> bool:

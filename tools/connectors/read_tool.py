@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextvars
 import dataclasses
 import json
+import logging
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional
 
@@ -31,6 +32,8 @@ from tools.connectors.reads import connector_read
 __all__ = ["CONNECTOR_READ_SCHEMA", "TOOLSET", "collecting_reads", "handle_connector_read"]
 
 TOOLSET = "awareness_reads"
+
+logger = logging.getLogger(__name__)
 
 CONNECTOR_READ_SCHEMA = {
     "name": "connector_read",
@@ -111,16 +114,39 @@ def collecting_reads() -> Iterator[dict[str, bool]]:
         _TURN_READS.reset(token)
 
 
-def _note_turn_failure(account: Optional[WatchAccount]) -> None:
-    if account is not None and (turn := _TURN_READS.get()) is not None:
-        turn[account.key] = False
+def _requested(request: ReadRequest) -> list[WatchAccount]:
+    """The watched accounts a read that failed before its account was resolved (the Portal's account
+    list down, a name no longer matching) may have been meant for: the one the request names when a
+    watched record carries that name, else every watched account of the app or MCP server. Matched on
+    the saved records alone, so it works when the lookup itself is what failed."""
+    try:
+        accounts = watched_accounts()
+    except Exception:  # best effort on an error path: the read is already failing
+        logger.warning("connector_read: could not list watched accounts for a failed read", exc_info=True)
+        return []
+    if request.mcp:
+        return [a for a in accounts if a.mcp_server == request.app]
+    same_app = [a for a in accounts if a.app == request.app.lower()]
+    name = request.account.lower() if request.account is not None else None
+    named = [a for a in same_app if name is not None and a.account == name]
+    return named or same_app
+
+
+def _note_turn_failure(account: Optional[WatchAccount], request: Optional[ReadRequest]) -> None:
+    """Record the failed read against its account, or, when none was resolved, against every watched
+    account it may have been meant for: a check-in never advances past a page it could not read."""
+    if (turn := _TURN_READS.get()) is None:
+        return
+    for failed in [account] if account is not None else _requested(request) if request is not None else []:
+        turn[failed.key] = False
 
 
 def handle_connector_read(args: Any, **kw: Any) -> str:
     """The read as JSON (the shared tool-result path bounds and saves large ones), or the refusal.
     A named MCP server is connected first: the awareness job may run in a worker that never
     connected it (a script-only job skips the agent's MCP setup)."""
-    account = None
+    account: Optional[WatchAccount] = None
+    request: Optional[ReadRequest] = None
     try:
         request = ReadRequest.parse(args)
         account, refusal = _watched_for(request)
@@ -138,10 +164,10 @@ def handle_connector_read(args: Any, **kw: Any) -> str:
         if (turn := _TURN_READS.get()) is not None:
             turn.setdefault(account.key, True)  # never undoes another page's failure
     except ConnectorReadError as exc:
-        _note_turn_failure(account)
+        _note_turn_failure(account, request)
         return error_payload(exc)
     except Exception:
-        _note_turn_failure(account)  # an unexpected error is a failed read too; the dispatcher reports it
+        _note_turn_failure(account, request)  # an unexpected error is a failed read too; the dispatcher reports it
         raise
     # Each mail item says whether its sender is who it claims (a spoof of a known person says so).
     result = label_read(request.app, request.tool, request.account, request.mcp, result)

@@ -374,6 +374,9 @@ class EventRevision:
     updated: str
     cancelled: bool = False
     item_id: Optional[str] = None
+    # Set (the filter window's end, ISO) on a revision whose new start is past the window: its row is
+    # inserted only when it moved an event last seen starting before then (``filters.calendar_moved_out``).
+    moved_out_of: str = ""
 
 
 def _judge_revisions(known: dict[str, EventStart], revisions: Sequence[EventRevision]
@@ -409,6 +412,14 @@ def _save_starts(conn: sqlite3.Connection, account: str, known: Mapping[str, Eve
     value = json.dumps({k: list(v) for k, v in kept[:EVENT_STARTS_KEEP]}, sort_keys=True)
     conn.execute("INSERT OR REPLACE INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)",
                  (event_starts_key(account), value, now_iso))
+
+
+def _was_upcoming(start: Optional[str], horizon_iso: str, now_iso: str) -> bool:
+    """Whether a moved event's earlier ``start`` was upcoming: inside the filter window that ends at
+    ``horizon_iso`` (a day of slack before now, as the kept starts have)."""
+    if not start or not _start_after(start, _day_before(now_iso)):
+        return False
+    return not _start_after(start, datetime.fromisoformat(horizon_iso) + timedelta(microseconds=1))
 
 
 def _day_before(now_iso: str) -> datetime:
@@ -463,9 +474,12 @@ def commit_tick(account: str, changes: Sequence[Change], cursor: Optional[str], 
             known = _load_starts(row["value"] if row else None)
             moves, stale = _judge_revisions(known, event_revisions)
             _save_starts(conn, account, known, now)
+        moved_out = {r.item_id: r.moved_out_of for r in event_revisions if r.item_id and r.moved_out_of}
         for change in changes:
             if change.item_id in stale:
                 continue
+            if change.item_id in moved_out and not _was_upcoming(moves.get(change.item_id), moved_out[change.item_id], now):
+                continue  # past the window and not moved out of it: as filtered as any distant event
             summary = {k: v for k, v in change.summary.items() if k != "moved_from"} if event_revisions \
                 else dict(change.summary)
             if change.item_id in moves:

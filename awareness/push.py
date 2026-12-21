@@ -23,7 +23,7 @@ from datetime import timedelta
 from typing import Any, Callable, Iterator, Mapping, Optional
 
 from awareness.consent import WatchAccount, watched_accounts
-from awareness.filters import FILTERS, TickContext
+from awareness.filters import FILTERS, TickContext, calendar_moved_out
 from awareness.pull import WatcherBroken, account_reader, detail_arguments, event_revision, item_key, settled, summarize
 from awareness.queue import (Change, ChangeSource, EventRevision, advance_cursor, claim_interval, commit_tick, delete_state,
                              known_item_ids, read_cursor, read_state, state_keys, write_state)
@@ -97,13 +97,16 @@ class _Reads:
     consented account (``pull.account_reader``: its connection resolved and pinned, every read confirmed
     to address it), so a pushed row is the pulled one exactly. A failed or skipped read queues nothing:
     the pull's next tick reads it. One budget (``_MAX_PUSH_READS`` reads, ``_PUSH_READS_SECONDS``) per
-    events read, across its pages and accounts.
+    events read, across its pages and accounts. Every read first rechecks that the account still takes
+    pushed changes (``_committable``): a watch paused or stopped, or its app turned off, while this tick
+    reads (any watcher's tick reads every account's events) has nothing more fetched for it.
 
     Gmail: the push names a message; its detail (headers for the sender check, text, labels) is read by
     that id, never taken from the delivery, exactly as the pull reads it. Calendar: a partial delivery's
     event is read (``<id>:<updated>``, real start/end and status for the filter's window and cancellation)."""
 
-    def __init__(self) -> None:
+    def __init__(self, running: frozenset[str]) -> None:
+        self.running = running
         self.left = _MAX_PUSH_READS
         self.deadline = time.monotonic() + _PUSH_READS_SECONDS
         self._readers: dict[str, Optional[Callable[[str, Mapping[str, Any]], Any]]] = {}
@@ -115,8 +118,10 @@ class _Reads:
         reader = self._readers.get(account.key)
         if reader is None and account.key in self._readers:
             return None  # the account could not be resolved this run: no read spent on it again
-        self.left -= 1
         check_run()
+        if account.key not in _committable(self.running):
+            return None  # paused, stopped or turned off since this tick began: nothing more is read
+        self.left -= 1
         try:
             if reader is None:
                 self._readers[account.key] = None
@@ -523,9 +528,9 @@ def _commit(events: list[dict[str, Any]], running: frozenset[str], reads: Option
     meanwhile takes nothing. Share the read budget across all pages of this events read."""
     watched = _committable(running)
     now = _hermes_now()
-    reads = reads if reads is not None else _Reads()
+    reads = reads if reads is not None else _Reads(running)
     by_account: dict[str, dict[str, Change]] = {}
-    revisions: dict[str, list[tuple[dict, str]]] = {}
+    revisions: dict[str, list[tuple[dict, str, str]]] = {}
     for event in events:
         app, data = str(event["connector"]), event.get("data")
         key = f"{app}@{event['connectionId']}"
@@ -544,9 +549,11 @@ def _commit(events: list[dict[str, Any]], running: frozenset[str], reads: Option
         summary = summarize(definition, item)
         ctx = TickContext(now=now, window_days=definition.window_days, cursor=read_cursor(key))
         kind = FILTERS[app](item, ctx)
+        out = calendar_moved_out(item, ctx) if app == "googlecalendar" and not kind else None
+        kind = kind or ("event" if out else None)  # queued only if it moved out of the window (commit_tick)
         if app == "googlecalendar":
             # Noted even when filtered; stale revisions and moves are judged where the rows commit.
-            revisions.setdefault(key, []).append((item, item_id if kind else ""))
+            revisions.setdefault(key, []).append((item, item_id if kind else "", out or ""))
         if "dmarc_pass" in definition.summary and "dmarc_pass" not in summary:
             # The sender check was not made (no headers read): never queued unchecked; the pull reads it.
             continue
@@ -559,8 +566,8 @@ def _commit(events: list[dict[str, Any]], running: frozenset[str], reads: Option
                for key in {**by_account, **revisions} if key in still)
 
 
-def _event_revisions(seen: list[tuple[dict, str]]) -> list[EventRevision]:
-    return [r for r in (event_revision(item, item_id or None) for item, item_id in seen) if r is not None]
+def _event_revisions(seen: list[tuple[dict, str, str]]) -> list[EventRevision]:
+    return [r for r in (event_revision(item, item_id or None, out) for item, item_id, out in seen) if r is not None]
 
 
 def ingest_events(running: frozenset[str], *, wait: int = _WAIT_SECONDS) -> int:
@@ -579,7 +586,7 @@ def ingest_events(running: frozenset[str], *, wait: int = _WAIT_SECONDS) -> int:
     cursor = stored or "0"
     queued = 0
     client = _client()
-    reads = _Reads()
+    reads = _Reads(running)
     for page in range(_MAX_PAGES):
         check_run()
         try:

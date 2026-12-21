@@ -190,6 +190,9 @@ class TestForegroundElementMovedSinceCapture:
         assert not result.ok and result.code == "stale_element"
         assert "moved" in result.message
         assert self._input_calls(backend) == []
+        from tools.computer_use.tool import _classify_action_result
+        verdict = _classify_action_result(result)  # never steer a coordinate retry at the old position
+        assert verdict["decision"] == "verify_fresh_state" and "No input was sent" in verdict["hint"]
 
     def test_unmoved_control_clicks_with_the_fresh_token(self):
         backend = self._backend(fresh_bounds=(308, 531, 180, 40))

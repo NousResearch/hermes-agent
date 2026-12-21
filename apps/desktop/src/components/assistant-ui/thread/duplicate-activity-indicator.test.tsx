@@ -97,6 +97,32 @@ describe('TurnActivityIndicator tail gating (#68634)', () => {
     vi.useRealTimers()
   })
 
+  it('waits for the session to finish before offering Review on a settled tail', () => {
+    $busy.set(true)
+    const message = {
+      ...runningAssistantMessage('edit', ''),
+      status: { type: 'complete', reason: 'stop' },
+      content: [
+        {
+          type: 'tool-call',
+          toolCallId: 'edit-file',
+          toolName: 'patch',
+          args: { path: 'db.py' },
+          argsText: '{"path":"db.py"}',
+          result: { diff: '@@ -0,0 +1 @@\n+enabled = True' }
+        },
+        { type: 'text', text: 'Checking the result.' }
+      ]
+    } as ThreadMessage
+    render(<Harness messages={[message]} />)
+
+    expect(screen.getByRole('status', { name: 'Summarizing thread' })).toBeTruthy()
+    expect(screen.queryByText('Review')).toBeNull()
+
+    act(() => $busy.set(false))
+    expect(screen.getByText('Review')).toBeTruthy()
+  })
+
   it('renders exactly one indicator, on the later bubble, when two assistant bubbles are running with content', () => {
     $busy.set(true)
 

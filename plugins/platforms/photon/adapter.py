@@ -1891,6 +1891,26 @@ async def _standalone_send(
 # -- Plugin entry point ----------------------------------------------------------
 
 _SEND_DM_GUID_RE = re.compile(r"^any;-;\+\d{6,}$")  # mirrors PhotonAdapter._DM_CHAT_GUID_RE
+_DM_GUID_FORM_RE = re.compile(r"^any;-;(\+\d{6,})$")  # mirrors PhotonAdapter._DM_CHAT_GUID_RE
+_DM_BARE_PHONE_RE = re.compile(r"^\+\d{6,}$")  # the other spelling an operator writes for a DM
+
+
+def _dm_chat_id_variants(chat_id: str) -> list[str]:
+    """The same DM conversation under its other spelling (``PlatformEntry.chat_id_variants_fn``).
+
+    Inbound events carry the ``any;-;+E.164`` space GUID (the session identity); operator-written
+    targets — ``PHOTON_HOME_CHANNEL``, explicit sends — often carry the bare E.164 the sidecar
+    accepts for both. Session/mirror lookups match chat ids exactly, so each spelling must resolve
+    to the other. Group GUIDs and anything else have no phone form and map to nothing.
+    """
+    if not chat_id:
+        return []
+    guid = _DM_GUID_FORM_RE.match(chat_id)
+    if guid:
+        return [guid.group(1)]
+    if _DM_BARE_PHONE_RE.match(chat_id):
+        return [f"any;-;{chat_id}"]
+    return []
 
 
 def register(ctx) -> None:
@@ -1899,6 +1919,9 @@ def register(ctx) -> None:
     ctx.register_platform(
         # DM GUIDs are adapter-native ids (mirrors the react handler).
         target_ref_syntax_fn=regex_stripped_parser(_SEND_DM_GUID_RE),
+        # Bare E.164 and the ``any;-;+E.164`` space GUID name the same DM; the sidecar accepts both
+        # for sends, so session/mirror lookups must resolve each spelling to the other.
+        chat_id_variants_fn=_dm_chat_id_variants,
         name="photon", label="iMessage via Photon", adapter_factory=lambda cfg: PhotonAdapter(cfg),
         dashboard_description="Use Hermes through iMessage via Photon's managed Spectrum platform.",
         docs_url="https://hermes-agent.nousresearch.com/docs/user-guide/messaging/photon",

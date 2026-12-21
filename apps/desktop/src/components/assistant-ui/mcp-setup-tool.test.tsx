@@ -261,7 +261,9 @@ describe('the MCP setup card', () => {
     const rotation = {
       ...LINEAR,
       action: 'authorize' as const,
-      requiredEnv: [{ default: '', name: 'LINEAR_API_KEY', prompt: 'Enter LINEAR_API_KEY', required: true, secret: true }]
+      requiredEnv: [
+        { default: '', name: 'LINEAR_API_KEY', prompt: 'Enter LINEAR_API_KEY', required: true, secret: true }
+      ]
     }
 
     setConnectionRequest({ ...REQUEST, targets: [rotation] })

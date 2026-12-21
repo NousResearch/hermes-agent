@@ -102,10 +102,7 @@ export function PageToolbar({
           </Button>
         </Tip>
       )}
-      <div
-        className="flex min-w-0 flex-1 items-center justify-center gap-2"
-        data-slot="page-toolbar-center"
-      >
+      <div className="flex min-w-0 flex-1 items-center justify-center gap-2" data-slot="page-toolbar-center">
         {children ? (
           <div
             className="flex min-w-0 items-center justify-center gap-2 [-webkit-app-region:no-drag]"

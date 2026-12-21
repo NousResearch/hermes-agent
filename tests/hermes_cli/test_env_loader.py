@@ -639,7 +639,7 @@ def test_profile_env_preserves_default_managed_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(managed_scope, "_DEFAULT_MANAGED_DIR", admin)
     monkeypatch.delenv("HERMES_MANAGED_DIR", raising=False)
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    monkeypatch.delenv("EXAMPLE_REGION", raising=False)
+    monkeypatch.setenv("EXAMPLE_REGION", "shell")
     (admin / ".env").write_text("EXAMPLE_REGION=central\n", encoding="utf-8")
     (tmp_path / ".env").write_text("PYTEST_CURRENT_TEST=example\nEXAMPLE_REGION=local\n", encoding="utf-8")
 

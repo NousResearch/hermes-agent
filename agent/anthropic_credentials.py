@@ -1006,11 +1006,7 @@ def run_hermes_oauth_login_pure() -> Optional[dict[str, Any]]:
     if not isinstance(result, dict) or not result.get("access_token"):
         print("No access token in response.")
         return None
-    token_state = _oauth_token_state(result)
-    with contextlib.suppress(Exception):
-        from hermes_cli.provider_auth_monitor import schedule_provider_auth_restored_async
-        schedule_provider_auth_restored_async("anthropic", newly_minted=True)
-    return token_state
+    return _oauth_token_state(result)
 
 
 def read_hermes_oauth_credentials() -> Optional[dict[str, Any]]:

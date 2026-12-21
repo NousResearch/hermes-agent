@@ -2,13 +2,13 @@
  * Ink TUI projection of the gateway's `provider.auth.changed` event stream.
  *
  * Uses `@hermes/shared/provider-auth-health` to track per-(profile, provider) state and
- * renders stale/restored transitions through the TUI's keyed status-bar notice
- * spine so the transcript never scrolls and the notice auto-clears on restore.
+ * renders stale/restored transitions through the TUI's keyed status-bar notice spine.
  */
 
 import {
   applyProviderAuthEvent,
   EMPTY_PROVIDER_AUTH_HEALTH_STATE,
+  hydrateProviderAuthState,
   providerAuthBannerKey,
   type ProviderAuthHealthEntry,
   type ProviderAuthHealthState
@@ -47,19 +47,21 @@ export function createProviderAuthHealthHandler(sink: TuiNoticeSink) {
   let state: ProviderAuthHealthState = EMPTY_PROVIDER_AUTH_HEALTH_STATE
 
   return {
-    getState: () => state,
     handleEvent: (payload: unknown): void => {
       const result = applyProviderAuthEvent(state, payload)
 
-      if (!result.changed) {
+      if (!result.changed || !result.entry) {
+        state = result.state
+
         return
       }
 
       state = result.state
+      const entry = result.entry
+      const noticeKey = providerAuthNoticeKey(entry.provider, entry.profile)
 
       if (result.restored) {
         const label = result.restored.provider_label || result.restored.provider
-        const noticeKey = providerAuthNoticeKey(result.restored.provider, result.restored.profile)
 
         sink.clearNotice(noticeKey)
         sink.showNotice({
@@ -73,9 +75,7 @@ export function createProviderAuthHealthHandler(sink: TuiNoticeSink) {
         return
       }
 
-      const entry = payload as ProviderAuthHealthEntry
       const key = providerAuthBannerKey(entry)
-      const noticeKey = providerAuthNoticeKey(entry.provider, entry.profile)
 
       if (key && !state.dismissedKeys.has(key)) {
         sink.showNotice({
@@ -86,6 +86,30 @@ export function createProviderAuthHealthHandler(sink: TuiNoticeSink) {
         })
       } else if (entry.status === 'healthy' || entry.status === 'absent') {
         sink.clearNotice(noticeKey)
+      }
+    },
+    hydrate: (providers: readonly unknown[]): void => {
+      const prev = state
+      const next = hydrateProviderAuthState(prev, providers)
+      state = next
+
+      for (const [key, oldEntry] of Object.entries(prev.entries)) {
+        if (!next.entries[key] || next.entries[key].status === 'healthy') {
+          sink.clearNotice(providerAuthNoticeKey(oldEntry.provider, oldEntry.profile))
+        }
+      }
+
+      for (const entry of Object.values(next.entries)) {
+        const key = providerAuthBannerKey(entry)
+
+        if (key && !next.dismissedKeys.has(key)) {
+          sink.showNotice({
+            key: providerAuthNoticeKey(entry.provider, entry.profile),
+            kind: 'sticky',
+            level: 'warn',
+            text: formatTuiStaleNotice(entry)
+          })
+        }
       }
     }
   }

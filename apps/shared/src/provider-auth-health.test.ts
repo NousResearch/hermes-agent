@@ -12,10 +12,11 @@ import {
 } from './provider-auth-health'
 
 const STALE_CODEX: ProviderAuthHealthEntry = {
-  checked_at: 1000,
+  checked_at: 100,
   cli_command: 'hermes auth add openai-codex',
-  detail: 'Refresh token rejected',
-  flow: 'device_code',
+  connectionId: null,
+  detail: 'Codex token expired',
+  profile: null,
   provider: 'openai-codex',
   provider_label: 'OpenAI Codex',
   reason: 'refresh_rejected',
@@ -113,5 +114,14 @@ describe('provider-auth-health reducer', () => {
     expect(visibleStaleProviders(afterPrimaryReset)).toHaveLength(0)
     expect(Object.values(afterPrimaryReset.entries).every(e => Boolean(e.connectionId))).toBe(true)
     expect(afterPrimaryReset.dismissedKeys.size).toBe(1)
+
+    // Astra #6: absent@200 must not be resurrected by delayed snapshot stale@100;
+    // Astra #8: wire-supplied connectionId is ignored when transport says primary (null).
+    const afterAbsent = applyProviderAuthEvent(
+      EMPTY_PROVIDER_AUTH_HEALTH_STATE,
+      { ...STALE_CODEX, checked_at: 200, connectionId: 'spoofed-gw', status: 'absent' }
+    ).state
+    const afterLateStale = hydrateProviderAuthState(afterAbsent, [{ ...STALE_CODEX, checked_at: 100 }])
+    expect(visibleStaleProviders(afterLateStale)).toHaveLength(0)
   })
 })

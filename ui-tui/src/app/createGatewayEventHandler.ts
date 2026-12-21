@@ -1113,8 +1113,8 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     // Requesting the snapshot also subscribes this gateway to future transitions.
     void rpc<{ providers: unknown[] }>('provider.auth.status', {})
       .then(snapshot => {
-        for (const entry of snapshot?.providers ?? []) {
-          providerAuthHealth.handleEvent(entry)
+        if (Array.isArray(snapshot?.providers)) {
+          providerAuthHealth.hydrate(snapshot.providers)
         }
       })
       .catch(() => undefined) // Older gateways have no health endpoint.

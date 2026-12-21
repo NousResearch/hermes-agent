@@ -1,10 +1,9 @@
 /**
  * Desktop projection of the gateway's `provider.auth.changed` event stream.
  *
- * Uses the shared `@hermes/shared` reducer for session-scoped dismissal keys and
- * projects active stale OAuth providers onto Desktop's persistent top-center
- * NotificationStack (with one-click Sign in + Refresh actions) and native OS
- * notifications when backgrounded.
+ * Uses `@hermes/shared` for connection/profile-scoped state and dismissal keys and
+ * projects active stale OAuth providers onto Desktop's NotificationStack (Sign in + Refresh)
+ * and native OS notifications when backgrounded.
  */
 
 import {
@@ -27,7 +26,6 @@ export const $providerAuthHealth = atom<ProviderAuthHealthState>(EMPTY_PROVIDER_
 const refreshingKeys = new Set<string>()
 const programmaticWithdrawals = new Set<string>()
 const hydrationSeqByScope = new Map<string, number>()
-const liveEventSeqByScope = new Map<string, number>()
 const generationByConn = new Map<string, number>()
 
 function connKeyFor(connectionId?: null | string): string {
@@ -39,21 +37,17 @@ function generationFor(connectionId?: null | string): number {
 }
 
 function scopeKeyFor(connectionId?: null | string, profile?: null | string): string {
-  return `${connectionId?.trim() ?? ''}\u0000${profile?.trim() ?? ''}`
+  return `${connKeyFor(connectionId)}\u0000${profile?.trim() ?? ''}`
 }
 
 function toastId(provider: string, profile?: null | string, connectionId?: null | string): string {
-  const conn = connectionId?.trim()
-  const scope = profile?.trim()
+  const conn = connKeyFor(connectionId)
+  const scope = profile?.trim() ?? ''
 
-  if (conn) {
-    return scope ? `provider-auth:${conn}:${scope}:${provider}` : `provider-auth:${conn}:${provider}`
-  }
-
-  return scope ? `provider-auth:${scope}:${provider}` : `provider-auth:${provider}`
+  return `provider-auth:${conn || 'primary'}:${scope || 'default'}:${provider}`
 }
 
-async function resolveGatewayFor(connectionId?: null | string, profile?: null | string) {
+async function resolvePassiveGatewayFor(connectionId?: null | string, profile?: null | string) {
   const { activeGateway, gatewayRouteState } = await import('@/store/gateway')
 
   if (connectionId?.trim()) {
@@ -102,11 +96,9 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
     kind: unreachable ? 'info' : 'warning',
     message,
     onDismiss: () => {
-      if (programmaticWithdrawals.has(id)) {
-        return
+      if (!programmaticWithdrawals.has(id)) {
+        $providerAuthHealth.set(dismissProviderAuthBanner($providerAuthHealth.get(), entry))
       }
-
-      $providerAuthHealth.set(dismissProviderAuthBanner($providerAuthHealth.get(), entry))
     },
     persistent: !unreachable,
     placement: 'default',
@@ -125,17 +117,20 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
 /** Apply one `provider.auth.changed` gateway event payload. */
 export function handleProviderAuthChanged(payload: unknown, connectionId?: null | string): void {
   const prev = $providerAuthHealth.get()
-  const { changed, restored, state } = applyProviderAuthEvent(prev, payload, connectionId)
+  const { changed, entry, restored, state } = applyProviderAuthEvent(prev, payload, connectionId)
 
-  if (!changed) {
+  if (!changed || !entry) {
+    if (state !== prev) {
+      $providerAuthHealth.set(state)
+    }
+
     return
   }
 
   $providerAuthHealth.set(state)
+  const id = toastId(entry.provider, entry.profile, entry.connectionId)
 
   if (restored) {
-    const id = toastId(restored.provider, restored.profile, restored.connectionId)
-
     withdrawToast(id)
     notify({
       id: `${id}:restored`,
@@ -147,30 +142,24 @@ export function handleProviderAuthChanged(payload: unknown, connectionId?: null 
     return
   }
 
-  const raw = payload as ProviderAuthHealthEntry
-  const resolvedConn = connectionId?.trim() || raw.connectionId?.trim() || null
-  const sKey = scopeKeyFor(resolvedConn, raw.profile)
-  liveEventSeqByScope.set(sKey, (liveEventSeqByScope.get(sKey) ?? 0) + 1)
-  const entryKey = providerAuthEntryKey(raw.provider, raw.profile, resolvedConn)
-  const record = state.entries[entryKey] ?? (resolvedConn ? { ...raw, connectionId: resolvedConn } : raw)
-  const key = providerAuthBannerKey(record)
-  const id = toastId(record.provider, record.profile, resolvedConn)
+  const entryKey = providerAuthEntryKey(entry.provider, entry.profile, entry.connectionId)
+  const key = providerAuthBannerKey(entry)
 
   if (key && !state.dismissedKeys.has(key)) {
     const wasAlreadyStale = prev.entries[entryKey]?.status === 'stale'
 
-    showStaleNotification(record, refreshingKeys.has(entryKey))
+    showStaleNotification(entry, refreshingKeys.has(entryKey))
 
-    if (!wasAlreadyStale && record.reason !== 'probe_unreachable') {
+    if (!wasAlreadyStale && entry.reason !== 'probe_unreachable') {
       void import('@/store/native-notifications').then(({ dispatchNativeNotification }) => {
         dispatchNativeNotification({
-          body: record.detail?.trim() || `${record.provider_label || record.provider} OAuth expired. Click to sign in.`,
+          body: entry.detail?.trim() || `${entry.provider_label || entry.provider} OAuth expired. Click to sign in.`,
           kind: 'credits',
-          title: `${record.provider_label || record.provider} sign-in expired`
+          title: `${entry.provider_label || entry.provider} sign-in expired`
         })
       })
     }
-  } else if (record.status === 'healthy' || record.status === 'absent') {
+  } else if (entry.status === 'healthy' || entry.status === 'absent') {
     withdrawToast(id)
   }
 }
@@ -187,34 +176,31 @@ export async function refreshProviderAuth(
     return
   }
 
-  const hasConnection = Boolean(connectionId?.trim())
-  const { activeGateway, requestGatewayForAgent } = await import('@/store/gateway')
-  const gw = hasConnection ? null : activeGateway()
-
-  if (!hasConnection && !gw) {
-    return
-  }
-
   const startGeneration = generationFor(connectionId)
   refreshingKeys.add(entryKey)
-
-  const current = $providerAuthHealth.get().entries[entryKey]
-
-  if (current?.status === 'stale') {
-    queueMicrotask(() => {
-      if (generationFor(connectionId) === startGeneration && refreshingKeys.has(entryKey)) {
-        showStaleNotification(current, true)
-      }
-    })
-  }
 
   let errorDetail: null | string = null
 
   try {
-    const params = {
-      ...(profile ? { profile } : {}),
-      provider
+    const { activeGateway, requestGatewayForAgent } = await import('@/store/gateway')
+    const hasConnection = Boolean(connectionId?.trim())
+    const gw = hasConnection ? null : activeGateway()
+
+    if ((!hasConnection && !gw) || generationFor(connectionId) !== startGeneration) {
+      return
     }
+
+    const current = $providerAuthHealth.get().entries[entryKey]
+
+    if (current?.status === 'stale') {
+      queueMicrotask(() => {
+        if (generationFor(connectionId) === startGeneration && refreshingKeys.has(entryKey)) {
+          showStaleNotification(current, true)
+        }
+      })
+    }
+
+    const params = { ...(profile ? { profile } : {}), provider }
     const result = (
       hasConnection
         ? await requestGatewayForAgent<{ health?: unknown }>(
@@ -226,19 +212,14 @@ export async function refreshProviderAuth(
         : await gw!.request('provider.auth.refresh', params)
     ) as { health?: unknown } | undefined
 
-    if (generationFor(connectionId) !== startGeneration) {
-      return
-    }
-
-    if (result?.health) {
+    if (generationFor(connectionId) === startGeneration && result?.health) {
       handleProviderAuthChanged(result.health, connectionId)
     }
   } catch (err) {
     errorDetail = err instanceof Error ? err.message : 'Refresh failed. Try again.'
   } finally {
-    refreshingKeys.delete(entryKey)
-
     if (generationFor(connectionId) === startGeneration) {
+      refreshingKeys.delete(entryKey)
       const after = $providerAuthHealth.get().entries[entryKey]
 
       if (after?.status === 'stale') {
@@ -256,17 +237,16 @@ export async function refreshProviderAuth(
 
 /** Hydrate stale provider health on gateway connect / reconnect. */
 export async function hydrateProviderAuthHealth(profile?: string, connectionId?: null | string): Promise<void> {
-  const gw = await resolveGatewayFor(connectionId, profile)
-
-  if (!gw) {
-    return
-  }
-
   const startGeneration = generationFor(connectionId)
   const scopeKey = scopeKeyFor(connectionId, profile)
   const seq = (hydrationSeqByScope.get(scopeKey) ?? 0) + 1
-  const liveSeqAtStart = liveEventSeqByScope.get(scopeKey) ?? 0
   hydrationSeqByScope.set(scopeKey, seq)
+
+  const gw = await resolvePassiveGatewayFor(connectionId, profile)
+
+  if (!gw || generationFor(connectionId) !== startGeneration || hydrationSeqByScope.get(scopeKey) !== seq) {
+    return
+  }
 
   try {
     const result = (await gw.request('provider.auth.status', profile ? { profile } : {})) as
@@ -276,8 +256,7 @@ export async function hydrateProviderAuthHealth(profile?: string, connectionId?:
     if (
       generationFor(connectionId) !== startGeneration ||
       !Array.isArray(result?.providers) ||
-      hydrationSeqByScope.get(scopeKey) !== seq ||
-      (liveEventSeqByScope.get(scopeKey) ?? 0) !== liveSeqAtStart
+      hydrationSeqByScope.get(scopeKey) !== seq
     ) {
       return
     }
@@ -329,26 +308,18 @@ export function resetProviderAuthHealthForGatewaySwitch(outgoingConnectionId?: n
       hydrationSeqByScope.delete(key)
     }
   }
-  for (const key of Array.from(liveEventSeqByScope.keys())) {
-    if (key.startsWith(scopePrefix)) {
-      liveEventSeqByScope.delete(key)
-    }
-  }
 
   $providerAuthHealth.set(clearProviderAuthConnection(current, targetConn))
 }
 
 export function resetProviderAuthHealthForTests(): void {
-  const current = $providerAuthHealth.get()
-
-  for (const entry of Object.values(current.entries)) {
+  for (const entry of Object.values($providerAuthHealth.get().entries)) {
     withdrawToast(toastId(entry.provider, entry.profile, entry.connectionId))
   }
 
   refreshingKeys.clear()
   programmaticWithdrawals.clear()
   hydrationSeqByScope.clear()
-  liveEventSeqByScope.clear()
   generationByConn.clear()
   $providerAuthHealth.set(EMPTY_PROVIDER_AUTH_HEALTH_STATE)
 }

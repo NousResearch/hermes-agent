@@ -1302,9 +1302,9 @@ class GoalManager:
         assert state is not None
         if self._judged is not None:
             # One compare-and-set over the row as read: a replacement committed after this read wins.
-            db, key = _get_session_db(), _meta_key(self.session_id)
-            raw = db.state_meta.get(key) if db is not None else None
-            current = GoalState.from_json(raw) if raw else None
+            from hermes_cli.goals.rotation import judged_row  # follows a compression that rotated mid-judge
+            db = _get_session_db()
+            self.session_id, key, raw, current = judged_row(db, self.session_id, self._judged)
             if db is None or current is None or _identity(current) != self._judged:
                 self.superseded = True
                 return state

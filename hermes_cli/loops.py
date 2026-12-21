@@ -402,6 +402,13 @@ class LoopManager:
         if _db_op("replace_meta", lambda: db.state_meta.replace(_meta_key(self.session_id), self._raw, new), False):
             self._raw = new
             return True
+        # A manual compress rotated the conversation while this tick was judged: the identical claimed row
+        # now lives on the continuation, so the decision lands there exactly once (or not at all if it changed).
+        from hermes_cli.goals.rotation import moved_by_compression
+        moved = moved_by_compression(db, self.session_id)
+        if moved and _db_op("replace_meta", lambda: db.state_meta.replace(_meta_key(moved), self._raw, new), False):
+            self.session_id, self._raw = moved, new
+            return True
         self.refresh()
         return False
 

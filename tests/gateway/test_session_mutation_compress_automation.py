@@ -12,16 +12,27 @@ import sqlite3
 import threading
 
 import pytest
-from session_rules.automation import GoalState, HeartbeatState, LoopState
+from hermes_cli.goals.manager import NEEDS_USER_PAUSE_PREFIX, GoalState
+from session_rules.automation import HeartbeatState, LoopState
 from tests.gateway.fixtures.local_recovery_probe import child_env, daemon, rpc, websocket
 from tests.gateway.test_session_mutation_compress import SummaryModel
 from tests.waiting import async_wait_until
 
 
+def _with_future_field(raw):
+    return json.dumps(dict(json.loads(raw), added_by_a_later_release={'kept': True}))
+
+
 def _automation_rows():
-    return {'goal': GoalState(goal='ship the research notes', status='paused', created_at=1.0).to_json(),
-            'loop': LoopState(prompt='check CI', status='paused', interval_seconds=60.0).to_json(),
-            'heartbeat': HeartbeatState(prompt='still there?', interval_seconds=600, status='paused').to_json()}
+    """Command-side rows: a goal paused on the user (its blocker sequence decides which reply resumes it) with
+    recorded progress, and a field from a newer release on every family."""
+    goal = GoalState(goal='ship the research notes', status='paused', created_at=1.0,
+                     paused_reason=NEEDS_USER_PAUSE_PREFIX + 'which bucket?', last_verdict='needs_user',
+                     blocker_since=123.5, blocker_seq=7, criteria_initialized=True, subgoals=['draft'],
+                     evidence={'draft': ['done', 'notes.md written']})
+    return {family: _with_future_field(state.to_json()) for family, state in (
+        ('goal', goal), ('loop', LoopState(prompt='check CI', status='paused', interval_seconds=60.0)),
+        ('heartbeat', HeartbeatState(prompt='still there?', interval_seconds=600, status='paused')))}
 
 
 def _rows(db, session_id):
@@ -100,8 +111,84 @@ def test_manual_compress_carries_automation_to_the_live_segment(tmp_path, in_pla
         assert {k: v[0] for k, v in live.items()} == seeded
         return
     for family, value in seeded.items():
-        assert json.loads(live[family][0]) == json.loads(value), family  # moved whole, status kept
-        assert json.loads(parent[family][0])['status'] == 'cleared', family  # one live copy
+        assert live[family][0] == value, family  # moved byte for byte: blocker, evidence, newer fields
+        assert json.loads(parent[family][0]) == dict(json.loads(value), status='cleared'), family  # one live copy
+
+
+def _rotate(parent, child):
+    """A manual compress's publication (``compress_in_transaction`` publishes and commits this way)."""
+    from hermes_cli.goals import manager as goals
+    from persistence.sqlite.workers._compression import publish_on_connection
+    holder = goals._get_session_db()._store.holder()
+    with holder._lock:
+        conn = holder._conn
+        if not conn.in_transaction:
+            conn.execute('BEGIN IMMEDIATE')
+        publish_on_connection(holder, conn, parent_session_id=parent, child_session_id=child, source='cli',
+                              messages=[{'role': 'user', 'content': 'summary'}], require_compression_lease=False)
+        conn.commit()
+
+
+@pytest.mark.parametrize('stale', [False, True])
+def test_a_judgement_racing_manual_compresses_lands_on_the_continuation(tmp_path, monkeypatch, stale):
+    """The viewer judges a CLI turn off the session's mutation lock (``session.automation``), so manual compresses
+    may rotate the conversation mid-judge, more than once. The goal verdict and the loop's stop decision then
+    apply exactly once to the rows on the live continuation, instead of failing against the archived parent (the
+    goal turn dropped as superseded, the tick claimed forever). A row changed on the continuation meanwhile (a
+    replaced goal, a paused loop) wins: the stale decision is dropped, never written over it."""
+    from itertools import pairwise
+    from types import SimpleNamespace
+    import hermes_cli.goals as goals_pkg
+    from gateway.session_viewer_automation import invoke
+    from hermes_cli.goals import manager as goals
+    from hermes_cli.loops import LoopManager
+    from hermes_state import SessionDB
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    db = SessionDB(tmp_path / 'state.db')
+    chains = {'goal': ['g0', 'g1', 'g2'], 'loop': ['l0', 'l1', 'l2']}
+    for first, *_ in chains.values():
+        db.create_session(first, source='cli')
+        db.append_message(first, role='user', content='hello')
+    goals.GoalManager('g0').set('ship the notes')
+    LoopManager('l0').set('check CI', interval_seconds=300, until='CI is green')
+    loop = LoopManager('l0')
+    loop.state.next_due_at = 0
+    assert loop.fire_tick()
+    pending = {'goal': ('continue', 'progress', False, None, False), 'loop': ('done', 'green', False, None, False)}
+    running = []
+
+    def judge(*_a, **_k):  # the auxiliary judge model; two compresses land while it runs
+        kind = running[-1]
+        chain = chains[kind]
+        for parent, child in pairwise(chain):
+            _rotate(parent, child)
+        if stale and kind == 'goal':
+            goals.GoalManager(chain[-1]).set('a different objective')
+        elif stale:
+            LoopManager(chain[-1]).pause()
+        return pending[kind]
+    monkeypatch.setattr(goals, 'judge_goal', judge)
+    monkeypatch.setattr(goals_pkg, 'judge_goal', judge)
+
+    runner = SimpleNamespace()
+    running.append('goal')
+    goal = invoke(runner, 'goal', 'g0', 'evaluate_after_turn', ['wrote the draft'], {'user_initiated': True})['value']
+    running.append('loop')
+    tick = invoke(runner, 'loop', 'l0', 'complete_tick', ['CI is green'], {})['value']
+    live_goal, live_loop = goals.load_goal('g2'), LoopManager('l2').state
+    assert [goals.load_goal(s).status for s in ('g0', 'g1')] == ['cleared', 'cleared']
+    assert [LoopManager(s).state.status for s in ('l0', 'l1')] == ['cleared', 'cleared']
+    if stale:  # the replacement and the pause stand untouched
+        assert goal['verdict'] == 'superseded' and not goal['should_continue'], goal
+        assert live_goal.goal == 'a different objective' and live_goal.turns_used == 0
+        assert not tick['stopped'] and tick['reason'] == 'tick claim lost', tick
+        assert live_loop.status == 'paused' and not live_loop.awaiting_response
+        return
+    assert goal['verdict'] == 'continue' and goal['should_continue'], goal
+    assert live_goal.status == 'active' and live_goal.turns_used == 1 and live_goal.last_reason == 'progress'
+    assert tick['stopped'] and tick['status'] == 'done', tick
+    assert live_loop.status == 'done' and not live_loop.awaiting_response and not live_loop.queued_turn
 
 
 def test_rotation_carry_rolls_back_with_its_publication(tmp_path, monkeypatch):

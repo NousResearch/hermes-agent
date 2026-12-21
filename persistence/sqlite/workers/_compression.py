@@ -16,7 +16,6 @@ import time
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.errors import AuthorityRefusal, CooldownRestoreRefused
 from persistence.workers.vocabulary import HANDOFF_MESSAGE_FIELDS, SIDECAR_KEYS, row_annotations
-from session_rules.automation import GoalState, HeartbeatState, LoopState
 
 from ..authority._runtime import _text, _worker_assignment
 from ..authority._runtime_guards import _ENDED_ROW_SQL, _ended_by_compression
@@ -303,21 +302,31 @@ def worker_archive(holder, conn, sid, payload):
     return {'value': value, 'annotations': row_annotations(payload['messages'])}
 
 
+def _automation_status(raw):
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError('automation row is not an object')
+    return data, data.get('status') or 'active'  # the state models' own default
+
+
 def _migrate_rotation_automation(holder, conn, parent, child):
-    for family, state_type in (('goal', GoalState), ('heartbeat', HeartbeatState), ('loop', LoopState)):
+    """Move the parent's goal/heartbeat/loop rows to the child byte for byte and archive the parent's as
+    ``cleared``. The stored payload is the command-side model's (blocker sequence, evidence, criteria, a
+    loop's tick claim, fields a newer release adds), so it is never re-encoded through a narrower model;
+    an in-flight claimed write recognises its row on the child by that identical payload."""
+    for family in ('goal', 'heartbeat', 'loop'):
         old_key, new_key = f'{family}:{parent}', f'{family}:{child}'
         row = conn.execute('SELECT value FROM state_meta WHERE key=?', (old_key,)).fetchone()
         if row is None:
             continue
-        state = state_type.from_json(row[0])
-        if state.status == 'cleared':
+        data, status = _automation_status(row[0])
+        if status == 'cleared':
             continue
         prior = conn.execute('SELECT value FROM state_meta WHERE key=?', (new_key,)).fetchone()
-        if prior is not None and (family != 'heartbeat' or state_type.from_json(prior[0]).status != 'cleared'):
+        if prior is not None and (family != 'heartbeat' or _automation_status(prior[0])[1] != 'cleared'):
             continue
-        holder.set_meta(new_key, state.to_json(), cursor=conn)
-        state.status = 'cleared'
-        holder.set_meta(old_key, state.to_json(), cursor=conn)
+        holder.set_meta(new_key, row[0], cursor=conn)
+        holder.set_meta(old_key, json.dumps(dict(data, status='cleared')), cursor=conn)
 
 
 def worker_publish(holder, conn, sid, payload):

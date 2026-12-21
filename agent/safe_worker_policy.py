@@ -27,9 +27,14 @@ class _SafeWorkerPolicy:
 _policy: _SafeWorkerPolicy | None = None
 _bind_lock = Lock()
 _RUNTIME_IMPORTS = frozenset({
-    "run_agent", "tools.schemas", "hermes_cli.config", "hermes_cli.env_loader",
-    "hermes_cli.plugins", "providers", "agent.agent_init",
+    "run_agent", "tools.schemas", "hermes_cli.config", "hermes_cli.plugins",
+    "providers", "agent.agent_init",
 })
+# hermes_cli.env_loader is deliberately absent: hermes_bootstrap (the mandatory
+# first import in every worker) loads it transitively via utils/config_env_refs
+# before any worker code runs, so guarding on it made binding always fail.
+# Its import is side-effect-free (only constants/locks; every config-snapshot
+# check is lazy, inside functions), so the frozen policy still governs it.
 
 
 def _bind_safe_worker_policy(*, safe_mode: bool, ignore_user_config: bool,

@@ -2695,10 +2695,10 @@ def _adopt_grown_durable_parent(
 
     ``verbatim_tail``: ``/compress here N`` handed over only the pre-boundary HEAD and keeps the recent
     exchanges verbatim, so the durable parent is longer BY CONSTRUCTION — it still contains that tail — and a
-    longer snapshot is not evidence of a concurrent write. Stand down and summarize the head exactly as given;
-    adopting summarizes the tail the caller is preserving and duplicates it at the rejoin seam (#71991)."""
-    if verbatim_tail:
-        return None
+    longer snapshot is not evidence of a concurrent write. Never adopt: summarize the head exactly as given
+    (adopting summarizes the kept tail and duplicates it at the rejoin seam, #71991). Only rows beyond the
+    whole caller snapshot (head + tail) are new; carry those up to the lease watermark in the attempt-local
+    tail, since publication already clones rows newer than the watermark."""
     if lease.db is None or not lease.sid:
         return None
     if lease.store is not None:
@@ -2708,6 +2708,14 @@ def _adopt_grown_durable_parent(
         durable_loader = getattr(type(lease.db), "get_messages_as_conversation", None)
         if not callable(durable_loader):
             return None
+    if verbatim_tail:
+        durable_parent = durable_loader(lease.db, lease.sid, include_row_ids=True)
+        if isinstance(durable_parent, list):
+            for row in durable_parent[len(messages) + len(verbatim_tail):]:
+                row_id = row.pop("_row_id", None)
+                if lease.watermark is None or (isinstance(row_id, int) and row_id <= lease.watermark):
+                    verbatim_tail.append(row)
+        return None
     durable_parent = durable_loader(lease.db, lease.sid)
     if not (isinstance(durable_parent, list) and len(durable_parent) > len(messages)):
         return None
@@ -4006,6 +4014,8 @@ def compress_context(
     # finishes or closes in its daemon worker. Otherwise four timed-out streams retain all four shared
     # compression-pool slots until the auxiliary stream's longer absolute ceiling expires. See #23975.
     _hard_cancel_event = getattr(agent, "_hard_interrupt_requested", None)
+    # Attempt-local copy: durable growth carried into the tail must not leak into the caller's retry input.
+    verbatim_tail = list(verbatim_tail) if verbatim_tail else None
     phase = _run_summary_phase(
         agent, messages, lease=lease, in_place=in_place, checkpoint_required=checkpoint_required,
         approx_tokens=approx_tokens, focus_topic=focus_topic, force=force, bypass_cooldown=bypass_cooldown,

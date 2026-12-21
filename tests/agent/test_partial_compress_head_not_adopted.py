@@ -111,3 +111,64 @@ def test_partial_head_rejoin_does_not_duplicate_tail(tmp_path: Path) -> None:
             "The verbatim tail must appear exactly once; summarizing it via durable-parent "
             f"adoption duplicates it (#71991). Got {_contents(rows)!r}"
         )
+
+
+def _resumed(db, session_id: str) -> list:
+    return [m.as_openai_message() for m in db.messages.read_resume_conversations(session_id).model]
+
+
+def test_partial_rotation_keeps_growth_once_after_cancel_and_retry(tmp_path: Path) -> None:
+    """A parent row added after the caller's snapshot survives a cancelled attempt and a retry, once."""
+    from agent.conversation_compression import CompressionCommitFence
+
+    db = storage_handle(tmp_path)
+    parent = "PARTIAL_RETRY"
+    full = _seed_six_message_session(db, parent)
+    head, tail = full[:2], full[2:]
+    agent = _build_agent_with_db(db, parent)
+    seed_messages(db, parent, {"role": "user", "content": "late question"})
+    fence = CompressionCommitFence()
+
+    def cancel_during_summary(rows, **_kw):
+        assert _contents(rows) == ["q1", "a1"]
+        assert fence.cancel_before_commit()
+        return agent.context_compressor.compress.return_value
+
+    agent.context_compressor.compress.side_effect = cancel_during_summary
+    agent._compress_context(head, "sys", force=True, verbatim_tail=tail, commit_fence=fence)
+    assert agent.session_id == parent
+    assert _contents(tail) == ["q2", "a2", "q3", "a3"], "a cancelled attempt leaked growth into the caller's tail"
+
+    seed_messages(db, parent, {"role": "assistant", "content": "late answer"})
+    agent.context_compressor.compress.side_effect = None
+    result, _ = agent._compress_context(head, "sys", force=True, verbatim_tail=tail)
+    assert agent.session_id != parent
+    assert _contents(agent.context_compressor.compress.call_args.args[0]) == ["q1", "a1"]
+    for rows in (conversation(db, agent.session_id), _resumed(db, agent.session_id), result):
+        text = "\n".join(c for c in _contents(rows) if isinstance(c, str))
+        assert text.count("late question") == 1
+        assert text.count("late answer") == 1
+        assert text.count("q3") == 1
+        assert text.endswith("q2\na2\nq3\na3\nlate question\nlate answer")
+
+
+def test_partial_rotation_does_not_duplicate_post_watermark_append(tmp_path: Path, monkeypatch) -> None:
+    """A row appended right after the lease watermark is captured is cloned by publication, not twice."""
+    import agent.conversation_compression as cc
+
+    db = storage_handle(tmp_path)
+    parent = "PARTIAL_WATERMARK"
+    full = _seed_six_message_session(db, parent)
+    agent = _build_agent_with_db(db, parent)
+    original = cc._active_watermark
+
+    def append_after_snapshot(store, session_db, session_id):
+        cutoff = original(store, session_db, session_id)
+        monkeypatch.setattr(cc, "_active_watermark", original)
+        seed_messages(db, parent, {"role": "user", "content": "concurrent turn"})
+        return cutoff
+
+    monkeypatch.setattr(cc, "_active_watermark", append_after_snapshot)
+    agent._compress_context(full[:2], "sys", force=True, verbatim_tail=full[2:])
+    assert agent.session_id != parent
+    assert _contents(conversation(db, agent.session_id)).count("concurrent turn") == 1

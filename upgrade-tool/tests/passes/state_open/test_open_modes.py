@@ -1,6 +1,7 @@
 """Modes, permission repairs and holds and the UID cursor at the writable open (S7R-01..S7R-05)."""
 
 import dataclasses
+import errno
 import os
 import sqlite3
 import stat
@@ -595,6 +596,71 @@ def test_cache_notice_only_where_the_release_can_replace_the_leaf(
         os.umask(old)
         cache.chmod(0o700)
         (tmp_path / "state.db").chmod(0o600)
+
+
+# S7R-03a. The destination probe serves only the notice: the release treats the cache read and
+# publication as best-effort (v0.23.2:hermes_state_schema.py:691-700,723-730), so an error
+# inspecting cache/schema_columns.json (EACCES, EIO, injected into exactly that lstat) leaves the
+# destination unproven: the migration still commits, without Q08, and the leaf is preserved.
+# Controls under the same harness: a directory at the leaf (no notice), a writable cache/ under
+# 0400 (one notice) and a missing cache/ under 0777 (no notice, the release's mkdir gives 000).
+PROBE_CASES = {
+    # name: (umask, cache/ exists, leaf kind, injected errno, notified)
+    "EACCES": (0o400, True, "file", errno.EACCES, False),
+    "EIO": (0o400, True, "file", errno.EIO, False),
+    "directory": (0o400, True, "dir", None, False),
+    "writable-0400": (0o400, True, None, None, True),
+    "missing-cache-0777": (0o777, False, None, None, False),
+}
+
+
+@posix
+@pytest.mark.parametrize("target", ("0.20.1", "0.21.3", "0.23.2", "1.0.2"))
+@pytest.mark.parametrize("case", list(PROBE_CASES))
+def test_cache_destination_probe_error_is_unproven_not_a_failure(
+    tmp_path: Path, target: str, case: str, monkeypatch
+) -> None:
+    mask, cache_exists, kind, fault, notified = PROBE_CASES[case]
+    cache = tmp_path / "cache"
+    leaf = tmp_path / CACHE
+    if cache_exists:
+        cache.mkdir(mode=0o700)
+    if kind == "dir":
+        leaf.mkdir(mode=0o700)
+    elif kind == "file":
+        leaf.write_bytes(b"{}")
+        leaf.chmod(0o600)
+    before = _leaf_state(leaf)
+    lstat, failed = Path.lstat, []
+
+    def faulty(path, *args, **kwargs):
+        if fault is not None and path == leaf:
+            failed.append(path)
+            raise OSError(fault, os.strerror(fault), str(path))
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", faulty)
+    old = os.umask(mask)
+    try:
+        move, machine = _current_umask_pair(target)
+        assert machine.umask == mask
+        expected = umask_notices(target, mask, fresh=True, cache="writable" if notified else None)
+        assert (CACHE_NOTICE in expected) is notified
+        assert _noticed(tmp_path, move) == ([False], expected)
+        assert (tmp_path / "state.db").is_file()
+        assert bool(failed) is (fault is not None)
+        if kind is not None:
+            assert _leaf_state(leaf) == before
+        assert _noticed(tmp_path, move) == ([True], [])
+        if kind is not None:
+            assert _leaf_state(leaf) == before
+    finally:
+        os.umask(old)
+        monkeypatch.undo()
+        if cache.is_dir():
+            cache.chmod(0o700)
+        if (tmp_path / "state.db").exists():
+            (tmp_path / "state.db").chmod(0o600)
 
 
 # S7R-05. The tags start an absent UID cursor at the implicit 0 and save it only after a processed

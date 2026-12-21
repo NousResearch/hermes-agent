@@ -497,9 +497,15 @@ def _cache_leaf_suppressed(home: HomeView, machine: Machine) -> bool:
 # tagged os.replace(tmp, cache_path) can replace what is at the leaf, from stored facts: rename(2)
 # of a file onto a directory fails (EISDIR) for every user, and in a sticky cache/ an unprivileged
 # process may not replace another user's entry in a directory it does not own (EPERM). A symlink
-# (whatever it points at) or any other entry is replaced itself, as is an absent leaf.
+# (whatever it points at) or any other entry is replaced itself, as is an absent leaf. The probe
+# serves only the notice: the release treats the cache as best-effort (v0.23.2
+# hermes_state_schema.py:691-700,723-730), so a leaf that cannot be inspected (EACCES, EIO, ...)
+# leaves the destination unproven: no notice, and never a failure of the open (S7R-03a).
 def _cache_leaf_replaceable(home: HomeView, machine: Machine, cache_owned: bool | None) -> bool:
-    entry = home.info(CACHE, follow_symlinks=False)
+    try:
+        entry = home.info(CACHE, follow_symlinks=False)
+    except OSError:
+        return False
     if entry is None:
         return True
     if entry.kind == "dir":

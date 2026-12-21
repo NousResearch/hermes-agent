@@ -46,6 +46,16 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         expected = prop_schema.get("type") or _union_branch_types(prop_schema, parameters)
         is_container = isinstance(value, (list, tuple))
 
+        # A blank string at a container position is "no value", not a string
+        # (#120269): some gateways spell "no arguments" as "". Repair it before
+        # any type-driven handling so a container position gets the empty
+        # container (not [""] for an array), and a position that accepts a plain
+        # string keeps the blank.
+        blank = _blank_string_container(value, prop_schema, parameters)
+        if blank is not None:
+            args[key] = blank
+            continue
+
         # Bare non-list value for an array schema. Strings go through
         # _coerce_value first so a JSON-encoded array is parsed and a nullable
         # "null" becomes None (not ["null"]). None itself is preserved: the tool's
@@ -137,6 +147,34 @@ def _schema_accepts_kind(
                for union_key in ("anyOf", "oneOf", "allOf"))
 
 
+def _blank_string_container(value: str, schema: Any, root_schema: Any = None):
+    """The empty container a blank string means at *schema*, or ``None`` to keep the value.
+
+    Some OpenAI-compatible gateways spell "no arguments" as an empty string
+    (#83937). The same convention reaches nested container arguments: a blank
+    string at a ``type: object`` position fails schema validation with
+    ``'' is not of type 'object'`` and the call is rejected before dispatch
+    (#120269). Repair it to the empty container there.
+
+    The repair is deliberately narrow. It applies only when the position
+    accepts exactly one container kind and does not accept a plain string —
+    otherwise ``""`` is itself a legal value and must survive.
+    """
+    if not isinstance(value, str) or value.strip():
+        return None
+    if root_schema is None:
+        root_schema = schema
+    if _schema_accepts_kind(schema, "string", root_schema):
+        return None
+    expects_array = _schema_accepts_kind(schema, "array", root_schema)
+    expects_object = _schema_accepts_kind(schema, "object", root_schema)
+    if expects_object and not expects_array:
+        return {}
+    if expects_array and not expects_object:
+        return []
+    return None
+
+
 def _normalize_json_strings_for_schema(
     value: Any,
     schema: Any,
@@ -160,6 +198,12 @@ def _normalize_json_strings_for_schema(
         trimmed = value.strip()
         expects_array = _schema_accepts_kind(schema, "array", root_schema)
         expects_object = _schema_accepts_kind(schema, "object", root_schema)
+        if not trimmed:
+            # A blank string at a container position is "no value", not a string
+            # (#120269): repair it to the empty container so it passes schema
+            # validation.
+            blank = _blank_string_container(value, schema, root_schema)
+            return value if blank is None else blank
         if not ((expects_array and trimmed.startswith("[")) or (expects_object and trimmed.startswith("{"))):
             return value
         try:

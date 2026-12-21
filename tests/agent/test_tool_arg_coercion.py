@@ -394,3 +394,78 @@ class TestCoerceToolArgsNested:
         args = {"todos": [_json.dumps({"id": "1", "content": "x", "status": "pending"})]}
         result = coerce_tool_args("todo_list", args)
         assert result["todos"][0] == {"id": "1", "content": "x", "status": "pending"}
+
+
+# ── Blank strings at container positions (#120269) ──────────────────────────
+
+
+class TestBlankStringContainerArgs:
+    """A blank string at a container position is "no value", not a string.
+
+    Some OpenAI-compatible gateways spell "no arguments" as an empty string
+    (#83937). The same convention reaches nested container arguments, where a
+    blank string at a ``type: object`` position fails schema validation with
+    ``'' is not of type 'object'`` and the call is rejected before dispatch.
+    """
+
+    def _mock_schema(self, properties):
+        return {
+            "name": "test_tool",
+            "description": "test",
+            "parameters": {"type": "object", "properties": properties},
+        }
+
+    def test_blank_string_object_arg_becomes_empty_object(self):
+        """A blank string at a ``type: object`` position coerces to ``{}``."""
+        schema = self._mock_schema({"parameters": {"type": "object", "properties": {}}})
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+            assert coerce_tool_args("test_tool", {"parameters": ""})["parameters"] == {}
+            # Whitespace-only carries no payload either.
+            assert coerce_tool_args("test_tool", {"parameters": "  "})["parameters"] == {}
+
+    def test_blank_string_object_arg_nested_in_container(self):
+        """The same repair applies to a blank string nested inside an object."""
+        schema = self._mock_schema({
+            "outer": {
+                "type": "object",
+                "properties": {"inner": {"type": "object", "properties": {}}},
+            }
+        })
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+            result = coerce_tool_args("test_tool", {"outer": {"inner": ""}})
+            assert result["outer"]["inner"] == {}
+
+    def test_blank_string_array_arg_becomes_empty_array(self):
+        """A blank string at a ``type: array`` position coerces to ``[]``."""
+        schema = self._mock_schema({"tags": {"type": "array", "items": {"type": "string"}}})
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+            assert coerce_tool_args("test_tool", {"tags": ""})["tags"] == []
+            assert coerce_tool_args("test_tool", {"tags": "  "})["tags"] == []
+
+    def test_non_blank_unparseable_string_is_unchanged(self):
+        """A non-blank string that will not parse keeps the original value."""
+        schema = self._mock_schema({
+            "parameters": {"type": "object", "properties": {}},
+            "tags": {"type": "array", "items": {"type": "string"}},
+        })
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+            assert coerce_tool_args("test_tool", {"parameters": "not json"})["parameters"] == "not json"
+            # A non-blank array position keeps its bare-value wrapping behavior.
+            assert coerce_tool_args("test_tool", {"tags": "hello"})["tags"] == ["hello"]
+
+    def test_populated_container_args_are_untouched(self):
+        """A populated JSON string still parses; a native container passes through."""
+        schema = self._mock_schema({"parameters": {"type": "object", "properties": {}}})
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+            assert coerce_tool_args("test_tool", {"parameters": '{"a": 1}'})["parameters"] == {"a": 1}
+            assert coerce_tool_args("test_tool", {"parameters": {"a": 1}})["parameters"] == {"a": 1}
+
+    def test_blank_string_kept_where_the_schema_accepts_a_string(self):
+        """A position that also accepts a plain string keeps the blank value."""
+        schema = self._mock_schema({
+            "name": {"type": ["object", "string"]},
+            "label": {"type": "string"},
+        })
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+            assert coerce_tool_args("test_tool", {"name": ""})["name"] == ""
+            assert coerce_tool_args("test_tool", {"label": ""})["label"] == ""

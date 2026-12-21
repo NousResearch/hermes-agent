@@ -348,11 +348,18 @@ describe('a fresh resume next to a request in flight', () => {
     )
 
     await expect(queued).rejects.toThrow('history read failed')
+    expect(sent).toBe(1) // the queued follow-up only, no extra request
+    const second = singleFlightSessionResume(
+      'stored-q',
+      async () => {
+        throw new Error('second retry failed')
+      },
+      { fresh: true }
+    )
     answerOriginal({ session_id: 'runtime-original' })
+    await expect(second).resolves.toEqual({ session_id: 'runtime-original' })
     await expect(fresh).resolves.toEqual({ session_id: 'runtime-original' })
     await expect(original).resolves.toEqual({ session_id: 'runtime-original' })
-    expect(sent).toBe(1) // the queued follow-up only, no extra request
-
     // Many sessions with a queued follow-up each: nothing accumulates.
     for (let i = 0; i < 50; i += 1) {
       await singleFlightSessionResume(`stored-${i}`, async () => ({ session_id: 'a' }))

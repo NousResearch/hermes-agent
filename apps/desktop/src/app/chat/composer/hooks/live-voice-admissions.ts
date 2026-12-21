@@ -31,9 +31,17 @@ export interface TurnWindow {
   through: null | TurnAnchor
 }
 
+/** Where a live request's admission lives: the session its submit went to (a fresh draft's is the
+ *  one the send created) and that session's owner route as the submit path resolved it once acked.
+ *  It travels with the request: its receipt reads, cancels and Retries all go this way. */
+export interface AdmissionRoute {
+  owner: SessionOwnerScope
+  sessionId: string
+}
+
 /** What a live delegation's submit came back with: refused (`false`), or the owner admission it got
- *  (null: accepted by a gateway whose ack names none). */
-export type LiveAdmission = false | { admissionId: null | string }
+ *  (null: accepted by a gateway whose ack names none) and, when known, the route it lives on. */
+export type LiveAdmission = false | { admissionId: null | string; route?: AdmissionRoute }
 
 /** Where `admission`'s turn stands among the session's observed `starts`. */
 export function admissionTurn(
@@ -152,100 +160,74 @@ export function watchTurnStarts(sessionId: string, starts: TurnStart[]): () => v
   })
 }
 
-/** Send under a fresh `submission_id` and resolve the owner admission it got (the receipt names the
- *  submission it was sent under); `false` when the send was refused. */
-export async function sendForAdmission(send: (submissionId: string) => Promise<boolean | void>): Promise<LiveAdmission> {
+/** Send under a fresh `submission_id` and resolve the owner admission it got (the ack names the
+ *  submission it was sent under and the session it went to); `false` when the send was refused. The
+ *  route is resolved once acked, by the resolver the submit path used (knownOwnerForSession): an
+ *  exact route learned during the submit wins over whatever was known before it. */
+export async function sendForAdmission(
+  send: (submissionId: string) => Promise<boolean | void>,
+  sessionAtSend?: null | string
+): Promise<LiveAdmission> {
   const submissionId = randomUuid()
   let admissionId: null | string = null
+  let ackedSession: string | undefined
 
-  const stop = observeCanonicalAdmissions((admission, _status, submission) => {
+  const stop = observeCanonicalAdmissions((admission, _status, submission, session) => {
     if (submission === submissionId) {
       admissionId = admission
+      ackedSession = session
     }
   })
 
   const accepted = await send(submissionId).finally(stop)
 
-  return accepted === true ? { admissionId } : false
+  if (accepted !== true) {
+    return false
+  }
+
+  const sessionId = ackedSession ?? sessionAtSend ?? null
+
+  return admissionId && sessionId
+    ? { admissionId, route: { owner: knownOwnerForSession(sessionId), sessionId } }
+    : { admissionId }
 }
 
-/** Where a live request's admission lives: the chat it was sent in and that chat's owner route as the
- *  send resolved it (a split tile's chat may be on another connection than the focused one). */
-interface AdmissionRoute {
-  owner: SessionOwnerScope
-  sessionId: string
-}
-
-/** A live call's owner-admission plumbing for chat `sessionId`: each request's send (`send`, which
- *  keeps the route its admission went out on), the turn starts the call records while it is up
- *  (`active`), and each request's receipt read (`prompt.receipt`) and cancel (`prompt.cancel`; a
- *  started admission is interrupted in the same call), both on that same route, retries included. */
+/** A live call's owner-admission plumbing for chat `sessionId`: each request's send (`send`), the
+ *  turn starts the call records while it is up (`active`), and each request's receipt read
+ *  (`prompt.receipt`) and cancel (`prompt.cancel`; a started admission is interrupted in the same
+ *  call), both on the route that request carries. No route (no gateway, a refused or unadmitted
+ *  send): no receipt read or cancel at all. */
 export function useLiveVoiceAdmissions(
   sessionId: null | string | undefined,
   requestGateway: GatewayRequester | undefined,
   active: boolean
 ) {
   const turnStartsRef = useRef<TurnStart[]>([])
-  const routesRef = useRef(new Map<string, AdmissionRoute>())
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- a log of turn starts the listener fills, not an atom mirror
   useEffect(() => {
     const starts: TurnStart[] = []
     turnStartsRef.current = starts
-    const routes = routesRef.current
-    const stop = active && sessionId ? watchTurnStarts(sessionId, starts) : undefined
 
-    // The call ended or moved to another chat: none of its requests is read or cancelled any more.
-    return () => {
-      stop?.()
-      routes.clear()
-    }
+    return active && sessionId ? watchTurnStarts(sessionId, starts) : undefined
   }, [active, sessionId])
 
-  const routeNow = (): AdmissionRoute | null => (sessionId ? { owner: knownOwnerForSession(sessionId), sessionId } : null)
+  const send = (deliver: (submissionId: string) => Promise<boolean | void>) => sendForAdmission(deliver, sessionId)
 
-  /** Send under a fresh `submission_id`; the admission it got keeps the route it was sent on. */
-  const send = async (deliver: (submissionId: string) => Promise<boolean | void>): Promise<LiveAdmission> => {
-    const route = routeNow()
-    const admitted = await sendForAdmission(deliver)
-
-    if (route && admitted && admitted.admissionId) {
-      routesRef.current.set(admitted.admissionId, route)
-    }
-
-    return admitted
-  }
-
-  const requestFor = (admissionId: string, method: 'prompt.cancel' | 'prompt.receipt') => {
-    const route = routesRef.current.get(admissionId) ?? routeNow()
-
-    return requestGateway && route
-      ? requestForSessionProfile<unknown>(
-          route.owner,
-          (rpc, params) => requestGateway(rpc, params),
-          method,
-          { admission_id: admissionId, session_id: route.sessionId }
-        )
+  const requestOn = (route: AdmissionRoute | undefined, admissionId: string, method: 'prompt.cancel' | 'prompt.receipt') =>
+    requestGateway && route
+      ? requestForSessionProfile<unknown>(route.owner, (rpc, params) => requestGateway(rpc, params), method, {
+          admission_id: admissionId,
+          session_id: route.sessionId
+        })
       : undefined
-  }
 
-  /** Retired: its route is released. A failed cancel keeps it, so a Retry goes the same way. */
-  const cancelAdmission = (admissionId: string) =>
-    requestFor(admissionId, 'prompt.cancel')?.then(result => {
-      routesRef.current.delete(admissionId)
+  const cancelAdmission = (admissionId: string, route?: AdmissionRoute) => requestOn(route, admissionId, 'prompt.cancel')
 
-      return result
-    })
-
-  /** The owner's receipt status of `admissionId`, null when it cannot be read. Settled (terminal or
-   *  unknown to the owner), its route is released; an unreadable receipt keeps it. */
-  const admissionStatus = async (admissionId: string): Promise<null | string> => {
-    const receipt = await (requestFor(admissionId, 'prompt.receipt') ?? Promise.resolve(null)).catch(() => null)
+  /** The owner's receipt status of `admissionId`, null when it cannot be read. */
+  const admissionStatus = async (admissionId: string, route?: AdmissionRoute): Promise<null | string> => {
+    const receipt = await (requestOn(route, admissionId, 'prompt.receipt') ?? Promise.resolve(null)).catch(() => null)
     const status = (receipt as null | { status?: unknown })?.status
-
-    if (status === 'terminal' || status === 'unknown') {
-      routesRef.current.delete(admissionId)
-    }
 
     return typeof status === 'string' ? status : null
   }

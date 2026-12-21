@@ -27,7 +27,7 @@ import { modeBound, modeLayout } from '@/store/interface-mode'
 
 import { trackArea } from './desktop-metrics'
 import { $paneStates, ensurePaneRegistered, setPaneOpen, setPaneWidthOverride } from './panes'
-import { $pinnedSessionIds } from './pinned-sessions'
+import { $pinnedSessionIds, withoutPinIntent } from './pinned-sessions'
 import { $showAllProfiles, setShowAllProfiles } from './profile'
 import type { PullRequestBucket } from './pull-requests'
 import type { SessionStatusBucket } from './session-dot-state'
@@ -1002,6 +1002,7 @@ export function setSidebarResizing(resizing: boolean) {
   $isSidebarResizing.set(resizing)
 }
 
+/** The user pins a chat: the pin is their intent, kept until the gateway acknowledges it. */
 export function pinSession(sessionId: string, index?: number) {
   const prev = $pinnedSessionIds.get()
 
@@ -1013,6 +1014,16 @@ export function unpinSession(sessionId: string) {
     $pinnedSessionIds,
     $pinnedSessionIds.get().filter(id => id !== sessionId)
   )
+}
+
+/** Pin `sessionId` here to match what the gateway already holds: no intent to send. */
+export function adoptPinnedSession(sessionId: string, index?: number) {
+  withoutPinIntent(() => pinSession(sessionId, index))
+}
+
+/** Unpin `sessionId` here to match the gateway, or because the chat is gone: no intent to send. */
+export function dropPinnedSession(sessionId: string) {
+  withoutPinIntent(() => unpinSession(sessionId))
 }
 
 // Apply a new pinned order from a drag. The dragged list only holds the pins

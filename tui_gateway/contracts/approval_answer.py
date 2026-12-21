@@ -26,7 +26,10 @@ def redacted(payload: dict) -> dict:
     prompt, which can carry a credential)."""
     from gateway.run import _redact_approval_command
     payload.update({k: _redact_approval_command(payload[k])
-                    for k in ("command", "description", "path", "host", "label", "risk") if k in payload})
+                    for k in ("command", "description", "path", "host", "label", "risk", "why") if k in payload})
+    if "effect" in payload:
+        from tools.connectors.effects import redact_effect
+        payload["effect"] = redact_effect(payload["effect"])
     if isinstance(payload.get("jobs"), list):
         payload["jobs"] = [{**job, **{k: _redact_approval_command(str(job.get(k) or "")) for k in ("name", "summary")}}
                            for job in payload["jobs"] if isinstance(job, dict)]

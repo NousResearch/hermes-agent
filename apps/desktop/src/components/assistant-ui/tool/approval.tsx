@@ -15,6 +15,7 @@ import {
   useState
 } from 'react'
 
+import { agentSettingsFullHref } from '@/app/agent-settings/settings-routes'
 import { useSessionView } from '@/app/chat/session-view'
 import { SCAFFOLD_LABEL_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
 import { Button } from '@/components/ui/button'
@@ -43,6 +44,7 @@ import { notifyError } from '@/store/notifications'
 import {
   accessTarget,
   answerApproval,
+  type ApprovalEffect,
   type ApprovalJob,
   type ApprovalRequest,
   clearApprovalRequest,
@@ -55,6 +57,10 @@ import {
   sessionApprovalRequests,
   sessionApprovalStackSize
 } from '@/store/prompts'
+import { requestRoute } from '@/store/recovery-requests'
+import { isSessionOwnerRoute } from '@/store/session-request-router'
+import { knownOwnerForSession } from '@/store/session-states'
+import { usePortalShell } from '@/store/shell-variant'
 import {
   $scheduleSelections,
   clearScheduleSelection,
@@ -65,6 +71,7 @@ import { $showToolActivity } from '@/store/tool-activity'
 import { setToolDisclosureOpen } from '@/store/tool-view'
 
 import { isApprovalActivity } from './approval-activity'
+import { ApprovalRunsOn } from './approval-runs-on'
 import { DeviceConsentStack } from './device-consent'
 import { toolEntryDisclosureId } from './fallback-model/targets'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
@@ -308,6 +315,53 @@ function ApprovalTargetLines({ request }: { request: ApprovalRequest }) {
         </p>
       )}
     </div>
+  )
+}
+
+/** What a connector call will do: who receives it, as whom, whether it can be undone and what
+ *  Hermes did not read. Every value comes from the backend's reading of the call's arguments. */
+function ApprovalEffectLines({ effect }: { effect?: ApprovalEffect }) {
+  const { t } = useI18n()
+  const copy = t.assistant.approval.effect
+
+  if (!effect) {
+    return null
+  }
+
+  const who = effect.recipients.length > 0 ? effect.recipients.join(', ') : copy.recipientsUnread
+
+  const target =
+    effect.action === 'draft' ? copy.draftFor : effect.action === 'delete' ? copy.deletesIn : copy.sendsTo
+
+  const undo =
+    effect.reversible === true ? copy.undoable : effect.reversible === false ? copy.notUndoable : copy.undoUnknown
+
+  return (
+    <dl
+      className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 px-2.5 pb-2 text-xs leading-relaxed"
+      data-effect-action={effect.action}
+      data-slot="tool-approval-effect"
+    >
+      <dt className="text-(--ui-text-secondary)">{target}</dt>
+      <dd className="m-0 min-w-0 [overflow-wrap:anywhere] text-(--ui-text-primary)" style={NAME_STYLE}>
+        {who}
+      </dd>
+      <dt className="text-(--ui-text-secondary)">{copy.actsAs}</dt>
+      <dd className="m-0 min-w-0 [overflow-wrap:anywhere] text-(--ui-text-primary)" style={NAME_STYLE}>
+        {effect.account ?? copy.accountUnknown}
+      </dd>
+      {effect.unreadable.length > 0 && (
+        <>
+          <dt className="text-(--ui-text-secondary)">{copy.unread}</dt>
+          <dd className="m-0 min-w-0 [overflow-wrap:anywhere] text-(--ui-text-primary)" style={NAME_STYLE}>
+            {effect.unreadable.join(', ')}
+          </dd>
+        </>
+      )}
+      <dd className="col-span-2 m-0 text-(--ui-text-secondary)">
+        {effect.action === 'draft' ? `${copy.draftNotSent} ${undo}` : undo}
+      </dd>
+    </dl>
   )
 }
 
@@ -572,6 +626,41 @@ function DenyReasonForm({
   )
 }
 
+// Which policy asked, with saved rules (`backtick` spans) shown as code and a link to Safety settings.
+const ApprovalWhyLine: FC<{ label: string; request: ApprovalRequest }> = ({ label, request }) => {
+  const { why } = request
+  const portal = usePortalShell()
+  const owner = knownOwnerForSession(request.sessionId)
+  // Only the agent settings page honors an explicit machine and profile. Never
+  // send a restored prompt to whichever settings editor happened to be open.
+  const href =
+    portal && isSessionOwnerRoute(owner)
+      ? agentSettingsFullHref(
+          { connectionId: owner.connectionId, profile: owner.targetProfile || owner.profile },
+          'safety'
+        )
+      : null
+
+  return why ? (
+    <p className="m-0 px-2.5 pb-1 text-xs leading-relaxed text-(--ui-text-secondary)" data-slot="tool-approval-why">
+      {why.split('`').map((part, index) =>
+        index % 2 ? (
+          <code className="font-mono text-[0.95em] text-(--ui-text-primary)" key={index}>
+            {part}
+          </code>
+        ) : (
+          part
+        )
+      )}{' '}
+      {href && (
+        <Button onClick={() => requestRoute(href)} size="inline" variant="link">
+          {label}
+        </Button>
+      )}
+    </p>
+  ) : null
+}
+
 type ApprovalCopy = ReturnType<typeof useI18n>['t']['assistant']['approval']
 
 // A plugin `approve` rule escalates through the same gate with a synthetic display target
@@ -748,6 +837,7 @@ const TurnApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, sta
           </span>
         )}
       </div>
+      {kind === 'command' && <ApprovalRunsOn boundary={request.boundary} runsOn={request.runsOn} />}
       {view.body.length > 0 &&
         (view.code ? (
           <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 font-mono text-xs leading-relaxed text-(--ui-text-primary)">
@@ -762,6 +852,8 @@ const TurnApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, sta
           </p>
         ))}
       {jobs && <ScheduleJobChecklist busy={busy} jobs={jobs} kept={kept} onToggle={toggleJob} />}
+      <ApprovalWhyLine label={copy.openSafetySettings} request={request} />
+      <ApprovalEffectLines effect={request.effect} />
       <div className="flex items-center justify-end gap-1.5 px-2 pb-2 pt-1" data-slot="tool-approval-actions">
         <Button data-approval-deny="" disabled={busy} onClick={() => void respond('deny')} size="sm" variant="text">
           {submitting === 'deny' ? <Loader2 className="size-3 animate-spin" /> : view.deny}

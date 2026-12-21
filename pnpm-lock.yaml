@@ -341,6 +341,9 @@ importers:
       react-arborist:
         specifier: 3.16.0
         version: 3.16.0(@types/node@22.20.7)(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      react-colorful:
+        specifier: 5.9.0
+        version: 5.9.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       react-dnd-html5-backend:
         specifier: 14.1.0
         version: 14.1.0

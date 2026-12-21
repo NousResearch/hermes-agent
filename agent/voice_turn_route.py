@@ -168,8 +168,9 @@ def spoken_steer_row(agent: Any, steer_text: str) -> dict[str, Any]:
     """The mid-turn steer row for the text the steer buffer just handed over (``_drain_pending_steer``):
     spoken parts are framed in ``api_content``; the row is flagged a voice aside when all of it was spoken."""
     from agent.interrupt_control import last_drained_steer_parts
+    from agent.message_metadata import tag_turn_row
     from agent.prompt_builder import format_steer_marker, steer_user_row
-    row = steer_user_row(steer_text)
+    row = tag_turn_row(steer_user_row(steer_text))
     parts = last_drained_steer_parts(agent, steer_text)
     if any(mode for _, mode in parts):
         row["api_content"] = format_steer_marker(framed_steer_text(parts)).lstrip()
@@ -305,6 +306,7 @@ def _capture(agent: Any) -> dict[str, Any]:
     from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
     return {
         "snapshot": _build_primary_runtime_snapshot(agent, agent.api_mode),
+        "cached_system_prompt": getattr(agent, "_cached_system_prompt", None),
         **{name: getattr(agent, name, None) for name in _EXTRA_FIELDS},
     }
 
@@ -384,6 +386,8 @@ class _SessionRuntimeView:
                ("model", "provider", "requested_provider", "base_url", "api_mode") if name in snapshot}
         if "anthropic_base_url" in snapshot:
             own["_anthropic_base_url"] = snapshot["anthropic_base_url"]
+        if state.get("cached_system_prompt") is not None:
+            own["_cached_system_prompt"] = state["cached_system_prompt"]
         own["reasoning_config"] = state.get("reasoning_config")
         self.__dict__.update(_agent=agent, _own=own)
 

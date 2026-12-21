@@ -1,0 +1,22 @@
+name: solscope
+title: SolScope
+repo: https://github.com/adityajoshi18vk-art/solscope
+sha: b6aa0a2f641a97cf2a173fac74234f4c154fb8a8
+version: "0.1.0"
+description: "Read-only Solana developer debugging tools for RPC health checks, transaction failure analysis, account inspection and non-broadcast transaction simulation. No private keys, signing or transaction broadcasting. Disclosure — Sends health queries, account addresses, transaction signatures and complete serialized transactions for simulation over HTTPS to api.devnet.solana.com by default or your SOLSCOPE_RPC_URL endpoint. The plugin does not sign or broadcast transactions."
+maintainer: adityajoshi18vk-art
+tier: community
+category: tools
+requires_hermes: ">=1.0.5"
+docs_url: https://github.com/adityajoshi18vk-art/solscope#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - solana_check_rpc
+    - solana_analyze_transaction
+    - solana_get_account_info
+    - solana_simulate_transaction
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

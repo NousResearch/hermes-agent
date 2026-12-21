@@ -594,6 +594,18 @@ describe('creating a routine', () => {
     expect(within(created).queryByText(/^First run/)).toBeNull()
   })
 
+  it('shows the model, missed runs, run limit and remember options without a fold', async () => {
+    renderPage()
+    const created = await openNewRoutine()
+
+    fireEvent.click(within(created).getByRole('radio', { name: new RegExp(copy.blank) }))
+
+    expect(within(created).getByText(copy.model)).toBeTruthy()
+    expect(within(created).getByText(copy.runLimit)).toBeTruthy()
+    expect(within(created).getByText(copy.rememberLastRun)).toBeTruthy()
+    expect(created.querySelector('details')).toBeNull()
+  })
+
   it('offers Create only once the new routine has a start', async () => {
     renderPage()
     const created = await openNewRoutine()

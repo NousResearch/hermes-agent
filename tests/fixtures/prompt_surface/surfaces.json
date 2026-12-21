@@ -3,9 +3,9 @@
     "prompt_tokens": {
       "context": 134,
       "stable": 2060,
-      "volatile": 1268
+      "volatile": 1246
     },
-    "tool_tokens": 9443,
+    "tool_tokens": 10322,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -35,9 +35,9 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1449,
-      "volatile": 1268
+      "volatile": 1246
     },
-    "tool_tokens": 9443,
+    "tool_tokens": 10322,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -67,9 +67,9 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1871,
-      "volatile": 1266
+      "volatile": 1245
     },
-    "tool_tokens": 9443,
+    "tool_tokens": 10322,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -99,9 +99,9 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 2644,
-      "volatile": 1264
+      "volatile": 1243
     },
-    "tool_tokens": 9523,
+    "tool_tokens": 10402,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -131,9 +131,9 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1449,
-      "volatile": 1268
+      "volatile": 1246
     },
-    "tool_tokens": 9443,
+    "tool_tokens": 10322,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -165,7 +165,7 @@
       "stable": 1018,
       "volatile": 1247
     },
-    "tool_tokens": 9443,
+    "tool_tokens": 10322,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -194,10 +194,10 @@
   "desktop.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1777,
-      "volatile": 1269
+      "stable": 1756,
+      "volatile": 1247
     },
-    "tool_tokens": 10099,
+    "tool_tokens": 10978,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -228,9 +228,9 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1469,
-      "volatile": 1269
+      "volatile": 1247
     },
-    "tool_tokens": 9443,
+    "tool_tokens": 10322,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -260,9 +260,9 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1555,
-      "volatile": 1269
+      "volatile": 1248
     },
-    "tool_tokens": 9443,
+    "tool_tokens": 10322,
     "tools": [
       "browser_cdp",
       "browser_dialog",

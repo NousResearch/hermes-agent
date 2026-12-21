@@ -46,6 +46,18 @@ def test_timeout_invalid_values_degrade_to_default():
         assert parse_idle_timeout_seconds(bad) == DEFAULT_IDLE_TIMEOUT_MINUTES * 60.0
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [float("nan"), float("inf"), float("-inf"), "nan", "inf", 1e307, 10**400, -(10**400)],
+    ids=["nan", "inf", "-inf", "nan-str", "inf-str", "1e307", "int-1e400", "int-neg-1e400"],
+)
+def test_timeout_nonfinite_values_degrade_to_default(bad):
+    # NaN/inf (or finite minutes overflowing when scaled to seconds) would make the idle
+    # comparison never true, silently disabling suspend instead of using the default.
+    # YAML parses a 400-digit integer to a Python int, whose float() raises OverflowError.
+    assert parse_idle_timeout_seconds(bad) == DEFAULT_IDLE_TIMEOUT_MINUTES * 60.0
+
+
 # ── messaging_is_relay_only_or_absent (F6/D1) ────────────────────────────────
 
 

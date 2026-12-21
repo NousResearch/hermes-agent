@@ -142,6 +142,24 @@ describe('the settled row mark', () => {
     expect(idleMark(container).childElementCount).toBe(0)
   })
 
+  it('selects a compressed chat through a previous tip only on its own connection', () => {
+    const row = makeCwdSession('/www/app', {
+      _lineage_ids: ['root', 'previous', 'current'],
+      _lineage_root_id: 'root',
+      connection_id: 'local',
+      id: 'current',
+      profile: 'default',
+      title: 'Current chat'
+    })
+    const other = { ...row, connection_id: 'other', id: 'other-tip', title: 'Other machine' }
+    $sessions.set([row, other])
+    const { container } = mount([row, other], 'previous')
+    const selected = container.querySelectorAll('.portal-session-row[aria-current="page"]')
+
+    expect(selected).toHaveLength(1)
+    expect(selected[0].textContent).toContain('Current chat')
+  })
+
   it('colors a row whose color was picked under its durable lineage id', () => {
     // The row menu writes `sessionPinId(row)`, which is the lineage ROOT once
     // auto-compression has rotated the live id. The paint must resolve through

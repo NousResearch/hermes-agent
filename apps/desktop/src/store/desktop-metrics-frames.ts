@@ -328,6 +328,11 @@ export class DesktopFrameMetrics {
       readKey(this.consent) === '1' ? value : null
   }
 
+  /** The immutable local permit, not the mutable name of the active profile. */
+  connectionPermit(): string | false {
+    return this.consent && this.isCurrent() && readKey(this.consent) === '1' ? this.consent : false
+  }
+
   isCurrent(): boolean {
     return !this.closing && !this.stopped && (this.initializing || this.settlement() !== null)
   }
@@ -828,6 +833,9 @@ export class DesktopFrameMetrics {
     captured = DesktopFrameMetrics.capture(stateKey)
   ): Promise<DesktopFrameRevocation> {
     DesktopFrameMetrics.pendingRevocations.add(captured.consent)
+    // Revoke only this immutable permit immediately, before another window can
+    // refill a purged connection record while the frame lock is busy.
+    writeKey(captured.consent, null)
 
     try {
       return await metricsPhase(() => {

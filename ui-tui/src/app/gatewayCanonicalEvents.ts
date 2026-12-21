@@ -156,7 +156,8 @@ export function openCanonicalApproval(
       kind: shared.approval_kind ?? undefined,
       requestId: shared.prompt_id,
       sharedControl,
-      smartDenied: shared.smart_denied === true
+      smartDenied: shared.smart_denied === true,
+      why: typeof shared.why === 'string' && shared.why ? shared.why : undefined
     }
   })
   setStatus('approval needed')

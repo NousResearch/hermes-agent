@@ -627,14 +627,21 @@ _HOST_CWD_FALLBACK_MOUNTS = ("/host-cwd", "/host-cwd-2", "/host-cwd-3")
 _REUSE_CANDIDATE_LIMIT = 5
 
 
-def _split_volume_spec(spec: str) -> tuple[str, str] | None:
-    """``host:container[:mode]`` → ``(host, container)``. Drive-letter hosts keep their colon."""
+def _volume_spec_parts(spec: str) -> tuple[str, str, str] | None:
+    """``host:container[:mode]`` → ``(host, container, mode)`` (mode ``""`` when absent).
+    Drive-letter hosts keep their colon."""
     if not isinstance(spec, str):
         return None
     match = _VOLUME_SPEC_RE.match(spec.strip())
     if not match:
         return None
-    return match.group("host"), match.group("container")
+    return match.group("host"), match.group("container"), match.group("mode") or ""
+
+
+def _split_volume_spec(spec: str) -> tuple[str, str] | None:
+    """``host:container[:mode]`` → ``(host, container)``. Drive-letter hosts keep their colon."""
+    parts = _volume_spec_parts(spec)
+    return parts[:2] if parts else None
 
 
 def _container_mount_taken(volume_args: list[str], mount: str) -> bool:

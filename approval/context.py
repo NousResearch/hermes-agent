@@ -218,6 +218,15 @@ def prompt_authority(requester_id: str | None = None, requester_name: str | None
             "approvers": ["*"] if approvers is None else approvers}
 
 
+def exec_prompt_authority() -> dict:
+    """:func:`prompt_authority` for a dangerous-command approval raised now, with the exec-only
+    ``approvals.approvers_only`` policy pinned in, so a later config reload never changes who answers."""
+    authority = prompt_authority()
+    if _get_approval_config().get("approvers_only") is True:
+        authority["approvers_only"] = True
+    return authority
+
+
 def _get_session_platform() -> str:
     """Return the current gateway platform from contextvars/env fallback."""
     return _session_env("HERMES_SESSION_PLATFORM")
@@ -388,15 +397,16 @@ def _get_approval_config() -> dict:
         return FailedConfigRead(error=e)
 
 
-# A ``deny`` mapping key in the usual YAML spellings (block, flow, quoted), comments included: a parse
-# failure leaves only the raw text, and a false hit costs a block until the file is fixed. Escaped
-# double-quoted keys (``"d\x65ny"``) and an explicit ``? deny`` key followed by a comment are missed.
-_DENY_KEY_RE = re.compile(r"""(?<![\w-])["']?deny["']?\s*:""")
+# A ``deny`` (``approvals.deny``) or ``tools`` (``approvals.tools``) mapping key in the usual YAML spellings
+# (block, flow, quoted), comments included: a parse failure leaves only the raw text, and a false hit costs a
+# block until the file is fixed. Escaped double-quoted keys (``"d\x65ny"``) and an explicit ``? deny`` key
+# followed by a comment are missed.
+_DENY_KEY_RE = re.compile(r"""(?<![\w-])["']?(?:deny|tools)["']?\s*:""")
 
 
 def _deny_rules_unverifiable(config) -> bool:
-    """True when *config* (one loader result) cannot vouch for the operator's ``approvals.deny``
-    rules: the loader served defaults for a config.yaml it could not read or parse (no
+    """True when *config* (one loader result) cannot vouch for the operator's ``approvals.deny`` /
+    ``approvals.tools`` rules: the loader served defaults for a config.yaml it could not read or parse (no
     last-known-good) whose text may declare rules. Those rules are documented as never bypassable,
     so a lost list must not read as an empty one. A file that cannot declare rules stays usable;
     one that cannot be read at all (EACCES, EIO), or a non-file backend, cannot be ruled out."""

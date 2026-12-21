@@ -71,5 +71,30 @@ export const esApproval: Partial<ApprovalCopy> = {
     undo: 'Deshacer',
     undone: 'Eliminada',
     undoFailed: 'No se pudo eliminar'
+  },
+  runsOn: {
+    device: 'Se ejecuta en tu computadora',
+    deviceHint: 'A través de esta app, fuera de la máquina o el sandbox del agente. Aprueba solo lo que quieras que se haga en esta computadora.',
+    ssh: 'Se ejecuta en el host SSH del agente',
+    docker: 'Se ejecuta en el contenedor Docker del agente',
+    sandbox: 'Se ejecuta en el sandbox en la nube del agente',
+    other: name => `Se ejecuta en el entorno ${name} del agente`,
+    agentHint: 'Los archivos montados pueden verse afectados.'
+  },
+  boundary: {
+    hostLabel: 'Dónde',
+    toolHost: 'El host de herramientas del agente',
+    device: 'Tu ordenador',
+    availabilityLabel: 'Disponible',
+    availability: { verified: 'Verificado ahora', configured: 'Configurado, aún sin comprobar', unavailable: 'No disponible', unknown: 'Desconocido' },
+    unavailableNotice: 'No disponible ahora. Este comando no se ejecutará y Hermes no lo ejecutará en otro sitio.',
+    filesLabel: 'Archivos',
+    files: { host: 'Toda esa máquina', device: 'Todo tu ordenador', unknown: 'No informado' },
+    filesNone: 'Ninguna carpeta montada',
+    filesMore: count => `+${count} más`,
+    hostAccess: 'acceso al host activado',
+    networkLabel: 'Red',
+    network: { unrestricted: 'Sin límite de sandbox', on: 'Activada', off: 'Desactivada', unknown: 'No informado' },
+    source: { verified: 'verificado', configured: 'configurado', unknown: 'desconocido' }
   }
 }

@@ -19,6 +19,7 @@ export interface SessionInfo extends SessionLiveInfo {
   execution_epoch?: string
   execution_generation?: number
   execution_state?: string
+  queue_held?: boolean | null
   install_warning?: string
   pending_submissions?: Array<{
     admission_id: string
@@ -61,6 +62,8 @@ export interface CanonicalApprovalPrompt extends CanonicalSharedPrompt {
   /** A batched schedule card's jobs; the answer's `include` names the ones kept (absent = all). */
   jobs?: ApprovalJob[]
   smart_denied?: boolean
+  /** Which policy asked and what the chat's and profile's saved choices already cover. */
+  why?: string
 }
 
 export interface CanonicalClarifyPrompt extends CanonicalSharedPrompt {

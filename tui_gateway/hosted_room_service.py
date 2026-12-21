@@ -1098,6 +1098,8 @@ class HostedRoomService:
         # turn its gateway has not confirmed stopped holds it until confirmed or Discarded.
         if require_acknowledged and (pending or unconfirmed):
             raise self._stop_pending_refusal(room_id, unconfirmed) or RoomStopPendingError(
+                f"{task_member_id(unconfirmed[0])}'s turn is still stopping; press Stop again, "
+                "then delete." if unconfirmed else
                 "Group chat work is still stopping; retry deletion after Stop completes.")
         self.runtime.wakeup()
         return len(tasks) - len(unconfirmed)

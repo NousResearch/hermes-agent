@@ -49,3 +49,18 @@ def test_a_same_title_goal_set_again_is_another_round(hermes_home):
     with pytest.raises(ValueError, match="Goal changed"):
         manager.edit("Ship it twice", expected_title="Ship it", expected_created_at=opened)
     assert manager.add_subgoal("now", expected_title="Ship it", expected_created_at=opened + 1) == "now"
+
+
+def test_the_session_control_contract_admits_the_goal_round_and_still_names_unknown_keys():
+    """Both gateways admit ``session.control`` params through this contract (TUI ``validate_params``
+    at dispatch, canonical ``check_params_accepted`` after the handler)."""
+    from tui_gateway.contracts.registry import METHODS, check_params_accepted, validate_params
+
+    contract = METHODS["session.control"]
+    for action in ("goal.edit", "subgoal.add"):
+        params = {"session_id": "s", "action": action,
+                  "args": {"text": "x", "expected_title": "Ship it", "expected_created_at": 1.5}}
+        assert validate_params(contract, params) == (params, None)
+        check_params_accepted(contract, params)  # strict in tests: raises on a contract narrower than the wire
+    bogus = {"session_id": "s", "action": "subgoal.add", "args": {"text": "x", "expected_created_by": 1}}
+    assert "args.expected_created_by" in validate_params(contract, bogus)[1]

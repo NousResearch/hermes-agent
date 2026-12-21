@@ -1,3 +1,4 @@
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 
@@ -245,17 +246,35 @@ function saveBlocker({ linkOpen, live, read, runtimeId }: Readiness, round: Goal
   return isSameGoalRound(read.goal, round) ? null : ctrl.goalChangedReopen
 }
 
-/** A bare `invalid_params` (no detail) is how a gateway predating a round guard (`expected_title` on
- *  `subgoal.add`, `expected_created_at` on either) refuses the key before touching the goal; a
- *  replaced goal on a current gateway always carries a detail. */
-function refusedUnknownParam(error: unknown): boolean {
-  if (!(error instanceof Error) || error.cause) {
+type GuardField = 'expected_created_at' | 'expected_title'
+
+/**
+ * True only when a gateway predating the guard *field* refused exactly that key before touching the
+ * goal: the TUI gateway's admission (`registry.py::validate_params`, 4000 naming `args.<field>`), the
+ * canonical dispatcher's contract check (`invalid_params` whose `fields` are exactly that key), or
+ * the main-era canonical handler that refused `expected_title` on `subgoal.add` with a bare
+ * `invalid_params` (no fields, no detail). Anything else (a replaced goal carries a detail) is final.
+ */
+function refusedGuardField(error: unknown, field: GuardField): boolean {
+  if (!(error instanceof JsonRpcGatewayError)) {
     return false
   }
 
-  const reason = (error as { data?: { reason?: unknown } }).data?.reason
+  const data = (error.data ?? {}) as { detail?: unknown; fields?: unknown; reason?: unknown }
 
-  return reason === 'invalid_params' || error.message === 'invalid_params'
+  if (error.code === 4000) {
+    return error.message.includes(`invalid params for session.control: args.${field}:`)
+  }
+
+  if (data.reason !== 'invalid_params' || data.detail) {
+    return false
+  }
+
+  if (Array.isArray(data.fields)) {
+    return data.fields.length === 1 && data.fields[0] === `args.${field}`
+  }
+
+  return field === 'expected_title' && error.message === 'invalid_params'
 }
 
 interface Commit {
@@ -268,19 +287,23 @@ interface Commit {
   text: string
 }
 
-/** The guards to send, strongest first; each next one is only for a gateway that refused the last. */
-function guardLadder(c: Commit): SessionControlActionArgs[] {
+/** The guards to send, strongest first. A weaker form is sent only after a refusal of exactly the
+ *  key it drops (`drops`), so nothing is ever sent twice for an ambiguous error. */
+function guardLadder(c: Commit): { args: SessionControlActionArgs; drops?: GuardField }[] {
   const { createdAt, title } = c.round
-  const ladder: SessionControlActionArgs[] = []
+  const ladder: { args: SessionControlActionArgs; drops?: GuardField }[] = []
 
   if (createdAt !== null) {
-    ladder.push({ expected_created_at: createdAt, expected_title: title, text: c.text })
+    ladder.push({ args: { expected_created_at: createdAt, expected_title: title, text: c.text } })
   }
 
-  ladder.push({ expected_title: title, text: c.text })
+  ladder.push({
+    args: { expected_title: title, text: c.text },
+    drops: createdAt !== null ? 'expected_created_at' : undefined
+  })
 
   if (c.action === 'subgoal.add') {
-    ladder.push({ text: c.text })
+    ladder.push({ args: { text: c.text }, drops: 'expected_title' })
   }
 
   return ladder
@@ -308,7 +331,7 @@ async function commitGoalDialog(runtimeId: string, owner: () => null | string, o
   }
 
   const [first, ...weaker] = guardLadder(c)
-  let args = first
+  let args = first.args
 
   for (;;) {
     await validate()
@@ -320,11 +343,11 @@ async function commitGoalDialog(runtimeId: string, owner: () => null | string, o
     } catch (error) {
       const next = weaker.shift()
 
-      if (!next || !refusedUnknownParam(error)) {
+      if (!next?.drops || !refusedGuardField(error, next.drops)) {
         throw error
       }
 
-      args = next
+      args = next.args
     }
   }
 

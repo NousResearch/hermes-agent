@@ -417,11 +417,19 @@ class TestManagerOnlyMutations:
                                 args={**stale, "text": "Ship it again"})
         assert load_goal(key).subgoals == [] and load_goal(key).goal == "Ship it"
 
+        # Through real dispatch (contract admission included), not only the handler table.
+        def wire(action, args):
+            frame = {"jsonrpc": "2.0", "id": 7, "method": "session.control",
+                     "params": {"session_id": sid, "action": action, "args": args}}
+            return server.dispatch(frame)
+
         same = {"text": "now", "expected_title": "Ship it", "expected_created_at": created}
-        assert "error" not in _call(server, "session.control", session_id=sid, action="subgoal.add", args=same)
+        assert "error" not in wire("subgoal.add", same)
+        assert "error" not in wire("goal.edit", {**same, "text": "Ship it"})
+        assert wire("subgoal.add", {**same, "expected_created_by": 1})["error"]["code"] == 4000
         older = {"text": "older client", "expected_title": "Ship it"}
         assert "error" not in _call(server, "session.control", session_id=sid, action="subgoal.add", args=older)
-        assert load_goal(key).subgoals == ["now", "older client"]
+        assert load_goal(key).subgoals == ["now", "older client"] and load_goal(key).created_at == created
 
     def test_subgoal_requires_a_goal_and_valid_arguments_without_dispatch(self, server, session, monkeypatch):
         sid, key, _ = session

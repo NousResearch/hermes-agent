@@ -34,6 +34,8 @@ vi.mock('@/store/goals', async importOriginal => {
   }
 })
 
+import { JsonRpcGatewayError } from '@hermes/shared'
+
 import { useRouteResume } from '@/app/session/hooks/use-route-resume'
 import { I18nProvider } from '@/i18n'
 import { clearQueuedPrompts, getQueuedPrompts } from '@/store/composer-queue'
@@ -64,6 +66,18 @@ import { $sessionStates } from '@/store/session-states'
 import { $todosBySession } from '@/store/todos'
 
 import { ComposerStatusStack } from './index'
+
+// What older gateways answer for a guard key they predate (see goal-dialogs.tsx::refusedGuardField).
+const tuiUnknownKey = (field: string) =>
+  new JsonRpcGatewayError(`invalid params for session.control: args.${field}: Extra inputs are not permitted`, {
+    code: 4000
+  })
+
+const canonicalUnknownKeys = (...fields: string[]) =>
+  new JsonRpcGatewayError('invalid_params', { code: 4001, data: { fields, reason: 'invalid_params' } })
+
+const canonicalBareRefusal = () =>
+  new JsonRpcGatewayError('invalid_params', { code: 4001, data: { reason: 'invalid_params' } })
 
 class ResizeObserverStub {
   observe() {}
@@ -1043,8 +1057,8 @@ describe('ComposerStatusStack session-control UI', () => {
     const reads = mockReadFresh.mock.calls.length
     mockRunSessionControlAction.mockReset()
     mockRunSessionControlAction
-      .mockRejectedValueOnce(new Error('invalid_params'))
-      .mockRejectedValueOnce(new Error('invalid_params'))
+      .mockRejectedValueOnce(tuiUnknownKey('expected_created_at'))
+      .mockRejectedValueOnce(canonicalBareRefusal())
       .mockResolvedValueOnce({ type: 'exec' })
     fireEvent.click(add())
     await waitFor(() =>
@@ -1062,7 +1076,7 @@ describe('ComposerStatusStack session-control UI', () => {
     fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'Tests updated' } })
     await waitFor(() => expect(add().disabled).toBe(false))
     mockRunSessionControlAction.mockReset()
-    mockRunSessionControlAction.mockRejectedValueOnce(new Error('invalid_params'))
+    mockRunSessionControlAction.mockRejectedValueOnce(canonicalUnknownKeys('args.expected_created_at'))
     mockReadFresh
       .mockResolvedValueOnce(sampleSnapshot({ goal: sampleGoal({ created_at: 100, title }) }))
       .mockResolvedValueOnce(sampleSnapshot({ goal: sampleGoal({ created_at: 300, title }) }))
@@ -1079,11 +1093,20 @@ describe('ComposerStatusStack session-control UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Ship it better' } })
     await waitFor(() => expect(saveButton().disabled).toBe(false))
-    mockRunSessionControlAction
-      .mockRejectedValueOnce(new Error('invalid_params'))
-      .mockRejectedValueOnce(new Error('invalid_params'))
+    // An ambiguous refusal (more than the guard key named) is final: nothing is sent again.
+    mockRunSessionControlAction.mockRejectedValueOnce(canonicalUnknownKeys('args.expected_created_at', 'args.text'))
     fireEvent.click(saveButton())
     expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(mockRunSessionControlAction).toHaveBeenCalledTimes(1)
+
+    // A gateway that refuses exactly expected_created_at gets the edit once more, still title-guarded;
+    // a further refusal is final (goal.edit never goes out unguarded).
+    mockRunSessionControlAction.mockReset()
+    mockRunSessionControlAction
+      .mockRejectedValueOnce(canonicalUnknownKeys('args.expected_created_at'))
+      .mockRejectedValueOnce(canonicalBareRefusal())
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(mockRunSessionControlAction).toHaveBeenCalledTimes(2))
     expect(mockRunSessionControlAction.mock.calls).toEqual([
       ['rt-1', 'goal.edit', { expected_created_at: 100, expected_title: title, text: 'Ship it better' }],
       ['rt-1', 'goal.edit', { expected_title: title, text: 'Ship it better' }]

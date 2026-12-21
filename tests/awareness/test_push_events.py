@@ -797,6 +797,65 @@ def test_a_watch_request_whose_process_died_is_withdrawn_by_the_retry_job(portal
     assert portal.fake.watched == set() and not push.outstanding() and _job(TICK_RUNNER) is None
 
 
+def test_a_queued_watch_request_keeps_its_intent_when_the_one_before_it_is_refused(portal, monkeypatch):
+    """Two watch requests for one connection: the first is answered 404 while the second waits its
+    turn, then the second's process dies with its PUT out. The first's answer never erases the
+    second's saved intent, so the user's later stop still ends the Portal watch."""
+    import threading
+    from contextlib import contextmanager
+
+    from awareness.pipeline import TICK_RUNNER, _job, run_tick_job
+
+    account = WatchAccount.parse("gmail/work@conn_1")
+    portal.fake.enabled = False
+    start_watching(account)  # consent and jobs; push off for now: nothing held
+    portal.fake.enabled = True
+    real_put, real_owner = push._put_watch, push._portal_owner
+    puts: list[str] = []
+    second_waits, first_done = threading.Event(), threading.Event()
+
+    def put(acct):
+        puts.append(threading.current_thread().name)
+        if len(puts) == 1:  # the first request: push still off at the gateway
+            portal.fake.enabled = False
+            try:
+                return real_put(acct)
+            finally:
+                portal.fake.enabled = True
+        portal.fake.watched.add(acct.connection_id)  # the second reaches the Portal, then its process dies
+        raise SystemExit("killed")
+
+    @contextmanager
+    def ordered_owner(connection_id):
+        name = threading.current_thread().name
+        if name == "first":
+            assert second_waits.wait(5)  # the second request is queued behind this one
+        elif name == "second":
+            second_waits.set()
+            assert first_done.wait(5)
+        try:
+            with real_owner(connection_id):
+                yield
+        finally:
+            if name == "first":
+                first_done.set()
+
+    monkeypatch.setattr(push, "_put_watch", put)
+    monkeypatch.setattr(push, "_portal_owner", ordered_owner)
+    racers = [threading.Thread(target=push.mirror_watch, args=(account, True), name=n) for n in ("first", "second")]
+    for racer in racers:
+        racer.start()
+    for racer in racers:
+        racer.join(20)
+    monkeypatch.setattr(push, "_put_watch", real_put)
+    monkeypatch.setattr(push, "_portal_owner", real_owner)
+    assert puts == ["first", "second"] and portal.fake.watched == {"conn_1"}
+    stop_watching(WatchAccount.parse("gmail/work"))  # the user's stop, in a later process
+    if push.outstanding():
+        assert _job(TICK_RUNNER) is not None and run_tick_job(_job(TICK_RUNNER), "") == (True, "")
+    assert portal.fake.watched == set() and not push.outstanding()
+
+
 def test_an_app_turned_off_while_a_calendar_event_is_read_drops_its_buffered_push_items(portal, monkeypatch):
     """Shaping the page can take a while (a Calendar delivery reads its event): eligibility is read again
     at the actual commit, so Slack turned off meanwhile keeps none of its already-shaped items."""

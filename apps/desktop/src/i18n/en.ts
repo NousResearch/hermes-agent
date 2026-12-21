@@ -1565,6 +1565,7 @@ export const en: Translations = {
       connectedTo: (baseUrl, version) => `Connected to ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: 'Remote gateway reachable',
       signedOutTitle: 'Signed out',
+      signOutUnconfirmed: 'Signed out locally. Remote sign-out was not confirmed.',
       signedOutMessage: 'Cleared the remote gateway session.',
       failedLoad: 'Gateway settings failed to load',
       signInFailed: 'Sign-in failed',

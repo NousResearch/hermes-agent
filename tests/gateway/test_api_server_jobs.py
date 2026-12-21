@@ -140,6 +140,20 @@ class TestCreateJob:
                 assert call_kwargs["origin"]["user_agent"] == "cron-client"
 
     @pytest.mark.asyncio
+    async def test_create_rejects_an_option_it_does_not_take(self, adapter):
+        """POST /api/jobs with a field the route ignores (a typo, or ``provider``) is a 400 naming
+        it, not a job created without the option the caller asked for."""
+        app = _create_app(adapter)
+        mock_create = MagicMock(return_value=SAMPLE_JOB)
+        async with TestClient(TestServer(app)) as cli:
+            with patch(f"{_MOD}._CRON_AVAILABLE", True), patch(f"{_MOD}._cron_create", mock_create):
+                resp = await cli.post("/api/jobs", json={
+                    "name": "j", "schedule": "*/5 * * * *", "prompt": "p", "delivr": "telegram"})
+                assert resp.status == 400
+                assert (await resp.json())["unknown_fields"] == ["delivr"]
+                mock_create.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_a_job_created_through_the_dashboard_peer_route_names_its_creator(self, adapter):
         """The dashboard's /api/peer route signs a peer pass holder's calls with the Portal user it
         verified, so a job they create stays attributable after their pass expires."""
@@ -250,10 +264,10 @@ class TestUpdateJob:
 
     @pytest.mark.asyncio
     async def test_update_job_rejects_unknown_fields(self, adapter):
-        """PATCH /api/jobs/{id} — only allowed fields pass through."""
+        """PATCH /api/jobs/{id} — a key the route does not take is a 400 naming it, and nothing
+        is written: dropping it and answering 200 left the job on its old value."""
         app = _create_app(adapter)
-        updated_job = {**SAMPLE_JOB, "name": "new-name"}
-        mock_update = MagicMock(return_value=updated_job)
+        mock_update = MagicMock(return_value=SAMPLE_JOB)
         async with TestClient(TestServer(app)) as cli:
             with patch(
                 f"{_MOD}._CRON_AVAILABLE", True
@@ -264,16 +278,15 @@ class TestUpdateJob:
                     f"/api/jobs/{VALID_JOB_ID}",
                     json={
                         "name": "new-name",
-                        "evil_field": "malicious",
+                        "promt": "typo",
                         "__proto__": "hack",
                     },
                 )
-                assert resp.status == 200
-                call_args = mock_update.call_args
-                sanitized = call_args[0][1]
-                assert "name" in sanitized
-                assert "evil_field" not in sanitized
-                assert "__proto__" not in sanitized
+                assert resp.status == 400
+                data = await resp.json()
+                assert data["unknown_fields"] == ["__proto__", "promt"]
+                assert "promt" in data["error"]
+                mock_update.assert_not_called()
 
 
     @pytest.mark.asyncio

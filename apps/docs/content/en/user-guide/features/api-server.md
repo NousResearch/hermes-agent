@@ -688,7 +688,7 @@ List all scheduled jobs.
 
 ### POST /api/jobs
 
-Create a new scheduled job. Body accepts the same shape as `hermes cron` — prompt, schedule, skills, provider override, delivery target.
+Create a new scheduled job. Body fields: `name`, `schedule`, `prompt` (required), plus optional `deliver`, `skills`, `repeat`, `paused`, `paused_reason` and `timezone`. Any other field is rejected with HTTP 400 naming it (`unknown_fields`), so a misspelled option never creates a job without it.
 
 ### GET /api/jobs/\{job_id\}
 
@@ -696,7 +696,7 @@ Fetch a single job's definition and last-run state.
 
 ### PATCH /api/jobs/\{job_id\}
 
-Update fields on an existing job (prompt, schedule, etc.). Partial updates are merged.
+Update fields on an existing job. Partial updates are merged. Accepted fields: `name`, `schedule`, `prompt`, `deliver`, `skills`, `skill`, `repeat`, `enabled` and `timezone`. Any other field (a typo such as `promt`) rejects the whole request with HTTP 400 naming it, and the job is left unchanged.
 
 ### DELETE /api/jobs/\{job_id\}
 

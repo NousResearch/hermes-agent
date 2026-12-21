@@ -18,7 +18,7 @@ import re
 from typing import Any
 
 from agent.voice_turn_route import voice_instructions
-from session_rules.turns import SPOKEN_CONVERSATION_OPEN
+from session_rules.turns import SPOKEN_CONVERSATION_CLOSE, SPOKEN_CONVERSATION_OPEN, VOICE_NOTE_OPEN
 from utils.env import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -92,7 +92,7 @@ LIVE_PERSONA = (
 # Per-turn note prepended to the MODEL INPUT (never the byte-stable system prompt) when a turn
 # arrives from a live voice layer. Same seam as the HUD note.
 VOICE_LIVE_TURN_NOTE = (
-    "[Note: this message is a delegation from a live spoken conversation. The text is a voice "
+    f"{VOICE_NOTE_OPEN} The text is a voice "
     "transcript (it may contain mis-hearings, hesitations and later corrections; use the latest "
     "intent). Your reply will be spoken aloud: answer in plain conversational sentences, start with "
     "the answer itself, keep it short (a few sentences unless the user asked for detail), no "
@@ -110,7 +110,7 @@ def voice_live_turn_note(context: str = "") -> str:
     context = context.strip()
     if not context:
         return VOICE_LIVE_TURN_NOTE
-    return f"{VOICE_LIVE_TURN_NOTE}{SPOKEN_CONVERSATION_OPEN}{context}]"
+    return f"{VOICE_LIVE_TURN_NOTE}{SPOKEN_CONVERSATION_OPEN}{context}{SPOKEN_CONVERSATION_CLOSE}"
 
 
 # The hand-off tools, vendor-neutral: (name, description, {argument: description}).

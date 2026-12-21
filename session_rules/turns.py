@@ -814,31 +814,45 @@ def split_user_originated_turn(message: Any) -> tuple[Optional[dict[str, Any]], 
     return handoff, candidate
 
 
-# Opens the spoken exchange in a live-voice delegation's note (speech/voice/live_policy.py).
+# A live-voice delegation's note (speech/voice/live_policy.py): it starts with VOICE_NOTE_OPEN, and
+# its spoken exchange sits between SPOKEN_CONVERSATION_OPEN and SPOKEN_CONVERSATION_CLOSE.
+VOICE_NOTE_OPEN = "[Note: this message is a delegation from a live spoken conversation."
 SPOKEN_CONVERSATION_OPEN = "\n[Recent spoken conversation, newest last:\n"
+SPOKEN_CONVERSATION_CLOSE = "\n(end of spoken conversation)]"
 
 
-def voice_live_transcript(api_content: Any) -> str:
-    """The spoken exchange a delegation's ``api_content`` note carries (``""`` without one)."""
-    if not isinstance(api_content, str) or "]" + SPOKEN_CONVERSATION_OPEN not in api_content:
+def voice_live_transcript(content: Any, api_content: Any) -> str:
+    """The spoken exchange a user row's voice note carries (``""`` without one). Only the injected
+    text around the row's own ``content`` is read, so typed words can never pose as a note."""
+    if not isinstance(content, str) or not isinstance(api_content, str):
         return ""
-    rest = api_content.partition("]" + SPOKEN_CONVERSATION_OPEN)[2]
-    # Its ``]`` ends the request when the note is last; otherwise a later note follows a blank line.
-    return (rest[:-1] if rest.endswith("]") else rest.partition("]\n\n")[0]).strip()
+    # Managed turns append the notes; an older gateway prepends them to the live prompt.
+    if api_content.startswith(content):
+        injected = api_content[len(content):]
+    else:
+        cut = api_content.rfind("\n\n" + content)
+        injected = api_content[:cut] + api_content[cut + 2 + len(content):] if cut >= 0 else ""
+    _, found, note = injected.partition(VOICE_NOTE_OPEN)
+    _, found_open, rest = note.partition("]" + SPOKEN_CONVERSATION_OPEN) if found else ("", "", "")
+    if SPOKEN_CONVERSATION_CLOSE in rest:
+        return rest.partition(SPOKEN_CONVERSATION_CLOSE)[0].strip()
+    # Rows stored before the close marker existed: every later note starts on "[" after a blank line.
+    return (rest.partition("]\n\n[")[0] if "]\n\n[" in rest else rest.rstrip().removesuffix("]")).strip() if found_open else ""
 
 
 def user_row_content(msg: Mapping[str, Any], text: Any = None, *, quoted_lines: Optional[set[str]] = None) -> Any:
     """A row's ``content`` (or ``text``) plus what a GPT-Live delegation said aloud before it, which
     lives only in the user row's ``api_content`` note (#160155). With ``quoted_lines`` (the verbatim
-    block): only the user's own spoken lines not already quoted, since delegation windows overlap."""
+    block): only the user's own spoken lines not already quoted, since delegation windows overlap.
+    The block's closing ``]`` sits on its own line, so each transcript line stays exact."""
     text = msg.get("content") if text is None else text
     if msg.get("role") != "user" or not isinstance(text, str):
         return text
-    spoken = voice_live_transcript(msg.get("api_content")).splitlines()
+    spoken = voice_live_transcript(msg.get("content"), msg.get("api_content")).splitlines()
     if quoted_lines is not None:
         spoken = [line for line in spoken if line.startswith("User:") and line not in quoted_lines]
     head = "[Spoken in the live voice call before this message (transcript, newest last):\n"
-    return f"{text}\n{head}" + "\n".join(spoken) + "]" if spoken else text
+    return f"{text}\n{head}" + "\n".join(spoken) + "\n]" if spoken else text
 
 
 def user_originated_turn_view(message: Any) -> Optional[dict[str, Any]]:

@@ -104,6 +104,20 @@ class TestLogicalLineStreaming:
         assert len(content) == 1, "unbreakable run was hard-wrapped"
 
 
+    def test_model_call_end_keeps_the_unfinished_line_on_the_spinner(self, cli_stub):
+        """A short reply stays visible from its first token until its line prints: the model
+        call's end (thinking stop) must not blank it in between."""
+        cli, emitted = cli_stub
+        cli._stream_delta("@@@@")
+        cli._on_thinking("")
+        assert cli._spinner_text == "… @@@@"
+        cli._flush_stream()
+        assert cli._spinner_text == "" and "@@@@" in _strip_ansi("\n".join(emitted))
+        # With no reply text on it, a thinking stop still clears the spinner.
+        cli._on_thinking("(¬‿¬) pondering...")
+        cli._on_thinking("")
+        assert cli._spinner_text == ""
+
     def test_first_token_reaches_the_spinner_at_once(self, cli_stub):
         """The first words show while the line is still short, painted past the repaint throttle."""
         cli, _emitted = cli_stub

@@ -467,7 +467,6 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
         if call_may_have_side_effects and final is not exc and _lost_in_flight(final, rejection):
             # A recovery's retry of a write went out and its answer was lost: like a session expiry on a
             # write, the outcome is unknown, and it is not sent a third time.
-            _models._bump_server_error(server_name)
             return tool_error(_RETRY_OUTCOME_UNCERTAIN_MSG.format(s=server_name),
                               outcome_uncertain=True, server=server_name)
         # The final attempt's recorded status rides as data, whatever body shape the server sent (an

@@ -230,10 +230,13 @@ def test_a_write_whose_recovery_retry_loses_its_answer_is_uncertain(monkeypatch,
 
     async def _third():
         sent.append("third")
+    strikes: list[str] = []
     _wire_tool_call(monkeypatch, [_auth_401, _retry, _third], write=write)
+    monkeypatch.setattr(mcp_models, "_bump_server_error", strikes.append)
     payload = json.loads(handlers._make_tool_handler("quota", "search", 5.0)({}))
     assert {k: payload.get(k) for k in expected} == expected
     assert sent == ["retry"] and "error" in payload
+    assert strikes == ["quota"]
 
 
 def test_a_write_lost_on_its_first_attempt_keeps_the_ordinary_failure(monkeypatch, run_inline) -> None:

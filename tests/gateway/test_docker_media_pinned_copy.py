@@ -251,3 +251,42 @@ def test_api_server_inlines_the_approved_image(workspace, monkeypatch, tmp_path)
     inlined = api_server._resolve_media_to_data_urls("MEDIA:/workspace/out/chart.png")
     assert base64.b64encode(b"not-for-delivery").decode() not in inlined
     assert inlined == "MEDIA:/workspace/out/chart.png"
+
+
+def _cron_standalone_send(platform, media_path):
+    import cron.scheduler_delivery as sd
+    fields = {name: None for name in sd._TargetDelivery.__dataclass_fields__}
+    fields.update(job={"id": "job"}, platform=platform, platform_name=platform.value, chat_id="c",
+                  pconfig=PlatformConfig(enabled=True, token="t"))
+    return sd._standalone_send(sd._TargetDelivery(**fields), "done", [(media_path, False)])
+
+
+def test_attachment_gone_before_pinning_is_reported_by_the_standalone_lane(standalone_uploads):
+    approved = _approved()
+    Path(approved).unlink()
+    result, err = _cron_standalone_send(Platform.TELEGRAM, approved)
+    assert err is None and standalone_uploads == []
+    assert result["warnings"] == ["1 attachment(s) changed after validation and were not sent"]
+
+
+def test_photon_standalone_sends_the_pinned_copy_under_a_strict_allowlist(workspace, monkeypatch):
+    from types import SimpleNamespace
+    from gateway import media_policy
+    from gateway.outbound import send as outbound
+    from plugins.platforms.photon import adapter as photon
+    approved = _approved()
+    monkeypatch.setattr(media_policy, "media_delivery_allow_dirs", lambda: str(Path(approved).parent))
+    monkeypatch.setattr(media_policy, "media_delivery_strict", lambda: True)
+    monkeypatch.setattr(media_policy, "media_delivery_trust_recent", lambda: False)
+    monkeypatch.setattr(outbound, "_plugin_standalone_sender", lambda _name: (photon._standalone_send, None))
+    monkeypatch.setattr(photon, "_get_scoped_secret", lambda name, *_a: "12345" if "SIDECAR" in name else "")
+    posted = []
+
+    async def post(_client, url, *, json, **_kw):
+        posted.append((url.rsplit("/", 1)[-1], Path(json["path"]).read_text() if "path" in json else None))
+        return SimpleNamespace(status_code=200, json=lambda: {"ok": True, "messageId": "m"})
+    monkeypatch.setattr(photon.httpx.AsyncClient, "post", post)
+
+    result, err = _cron_standalone_send(Platform("photon"), approved)
+    assert (err, result["success"]) == (None, True)
+    assert ("send-attachment", "workspace-copy") in posted

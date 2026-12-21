@@ -683,8 +683,12 @@ async def _send_pinned_to_platform(platform, pconfig, chat_id, message, *, media
     resolved it (the container can relink its mounts until the upload opens the file); the copies
     last until the send returns."""
     async with contextlib.AsyncExitStack() as cleanup:
-        media_files, _ = await stage_docker_media(media_files, [], cleanup)
-        return await _send_to_platform(platform, pconfig, chat_id, message, media_files=media_files, **kwargs)
+        pinned, _ = await stage_docker_media(media_files, [], cleanup)
+        result = await _send_to_platform(platform, pconfig, chat_id, message, media_files=pinned, **kwargs)
+    if len(pinned) < len(media_files) and isinstance(result, dict) and result.get("success"):
+        result["warnings"] = [*result.get("warnings", []), f"{len(media_files) - len(pinned)} attachment(s) "
+                              "changed after validation and were not sent"]
+    return result
 
 
 async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None, media_files=None,

@@ -457,6 +457,8 @@ export function chunkForCommentary(text: string, limit = APPEND_CHAR_LIMIT): str
 /** Seed history for a new Live session from the chat transcript (text turns only):
  *  the newest turns that fit the budget. A turn too long for what is left is
  *  skipped, not the end of the seed, so older turns still fill the rest. */
+export const HISTORY_GAP_NOTE = '[a longer turn after this one is left out]'
+
 export function toLiveHistory(
   turns: Array<{ role: 'assistant' | 'user'; text: string }>,
   maxMessages = 24,
@@ -464,18 +466,29 @@ export function toLiveHistory(
 ): LiveHistoryMessage[] {
   const out: LiveHistoryMessage[] = []
   let budget = maxChars
+  // A turn too long for the remaining budget is skipped so older turns still fit; the
+  // older turn kept next says so, so the voice never reads the two as consecutive.
+  let skipped = false
 
   for (const turn of [...turns].reverse()) {
-    const text = turn.text.replace(/\s+/g, ' ').trim().slice(0, 1_200)
+    const clipped = turn.text.replace(/\s+/g, ' ').trim().slice(0, 1_200)
 
     if (out.length >= maxMessages) {
       break
     }
 
-    if (!text || text.length > budget) {
+    if (!clipped) {
       continue
     }
 
+    const text = skipped ? `${clipped} ${HISTORY_GAP_NOTE}` : clipped
+
+    if (text.length > budget) {
+      skipped = out.length > 0
+      continue
+    }
+
+    skipped = false
     budget -= text.length
     out.unshift({
       content: [{ text, type: turn.role === 'assistant' ? 'output_text' : 'input_text' }],

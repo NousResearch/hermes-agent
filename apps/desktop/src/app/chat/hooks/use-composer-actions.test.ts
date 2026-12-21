@@ -26,6 +26,8 @@ import {
   useComposerActions
 } from './use-composer-actions'
 
+afterEach(clearNotifications)
+
 // A Finder/Explorer drop carries a native File handle; an in-app drag (project
 // tree, gutter line ref) is path-only. The split decides whether a drop becomes
 // an inline @file: ref (in-app, workspace-relative, gateway-resolvable) or goes
@@ -498,6 +500,41 @@ describe('useComposerActions audio and video clips', () => {
 
     expect(inAppRefs).toEqual([])
     expect(osDrops).toEqual([song, movie])
+  })
+
+  it('saves a pathless Desktop clip with its media extension and never writes a late chip into another draft', async () => {
+    const bytes = new Uint8Array([1, 2, 3])
+    const file = new File([bytes], 'clipboard', { type: 'video/mp4' })
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer })
+    const saveImageBuffer = vi.fn(async () => '/cache/clipboard_abcd12.mp4')
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { saveImageBuffer } })
+    const add = vi.fn<(attachment: ComposerAttachment) => void>()
+    const { result } = renderHook(() =>
+      useComposerActions({
+        activeSessionId: 'a',
+        currentCwd: '',
+        requestGateway: vi.fn(),
+        scope: { add, remove: vi.fn(() => null), target: 'main', update: vi.fn(() => true), updateIfCurrent: vi.fn(() => true) }
+      })
+    )
+
+    await act(async () => {
+      await result.current.attachDroppedItems([{ file, path: '' }])
+    })
+    expect(saveImageBuffer).toHaveBeenCalledWith(bytes, '.mp4', file.name)
+    expect(add).toHaveBeenCalledWith(expect.objectContaining({ kind: 'video', label: 'clipboard.mp4', path: '/cache/clipboard_abcd12.mp4' }))
+
+    let current = true
+    saveImageBuffer.mockImplementationOnce(async () => {
+      current = false
+
+      return '/cache/late.mp4'
+    })
+    await act(async () => {
+      await result.current.attachDroppedItems([{ file, path: '' }, osDrop('/late.mp3')], () => current)
+    })
+    expect(saveImageBuffer).toHaveBeenCalledTimes(2)
+    expect(add).toHaveBeenCalledTimes(1)
   })
 
   it('turns a dropped audio file and video into clip chips, not file references', async () => {
@@ -1097,7 +1134,7 @@ describe('useComposerActions pickContextPaths', () => {
     $composerAttachments.set([])
     takeSessionDraft('chat-a')
     $connection.set(null)
-    clearNotifications()
+
     Reflect.deleteProperty(window, 'hermesDesktop')
     vi.unstubAllGlobals()
     vi.restoreAllMocks()

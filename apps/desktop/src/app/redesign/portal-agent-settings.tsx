@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { qualifiedAgentLabel } from '@/lib/machine-label'
 import { defaultAgentDisplayName } from '@/store/profile'
 import { $selectedStoredSessionId } from '@/store/session'
 
@@ -42,7 +43,7 @@ export function useConversationAgent(paneId: string) {
 
   return {
     chat,
-    label: agent ? `${agent.gateway} // ${agent.label}` : fallbackLabel,
+    label: agent ? qualifiedAgentLabel(agent.label, agent.gateway, ' // ') : fallbackLabel,
     open,
     sessionId
   }

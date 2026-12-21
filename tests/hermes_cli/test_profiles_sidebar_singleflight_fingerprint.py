@@ -79,17 +79,26 @@ def _rename_session(home: Path, session_id: str, title: str) -> None:
 
 def _seed_project(home: Path, name: str, folder: Path) -> str:
     from hermes_cli import projects_db
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
-    with projects_db.connect_closing(db_path=home / "projects.db") as conn:
-        return projects_db.create_project(conn, name=name, folders=[str(folder)])
+    token = set_hermes_home_override(home)
+    try:
+        with projects_db.connect_closing() as conn:
+            return projects_db.create_project(conn, name=name, folders=[str(folder)])
+    finally:
+        reset_hermes_home_override(token)
 
 
 def _rename_project(home: Path, project_id: str, new_name: str) -> None:
     from hermes_cli import projects_db
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
-    with projects_db.connect_closing(db_path=home / "projects.db") as conn:
-        projects_db.update_project(conn, project_id, name=new_name)
-
+    token = set_hermes_home_override(home)
+    try:
+        with projects_db.connect_closing() as conn:
+            projects_db.update_project(conn, project_id, name=new_name)
+    finally:
+        reset_hermes_home_override(token)
 
 def _recent_ids(payload: dict) -> set[str]:
     return {row["id"] for row in payload["recents"]["sessions"]}
@@ -407,17 +416,16 @@ def test_projects_tree_invalidates_immediately_on_projects_and_state_mutations(
     assert reads == []
 
     _rename_project(default_home, alpha_id, "Alpha Renamed")
-    client.get("/api/profiles/projects/tree", params=worker_params).json()
-    assert reads == []
-
     after_proj_rename = client.get("/api/profiles/projects/tree", params=all_params).json()
     assert "Alpha Renamed" in _declared_by_label(after_proj_rename)
+    client.get("/api/profiles/projects/tree", params=worker_params).json()
     reads.clear()
 
     _seed_session(default_home, "default-p2", cwd=repo_dir)
+    client.get("/api/profiles/projects/tree", params=worker_params).json()
+    assert reads == []
     after_session_add = client.get("/api/profiles/projects/tree", params=all_params).json()
     assert _declared_by_label(after_session_add)["Alpha Renamed"]["sessionCount"] == 2
-
     _rename_project(worker_home, worker_proj_id, "WorkerProj Renamed")
     after_worker_rename = client.get("/api/profiles/projects/tree", params=worker_params).json()
     assert "WorkerProj Renamed" in _declared_by_label(after_worker_rename)

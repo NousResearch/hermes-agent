@@ -16,7 +16,8 @@ import logging
 import threading
 from typing import Any, Callable, Optional
 
-from agent.native_compaction import _is_compaction_item, native_compaction_context_management
+from agent.native_compaction import native_compaction_context_management
+from session_rules.checkpoints import is_compaction_item, is_usable_checkpoint
 
 logger = logging.getLogger(__name__)
 
@@ -34,10 +35,8 @@ def _checkpoint_payloads(messages: list[dict[str, Any]]) -> set[str]:
         if not isinstance(items, list):
             continue
         for item in items:
-            if _is_compaction_item(item):
-                enc = item.get("encrypted_content")
-                if isinstance(enc, str) and enc.strip():
-                    payloads.add(enc)
+            if is_usable_checkpoint(item):
+                payloads.add(item["encrypted_content"])
     return payloads
 
 
@@ -99,12 +98,7 @@ def _extract_compaction_items(
     raw_items = getattr(normalized_msg, "codex_reasoning_items", None)
     if not isinstance(raw_items, list):
         return []
-    return [
-        item for item in raw_items
-        if _is_compaction_item(item)
-        and isinstance(item.get("encrypted_content"), str)
-        and bool(item["encrypted_content"].strip())
-    ]
+    return [item for item in raw_items if is_usable_checkpoint(item)]
 
 
 def _build_compacted_messages(
@@ -123,7 +117,7 @@ def _build_compacted_messages(
         existing = compacted[carrier_idx].get("codex_reasoning_items")
         kept_non_cp = [
             item for item in (existing if isinstance(existing, list) else [])
-            if not _is_compaction_item(item)
+            if not is_compaction_item(item)
         ]
         compacted[carrier_idx]["codex_reasoning_items"] = list(compaction_items) + kept_non_cp
     else:

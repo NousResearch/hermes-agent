@@ -97,7 +97,8 @@ export function agentSettingsPage(params: URLSearchParams): AgentPageRoute {
 function sectionRoute(params: URLSearchParams, section: AgentSettingsSection): AgentPageRoute {
   const tab = params.get('tab') ?? ''
   const deepLink = ['page', 'field', 'aux'].some(key => params.get(key))
-  const legacyAgentTab = tab.startsWith('agent:')
+  // `tab=keys` is the full Tools editor's legacy link, never the Tools collection sheet.
+  const legacyAgentTab = tab.startsWith('agent:') || tab === 'keys'
   const choice = CHOICE_SECTIONS[section]
 
   // The sheets' "More settings" escape hatch: the same section link with `full=1` (or `view=full`)
@@ -112,7 +113,7 @@ function sectionRoute(params: URLSearchParams, section: AgentSettingsSection): A
 
   const collection = COLLECTION_SECTIONS[section]
 
-  if (collection && !deepLink) {
+  if (collection && !deepLink && !legacyAgentTab) {
     return { kind: 'collection', collection }
   }
 

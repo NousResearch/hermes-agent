@@ -3,6 +3,7 @@ Vercel AI Gateway, Nous Portal) and vendors documenting it read it; strict schem
 Mistral, Cerebras, Fireworks direct) 400/422 on the field and never receive it (#70233).
 The Portal "replay budget" behind #118182 does not reproduce; it is back on the list."""
 
+import pytest
 from openai import OpenAI
 
 from agent.auxiliary_wire import prepare_chat_messages
@@ -23,6 +24,47 @@ def test_auxiliary_wire_drops_reasoning_details_only_for_non_replaying_routes():
     with OpenAI(api_key="k", base_url="https://openrouter.ai/api/v1") as client:
         kwargs = prepare_chat_messages(client, {"model": "m", "messages": _HISTORY})
     assert any("reasoning_details" in m for m in kwargs["messages"])
+
+
+def test_auxiliary_retry_uses_the_attempt_provider_for_both_signatures():
+    from agent.auxiliary_client import _LadderStep, _PreparedAuxRequest, _ladder_step_call, _relay_sync_completion
+    from agent.reasoning_carriers import CARRIER_TYPE
+
+    signature = {"google": {"thought_signature": "SIG"}}
+    record = {"type": CARRIER_TYPE, "extra_content": signature}
+    call = {"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}, "extra_content": signature}
+    row = {"role": "assistant", "content": "ok", "reasoning_details": [record], "tool_calls": [call]}
+    request = {"model": "alias", "messages": [row]}
+    with OpenAI(api_key="k", base_url="https://proxy.example/v1") as client:
+        for provider, expected in (("custom", None), ("vertex", signature)):
+            req = _PreparedAuxRequest(client, "alias", request, "auto", provider, "alias", None, None, None, 10, {}, "")
+            _, args, route = _ladder_step_call(_LadderStep("call", (client, request)), req, {}, {})
+            wire = _relay_sync_completion(*args, **route, create=lambda body: body)["messages"][0]
+            assert wire.get("extra_content") == expected
+            assert wire["tool_calls"][0].get("extra_content") == expected
+            assert "reasoning_details" not in wire
+
+
+@pytest.mark.parametrize("provider, block_type", [("vertex", "image_url"), ("minimax", "image")])
+def test_auto_retry_replays_on_the_rebuilt_client_provider(monkeypatch, provider, block_type):
+    from agent import auxiliary_client as aux
+
+    signature = {"google": {"thought_signature": "SIG"}}
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,QQ=="}}
+    history = [{"role": "assistant", "content": "ok", "extra_content": signature}, {"role": "user", "content": [image]}]
+    with OpenAI(api_key="k", base_url="https://proxy.example/v1") as client:
+        monkeypatch.setattr(client, "_hermes_aux_effective_provider", provider, raising=False)
+        monkeypatch.setattr(aux, "_get_cached_client", lambda *a, **k: (client, "alias"))
+        monkeypatch.setattr(aux, "_create_with_progress", lambda client, request, *a, **k: request)
+        monkeypatch.setattr(aux, "_validate_llm_response", lambda response, task: response)
+        wire = aux._retry_same_provider_sync(
+            resolved_provider="auto", resolved_api_mode=None, task=None, resolved_model="alias",
+            resolved_base_url=None, resolved_api_key=None, main_runtime=None, final_model="alias",
+            messages=history, temperature=None, max_tokens=None, tools=None, effective_timeout=10,
+            effective_extra_body={}, reasoning_config=None,
+        )
+    assert wire["messages"][0].get("extra_content") == (signature if provider == "vertex" else None)
+    assert wire["messages"][1]["content"][0]["type"] == block_type
 
 
 def test_openrouter_format_gateways_keep_and_strict_hosts_strip_reasoning_details():

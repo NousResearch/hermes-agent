@@ -45,11 +45,12 @@ logger = logging.getLogger("gateway.run")
 STOP_PATH_MODULES = (
     "cron.jobs", "cron.scheduler",
     "gateway.config_loader", "gateway.drain_control", "gateway.host_rendezvous", "gateway.lifecycle_ledger",
-    "gateway.restart_loop_guard", "gateway.restart_notice", "gateway.restart_watcher_env",
-    "gateway.restart_when_idle", "gateway.run_api", "gateway.session_acp_lifecycle",
+    "gateway.restart_ack", "gateway.restart_launch", "gateway.restart_loop_guard", "gateway.restart_notice",
+    "gateway.restart_watcher_env", "gateway.restart_when_idle", "gateway.run_api", "gateway.session_acp_lifecycle",
     "gateway.session_hosted_service", "gateway.session_llm_oneshot", "gateway.shutdown_flush", "gateway.status",
     "gateway.stuck_loop_counts",
     "hermes_cli._launchers", "hermes_cli.nous_auth_keepalive", "hermes_cli.observability.shared_metrics_process",
+    "hermes_platform.resolver.windows_package",
     "persistence_assembly",
     "agent.subagents.background", "browser.session_lifecycle", "terminal_backends.environment",
     "terminal_backends.local", "terminal_backends.process_registry", "terminal_backends.lifecycle",
@@ -313,6 +314,18 @@ def _start_gateway_claim_pid_file(force: bool = False) -> bool:
     return True
 
 
+def _current_store_pause(params: dict) -> bool:
+    """A queued Store pause is valid only for this process and until rollback withdraws its marker."""
+    import psutil
+    from hermes_cli.update_lock import update_marker_path
+
+    try:
+        return (params.get("pid") == os.getpid() and params.get("started") == psutil.Process().create_time()
+                and params["store_pause"] == update_marker_path().read_bytes().decode("latin-1"))
+    except (OSError, psutil.Error):
+        return False
+
+
 async def _start_gateway_start_control_socket(runner):
     """Start the gateway control socket (identify/status/pause-for-update); None when unavailable."""
     from gateway.run import (asyncio, logger, os, threading)
@@ -333,6 +346,7 @@ async def _start_gateway_start_control_socket(runner):
         from gateway.run_plugin_rewire import reload_plugins_verb
         from gateway.run_platform_reconcile import reconcile_platforms_verb
         from gateway.run_active_work_verb import active_work_verb
+        from gateway.listener.control import listener_identity, replace_listener_verb
         from gateway.relay.link import relay_link_verb
         from gateway.cron_fire import FIRE_VERB, RUN_NOW_VERB, cron_fire_verb, cron_run_now_verb
         from gateway.drain_control import RESTART_WAIT_REASON
@@ -340,6 +354,7 @@ async def _start_gateway_start_control_socket(runner):
 
         def _identify_runtime():
             payload = build_identify_payload()
+            payload.update(listener_identity(runner))
             payload.update({key: descriptor[key] for key in (
                 "instance_id", "runtime_protocol", "authority_epoch", "state", "api_origin",
                 "served_profiles", "parked_profiles", "capabilities") if key in descriptor})
@@ -361,6 +376,9 @@ async def _start_gateway_start_control_socket(runner):
         # path as SIGUSR1/service restarts (request_restart(via_service=True)); the updater (or the service
         # manager) relaunches after the code swap.
         _main_loop = asyncio.get_running_loop()
+        from gateway.control_socket import UPDATE_PAUSE_HANDLER_WAIT_SECONDS
+        # Only the loop touches this pair. A lost ACK is not permission to cancel a later /restart.
+        store_pause: tuple[str, object] | None = None
 
         def _pause_for_update_handler(params: dict) -> dict:
             # ``{"force": true}`` (hermes update --force): stop live work now instead of waiting for idle.
@@ -375,13 +393,19 @@ async def _start_gateway_start_control_socket(runner):
             _done = threading.Event()
 
             def _request() -> None:
+                nonlocal store_pause
                 try:
+                    if "store_pause" in params and not _current_store_pause(params):
+                        accepted_box.append("not_draining")
+                        return
                     if only_if_draining and not getattr(runner, "_restart_requested", False):
                         accepted_box.append("not_draining")
                         return
                     was_waiting = bool(getattr(runner, "_restart_requested", False))
                     from gateway.restart_when_idle import force_restart, request_service_restart
                     accepted = force_restart(runner) if force else request_service_restart(runner)
+                    if accepted:
+                        store_pause = (params["store_pause"], runner._restart_task) if "store_pause" in params else None
                     accepted_box.append(accepted)
                     accepted_box.append(runner._describe_active_work())
                     accepted_box.append(bool(accepted and not force and was_waiting))
@@ -389,7 +413,7 @@ async def _start_gateway_start_control_socket(runner):
                     _done.set()
 
             _main_loop.call_soon_threadsafe(_request)
-            _done.wait(timeout=5.0)
+            _done.wait(timeout=UPDATE_PAUSE_HANDLER_WAIT_SECONDS)
             if accepted_box and accepted_box[0] == "not_draining":
                 return {
                     "pausing": False, "already_stopping": False,
@@ -403,24 +427,34 @@ async def _start_gateway_start_control_socket(runner):
                 "pid": os.getpid(), "drain_timeout": _drain, "force": force,
                 "waiting_on": accepted_box[1] if len(accepted_box) > 1 else []}
 
-        def _cancel_update_pause_handler() -> dict:
+        def _cancel_update_pause_handler(params: dict) -> dict:
             """Cancel a pending restart-when-idle wait (or restore an adopted restart) before teardown."""
             outcome_box: list[dict[str, bool]] = []
             _done = threading.Event()
 
             def _cancel() -> None:
+                nonlocal store_pause
                 try:
                     from gateway.restart_when_idle import cancel_update_pause
-                    outcome_box.append(cancel_update_pause(runner))
+                    if "store_pause" in params and store_pause != (params["store_pause"], runner._restart_task):
+                        # Nothing of ours to undo. If teardown has begun, the caller still owes a restart.
+                        stopping = getattr(runner, "_stop_task", None) is not None or getattr(runner, "_draining", False)
+                        outcome_box.append({"not_paused": not stopping})
+                        return
+                    outcome = cancel_update_pause(runner)
+                    if outcome["cancelled"] or outcome["plan_restored"]:
+                        store_pause = None
+                    outcome_box.append(outcome)
                 finally:
                     _done.set()
 
             _main_loop.call_soon_threadsafe(_cancel)
-            _done.wait(timeout=5.0)
+            _done.wait(timeout=UPDATE_PAUSE_HANDLER_WAIT_SECONDS)
             outcome = outcome_box[0] if outcome_box else {"cancelled": False, "plan_restored": False}
             return {
                 "cancelled": bool(outcome.get("cancelled")),
                 "plan_restored": bool(outcome.get("plan_restored")),
+                **({"not_paused": True} if outcome.get("not_paused") else {}),
                 "pid": os.getpid(),
             }
 
@@ -465,14 +499,18 @@ async def _start_gateway_start_control_socket(runner):
                            # Its Run now, while serve relays its chats here (dashboard.sessions: gateway).
                            RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop)})
         _control_server.ticket_store = runner.session_ticket_store
+        _control_server.private_handlers["replace-listener"] = replace_listener_verb(runner, _main_loop)
         # The public client lookup answers from the same descriptor ``identify`` does.
         from gateway.control_resolve import resolve_profile_handler
         _control_server.resolve_handler = resolve_profile_handler(_identify_runtime)
         # The Webapp's verbs answer from the socket's first moment ("starting" until the listener
         # settles): a client polling a restarting gateway must never read "unknown verb" as a failure.
         from gateway.webapp_listener import register_control_verbs
+        from gateway.drain_control import drain_control_handlers
         from hermes_constants import get_hermes_home
-        register_control_verbs(runner, get_hermes_home(), server=_control_server)
+        home = get_hermes_home()
+        register_control_verbs(runner, home, server=_control_server)
+        _control_server.private_handlers.update(drain_control_handlers(home))
         if not await _control_server.start():
             _control_server = None
         else:

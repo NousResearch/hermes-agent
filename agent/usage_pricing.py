@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
 from datetime import datetime, timezone, UTC
 from decimal import Decimal
@@ -15,6 +17,19 @@ logger = logging.getLogger(__name__)
 
 _ZERO = Decimal(0)
 _ONE_MILLION = Decimal(1000000)
+
+
+def positive_finite_usd(value: Any) -> Optional[float]:
+    """Return a finite positive USD float, else None (rejects NaN/Inf/negative/non-numeric)."""
+    if value is None:
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return parsed if math.isfinite(parsed) and parsed > 0.0 else None
+
+
 _NOUS_DEFAULT_BASE_URL = "https://inference-api.nousresearch.com/v1"
 # Pay-per-token first-party APIs whose models.dev rate card is the vendor's own
 # list price, keyed by billing-route provider -> API domain. A model missing from
@@ -84,6 +99,10 @@ class CanonicalUsage:
     @property
     def total_tokens(self) -> int:
         return self.prompt_tokens + self.output_tokens
+
+    @property
+    def has_tokens(self) -> bool:
+        return self.total_tokens > 0 or self.reasoning_tokens > 0
 
     def __add__(self, other: CanonicalUsage) -> CanonicalUsage:
         """Sum two usage buckets. ``raw_usage`` and ``cache_write_by_ttl`` (single-response
@@ -222,6 +241,9 @@ _SNAPSHOTS: tuple[tuple[str, Optional[str], str, dict], ...] = (
     ("deepseek", "https://api-docs.deepseek.com/quick_start/pricing", "deepseek-pricing-2026-09-10", {
         ("deepseek-flash", "deepseek-v4-flash", "deepseek-chat", "deepseek-reasoner"): ("0.15", "0.60", "0.003"),
         "deepseek-v4-pro": ("0.66", "1.98", "0.022"),
+    }),
+    ("google", "https://ai.google.dev/gemini-api/docs/pricing", "google-pricing-2026-12-18", {
+        ("gemini-helium", "gemini-4-helium"): ("1.50", "7.50", "0.075"),
     }),
     ("google", "https://ai.google.dev/gemini-api/docs/pricing", "google-pricing-2026-11-18", {
         "gemini-4-neon": ("3.00", "15.00", "0.15"),
@@ -579,7 +601,9 @@ def _pricing_entry_from_metadata(
 ) -> Optional[PricingEntry]:
     if model_id not in metadata:
         return None
-    pricing = metadata[model_id].get("pricing") or {}
+    pricing = metadata[model_id].get("pricing")
+    if not isinstance(pricing, Mapping):  # catalogs cache ``pricing`` verbatim; a non-object is no price
+        pricing = {}
     rejected: set[str] = set()
 
     def rate(key: str, *aliases: str) -> Optional[Decimal]:

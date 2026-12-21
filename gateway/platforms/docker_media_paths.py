@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -264,14 +265,22 @@ def docker_media_mounts(
 async def stage_docker_media(
     media_files: list, local_files: list, cleanup: contextlib.ExitStack | contextlib.AsyncExitStack | None,
 ) -> tuple[list, list]:
-    """Keep validation and history on original paths; only the transport sees private copies."""
+    """Keep validation and history on original paths; only the transport sees private copies.
+    The container can relink its mounts while the final text is sent, so on Linux a path that
+    cannot be pinned where validation resolved it is dropped, not sent by name; only a file still
+    in place but unreadable (a failed handback) keeps its name."""
     from gateway.platforms.base import BasePlatformAdapter, _docker_env_active
+    from terminal_backends.docker_ownership import regular_file_in_place
     if cleanup is None or not (media_files or local_files) or not _docker_env_active():
         return media_files, local_files
-    staged = {}
+    staged, must_pin = {}, set()
     for path in dict.fromkeys([p for p, _ in media_files] + local_files):
-        if "docker" not in Path(path).parts and os.access(path, os.R_OK):
-            continue
+        readable = os.access(path, os.R_OK)
+        if sys.platform != "linux":
+            if "docker" not in Path(path).parts and readable:
+                continue
+        elif readable or not regular_file_in_place(path):
+            must_pin.add(path)
         try:
             # Own the directory before yielding: cancellation unlinks even an in-progress
             # copy. The worker never recreates it, and Linux permits unlink of an open file.
@@ -282,10 +291,13 @@ async def stage_docker_media(
                 staged[path] = str(dest)
         except (OSError, subprocess.TimeoutExpired) as e:
             logger.debug("Docker MEDIA staging failed: %s", e)
+    if unpinned := must_pin.difference(staged):
+        logger.warning("Skipping %d attachment(s) that changed after validation", len(unpinned))
     if staged:
         paths = BasePlatformAdapter.staged_media_paths
         cleanup.callback(paths.reset, paths.set(paths.get().union(staged.values())))
-    return [(staged.get(p, p), voice) for p, voice in media_files], [staged.get(p, p) for p in local_files]
+    return ([(staged.get(p, p), voice) for p, voice in media_files if p not in unpinned],
+            [staged.get(p, p) for p in local_files if p not in unpinned])
 
 
 def _stage_file(path: str, dest: Path) -> bool:

@@ -39,6 +39,7 @@ import type { GatewayEventContext, GatewayEventDeps } from './types'
 /** The session a notice frame names (never the routed/focused one), scoped by its (connection, profile) backend. */
 function noticeOwner({ event, explicitSid }: GatewayEventContext): NoticeOwner {
   return {
+    ...(event.connectionId && event.profile ? { agent: { connectionId: event.connectionId, profile: event.profile } } : {}),
     backend: registryBackendScopeKey(event.connectionId ?? null, event.profile ?? null),
     sessionId: explicitSid || null
   }

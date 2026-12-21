@@ -1,13 +1,14 @@
 name: Skills Index Freshness Check
 
 # Belt-and-suspenders for the twice-daily build_skills_index pipeline.
-# If the live /docs/api/skills-index.json ever goes more than 26 hours
-# stale OR the file disappears entirely OR a major source has collapsed,
+# If the live skills-index.json (the hermes-assets mirror clients read first)
+# ever goes more than 26 hours stale OR the file disappears entirely OR a
+# major source has collapsed,
 # this workflow opens a GitHub issue so we hear about it before users do.
 #
 # Triggered every 4 hours so we catch a stuck cron within one tick.
 #
-# The check-catalog-cors job watches the same host from Hermes Desktop's side:
+# The check-catalog-cors job watches the docs host from Hermes Desktop's side:
 # it fetches /docs/api/plugins.json with a browser's Origin header and files
 # its own issue when a browser would block the fetch.
 
@@ -39,7 +40,7 @@ jobs:
         id: probe
         run: |
           set -e
-          URL="https://hermes-agent.nousresearch.com/docs/api/skills-index.json"
+          URL="https://hermes-assets.nousresearch.com/api/skills-index.json"
           echo "Probing $URL"
           # -L follows redirects; -f fails on HTTP errors; -s suppresses progress
           if ! curl -fsSL --retry 3 --retry-delay 10 -o /tmp/skills-index.json "$URL"; then

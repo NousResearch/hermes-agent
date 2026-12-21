@@ -26,10 +26,12 @@ const _chatMessageFieldsExhaustive: {
 } = {}
 
 const COMPARED_FIELDS = [
+  'replyTo',
   'rowId',
   'persistedTurn',
   'durableComplete',
   'recovered',
+  'scheduledReport',
   'asyncResult',
   'asyncResultKind',
   'pluginCard',
@@ -190,13 +192,25 @@ const flagsDiffer = (a: ChatMessage, b: ChatMessage) =>
 // resume/replay, so identity comparison would repaint forever; both need a
 // structural compare of their rendered fields. Kept out of the host comparator
 // so its branch count stays within the ratchet.
+const replyTargetsDiffer = (a: ChatMessage, b: ChatMessage) =>
+  (a.replyTo?.author ?? null) !== (b.replyTo?.author ?? null) ||
+  (a.replyTo?.excerpt ?? null) !== (b.replyTo?.excerpt ?? null) ||
+  (a.replyTo?.messageId ?? null) !== (b.replyTo?.messageId ?? null) ||
+  (a.replyTo?.rowId ?? null) !== (b.replyTo?.rowId ?? null)
+
 const displayDescriptorsDiffer = (a: ChatMessage, b: ChatMessage) =>
+  a.scheduledReport?.title !== b.scheduledReport?.title ||
+  a.scheduledReport?.body !== b.scheduledReport?.body ||
+  a.scheduledReport?.diagnostics !== b.scheduledReport?.diagnostics ||
   (a.errorSurface?.layer ?? null) !== (b.errorSurface?.layer ?? null) ||
   (a.errorSurface?.code ?? null) !== (b.errorSurface?.code ?? null) ||
   (a.errorSurface?.retryable ?? null) !== (b.errorSurface?.retryable ?? null) ||
   // Safety-refused block: compare presence and notice.
   Boolean(a.contentRefused) !== Boolean(b.contentRefused) ||
-  (a.contentRefused?.notice ?? null) !== (b.contentRefused?.notice ?? null)
+  (a.contentRefused?.notice ?? null) !== (b.contentRefused?.notice ?? null) ||
+  // Quote header: hydration hydrates a fresh object per replay, so compare the
+  // rendered fields structurally; a missing rowId matches a missing one.
+  replyTargetsDiffer(a, b)
 
 export function chatMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean {
   if (

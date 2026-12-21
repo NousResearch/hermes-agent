@@ -23,6 +23,7 @@ from agent.message_metadata import data_use_requirement
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall
 from agent.codex_headers import is_official_codex_base_url
+from session_rules.checkpoints import is_compaction_item
 
 logger = logging.getLogger(__name__)
 
@@ -711,9 +712,9 @@ def _newest_reasoning_only(messages: list[dict[str, Any]]) -> list[dict[str, Any
     newest_kept = False
     for msg in reversed(messages):
         items = msg.get("codex_reasoning_items") if isinstance(msg, dict) and msg.get("role") == "assistant" else None
-        if isinstance(items, list) and any(isinstance(i, dict) and i.get("type") != "compaction" for i in items):
+        if isinstance(items, list) and any(isinstance(i, dict) and not is_compaction_item(i) for i in items):
             if newest_kept:
-                checkpoints = [i for i in items if isinstance(i, dict) and i.get("type") == "compaction"]
+                checkpoints = [i for i in items if is_compaction_item(i)]
                 msg = dict(msg, codex_reasoning_trimmed=True)
                 if checkpoints:
                     msg["codex_reasoning_items"] = checkpoints

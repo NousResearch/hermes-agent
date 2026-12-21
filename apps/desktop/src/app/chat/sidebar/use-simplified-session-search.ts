@@ -47,12 +47,43 @@ export function useSimplifiedSessionSearch(query: string) {
     }
   }
 
-  for (const p of profiles) {
-    addScope(owner ?? undefined, p.name)
+  // Skip offline, signed-out, and connect-on-demand sources (sleeping Cloud machines, undialed
+  // SSH hosts, deferred local backends): querying them wakes sleeping machines or rejects every
+  // keystroke while working scopes still return results.
+  const skippedSources = new Set(
+    (roster?.sources ?? [])
+      .filter(
+        source =>
+          source.reachable === false || source.needsSignIn === true || source.error === 'connect-on-demand'
+      )
+      .map(source => source.connectionId)
+  )
+
+  const ownerConnection = (owner ?? '').trim() || ambientConnection || ''
+  const rosterAgentsForOwner = new Map(
+    (roster?.agents ?? [])
+      .filter(agent => agent.connectionId === ownerConnection)
+      .map(agent => [agent.profile, agent])
+  )
+
+  if (!ownerConnection || !skippedSources.has(ownerConnection)) {
+    for (const p of profiles) {
+      const rosterAgent = rosterAgentsForOwner.get(p.name)
+
+      if (rosterAgent?.reachable === false) {
+        continue
+      }
+
+      addScope(owner ?? undefined, rosterAgent?.targetProfile || p.name)
+    }
   }
 
   for (const agent of roster?.agents ?? []) {
-    addScope(agent.connectionId, agent.profile)
+    if (agent.reachable === false || skippedSources.has(agent.connectionId)) {
+      continue
+    }
+
+    addScope(agent.connectionId, agent.targetProfile || agent.profile)
   }
 
   const scopeKey = JSON.stringify([...scopes.values()])
@@ -122,7 +153,7 @@ export function useSimplifiedSessionSearch(query: string) {
           rows: [...rows.values()],
           reportedActivity,
           pending: false,
-          failed: results.some(result => result.status === 'rejected')
+          failed: results.length > 0 && results.every(result => result.status === 'rejected')
         })
       }
     }, 200)

@@ -21,6 +21,7 @@ from abc import ABC, abstractmethod
 from typing import Optional, Dict
 from pathlib import Path
 
+from pm import paths as pm_paths, user_facing
 from terminal_backends.config import _is_container_backend, translate_mounted_host_path
 from terminal_backends.environment import FileFetchError, env_uses_host_filesystem
 from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, msys_drive_to_windows
@@ -368,8 +369,11 @@ class Shell:
         # first rg on the terminal PATH, where the user's tools come first.
         on_host = self.host_fs
         bundled = _bundled_rg() if on_host else None
+        packaged = on_host and user_facing.applies() and user_facing.in_package()
         if bundled:
-            self._rg_resolution_cache[cmd] = bundled
+            # Revalidate the writable MSIX copy even in a long-lived shell.
+            if not packaged:
+                self._rg_resolution_cache[cmd] = bundled
             return bundled
         lookup_cwd = self.lookup_cwd()
         result = self.run("command -v rg 2>/dev/null", cwd=lookup_cwd)
@@ -377,6 +381,17 @@ class Shell:
             resolved = result.stdout.strip().splitlines()[0]
             if resolved == "yes":  # compatibility with old boolean-probe fakes
                 resolved = "rg"
+            if packaged:
+                # A persistent shell may retain a rejected PM entry on PATH.
+                # Allow independent installs, but retry the pinned copy next time.
+                candidate = Path(msys_drive_to_windows(resolved))
+                if not candidate.is_absolute():
+                    return None
+                roots = (pm_paths.store_root(), pm_paths.writable_store_root())
+                candidate = candidate.resolve()
+                if any(candidate.is_relative_to(root.resolve()) for root in roots):
+                    return None
+                return resolved
             # Looked up from "/" because the session directory is gone, a relative PATH entry
             # answers relative to "/": right for this search, which also starts there, and wrong
             # for every later one once the session has a directory again. Do not remember it.
@@ -396,7 +411,8 @@ class Shell:
             for candidate in candidates:
                 if os.path.isfile(candidate):
                     resolved = candidate.replace("\\", "/")
-                    self._rg_resolution_cache[cmd] = resolved
+                    if not packaged:
+                        self._rg_resolution_cache[cmd] = resolved
                     return resolved
         return None
 
@@ -1759,13 +1775,14 @@ class ShellFileOperations(FileOperations):
             return verify_error
         self.linter.record_write(path, content)
 
-        lint_result = self.linter.delta(path, pre_content=pre_content, post_content=content)
+        lsp_route = self.linter.lsp_route(path)
+        lint_result = self.linter.delta(path, pre_content=pre_content, post_content=content, lsp=lsp_route)
         # LSP diagnostics are a separate channel, fired only when the syntax tier is
         # clean (no point asking an LSP about a file that won't parse).
         lsp_diagnostics: Optional[str] = None
         if lint_result.success or lint_result.skipped:
             lsp_diagnostics = self.linter.lsp_diagnostics(
-                path, pre_content=pre_content, post_content=content, started=started) or None
+                path, pre_content=pre_content, post_content=content, started=started, resolved=lsp_route) or None
         return WriteResult(
             bytes_written=len(content_bytes), dirs_created=dirs_created, verified=content_verified,
             _content_sha256=hashlib.sha256(content_bytes).hexdigest(),

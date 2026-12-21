@@ -129,6 +129,45 @@ def test_groq_413_tpm_limit_is_not_parsed_as_context_window():
     assert get_context_length_from_provider_error(msg, 128_000) is None
 
 
+@pytest.mark.parametrize("unit", ["tokens per minute", "(TPM)", "tokens/min", "output tokens"])
+def test_quota_with_context_advice_is_not_a_window(unit):
+    from agent.model_metadata import get_context_length_from_provider_error as reported
+
+    quota = f"Request too large on {unit}: Limit 6000, Requested 36000."
+    window = "Maximum context length is 65536 tokens."
+    echo = "Prompt is too long: 36000 tokens > 6000 maximum."
+    assert reported(f"{quota} Reduce context and retry.", 128_000) is None
+    assert reported(f"{quota} {echo}", 128_000) is None
+    assert reported(f"{echo} {quota}", 128_000) is None
+    assert reported(f"{quota} {echo} {window}", 128_000) == 65_536
+    assert reported(f"{quota} {window}", 128_000) == 65_536
+    assert reported(f"{window} {quota}", 128_000) == 65_536
+
+
+@pytest.mark.parametrize("message, expected", [
+    ("Tokens per minute. Current context length is 36000 tokens. Maximum context length is 32768 tokens.", 32768),
+    ("Prompt is too long: max_model_len=32768. Reduce context or output tokens.", 32768),
+    ("tokens /min: Limit 6000. Reduce context.", None),
+    ("Request too large on tokens per minute. Current context window is 36000. Context limit: 32768.", 32768),
+    ("TPM: Current context window is 36000.", None),
+    ("Prompt is too long: model context window is 32768 tokens. Reduce output tokens.", 32768),
+    ("Error: Context window: 32768. TPM: 6000.", 32768),
+    ("Prompt is too long: 36000 tokens > 6000 maximum TPM. Context window: 32768.", 32768),
+    ("Prompt is too long: 36000 tokens > 6000 maximum tokens per minute.", None),
+    ("Prompt is too long: 36000 tokens > 6000 maximum output tokens.", None),
+    ("Prompt is too long: 36000 tokens > 32768 maximum. TPM: 6000.", 32768),
+    ("Prompt is too long: 36000 tokens > 32768 maximum context length. Reduce output tokens.", 32768),
+    ("TPM: 36000 tokens > 6000 maximum. Reduce context.", None),
+    ("TPM: current context window is 36000. Maximum context window: 32768.", 32768),
+    ("Output limit 6000. Current context length is 36000 tokens.", None),
+    ("output limits: Max 8192 tokens", None),
+])
+def test_mixed_quota_only_adopts_capacity(message, expected):
+    from agent.model_metadata import get_context_length_from_provider_error
+
+    assert get_context_length_from_provider_error(message, 128_000) == expected
+
+
 def test_rate_limit_words_beside_a_real_context_limit_keep_the_parse():
     from agent.model_metadata import parse_context_limit_from_error
 
@@ -138,6 +177,38 @@ def test_rate_limit_words_beside_a_real_context_limit_keep_the_parse():
 @pytest.mark.parametrize("message", ["Payload size exceeds the token limit of 8192", "Request body too large: too many tokens"])
 def test_explicit_token_cap_400_is_context_overflow(message):
     assert classify_api_error(_APIError(message, status_code=400)).reason == FailoverReason.context_overflow
+
+
+@pytest.mark.parametrize("status", [400, None])
+@pytest.mark.parametrize("message", [
+    "Response payload too large",
+    "Response size exceeds the limit of 8000 bytes",
+    "Response body is larger than the maximum allowed size",
+    "Response: body size exceeds 50331648 bytes",
+    "Response content-length exceeds 50331648 bytes",
+    "Response content-length exceeds the limit of 50331648 bytes",
+    "Response content-length 50331649 exceeds 50331648 bytes",
+    "Response content-length 50331649 exceeds the limit of 50331648 bytes",
+    "Response  decoded body exceeds 50331648 bytes",
+])
+def test_response_size_does_not_trigger_request_compression(message, status):
+    for count in (1, 100):
+        assert not classify_api_error(_APIError(message, status_code=status), num_messages=count).should_compress
+    token = message + "; prompt is too long"
+    assert classify_api_error(_APIError(token, status_code=status)).reason == FailoverReason.context_overflow
+    mixed = message + "; request body too large"
+    assert classify_api_error(_APIError(mixed, status_code=status)).reason == FailoverReason.payload_too_large
+
+
+@pytest.mark.parametrize("message", [
+    "MCP tool response payload too large",
+    "function response size exceeds the limit",
+    "function_response.response payload exceeds the limit of 1048576 bytes",
+    "The request/response size exceeds the limit",
+    "request and response size exceeds the limit",
+])
+def test_request_history_response_caps_still_compress(message):
+    assert classify_api_error(_APIError(message, status_code=400), num_messages=1).should_compress
 
 
 def test_max_tokens_maximum_size_400_stays_context_overflow():

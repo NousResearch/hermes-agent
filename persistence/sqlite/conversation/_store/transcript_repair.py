@@ -10,9 +10,11 @@ from session_rules.turns import (
 )
 from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
 from persistence.sqlite.conversation._store.identity import _fill_missing_tool_call_uids, _restore_row_identity
-from persistence.sqlite.conversation._store.messages import _loaded_view_content
+from persistence.sqlite.conversation._store.messages import _loaded_view_content, _reasoning_json_text
 from persistence.sqlite.conversation._store.messages_sql import _MESSAGE_WRITE_COLUMNS
-from persistence.sqlite.conversation._store.rules import CANONICAL_ROW, DB_ROW_SNAPSHOT, RESTORED_FROM_STORE
+from persistence.sqlite.conversation._store.rules import (
+    CANONICAL_ROW, DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, TOOL_WRITE_RETRY, _is_checkpoint_item,
+)
 
 
 _NON_PAYLOAD_COLUMNS = frozenset(
@@ -104,8 +106,8 @@ def _active_uid_dedupe(
 ) -> dict[str, list[sqlite3.Row]]:
     """ACTIVE durable rows by uid among *messages*' restored, no-snapshot, no-``_row_id`` rows — the re-insert guard.
 
-    Only a row the agent flush marked ``RESTORED_FROM_STORE`` (it saw that uid durable in this session) is a
-    candidate: a copied uid alone is never proof, so a fresh identical message always inserts. A dict rebuilt
+    The flush marks ``RESTORED_FROM_STORE`` for known durable uids and retries of tool-batch rows it reserved
+    in this session. A copied uid alone is never proof, so a fresh identical message always inserts. A dict rebuilt
     from durable rows (crash/failed-turn history restore, session resume, a repaired sequence, any
     wire-crossing handoff) carries its durable ``message_uid`` — identity is restored on
     EVERY projection — but neither the persistence marker (underscore-prefixed, stripped before the
@@ -139,19 +141,50 @@ _RESTORE_MAY_OMIT = (
     ("tool_call_uids", TOOL_CALL_UIDS), ("absorbed_message_uids", ABSORBED_MESSAGE_UIDS))
 
 
+def _retry_checkpoint_limits(
+    messages: list[dict[str, Any]], durable: dict[str, list[sqlite3.Row]],
+) -> dict[int, int]:
+    """Per unacknowledged tool-write retry (by ``id()``), the newest stored row id whose checkpoint a LATER retry
+    in *messages* still carries unchanged: proof that the lost commit pruned older checkpoints. Ordinary restores
+    get no entry, so a checkpoint edit or two checkpoints kept by separate appends are compared exactly."""
+    limits: dict[int, int] = {}
+    newest = 0
+    for msg in reversed(messages):
+        if not (isinstance(msg, dict) and msg.get(TOOL_WRITE_RETRY) is True and msg.get("role") == "assistant"):
+            continue
+        items = msg.get("codex_reasoning_items")
+        if not (isinstance(items, list) and any(_is_checkpoint_item(item) for item in items)):
+            continue
+        limits[id(msg)] = newest
+        raw = _reasoning_json_text(items)
+        for row in durable.get(message_uid_or_none(msg) or "", ()):
+            if row["role"] == "assistant" and row["codex_reasoning_items"] == raw:
+                newest = max(newest, row["id"])
+    return limits
+
+
 def _same_as_stored(
     msg: dict[str, Any], rows: list[sqlite3.Row],
     serialize_message_fn: Callable[[dict[str, Any], float], Mapping[str, Any]],
     encode_content_fn: Callable[[Any], Any], decode_content_fn: Callable[[Any], Any],
+    checkpoint_row_id: int,
 ) -> bool:
     """*msg* serializes to the replayed columns of one of its uid's active *rows*: the re-handed copy, not an edit.
 
     The row is seen through the restore lens (``_loaded_view_content``: user/assistant text sanitized and
     stripped on load), because that is what the dict was rebuilt from; the dict's own content is never
-    normalized, so text that differs after the lens is an edit and inserts.
+    normalized, so text that differs after the lens is an edit and inserts. A retry of a lost-acknowledgement
+    tool write may carry a checkpoint its commit pruned from a row older than *checkpoint_row_id* (see
+    ``_retry_checkpoint_limits``); only then, and only when the exact sidecar does not already match, is that
+    checkpoint ignored.
     """
     for row in rows:
         serialized = dict(serialize_message_fn(msg, float(row["timestamp"])))
+        items = msg.get("codex_reasoning_items")
+        if (row["id"] < checkpoint_row_id and row["role"] == "assistant" and isinstance(items, list)
+                and serialized["codex_reasoning_items"] != row["codex_reasoning_items"]):
+            serialized["codex_reasoning_items"] = _reasoning_json_text(
+                [item for item in items if not _is_checkpoint_item(item)])
         for column, key in _RESTORE_MAY_OMIT:
             if not msg.get(key):
                 serialized[column] = row[column]
@@ -188,6 +221,7 @@ def resolve_and_repair_transcript_batch(
 
     inserted_rows: list[dict[str, Any]] = []
     durable_uids = _active_uid_dedupe(conn, session_id, messages)
+    checkpoint_limits = _retry_checkpoint_limits(messages, durable_uids)
     for msg in messages:
         existing_row_id = msg.get("_row_id") if isinstance(msg, dict) else None
         role = msg.get("role", "unknown") if isinstance(msg, dict) else "unknown"
@@ -204,7 +238,9 @@ def resolve_and_repair_transcript_batch(
                 isinstance(msg, dict)
                 and (stored := durable_uids.get(message_uid_or_none(msg) or ""))
                 and not msg.get(_PERSIST_AFTER_ADMISSION_INTERRUPT)
-                and _same_as_stored(msg, stored, serialize_message_fn, encode_content_fn, decode_content_fn)
+                and _same_as_stored(
+                    msg, stored, serialize_message_fn, encode_content_fn, decode_content_fn,
+                    checkpoint_limits.get(id(msg), 0))
             ):
                 # Restored logical message, no row address and no CAS version (the wire strip removes
                 # every underscore-prefixed field): its uid already names an ACTIVE durable row holding
@@ -307,6 +343,8 @@ def _rewrite_row(
         [*(serialized[column] for column in _OWNED_COLUMNS), serialized["content"], serialized["display_metadata"],
          int(target_row["id"]), session_id],
     )
+    from .reply_delivery import repair_reply_hold
+    repair_reply_hold(conn, session_id, target_row, serialized)
     _restore_display_index(conn, session_id, target_row, serialized, old_identity, old_peer_ids)
 
 

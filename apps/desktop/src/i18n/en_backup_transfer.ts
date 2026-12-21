@@ -60,6 +60,9 @@ export const enBackupTransfer: BackupTransferTranslations = {
   undoneHelp: agent => `${agent} is back the way it was.`,
   startAgain: 'Start again',
   errorTitle: 'The transfer stopped',
+  restoreUnknown:
+    'We couldn’t verify whether the restore finished. The agent stays reserved. Select “Check again” to check its status without restarting the restore.',
+  sourceChanged: 'The source address changed or could not be verified. Start again to confirm the source before transferring.',
   partialHelp: agent => `${agent} may be partly replaced. Undo puts it back the way it was before the transfer.`,
   retry: 'Retry'
 }

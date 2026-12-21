@@ -1,5 +1,7 @@
 import { atom } from 'nanostores'
 
+import type { SessionOwnerScope } from '@/store/session-request-router'
+
 // Client-side cache eviction (Apollo-style optimistic layer): ids the user just
 // deleted/archived. The backend tree is a snapshot that still lists them until
 // its next refresh, so the render-time overlay strips these so the tree matches
@@ -125,21 +127,78 @@ export function tombstoneRowIds(session: {
   return [session.id, ...(session._lineage_root_id ? [session._lineage_root_id] : []), ...(session._lineage_ids ?? [])]
 }
 
-export function tombstoneSessions(ids: Array<null | string | undefined>): void {
+/** The agent whose chat a tombstone removed, read off the removed row's owner tags (the same
+ *  `connection_id` / `profile` the Portal caches stamp on their rows). */
+export interface SessionRemovalOwner {
+  connectionId: null | string
+  profile: string
+}
+
+/** Who a removal belongs to: the removed row's owner tags, or (a tab acting on a bare id) the owner
+ *  scope the removal was routed to. */
+export type SessionRemovalOwnerSource = SessionOwnerScope | { connection_id?: null | string; profile?: null | string }
+
+// Tombstones are keyed by id alone, but another agent can hold a chat with the same id. When the
+// projects.tree prune drops a settled tombstone, only the REMOVING agent's cached copies may go.
+let removalOwners: ReadonlyMap<string, SessionRemovalOwner> = new Map()
+
+function removalOwner(source: SessionRemovalOwnerSource): SessionRemovalOwner | null {
+  if (!source) {
+    return null
+  }
+
+  const tags = typeof source === 'string' ? { profile: source } : source
+  const connectionId = 'connectionId' in tags ? tags.connectionId : 'connection_id' in tags ? tags.connection_id : null
+
+  return { connectionId: connectionId?.trim() || null, profile: tags.profile?.trim() || 'default' }
+}
+
+/** Hide removed chats until the backend catches up. `source` names the agent they belonged to, so
+ *  the prune can later evict that agent's cached copies (and nobody else's). */
+export function tombstoneSessions(ids: Array<null | string | undefined>, source?: SessionRemovalOwnerSource): void {
   const next = new Set($removedSessionIds.get())
+  const owners = new Map(removalOwners)
+  const owner = removalOwner(source)
 
   for (const id of ids) {
     const trimmed = id?.trim()
 
     if (trimmed) {
       next.add(trimmed)
+
+      if (owner) {
+        owners.set(trimmed, owner)
+      } else {
+        owners.delete(trimmed)
+      }
     }
   }
 
+  removalOwners = owners
   setRemovedSessionIds(next)
 }
 
+/** Owners of the given settled removals, forgotten as they are read (the prune's eviction list). */
+export function takeSessionRemovalOwners(ids: readonly string[]): Array<[string, SessionRemovalOwner]> {
+  const owners = new Map(removalOwners)
+  const taken: Array<[string, SessionRemovalOwner]> = []
+
+  for (const id of ids) {
+    const owner = owners.get(id)
+
+    if (owner) {
+      taken.push([id, owner])
+      owners.delete(id)
+    }
+  }
+
+  removalOwners = owners
+
+  return taken
+}
+
 export function untombstoneSessions(ids: Array<null | string | undefined>): void {
+  takeSessionRemovalOwners(ids.map(id => id?.trim() ?? '').filter(Boolean))
   const current = $removedSessionIds.get()
 
   if (!current.size) {
@@ -182,8 +241,98 @@ function mutateInFlight(ids: Array<null | string | undefined>, add: boolean): vo
   }
 }
 
-export const beginSessionMutation = (ids: Array<null | string | undefined>): void => mutateInFlight(ids, true)
-export const endSessionMutation = (ids: Array<null | string | undefined>): void => mutateInFlight(ids, false)
+/** Per-id claim epoch so a superseded mutation (e.g. one that began on the
+ *  outgoing gateway and settled after a switch) cannot release a newer
+ *  operation's same-id claim when it ends. */
+export interface SessionMutationLease {
+  readonly tokens: ReadonlyMap<string, number>
+}
+
+let mutationLeaseSerial = 0
+const mutationLeaseTokens = new Map<string, number>()
+
+/** Claim the ids and return a lease; pass it to endSessionMutation to release
+ *  only claims this operation still owns. */
+export const beginSessionMutation = (ids: Array<null | string | undefined>): SessionMutationLease => {
+  mutateInFlight(ids, true)
+
+  const tokens = new Map<string, number>()
+
+  for (const id of ids) {
+    const trimmed = id?.trim()
+
+    if (trimmed) {
+      const token = ++mutationLeaseSerial
+      mutationLeaseTokens.set(trimmed, token)
+      tokens.set(trimmed, token)
+    }
+  }
+
+  return { tokens }
+}
+
+export const endSessionMutation = (ids: Array<null | string | undefined>, lease?: SessionMutationLease): void => {
+  const current = $sessionMutationsInFlight.get()
+  const next = new Set(current)
+
+  for (const id of ids) {
+    const trimmed = id?.trim()
+
+    if (!trimmed) {
+      continue
+    }
+
+    // Without a lease, release unconditionally (the historical contract).
+    // With one, an id this operation no longer owns belongs to a newer claim.
+    if (lease && mutationLeaseTokens.get(trimmed) !== lease.tokens.get(trimmed)) {
+      continue
+    }
+
+    next.delete(trimmed)
+    mutationLeaseTokens.delete(trimmed)
+  }
+
+  if (next.size !== current.size) {
+    $sessionMutationsInFlight.set(next)
+  }
+}
+
+/**
+ * Lift the removal markers a settled mutation still owns. A failed archive that
+ * settles after a gateway switch must not repaint the new gateway's lists or
+ * pins, but the tombstones it armed are still its own: leaving them makes the
+ * returning gateway filter out a chat the backend never archived.
+ *
+ * Owner-safe: an id a newer operation re-claimed (stale lease) or tombstoned
+ * for another agent's same-id copy (different owner tags) stays hidden.
+ */
+export function releaseOwnedTombstones(
+  ids: Array<null | string | undefined>,
+  lease: SessionMutationLease,
+  source: SessionRemovalOwnerSource
+): void {
+  const owner = removalOwner(source)
+
+  const owned = ids.filter((id) => {
+    const trimmed = id?.trim()
+
+    if (
+      !trimmed ||
+      lease.tokens.get(trimmed) === undefined ||
+      mutationLeaseTokens.get(trimmed) !== lease.tokens.get(trimmed)
+    ) {
+      return false
+    }
+
+    const recorded = removalOwners.get(trimmed)
+
+    return owner
+      ? Boolean(recorded && recorded.connectionId === owner.connectionId && recorded.profile === owner.profile)
+      : recorded === undefined
+  })
+
+  untombstoneSessions(owned)
+}
 
 /** The session is on its way out: already tombstoned, or its delete/archive RPC
  *  is still in flight. Either way the durable row is doomed, so nothing may

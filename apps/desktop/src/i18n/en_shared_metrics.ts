@@ -7,7 +7,7 @@ export const enSharedMetrics: Translations['sharedMetrics'] = {
     'Hermes can count how you use it: session length, which models and tools run, and when something fails. It never records your messages, files, paths or error text.',
   whatIsCollected: 'What is counted',
   collectedActivity: 'Sessions: length, outcome, error type, active time per day',
-  collectedModels: 'Models: which ones, token totals',
+  collectedModels: 'Models, token totals, Welcome or Portal routes, retries and fallbacks. Also: what triggered installs, interrupted tasks and metrics delivery status',
   collectedNames: 'Features: built-in tools, commands and app areas used, settings changed or turned off',
   collectedMilestones: 'Setup: which steps finished, provider connections, how many skills, plugins and jobs',
   collectedReliability: 'App health: crashes, startup and reply speed, updates, messaging connections, how many gateways of each type you connect to, how they sign in and start up, and whether connecting works',

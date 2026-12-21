@@ -188,6 +188,7 @@ class TestPhotonSidecarStartupClassification:
 
         adapter = self._make_adapter(monkeypatch)
         monkeypatch.setattr(sidecar_paths, "_SIDECAR_DIR", tmp_path)  # the install lock lives in the sidecar dir
+        monkeypatch.setattr(photon_adapter, "_check_sidecar_node", lambda binary, hide_flags: None)
         monkeypatch.setattr(photon_adapter, "sidecar_deps_installed", lambda: False)
         monkeypatch.setattr(photon_adapter, "_reinstall_sidecar_deps", lambda: None)
 

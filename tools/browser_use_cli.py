@@ -18,6 +18,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -26,10 +27,20 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
 from hermes_constants import get_hermes_home, hermes_home_key
+from pm.environments import site_import_paths
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
 from browser.lightpanda import merge_sane_path
+from browser import session_lifecycle
+from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
+from browser.session_lifecycle import record_session_created_targets
+from terminal_backends.local import served_profile_child_env
+from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
 from utils import is_truthy_value
+from approval.gate import check_execute_code_guard
+from browser.exec_workspace import UnshowableWorkspaceFile, WorkspaceSnapshot
+from tools.context import clear_current_thread_interrupt
+from tools.registry import tool_error
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +61,8 @@ _BOT_DESKTOP_BROWSER_SENTINEL = "_HERMES_BU_BOT_DESKTOP_BROWSER"
 _REAL_PROFILE_FALLBACK_SENTINEL = "_HERMES_BU_REAL_PROFILE_FALLBACK"
 # local=True whose real profile could not load: run on the local sidecar browser. Popped before launch.
 _LOCAL_FALLBACK_SENTINEL = "_HERMES_BU_LOCAL_FALLBACK"
+# The session key the real-profile route registered its browser under. Popped before launch.
+_REAL_PROFILE_KEY_SENTINEL = "_HERMES_BU_REAL_PROFILE_KEY"
 # Where new/hidden tabs may be brought to the front: a browser_use_shot.ACTIVATE_* mode. Popped before launch.
 _CLOUD_BROWSER_SENTINEL = "_HERMES_BU_CLOUD_BROWSER"
 
@@ -185,13 +198,14 @@ def _base_subprocess_env() -> dict:
     env = build_browser_env()
     env.update(_harness_credentials())
     # The harness runs on Hermes's own interpreter, but a bundled Desktop install boots that
-    # interpreter with its site dir on PYTHONPATH (no venv to activate), and the harness's daemon
-    # re-runs sys.executable. Point PYTHONPATH at the harness's site dir, replacing whatever the
-    # agent process inherited, so both the CLI and its daemon import the same packages.
+    # interpreter with no venv to activate, and the harness's daemon re-runs sys.executable.
+    # Point PYTHONPATH at the harness's site dir plus its .pth entries (e.g. _hermes_hpkg.pth
+    # for cdp_use.hpkg), replacing whatever the agent process inherited, so both the CLI and
+    # its daemon import the same packages.
     env.pop("PYTHONHOME", None)
     site_dir = _harness_site_dir()
     if site_dir:
-        env["PYTHONPATH"] = site_dir
+        env["PYTHONPATH"] = _harness_pythonpath(site_dir)
     else:
         env.pop("PYTHONPATH", None)
     # Profile workers can inherit a version-manager-only PATH; the CLI's shell helpers need /usr/bin.
@@ -199,7 +213,11 @@ def _base_subprocess_env() -> dict:
     env.setdefault("ANONYMIZED_TELEMETRY", "false")
     # The harness reuses any live daemon of a BU_NAME in its runtime dir, and that dir is per OS user:
     # every profile (served, CLI, cron) gets its own, or one drives another's attached browser (#149829).
-    namespace_harness_dirs(env, hermes_home_key())
+    # The Bot Desktop merges its sandbox XDG_CONFIG_HOME into the env: the dirs resolve against the profile's own
+    # (the env before that merge, so no second read of the publication), or starting or stopping the screen
+    # renames every daemon and orphans the live ones.
+    profile_xdg = served_profile_child_env(inherit_credentials=False).get("XDG_CONFIG_HOME", "")
+    namespace_harness_dirs(env, hermes_home_key(), {**env, "XDG_CONFIG_HOME": profile_xdg})
     # A daemon the CLI starts inherits this tag; _own_harness_daemon owns only one that names us.
     env.update(spawn_env("browser-harness-daemon"))
     return env
@@ -253,6 +271,19 @@ def _harness_site_dir() -> Optional[str]:
     if spec is None or not spec.origin:
         return None
     return str(Path(spec.origin).resolve().parent.parent)
+
+
+def _harness_pythonpath(site_dir: str) -> str:
+    """``site_dir`` plus plain-path entries from its ``.pth`` files (e.g. ``_hermes_hpkg.pth``
+    for bundled ``cdp_use.hpkg``), since Python does not process ``.pth`` files on ``PYTHONPATH``."""
+    paths: list[str] = []
+    for entry in (part for part in site_dir.split(os.pathsep) if part):
+        paths.append(entry)
+        site_path = Path(entry)
+        if site_path.is_dir():
+            with contextlib.suppress(OSError, ValueError):
+                paths.extend(site_import_paths(site_path)[1:])
+    return os.pathsep.join(dict.fromkeys(paths))
 
 
 def _find_cli() -> Optional[list[str]]:
@@ -468,7 +499,7 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
     return err
 
 
-def _resolve_real_profile_cdp(env: dict, force_local: bool) -> Optional[str]:
+def _resolve_real_profile_cdp(env: dict, force_local: bool, cache_key: str = "") -> Optional[str]:
     """Point the harness at the user's real-profile copy-browser (a SNAPSHOT of their default Chromium
     profile, hermes_cli.browser_connect) when consented. Two ways in: the effective backend is already local
     (no provider, CDP override, or legacy BU cloud config) → silent upgrade; or ``force_local`` (consent-gated
@@ -484,13 +515,20 @@ def _resolve_real_profile_cdp(env: dict, force_local: bool) -> Optional[str]:
         return None
     # Only auto-upgrade genuinely-local attaches; any cloud path (provider, provider lookup failure, or
     # legacy BU cloud config) stays on its backend unless the model passes local=true.
-    if not force_local and (_quiet(get_cloud_provider, object()) is not None
-                            or is_legacy_browser_use_cloud_config(_read_browser_cfg())):
+    cloud = (_quiet(get_cloud_provider, object()) is not None
+             or is_legacy_browser_use_cloud_config(_read_browser_cfg()))
+    if not force_local and cloud:
         return None
     cdp, err = real_profile_cdp()
     if cdp and not err:
         _set_cdp_env(env, cdp)
         env[_BOT_DESKTOP_BROWSER_SENTINEL] = "local"  # the user's real Chromium, whatever browser.engine says
+        if cache_key:  # a session record, so teardown and the janitor close this route's tabs
+            rp_key = f"{cache_key}{REAL_PROFILE_SUFFIX}" if cloud else cache_key
+            session_lifecycle.start_cleanup_thread()
+            session_lifecycle.update_session_activity(rp_key)
+            register_real_profile_session(rp_key, cdp)
+            env[_REAL_PROFILE_KEY_SENTINEL] = rp_key
     return err or None
 
 
@@ -522,6 +560,27 @@ def _record_driven_tab(env: dict, task_id: Optional[str]) -> None:
         supervisor.set_driven_target(harness_current_target(env))
 
 
+def _create_targets_log() -> Optional[str]:
+    try:
+        with tempfile.NamedTemporaryFile(prefix="hermes-bu-tabs-", suffix=".log", delete=False) as fh:
+            return fh.name
+    except OSError:
+        return None
+
+
+def _consume_created_targets(log_path: Optional[str]) -> list[str]:
+    if not log_path:
+        return []
+    try:
+        raw = Path(log_path).read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        raw = ""
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(log_path)
+    return list(dict.fromkeys(line.strip() for line in raw.splitlines() if line.strip()))
+
+
 def _route_backend(env: dict, session: str, task_id: Optional[str], local: bool,
                    force_local_sidecar: bool = False, real_profile: bool = True) -> Optional[str]:
     """Resolve where the harness connects; returns an error string or None. Real-profile consent runs
@@ -533,7 +592,8 @@ def _route_backend(env: dict, session: str, task_id: Optional[str], local: bool,
     sidecar; unlike ``local`` (the consent-gated real-profile browser) it never touches the user's profile."""
     # ``real_profile=False``: this route already fell back, so it stays on its fresh browser instead
     # of swapping browsers mid-task once the profile frees up.
-    rp_err = _resolve_real_profile_cdp(env, force_local=local) if real_profile else None
+    rp_err = (_resolve_real_profile_cdp(env, force_local=local, cache_key=_backend_cache_key(task_id, session))
+              if real_profile else None)
     # local=True is only served by the real-profile route; consent off must not pretend.
     if local and not _has_cdp_env(env) and not _real_profile_consented():
         return ("local=true was requested but browser.use_real_profile is off. Enable it in config.yaml "
@@ -641,6 +701,51 @@ def stop_harness_daemons(home_key: Optional[str] = None) -> None:
     _reload_daemons(daemons)
 
 
+def named_harness_daemons(name: str, home_key: Optional[str] = None) -> list[tuple[str, ...]]:
+    """Driven harness daemons whose BU_NAME is ``name`` (only ``home_key``'s when given)."""
+    with _driven_daemons_lock:
+        return [d for d, home in _driven_daemons.items() if d and d[-1] == name and home_key in (None, "", home)]
+
+
+def forget_driven_daemons(daemons) -> list[tuple[str, ...]]:
+    """Untrack these driven harness daemons; returns the ones that were still tracked."""
+    with _driven_daemons_lock:
+        return [d for d in daemons if _driven_daemons.pop(d, None) is not None]
+
+
+# Striped locks a teardown's stop and a call's registration of the same daemon share: a fixed pool, so a
+# long-lived gateway does not keep one per session name it ever saw.
+_DAEMON_LOCKS = tuple(threading.Lock() for _ in range(64))
+
+
+def _daemon_lock(daemon: tuple[str, ...]) -> threading.Lock:
+    return _DAEMON_LOCKS[hash(daemon) % len(_DAEMON_LOCKS)]
+
+
+def register_driven_daemon(daemon: tuple[str, ...]) -> None:
+    """Track ``daemon`` for the call about to drive it; waits out a teardown stopping it (the call's CLI then
+    starts a fresh one)."""
+    with _daemon_lock(daemon), _driven_daemons_lock:
+        _driven_daemons[daemon] = hermes_home_key()
+
+
+def stop_released_daemons(daemons) -> None:
+    """``--reload``-stop daemons a teardown already untracked (``forget_driven_daemons``), except any a new call
+    registered again since: that check and the stop hold the daemon's lock, which registration takes too."""
+    for daemon in daemons:
+        with _daemon_lock(daemon):
+            with _driven_daemons_lock:
+                reused = daemon in _driven_daemons
+            if not reused:
+                _reload_daemons([daemon])
+
+
+def stop_driven_daemons(daemons) -> None:
+    """Forget and ``--reload``-stop these driven harness daemons."""
+    forget_driven_daemons(daemons)
+    _reload_daemons(daemons)
+
+
 def _published_daemon_pid(env: dict) -> Optional[int]:
     """The pid the harness published for the daemon ``env`` drives (``harness_pid_file``: JSON
     ``{"pid", "started"}`` or a bare pid), or None when there is none."""
@@ -664,8 +769,10 @@ def _reload_daemons(daemons) -> None:  # each ``daemon_identity`` daemon, with i
         return
     env = _base_subprocess_env()
     for daemon in daemons:
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            _run_cli_killing_process_group([*cmd, "--reload"], "", daemon_env(env, daemon), 15)
+        # The CLI imports the helpers, which load a workspace's agent_helpers.py and .env: --reload runs no approved
+        # code, so it gets an empty workspace instead of the harness's default one (#157913).
+        with contextlib.suppress(OSError, subprocess.SubprocessError), tempfile.TemporaryDirectory() as empty:
+            _run_cli_killing_process_group([*cmd, "--reload"], "", {**daemon_env(env, daemon), "BH_AGENT_WORKSPACE": empty}, 15)
         with _owned_daemon_groups_lock:
             pgid = _owned_daemon_groups.pop(daemon, None)
         if pgid is not None:
@@ -761,10 +868,7 @@ def _reload_if_republished(env: dict, generation: int) -> None:
     """Stop this call's daemon if the profile published a new endpoint while it spawned on the old one."""
     if _live_generation() == generation:
         return
-    daemon = daemon_identity(env)
-    with _driven_daemons_lock:
-        _driven_daemons.pop(daemon, None)
-    _reload_daemons([daemon])
+    stop_driven_daemons([daemon_identity(env)])
 
 
 def _take_real_profile_note(route_key: str) -> dict:
@@ -782,6 +886,40 @@ def _no_code_error(code: str) -> Optional[str]:
     return None
 
 
+def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
+                  task_id: Optional[str]) -> tuple[Optional[str], Optional[dict[str, Optional[str]]]]:
+    """``(refusal, pins)``: the tool error refusing ``code`` (a blocked URL, an unshowable workspace file, or no
+    approval), else None; and, for a script a person or the smart approver reviewed, the digests of the workspace
+    files they saw (``WorkspaceSnapshot.digests()``), which the harness and its daemon are held to
+    (``browser/harness_launcher.py``). browser_exec spawns a local Python harness (never sandboxed by
+    terminal.backend, whichever browser it drives) that imports the workspace ``agent_helpers.py`` and loads its
+    ``.env`` before the code, so all of it passes execute_code's whole-script approval guard, under its own approval
+    key so an answer for one tool never covers the other (#157913)."""
+    if verdict.blocked:
+        return tool_error(verdict.blocked), None
+    shown: Optional[WorkspaceSnapshot] = None
+
+    def script() -> str:
+        nonlocal shown
+        shown = WorkspaceSnapshot.read(_workspace_dir(task_id))
+        return code + shown.listing()
+
+    try:
+        guard = check_execute_code_guard(script, "local", tool="browser_exec")
+    except UnshowableWorkspaceFile as exc:
+        return tool_error(f"browser_exec was not run: {exc}, so the approval could not show everything "
+                          "this call would run. Remove or fix that file and retry."), None
+    if not guard.get("approved", False):
+        return tool_error(guard.get("message") or "browser_exec blocked by approval guard.",
+                          user_summary=guard.get("user_summary")), None
+    if guard.get("user_approved"):  # a stale interrupt from the approval wait must not kill the approved run
+        clear_current_thread_interrupt()
+    # Configured decisions that review nothing (YOLO, mode off, cron/unattended policy, a session grant) stay as
+    # they were: no pin.
+    reviewed = shown is not None and (guard.get("user_approved") or guard.get("smart_approved"))
+    return None, (shown.digests() if reviewed else None)
+
+
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
                  task_id: Optional[str] = None, local: bool = False):
     """Run Python code through the browser-use CLI, and return its output"""
@@ -795,8 +933,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # The verdict is carried into the route, never re-derived: the predicate resolves DNS, so a second
     # evaluation could relax the floor and still pick the cloud for a rebinding host.
     verdict = _code_url_verdict(code)
-    if verdict.blocked:
-        return tool_error(verdict.blocked)
+    refusal, pins = _exec_refusal(code, verdict, task_id)
+    if refusal:
+        return refusal
+
     # One endpoint per call: any private URL sends the whole call to the local sidecar. A call with no URL
     # literal stays on the route the previous call took.
     route_key = _backend_cache_key(task_id, session)
@@ -831,8 +971,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         code = _OWN_TAB_PREAMBLE + code
     # Every backend: capture_screenshot() falls back to jpeg instead of hanging on a png a hidden tab never
     # renders; only on a cloud browser does it (and new_tab) bring the tab to the front (tools/browser_use_shot.py).
-    from tools.browser_use_shot import ACTIVATE_NEVER, harness_command
-    cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER)
+    cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER,
+                          pins=pins)
+    session_cache_key = (env.pop(_REAL_PROFILE_KEY_SENTINEL, None)
+                         or _backend_cache_key(task_id, session, sidecar=local_sidecar))
 
     workspace = _workspace_dir(task_id)
     if workspace:
@@ -848,9 +990,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
 
     def dispatch() -> dict[str, Any]:
         _attach_vault_supervisor(env, task_id)
-        with _driven_daemons_lock:
-            daemon = daemon_identity(env)
-            _driven_daemons[daemon] = hermes_home_key()
+        register_driven_daemon(daemon_identity(env))
+        targets_log = _create_targets_log()
+        if targets_log:
+            env[CREATED_TARGETS_ENV] = targets_log
         # The first call starts the daemon and may run long (navigation, user code): own it as soon as
         # it publishes its pid, so a Hermes killed mid-call takes it along (the call's end owns it too).
         from agent.periodic_scheduler import schedule
@@ -866,7 +1009,13 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         except OSError as e:
             return {"error_result": tool_error(f"Failed to launch browser-use CLI: {e}")}
         finally:
+            env.pop(CREATED_TARGETS_ENV, None)
             owning.cancel(wait=5)  # an in-flight check finishes before the post-call one runs
+            if created := _consume_created_targets(targets_log):
+                record_session_created_targets(
+                    session_cache_key, created,
+                    cdp_url=env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or "",
+                )
             _record_driven_tab(env, task_id)  # only a call that ran: the supervisor is this call's browser's
 
     if bot_desktop_browser:

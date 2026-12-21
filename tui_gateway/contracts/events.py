@@ -48,6 +48,8 @@ class SkinPayload(OpenPayload):
     banner_hero: str = ""
     tool_prefix: str = ""
     help_header: str = ""
+    #: Owning profile name stamped on multiplexed host-scoped broadcasts.
+    profile: str | None = None
 
 
 class GatewayReadyPayload(Payload):
@@ -60,10 +62,17 @@ class GatewayReadyPayload(Payload):
     # WebSocket transport bound to a session authority: session verbs speak the canonical wire
     # (``runtime.describe`` / ``session.create source=…``), so an explicit attach must negotiate it.
     session_authority: bool | None = None
+    # Accepts ordinary reply formats as well as HUD/live voice on canonical submissions.
+    reply_surface: bool | None = None
     #: Content etag of ``skin`` (``change_watcher.skin_etag``): a client that already holds this
     #: skin body can tell it is unchanged without comparing the body. Reconnects are the case this
     #: exists for; a first connect has no cache either way.
     skin_etag: str = ""
+    #: Owning profile of ``skin`` on host-scoped multiplexed connections (e.g. ``'default'``).
+    skin_profile: str | None = None
+    #: Active non-default skins for served sibling profiles on host-scoped multiplexed connections:
+    #: the complete set, so a sibling missing here is on the stock skin.
+    profile_skins: dict[str, SkinPayload] | None = None
     #: This connection serves ``client.hello``: the client may fold its first frame into ONE
     #: round trip (capabilities + every session's replay + ``open_requests``) instead of a
     #: ``client.capabilities`` call plus one ``session.events.since`` per session. False/absent on a
@@ -322,6 +331,9 @@ class MessageCompletePayload(Payload):
     persisted_turn: PersistedTurn | None = None
     #: An interrupted turn its interrupter will continue (``session.interrupt`` ``resume``): not stopped for good.
     paused: bool | None = None
+    #: The session store did not take this turn's reply (``storage_errors.classify_persistence_error``
+    #: cause, e.g. ``disk``); ``warning`` says so. A viewer offers no resume for it.
+    unsaved: str | None = None
 
 
 event("message.complete", MessageCompletePayload, doc="The turn ended: final text, usage and outcome.")
@@ -656,6 +668,18 @@ event("btw.complete", SideAgentCompletePayload, doc="A /btw side question was an
 event("preview.restart.complete", SideAgentCompletePayload, doc="The hidden preview-restart agent finished.")
 
 
+class PromptSuggestionPayload(Payload):
+    """``gateway/session_prompt_suggestion.publish_suggestion``: the likely next message after the
+    turn whose ``message.start`` carried ``turn_id``; published only while the session is idle on it."""
+
+    text: str
+    turn_id: str
+
+
+event("prompt.suggestion", PromptSuggestionPayload,
+      doc="Ghost text for an empty composer after a finished turn; accepting it fills the draft, never sends.")
+
+
 class PreviewRestartProgressPayload(Payload):
     """``methods_prompt`` restart body + ``agent_callbacks._preview_restart_callbacks``."""
 
@@ -947,6 +971,8 @@ event("pairing.changed", ChangeSignalPayload, doc="Pairing state moved; refetch 
 event("skills.changed", ChangeSignalPayload,
       doc="A skill root moved (installed/removed elsewhere); refetch commands.catalog from the gateway.")
 event("bot_relay.outbox.pending", ChangeSignalPayload, doc="A bot-relay outbox envelope is queued; drain it.")
+event("model_catalog.changed", ChangeSignalPayload,
+      doc="A profile's cached model catalog manifest was replaced; an open model picker re-reads model.options.")
 
 
 # ── groups.changed (names the rooms that moved) ──────────────────────────────────────────────

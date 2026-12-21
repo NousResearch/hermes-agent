@@ -1,20 +1,16 @@
-"""Tests for the broken-set short-circuit added to handle outer-timeout failures.
+"""The broken-set short-circuit for outer-timeout failures.
 
-When ``snapshot_baseline`` or ``get_diagnostics_sync`` time out from the
-service layer (because a language server hangs during initialize, or
-the binary is wedged), the inner spawn task is cancelled — but the
-inner exception handler that adds to ``_broken`` never runs.  Without
-the service-layer fallback added in this module, every subsequent
-edit re-pays the full timeout cost until the process exits.
+When an edit check fails at the service layer (a language server hangs during initialize, or the
+binary is wedged), the inner spawn task is cancelled before its own handler can record the failure;
+without the service-layer fallback every later edit would re-pay the full timeout.
 
 This module verifies:
-- ``_mark_broken_for_file`` adds the right key
-- ``enabled_for`` short-circuits on broken keys
-- a missing binary is broken-set'd after one snapshot attempt
+- ``_detach_broken`` adds the right key
+- ``resolve_server`` short-circuits on broken keys
+- a failed edit check marks its pair broken
 """
 from __future__ import annotations
 
-import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,6 +18,8 @@ import pytest
 
 from agent.lsp.manager import LSPService
 from agent.lsp.workspace import clear_cache
+from tests.agent.lsp.test_service import _install_mock_server, check_edit
+from tests.waiting import wait_until
 
 
 @pytest.fixture(autouse=True)
@@ -29,6 +27,19 @@ def _clear_workspace_cache():
     clear_cache()
     yield
     clear_cache()
+
+
+@pytest.fixture(autouse=True)
+def _runnable_pyright(monkeypatch):
+    """A pyright whose binary resolves, so only the broken set decides whether it runs."""
+    gen = _install_mock_server(monkeypatch, "errors", "pyright")
+    next(gen)
+    yield
+    next(gen, None)
+
+
+async def _boom(*_a, **_k):
+    raise RuntimeError("outer-timeout simulated")
 
 
 def _make_git_workspace(tmp_path: Path) -> Path:
@@ -66,12 +77,12 @@ def test_unrelated_project_not_affected_by_broken(tmp_path, monkeypatch):
         install_strategy="manual",
     )
     try:
-        svc._mark_broken_for_file(str(a_src), RuntimeError("simulated"))
+        svc._detach_broken(str(a_src), RuntimeError("simulated"))
         # Project A skipped.
-        assert svc.enabled_for(str(a_src)) is False
+        assert svc.resolve_server(str(a_src)).reason == "broken"
         # Project B still enabled — the broken key is per-project.
         monkeypatch.chdir(str(repo_b))
-        assert svc.enabled_for(str(b_src)) is True
+        assert svc.resolve_server(str(b_src)).runnable
     finally:
         svc.shutdown()
 
@@ -89,16 +100,15 @@ def test_mark_broken_handles_no_workspace_silently(tmp_path):
         install_strategy="manual",
     )
     try:
-        svc._mark_broken_for_file(str(src), RuntimeError("x"))
+        svc._detach_broken(str(src), RuntimeError("x"))
         assert len(svc._broken) == 0
     finally:
         svc.shutdown()
 
 
-def test_snapshot_failure_marks_broken_via_outer_timeout(tmp_path, monkeypatch):
-    """End-to-end: ``snapshot_baseline``'s outer ``_loop.run`` timeout
-    triggers ``_mark_broken_for_file``, so a second call to
-    ``enabled_for`` returns False."""
+def test_failed_edit_check_marks_broken(tmp_path, monkeypatch):
+    """An edit check that fails at the service layer marks the file's pair broken, so the next
+    ``resolve_server`` skips it."""
     repo = _make_git_workspace(tmp_path)
     monkeypatch.chdir(str(repo))
     src = repo / "x.py"
@@ -111,18 +121,12 @@ def test_snapshot_failure_marks_broken_via_outer_timeout(tmp_path, monkeypatch):
         install_strategy="manual",
     )
     try:
-        # Force the inner snapshot coroutine to raise.
-        async def boom(_path):
-            raise RuntimeError("outer-timeout simulated")
+        assert svc.resolve_server(str(src)).runnable
+        with patch.object(svc, "_client_for", _boom):
+            assert check_edit(svc, src).diagnostics is None
 
-        with patch.object(svc, "_snapshot_async", boom):
-            assert svc.enabled_for(str(src)) is True
-            svc.snapshot_baseline(str(src))
-
-        # After the failure, the file's pair is in the broken-set and
-        # ``enabled_for`` skips it.
         assert ("pyright", str(repo)) in svc._broken
-        assert svc.enabled_for(str(src)) is False
+        assert svc.resolve_server(str(src)).reason == "broken"
     finally:
         svc.shutdown()
 
@@ -139,10 +143,10 @@ def test_skipped_request_on_broken_root_is_logged_at_info(tmp_path, monkeypatch,
     eventlog.reset_announce_caches()
     svc = LSPService(enabled=True, wait_mode="document", wait_timeout=2.0, install_strategy="manual")
     try:
-        svc._mark_broken_for_file(str(src), RuntimeError("simulated"))
+        svc._detach_broken(str(src), RuntimeError("simulated"))
         with caplog.at_level("INFO", logger=eventlog.event_log.name):
-            assert svc.get_diagnostics_sync(str(src)) == []
-            assert svc.get_diagnostics_sync(str(src)) == []
+            assert check_edit(svc, src) is None
+            assert check_edit(svc, src) is None
     finally:
         svc.shutdown()
     skipped = [r for r in caplog.records if "marked broken" in r.getMessage()]
@@ -151,8 +155,8 @@ def test_skipped_request_on_broken_root_is_logged_at_info(tmp_path, monkeypatch,
 
 
 def test_broken_root_is_retried_after_broken_retry_seconds(tmp_path, monkeypatch):
-    """With ``lsp.broken_retry_seconds`` set, a root poisoned by one outer-timeout failure on the pre-write
-    path is re-tried once the window passes instead of staying dark for the process lifetime (#116446).
+    """With ``lsp.broken_retry_seconds`` set, a root poisoned by one outer-timeout failure of an edit
+    check is re-tried once the window passes instead of staying dark for the process lifetime (#116446).
     The default (0) keeps the lifetime behaviour."""
     repo = _make_git_workspace(tmp_path)
     monkeypatch.chdir(str(repo))
@@ -163,15 +167,11 @@ def test_broken_root_is_retried_after_broken_retry_seconds(tmp_path, monkeypatch
         svc = LSPService.create_from_config()
     assert svc is not None
     try:
-        async def boom(*_a, **_k):
-            raise RuntimeError("outer-timeout simulated")
-
-        with patch.object(svc, "_snapshot_async", boom):
-            svc.snapshot_baseline(str(src))
-        assert svc.enabled_for(str(src)) is False
+        with patch.object(svc, "_client_for", _boom):
+            check_edit(svc, src)
+        assert svc.resolve_server(str(src)).reason == "broken"
         assert ("pyright", str(repo)) in svc.get_status()["broken"]
-        time.sleep(0.3)
-        assert svc.enabled_for(str(src)) is True
+        wait_until(lambda: svc.resolve_server(str(src)).runnable, timeout=5.0, what="broken pair retried")
         assert svc.get_status()["broken"] == []
     finally:
         svc.shutdown()

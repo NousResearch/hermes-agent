@@ -108,8 +108,6 @@ export const enRedesign: RedesignOverlay = {
     }
   },
   notifications: {
-    sharedProfileWarning:
-      'Another Hermes installation is using this agent. Both installations share its settings and data, so changes can conflict. You can continue, or close the other installation before making changes.',
     errors: {
       gatewayAuthFailed:
         'This Hermes no longer accepts your saved sign-in. Open Machines and sign in again (or paste a new access token), then retry.'
@@ -283,8 +281,9 @@ export const enRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: 'Machine update channel',
         heldBody: v =>
-          `This build is newer than stable release ${v}. Your chats already use a Hermes runtime that ${v} cannot open, so Hermes stays on this build until a newer stable release ships.`
+          `This build is newer than release ${v}. Your chats already use a Hermes runtime that ${v} cannot open, so Hermes stays on this build until a newer release ships.`
       }
     },
     connections: {
@@ -297,6 +296,7 @@ export const enRedesign: RedesignOverlay = {
       launchModeDesc: 'When off, Chats opens on the primary machine.',
       searchPlaceholder: 'Search machines…',
       noSearchResults: 'No machines match your search.',
+      addConnection: 'Add machine',
       kindRemote: 'Remote machine',
       kindRemoteDesc: 'A machine running Hermes reachable over HTTP(S) — LAN, Tailscale, or the internet.',
       urlTitle: 'Machine URL',
@@ -692,6 +692,8 @@ export const enRedesign: RedesignOverlay = {
       grouping: 'Machine & agent',
       aliasHint: 'Display name only; machine and agent names stay unchanged.'
     },
+    hidePinnedDetails: 'Hide agent and machine',
+    showPinnedDetails: 'Show agent and machine',
     profileRail: 'Agent rail',
     nav: {
       cron: 'Routines',
@@ -745,6 +747,9 @@ export const enRedesign: RedesignOverlay = {
     ],
     voiceEngineChained: 'Speech-to-text + agent voice',
     voiceEngineLive: 'GPT-Live (full-duplex, delegates to the agent)',
+    voiceEngineGeminiLive: 'Gemini Live (full-duplex, delegates to the agent)',
+    voiceEngineGrokLive: 'Grok Voice (full-duplex, delegates to the agent)',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (full-duplex, delegates to the agent)',
     commandDescs: {
       '/export': 'Export an agent (settings, skills, theme) to a shareable archive',
       '/import': 'Import an agent archive as a new agent',
@@ -834,7 +839,11 @@ export const enRedesign: RedesignOverlay = {
   rightSidebar: {
     terminalGatewayRemoved: 'Removed machine',
     terminalGatewayRemovedBody: "The machine this terminal ran on was removed, so it can't reopen. Close this tab.",
-    terminalGatewayNoShellBody: "This machine has no shell access, so this terminal can't reopen. Close this tab."
+    terminalGatewayNoShellBody: "This machine has no shell access, so this terminal can't reopen. Close this tab.",
+    terminalGatewayTooOldBody:
+      "This machine's Hermes is too old for remote terminals. Update Hermes there, then open a new terminal.",
+    terminalGatewayUnresolvedBody:
+      "Desktop couldn't load its saved machines, so this terminal can't open yet. It opens once they load."
   },
   preview: {
     saveScopeChanged: 'Switch back to the original connection and agent to save this draft.',

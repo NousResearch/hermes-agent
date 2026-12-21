@@ -21,6 +21,8 @@ class CommandSink:
     notices: list[str] = field(default_factory=list)
     prompt: str | None = None
     display: str | None = None
+    # Set by a handler that handed the request's explicit attachments to its agent (``/review``).
+    attachments_used: bool = False
 
 
 def active_sink() -> CommandSink | None:

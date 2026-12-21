@@ -1,21 +1,25 @@
 import { ThreadPrimitive, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, createContext, memo, type ReactNode, use, useMemo } from 'react'
+import { type ComponentProps, createContext, Fragment, memo, type ReactNode, use, useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureOpen, setToolDisclosureOpen } from '@/store/tool-view'
+import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
 
 import { contentHasVisibleText, messageContentText, PROCESS_NOTIFICATION_RE } from './content'
+import { ReviewNoteGroup } from './review-note-group'
 import { receiptRows, renderedRowIds, responseKeys, TranscriptRowKeysContext } from './row-keys'
 import {
   finiteSeconds,
   type TurnWorkFold,
   turnWorkFold,
   TurnWorkFoldContext,
+  type TurnWorkRow,
   turnWorkRow,
   TurnWorkSummary
 } from './turn-work-fold'
+import { VoiceSpokenLines } from './voice-spoken-lines'
 
 interface GroupMessage {
   role: string
@@ -36,6 +40,9 @@ export function responseMessageRole(message: GroupMessage): string {
   return background ? 'background' : message.role
 }
 
+/** The marker status.ts types a `review.summary` notice with (SystemMessage paints it). */
+const REVIEW_NOTICE_RE = /^review:/
+
 export const ResponseMessageIds = createContext<readonly string[]>([])
 
 interface ResponseMessagesProps {
@@ -50,6 +57,12 @@ interface ResponseRow {
   role: string
   hasText: boolean
   rows: number[]
+  /** A self-improvement review notice (SystemMessage's `review:` row). */
+  review?: boolean
+  /** A prompt's voice turn id: the turn its spoken lines (`VoiceSpokenLines`) belong to. A
+   *  voice-aside row's is its turn's, with `voiceAsides` counting it among that turn's asides. */
+  voiceTurn?: string
+  voiceAsides?: number
 }
 
 interface ResponseSection {
@@ -61,6 +74,10 @@ interface ResponseSection {
   response: boolean
   /** The user row the response answers, which times its work. */
   promptId?: string
+  /** A run of self-improvement review notices. */
+  review?: boolean
+  voiceTurn?: string
+  voiceAsides?: number
 }
 
 type ThreadMessages = readonly (GroupMessage & { id: string })[]
@@ -79,6 +96,37 @@ function messageById(messages: ThreadMessages, id: string) {
   return index.get(id)
 }
 
+const isVoiceAside = (message: GroupMessage) => message.role === 'user' && message.metadata?.custom?.voiceAside === true
+
+/**
+ * The voice turn a user row's spoken lines belong to: a prompt's own, or, for a voice-aside row
+ * (words said to Voice Chat while a turn worked), the turn it was said into and how many of its
+ * asides this one makes it (`VoiceSpokenLine.asides`). Walks back only from an aside row.
+ */
+function voiceSlot(messages: ThreadMessages, message: ThreadMessages[number]) {
+  if (!isVoiceAside(message)) {
+    return { voiceTurn: voiceTurnId(message.id, message.metadata?.custom?.submissionId) }
+  }
+
+  let asides = 0
+
+  for (let index = messages.indexOf(message); index >= 0; index -= 1) {
+    const row = messages[index]!
+
+    if (row.role !== 'user') {
+      continue
+    }
+
+    if (!isVoiceAside(row)) {
+      return { voiceAsides: asides, voiceTurn: voiceTurnId(row.id, row.metadata?.custom?.submissionId) }
+    }
+
+    asides += 1
+  }
+
+  return {}
+}
+
 const sameIds = (a: readonly string[], b: readonly string[]) =>
   a === b || (a.length === b.length && a.every((id, index) => id === b[index]))
 
@@ -92,6 +140,8 @@ const sameIds = (a: readonly string[], b: readonly string[]) =>
  */
 export const ResponseMessages = memo(
   function ResponseMessages({ components, ids }: ResponseMessagesProps) {
+    // Captions are kept per chat (a branch shares its parent's prompt ids, not its stored id).
+    const chatId = useStore(useSessionView().$transcriptStoredId)
     const signature = useAuiState(s => {
       const receipted = receiptRows(s.thread.messages, message => responseMessageRole(message) === 'user')
 
@@ -106,7 +156,10 @@ export const ResponseMessages = memo(
                   id,
                   role: responseMessageRole(message),
                   hasText: contentHasVisibleText(message.content),
-                  rows: [...renderedRowIds(message), ...(receipted.get(id) ?? [])]
+                  rows: [...renderedRowIds(message), ...(receipted.get(id) ?? [])],
+                  ...(message.role === 'system' &&
+                    REVIEW_NOTICE_RE.test(messageContentText(message.content)) && { review: true }),
+                  ...(message.role === 'user' && voiceSlot(s.thread.messages, message))
                 }
               ]
             : []
@@ -127,10 +180,21 @@ export const ResponseMessages = memo(
         const response = row.role === 'assistant' || row.role === 'background'
         const previous = result.at(-1)
 
+        // Back-to-back review notices share one line (ReviewNoteGroup), like responses share a section.
         const section: ResponseSection =
-          response && previous?.response
-            ? previous
-            : { key: row.id, ids: [], assistantIds: [], rows: [], response, promptId }
+          (response && previous?.response) || (row.review && previous?.review)
+            ? previous!
+            : {
+                key: row.id,
+                ids: [],
+                assistantIds: [],
+                rows: [],
+                response,
+                promptId,
+                review: row.review,
+                voiceAsides: row.voiceAsides,
+                voiceTurn: row.voiceTurn
+              }
 
         if (section !== previous) {
           result.push(section)
@@ -147,22 +211,115 @@ export const ResponseMessages = memo(
       return result
     }, [signature])
 
-    return sections.map(section =>
-      section.response ? (
-        <ResponseMessageIds.Provider key={section.key} value={section.assistantIds}>
-          <TurnWorkSection ids={section.ids} promptId={section.promptId} rows={section.rows}>
-            {section.ids.map(id => (
-              <ThreadPrimitive.Unstable_MessageById components={components} key={id} messageId={id} />
-            ))}
-          </TurnWorkSection>
-        </ResponseMessageIds.Provider>
-      ) : (
-        <ThreadPrimitive.Unstable_MessageById components={components} key={section.key} messageId={section.ids[0]!} />
-      )
-    )
+    // Voice Chat's spoken lines (not its answer) sit under the prompt (or the voice aside) they
+    // followed, and the ones said after the answer close the turn.
+    const voiceTurnOf = (section: ResponseSection) =>
+      section.voiceTurn && chatId ? voiceTurnKey(chatId, section.voiceTurn) : null
+
+    const voiceTurns = sections.flatMap(section => {
+      const turn = voiceTurnOf(section)
+
+      return turn ? [{ asides: section.voiceAsides, turn }] : []
+    })
+
+    return [
+      ...sections.map(section =>
+        section.response ? (
+          <ResponseMessageIds.Provider key={section.key} value={section.assistantIds}>
+            <TurnWorkSection ids={section.ids} promptId={section.promptId} rows={section.rows}>
+              {section.ids.map(id => (
+                <ThreadPrimitive.Unstable_MessageById components={components} key={id} messageId={id} />
+              ))}
+            </TurnWorkSection>
+          </ResponseMessageIds.Provider>
+        ) : section.review && section.ids.length > 1 ? (
+          <ReviewNoteGroup components={components} ids={section.ids} key={section.key} />
+        ) : (
+          <Fragment key={section.key}>
+            <ThreadPrimitive.Unstable_MessageById components={components} messageId={section.ids[0]!} />
+            {voiceTurnOf(section) && (
+              <VoiceSpokenLines asides={section.voiceAsides} placement="work" turnId={voiceTurnOf(section)!} />
+            )}
+          </Fragment>
+        )
+      ),
+      ...voiceTurns.map(({ asides, turn }) => (
+        <VoiceSpokenLines asides={asides} key={`voice-after:${turn}:${asides ?? 0}`} placement="after" turnId={turn} />
+      ))
+    ]
   },
   (previous, next) => previous.components === next.components && sameIds(previous.ids, next.ids)
 )
+
+/**
+ * A response section's fold, as a JSON signature ('' when nothing folds). Pure,
+ * so the hook below and its tests read the same rule.
+ *
+ * A background delivery (an async delegation result, a background process
+ * notice) joins the section, but the turn it wakes is new work. Each stretch
+ * between deliveries folds on its own, so the answer written before a delivery
+ * stays visible, and the stretches share the section's one "Worked for" line.
+ * A reply behind a hidden prompt (ChatMessage.afterHiddenPrompt) starts a
+ * stretch the same way: its prompt draws no row, but it is another turn.
+ */
+export function responseTurnWorkFoldSignature(
+  messages: ThreadMessages,
+  ids: readonly string[],
+  promptId?: string,
+  tail?: string
+): string {
+  const stretches: { rows: TurnWorkRow[]; start?: GroupMessage }[] = [
+    { rows: [], start: promptId ? messageById(messages, promptId) : undefined }
+  ]
+
+  for (const id of ids) {
+    const message = messageById(messages, id)
+
+    if (message && responseMessageRole(message) === 'background') {
+      stretches.push({ rows: [], start: message })
+
+      continue
+    }
+
+    if (!message || message.role !== 'assistant') {
+      continue
+    }
+
+    // Live, nothing folds: every thought and tool call stays its own row.
+    if (id === tail || message.status?.type === 'running') {
+      return ''
+    }
+
+    if (message.metadata?.custom?.afterHiddenPrompt === true) {
+      stretches.push({ rows: [], start: message })
+    }
+
+    stretches
+      .at(-1)!
+      .rows.push(turnWorkRow(id, Array.isArray(message.content) ? message.content : [], message.metadata?.custom))
+  }
+
+  const folds = stretches.flatMap(({ rows, start }) => {
+    const fold = turnWorkFold(rows, finiteSeconds(start?.metadata?.custom?.timelineTimestamp))
+
+    return fold ? [fold] : []
+  })
+
+  if (!folds.length) {
+    return ''
+  }
+
+  const durations = folds.flatMap(fold => (fold.durationS === undefined ? [] : [fold.durationS]))
+
+  const fold: TurnWorkFold = {
+    cutoffs: Object.assign({}, ...folds.map(f => f.cutoffs)),
+    lateAfter: Object.assign({}, ...folds.map(f => f.lateAfter)),
+    userDevice: folds.some(f => f.userDevice),
+    ...(durations.length ? { durationS: durations.reduce((sum, s) => sum + s, 0) } : {})
+  }
+
+  return JSON.stringify(fold)
+}
 
 /**
  * Where a response's finished work ends, as one value that changes only when
@@ -171,30 +328,14 @@ export const ResponseMessages = memo(
  * messages inside it (their elements come from the parent, unchanged).
  */
 function useTurnWorkFold(ids: readonly string[], promptId?: string): null | TurnWorkFold {
-  const signature = useAuiState(s => {
-    const tail = s.thread.isRunning ? s.thread.messages.at(-1)?.id : undefined
-    const rows = []
-
-    for (const id of ids) {
-      const message = messageById(s.thread.messages, id)
-
-      if (!message || message.role !== 'assistant') {
-        continue
-      }
-
-      // Live, nothing folds: every thought and tool call stays its own row.
-      if (id === tail || message.status?.type === 'running') {
-        return ''
-      }
-
-      rows.push(turnWorkRow(id, Array.isArray(message.content) ? message.content : [], message.metadata?.custom))
-    }
-
-    const prompt = promptId ? messageById(s.thread.messages, promptId) : undefined
-    const fold = turnWorkFold(rows, finiteSeconds(prompt?.metadata?.custom?.timelineTimestamp))
-
-    return fold ? JSON.stringify(fold) : ''
-  })
+  const signature = useAuiState(s =>
+    responseTurnWorkFoldSignature(
+      s.thread.messages,
+      ids,
+      promptId,
+      s.thread.isRunning ? s.thread.messages.at(-1)?.id : undefined
+    )
+  )
 
   return useMemo(() => (signature ? (JSON.parse(signature) as TurnWorkFold) : null), [signature])
 }
@@ -234,7 +375,10 @@ function TurnWorkSection({
   const open = useStore($toolDisclosureOpen(disclosureId)) ?? false
   const folded = Boolean(fold) && !open
 
-  const context = useMemo(() => (fold ? { cutoffs: fold.cutoffs, folded } : null), [fold, folded])
+  const context = useMemo(
+    () => (fold ? { cutoffs: fold.cutoffs, folded, lateAfter: fold.lateAfter } : null),
+    [fold, folded]
+  )
 
   return (
     <TurnWorkFoldContext.Provider value={context}>

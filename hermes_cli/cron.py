@@ -349,10 +349,12 @@ def cron_tick():
     return 0
 
 
-# Ledger ``delivery_outcome`` -> what happened to the run's message, as `cron runs` prints it.
+# What happened to the run's message, as `cron runs` prints it.
 _DELIVERY_OUTCOME_LABELS = {
     "delivered": ("delivered", Colors.GREEN),
     "failed": ("NOT delivered", Colors.RED),
+    "unknown": ("unknown (may have arrived)", Colors.YELLOW),
+    "unverified": ("failed or cut off (queue unreadable)", Colors.YELLOW),
     "queued": ("delivery pending", Colors.YELLOW),
     "not_configured": ("not delivered: no target", Colors.YELLOW),
     "suppressed": ("nothing sent", Colors.DIM),
@@ -369,14 +371,16 @@ def _delivery_outcome_label(outcome: Optional[str]) -> str:
 
 def cron_runs(job_id: Optional[str] = None, limit: int = 20):
     """Show indexed durable cron execution history, with what became of each run's message."""
+    from cron.delivery_outcome import reported_outcomes
     from cron.executions import list_executions
     records = list_executions(job_id=job_id, limit=limit)
     if not records:
         print("No cron execution attempts recorded.")
         return
+    outcomes = reported_outcomes(records)
     for record in records:
         print(f"{record.get('id', '?')}  {record.get('status', '?'):<9}  "
-              f"delivery={_delivery_outcome_label(record.get('delivery_outcome'))}  "
+              f"delivery={_delivery_outcome_label(outcomes[record['id']])}  "
               f"job={record.get('job_id', '?')}  source={record.get('source', '?')}  "
               f"{record.get('claimed_at', '?')}")
         if record.get("error"):

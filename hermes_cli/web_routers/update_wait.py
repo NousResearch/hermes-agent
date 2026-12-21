@@ -11,16 +11,15 @@ from __future__ import annotations
 import contextlib
 import logging
 import re
-import sqlite3
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.parse import quote
 
-from hermes_cli.sqlite_safe_read import connect_tracked
 from hermes_constants import get_default_hermes_root, get_hermes_home
+from persistence.core.errors import PersistenceError
 from persistence.core.keys import profile_from_session_key_namespace
+from persistence_assembly import open_persistence_reader
 
 _log = logging.getLogger("hermes_cli.web_server")
 
@@ -101,28 +100,15 @@ def _lookup_session_metadata(
     db_path = profile_home / "state.db"
     if not db_path.is_file():
         return session_id, None
-    uri = f"file:{quote(str(db_path))}?mode=ro"
     try:
-        with contextlib.closing(connect_tracked(uri, tracking_path=db_path, uri=True, timeout=0.5)) as conn:
-            row = None
-            if session_id:
-                row = conn.execute(
-                    "SELECT id, title FROM sessions WHERE id = ? LIMIT 1",
-                    (session_id,),
-                ).fetchone()
-            if row is None and session_key:
-                row = conn.execute(
-                    "SELECT id, title FROM sessions WHERE session_key = ? "
-                    "ORDER BY COALESCE(last_activity_at, started_at) DESC LIMIT 1",
-                    (session_key,),
-                ).fetchone()
-            if row is not None:
-                found_id = str(row[0]) if row[0] else session_id
-                found_title = str(row[1]).strip() if row[1] else None
-                return found_id, found_title or None
-    except (sqlite3.Error, OSError):
+        with open_persistence_reader(db_path, patience_s=0.5, record_init_error=False) as store:
+            ref = store.sessions.title_by_id_or_key(session_id=session_id, session_key=session_key)
+    except (PersistenceError, ValueError):  # ValueError: the profile's config names an unknown persistence provider
         return session_id, None
-    return session_id, None
+    if ref is None:
+        return session_id, None
+    title = str(ref.title).strip() if ref.title else None
+    return (str(ref.session_id) if ref.session_id else session_id), title or None
 
 
 def _cron_title(job_id: Optional[str], home: Path) -> Optional[str]:

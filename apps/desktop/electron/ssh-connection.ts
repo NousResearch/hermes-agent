@@ -466,6 +466,24 @@ function classifySshError(stderr) {
     return SSH_ERROR.INTERACTIVE_AUTH
   }
 
+  // An explicit OpenSSH credential rejection. Match the auth shape
+  // ("Permission denied (publickey)"), not a bare "Permission denied":
+  // connect(2) also fails with EACCES, and Windows Filtering Platform / a VPN
+  // kill-switch renders it as "connect to host <host> port <port>: Permission
+  // denied" — connectivity, not credentials (#171516). Checked before the
+  // connect branch so a genuine rejection later in ssh's output (multi-address
+  // / ProxyJump stderr can carry both) still wins.
+  if (/Permission denied\s*[(,]|Too many authentication failures/i.test(text)) {
+    return SSH_ERROR.AUTH_FAILED
+  }
+
+  // A connect(2) failure is never authentication, whatever errno renders as.
+  // "Permission denied" (EACCES) and "Operation not permitted" (EPERM) join
+  // the ordinary transport errors here (#171516).
+  if (/connect to host \S+ port \d+: (?:Permission denied|Operation not permitted)/i.test(text)) {
+    return SSH_ERROR.UNREACHABLE
+  }
+
   if (
     /Permission denied|Too many authentication failures|no matching host key|publickey|password|keyboard-interactive/i.test(
       text

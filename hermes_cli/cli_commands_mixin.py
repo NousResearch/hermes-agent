@@ -880,6 +880,12 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             sync_base = bool(load_config().get("worktree_sync", True))
         except Exception:
             sync_base = True
+        from hermes_cli.worktree_space import anyway_flag, shortfall_message, worktree_space_shortfall
+        anyway, rest = anyway_flag(rest)
+        shortfall = None if anyway else worktree_space_shortfall(repo_root)
+        if shortfall is not None:  # no input() here: prompt_toolkit owns the terminal
+            return _pr(*(f"  {line}" for line in shortfall_message(
+                shortfall, anyway=f"create it anyway: /worktree new --anyway {rest}".rstrip()).splitlines()))
         wt_info = _cli._setup_worktree(repo_root=repo_root, sync_base=sync_base, name=rest or None)
         if not wt_info:
             return  # _setup_worktree already printed the failure
@@ -1737,7 +1743,10 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         _route = (getattr(self, "provider", None), getattr(self, "model", None),
                   getattr(getattr(self, "agent", None), "api_mode", None) or get_current_runtime(CLI_CONFIG))
         # A model that declares its levels (#164122) is offered only those.
-        _levels = offered_effort_levels(_route[0], _route[1], getattr(self, "base_url", None))
+        from hermes_cli.reasoning_persistent import persistent_rejection
+        _base = getattr(self, "base_url", None)
+        # ``persistent`` (GPT-6.3 Astra) is offered and accepted only on a route that runs it.
+        _levels = offered_effort_levels(_route[0], _route[1], _base, _route[2])
         if not raw:  # show current state
             rc = self.reasoning_config
             level = (_gt("reasoning.level_default") if rc is None else _gt("reasoning.level_disabled")
@@ -1772,6 +1781,9 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
                        _dim_line(_t("reasoning.valid_levels", levels=", ".join(_levels))),
                        _dim_line(_t("reasoning.valid_display")),
                        _dim_line(_t("reasoning.valid_scope")))
+        if (_refusal := persistent_rejection(arg, *_route[:2], _base, _route[2])) is not None:
+            return _cp(_dim_line(f"  {_refusal}"),
+                       _dim_line(_t("reasoning.valid_levels", levels=", ".join(_levels))))
         self.reasoning_config = parsed
         self._reasoning_user_set = True  # the rebuilt gateway agent commits it to the session
         _retire_agent(self)  # Force agent re-init with new reasoning config

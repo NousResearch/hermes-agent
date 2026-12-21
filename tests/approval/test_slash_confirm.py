@@ -100,7 +100,20 @@ class TestClear:
         slash_confirm.register("sess1", "cid1", "cmd", h)
         assert slash_confirm.get_pending("sess1") is not None
 
-        slash_confirm.clear("sess1")
+        assert slash_confirm.clear("sess1") is True
+        assert slash_confirm.get_pending("sess1") is None
+        assert slash_confirm.clear("sess1") is False
+
+    def test_clear_confirm_id_and_stale_return_values(self):
+        async def h(c):
+            return "x"
+
+        slash_confirm.register("sess1", "cid1", "cmd", h)
+        assert slash_confirm.clear("sess1", confirm_id="other") is False
+        assert slash_confirm.get_pending("sess1") is not None
+
+        slash_confirm._pending["sess1"]["created_at"] = time.time() - 10000
+        assert slash_confirm.clear("sess1", confirm_id="cid1", timeout=300) is False
         assert slash_confirm.get_pending("sess1") is None
 
 

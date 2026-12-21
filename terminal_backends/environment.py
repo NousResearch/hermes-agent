@@ -229,6 +229,11 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
     # it False, so the file tools see exactly what its commands see. Read via env_uses_host_filesystem().
     uses_host_filesystem: bool = False
 
+    # Raw bytes one exec can return intact (``None``: no output cap). A backend that sets it
+    # implements :meth:`fetch_file_chunks`, and the file tools' byte-exact read continues there past
+    # its first chunk instead of reading the whole file in one exec.
+    exact_read_chunk_bytes: int | None = None
+
     # Snapshot creation timeout (override for slow cold-starts).
     _snapshot_timeout: int = 30
 
@@ -246,7 +251,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
     # Docker drops its container id, so the old object can't poll the job). Teardown then
     # settles them as lost so their pollers stop. A backend whose processes outlive cleanup()
     # and stay reachable through the same object (SSH reconnects) sets False so the poller keeps
-    # collecting the real result. Plugin contract: website/docs/developer-guide/terminal-environment-plugin.md.
+    # collecting the real result. Plugin contract: apps/docs/content/en/developer-guide/terminal-environment-plugin.md.
     cleanup_stops_processes: bool = True
 
     # Local and Docker override this because they resolve allowlisted values
@@ -334,6 +339,12 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         if len(data) > max_bytes:
             raise FileFetchError(f"{remote_path!r} exceeds the {max_bytes // (1024 * 1024)} MB delivery limit")
         Path(local_dest).write_bytes(data)
+
+    def fetch_file_chunks(self, remote_path: str, size: int, prefix: bytes = b"") -> bytes:
+        """The *size* bytes of *remote_path*, continuing after *prefix* (bytes already read), in execs
+        of at most :attr:`exact_read_chunk_bytes`; a continued read is checked against a digest of the
+        whole file. Only a backend that sets that attribute implements it. Raises :class:`FileFetchError`."""
+        raise NotImplementedError(f"{type(self).__name__} has no exec output cap to read around")
 
     def fetch_realpath(self, remote_path: str) -> str | None:
         """``readlink -f`` inside the backend, or None when it cannot be resolved."""

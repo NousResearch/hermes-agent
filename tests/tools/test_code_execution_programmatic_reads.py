@@ -11,7 +11,7 @@ import pytest
 from tools.calls import handle_function_call
 from tools.code_execution_rpc import _default_dispatch
 from tools.code_kernel import CellAuthority
-from tools.file_tools_read_tracking import reset_file_dedup
+from tools.builtin.files.tracking import reset_file_dedup
 
 
 def _call(dispatch, name, **args):

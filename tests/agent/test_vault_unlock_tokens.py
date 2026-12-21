@@ -12,11 +12,14 @@ import dataclasses
 import json
 import os
 import stat
+import time
 import types
 import uuid
+from unittest.mock import Mock
 
 import pytest
 
+import hermes_time
 from agent.vault_backends import unlock
 from tests.waiting import wait_until
 
@@ -67,6 +70,32 @@ def test_session_token_is_not_reachable_from_the_unlock_module_globals():
     assert unlock.store_session_token("bitwarden", token)
     assert unlock.get_session_token("bitwarden") == token  # the real call path still gets it
     assert not _held_by_unlock(token, closures=False), "a plain import or module-state dump reaches the token"
+
+
+@pytest.mark.parametrize("expiry", ["status", "use", "timer"])
+def test_manager_idle_limit_counts_sleep_since_last_use(monkeypatch, expiry):
+    # Advance only the suspend-inclusive clock, leaving awake time unchanged.
+    now = time.monotonic() + 3600
+    monkeypatch.setattr(hermes_time, "deadline_clock", lambda: now)
+    scheduler = Mock()
+    monkeypatch.setattr(unlock, "threading", scheduler)
+    token = f"dummy-idle-{uuid.uuid4().hex}"
+    assert unlock.store_session_token("bitwarden", token)
+    if expiry != "status":
+        now += 1200
+        assert unlock.get_session_token("bitwarden") == token
+    now += 1200
+    assert unlock.is_unlocked("bitwarden")  # status does not reset the limit
+    now += 601
+    if expiry == "timer":
+        scheduler.current_thread.return_value = scheduler.Timer.return_value
+        expire = scheduler.Timer.call_args.args[1]
+        expire()
+        assert not _held_by_unlock(token, closures=True)
+    elif expiry == "status":
+        assert not unlock.is_unlocked("bitwarden")
+    else:
+        assert unlock.get_session_token("bitwarden") is None
 
 
 def test_idle_token_is_dropped_at_the_ttl_without_another_vault_call(monkeypatch):

@@ -35,6 +35,8 @@ __all__ = [
     "LOCAL_CHAT_PREFIX",
     "MAX_TITLE_LENGTH",
     "ONBOARDING_RUN_KEY",
+    "PREVIEW_MAX_CHARS",
+    "PROVIDER_OUTAGE_PREFIX",
     "RECENT_BROWSE_CANDIDATE_CAP",
     "RECENT_BROWSE_LINEAGE_CAP",
     "RECOVERABLE_END_REASONS",
@@ -83,6 +85,7 @@ __all__ = [
     "SessionRecencyEntry",
     "SessionRecord",
     "SessionRepository",
+    "SessionTitleRef",
     "SessionWindow",
     "SkillScaffoldedSession",
     "TitleConflict",
@@ -141,6 +144,10 @@ LOCAL_CHAT_PREFIX = "local-"
 
 #: State-meta key prefix of the once-per-root gate ``retag_worker_sessions`` records (prefix plus the normalized root).
 RETAG_GATE_PREFIX = "kanban_worker_source_retagged:"
+
+#: State-meta key prefix of a chat's provider-outage records (``agent/provider_outage_budget.py``): prefix, session id,
+#: ``:``, then a colon-free route digest. A session delete drops the chat's records.
+PROVIDER_OUTAGE_PREFIX = "provider_outage:"
 RETAG_SOURCE_FROM = "cli"
 RETAG_SOURCE_TO = "kanban"
 
@@ -178,6 +185,9 @@ ERROR_FINISH_REASONS: frozenset[str] = frozenset({"error", "agent_error", "conte
 #: Heads of a first user turn that was a ``/skill`` expansion or a gateway skill auto-load.
 SKILL_SCAFFOLD_PREFIX = "[IMPORTANT: The user has invoked the "
 AUTO_LOAD_SCAFFOLD_PREFIX = '[IMPORTANT: The "'
+
+#: Maximum character length of a browse preview before the trailing ``...`` ellipsis.
+PREVIEW_MAX_CHARS = 60
 
 #: Ceilings of the bounded recent browse.
 RECENT_BROWSE_CANDIDATE_CAP = 2048
@@ -500,6 +510,9 @@ class SessionRecord:
         }
         if self.fork_after_row_id is not None:
             markers["fork_after_row_id"] = self.fork_after_row_id
+        # A voice-only chat lists with no message (the listing floor admits it); clients keep it on the same rule.
+        if isinstance(self.model_config, Mapping) and self.model_config.get("_voice_chat") is True:
+            markers["_voice_chat"] = True
         return markers
 
 
@@ -529,7 +542,7 @@ class SessionQuery:
 
 @dataclass(frozen=True, slots=True)
 class SessionCountQuery:
-    """Filters of ``count_sessions``; children are counted unless ``exclude_children``."""
+    """Counts include children and hidden sessions by default, unlike listings."""
 
     sources: Optional[tuple[str, ...]] = None
     exclude_sources: tuple[str, ...] = ()
@@ -540,6 +553,7 @@ class SessionCountQuery:
     exclude_children: bool = False
     include_subagents: bool = False
     local_created_sources: Optional[tuple[str, ...]] = None
+    include_hidden: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -642,6 +656,14 @@ class DeclaredScopeIdentity:
 
     is_fork_child: bool
     source: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionTitleRef:
+    """A session's id and its stored title (``None`` when untitled)."""
+
+    session_id: SessionId
+    title: Optional[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1163,6 +1185,11 @@ class SessionRepository(Protocol):
 
     def title_holder(self, title: str, *, excluding: SessionId) -> Optional[SessionId]:
         """Another session holding exactly ``title``."""
+        ...
+
+    def title_by_id_or_key(self, *, session_id: Optional[SessionId] = None,
+                           session_key: Optional[str] = None) -> Optional[SessionTitleRef]:
+        """The row with ``session_id`` (titled or not), else the row carrying ``session_key`` with the newest ``last_activity_at`` (``started_at`` when unstamped), ties in no set order; an empty argument is not looked up. ``None`` when neither matches."""
         ...
 
     def get_model_config_value(self, session_id: SessionId, key: str, default: JsonValue = None) -> JsonValue:

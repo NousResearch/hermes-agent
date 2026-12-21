@@ -5,7 +5,7 @@ export const esSharedMetrics = {
     'Hermes puede contar cómo lo usas: duración de las sesiones, qué modelos y herramientas se ejecutan y cuándo algo falla. Nunca registra tus mensajes, archivos, rutas ni textos de error.',
   whatIsCollected: 'Qué se cuenta',
   collectedActivity: 'Sesiones: duración, resultado, tipo de error, tiempo activo por día',
-  collectedModels: 'Modelos: cuáles, totales de tokens',
+  collectedModels: 'Modelos, totales de tokens, rutas de Welcome o Portal, reintentos y rutas alternativas. También: origen de las instalaciones, tareas interrumpidas y estado del envío de métricas',
   collectedNames: 'Funciones: herramientas integradas, comandos y áreas de la app usados, ajustes cambiados o desactivados',
   collectedMilestones:
     'Configuración: qué pasos se completaron, conexiones con proveedores, cuántos skills, plugins y tareas',

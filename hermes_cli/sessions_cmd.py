@@ -18,6 +18,7 @@ from hermes_cli.cli_output import print_truncated
 from hermes_cli.sessions_cmd_browse import _relative_time, _session_browse_picker
 from persistence.core.errors import PersistenceError, PermanentStoreError, AuthorityRefusal, SessionWriteGuarded
 from persistence.housekeeping.maintenance import PruneCriteria
+from session_retention import prune_with_cleanup
 
 
 def get_hermes_home():
@@ -910,11 +911,9 @@ def _cmd_prune_or_archive(args, action, *, persistence=None):
         except (GatewayClientError, OSError, TimeoutError) as exc:
             return report_owner_failure(exc)
     elif prune:
-        from session_retention import after_sessions_removed
-        outcome = persistence.maintenance.prune_sessions(
-            **bounds, criteria=criteria, exclude_active_write_guards=True, media_root=_media_root())
-        after_sessions_removed(persistence, persistence.scope.profile_dir, outcome.deleted_ids, reason="prune",
-                               sessions_dir=_sessions_dir())
+        outcome = prune_with_cleanup(
+            persistence, persistence.scope.profile_dir, _sessions_dir(), **bounds, criteria=criteria,
+            exclude_active_write_guards=True, media_root=_media_root())
         print(f"Pruned {outcome.count} session(s).")
     else:
         from session_retention import archive_sessions
@@ -1526,8 +1525,12 @@ def cmd_sessions(args, sessions_parser=None):
         # A reader cannot create the store; a reader on a fresh profile reports empty rather than failing.
         if observational and not path.exists():
             return _print_empty_store(action, args)
-        print("Could not open your session history database. "
-              "Run: hermes sessions repair to fix it (a backup is made first).")
+        from storage_user_copy import disk_full_notice, out_of_space
+        if out_of_space(e):  # repair needs room too, and nothing is damaged
+            print(disk_full_notice("Your session history cannot be opened until there is room."))
+        else:
+            print("Could not open your session history database. "
+                  "Run: hermes sessions repair to fix it (a backup is made first).")
         print(f"Details: {e}")
         return 1
     try:

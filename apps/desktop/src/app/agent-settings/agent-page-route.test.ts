@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { agentPageHref, type AgentPageRoute, agentSettingsPage } from './agent-page-route'
+import { agentPageHref, type AgentPageRoute, agentPluginSettingsHref, agentSettingsPage } from './agent-page-route'
 import { agentSettingsFullHref } from './settings-routes'
 
 const owner = { connectionId: 'local', profile: 'default' }
@@ -105,5 +105,17 @@ describe('agent page routing (HADESK-380)', () => {
       expect(params.get('agentProfile')).toBe('default')
       expect(params.get('connection')).toBe('local')
     }
+  })
+
+  it('writes an agent plugin settings link with agent=<key> (never desktop plugin=) that resolves to legacy plugins', () => {
+    const href = agentPluginSettingsHref(owner, 'review-notes')
+    const params = new URLSearchParams(href.split('?')[1])
+
+    expect(params.get('agent')).toBe('review-notes')
+    expect(params.get('plugin')).toBeNull()
+    expect(params.get('tab')).toBe('plugins')
+    expect(params.get('agentProfile')).toBe('default')
+    expect(params.get('connection')).toBe('local')
+    expect(agentSettingsPage(params)).toEqual({ kind: 'legacy', section: 'plugins' })
   })
 })

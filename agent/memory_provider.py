@@ -7,7 +7,6 @@ prefetch / sync_turn per turn -> tool dispatch -> shutdown, plus optional ``on_*
 
 from __future__ import annotations
 
-import contextvars
 import logging
 import re
 import threading
@@ -15,15 +14,9 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
+from hermes_scope import carry as ctx_bound
+
 logger = logging.getLogger(__name__)
-
-
-def ctx_bound(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """Bind ``fn`` to the CALLER's contextvars for another thread/executor. Profile isolation
-    is a ContextVar-scoped HERMES_HOME override plus the per-turn secret scope; a worker started
-    with an empty context silently lands on the default profile (or fails closed on secrets)."""
-    ctx = contextvars.copy_context()
-    return lambda *args, **kwargs: ctx.run(fn, *args, **kwargs)
 
 
 def spawn_context_thread(target: Callable[..., Any], *, name: str, daemon: bool = True,

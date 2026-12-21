@@ -15,6 +15,7 @@ from session_rules.api_payloads import compacted_api_payload
 from session_rules.automation import folded_payload
 
 from ._runtime import (
+    _execution_rows,
     ADMISSION_PREFIX,
     RESULT_PREFIX,
     _admission,
@@ -214,7 +215,10 @@ def _mark_unknown(holder, *, epoch, admission_id, generation, transfers=None):
             return current['status']
         if current['status'] != 'started':
             raise AuthorityRefusal('stale_generation')
-        conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=?", (admission_id,))
+        # Every started member of the execution goes with it: one lost turn, one operator resolution.
+        for member in _execution_rows(conn, current):
+            conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=? AND status='started'",
+                         (member['admission_id'],))
         # A steer it carried is never replayed: interrupted if delivered, else queued again.
         settle_steer_transfers(conn, epoch=epoch, generation=generation,
                                transfers=transfers, outcome='unknown')
@@ -354,12 +358,15 @@ def terminal_ids(holder, admission_ids):
     return frozenset(terminal)
 
 
-# Settled API admissions still carrying inline image data, or a stored history outside the Responses API.
-# LIKE, not instr(): SQLite LIKE is ASCII case-insensitive, as ``_data_url_bytes`` is.
+# Settled API admissions still carrying inline image data or an inline audio part (any request kind,
+# Responses included), or a stored history outside the Responses API.
+# LIKE, not instr(): SQLite LIKE is ASCII case-insensitive, as ``_data_url_bytes`` is. ``"input_audio"``
+# with its quotes matches only a JSON key/value: typed text keeps its quotes escaped.
 _CANDIDATES = ("SELECT admission_id FROM session_admissions WHERE status='terminal' AND principal_id='api' "
                "AND ((json_type(payload_json, '$.api_turn_v1.media') IS NOT NULL "
                "AND payload_json LIKE '%data:image/%') OR (json_type(payload_json, '$.api_turn_v1.history')='array' "
-               "AND request_id NOT LIKE 'responses:%'))")
+               "AND request_id NOT LIKE 'responses:%') OR (json_type(payload_json, '$.api_turn_v1') IS NOT NULL "
+               "AND payload_json LIKE '%\"input_audio\"%'))")
 
 
 def api_compaction_candidates(holder):

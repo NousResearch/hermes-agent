@@ -100,6 +100,17 @@ def test_streamed_reply_reaches_stream_delta_callback(make_agent):
     assert [m["content"] for m in result["messages"]] == ["old", "hi", "Hello"]
     submit = dict(client.calls)["prompt.submit"]
     assert submit["text"] == "hi" and submit["session_id"] == SID
+    assert "surface" not in submit  # Older gateway.
+
+
+def test_cli_declares_its_reply_format_to_a_capable_gateway(make_agent):
+    agent, client = make_agent([frame("message.complete", {"text": "ok", "status": "complete"})])
+    client.reply_surface_supported = True
+    agent.run_conversation("hello")
+    assert dict(client.calls)["prompt.submit"]["surface"] == "cli"
+    agent.connection.call("prompt.replace_queued", session_id=SID, admission_id="queued",
+                          submission_id="edited", text="revised")
+    assert dict(client.calls)["prompt.replace_queued"]["surface"] == "cli"
 
 
 def test_tool_events_drive_progress_and_complete_callbacks(make_agent):
@@ -717,6 +728,21 @@ def test_voice_turn_flag_rides_prompt_submit(make_agent):
     agent._voice_turn_pending = False
     agent.run_conversation("typed")
     assert "voice_turn" not in dict(client.calls)["prompt.submit"]
+
+
+def test_cli_grok_voice_hand_off_rides_the_live_voice_surface(make_agent):
+    """A CLI Grok Voice hand-off is sent as prompt.submit surface=voice-live, so the gateway session
+    gives it the voice reasoning and the spoken-delegation note (gateway/session_surface.py); the
+    next typed turn carries no surface."""
+    agent, client = make_agent([frame("message.complete", {"text": "ok", "outcome": "completed"})])
+    agent._client_surface_pending = "voice-live"
+    agent.run_conversation("check the build")
+    assert dict(client.calls)["prompt.submit"]["surface"] == "voice-live"
+    client.calls.clear()
+    client.script = [frame("message.complete", {"text": "ok", "outcome": "completed"})]
+    agent._client_surface_pending = None
+    agent.run_conversation("typed")
+    assert "surface" not in dict(client.calls)["prompt.submit"]
 
 
 def test_fast_tier_reaches_the_session_on_each_rebuild_and_back_to_normal(make_agent):

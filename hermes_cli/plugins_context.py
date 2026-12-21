@@ -474,6 +474,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         from hermes_cli.plugin_session import session_viewers
         return session_viewers()
 
+    def active_clients(self) -> list[dict]:
+        """Every live client connection on this gateway process (``plugin_session.active_clients``).
+        Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""
+        from hermes_cli.plugin_session import active_clients
+        return active_clients()
+
     def session_source(self) -> str:
         """The label the calling local session was created with, or ``""`` (``plugin_session.session_source``).
         Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""
@@ -627,8 +633,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     @_serialized_replacement
     def register_dashboard_auth_provider(self, provider) -> Optional[PluginRegistration]:
         """Register a :class:`hermes_cli.dashboard_auth.DashboardAuthProvider` for the dashboard
-        auth gate (non-loopback bind without ``--insecure``). Wrong type / duplicate name warn and
-        are ignored, never raised."""
+        auth gate (non-loopback bind without ``--insecure``). A same-name registration replaces the
+        current one (forced re-discovery rotates a provider in place). A wrong type or a name that is
+        not a non-empty string warns and is ignored, never raised."""
         from hermes_cli.dashboard_auth import DashboardAuthProvider
         from hermes_cli.dashboard_auth.registry import register_global_provider, unregister_global_provider
         if self._wrong_type(provider, DashboardAuthProvider, "dashboard-auth provider"):
@@ -636,29 +643,27 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         launch_scope = _facade().hermes_home_key(_facade().get_process_hermes_home())
         if self._manager.scope_key != launch_scope:
             _facade().logger.warning(
-                "Plugin '%s' tried to register dashboard-auth provider %r "
+                "Plugin '%s' tried to register dashboard-auth provider %s "
                 "from profile scope %s; ignoring it because dashboard auth "
                 "is owned by launch scope %s.",
                 self.manifest.name,
-                provider.name,
+                type(provider).__name__,
                 self._manager.scope_key,
                 launch_scope,
             )
             return
-        registry_name = provider.name
-        # The auth registry is process-global (lifetime = web server). Disposing it on a routine
-        # per-home manager teardown emptied it for the WHOLE process and disabled sign-in until
-        # restart — so upsert and keep it out of reverse-order teardown (``persistent=True``).
+        # The auth registry is process-global (lifetime = web server). A per-home manager is torn down
+        # routinely (profile-scoped dashboard activity, force re-discovery), and disposing this
+        # registration on that teardown emptied the auth registry for the WHOLE process, permanently
+        # disabling sign-in until restart (#91701). So upsert and keep it out of reverse-order teardown
+        # (``persistent=True``); the handle still disposes explicitly (identity-conditional).
+        # The registry reads ``provider.name`` once and returns that key: the handle and the log use it,
+        # never a second read.
         try:
-            # A per-home manager is torn down routinely (profile-scoped dashboard activity, force
-            # re-discovery), and disposing this registration on that teardown emptied the auth registry for
-            # the WHOLE process, permanently disabling sign-in until restart (#91701). The handle still
-            # disposes explicitly (identity- conditional), and a forced re-discovery rotates the provider in
-            # place via the upsert.
-            register_global_provider(provider)
+            registry_name = register_global_provider(provider)
         except (TypeError, ValueError) as e:
-            _facade().logger.warning("Plugin '%s' failed to register dashboard-auth provider %r: %s",
-                                     self.manifest.name, getattr(provider, "name", "?"), e)
+            _facade().logger.warning("Plugin '%s' failed to register dashboard-auth provider %s: %s",
+                                     self.manifest.name, type(provider).__name__, e)
             return
         handle = self._track("dashboard_auth_provider", registry_name,
                              lambda: unregister_global_provider(registry_name, provider), persistent=True)
@@ -919,7 +924,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         _facade().logger.debug("Plugin %s subscribed to event: %s", self.manifest.name, event)
 
     from hermes_cli.plugins_content import register_automation_blueprint, register_skill
-    from hermes_cli.plugin_rpc import emit_to_session, register_rpc
+    from hermes_cli.plugin_rpc import emit_to_session, register_rpc, request_client
 
     # -- scoped provider registrars ----------------------------------------------------------------
     # One method per row of plugins_registrars.py's table, which also holds each method's docstring.

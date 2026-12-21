@@ -620,7 +620,7 @@ def test_busy_image_prompts_keep_b_and_c_attachments_in_submission_order(monkeyp
         session["running"] = False
         assert server._drain_queued_prompt("drain-b", "sid", session) is True
         session["running"] = False
-        assert server._drain_queued_prompt("drain-c", "sid", session) is True
+        assert server._drain_queued_prompt("drain-c", "sid", session) is False  # one pop took both
     finally:
         server._sessions.pop("sid", None)
 
@@ -628,14 +628,8 @@ def test_busy_image_prompts_keep_b_and_c_attachments_in_submission_order(monkeyp
         (
             "drain-b",
             "sid",
-            "B",
-            {"image_paths": ["/tmp/b.png"], "queued_prompt_generation": 0},
-        ),
-        (
-            "drain-c",
-            "sid",
-            "C",
-            {"image_paths": ["/tmp/c.png"], "queued_prompt_generation": 0},
+            "B\n\nC",
+            {"image_paths": ["/tmp/b.png", "/tmp/c.png"], "queued_prompt_generation": 0},
         ),
     ]
 
@@ -797,7 +791,9 @@ def test_drain_continues_with_later_queued_prompt_after_dispatch_failure(monkeyp
     monkeypatch.setattr(server, "_run_prompt_submit", _run)
     session = _session(
         queued_prompt={"text": "broken", "transport": None},
-        queued_prompts=[{"text": "next", "image_paths": ["/tmp/next.png"], "transport": None}],
+        # Another sender's prompt is its own batch (a pop never merges across senders).
+        queued_prompts=[{"text": "next", "image_paths": ["/tmp/next.png"], "transport": None,
+                         "turn_author": {"id": "peer-bot", "is_bot": True}}],
     )
 
     assert server._drain_queued_prompt("r1", "sid", session) is True

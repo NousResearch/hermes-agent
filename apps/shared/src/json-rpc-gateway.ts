@@ -1,5 +1,6 @@
 import type { CanonicalClientIdentity } from './gateway-contract.generated.js'
 import type { GatewayEvent, GatewayEventName } from './gateway-events.js'
+import { GatewayTransportError } from './gateway-failure.js'
 import {
   DEFAULT_HEARTBEAT_DEADLINE_MS,
   DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -51,6 +52,7 @@ export interface GatewayClientOptions {
   onSocketClose?: (event: SocketCloseInfo) => boolean | void
   /** Fetch `session.events.since` after a reconnect (default). Off for notification-only feeds whose peer never answers RPCs. */
   replay?: boolean
+  replySurface?: JsonRpcRequestChannelOptions['replySurface']
   requestIdPrefix?: string
   requestTimeoutMs?: number
   /**
@@ -148,7 +150,7 @@ const socketTransport = (socket: WebSocketLike): JsonRpcTransport => ({
   send: text => {
     // A closing socket's `send` drops the frame without a word; say so, so the channel can tell.
     if (socket.readyState !== WebSocket.OPEN) {
-      throw new Error('socket is not open')
+      throw new GatewayTransportError('not_connected', 'socket is not open')
     }
 
     socket.send(text)
@@ -297,6 +299,7 @@ export class JsonRpcGatewayClient {
       notConnectedErrorMessage: options.notConnectedErrorMessage ?? 'gateway not connected',
       onSocketClose: options.onSocketClose ?? (() => false),
       replay: options.replay ?? true,
+      replySurface: options.replySurface ?? null,
       requestIdPrefix: options.requestIdPrefix ?? 'r',
       onRequestHandlerError: options.onRequestHandlerError,
       onUncorrelatedError: options.onUncorrelatedError,
@@ -307,6 +310,7 @@ export class JsonRpcGatewayClient {
     }
     this.channel = new JsonRpcRequestChannel({
       clientIdentity: () => this.clientIdentity(),
+      replySurface: this.options.replySurface,
       createRequestId: this.options.createRequestId,
       desktopLocal: () => this.isDesktopLocal(),
       heartbeatDeadlineMs: this.options.heartbeatDeadlineMs,
@@ -358,6 +362,11 @@ export class JsonRpcGatewayClient {
   /** The connected backend keeps `client.activity` reports (`client.capabilities`); send none otherwise. */
   get clientActivity(): boolean {
     return this.channel.clientActivity
+  }
+
+  /** The connected backend keeps a connection-level presence record (`client_activity_connection`). */
+  get clientActivityConnection(): boolean {
+    return this.channel.clientActivityConnection
   }
 
   /** The connected backend supports cursor-paged `projects.tree` / `projects.project_sessions` (`client.capabilities`). */
@@ -443,7 +452,7 @@ export class JsonRpcGatewayClient {
         return
       }
 
-      this.dropSocket(new Error(this.closeErrorMessage(closeInfo)))
+      this.dropSocket(new GatewayTransportError('disconnected', this.closeErrorMessage(closeInfo)))
     })
 
     await new Promise<void>((resolve, reject) => {
@@ -550,7 +559,7 @@ export class JsonRpcGatewayClient {
   }
 
   private connectFailure(detail: string): Error {
-    return new Error(`${this.options.connectErrorMessage} (${detail})`)
+    return new GatewayTransportError('unreachable', `${this.options.connectErrorMessage} (${detail})`)
   }
 
   private closeErrorMessage(close: SocketCloseInfo): string {
@@ -581,7 +590,7 @@ export class JsonRpcGatewayClient {
     // Drop the generation BEFORE closing: a synchronous `close` event from
     // the socket must hit the identity guard and not run the default
     // closed-path a second time on top of whatever the owner redialed.
-    this.dropSocket(new Error(message))
+    this.dropSocket(new GatewayTransportError('disconnected', message))
 
     try {
       socket.close()
@@ -624,17 +633,13 @@ export class JsonRpcGatewayClient {
     timeoutMs = this.options.requestTimeoutMs,
     signal?: AbortSignal
   ): Promise<T> {
+    const notConnected = () => new GatewayTransportError('not_connected', this.options.notConnectedErrorMessage)
+
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new Error(this.options.notConnectedErrorMessage))
+      return Promise.reject(notConnected())
     }
 
-    return this.channel.request<T>(
-      method,
-      params,
-      timeoutMs,
-      signal,
-      () => new Error(this.options.notConnectedErrorMessage)
-    )
+    return this.channel.request<T>(method, params, timeoutMs, signal, notConnected)
   }
 
   private handleEvent(event: GatewayEvent): void {

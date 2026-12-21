@@ -75,7 +75,7 @@ class WorkerPersistenceError(RuntimeError):
 class WorkerRPCRefused(WorkerPersistenceError):
     """Refused before the request left this process, so nothing reached the owner.
 
-    The owner's receipt state is untouched and the entry is still the journal's next pending one,
+    The owner's receipt state is untouched and the entry is either unadmitted or pending,
     so the store may re-probe such a failure on a later call instead of carrying it. Every other failure (receipt timeout, journal write)
     has an outcome the store cannot re-derive and stays sticky until retry or adoption.
     """
@@ -91,6 +91,32 @@ class WorkerReceiptTimeout(TimeoutError):
     Typically the owner's event loop stalled (memory pressure). Journal entries are idempotent per
     (execution, sequence, digest), so ``RuntimeSessionStore`` resends the same entry on a new connection.
     """
+
+
+class WorkerOwnerChanged(WorkerPersistenceError):
+    """The confirmed owner changed before this attempt sent a request."""
+
+
+class WorkerOwnerStarting(WorkerOwnerUnavailable):
+    """Discovery found an owner starting before a request was sent."""
+
+
+class WorkerOwnerUnreachable(WorkerOwnerUnavailable):
+    """A detached worker's dial to a ready owner failed before any request was sent."""
+
+
+# Operations whose refusal may leave the store usable. A capacity refusal on
+# these operations is safe to release because the operation's own caller keeps
+# the original transcript when the write is refused (context_compressor_prune:
+# "keeping the original transcript"), so no durable row is lost.
+#
+# A refused ``transcript.append`` must stay sticky: the refused row never
+# received a sequence (the sequence counter advances only over entries the
+# journal admitted), so a later append would take that same sequence and the
+# owner would accept it — the refused row would be missing from the durable
+# transcript with no error anywhere. The owner cannot detect that gap, so the
+# store must refuse to continue instead.
+_CAPACITY_RELEASABLE = frozenset({'compression.archive'})
 
 
 def _caller_summary(limit=8):
@@ -128,8 +154,8 @@ class _OwnerLink:
     transport are discarded as they arrive, idle or not: left queued, websockets' bounded receive
     buffer pauses socket reads, which also stalls pongs and the close handshake. The reply to the
     one outstanding request id goes to its caller; a closed connection goes to it as the exception."""
-    def __init__(self, ws):
-        self.ws = ws
+    def __init__(self, ws, attachment):
+        self.ws, self.attachment = ws, attachment
         self.awaiting = None
         self.replies = queue.SimpleQueue()
         self.reader = threading.Thread(target=self._read, name='worker-rpc-reader', daemon=True)
@@ -174,35 +200,57 @@ class WorkerRPC:
         self.endpoint = None
         self.link = None
         self.request_id = 0
+        self.owner_attachment = None  # optional control-channel snapshot, bound before the first call
 
     def _connection(self):
+        # Under the RPC lock: compare and stamp the link before sending. Snapshot before dialing,
+        # so an attachment arriving during the dial cannot relabel an old socket as the new one.
+        attachment = self.owner_attachment() if self.owner_attachment is not None else None
         if self.link is not None:
-            if self.link.reader.is_alive():
+            if self.link.reader.is_alive() and self.link.attachment == attachment:
                 return self.link
-            # The owner closed it while idle, before any send: redial with a fresh ticket.
+            # The link closed while idle or control confirmed a new attachment. Use a fresh ticket.
             self._drop()
-        from hermes_cli.gateway_client import _session_ticket, gateway_ws_target
-        from hermes_cli.gateway_runtime_discovery import query_identify
+        from hermes_cli.gateway_client import GatewayControlInterrupted, _session_ticket, gateway_ws_target
+        from hermes_cli.gateway_runtime_discovery import DiscoveryError, query_identify
         from websockets.sync.client import connect
         # A served secondary has no socket; its multiplexer's descriptor names it.
         from hermes_cli.gateway_runtime import discover_gateway_endpoint
         discovery = discover_gateway_endpoint(self.home, timeout=5)
         if discovery.state == 'ready' and discovery.endpoint is not None:
             self.endpoint = discovery.endpoint
+        elif discovery.state == 'starting':
+            raise WorkerOwnerStarting('owner_unavailable')
         elif discovery.state != 'draining' or self.endpoint is None:
             raise WorkerOwnerUnavailable('owner_unavailable')
         from hermes_cli.gateway_runtime import control_home_for
         endpoint = self.endpoint
-        descriptor = query_identify(control_home_for(self.home, endpoint), timeout=5)
-        if descriptor.get('pid') == os.getpid():
-            raise WorkerPersistenceError('synchronous_self_rpc')
-        ticket = _session_ticket(self.home, endpoint, purpose='worker-adoption')
+        try:
+            descriptor = query_identify(control_home_for(self.home, endpoint), timeout=5)
+            if descriptor.get('pid') == os.getpid():
+                raise WorkerPersistenceError('synchronous_self_rpc')
+            ticket = _session_ticket(self.home, endpoint, purpose='worker-adoption')
+        except (ConnectionError, FileNotFoundError, TimeoutError, GatewayControlInterrupted, DiscoveryError) as exc:
+            # A reply cut off mid-read (the owner exited after reading identify or the ticket
+            # request) is a vanished owner; a malformed reply is not.
+            if attachment is None or (isinstance(exc, DiscoveryError) and exc.reason != 'incomplete_control_response'):
+                raise
+            # The owner's control socket went away before any worker RPC could be sent.
+            raise WorkerOwnerUnreachable('owner_unavailable') from exc
         url, protocols = gateway_ws_target(endpoint, ticket)
         # The owner is loopback, like connect_gateway's peer: an inherited HTTPS_PROXY must not carry it.
         # No library keepalive: its pong deadline would run independently of (and could fail) a call
         # inside its receipt budget; that budget and the observed close are the liveness checks.
-        self.link = _OwnerLink(connect(url, subprotocols=protocols, open_timeout=5, close_timeout=1,
-                                       max_size=8 * 1024 * 1024, proxy=None, ping_interval=None))
+        try:
+            ws = connect(url, subprotocols=protocols, open_timeout=5, close_timeout=1,
+                         max_size=8 * 1024 * 1024, proxy=None, ping_interval=None)
+        except (TimeoutError, OSError) as exc:
+            if attachment is None:
+                raise
+            # Nothing was written: a just-restarted owner can still be importing its socket
+            # handler when a re-adopted worker dials. The detached caller may retry this.
+            raise WorkerOwnerUnreachable('owner_unavailable') from exc
+        self.link = _OwnerLink(ws, attachment)
         return self.link
 
     def _drop(self):
@@ -215,7 +263,7 @@ class WorkerRPC:
         with self.lock:
             self._drop()
 
-    def __call__(self, method, **params):
+    def __call__(self, method, *, _attachment=None, **params):
         try:
             asyncio.get_running_loop()
         except RuntimeError:
@@ -229,18 +277,26 @@ class WorkerRPC:
             self.request_id += 1
             request_id = self.request_id
             message = json.dumps({'jsonrpc': '2.0', 'id': request_id, 'method': method, 'params': params})
+            def send(link):
+                if _attachment is not None and (link.attachment != _attachment
+                        or self.owner_attachment is None or self.owner_attachment() != _attachment):
+                    raise WorkerOwnerChanged('owner_changed_before_send')
+                link.send(request_id, message)
+
             try:
                 link = self._connection()
                 try:
-                    link.send(request_id, message)
+                    send(link)
                 except ConnectionClosed:
                     # websockets raises this from send only before a complete frame is written (closed
                     # on entry, or the socket write failed): the owner closed the link after the idle
                     # check and never saw this request, so redial and send it once more.
                     self._drop()
                     link = self._connection()
-                    link.send(request_id, message)
+                    send(link)
                 response = link.receive(_worker_rpc_patience_s())
+            except (WorkerOwnerChanged, WorkerOwnerUnreachable):
+                raise  # No request was sent; a link stamped with a stale attachment is replaced by the next dial.
             except BaseException:
                 # Outcome unknown once sent: surface the error and never resend here; the next call
                 # redials. Only the store resends, and only a journal entry (an exact-retry receipt).
@@ -260,6 +316,13 @@ from agent.runtime_session_compression import RuntimeSessionCompressionMixin
 from agent.runtime_session_lifecycle import RuntimeSessionLifecycleMixin
 
 
+def _advertises_dispatch_receipts(adopted):
+    """Whether the owner's ``worker.adopt`` answer advertises that it records an occupied-ID dispatch refusal as a
+    replayable receipt; without it a split dispatch is refused locally (``unsupported_producer``) before it is
+    journaled, and a journaled entry that needs the new format is not resent."""
+    return isinstance(adopted, dict) and adopted.get('dispatch_receipts') is True
+
+
 class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycleMixin):
     """Synchronous durable results with a private byte-bounded retry journal.
 
@@ -274,9 +337,12 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
     """
     # The process's async-delegation ledger belongs to the adopted execution, never a reserved child.
     binds_delegation_ledger = True
+    # Set from ``owner_requests_tool_dispatch`` (agent/tool_dispatch_evidence.py).
+    records_tool_dispatch = False
 
     def __init__(self, rpc, scope, outbox_dir, adopted=None, *, max_bytes=4 * 1024 * 1024):
         self.rpc = rpc
+        self.dispatch_receipts = _advertises_dispatch_receipts(adopted)
         self.scope = dict(scope)
         self.max_bytes = max_bytes
         self.lock = threading.RLock()
@@ -350,11 +416,13 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         self.scope = candidate['scope']
         self.journal = candidate
 
-    def _save(self, journal):
+    def _save(self, journal, *, admitting=False):
         if self._outbox_owner.closed:
             raise WorkerPersistenceError('outbox_closed')
         encoded = json.dumps(journal, ensure_ascii=True, allow_nan=False, separators=(',', ':')).encode()
         if len(encoded) > self.max_bytes:
+            if admitting:
+                raise WorkerRPCRefused('outbox_full')
             self._record_failure('outbox_full')
             raise WorkerPersistenceError(self.failure)
         from utils import atomic_write_bytes
@@ -386,17 +454,38 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             raise WorkerPersistenceError(self.failure)
         self.retry_pending()
 
+    def _unsupported_dispatch(self, operation, payload):
+        return (operation == 'delegation.dispatch' and not self.dispatch_receipts
+                and ('refusal_receipt' in payload or 'siblings' in payload))
+
     def _apply(self, operation, payload):
         with self.lock:
             self._raise_if_failed()
             if self.journal['pending']:
                 raise WorkerPersistenceError('pending_receipt')
+            if operation == 'delegation.dispatch' and self.dispatch_receipts:
+                payload = dict(payload, refusal_receipt=True)
+            if self._unsupported_dispatch(operation, payload):
+                raise WorkerRPCRefused('unsupported_producer')
             entry = {'sequence': self.journal['next_sequence'], 'operation': operation, 'payload': payload}
             candidate = json.loads(json.dumps(self.journal))
             candidate['pending'].append(json.loads(json.dumps(entry, allow_nan=False)))
             candidate['next_sequence'] += 1
             try:
-                self._save(candidate)
+                self._save(candidate, admitting=operation == 'delegation.dispatch')
+            except WorkerRPCRefused:
+                raise
+            except WorkerPersistenceError as exc:
+                if str(exc) == 'outbox_full' and operation in _CAPACITY_RELEASABLE:
+                    # _save refused the candidate before writing it, so self.journal,
+                    # next_sequence and pending are all untouched, the owner never saw
+                    # this sequence, and the gate above proved failure was None. Restore
+                    # exactly that state so the refusal does not latch the whole store.
+                    self.failure = None
+                    self._failure_retryable = False
+                else:
+                    self._record_failure(exc)
+                raise
             except Exception as exc:
                 self._record_failure(exc)
                 raise
@@ -409,6 +498,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             try:
                 while self.journal['pending']:
                     entry = self.journal['pending'][0]
+                    if self._unsupported_dispatch(entry['operation'], entry['payload']):
+                        raise WorkerPersistenceError('unsupported_producer')
                     result = self._send_entry(entry)
                     candidate = dict(self.journal, pending=self.journal['pending'][1:])
                     candidate = self._compression_receipt_journal(candidate, result)
@@ -466,13 +557,15 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         return isinstance(exc, (TimeoutError, ConnectionError, FileNotFoundError, ConnectionClosed,
                                 WorkerOwnerUnavailable))
 
-    def adopt(self, epoch):
-        """Install only a separately verified worker.adopt result; never self-adopt."""
+    def adopt(self, adopted):
+        """Install only a separately verified worker.adopt result (its epoch and what the owner supports);
+        never self-adopt."""
         with self.lock:
-            candidate = dict(self.journal, scope=dict(self.scope, epoch=epoch))
+            candidate = dict(self.journal, scope=dict(self.scope, epoch=adopted['owner_epoch']))
             self._save(candidate)
             self.scope = candidate['scope']
             self.journal = candidate
+            self.dispatch_receipts = _advertises_dispatch_receipts(adopted)
             self.failure = None
             self._failure_retryable = False
 
@@ -617,6 +710,11 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         # fresh worker re-probes check_fns and a config flip between turns silently forks the cached prefix.
         self._session(session_id)
         self._apply('session.tools', {'tool_names': pin})
+
+    def record_tool_dispatch(self, session_id, tool_call_id, tool_name):
+        """Commit, through the owner, that this call's handler is about to run; raises unless committed."""
+        self._session(session_id)
+        return self._apply('tool.dispatch', {'tool_call_id': tool_call_id, 'tool_name': tool_name})['tool_dispatch']
 
     def finish(self):
         return self._apply('execution.finish', {})

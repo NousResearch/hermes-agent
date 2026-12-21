@@ -1,0 +1,18 @@
+name: giljo-hq
+title: Giljo HQ
+repo: https://github.com/giljoai/giljo-hq-hermes-plugin
+sha: "c3f033b36e297f588002212e08108b07476a93f1"
+version: "1.0.0"
+description: "Project context for agents through Giljo HQ's hosted MCP server (Streamable HTTP at https://app.giljo.ai/mcp): products, projects, tasks, a roadmap, a message hub for agent threads and durable project memory, so an agent picks up where the last one stopped. Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to app.giljo.ai. Needs a Giljo HQ account; `hermes mcp login giljo-hq` signs in with OAuth (client ID metadata document, PKCE), and Hermes stores the token. Many tools create or change the user's projects, tasks and messages, so the package marks the server untrusted and Hermes asks before each write-capable call. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: giljoai
+tier: community
+category: tools
+docs_url: https://github.com/giljoai/giljo-hq-hermes-plugin/blob/c3f033b36e297f588002212e08108b07476a93f1/README.md
+requires_hermes: ">=1.0.1"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

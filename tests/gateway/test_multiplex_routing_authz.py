@@ -207,3 +207,32 @@ def test_raw_api_server_child_notice_follows_the_served_profile_policy(
     finally:
         db.close()
     assert turns == ([("raw-session", "builder")] if served_policy else [])
+
+
+def _pair(store, user_id):
+    code = store.generate_code("telegram", user_id, "")
+    assert store.approve_code("telegram", code)
+
+
+def test_unregistered_secondary_ignores_launch_profile_pairing_grants(mux):
+    """A secondary adapter is live before its PairingStore is registered (and stays so when the store
+    cannot be created); a grant in the launch profile's store must not authorize its senders, while
+    the launch profile and unstamped sources keep using that store."""
+    _pair(mux.runner.pairing_store, "555")
+    via_team_b = mux.team_b.build_source(chat_id="555", chat_type="dm", user_id="555")
+    assert via_team_b.profile == "team_b"
+    assert mux.runner._pairing_store_for(via_team_b) is None
+    assert mux.runner._is_user_authorized(via_team_b) is False
+
+    unstamped = SessionSource(platform=Platform.TELEGRAM, chat_id="555", chat_type="dm", user_id="555")
+    launch = SessionSource(platform=Platform.TELEGRAM, chat_id="555", chat_type="dm", user_id="555",
+                           profile="default")
+    for source in (unstamped, launch):
+        assert mux.runner._pairing_store_for(source) is mux.runner.pairing_store
+        assert mux.runner._is_user_authorized(source) is True
+
+    own = PairingStore(profile="team_b")
+    mux.runner.pairing_stores["team_b"] = own
+    assert mux.runner._is_user_authorized(via_team_b) is False
+    _pair(own, "555")
+    assert mux.runner._is_user_authorized(via_team_b) is True

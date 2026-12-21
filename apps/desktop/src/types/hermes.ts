@@ -1,4 +1,4 @@
-import type { ConnectionRequestPayload, FreeTierChallengePayload, ToolLabel } from '@hermes/shared'
+import type { ConnectionRequestPayload, FreeTierChallengePayload, FreeTierNotice, ToolLabel } from '@hermes/shared'
 
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
 import type { ApprovalKindFields } from '@/types/hermes-approval'
@@ -77,11 +77,14 @@ export interface ElevenLabsVoicesResponse {
 
 export interface OAuthProviderStatus {
   account_email?: null | string
+  /** External CLI providers: whether a login is actually there (`logged_in` only says the CLI is installed). */
+  auth_verified?: boolean
   /** Nous only: the tier name the token resolves to, when the backend knows
    *  one. Null for a free-tier identity and for older backends. */
   account_tier?: null | string
   email?: null | string
   error?: string
+  expired?: boolean
   expires_at?: null | string
   /** Nous only: true when the stored token belongs to a free-tier identity
    *  rather than a signed-in account. `logged_in` stays true either way — a
@@ -108,6 +111,11 @@ export interface OAuthProviderLink {
 
 export interface OAuthProvider {
   cli_command: string
+  /** The app can run this external CLI's own sign-in (`login_args`); `accounts` when it can also add more
+   *  accounts to the profile's pool (`login_dir_env_var`). */
+  cli_login?: { accounts: boolean }
+  // The install sentence when this external provider's CLI resolves nowhere on the gateway host: setup stops here.
+  cli_missing?: string
   /** "I've signed in": `provider` sets this card's provider; `saved_model` keeps what `cli_command` saved. */
   completion?: 'provider' | 'saved_model'
   connections_label?: string
@@ -134,6 +142,17 @@ export interface OAuthProvider {
   subtitle?: string
 }
 
+/** One pooled account of an external CLI provider (`GET /api/providers/oauth/{id}/accounts`). */
+export interface CliLoginAccount {
+  /** The app can sign this account in again (Hermes knows its sign-in folder). */
+  can_sign_in: boolean
+  id: string
+  label: string
+  /** Rate-limited only: when it rejoins (epoch seconds). */
+  reset_at: null | number
+  state: 'active' | 'rate_limited' | 'ready' | 'signed_out'
+}
+
 export interface OAuthProvidersResponse {
   providers: OAuthProvider[]
 }
@@ -154,6 +173,14 @@ export type OAuthStartResponse =
       user_code: string
       verification_url: string
     }
+  | {
+      /** `primary` (the profile's own login), `new` (another account) or a pool row id. */
+      account: string
+      expires_in: number
+      flow: 'cli_login'
+      poll_interval: number
+      session_id: string
+    }
 
 export interface OAuthSubmitResponse {
   account_email?: null | string
@@ -166,6 +193,12 @@ export interface OAuthPollResponse {
   /** Approved sign-ins only: the account the tokens now belong to. Null when
    *  the backend has no address for it. */
   account_email?: null | string
+  /** CLI sign-ins: the page the CLI printed (works from any machine; may ask for a code back). */
+  auth_url?: null | string
+  /** CLI sign-ins: the page the CLI meant to open (finishes on its own, only from the CLI's machine). */
+  callback_url?: null | string
+  /** CLI sign-ins: what the CLI answered to the last pasted code (it keeps waiting after a bad one). */
+  cli_message?: null | string
   error_message?: null | string
   expires_at?: null | number
   /** Approved Nous sign-ins only: the free tier's handoff the sign-in ran
@@ -231,6 +264,8 @@ export interface FreeTierStatus {
   nudge_due_in?: number | null
   /** The same for the connector offer: no trial, and apps connected on the free tier. */
   connector_nudge_due_in?: number | null
+  /** Optional backend-authored notices (`store/free-tier-notices.ts` renders and validates them). */
+  notices?: FreeTierNotice[] | null
 }
 
 export interface MemoryProviderOAuthStatus {
@@ -640,6 +675,8 @@ export interface SessionInfo {
    *  non-empty string = explicit project id, `undefined` = older backend predating the column. */
   project_id?: null | string
   ended_at: null | number
+  /** Why the row ended (`compression`, `session_reset`, …); absent on older backends. */
+  end_reason?: null | string
   id: string
   /** Original root id of a compression chain, when this entry is a projected
    *  continuation tip. Stable across compressions — used as the durable id for
@@ -685,6 +722,8 @@ export interface SessionInfo {
   _reset_from?: null | string
   /** Parent of a genuine /branch fork. The sidebar nests only these. */
   _branched_from?: null | string
+  /** A voice-only chat (a call the live voice answered itself): listed with no message. */
+  _voice_chat?: boolean
   /** Durable SQLite message row id of the last inherited message copied when this branch
    *  was created (0 when forked from an empty parent). Authoritative fork boundary across reloads. */
   fork_after_row_id?: null | number
@@ -759,6 +798,9 @@ export type TimelineDisplayMetadata =
       display_text?: string
     }
   | { display_text: string }
+  // The prompt this user turn replies to (HADESK-838); optional, older
+  // backends/clients simply carry no quote.
+  | { reply_to: { author: 'assistant' | 'user'; excerpt: string; message_id?: string; row_id?: number } }
   | { reactions: MessageReaction[] }
   | { tool_result_metadata: ToolResultMetadata }
   | { error?: string; error_surface?: unknown }
@@ -823,16 +865,19 @@ export interface SessionMessage {
   display_metadata?: string | TimelineDisplayMetadata
   role: 'assistant' | 'system' | 'tool' | 'user'
   /**
-   * Durable `messages.id` from the backend. The renderer's own message ids are
-   * ephemeral (derived from timestamp+index, and a different shape for live vs
-   * rehydrated vs optimistic rows), so anything addressing a specific persisted
-   * message — reactions — keys off this. Absent on a backend older than this app.
+   * Durable `messages.id` from the backend. Reactions address this row, not
+   * the renderer id (one bubble can represent several stored rows).
    *
    * The gateway resume path names it `row_id`; the REST transcript path
    * (`SELECT *`) ships the same value as a numeric `id`. Read both.
    */
   row_id?: number
   id?: number
+  /** Row visibility (0/1; `include_compacted` also serves archived rows) and its rotated-lineage segment. */
+  active?: boolean | number
+  compacted?: boolean | number
+  session_id?: string
+  message_uid?: string | null
   text?: unknown
   timestamp?: number
   tool_call_id?: null | string
@@ -1155,6 +1200,8 @@ export interface ProfileCreatePayload {
 export interface ProfileInfo {
   /** Presentation-only label override (profile.yaml display_name). */
   display_name?: string
+  /** True when `display_name` was synthesized from the host's machine name rather than written in profile.yaml. */
+  display_name_from_machine?: boolean
   /** Bot Mode title (profile.yaml ui_meta['hermes-bots'].title) — the name the
    *  Bots roster shows for this profile. Presentation-only. */
   bot_title?: string
@@ -1225,8 +1272,18 @@ export interface ProfileSoul {
   exists: boolean
 }
 
+/** A profile whose delete did not finish: its files remain, so `hermes profile list` shows it as delete incomplete. */
+export interface UnfinishedProfileDelete {
+  /** How to finish the delete or keep the profile (CLI commands). */
+  message: string
+  name: string
+  path: string
+}
+
 export interface ProfilesResponse {
   profiles: ProfileInfo[]
+  /** Absent on older backends. */
+  unfinished_deletes?: UnfinishedProfileDelete[]
 }
 
 export interface SkillInfo {
@@ -1296,6 +1353,14 @@ export interface ToolProvider {
    *  provider's voice/model settings (tts.<key>.*). Absent on other toolsets
    *  and older backends. */
   tts_provider?: string
+  /** STT toolset only: the provider key written to stt.provider when this row is selected ('nous'
+   *  for the managed row instead), doubling as its stt.<key>.* section. Plugin rows carry their
+   *  registered name. Absent on other toolsets and older backends. */
+  stt_provider?: string
+  /** A credential the runtime also accepts instead of this row's sign-in (xAI's XAI_API_KEY). */
+  alt_env_vars?: ToolEnvVar[]
+  /** Managed (Nous) rows that need auth: signed out, or signed in on a plan without this feature. */
+  auth_detail?: 'signed_out' | 'not_entitled'
   /** Web toolset only: capabilities this backend can serve. Search-only
    *  providers (ddgs, brave-free) report ['search']. */
   capabilities?: WebCapability[]
@@ -1323,6 +1388,13 @@ export interface ToolsetConfig {
    *  Tool Gateway (billed to the subscription) instead of the user's own key. */
   search_via_nous?: boolean
   extract_via_nous?: boolean
+  /** STT toolset only: what an unset stt.provider runs right now, as a row's selection value
+   *  ('nous' when OpenAI rides the managed gateway; 'none' when nothing can; 'disabled' when
+   *  speech-to-text is off), null for an explicit pick. Absent on older backends. */
+  stt_auto_provider?: string | null
+  /** The config keys a pick writes through `PUT .../provider` (e.g. `stt.provider`): the page
+   *  saves them only through that route. Absent on older backends. */
+  selection_keys?: string[]
 }
 
 /** Health status of a terminal execution backend row.
@@ -1459,7 +1531,6 @@ export interface PlatformStatus {
 }
 
 export interface StatusResponse {
-  shared_profile_warning?: boolean
   active_sessions: number
   /** False on a config backend with no config.yaml (Remote Config): backup and restore copy that
    *  file and the backend refuses them. Signed-in callers only; absent on an older backend. */
@@ -1710,6 +1781,9 @@ export interface BackendUpdateCheckResponse {
    *  that relation is unknown (the backend still keeps its build) or the track pins no release. */
   ahead_of_release?: boolean | null
   can_apply: boolean
+  /** True when the connected backend is a git source install that can persist a channel via
+   *  `POST /api/hermes/update/channel`. Absent on older backends that predate channel switching. */
+  channel_selectable?: boolean
   update_command: string | null
   message: string | null
   commits?: BackendUpdateCommit[]
@@ -1813,84 +1887,6 @@ export interface StaleAuxAssignment {
   model: string
 }
 
-/** One skill-hub source (official index, GitHub, skills.sh, …) as reported by
- *  `GET /api/skills/hub/sources`. */
-export interface SkillHubSource {
-  id: string
-  label: string
-  available?: boolean
-  rate_limited?: boolean
-  // False when the centralized index already covers this source, so the UI's
-  // per-source search fan-out skips it (avoids redundant external API calls).
-  searchable?: boolean
-}
-
-/** A searchable/installable hub skill from `GET /api/skills/hub/search`. */
-export interface SkillHubResult {
-  name: string
-  description: string
-  source: string
-  identifier: string
-  trust_level: string
-  repo: string | null
-  tags: string[]
-}
-
-export interface SkillHubInstalledEntry {
-  name: string | null
-  trust_level: string | null
-  scan_verdict: string | null
-}
-
-export interface SkillHubSourcesResponse {
-  sources: SkillHubSource[]
-  index_available: boolean
-  featured: SkillHubResult[]
-  installed: Record<string, SkillHubInstalledEntry>
-}
-
-export interface SkillHubSearchResponse {
-  results: SkillHubResult[]
-  source_counts: Record<string, number>
-  timed_out: string[]
-  installed: Record<string, SkillHubInstalledEntry>
-}
-
-/** `GET /api/skills/hub/preview` — SKILL.md + manifest without installing. */
-export interface SkillHubPreview {
-  name: string
-  description: string
-  source: string
-  identifier: string
-  trust_level: string
-  repo: string | null
-  tags: string[]
-  skill_md: string
-  files: string[]
-}
-
-export interface SkillHubScanFinding {
-  severity: string
-  category: string
-  file: string
-  line: number | null
-  description: string
-}
-
-/** `GET /api/skills/hub/scan` — install-time security scan verdict. */
-export interface SkillHubScanResult {
-  name: string
-  identifier: string
-  source: string
-  trust_level: string
-  verdict: string
-  summary: string
-  policy: 'allow' | 'ask' | 'block'
-  policy_reason: string | null
-  findings: SkillHubScanFinding[]
-  severity_counts: Record<string, number>
-}
-
 /** One configured MCP server row from `GET /api/mcp/servers`. */
 export interface McpServerSummary {
   name: string
@@ -1935,13 +1931,15 @@ export interface CuratorStatusResponse {
   archive_after_days: number | null
 }
 
-/** `POST /api/ops/debug-share` — shareable diagnostics upload result. */
+/** `POST /api/ops/debug-share` — `hermes debug share --nous`: the bundle went privately to Nous
+ *  storage; support finds it by the staff-only view URL or, failing that, the reference id. */
 export interface DebugShareResponse {
   ok: boolean
-  urls: Record<string, string>
-  failures: Record<string, string>
+  destination: 'nous'
+  view_url: null | string
+  upload_id: null | string
+  expires_at: null | string
   redacted: boolean
-  auto_delete_seconds: number | null
 }
 
 export interface ModelAssignmentResponse {

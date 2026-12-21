@@ -24,7 +24,7 @@ from persistence.core.errors import AuthorityRefusal
 _CALLS = {
     "goal": frozenset({"state", "set", "pause", "resume", "clear", "mark_done", "add_subgoal", "remove_subgoal",
                        "clear_subgoals", "add_gate", "remove_gate", "clear_gates", "wait_on", "wait_on_session",
-                       "wait_for_seconds", "stop_waiting", "is_waiting", "evaluate_after_turn", "command"}),
+                       "wait_for_seconds", "stop_waiting", "is_waiting", "evaluate_after_turn", "start_blocker_verify", "abandon_blocker_verify", "command"}),
     "loop": frozenset({"state", "set", "pause", "resume", "clear", "fire_tick", "abandon_tick", "complete_tick",
                        "goal_blocks_tick"}),
     "heartbeat": frozenset({"state", "set", "pause", "resume", "clear", "due_prompt", "abandon_fire"}),
@@ -90,15 +90,13 @@ def _special(mgr, kind, target, call, args, kwargs):
         arg, last_user = (list(args) + ["", None])[:2]
         return dispatch_goal_command(mgr, str(arg or ""), authorize_gate=lambda: None, last_user_message=last_user)
     if kind == "goal" and call == "evaluate_after_turn":
-        # Background processes and delegations live in this process now (the turn ran here).
-        from hermes_cli.goals import count_active_delegations, gather_background_processes
-        try:
-            processes = gather_background_processes(owner_task_id=target)
-            delegations = count_active_delegations(target)
-        except Exception:  # health: allow BLE001 -- the judge degrades to no background block, as main's hook did
-            processes, delegations = None, 0
-        return mgr.evaluate_after_turn(str((args or [""])[0] or ""), user_initiated=True,
-                                       background_processes=processes, active_delegations=delegations)
+        with mgr.unless_replaced():
+            decision = mgr.evaluate_after_turn(str((args or [""])[0] or ""), user_initiated=True,
+                                               count_reply_misses=bool(kwargs.get("count_reply_misses", True)))
+        if mgr.superseded:
+            mgr.refresh()
+            return {"should_continue": False, "message": "", "verdict": "superseded"}
+        return decision
     if kind == "goal" and call == "set" and isinstance(kwargs.get("contract"), dict):
         from hermes_cli.goals import GoalContract
         kwargs = {**kwargs, "contract": GoalContract.from_dict(kwargs["contract"])}

@@ -211,6 +211,9 @@ SPILLOVER_SQL_FILTER = ("(instr(content, 'spillover') > 0 OR instr(api_content, 
 RESTORED_FROM_STORE = "_restored_from_store"
 
 
+TOOL_WRITE_RETRY = "_tool_write_retry"
+
+
 _IMAGE_PART_TYPES = frozenset({"image_url", "input_image", "image"})
 
 

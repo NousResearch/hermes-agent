@@ -275,6 +275,8 @@ class ProjectTreeNode(Result):
     icon: str | None = None
     isAuto: bool = False
     isNoProject: bool = False
+    #: An explicit project's declared folder paths. Absent on auto projects and Home.
+    folders: list[str] | None = None
     sessionCount: int = 0
     lastActive: float = 0.0
     totalTokens: int = 0

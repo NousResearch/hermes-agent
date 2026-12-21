@@ -207,6 +207,11 @@ export interface ClientSessionState {
   /** The owner admission the live turn executes, from its frames' execution stamp (`admission_id`). The in-flight
    *  journal stores it so a reopen can ask the owner whether that exact execution is still pending. */
   turnAdmissionId?: null | string
+  /** Live start (epoch seconds) for a turn without an optimistic submit, e.g. a queue drain.
+   *  Unlike the elapsed timer this is never seeded from a reconnect or running snapshot. */
+  serverTurnStart?: null | { admissionId: string; at: number }
+  /** Local submit time in ms. Only identifies a send while it matches this turn's clock. */
+  submittedTurnAt?: number
   /** Newest row on screen when that message.start arrived: rows above it are
    *  earlier turns, even when an interim seal left them marked `interim`. */
   turnAnchorId?: null | string

@@ -222,9 +222,33 @@ function canonicalProducerFrame(method: string, params: Record<string, unknown>)
   return method === 'bot_relay.deliver' ? canonicalBotDelivery(params) : params
 }
 
+type MutationFrame = { operation: string; payload: Record<string, unknown> }
+
+/** The metadata edits a method names (unfenced, retained until acknowledged). `voice_chat`: the chat
+ *  of a voice call the voice answered itself, named at derived authority and listed with no message. */
+const METADATA_MUTATIONS: Record<string, (params: Record<string, unknown>) => MutationFrame> = {
+  'session.archive': params => ({ operation: 'archive', payload: { archived: params.archived } }),
+  'session.title': params => ({
+    operation: 'rename',
+    payload: { title: params.title, ...(params.voice_chat === true && { voice_chat: true }) }
+  })
+}
+
 // The levels `hermes_constants.parse_reasoning_effort` accepts: a session `/reasoning <level>` is the
 // owner's `reasoning` mutation; the display words (show/hide/full/clamp) are config.yaml writes.
-const REASONING_EFFORTS = new Set(['none', 'false', 'disabled', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+const REASONING_EFFORTS = new Set([
+  'none',
+  'false',
+  'disabled',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'ultra',
+  'persistent'
+])
 
 // Frozen-policy edits: a session-scope `/reasoning <level>` (`--global` stays the named refusal, no
 // owner config-write verb) and Move to project, which re-homes the execution cwd and TERMINAL_CWD
@@ -240,6 +264,20 @@ function policyEdit(method: string, params: Record<string, unknown>): { session:
   if (method === 'session.cwd.set') { return { session: params.session_id, operation: 'workspace', payload: { cwd: params.cwd } } }
 
   return method === 'session.workspace.move' ? { session: params.session_key, operation: 'workspace', payload: { cwd: params.cwd } } : null
+}
+
+// The owner's typed refusal payload: its reason code and the fences it names. Anything may be thrown
+// (a transport error, the RPC error, the owner's refusal), so each field is narrowed, never cast.
+function refusalData(error: unknown): { reason?: unknown; revision?: unknown; execution_generation?: unknown } {
+  const data = error && typeof error === 'object' && 'data' in error ? error.data : undefined
+
+  if (!data || typeof data !== 'object') { return {} }
+
+  return {
+    reason: 'reason' in data ? data.reason : undefined,
+    revision: 'revision' in data ? data.revision : undefined,
+    execution_generation: 'execution_generation' in data ? data.execution_generation : undefined
+  }
 }
 
 // Desktop methods that become `session.mutate` once prepareMutation chose an operation.
@@ -271,8 +309,12 @@ export class CanonicalDesktopProtocol {
   // replaces it with an unsent token, so it is never auto-confirmed.
   private modelConfirmations = new Map<string, { token: string; sent: boolean }>()
 
+  executionGeneration(sessionId: unknown, profile?: unknown): number | undefined {
+    return this.generations.get(canonicalSessionKey(sessionId, profile))
+  }
+
   failure(params: Record<string, unknown>, error: unknown) {
-    const reason = (error as { data?: { reason?: string } })?.data?.reason
+    const { reason } = refusalData(error)
 
     // The owner answered (a typed refusal): the confirmed request's outcome is known. A transport
     // failure carries no reason; its outcome is unknown and the token stays for the exact retry.
@@ -282,33 +324,49 @@ export class CanonicalDesktopProtocol {
     // alone, so keeping the refused request would resend it for every later /undo instead of deriving.
     if (typeof reason === 'string' && params.operation === 'rewind') { this.forgetMutation(params) }
 
-    // A typed busy refusal of a rewind or a move wrote nothing either; the retry is a new request at the new revision.
-    if (reason !== 'revision_conflict' && reason !== 'stale_generation' && !(reason === 'session_busy' && ['rewind', 'workspace'].includes(params.operation as string))) { return }
+    // A typed busy refusal of a rewind, a move or a branch wrote nothing either; the retry is a new
+    // request at the new revision. A compression lock is the only busy a branch can still meet, and
+    // it must not pin the retained mutation.
+    if (reason !== 'revision_conflict' && reason !== 'stale_generation' && !(reason === 'session_busy' && ['rewind', 'workspace', 'branch'].includes(params.operation as string))) { return }
 
     // A confirmed fence refusal did not mutate. Ambiguous transport failures keep
     // the original revision/id so a retry cannot overwrite another user's edit.
     this.forgetMutation(params)
     // The owner names its current fences on the refusal: adopt them so the next attempt presents them.
-    const data = (error as { data?: { revision?: unknown; execution_generation?: unknown } })?.data
+    const { revision, execution_generation } = refusalData(error)
     const owner = canonicalSessionKey(params.session_id, params.profile)
 
     // An older request's refusal can arrive after a newer edit committed: never move the fences backwards.
-    if (typeof data?.revision === 'number' && data.revision > (this.revisions.get(owner) ?? -1)) { this.revisions.set(owner, data.revision) }
+    if (typeof revision === 'number' && revision > (this.revisions.get(owner) ?? -1)) { this.revisions.set(owner, revision) }
 
-    if (typeof data?.execution_generation === 'number' && data.execution_generation > (this.generations.get(owner) ?? -1)) {
-      this.generations.set(owner, data.execution_generation)
+    if (typeof execution_generation === 'number' && execution_generation > (this.generations.get(owner) ?? -1)) {
+      this.generations.set(owner, execution_generation)
     }
   }
 
-  // A fence refusal of a value pick (model / reasoning) that named fresh fences is retried once at them:
-  // re-applying the same value is harmless, unlike a CAS edit of shared metadata. Only while it is still the
-  // session's current retained request: a newer pick retired it, and re-preparing it would undo that pick.
+  // A fence refusal that named the owner's current fences is retried once at them: re-applying a value pick
+  // (model / reasoning) is harmless, and a refused mutation wrote nothing. A branch retries only on
+  // `revision_conflict` WHEN both fences agree it did not move: the owner's refusal names the same execution
+  // generation the request fenced and our cache still holds it, so no `/reset` or `/compress` re-pointed the
+  // transcript and the copied prefix still exists; a refused fence naming another generation (or none at all)
+  // means it may not.
+  // Only while it is still the session's current retained request: a newer pick retired it, and re-preparing
+  // it would undo that pick.
   retryableFence(params: Record<string, unknown>, error: unknown): boolean {
-    const data = (error as { data?: { reason?: unknown; revision?: unknown } })?.data
+    const { reason, revision, execution_generation } = refusalData(error)
     const current = [...this.mutations.values()].some(mutation => mutation.request_id === params.request_id)
 
-    return current && ['model', 'reasoning'].includes(params.operation as string) && typeof data?.revision === 'number'
-      && (data.reason === 'revision_conflict' || data.reason === 'stale_generation')
+    if (!current || typeof revision !== 'number') { return false }
+
+    if (params.operation === 'branch') {
+      const owner = canonicalSessionKey(params.session_id, params.profile)
+
+      return reason === 'revision_conflict' && typeof execution_generation === 'number'
+        && execution_generation === params.expected_generation && this.generations.get(owner) === execution_generation
+    }
+
+    return ['model', 'reasoning'].includes(params.operation as string)
+      && (reason === 'revision_conflict' || reason === 'stale_generation')
   }
 
   // Wire method for a prepared request: composer metadata, branch and the
@@ -445,9 +503,9 @@ export class CanonicalDesktopProtocol {
 
   // Metadata, branch and typed slash directives that travel as canonical `session.mutate`; null otherwise.
   private prepareMutation(method: string, params: Record<string, unknown>): Record<string, unknown> | null {
-    const field = ({ 'session.title': 'title', 'session.archive': 'archived' } as Record<string, string>)[method]
+    const metadata = METADATA_MUTATIONS[method]?.(params)
 
-    if (field) { return this.retainedMutation(params.session_id, params.profile, field === 'title' ? 'rename' : 'archive', { [field]: params[field] }, false) }
+    if (metadata) { return this.retainedMutation(params.session_id, params.profile, metadata.operation, metadata.payload, false) }
 
     // Branch and compress fence the execution generation like the slash directives.
     const fenced = ({

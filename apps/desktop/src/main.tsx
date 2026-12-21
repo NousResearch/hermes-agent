@@ -32,6 +32,8 @@ import { createRoot } from 'react-dom/client'
 import { HashRouter } from 'react-router'
 
 import App from './app'
+import { scheduleTerminalWorkspacePreload } from './app/right-sidebar/terminal/persistent'
+import { startTerminalFontPrewarm } from './app/right-sidebar/terminal/terminal-font'
 import { installTitlebarBandProperty } from './app/shell/use-touch-titlebar'
 import { RootErrorBoundary } from './components/error-boundary'
 import { HapticsProvider } from './components/haptics-provider'
@@ -47,6 +49,7 @@ import { installSelectionCopyColorGuard } from './lib/selection-copy-colors'
 import { isTransparentWindow } from './lib/transparent-windows'
 import { startUiPreferencesSync } from './lib/ui-preferences/sync'
 import { installBrowserTabTitle } from './store/browser-tab-title'
+import { showCrashRecoveryNotices } from './store/crash-recovery-notice'
 import { installShellAttribute } from './store/shell-variant'
 import { installSidebarSnapshotBoot } from './store/sidebar-snapshot'
 import { installVisitorAccess } from './store/visitor-access'
@@ -129,6 +132,8 @@ if (winParam === 'overlay') {
   // main window's visibility state to :root so decorative infinite
   // animations stop producing frames when nobody can see them.
   installRendererAnimationPauseState()
+  startTerminalFontPrewarm()
+  scheduleTerminalWorkspacePreload()
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
@@ -163,4 +168,7 @@ if (winParam === 'overlay') {
       </RootErrorBoundary>
     </StrictMode>
   )
+
+  // Say once what Hermes recovered from (window reload, abnormal last quit); never uploads anything.
+  void showCrashRecoveryNotices()
 }

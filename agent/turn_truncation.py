@@ -21,7 +21,8 @@ from agent.message_sanitization import close_interrupted_tool_sequence
 from agent.repetition_guard import is_repetition_dominated
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import content_policy_copy, provider_label_for, site_copy, stamp_failure
-from agent.turn_retry_state import TurnRetryState
+from agent.route_verdicts import count_failed_route_attempt
+from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
 from agent.usage_pricing import normalize_usage
 from hermes_constants import PARTIAL_STREAM_STUB_ID
 
@@ -39,8 +40,8 @@ _FIRST_TRUNCATED_FINAL = _TRUNCATED_FINAL
 # later request into the same overflow. End the turn via the recovery contract instead.
 _CONTEXT_OVERFLOW_PARTIAL_FINAL = (
     "The request no longer fits the model's context window, so the partial "
-    "response was not continued. Continue in a fresh session (/new; gateway "
-    "chats are reset automatically)."
+    "response was not continued. Run /compress to shrink this session, or "
+    "/new to continue in a fresh one."
 )
 
 def collapse_continuation_trail(
@@ -171,12 +172,11 @@ def normalize_response_for_agent(agent: Any, response: Any) -> Any:
 
 def partial_result(
     messages: list[dict[str, Any]], api_call_count: int, final_response: str,
-    error: Optional[str] = None, *, failed: bool = False, compression_exhausted: bool = False,
+    error: Optional[str] = None, *, failed: bool = False,
 ) -> dict[str, Any]:
     """Typed incomplete-turn result (``partial`` unless ``failed``); ``error`` defaults to
-    ``final_response``. ``compression_exhausted`` carries the #98722 typed bit the gateway
-    consumes to reset/move future input to a clean session (see run_turn.py)."""
-    result = {
+    ``final_response``."""
+    return {
         "final_response": final_response,
         "messages": messages,
         "api_calls": api_call_count,
@@ -184,9 +184,6 @@ def partial_result(
         ("failed" if failed else "partial"): True,
         "error": final_response if error is None else error,
     }
-    if compression_exhausted:
-        result["compression_exhausted"] = True
-    return result
 
 
 @dataclass
@@ -232,22 +229,17 @@ class _Trunc(TruncationVerdict):
     def end_turn(
         self, final_response: str, error: Optional[str] = None, *,
         result_messages: Optional[list[dict[str, Any]]] = None, cleanup: bool = True,
-        failed: bool = False, compression_exhausted: bool = False,
-        failure: tuple[str, bool] = ("truncated", True),
+        failed: bool = False, failure: tuple[str, bool] = ("truncated", True),
     ) -> TruncationVerdict:
-        """Persist and end the turn as partial (or ``failed``).
-
-        ``compression_exhausted`` forwards the #98722 typed bit so the gateway can
-        move future input off a bloated session (run_turn.py consumes it). ``failure`` is
-        the ``(failure_reason, retryable)`` verdict for the UI descriptor.
-        """
+        """Persist and end the turn as partial (or ``failed``). ``failure`` is the
+        ``(failure_reason, retryable)`` verdict for the UI descriptor."""
         agent = self.agent
         if cleanup:
             agent._cleanup_task_resources(self.effective_task_id)
         agent._persist_session(self.messages, self.conversation_history)
         return self.done("return", stamp_failure(partial_result(
             self.messages if result_messages is None else result_messages, self.api_call_count,
-            final_response, error, failed=failed, compression_exhausted=compression_exhausted,
+            final_response, error, failed=failed,
         ), *failure))
 
     @property
@@ -522,14 +514,12 @@ def recover_from_truncation(
         # Prior tool batches can leave a tool-result tail; this path never reaches
         # finalize_turn (same as the truncated-tool-call terminal above).
         close_interrupted_tool_sequence(st.messages, _CONTEXT_OVERFLOW_PARTIAL_FINAL)
-        # Carry the #98722 typed exhaustion bit so the gateway resets/moves future
-        # input to a clean session instead of leaving this bloated one authoritative
-        # for the next turn.
+        # No compression ran, so nothing proves the session cannot shrink: keep it
+        # (no ``compression_exhausted``); the next turn's preflight compacts it.
         return st.end_turn(
             _CONTEXT_OVERFLOW_PARTIAL_FINAL,
             error=_CONTEXT_OVERFLOW_PARTIAL_FINAL,
             failed=True,
-            compression_exhausted=True,
             failure=("context_overflow", False),
         )
 
@@ -753,12 +743,15 @@ def handle_content_policy_refusal(
     messages: list[dict[str, Any]], api_messages: Any, api_kwargs: Any, active_system_prompt: Any,
     conversation_history: Any, api_call_count: int, effective_task_id: Any, turn_id: Any,
     api_request_id: Any, api_start_time: float, retry_count: int, max_retries: int,
-    current_turn_user_idx: Any = None,
+    current_turn_user_idx: Any = None, route_attempts: Optional[RouteAttemptTally] = None,
 ) -> RefusalVerdict:
     """HTTP-200 refusal (``finish_reason`` ``content_filter`` / ``guardrail_intervened``).
     Deterministic for the unchanged prompt — never retried: one configured-fallback try,
     else surface the refusal (explanation may live only in the reasoning channel)."""
     from agent.conversation_loop import _arm_fallback_restart, _content_policy_blocked_result
+
+    # The refused request is a failed request on this route, counted before any fallback moves on.
+    failed_on_route = count_failed_route_attempt(agent, route_attempts)
 
     _refusal_result = normalize_response_for_agent(agent, response)
     _refusal_text = (getattr(_refusal_result, "content", None) or "").strip()
@@ -841,4 +834,4 @@ def handle_content_policy_refusal(
         clean_history, api_call_count, final_response=_refusal_response,
         error_detail=_refusal_text or "model declined (content_filter)",
         boundary_row_id=_boundary_row_id,
-    ), active_system_prompt)
+    ) | {"failure_attempts": failed_on_route}, active_system_prompt)

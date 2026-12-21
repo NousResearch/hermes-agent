@@ -11,9 +11,24 @@ slot, so a photo sent just before ``/stop`` flushed right after it and started a
 had just cancelled.
 """
 
+from copy import copy
 from typing import Any
 
 from gateway.platforms.event import MessageEvent, MessageType
+from agent.context_references import inert_references
+
+
+def venue_lines(venue) -> list[str]:
+    """A venue pin's title and address lines (none without a venue). A places provider, or whoever first
+    sent the pin, wrote them: shown, never expanded as ``@`` references."""
+    lines: list[str] = []
+    if not venue:
+        return lines
+    if title := getattr(venue, "title", None):
+        lines.append(inert_references(f"Venue: {title}"))
+    if address := getattr(venue, "address", None):
+        lines.append(inert_references(f"Address: {address}"))
+    return lines
 
 
 def contact_text(contact) -> str:
@@ -27,7 +42,8 @@ def contact_text(contact) -> str:
     vcard = getattr(contact, "vcard", None)
     if vcard:
         parts += ["vCard:", vcard]
-    return "\n".join(parts)
+    # The contact's name and vCard are not the sender's words: shown, never read as ``@`` references.
+    return inert_references("\n".join(parts))
 
 
 class TelegramContactMixin:
@@ -62,6 +78,11 @@ def _drop_matching(adapter: Any, pending: dict, tasks: dict, session_key: str) -
     """Drop every buffered event in ``pending`` whose session is ``session_key``; cancel its flush."""
     dropped = 0
     for key, buffered in list(pending.items()):
+        # A first binding can appear during debounce. Match where dispatch would send the
+        # lobby item, without pinning a different session's pending turn to today's binding.
+        if getattr(buffered, "_routing_unbound", False):
+            buffered = copy(buffered)
+            adapter._apply_topic_recovery(buffered)
         if adapter._event_session_key(buffered) != session_key:
             continue
         pending.pop(key, None)

@@ -6,8 +6,9 @@ import logging
 import json
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 from agent.interrupt_compat import request_hard_interrupt
+from agent.subagents.live_log import show_transcript_paths
 from tools.registry import tool_error
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -25,6 +26,25 @@ _active_subagents: dict[str, dict[str, Any]] = {}
 # and need delegation attribution even though the live registry entry is gone.
 _RECENT_SUBAGENTS_CAP = 200
 _recent_subagents: dict[str, dict[str, Any]] = {}
+
+MAX_ANCESTOR_HOPS = 8  # spawn-tree depth every ancestor walk stops at
+
+
+def ancestors(agent: Any) -> Iterator[Any]:
+    """*agent*'s live spawn-tree ancestors, nearest first, over the ``_delegate_parent_ref`` weakref chain stamped at
+    build time; stops at a dead or missing parent or after :data:`MAX_ANCESTOR_HOPS`."""
+    cur = agent
+    for _ in range(MAX_ANCESTOR_HOPS):
+        ref = getattr(cur, "_delegate_parent_ref", None)
+        cur = ref() if callable(ref) else None
+        if cur is None:
+            return
+        yield cur
+
+
+def ancestor_session_ids(agent: Any) -> set[str]:
+    """Session ids of *agent*'s live spawn-tree ancestors (see :func:`ancestors`)."""
+    return {sid for a in ancestors(agent) if isinstance(sid := getattr(a, "session_id", None), str) and sid}
 
 def get_subagent_attribution(task_id: Optional[str]) -> Optional[dict[str, Any]]:
     """``{subagent_id, goal, delegation_id}`` for a process task_id that belongs to a live or recently-finished child
@@ -73,15 +93,7 @@ def _unregister_subagent(subagent_id: str, *, agent: Any = None, stopping: bool 
             owners.update(owner for owner in prev.get("ancestor_owner_session_ids", ()) if owner)
             if prev.get("owner_agent_session_id"):
                 owners.add(prev["owner_agent_session_id"])
-        cur = record.get("agent")
-        for _ in range(8):
-            ref = getattr(cur, "_delegate_parent_ref", None)
-            cur = ref() if callable(ref) else None
-            if cur is None:
-                break
-            owner_sid = getattr(cur, "session_id", None)
-            if isinstance(owner_sid, str) and owner_sid:
-                owners.add(owner_sid)
+        owners |= ancestor_session_ids(record.get("agent"))
         retained["ancestor_owner_session_ids"] = owners
         retained["state"] = "stopping" if stopping else "resumable"
         _recent_subagents[sid] = retained
@@ -221,22 +233,10 @@ def list_active_subagents() -> list[dict[str, Any]]:
     with _active_subagents_lock:
         return [{k: v for k, v in r.items() if k not in _PRIVATE_RECORD_KEYS} for r in _active_subagents.values()]
 
-def _is_descendant_of(child_agent: Any, parent_agent: Any, max_hops: int = 8) -> bool:
-    """True when *child_agent* sits below *parent_agent* in the spawn tree (walks the ``_delegate_parent_ref`` weakref
-    chain stamped at build time). Identity only — a parent may steer/stop its own children and grandchildren, never
-    a sibling tree owned by another conversation."""
-    if child_agent is None or parent_agent is None:
-        return False
-    cur = child_agent
-    for _ in range(max_hops):
-        ref = getattr(cur, "_delegate_parent_ref", None)
-        ancestor = ref() if callable(ref) else None
-        if ancestor is None:
-            return False
-        if ancestor is parent_agent:
-            return True
-        cur = ancestor
-    return False
+def _is_descendant_of(child_agent: Any, parent_agent: Any) -> bool:
+    """True when *child_agent* sits below *parent_agent* in the spawn tree (:func:`ancestors`). Identity only — a
+    parent may steer/stop its own children and grandchildren, never a sibling tree owned by another conversation."""
+    return parent_agent is not None and any(a is parent_agent for a in ancestors(child_agent))
 
 # Model-facing control actions accepted by delegate_task(action=...).
 # "spawn" (or omitted) keeps the historical spawn semantics.
@@ -285,6 +285,7 @@ def _owns_subagent_record(record: dict[str, Any], parent_agent: Any) -> bool:
 def _list_payload(parent_agent: Any) -> dict[str, Any]:
     with _active_subagents_lock:
         records = list(_active_subagents.values())
+    show_paths = show_transcript_paths()
     entries = []
     for r in records:
         if not _owns_subagent_record(r, parent_agent):
@@ -298,7 +299,7 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
             "status": r.get("status"),
             "running_seconds": round(time.time() - started, 1) if isinstance(started, (int, float)) else None,
             "accepting_steer": bool(r.get("accepting_steer", False)),
-            "live_transcript": getattr(r.get("agent"), "_live_transcript_path", None),
+            "live_transcript": getattr(r.get("agent"), "_live_transcript_path", None) if show_paths else None,
         })
     from agent.subagents.auto_resume import waiting_entries
     live = {e["subagent_id"] for e in entries}

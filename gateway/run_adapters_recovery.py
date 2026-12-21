@@ -286,11 +286,26 @@ class GatewaySecondaryReconnectMixin:
         ``owner``'s teardown hold that outlived its profile's unserve."""
         held = getattr(self, "_secondary_held_claims", None) or {}
         entry = held.get((profile_name, platform))
+        released = []
         if entry is not None and entry[0] is owner:
             del held[(profile_name, platform)]
+            released.append((profile_name, platform))
         teardown = getattr(self, "_teardown_held_claims", None) or {}
         if (entry := teardown.get(id(owner))) is not None and entry[0] is owner:
             del teardown[id(owner)]
+            released.append(entry[1])
+        for key in released:  # a rescan deferred this platform's rebuild or disowning to the release
+            if key in self._rescan_on_release:
+                self._rescan_on_release.discard(key)
+                self._schedule_platform_reconcile(key[0], "claim-released")  # ty: ignore[missing-attribute]
+
+    @property
+    def _rescan_on_release(self) -> set:
+        """``(profile, platform)`` whose rescan waits for the release of the claim held on it."""
+        pending = getattr(self, "_rescan_on_release_keys", None)
+        if pending is None:
+            pending = self._rescan_on_release_keys = set()
+        return pending
 
     def _held_claim_owners(self, exclude: Optional[tuple] = None) -> dict[tuple, str]:
         """Claim -> profile for every held secondary claim, teardowns that outlived an unserve included, but
@@ -519,6 +534,9 @@ class GatewaySecondaryReconnectMixin:
             # A re-armed plugin import + register() joins its load deadline: run it off the event loop,
             # in this profile's scope (the registry keeps deferred loaders per profile home).
             await self._run_in_executor_with_context(platform_registry.get, platform.value)
+            # Taken before the build, as boot's: an edit landing meanwhile reads as a change, never as built.
+            build_print = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
+                self._secondary_build_print, profile_home, platform, profile_config)  # ty: ignore[missing-attribute]
             adapter = await self._create_adapter_off_loop_deps(platform, profile_config)
             if adapter is None:
                 if self._adapter_may_heal(platform, profile_config):
@@ -541,6 +559,9 @@ class GatewaySecondaryReconnectMixin:
             if claims is None:
                 return None, None
             self._hold_secondary_claims(profile_name, platform, asyncio.current_task(), claims)
+            # What the rescan compares against: a platform boot never built is otherwise invisible to it
+            # once this attempt publishes, so disabling or changing it would leave the adapter running.
+            self._note_secondary_build(profile_name, platform, build_print)  # ty: ignore[missing-attribute]
             carry_inbound_dedup(predecessor, adapter)
             try:
                 self._configure_profile_adapter(adapter, profile_name, platform)
@@ -597,6 +618,9 @@ class GatewaySecondaryReconnectMixin:
                         superseded = bool(current_task and current_task.cancelling()) or slot not in (None, current_task)
                         if platform not in profile_map and not superseded:
                             profile_map[platform] = adapter
+                            # Free the slot now, as the launch profile's install does: a fatal on this adapter
+                            # during the awaits below must queue a new reconnect, not find this one (#166987).
+                            self._release_secondary_reconnect_slot(profile_name, platform, current_task)
                             hand_over_held_inbound(predecessor, adapter)
                             self._sync_voice_mode_state_to_adapter(adapter)
                             logger.info("✓ %s reconnected (profile: %s)", platform.value, profile_name)
@@ -655,15 +679,18 @@ class GatewaySecondaryReconnectMixin:
                 await asyncio.sleep(backoff)
                 discount_suspended_wait((queue_info,), slept_from, backoff)
         finally:
-            # Release our slot unless a newer task already owns it.
-            pending = self._profile_failed_platforms
-            profile_pending = pending.get(profile_name) if isinstance(pending, dict) else None
-            if isinstance(profile_pending, dict):
-                task = profile_pending.get(platform)
-                if not isinstance(task, asyncio.Task) or task is current_task:
-                    profile_pending.pop(platform, None)
-                    if not profile_pending:
-                        pending.pop(profile_name, None)
+            self._release_secondary_reconnect_slot(profile_name, platform, current_task)
+
+    def _release_secondary_reconnect_slot(self, profile_name: str, platform: Platform, current_task) -> None:
+        """Release our reconnect slot unless a newer task already owns it."""
+        pending = self._profile_failed_platforms
+        profile_pending = pending.get(profile_name) if isinstance(pending, dict) else None
+        if isinstance(profile_pending, dict):
+            task = profile_pending.get(platform)
+            if not isinstance(task, asyncio.Task) or task is current_task:
+                profile_pending.pop(platform, None)
+                if not profile_pending:
+                    pending.pop(profile_name, None)
 
     def _schedule_secondary_profile_startup_reconnect(
         self, profile_name: str, platform: Platform, adapter: Optional[BasePlatformAdapter] = None

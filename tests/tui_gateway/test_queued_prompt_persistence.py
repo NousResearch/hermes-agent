@@ -20,6 +20,9 @@ from tests.fixtures.storage_seed import seed_messages
 from tui_gateway import server
 
 
+_PEER = {"id": "peer-bot", "is_bot": True}  # a different sender: a queue pop never batches across senders
+
+
 def _desktop_session(monkeypatch, db):
     monkeypatch.setattr(server, "_get_db", lambda: db)
     monkeypatch.setattr(server, "_schedule_agent_build", lambda _sid: None)
@@ -290,14 +293,15 @@ def test_partial_drain_never_puts_a_later_prompt_before_an_earlier_one(monkeypat
                                           queued=True, display_kind=None)["result"]["status"] == "queued"
         session["attached_images"] = ["/tmp/c.png"]
         assert server._handle_busy_submit("r2", sid, session, "prompt C QUEUED-C", "ws-1",
-                                          queued=True, display_kind=None)["result"]["status"] == "queued"
+                                          queued=True, display_kind=None,
+                                          turn_author=_PEER)["result"]["status"] == "queued"
         seed_messages(db, key, {"role": "assistant", "content": "reply A"})  # turn A concludes
         with session["history_lock"]:
             session["running"] = False
             server._clear_inflight_turn(session)
         monkeypatch.setattr(server, "_run_prompt_submit",
                             lambda rid, s, sess, text, **kw: _run_turn(sess, db, key, text, "reply B"))
-        assert server._drain_queued_prompt("r3", sid, session) is True  # drains B only
+        assert server._drain_queued_prompt("r3", sid, session) is True  # drains B only (C is another sender's batch)
         # The crash: the queue (and C's turn intent) is gone with the process.
         session["queued_prompt"] = None
         session.pop("queued_prompts", None)

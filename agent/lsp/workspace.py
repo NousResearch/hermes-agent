@@ -14,6 +14,8 @@ import os
 from pathlib import Path
 from typing import AbstractSet, Iterable, Iterator, Optional, Set, Tuple
 
+from utils.path_containment import is_within
+
 logger = logging.getLogger("agent.lsp.workspace")
 
 # Cache: start dir → (worktree_root, is_git) so repeated calls don't re-stat.  Cleared on shutdown; capped
@@ -81,15 +83,7 @@ def is_inside_workspace(path: str, workspace_root: str) -> bool:
     """True iff ``path`` is inside (or equal to) ``workspace_root``.  Symlinks are not resolved: a
     symlink pointing outside still counts as outside, matching servers that reject didOpen for
     unrelated files."""
-    p = normalize_path(path)
-    root = normalize_path(workspace_root)
-    if p == root:
-        return True
-    # commonpath handles case-insensitive filesystems on macOS/Windows.
-    try:
-        return os.path.commonpath([p, root]) == root
-    except ValueError:
-        return False  # different drives on Windows
+    return is_within(normalize_path(path), normalize_path(workspace_root))
 
 
 def nearest_root(

@@ -532,7 +532,9 @@ def setup_telemetry(config: dict):
     print_header("Shared Metrics")
     _info("Shared metrics contain only bounded counters: activity, session length,",
           "outcomes, error classes (with a fixed-list reason when a memory write or",
-          "context compression is refused, fails or is skipped), model routes and",
+          "context compression is refused, fails or is skipped), task interruptions,",
+          "install triggers, metrics delivery status, model routes (including Welcome",
+          "or Portal), retries, fallbacks and",
           "token totals, built-in tool, command and catalog names, bucketed setup",
           "counts, update and install results and timing (with a fixed-list reason",
           "and the stage when one fails; a fresh install is noted on this machine and",

@@ -36,6 +36,7 @@ from gateway.run_adapters_recovery import (
 )
 from gateway.run_shutdown import _log_suppressed
 from gateway.session import SessionSource
+from hermes_cli.env_loader import resolve_home_dotenv
 from hermes_cli.observability.shared_metrics_gateway import record_platform_connect, record_platform_disconnect
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
@@ -227,7 +228,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
     async def _connect_initial_adapter_with_timeout(self, adapter, platform) -> bool:
         """Cold-start connect with replace intent visible ONLY during this await, so a later
         network recovery can never evict a healthy token holder."""
-        adapter._platform_lock_takeover_allowed = bool(self._platform_lock_takeover_on_start)
+        adapter._platform_lock_takeover_allowed = bool(self._platform_lock_takeover_on_start) or (
+            platform in (getattr(self, "_deferred_takeover_platforms", None) or ()))  # boot's, deferred
         try:
             return await self._connect_adapter_with_timeout(adapter, platform, initial=True)
         finally:
@@ -834,12 +836,16 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         """One watcher pass for a queued platform: gate, attempt, and record the outcome."""
         from gateway.run import _dispose_unused_adapter, _platform_has_bot_credential
         info = self._failed_platforms.get(platform)
-        # None: removed concurrently since the caller's snapshot. Paused needs /platforms resume.
-        if info is None or info.get("paused"):
+        # None: removed concurrently since the caller's snapshot. Paused needs /platforms resume. A boot
+        # install still running owns its slot until it returns it (a second install would race it).
+        if info is None or info.get("paused") or info.get("deferred_install"):
             return
         self._flag_reconnect_needs_attention(platform, info, now)
         if now < info["next_retry"]:
             return  # not time yet
+        if info.get("hot_start") is not None:  # a boot install's platform: never connected unchecked
+            await self._hot_start_queued_platform(platform, info)  # ty: ignore[missing-attribute]
+            return
         platform_config = info["config"]
         attempt = info["attempts"] + 1
         info.pop("retry_now", None)  # this attempt already sees whatever the request was for
@@ -960,6 +966,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             platform.value, exc_info=True,
         ):
             await self._redeliver_failed_obligations_for_platform(platform)
+        if platform is Platform.RELAY:
+            from gateway.relay.obligation_replay import replay_on_relay_replacement
+            replay_on_relay_replacement(self, adapter)
         # Rebuild channel directory with the new adapter
         with suppress(Exception):
             from gateway.channel_directory import build_channel_directory
@@ -1193,8 +1202,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         in_dotenv = False
         if profile_home:
             try:
-                from agent.secret_scope import load_env_file
-                in_dotenv = (load_env_file(Path(profile_home) / ".env").get(env_name) or "").strip() == token
+                resolved = resolve_home_dotenv(Path(profile_home), include_managed=False)
+                in_dotenv = (resolved.get(env_name) or "").strip() == token
             except Exception:
                 in_dotenv = False
         if in_dotenv:
@@ -1376,8 +1385,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):
             build_print = await self._run_in_executor_with_context(
                 self._secondary_build_print, profile_home, platform, platform_config)
-            try:
-                adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
+            try:  # an install waits behind a boot install still running in the background (one dependency lock)
+                async with self._install_turn(platform):  # ty: ignore[missing-attribute]
+                    adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
             except Exception:
                 logger.error("[MULTIPLEX] Profile '%s': _create_adapter('%s') raised", profile_name,
                              platform.value, exc_info=True)
@@ -1499,6 +1509,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             authorization_check or self._make_adapter_auth_check(adapter.platform)
         )
         adapter.set_platform_event_handler(platform_event_handler or self._primary_platform_event_handler())
+        if adapter.platform is Platform.RELAY:
+            from gateway.relay.obligation_replay import wire_relay_obligation_replay
+            wire_relay_obligation_replay(self, adapter)
         adapter._busy_text_mode = (self._busy_text_mode if busy_text_mode is None else busy_text_mode)
         timing = busy_text_timing or getattr(self, "_busy_text_timing", None)
         if timing:
@@ -1896,14 +1909,19 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             adapter.gateway_runner = self
         return adapter
 
-    async def _create_adapter_off_loop_deps(self, platform: Platform, config: Any) -> Optional[BasePlatformAdapter]:
+    async def _create_adapter_off_loop_deps(self, platform: Platform, config: Any,
+                                            deps_verdicts: Optional[dict] = None) -> Optional[BasePlatformAdapter]:
         """``_create_adapter`` for async callers: a registered platform's dependency probe + lazy
         install runs in the executor first, and the create that follows never re-runs the installer
         on the loop (#125607). Inline, a minutes-long pm install froze the event loop until the
-        liveness watchdog killed the gateway (exit 75)."""
+        liveness watchdog killed the gateway (exit 75). *deps_verdicts*: verdicts the caller already
+        has for this build (a deferred boot install's), used instead of running ``ensure_deps`` again."""
         from gateway.platform_registry import platform_registry
         # None (no registered entry) leaves create_adapter / the built-in path to decide as before.
-        deps_ok = await self._run_in_executor_with_context(platform_registry.ensure_deps, platform.value)
+        if deps_verdicts is not None and platform in deps_verdicts:
+            deps_ok = deps_verdicts[platform]
+        else:
+            deps_ok = await self._run_in_executor_with_context(platform_registry.ensure_deps, platform.value)
         with platform_registry.deps_resolved_off_loop(deps_ok):
             return self._create_adapter(platform, config)
 

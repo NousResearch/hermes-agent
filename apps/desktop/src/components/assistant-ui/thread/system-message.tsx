@@ -130,10 +130,14 @@ const FailedTurnRetryNotice: FC<{
     return index > 0 ? s.thread.messages[index - 1].id : null
   })
 
+  // Use the same verdict as the preceding card: a recovered rate limit no longer needs a resend.
   const newerUserTurn = useAuiState(s => {
     const index = s.thread.messages.findIndex(message => message.id === s.message.id)
 
-    return index >= 0 && s.thread.messages.slice(index + 1).some(message => message.role === 'user')
+    return (
+      Boolean(s.thread.messages[index - 1]?.metadata?.custom?.resolvedError) ||
+      (index >= 0 && s.thread.messages.slice(index + 1).some(message => message.role === 'user'))
+    )
   })
 
   const running = useAuiState(s => s.thread.isRunning)

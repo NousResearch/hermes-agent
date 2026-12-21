@@ -6,7 +6,10 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import shutil
+import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -19,6 +22,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from tools.computer_use import cua_backend_driver as _driver
 from tools.computer_use.permissions import CUA_DRIVER_BUNDLE_ID
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
+from hermes_platform.host import facts
+from pm.filesystem import lock_fd
 
 logger = logging.getLogger("tools.computer_use.cua_backend")
 
@@ -40,7 +45,7 @@ def _resolve_cua_driver_app_path(driver_cmd: str) -> Optional[str]:
     executable = os.path.join(head + ".app", "Contents", "MacOS", "cua-driver")
     return head + ".app" if marker and os.path.isfile(executable) and os.access(executable, os.X_OK) else None
 
-def _validate_cua_driver_app_signature(app_path: str) -> None:
+def _validate_cua_driver_app_signature(app_path: str, *, timeout: float = 15) -> None:
     """Fail closed unless *app_path* is the genuinely-signed CuaDriver.app. ``/usr/bin/open`` hands LaunchServices
     whatever bundle sits at the path, so ``codesign -dv`` must report EXACTLY ``Identifier=com.trycua.driver`` and
     an expected TeamIdentifier. ``TeamIdentifier=not set`` (ad-hoc dev builds) is allowed only with
@@ -50,7 +55,7 @@ def _validate_cua_driver_app_signature(app_path: str) -> None:
     if not codesign:
         raise RuntimeError("codesign is required to verify CuaDriver.app before launching it.")
     try:
-        proc = _cb()._run_quiet([codesign, "-dv", app_path], timeout=15)
+        proc = _cb()._run_quiet([codesign, "-dv", app_path], timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"could not verify CuaDriver.app signature: {exc}") from exc
     if proc.returncode != 0:
@@ -78,6 +83,76 @@ def _embedded_daemon_spawn_command(driver_cmd: str, serve_args: list[str], *, pl
     _validate_cua_driver_app_signature(resolved_app)
     return ["/usr/bin/open", "-n", "-g", "-a", resolved_app, "--args", *serve_args]
 
+
+_STANDARD_DAEMON_START_TIMEOUT_SECONDS = 15.0
+
+
+def _standard_daemon_running(driver_cmd: str, env: dict[str, str], remaining: float) -> bool:
+    """``cua-driver status`` exits 0 while a daemon answers on the default socket (at most 3 s, or *remaining*)."""
+    probe = _cb()._run_quiet([driver_cmd, "status"], timeout=min(3.0, remaining), env=env, swallow=_QUIET_ERRORS)
+    return probe is not None and probe.returncode == 0
+
+
+def ensure_standard_daemon_from_pinned_app(driver_cmd: Optional[str]) -> bool:
+    """macOS standard mode: start the shared daemon from the CuaDriver.app that carries *driver_cmd*.
+
+    ``cua-driver mcp``, ``permissions grant`` and ``permissions status`` proxy to a running daemon. When none is
+    running they launch one themselves, and the driver hardcodes ``/Applications/CuaDriver.app`` for that. Hermes
+    installs the pinned bundle under ``~/.hermes/tools/``, so on a Mac without an ``/Applications`` copy every call
+    fails (#159687), and a different-version ``/Applications`` copy starts a daemon with the wrong contract
+    (#142314). Starting the pinned bundle's daemon first means the driver finds it running and never reaches its
+    own fallback. TCC grants are keyed to ``com.trycua.driver`` and its signing requirement, not the bundle path.
+
+    Returns True when this call started the daemon. Anything else (not macOS, a driver outside an app bundle, a
+    daemon already running, an unverifiable signature, a start that times out) leaves the driver's own behaviour
+    unchanged, so this never makes a working setup fail.
+    """
+    if facts.os_family() != "darwin" or not driver_cmd:
+        return False
+    # ONE budget for every probe, the launch and the readiness poll: callers (the 30 s session startup) still
+    # need time for manifest discovery and the MCP handshake after this returns.
+    deadline = time.monotonic() + _STANDARD_DAEMON_START_TIMEOUT_SECONDS
+
+    def left() -> float:
+        return deadline - time.monotonic()
+
+    app_path = _resolve_cua_driver_app_path(driver_cmd)
+    if not app_path:
+        return False
+    env = _cb().sanitized_cua_driver_env()
+    if _standard_daemon_running(driver_cmd, env, left()):
+        return False
+    try:
+        _validate_cua_driver_app_signature(app_path, timeout=left())
+    except RuntimeError as exc:
+        logger.warning("not starting the cua-driver daemon from %s: %s", app_path, exc)
+        return False
+    # The ``--help`` overlay probe keeps its own 3 s cap (cached per driver), so it needs that much budget left,
+    # and ``open`` is never started once the budget is spent: a daemon launched past it races the caller.
+    if left() < 3.0:
+        logger.warning("not starting the cua-driver daemon from %s: its %.0fs start budget is spent", app_path,
+                       _STANDARD_DAEMON_START_TIMEOUT_SECONDS)
+        return False
+    serve_args = _driver._mcp_args_with_overlay_flag(["serve"], driver_cmd=driver_cmd)
+    if (remaining := left()) <= 0:
+        return False
+    launched = _cb()._run_quiet(["/usr/bin/open", "-n", "-g", "-a", app_path, "--args", *serve_args],
+                                timeout=remaining, env=env, swallow=_QUIET_ERRORS)
+    if launched is None or launched.returncode != 0:
+        logger.warning("could not launch the cua-driver daemon from %s: %s", app_path,
+                       (getattr(launched, "stderr", "") or "").strip() or "open failed")
+        return False
+    while (remaining := left()) > 0:
+        if _standard_daemon_running(driver_cmd, env, remaining):
+            logger.info("started the cua-driver daemon from %s", app_path)
+            return True
+        if (remaining := left()) <= 0:
+            break
+        time.sleep(min(0.1, remaining))
+    logger.warning("the cua-driver daemon from %s did not become ready within %.0fs", app_path,
+                   _STANDARD_DAEMON_START_TIMEOUT_SECONDS)
+    return False
+
 def _wait_or_kill(process: Any) -> None:
     """Wait 5s for a graceful exit, then terminate (2s), then kill."""
     try:
@@ -89,6 +164,123 @@ def _wait_or_kill(process: Any) -> None:
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=2.0)
+
+
+_TOKEN = re.compile(r"[0-9a-f]{12}")
+
+
+def _uid() -> int:
+    return os.getuid()  # windows-footgun: ok — only reached on macOS (and POSIX tests)
+
+
+def _socket_for(token: str) -> str:
+    return os.path.join(tempfile.gettempdir(), f"hc-{token}.sock")
+
+
+def _owner_dir() -> Optional[str]:
+    """This user's private marker directory (0700, ours, not a symlink); None when it cannot be made so."""
+    path = os.path.join(tempfile.gettempdir(), f"hermes-cua-owners-{_uid()}")
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    except OSError:
+        return None
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return path if stat.S_ISDIR(st.st_mode) and st.st_uid == _uid() and not st.st_mode & 0o077 else None
+
+
+def _owner_lock(marker: str, *, create: bool) -> Optional[int]:
+    """Hold *marker*'s OS byte lock (freed by the OS when the holder dies, however it dies); the descriptor, or
+    None when another holder has it or the file is not our own regular file. Never follows a symlink."""
+    flags = os.O_RDWR | os.O_NOFOLLOW | (os.O_CREAT | os.O_EXCL if create else 0)
+    try:
+        fd = os.open(marker, flags, 0o600)
+    except OSError:
+        return None
+    with contextlib.suppress(OSError):
+        st = os.fstat(fd)
+        if (stat.S_ISREG(st.st_mode) and st.st_uid == _uid() and lock_fd(fd, wait=False)
+                and os.path.samestat(st, os.lstat(marker))):  # a reaper may have unlinked it while we waited
+            return fd
+    os.close(fd)
+    return None
+
+
+def _socket_listening(path: str) -> Optional[bool]:
+    """True when something accepts on *path*, False when nothing can (refused / gone), None when unknown."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1.0)
+        try:
+            probe.connect(path)
+        except (ConnectionRefusedError, FileNotFoundError):
+            return False
+        except OSError:
+            return None
+        return True
+
+
+def _retire_socket(driver_cmd: str, env: dict[str, str], path: str) -> bool:
+    """Stop the daemon on our own socket *path* and remove the socket; True once nothing serves it."""
+    try:
+        before = os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if not stat.S_ISSOCK(before.st_mode) or before.st_uid != _uid():
+        return False
+    if _socket_listening(path) is not False:
+        stopped = _cb()._run_quiet([driver_cmd, "stop", "--socket", path], timeout=3.0, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, env=env, swallow=_QUIET_ERRORS)
+        if stopped is None or stopped.returncode != 0:
+            return False
+        deadline = time.monotonic() + 3.0
+        while _socket_listening(path) is not False and time.monotonic() < deadline:
+            time.sleep(0.1)
+    try:
+        after = os.lstat(path)
+    except FileNotFoundError:
+        return True
+    if not os.path.samestat(before, after) or _socket_listening(path) is not False:
+        return False
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)
+    return True
+
+
+_LATE_BIND_GRACE_SECONDS = 120.0
+
+
+def _reap_orphaned_daemons(driver_cmd: str, env: dict[str, str], owner_dir: str) -> None:
+    """Stop private daemons whose owner died without stop(): on macOS the daemon is launchd's child, so nothing
+    else ends it (#126364). A marker whose lock we can take has no live owner; its socket is derived from the
+    marker's token, never globbed. Marker and socket stay when the daemon cannot be shown gone."""
+    try:
+        names = os.listdir(owner_dir)
+    except OSError:
+        return
+    for name in names:
+        token, _, ext = name.partition(".")
+        if ext != "lock" or not _TOKEN.fullmatch(token):
+            continue
+        marker = os.path.join(owner_dir, name)
+        fd = _owner_lock(marker, create=False)
+        if fd is None:
+            continue
+        try:
+            sock = _socket_for(token)
+            if not os.path.lexists(sock) and time.time() - os.fstat(fd).st_mtime < _LATE_BIND_GRACE_SECONDS:
+                continue  # its launch may still bind late under launchd
+            if _retire_socket(driver_cmd, env, sock):
+                logger.info("stopped an orphaned embedded cua-driver daemon (%s)", token)
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(marker)
+        finally:
+            os.close(fd)
 
 
 class _EmbeddedCuaDaemon:
@@ -123,11 +315,13 @@ class _EmbeddedCuaDaemon:
         self.permission_mode, self._driver_cmd, self._command = permission_mode, driver_cmd, driver_cmd
         self._mcp_args: list[str] = list(_driver._CUA_DRIVER_ARGS)
         self._process: Any = None
+        self._owner_fd: Optional[int] = None
+        self._owner_marker = ""
+        self._ever_ready = False
         self._owns_runtime = self._running = False
         self._stderr_tail: deque[str] = deque(maxlen=20)
-        token = uuid.uuid4().hex[:12]
-        self.socket_path = (rf"\\.\pipe\hermes-cua-{token}" if sys.platform == "win32"
-                            else os.path.join(tempfile.gettempdir(), f"hc-{token}.sock"))
+        self._token = token = uuid.uuid4().hex[:12]
+        self.socket_path = rf"\\.\pipe\hermes-cua-{token}" if sys.platform == "win32" else _socket_for(token)
 
     def child_env(self) -> dict[str, str]:
         env = {**_cb().cua_driver_child_env(), "CUA_DRIVER_PERMISSION_MODE": self.permission_mode}
@@ -168,6 +362,26 @@ class _EmbeddedCuaDaemon:
         self._command, self._mcp_args = _driver._resolve_mcp_invocation(driver_cmd)
         env = self._sanitized_env()
         command = _embedded_daemon_spawn_command(self._command, self._serve_args(), platform=sys.platform)
+        if sys.platform == "darwin":
+            self._take_ownership(env)
+        try:
+            self._launch(command, env)
+        except BaseException:
+            self.stop()
+            raise
+
+    def _take_ownership(self, env: dict[str, str]) -> None:
+        """macOS: the daemon outlives us under launchd, so hold an OS lock that says we own it, taken before the
+        launch, and stop daemons whose owner's lock is free. Fail closed: no lock, no unowned daemon."""
+        owner_dir = _owner_dir()
+        if owner_dir is not None:
+            _reap_orphaned_daemons(self._command, env, owner_dir)
+            self._owner_marker = os.path.join(owner_dir, f"{self._token}.lock")
+            self._owner_fd = _owner_lock(self._owner_marker, create=True)
+        if self._owner_fd is None:
+            raise RuntimeError("could not record ownership of the private cua-driver daemon; refusing to start it")
+
+    def _launch(self, command: list[str], env: dict[str, str]) -> None:
         popen_kwargs: dict[str, Any] = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                             text=True, encoding="utf-8", errors="replace", env=env)
         if sys.platform == "darwin":
@@ -187,7 +401,7 @@ class _EmbeddedCuaDaemon:
             if return_code is not None and (sys.platform != "darwin" or return_code != 0):
                 self._startup_failure("embedded cua-driver exited during startup", "no diagnostic output")
             if self._socket_ready(env):
-                self._running = True
+                self._running = self._ever_ready = True
                 return
             time.sleep(0.1)
         self.stop()
@@ -207,6 +421,9 @@ class _EmbeddedCuaDaemon:
         return self._command, [*self._mcp_args, "--embedded", "--socket", self.socket_path]
 
     def stop(self) -> None:
+        if self._owner_marker:  # macOS: the daemon is launchd's; only a verified retire may drop ownership
+            self._stop_owned()
+            return
         process, self._process = self._process, None
         owns_runtime, self._owns_runtime, self._running = self._owns_runtime, False, False
         if owns_runtime:
@@ -218,3 +435,22 @@ class _EmbeddedCuaDaemon:
         if sys.platform != "win32" and os.path.exists(self.socket_path):
             with contextlib.suppress(OSError):
                 os.remove(self.socket_path)
+
+    def _stop_owned(self) -> None:
+        """Stop a daemon we hold the owner lock for. The socket goes only through ``_retire_socket``; the marker
+        goes only while we still hold its lock, the daemon is shown gone, and it had bound (a launch that never
+        became ready may still bind late under launchd, so its marker stays for the next start's reaper). The
+        lock is released in every case; a later call without it changes nothing."""
+        process, self._process = self._process, None
+        owner_fd, self._owner_fd = self._owner_fd, None
+        self._owns_runtime = self._running = False
+        if owner_fd is None:
+            return
+        try:
+            if process is not None:
+                _wait_or_kill(process)  # the `open` launcher, our own child
+            if _retire_socket(self._command, self._sanitized_env(), self.socket_path) and self._ever_ready:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(self._owner_marker)
+        finally:
+            os.close(owner_fd)

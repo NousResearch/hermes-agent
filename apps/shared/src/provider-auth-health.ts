@@ -184,15 +184,10 @@ export function hydrateProviderAuthState(
   const scope = profile?.trim() ?? ''
   const conn = connectionId?.trim() ?? ''
   const seenKeys = new Set<string>()
-  let maxSnapshotCheckedAt = 0
   let next = state
 
   for (const item of providers) {
     if (isProviderAuthPayload(item)) {
-      if (item.checked_at > maxSnapshotCheckedAt) {
-        maxSnapshotCheckedAt = item.checked_at
-      }
-
       seenKeys.add(providerAuthEntryKey(item.provider, item.profile, conn || null))
       next = applyProviderAuthEvent(next, item, conn || null).state
     }
@@ -206,11 +201,6 @@ export function hydrateProviderAuthState(
     const entryConn = entry.connectionId?.trim() ?? ''
 
     if (entryConn === conn && entryScope === scope && !seenKeys.has(key)) {
-      // Do not remove a newer live event that arrived after this snapshot was taken.
-      if (maxSnapshotCheckedAt > 0 && entry.checked_at > maxSnapshotCheckedAt) {
-        continue
-      }
-
       delete entries[key]
       dismissedKeys = clearDismissalsForEntry(dismissedKeys, entry.provider, entry.profile, conn || null)
     }

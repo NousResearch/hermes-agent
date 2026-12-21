@@ -19,11 +19,15 @@ def _authority_matches_home(authority: Any, owner_home: Optional[Path]) -> bool:
     if owner_home is None:
         return True
     auth_profile = getattr(authority, "profile_id", None)
-    if auth_profile is None:
+    if not isinstance(auth_profile, str) or not auth_profile.strip():
         return False
-    from hermes_constants import profile_name_for_home
+    from hermes_constants import hermes_home_key, profile_name_for_home
 
-    return _norm_profile_id(auth_profile) == _norm_profile_id(profile_name_for_home(owner_home))
+    raw = auth_profile.strip()
+    owner_path = Path(owner_home)
+    if "/" in raw or "\\" in raw or Path(raw).is_absolute():
+        return hermes_home_key(Path(raw)) == hermes_home_key(owner_path)
+    return _norm_profile_id(raw) == _norm_profile_id(profile_name_for_home(owner_path))
 
 
 def _authority_owned_cache_keys(authority: Any, runner: Any) -> set[str]:

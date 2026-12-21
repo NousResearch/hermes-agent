@@ -131,20 +131,19 @@ def test_hot_swap_refreshes_session_authority_tuple_cache_entries(tmp_path: Path
         },
     )
     auth_a = object.__new__(SessionAuthority)
-    auth_a.profile_id = "profile-a"
+    auth_a.profile_id = str(home_a)
     auth_a.runner = shared_runner
     auth_a.sessions = {"sid-a": SimpleNamespace(route=None)}
 
     auth_b = object.__new__(SessionAuthority)
-    auth_b.profile_id = "profile-b"
+    auth_b.profile_id = str(home_b)
     auth_b.runner = shared_runner
     auth_b.sessions = {"sid-b": SimpleNamespace(route=None)}
 
     register_session_authority(auth_a)
     register_session_authority(auth_b)
     hot_swap = gw_server.__dict__["_hot_swap_live_sessions"]
-    with patch("hermes_constants.profile_name_for_home", side_effect=lambda p: Path(p).name), \
-         patch.dict(gw_server.__dict__, {"_sessions": {}}):
+    with patch.dict(gw_server.__dict__, {"_sessions": {}}):
         assert hot_swap("openai-codex", owner_home=home_a) == 1
 
     agent_a._try_refresh_codex_client_credentials.assert_called_once_with(force=False)

@@ -16,7 +16,7 @@ from tools.connectors.gateway.client import agent_off, agent_off_result, return_
 from agent.outbound_files import OutboundFileError, UploadScan
 from tools.connectors.gateway import wire
 from tools.connectors.gateway.downloads import Destination, save_outputs
-from tools.connectors.gateway.errors import ToolGatewayError
+from tools.connectors.gateway.errors import ToolGatewayError, proven_unanswered
 from tools.connectors.gateway.file_paths import Location, location, require_target
 from tools.connectors.gateway.file_schema import FileInput, model_schema, walk_file_inputs
 from tools.connectors.gateway.file_storage import entries, scan, stage, upload_files
@@ -226,6 +226,10 @@ _TRANSIENT_STATUSES = frozenset({429, 502, 503, 504})
 
 def _prepare_failure(exc: Exception) -> dict:
     result = _failure(exc, "FILE_UPLOAD_FAILED")
+    if proven_unanswered(exc):
+        # A preparation request (a cold schema lookup, staging) got no response and the call was not
+        # sent: like an unanswered send, it says nothing about the account. Never shown to the model.
+        result["account_unreported"] = True
     if not isinstance(exc, ToolGatewayError):
         return result
     transient = exc.status in _TRANSIENT_STATUSES or exc.code == "TRANSPORT_ERROR"
@@ -246,14 +250,11 @@ def _prepare_failure(exc: Exception) -> dict:
 _FAILURES = (ToolGatewayError, OutboundFileError, DeviceRequestError, OSError, ValueError, RecursionError)
 
 
-class SendRefused(Exception):
-    """``before_send`` refused the call after its files were staged; nothing was sent."""
-
-
 def execute_with_files(client, planned: list[PlannedCall], task_id: str | None, *,
                        before_send: Callable[[], str | None] | None = None) -> list:
-    """``before_send`` is the last check before ``client.execute``: it runs after every file is staged,
-    and a refusal it returns raises :class:`SendRefused` (staging is unwound, nothing is sent)."""
+    """``before_send`` goes to ``client.execute``, which runs it before every execute transmission,
+    after the files are staged. A refusal raises :class:`~tools.connectors.gateway.errors.SendRefused`
+    and unwinds the local staging; files already uploaded stay in gateway storage, but the call is not run."""
     task = task_id or "default"
     results: list[dict | None] = [None] * len(planned)
     runnable = []
@@ -269,9 +270,8 @@ def execute_with_files(client, planned: list[PlannedCall], task_id: str | None, 
                 results[slot] = _prepare_failure(exc)
         if not runnable:
             return results
-        if before_send is not None and (refusal := before_send()):
-            raise SendRefused(refusal)
-        remote = client.execute([call.plan for _, call in runnable], **return_to_args())
+        guard = {"before_send": before_send} if before_send is not None else {}
+        remote = client.execute([call.plan for _, call in runnable], **guard, **return_to_args())
         for (slot, call), result in zip(runnable, remote or ()):
             try:
                 saved = save_outputs(client, result, call.target, call.device, task)

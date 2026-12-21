@@ -848,132 +848,365 @@ def test_a_concurrent_dispatch_voids_an_open_card_only_when_it_says_something(mo
 
 
 
-# ── The execution boundary: staging and the literal-name retry run between dispatch and the send ──
+# ── The execution boundary: every execute transmission rechecks the approved account ──
 
-class _StagingGateway:
-    """A fake gateway client under the real dispatch → run_remote → execute_with_files path. ``staging``
-    runs inside each attempt's file preparation (where a long upload would be); ``answers`` are the
-    per-attempt execute results."""
+_GATEWAY = "https://tool-gateway.test"
+_NO_FILES = {"type": "object", "properties": {"to_email": {"type": "string"}, "to": {"type": "string"}}}
 
-    def __init__(self, monkeypatch, staging, answers):
-        from tools.connectors.gateway import bridge, files
-
-        self.sent, self._answers = [], list(answers)
-        real_prepare = files.prepare
-
-        def prepare(client, plan, task, stack):
-            staging()
-            return real_prepare(client, plan, task, stack)
-
-        monkeypatch.setattr(bridge, "connectors_available", lambda: True)
-        monkeypatch.setattr(bridge, "_default_client_factory", lambda *a, **k: self)
-        monkeypatch.setattr(files, "prepare", prepare)
-        monkeypatch.setattr(files, "_FILE_INPUTS", {})  # every attempt looks its schema up here
-
-    def schemas(self, slugs):
-        # The tool takes no file inputs: real preparation runs and stages nothing.
-        return {"schemas": {slug: {"input_schema": {"type": "object", "properties": {"to_email": {"type": "string"}}}}
-                            for slug in slugs}, "not_found": []}
-
-    def execute(self, planned, **kwargs):
-        self.sent.append([(plan.tool, dict(plan.arguments)) for plan in planned])
-        return self._answers.pop(0)
-
-
-_SENT = [{"data": {"id": "m1"}, "error": None, "account": "a@example.com"}]
-_MISS = [{"data": None, "error": {"code": "TOOL_NOT_FOUND", "message": "no such tool"}}]
-
-
-@pytest.mark.parametrize(("change", "recorded"), [
-    (lambda: _remember(_OUTLOOK_SEND, {}, "b@example.com"), "b@example.com"),  # another call recorded another
-    (lambda: effects.forget_accounts(["outlook"]), None),                       # a reconnect invalidated it
-], ids=["other-account", "reconnect"])
-def test_an_account_change_during_staging_sends_nothing(monkeypatch, change, recorded):
-    _remember(_OUTLOOK_SEND, {}, "a@example.com")
-    staged = []
-    gateway = _StagingGateway(monkeypatch, lambda: (staged.append(1), change()), [_SENT])
-    result, _ = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, {"to_email": "ana@example.com"},
-                                       lambda final: None, real_dispatch=True)
-    assert staged == [1] and gateway.sent == []
-    error = json.loads(result)["error"]
-    assert error["code"] == "APPROVAL_CHANGED" and "changed after it was approved and before it ran" in error["message"]
-    # Nothing was sent, so the refusal neither confirms nor drops what the change recorded.
-    assert effects.effect_summary(_OUTLOOK_SEND, {}).account == recorded
-
-
-def test_an_account_change_before_the_literal_name_retry_sends_nothing_more(monkeypatch):
-    _remember(_OUTLOOK_SEND, {}, "a@example.com")
-    attempts = []
-
-    def staging():
-        attempts.append(1)
-        if len(attempts) == 2:  # the retry's staging: another call records another account meanwhile
-            _remember(_OUTLOOK_SEND, {}, "b@example.com")
-
-    gateway = _StagingGateway(monkeypatch, staging, [_MISS, _SENT])
-    result, _ = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, {"to_email": "ana@example.com"},
-                                       lambda final: None, real_dispatch=True)
-    assert len(attempts) == 2 and len(gateway.sent) == 1  # the first (missed) attempt only
-    assert json.loads(result)["error"]["code"] == "APPROVAL_CHANGED"
-    assert effects.effect_summary(_OUTLOOK_SEND, {}).account == "b@example.com"
-
-
-def test_an_unchanged_account_is_sent_after_staging_and_through_the_retry(monkeypatch):
-    _remember(_OUTLOOK_SEND, {}, "a@example.com")
-    gateway = _StagingGateway(monkeypatch, lambda: None, [_MISS, _SENT])
-    result, _ = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, {"to_email": "ana@example.com"},
-                                       lambda final: None, real_dispatch=True)
-    assert len(gateway.sent) == 2 and json.loads(result)["response"] == {"id": "m1"}
-
-
-# ── No-response proof through the real client and error parser ──
 
 class _Response:
-    def __init__(self, status, body):
-        self.status_code, self._body, self.text, self.headers = status, body, json.dumps(body), {}
+    def __init__(self, status, body, headers=None):
+        self.status_code, self._body, self.text, self.headers = status, body, json.dumps(body), headers or {}
 
     def json(self):
         return self._body
 
 
-class _Transport:
-    def __init__(self, *outcomes):
-        self.outcomes, self.requests = list(outcomes), 0
+class _Wire:
+    """The gateway's connector routes behind a real :class:`ConnectorClient`. ``schemas`` answers with
+    *schema* (or raises/returns each of *schema_outcomes* in turn); every execute transmission takes the
+    next of *outcomes*: a response, an exception to raise, or a callable run then answered by its result."""
+
+    def __init__(self, *outcomes, schema=_NO_FILES, schema_outcomes=(), stage=None):
+        self.outcomes, self.schema, self.schema_outcomes, self.stage = list(outcomes), schema, list(schema_outcomes), stage
+        self.executes, self.routes = [], []
 
     def request(self, method, url, *, headers=None, json=None, timeout=None):
-        self.requests += 1
-        outcome = self.outcomes.pop(0)
-        if isinstance(outcome, Exception):
+        route = url.removeprefix(f"{_GATEWAY}/v1/connectors/")
+        self.routes.append(route)
+        if route == "schemas":
+            if self.schema_outcomes:
+                return self._answer(self.schema_outcomes.pop(0))
+            return _Response(200, {"schemas": {slug: {"connector": slug.split("_")[0].lower(), "tool": slug,
+                                                      "inputSchema": self.schema} for slug in json["tools"]}})
+        if route == "files/stage":
+            return _Response(200, self.stage)
+        self.executes.append(json)
+        return self._answer(self.outcomes.pop(0))
+
+    @staticmethod
+    def _answer(outcome):
+        if callable(outcome) and not isinstance(outcome, _Response):
+            outcome = outcome()
+        if isinstance(outcome, BaseException):
             raise outcome
         return outcome
 
 
+def _real_client(monkeypatch, wire, *, bearers=None, sleep=lambda seconds: None, storage=None, legacy=False):
+    """Route the real dispatch → run_remote → execute_with_files → ConnectorClient path to *wire*."""
+    import httpx
+
+    from tools.connectors.gateway import bridge, client as client_mod, files
+    from tools.connectors.gateway.client import ConnectorClient
+
+    bearers = bearers or (lambda url: {"Authorization": "Bearer synthetic"})
+    monkeypatch.setattr(client_mod, "_LEGACY_EXECUTE_ORIGINS", {_GATEWAY} if legacy else set())
+    monkeypatch.setattr(files, "_FILE_INPUTS", {})  # a cold schema cache: every attempt looks it up
+    monkeypatch.setattr(bridge, "connectors_available", lambda: True)
+    factory = None if storage is None else (lambda: httpx.Client(transport=storage, trust_env=False))
+    monkeypatch.setattr(bridge, "_default_client_factory", lambda *a, **k: ConnectorClient(
+        transport=wire, endpoint_resolver=lambda: _GATEWAY, header_provider=bearers, sleep=sleep,
+        storage_factory=factory))
+
+
+def _sent(account="a@example.com"):
+    return _Response(200, {"result": {"connector": "outlook", "tool": "OUTLOOK_SEND_EMAIL", "data": {"id": "m1"},
+                                      "account": account}})
+
+
+def _legacy(error=None, account="a@example.com"):
+    result = {"index": 0, "connector": "outlook", "tool": "OUTLOOK_SEND_EMAIL", "data": None if error else {"id": "m1"},
+              "account": account}
+    if error:
+        result["error"] = {"code": error, "message": "no such tool"}
+    return _Response(200, {"results": [result], "successCount": 0 if error else 1, "errorCount": 1 if error else 0})
+
+
+_MISS = _Response(404, {"code": "TOOL_NOT_FOUND", "message": "no such tool", "family": "product"})
+_SINGLE_FORM_REJECTED = _Response(400, {"error": {"code": "VALIDATION_ERROR", "message": "tools: Required"}})
 _LABELLED_502 = _Response(502, {"error": {"code": "TRANSPORT_ERROR", "message": "upstream"}})
 _REFUSED = _Response(401, {"error": {"code": "UNAUTHORIZED", "message": "expired"}})
 
 
+def _approved_send(monkeypatch, args=None):
+    result, _ = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, args or {"to_email": "ana@example.com"},
+                                       lambda final: None, real_dispatch=True)
+    return json.loads(result)
+
+
+def _recorded():
+    return effects.effect_summary(_OUTLOOK_SEND, {}).account
+
+
+def _to_b():
+    _remember(_OUTLOOK_SEND, {}, "b@example.com")
+
+
+def _then(change, response):
+    return lambda: (change(), response)[1]
+
+
+def _retry_backoff(monkeypatch, change):
+    wire = _Wire(_Response(429, {"error": {"code": "RATE_LIMITED", "message": "slow"}}, {"Retry-After": "1"}), _sent())
+    _real_client(monkeypatch, wire, sleep=lambda seconds: change())
+    return wire
+
+
+def _retry_503(monkeypatch, change):
+    wire = _Wire(_then(change, _Response(503, {"error": {"code": "UNAVAILABLE", "message": "busy"}})), _sent())
+    _real_client(monkeypatch, wire)
+    return wire
+
+
+def _bearer_refresh(monkeypatch, change):
+    wire = _Wire(_REFUSED, _sent())
+
+    def provider(url):
+        if not wire.executes:  # the schema lookup and the first execute
+            return {"Authorization": "Bearer synthetic-old"}
+        change()  # the sign-in is refreshed after the 401
+        return {"Authorization": "Bearer synthetic-new"}
+    _real_client(monkeypatch, wire, bearers=provider)
+    return wire
+
+
+def _legacy_fallback(monkeypatch, change):
+    wire = _Wire(_then(change, _SINGLE_FORM_REJECTED), _legacy())
+    _real_client(monkeypatch, wire)
+    return wire
+
+
+def _literal_retry(monkeypatch, change):  # a miss answered without an account, then the literal-name retry
+    wire = _Wire(_then(change, _MISS), _sent())
+    _real_client(monkeypatch, wire)
+    return wire
+
+
+# Each builds a wire whose first execute is answered and whose next transmission is a resend; the
+# account *change* runs while the client waits to resend.
+_RESENDS = {"retry-backoff": _retry_backoff, "retry-503": _retry_503, "bearer-refresh": _bearer_refresh,
+            "legacy-fallback": _legacy_fallback, "literal-retry": _literal_retry}
+_RESEND_PATHS = list(_RESENDS)
+
+
+@pytest.mark.parametrize("path", _RESEND_PATHS)
+def test_an_account_change_before_a_resend_sends_nothing_more(monkeypatch, path):
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    wire = _RESENDS[path](monkeypatch, _to_b)
+    error = _approved_send(monkeypatch)["error"]
+    assert len(wire.executes) == 1 and wire.outcomes  # the resend never left the client
+    assert error["code"] == "APPROVAL_CHANGED" and "changed after it was approved and before it ran" in error["message"]
+    assert _recorded() == "b@example.com"  # the refusal does not overwrite what the change recorded
+
+
+@pytest.mark.parametrize("path", _RESEND_PATHS)
+def test_an_unchanged_account_is_resent(monkeypatch, path):
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    wire = _RESENDS[path](monkeypatch, lambda: None)
+    out = _approved_send(monkeypatch)
+    assert len(wire.executes) == 2 and not wire.outcomes and out["response"] == {"id": "m1"}
+
+
+@pytest.mark.parametrize(("change", "recorded"), [
+    (_to_b, "b@example.com"),                             # another call recorded another account
+    (lambda: effects.forget_accounts(["outlook"]), None),  # a reconnect invalidated it
+], ids=["other-account", "reconnect"])
+def test_an_account_change_during_staging_sends_nothing(monkeypatch, change, recorded):
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    wire = _Wire(_sent(), schema_outcomes=[_then(change, _Response(200, {"schemas": {
+        "OUTLOOK_OUTLOOK_SEND_EMAIL": {"connector": "outlook", "tool": "OUTLOOK_OUTLOOK_SEND_EMAIL",
+                                       "inputSchema": _NO_FILES}}}))])
+    _real_client(monkeypatch, wire)
+    error = _approved_send(monkeypatch)["error"]
+    assert wire.routes == ["schemas"] and wire.executes == []
+    assert error["code"] == "APPROVAL_CHANGED"
+    assert _recorded() == recorded
+
+
+# ── The literal-name retry keeps what its answered miss said about the account ──
+
+def test_an_account_a_miss_reports_stops_the_literal_retry(monkeypatch):
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    wire = _Wire(_legacy("TOOL_NOT_FOUND", account="b@example.com"), _legacy())
+    _real_client(monkeypatch, wire, legacy=True)
+    error = _approved_send(monkeypatch)["error"]
+    assert len(wire.executes) == 1 and error["code"] == "APPROVAL_CHANGED"
+    assert _recorded() == "b@example.com"
+
+
+def test_a_miss_reporting_the_approved_account_is_retried(monkeypatch):
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    wire = _Wire(_legacy("TOOL_NOT_FOUND"), _legacy())
+    _real_client(monkeypatch, wire, legacy=True)
+    out = _approved_send(monkeypatch)
+    assert len(wire.executes) == 2 and out["response"] == {"id": "m1"} and _recorded() == "a@example.com"
+
+
+@pytest.mark.parametrize(("miss", "legacy", "recorded"), [
+    # The miss reported another account and the retry got no response: the record is the miss's.
+    (_legacy("TOOL_NOT_FOUND", account="b@example.com"), True, "b@example.com"),
+    # The miss was answered without an account: the request as a whole was, so the record is dropped.
+    (_MISS, False, None),
+], ids=["miss-reports-account", "miss-without-account"])
+def test_an_answered_miss_then_a_silent_retry_keeps_the_miss_evidence(monkeypatch, miss, legacy, recorded):
+    from tools.connectors import dispatch
+
+    wire = _Wire(miss, ConnectionError("reset"), ConnectionError("reset again"))
+    _real_client(monkeypatch, wire, legacy=legacy)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    card = effects.effect_summary(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
+    out = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"}, "sibling"))
+    assert "error" in out and not wire.outcomes
+    assert _recorded() == recorded and card.account_current() is False
+
+
+# ── No-response proof through the real client transport ──
+
+def _http_error(status):
+    import requests
+
+    return requests.HTTPError("answered", response=_Response(status, {}))
+
+
+def _response_bearing_connection_error():
+    import requests
+
+    return requests.ConnectionError("broken mid-body", response=_Response(200, {}))
+
+
 @pytest.mark.parametrize(("outcomes", "card_holds"), [
     ((ConnectionError("reset"), ConnectionError("reset again")), True),   # no attempt got a response
+    ((TimeoutError("read"), TimeoutError("read")), True),
+    (("requests-timeout",), True),
     ((_LABELLED_502, _LABELLED_502), False),                              # answered 502 carrying the code
     ((_LABELLED_502, ConnectionError("reset")), False),                   # answered, then the retry was silent
     ((_REFUSED, ConnectionError("reset"), ConnectionError("reset")), False),  # a 401 the resend replaced
-], ids=["silent", "http-502-labelled-transport", "answered-then-silent", "refused-then-silent"])
+    ((_SINGLE_FORM_REJECTED, ConnectionError("reset"), ConnectionError("reset")), False),  # answered, then legacy silent
+    ((RuntimeError("transport bug"),), False),                            # unexpected: no proof, not retried
+    ((_http_error(502),), False),                                         # an exception carrying a response
+    ((_response_bearing_connection_error(),), False),
+], ids=["silent", "timeout", "requests-timeout", "http-502-labelled-transport", "answered-then-silent",
+        "refused-then-silent", "legacy-fallback-then-silent", "unexpected", "response-bearing",
+        "response-bearing-connection-error"])
 def test_only_a_request_no_attempt_of_which_was_answered_keeps_the_card(monkeypatch, outcomes, card_holds):
-    from tools.connectors import dispatch
-    from tools.connectors.gateway import bridge, files
-    from tools.connectors.gateway.client import ConnectorClient
+    import requests
 
-    # The file-schema lookup is a separate request with its own failure handling; every outcome here is
-    # the execute request's.
+    from tools.connectors import dispatch
+    from tools.connectors.gateway import files
+
+    if outcomes == ("requests-timeout",):
+        outcomes = (requests.ConnectTimeout("connect"), requests.ReadTimeout("read"))
+    # The file-schema lookup is a separate request with its own regression below.
     monkeypatch.setattr(files, "_schema", lambda client, plan: None)
-    transport = _Transport(*outcomes)
     bearers = iter(["Bearer synthetic-old", "Bearer synthetic-new"])
-    monkeypatch.setattr(bridge, "connectors_available", lambda: True)
-    monkeypatch.setattr(bridge, "_default_client_factory", lambda *a, **k: ConnectorClient(
-        transport=transport, endpoint_resolver=lambda: "https://tool-gateway.test",
-        header_provider=lambda url: {"Authorization": next(bearers, "Bearer synthetic-new")}, sleep=lambda s: None))
+    wire = _Wire(*outcomes)
+    _real_client(monkeypatch, wire, bearers=lambda url: {"Authorization": next(bearers, "Bearer synthetic-new")})
     _remember(_SEND, {}, "a@example.com")
     card = _effect()
     out = json.loads(dispatch.dispatch_connector_call(_SEND, {"to": "ben@example.com"}, "sibling"))
-    assert "error" in out and "response" not in out
-    assert transport.outcomes == [] and card.account_current() is card_holds
+    assert "error" in out and "response" not in out and set(out) <= {"error", "account"}
+    assert wire.outcomes == [] and card.account_current() is card_holds
+
+
+@pytest.mark.parametrize(("schema_outcomes", "card_holds"), [
+    ((ConnectionError("reset"), ConnectionError("reset again")), True),  # proven silent: the card stands
+    ((_LABELLED_502, _LABELLED_502), False),                             # answered
+    ((RuntimeError("transport bug"),), False),                           # no proof of silence
+], ids=["silent", "answered", "unexpected"])
+def test_a_cold_schema_lookup_failure_treats_the_card_like_a_send_failure(monkeypatch, schema_outcomes, card_holds):
+    from tools.connectors import dispatch
+
+    wire = _Wire(_sent(), schema_outcomes=schema_outcomes)
+    _real_client(monkeypatch, wire)
+    _remember(_SEND, {}, "a@example.com")
+    card = _effect()
+    out = json.loads(dispatch.dispatch_connector_call(_SEND, {"to": "ben@example.com"}, "sibling"))
+    assert out["error"]["code"] == "TRANSPORT_ERROR" and set(out) == {"error"}
+    assert wire.executes == [] and wire.schema_outcomes == []
+    assert card.account_current() is card_holds
+
+
+# ── A real attachment staged before a refusal: uploaded, unwound, never executed ──
+
+_ATTACHING = {"type": "object", "properties": {
+    "to_email": {"type": "string"},
+    "attachment": {"$ref": "#/$defs/File"}},
+    "$defs": {"File": {"type": "object", "file_uploadable": True, "description": "A file.",
+                       "properties": {"name": {"type": "string"}, "mimetype": {"type": "string"},
+                                      "s3key": {"type": "string"}}}}}
+_UPLOAD_URL = "https://region-2.storage.example.test/put?X-Amz-Signature=abc"
+_PDF = b"%PDF-1.4 local"
+_PDF_SHA = "624a66fbcb4d9419cb47ddc87ece7d9619c3dd48bdb68668ee59d9a5ddf9f02a"
+_STAGED = {"stageId": "stg_0123456789ABCDEFGHIJKLMNOP", "expiresAt": "2026-10-14T00:05:00Z",
+           "manifestSha256": "e4726360463ca84807a890c2a25d764f0868919ebbfd40bb23f05cf0885602b2",
+           "uploads": [{"path": "q3.pdf", "sha256": _PDF_SHA, "uploadUrl": _UPLOAD_URL,
+                        "headers": {"Content-Type": "application/pdf"}}], "present": [],
+           "descriptor": {"name": "q3.pdf", "mimetype": "application/pdf", "s3key": "k1"}}
+
+
+@pytest.fixture
+def _local_files(monkeypatch):
+    from tools import terminal_tool
+
+    monkeypatch.setattr(terminal_tool, "_active_environments", {})
+    for name in ("HERMES_MEDIA_DELIVERY_STRICT", "TERMINAL_ENV", "TERMINAL_DOCKER_VOLUMES", "TERMINAL_CWD"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.parametrize("change", [_to_b, lambda: None], ids=["changed-during-upload", "unchanged"])
+def test_a_local_attachment_is_uploaded_but_the_call_is_not_run_after_an_account_change(
+        monkeypatch, tmp_path, _local_files, change):
+    import httpx
+
+    puts = []
+
+    def storage(request):
+        puts.append(request.content)
+        change()  # another call records another account while the attachment uploads
+        return httpx.Response(200)
+
+    pdf = tmp_path / "q3.pdf"
+    pdf.write_bytes(_PDF)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    wire = _Wire(_sent(), schema=_ATTACHING, stage=_STAGED)
+    _real_client(monkeypatch, wire, storage=httpx.MockTransport(storage))
+    out = _approved_send(monkeypatch, {"to_email": "ana@example.com", "attachment": str(pdf)})
+    assert puts == [_PDF] and wire.routes[:2] == ["schemas", "files/stage"]
+    if change is _to_b:
+        assert wire.executes == [] and out["error"]["code"] == "APPROVAL_CHANGED"
+    else:
+        assert len(wire.executes) == 1 and wire.executes[0]["call"]["arguments"]["attachment"] == _STAGED["descriptor"]
+
+
+def test_a_device_transfer_is_closed_when_the_staged_call_is_refused(monkeypatch, _local_files):
+    from contextlib import contextmanager
+
+    from tools.connectors.gateway import files
+
+    lifecycle = []
+
+    def device(request):
+        lifecycle.append(request["operation"])
+        if request["operation"] == "scan":
+            return {"files": [{"path": "q3.pdf", "size": len(_PDF), "sha256": _PDF_SHA,
+                               "mimetype": "application/pdf"}], "skipped": []}
+        _to_b()  # the account changes while the device uploads
+        return {}
+
+    @contextmanager
+    def transfer(task, name, paths):
+        lifecycle.append("open")
+        try:
+            yield device
+        finally:
+            lifecycle.append("closed")
+
+    monkeypatch.setattr(files, "device_transfer", transfer)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    wire = _Wire(_sent(), schema=_ATTACHING, stage=_STAGED)
+    _real_client(monkeypatch, wire)
+    out = _approved_send(monkeypatch, {"to_email": "ana@example.com", "attachment": "/Users/me/q3.pdf",
+                                       "device": "user"})
+    assert lifecycle == ["open", "scan", "upload", "closed"]
+    assert wire.executes == [] and out["error"]["code"] == "APPROVAL_CHANGED"

@@ -6,8 +6,8 @@ from dataclasses import dataclass, field, replace as dataclass_replace
 from typing import Any, Callable, Optional, Sequence
 
 from tools.connectors.gateway.config import connectors_available, guest_identity_pending
-from tools.connectors.gateway.errors import GatewayAuthError, GatewayNoResponse, GatewayUnavailable, ToolGatewayError
-from tools.connectors.gateway.files import SendRefused, execute_with_files, model_parameters
+from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, SendRefused, ToolGatewayError, proven_unanswered
+from tools.connectors.gateway.files import execute_with_files, model_parameters
 from tools.connectors.gateway.merge import fill_remote_failure, splice_remote_results
 from tools.connectors.gateway.names import parse_connector_name, vendor_slug_candidates
 from tools.managed_gateway_identity import CallRef
@@ -128,9 +128,14 @@ def run_remote(
     turn_id: Optional[str] = None,
     task_id: Optional[str] = None,
     before_send: Optional[Callable[[], Optional[str]]] = None,
+    observe: Optional[Callable[[dict[str, Any]], None]] = None,
 ) -> list[dict[str, Any]]:
-    """``before_send`` runs after each attempt's files are staged and right before it is sent (the
-    literal-name retry included); a refusal it returns sends nothing (:class:`SendRefused`)."""
+    """``before_send`` runs before every execute transmission of each attempt (the literal-name retry
+    included); a refusal it returns sends that request nothing (:class:`SendRefused`).
+
+    ``observe`` gets each answered miss that reported an account before its literal retry is staged,
+    so the caller records it first: the retry's ``before_send`` then sees an account the miss revealed,
+    and a retry that is refused or unanswered leaves that record (or a newer one) in place."""
     try:
         available = (availability or connectors_available)()
     except Exception:
@@ -149,10 +154,24 @@ def run_remote(
     entries = _execute(connect, sent, task_id, dispatch_id, before_send)
     misses = [slot for slot, entry in enumerate(entries) if entry.get("error", {}).get("code") == "TOOL_NOT_FOUND"]
     if misses:
+        if observe is not None:
+            for slot in misses:
+                if entries[slot].get("account"):
+                    observe(entries[slot])
         retry = [planned[slot] for slot in misses]
         for slot, entry in zip(misses, _execute(connect, retry, task_id, dispatch_id, before_send)):
-            entries[slot] = entry
+            entries[slot] = _after_miss(entries[slot], entry)
     return entries
+
+
+def _after_miss(miss: dict[str, Any], retry: dict[str, Any]) -> dict[str, Any]:
+    """The retry's entry, keeping what its answered *miss* said about the account. An unanswered retry
+    (not a refused one) of a miss that reported no account is an answered request with no account,
+    so it is not ``account_unreported``; a miss that reported one was already observed."""
+    unanswered = retry.get("account_unreported") and retry.get("error", {}).get("code") != "APPROVAL_CHANGED"
+    if unanswered and not miss.get("account"):
+        retry = {key: value for key, value in retry.items() if key != "account_unreported"}
+    return retry
 
 
 def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str], dispatch_id: Optional[str],
@@ -160,7 +179,7 @@ def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str], 
     try:
         return splice_remote_results(planned, execute_with_files(connect(), planned, task_id, before_send=before_send))
     except SendRefused as exc:
-        # Nothing was sent, so the gateway said nothing about the account either.
+        # The execute request never left the client, so the gateway said nothing about the account.
         entries = fill_remote_failure(planned, str(exc), code="APPROVAL_CHANGED")
         for entry in entries:
             entry["account_unreported"] = True
@@ -168,10 +187,9 @@ def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str], 
     except ToolGatewayError as exc:
         logger.warning("Connector execute for dispatch %s failed (%s): %s", dispatch_id, exc.code, exc)
         entries = fill_remote_failure(planned, f"The connector gateway request failed: {exc}")
-        # Only a request no attempt of which got an HTTP response is proven to say nothing about the
-        # account. The error code alone is no proof: an answered body may carry ``TRANSPORT_ERROR``.
-        # An auth refusal or any answered error stays an unknown-account result.
-        if isinstance(exc, GatewayNoResponse) and exc.status is None and not isinstance(exc, GatewayAuthError):
+        # Only a request no attempt of which got an HTTP response says nothing about the account; an
+        # auth refusal or any answered error stays an unknown-account result.
+        if proven_unanswered(exc):
             for entry in entries:
                 entry["account_unreported"] = True
         return entries

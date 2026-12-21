@@ -343,9 +343,11 @@ reply or a stored draft, whose recipients come from the thread; an account not k
 one call at a time, and two such calls running at once each ask for their own answer. Connecting,
 reconnecting, renaming or removing an account clears the account the cards name until the next call
 reports it. Hermes compares the account it has recorded for the app with the one the card named when
-your answer arrives and again just before it sends the call (after any attachments are staged, and
-before a retry under the tool's literal name); if the record changed, nothing is sent. This checks Hermes's own record, not the app: a change Hermes has not been told about, or
-one made after the call is sent, is not caught.
+your answer arrives and again before every request that would send the call (after any attachments
+are staged, and before each retry, including one under the tool's literal name); if the record changed,
+the call is not run. Attachments staged before that check may already be in the gateway's file storage.
+This checks Hermes's own record, not the app: a change Hermes has not been told about, or one made
+after the call is sent, is not caught.
 A plugin that changes who a call reaches after you approved it (its recipients, or the
 thread, draft, message or account it acts on) is refused.
 

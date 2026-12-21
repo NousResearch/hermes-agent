@@ -4,7 +4,7 @@
 The minimum-viable replacement for pytest-xdist + a subprocess-isolation
 plugin. Discovers test files under ``tests/`` (excluding integration/e2e
 unless explicitly requested), then runs one ``python -m pytest <file>``
-subprocess per file, with bounded parallelism (default: ``os.cpu_count()``).
+subprocess per file, with bounded parallelism (default: ``_default_workers()``).
 
 Why per-file rather than per-test?
     Per-test spawn overhead (~250ms × 17k tests = 70min CPU minimum)
@@ -34,7 +34,8 @@ Usage:
     pytest failure. Tokens after ``--`` are never validated.
 
 Environment:
-    HERMES_TEST_WORKERS  Override worker count (default: os.cpu_count())
+    HERMES_TEST_WORKERS  Override worker count (default: every CPU under CI,
+                         at most 8 elsewhere)
     HERMES_TEST_PATHS    Override discovery roots (colon-sep; on Windows
                          ';' also works and drive letters are handled;
                          default: 'tests')
@@ -112,6 +113,12 @@ def _runner_scratch_root() -> str:
     os.makedirs(root, exist_ok=True)
     return root
 
+
+
+def _default_workers() -> int:
+    """Every CPU on a CI runner; at most 8 locally, where several checkouts share one machine."""
+    cpus = os.cpu_count() or 4
+    return cpus if os.environ.get("CI") else min(cpus, 8)
 
 
 # Default test discovery roots.
@@ -1480,8 +1487,8 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("-j", "--jobs", type=int,
-                        default=int(os.environ.get("HERMES_TEST_WORKERS") or (os.cpu_count() or 4)),
-                        help="Parallel worker count (default: $HERMES_TEST_WORKERS or cpu_count)")
+                        default=int(os.environ.get("HERMES_TEST_WORKERS") or _default_workers()),
+                        help="Parallel workers (default: $HERMES_TEST_WORKERS, all CPUs on CI, <=8 locally)")
     parser.add_argument(
         "--paths",
         default=os.environ.get("HERMES_TEST_PATHS", ":".join(_DEFAULT_ROOTS)),

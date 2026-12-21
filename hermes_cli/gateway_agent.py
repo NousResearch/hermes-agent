@@ -1571,7 +1571,12 @@ class GatewayAgent:
         if delta and delta[0].get("role") == "assistant":
             delta = delta[1:]
         estimate = estimate_messages_tokens_rough(delta, charge_stale_thinking=False) if delta else 0
-        self._turn_base_usage_anchor = capture_usage_anchor(max(1, tokens - estimate), 0, messages[:base])
+        self._turn_base_usage_anchor = capture_usage_anchor(
+            max(1, tokens - estimate),
+            0,
+            messages[:base],
+            prior=self._turn_base_usage_anchor,
+        )
 
     def _refresh_stats(self, turn=None):
         """``session.stats`` → the same attributes ``session.usage`` sets; False when unavailable."""

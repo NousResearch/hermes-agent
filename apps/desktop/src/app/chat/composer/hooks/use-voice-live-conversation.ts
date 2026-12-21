@@ -315,8 +315,9 @@ export function useVoiceLiveConversation({
   // Hermes' reply is playing: later sentences follow it without waiting for silence, until the
   // user speaks over it (then the voice answers them first, and the rest waits for quiet).
   const resultFlowingRef = useRef(false)
-  // The card asked aloud and the user's spoken answer to it.
-  const [askedCard] = useState(() => new LiveAskedCard(() => latest.current.voicePrompts))
+  // The card asked aloud and the user's spoken answer to it: one tracker per call (start), so a
+  // previous call's utterance numbers and pending answers never decide a newer call's words.
+  const askedCardRef = useRef<LiveAskedCard | null>(null)
   const wasEnabledRef = useRef(enabled)
   // The settled delegation's "finished" note, waiting for a quiet moment.
   const [finishedNote] = useState(
@@ -669,6 +670,8 @@ export function useVoiceLiveConversation({
 
     const floor = new VoiceFloor()
     floorRef.current = floor
+    const askedCard = new LiveAskedCard(() => latest.current.voicePrompts)
+    askedCardRef.current = askedCard
     taskInCallRef.current = false
 
     /** Redirect the running turn. The redirect restarts it (a longer quiet spell before it counts as
@@ -1227,7 +1230,6 @@ export function useVoiceLiveConversation({
       latest.current.onFatalError?.()
     }
   }, [
-    askedCard,
     cancelRunning,
     cancelWaiting,
     corrections,
@@ -1254,8 +1256,10 @@ export function useVoiceLiveConversation({
   useEffect(() => {
     const session = sessionRef.current
     const delegationId = delegationRef.current
+    // The call's own card tracker, created with its session.
+    const askedCard = askedCardRef.current
 
-    if (!session) {
+    if (!session || !askedCard) {
       return undefined
     }
 
@@ -1498,7 +1502,6 @@ export function useVoiceLiveConversation({
     return () => window.clearInterval(timer)
   }, [
     activeDelegation,
-    askedCard,
     busy,
     corrections,
     dropUnstarted,

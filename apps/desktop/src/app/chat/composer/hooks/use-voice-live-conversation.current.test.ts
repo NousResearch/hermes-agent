@@ -96,18 +96,28 @@ describe('Callbacks from a call that is no longer current', () => {
 
   it('drops the old call\'s callbacks once a replacement call has started, and keeps the new call\'s', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const hook = mountLive()
+    // The old call's request fails only after the replacement call is up.
+    const failing = Promise.withResolvers<void>()
+    const hook = mountLive(vi.fn().mockReturnValueOnce(failing.promise))
 
     await act(async () => {
       await hook.result.current.start()
     })
 
     const old = transport.handlers.at(-1) as VoiceLiveHandlers
+    await act(async () => old.onDelegation('d1', [late], { action: 'ask', request: late.text, utterance: 1 }))
 
     await act(async () => {
       await hook.result.current.end()
       await hook.result.current.start()
     })
+
+    const status = hook.result.current.status
+    await act(async () => failing.reject(new Error('old agent unavailable')))
+    // The new call's state is untouched. The failure itself is still reported (the request never
+    // reached Hermes, even though its call has ended), so clear that toast before the checks below.
+    expect(hook.result.current.status).toBe(status)
+    clearNotifications()
 
     const current = transport.handlers.at(-1) as VoiceLiveHandlers
     expect(current).not.toBe(old)
@@ -130,7 +140,9 @@ describe('Callbacks from a call that is no longer current', () => {
     expect($notifications.get().map(n => n.message)).toEqual(['fresh vendor error'])
   })
 
-  it("never submits a spoken card answer that failed after its call ended into the next call", async () => {
+  // Answered or not, the old call's "Yes" is never the next call's request, and the next call's
+  // utterance numbers start fresh: the old call's pending answer cannot swallow them.
+  it.each([false, true])("never submits a spoken card answer settling (answered: %s) after its call ended into the next call", async answered => {
     vi.useFakeTimers()
     const card: VoicePrompt = {
       choices: [],
@@ -141,7 +153,11 @@ describe('Callbacks from a call that is no longer current', () => {
     }
     const answering = Promise.withResolvers<boolean>()
     const onSubmit = vi.fn()
-    const hook = mountLive(onSubmit, { answer: () => answering.promise, pending: () => card, speech: p => p.question })
+    const hook = mountLive(onSubmit, {
+      answer: () => answering.promise,
+      pending: () => (transport.handlers.length === 1 ? card : null),
+      speech: p => p.question
+    })
     const ask = (handlers: VoiceLiveHandlers, utterance: number, text: string) =>
       handlers.onDelegation(`d${utterance}`, [{ endMs: 900, speaker: 'user', startMs: 100, text }], {
         action: 'ask',
@@ -167,10 +183,19 @@ describe('Callbacks from a call that is no longer current', () => {
       await hook.result.current.start()
     })
     await act(async () => {
-      answering.resolve(false)
+      answering.resolve(answered)
       await pending
     })
 
     expect(onSubmit.mock.calls.map(([prompt]) => prompt)).toEqual(['Please check the calendar'])
+
+    const callB = transport.handlers.at(-1) as VoiceLiveHandlers
+    await act(async () => ask(callB, 1, 'Order coffee'))
+    await act(async () => ask(callB, 2, 'Book a train'))
+    expect(onSubmit.mock.calls.map(([prompt]) => prompt)).toEqual([
+      'Please check the calendar',
+      'Order coffee',
+      'Book a train'
+    ])
   })
 })

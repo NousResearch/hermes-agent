@@ -69,6 +69,28 @@ describe('syncTtsLease', () => {
       [CONVERSATION_LEASE, true, ALPHA],
       [CONVERSATION_LEASE, false, ALPHA]
     ])
+
+    // The new owner's call ends while the old one's release is still out: nothing is acquired for
+    // it (and so nothing released either).
+    setTtsLease.mockClear()
+    await syncTtsLease(CONVERSATION_LEASE, true, BOT)
+    let finishRelease: () => void = () => undefined
+    setTtsLease.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          finishRelease = () => resolve({ ok: true })
+        })
+    )
+    const toAlpha = syncTtsLease(CONVERSATION_LEASE, true, ALPHA)
+    await Promise.resolve()
+    const ended = syncTtsLease(CONVERSATION_LEASE, false)
+    finishRelease()
+    await Promise.all([toAlpha, ended])
+
+    expect(setTtsLease.mock.calls).toEqual([
+      [CONVERSATION_LEASE, true, BOT],
+      [CONVERSATION_LEASE, false, BOT]
+    ])
   })
 
   it('queues an off behind an in-flight on so the wire never sees them reordered', async () => {
@@ -164,6 +186,30 @@ describe('syncTtsLease', () => {
     await syncTtsLease(READ_ALOUD_LEASE, true)
 
     expect(setTtsLease).toHaveBeenCalledTimes(2)
+
+    // A release that fails while a newer start and end are queued behind it: the failure never
+    // erases the newer (identical) intent, so the holder is still released.
+    setTtsLease.mockClear()
+    await syncTtsLease(CONVERSATION_LEASE, true, ALPHA)
+    let failRelease: () => void = () => undefined
+    setTtsLease.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          failRelease = () => reject(new Error('transient'))
+        })
+    )
+    const off = syncTtsLease(CONVERSATION_LEASE, false)
+    await Promise.resolve()
+    const onB = syncTtsLease(CONVERSATION_LEASE, true, BOT)
+    const offB = syncTtsLease(CONVERSATION_LEASE, false)
+    failRelease()
+    await Promise.all([off, onB, offB])
+
+    expect(setTtsLease.mock.calls).toEqual([
+      [CONVERSATION_LEASE, true, ALPHA],
+      [CONVERSATION_LEASE, false, ALPHA],
+      [CONVERSATION_LEASE, false, ALPHA]
+    ])
   })
 
   it('conversation lease is per renderer, read-aloud lease is shared', () => {

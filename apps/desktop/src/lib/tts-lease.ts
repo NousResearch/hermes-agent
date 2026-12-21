@@ -21,79 +21,59 @@ const RENDERER_ID = Math.random().toString(36).slice(2, 10)
 export const READ_ALOUD_LEASE = 'desktop:read-aloud'
 export const CONVERSATION_LEASE = `desktop:conversation:${RENDERER_ID}`
 
-interface LeaseIntent {
-  active: boolean
-  /** The agent the lease is for (omitted: the active route). */
-  owner?: ResolvedOwner
-}
-
-// What the renderer last asked for per lease, and the agent the backend actually holds it on (set
-// only once an acquire went out): a release, or an owner change, goes to that holder.
-const requested = new Map<string, LeaseIntent>()
+// One rule keeps the queue honest: every call takes the next revision, and its queued step acts
+// only while that revision is still the latest, re-checked after every await. The only shared
+// state is the agent the backend holds each lease on, changed only by a request that succeeded:
+// a release, or a newer owner, goes to that holder.
 const holders = new Map<string, { owner?: ResolvedOwner }>()
+const latest = new Map<string, number>()
 const inFlight = new Map<string, Promise<void>>()
+let revision = 0
 
 const ownerKey = (owner?: ResolvedOwner) => (owner ? JSON.stringify([owner.connectionId, owner.profile]) : null)
 
-const sameIntent = (a: LeaseIntent | undefined, active: boolean, owner?: ResolvedOwner) =>
-  a?.active === active && (!active || ownerKey(a.owner) === ownerKey(owner))
-
 /** True while any speech-output lease is held (read-aloud or a conversation). */
 export function anyTtsLeaseActive(): boolean {
-  for (const intent of requested.values()) {
-    if (intent.active) {
-      return true
-    }
-  }
-
-  return false
+  return holders.size > 0
 }
 
 /**
  * Bring the backend's view of `lease` in line with `active`, for `owner` (the agent an acquire
- * warms; omitted: the active route). Idempotent: a repeat of the last requested state AND owner
- * is a no-op. A `false` with nothing held is skipped — releasing a lease we never held would only
- * churn the backend. A release goes to the agent that holds the lease; a new owner while held is a
- * release to the old one, then an acquire for the new one.
+ * warms; omitted: the active route). Only the latest call's state reaches the wire: a lease that
+ * already matches is left alone (so repeats are free), a `false` with nothing held sends nothing,
+ * and a new owner while held is a release to the holder, then an acquire for the new owner.
+ * Failures send nothing more; the next call retries from the holder.
  */
 export function syncTtsLease(lease: string, active: boolean, owner?: ResolvedOwner): Promise<void> {
-  const last = requested.get(lease)
+  const mine = ++revision
+  latest.set(lease, mine)
+  const current = () => latest.get(lease) === mine
 
-  if (last ? sameIntent(last, active, owner) : !active && !holders.has(lease)) {
-    return inFlight.get(lease) ?? Promise.resolve()
+  const step = async () => {
+    const held = holders.get(lease)
+
+    if (held && (!active || ownerKey(held.owner) !== ownerKey(owner))) {
+      await setTtsLease(lease, false, held.owner)
+      holders.delete(lease)
+
+      if (!current()) {
+        return
+      }
+    }
+
+    if (active && !holders.has(lease)) {
+      await setTtsLease(lease, true, owner)
+      holders.set(lease, { owner })
+    }
   }
-
-  requested.set(lease, { active, owner })
 
   const previous = inFlight.get(lease) ?? Promise.resolve()
 
   const next = previous
-    .then(async () => {
-      // Latest intent wins: if the toggle flipped (or moved agent) again while we were queued, the
-      // newer call sends its own state and this one has nothing to say.
-      if (!sameIntent(requested.get(lease), active, owner)) {
-        return
-      }
-
-      const held = holders.get(lease)
-
-      if (held && (!active || ownerKey(held.owner) !== ownerKey(owner))) {
-        await setTtsLease(lease, false, held.owner)
-        holders.delete(lease)
-      }
-
-      if (active && !holders.has(lease)) {
-        await setTtsLease(lease, true, owner)
-        holders.set(lease, { owner })
-      }
-    })
-    .catch(() => {
-      // Backend not up yet / older backend without the endpoint / warm-up
-      // failure: forget what we asked for so the next flip retries honestly.
-      if (sameIntent(requested.get(lease), active, owner)) {
-        requested.delete(lease)
-      }
-    })
+    .then(() => (current() ? step() : undefined))
+    // Backend not up yet / older backend without the endpoint / warm-up failure: the holder is
+    // unchanged, so the next call (or a newer one already queued) retries from it.
+    .catch(() => undefined)
     .finally(() => {
       if (inFlight.get(lease) === next) {
         inFlight.delete(lease)
@@ -105,9 +85,9 @@ export function syncTtsLease(lease: string, active: boolean, owner?: ResolvedOwn
   return next
 }
 
-/** Test seam — forget every sent state. */
+/** Test seam — forget every lease. */
 export function resetTtsLeasesForTests() {
-  requested.clear()
   holders.clear()
+  latest.clear()
   inFlight.clear()
 }

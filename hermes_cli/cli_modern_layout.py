@@ -164,9 +164,15 @@ def wrap_stream_row(printed_row: str, width: int, *, source_row: str | None = No
 def _strip_markdown(text: str) -> str:
     """Late import of the markdown stripper (its own home pulls the ``cli`` facade in at call time).
 
-    A named seam so tests can substitute a stripper without importing the whole CLI."""
-    from hermes_cli.cli_render import _strip_markdown_syntax
-    return _strip_markdown_syntax(text)
+    A named seam so tests can substitute a stripper without importing the whole CLI.
+
+    Links are kept: markdown syntax goes, but a ``[label](target)`` becomes an OSC 8 pair, so the
+    non-streamed answer keeps a clickable link in ``final_response_markdown: strip`` mode. Before
+    this, the plain stripper dropped the target and left the label as dead text — the streaming
+    path kept links while the wrapped non-streamed path silently lost them.
+    """
+    from hermes_cli.cli_render import _strip_markdown_syntax_keep_links
+    return _strip_markdown_syntax_keep_links(text)
 
 
 def wrap_answer_rows(text: str, width: int, *, strip: bool = False) -> list[str]:

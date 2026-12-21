@@ -12,6 +12,7 @@ import {
   isEphemeralLinuxPayloadPath,
   maybeProvisionBundledCliLinks,
   runBundleLaunchGuards,
+  runSecondaryBundleHandoff,
   shouldAttemptSecondaryBundleHandoff
 } from './bundle-launch-handoff'
 import {
@@ -1021,6 +1022,7 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
       process.env.APPDIR = appDir
       process.env.APPIMAGE = path.join(root, 'Hermes-0.25.0.AppImage')
       process.env.XDG_DATA_HOME = xdg
+      delete process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP
       delete process.env.CI
       delete process.env.GITHUB_ACTIONS
       delete process.env.HERMES_DESKTOP_SKIP_QUIT_CONFIRM
@@ -1085,6 +1087,7 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
         const backupPath = path.join(root, backupName)
         fs.writeFileSync(backupPath, 'backup')
         process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP = backupName
+        process.env.APPIMAGE = oldAppImage
 
         const blockedRes = await runBundleLaunchGuards({
           app: {
@@ -1126,8 +1129,117 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
           log: () => undefined
         })
         expect(blockedRes.shouldStopStartup).toBe(true)
+        expect(exit).toHaveBeenLastCalledWith(4)
         expect(fs.existsSync(backupPath)).toBe(true)
 
+        // Empty rollback env var counts as unsupervised and still exits 0.
+        process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP = ''
+        const emptyEnvRes = await runBundleLaunchGuards({
+          app: {
+            getPath: () => root,
+            getVersion: () => '0.25.0',
+            isInApplicationsFolder: () => true,
+            moveToApplicationsFolder: () => false,
+            exit
+          } as never,
+          dialog: { showMessageBox } as never,
+          appName: 'Hermes Agent',
+          isPackaged: true,
+          installStamp: makeStableStamp(),
+          hermesHome: path.join(root, '.hermes'),
+          resourcesPath: path.join(root, 'resources'),
+          checkStateCompat: async () => ({
+            ok: false,
+            stopClass: 'incompatible_saved_state',
+            status: 'incompatible_upgrade',
+            reason: 'blocked',
+            explanation: { message: 'Hermes kept your install', detail: 'detail' },
+            blockedProfiles: []
+          }),
+          log: () => undefined
+        })
+        expect(emptyEnvRes.shouldStopStartup).toBe(true)
+        expect(exit).toHaveBeenLastCalledWith(0)
+
+        // Non-state-compat refusal (downgrade-refused) stays exit 0 even when supervised.
+        process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP = backupName
+        const downgradeRes = await runBundleLaunchGuards({
+          app: {
+            getPath: () => root,
+            getVersion: () => '0.23.0',
+            isInApplicationsFolder: () => true,
+            moveToApplicationsFolder: () => false,
+            exit
+          } as never,
+          dialog: { showMessageBox } as never,
+          appName: 'Hermes Agent',
+          isPackaged: true,
+          installStamp: makeStableStamp({ tag: 'v0.23.0', baseVersion: '0.23.0', displayVersion: '0.23.0' }),
+          hermesHome: path.join(root, '.hermes'),
+          resourcesPath: path.join(root, 'resources'),
+          checkStateCompat: async () => ({
+            ok: true,
+            status: 'compatible',
+            targetVersion: '0.23.0',
+            profilesChecked: 1,
+            reason: 'ok'
+          }),
+          log: () => undefined
+        })
+        expect(downgradeRes.linuxGuardResult).toMatchObject({ action: 'exit', reason: 'downgrade-refused' })
+        expect(exit).toHaveBeenLastCalledWith(0)
+        expect(fs.existsSync(backupPath)).toBe(true)
+
+        // Secondary Linux handoff signals exit 4 only when supervised and state-compat-blocked.
+        const blockedCompat = {
+          ok: false as const,
+          stopClass: 'incompatible_saved_state' as const,
+          status: 'incompatible_upgrade',
+          reason: 'blocked',
+          explanation: { message: 'Hermes kept your install', detail: 'detail' },
+          blockedProfiles: []
+        }
+        await runSecondaryBundleHandoff({
+          app: {
+            getPath: () => root,
+            getVersion: () => '0.25.0',
+            isInApplicationsFolder: () => true,
+            moveToApplicationsFolder: () => false,
+            exit
+          } as never,
+          dialog: { showMessageBox } as never,
+          appName: 'Hermes Agent',
+          isPackaged: true,
+          installStamp: makeStableStamp(),
+          hermesHome: path.join(root, '.hermes'),
+          resourcesPath: path.join(root, 'resources'),
+          checkStateCompat: async () => blockedCompat,
+          log: () => undefined
+        })
+        expect(exit).toHaveBeenLastCalledWith(4)
+
+        delete process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP
+        await runSecondaryBundleHandoff({
+          app: {
+            getPath: () => root,
+            getVersion: () => '0.25.0',
+            isInApplicationsFolder: () => true,
+            moveToApplicationsFolder: () => false,
+            exit
+          } as never,
+          dialog: { showMessageBox } as never,
+          appName: 'Hermes Agent',
+          isPackaged: true,
+          installStamp: makeStableStamp(),
+          hermesHome: path.join(root, '.hermes'),
+          resourcesPath: path.join(root, 'resources'),
+          checkStateCompat: async () => blockedCompat,
+          log: () => undefined
+        })
+        expect(exit).toHaveBeenLastCalledWith(0)
+
+        process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP = backupName
+        const exitCountBeforeOk = exit.mock.calls.length
         const okRes = await runBundleLaunchGuards({
           app: {
             getPath: () => root,
@@ -1145,9 +1257,157 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
           log: () => undefined
         })
         expect(okRes.shouldStopStartup).toBe(false)
+        expect(exit).toHaveBeenCalledTimes(exitCountBeforeOk)
         expect(fs.existsSync(backupPath)).toBe(false)
         expect(process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP).toBeUndefined()
       } finally {
+        for (const [k, v] of Object.entries(origEnv)) {
+          if (v === undefined) {
+            delete process.env[k]
+          } else {
+            process.env[k] = v
+          }
+        }
+      }
+    }
+  )
+
+  it.skipIf(process.platform !== 'linux')(
+    'runBundleLaunchGuards exits 4 on supervised Linux source-migration state-compat refusal and 0 otherwise',
+    async () => {
+      const root = makeTempDir()
+      const userDataDir = path.join(root, 'user-data')
+      const hermesHome = path.join(root, '.hermes')
+      const resourcesPath = path.join(root, 'resources')
+      const payloadRoot = path.join(resourcesPath, 'agent-payload')
+      const storePython = path.join(payloadRoot, 'tools', 'python', 'bin', 'python3')
+      const emptyXdg = path.join(root, 'empty-xdg')
+      fs.mkdirSync(path.dirname(storePython), { recursive: true })
+      fs.mkdirSync(path.join(payloadRoot, 'bin'), { recursive: true })
+      fs.mkdirSync(userDataDir, { recursive: true })
+      fs.mkdirSync(hermesHome, { recursive: true })
+      fs.mkdirSync(emptyXdg, { recursive: true })
+      const report = JSON.stringify({
+        found: true,
+        source_root: path.join(root, 'src'),
+        detected_via: ['shim'],
+        hermes_home: hermesHome,
+        git: {
+          is_git_repo: true,
+          is_worktree: false,
+          is_clean: true,
+          has_unpushed_commits: false,
+          origin_url: null,
+          is_official_origin: true,
+          branch: 'main',
+          commit: '1234567',
+          commit_date: 1700000000,
+          version: '0.24.0',
+          is_default_managed_path: true,
+          safe_to_delete: true,
+          keep_reasons: []
+        },
+        downgrade_risk: {
+          newer_than_bundle: false,
+          schema_newer: false,
+          source_version: '0.24.0',
+          bundle_version: '0.25.0',
+          source_schema_version: 1,
+          bundle_schema_version: 1,
+          reasons: [],
+          warning: null
+        },
+        running_gateway_pids: [],
+        live_work_units: [],
+        services: [],
+        cli_shims: [],
+        dangling_shims: [],
+        gui_leftovers: [],
+        stale_install_keys: [],
+        can_delete_checkout: true,
+        warnings: []
+      })
+      const reportFile = path.join(root, 'inspect.json')
+      fs.writeFileSync(reportFile, report, 'utf8')
+      fs.writeFileSync(storePython, `#!/bin/sh\ncat "${reportFile}"\n`, { mode: 0o755 })
+
+      const backupName = '.Hermes.AppImage.hermes-rollback-12345678-1234-1234-1234-123456789abc'
+      const backupPath = path.join(root, backupName)
+      fs.writeFileSync(backupPath, 'backup')
+
+      const origEnv = {
+        APPDIR: process.env.APPDIR,
+        APPIMAGE: process.env.APPIMAGE,
+        HERMES_APPIMAGE_ROLLBACK_BACKUP: process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP,
+        XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+        CI: process.env.CI,
+        GITHUB_ACTIONS: process.env.GITHUB_ACTIONS,
+        HERMES_DESKTOP_SKIP_QUIT_CONFIRM: process.env.HERMES_DESKTOP_SKIP_QUIT_CONFIRM,
+        HERMES_DESKTOP_USER_DATA_DIR: process.env.HERMES_DESKTOP_USER_DATA_DIR
+      }
+      const origPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
+      process.env.APPDIR = path.dirname(process.execPath)
+      process.env.APPIMAGE = path.join(root, 'Hermes.AppImage')
+      process.env.XDG_DATA_HOME = emptyXdg
+      delete process.env.CI
+      delete process.env.GITHUB_ACTIONS
+      delete process.env.HERMES_DESKTOP_SKIP_QUIT_CONFIRM
+      delete process.env.HERMES_DESKTOP_USER_DATA_DIR
+
+      const stamp = makeStableStamp({
+        runtime: {
+          repoDir: 'hermes-agent',
+          toolsDir: 'tools',
+          storePython: 'tools/python/bin/python3',
+          sitePackages: 'venv/lib/python3/site-packages',
+          commands: { hermes: 'bin/hermes' }
+        }
+      })
+      const exit = vi.fn()
+      const run = () =>
+        runBundleLaunchGuards({
+          app: {
+            getPath: () => userDataDir,
+            getVersion: () => '0.25.0',
+            isInApplicationsFolder: () => true,
+            moveToApplicationsFolder: () => false,
+            exit
+          } as never,
+          dialog: { showMessageBox: vi.fn(async () => ({ response: 0, checkboxChecked: false })) } as never,
+          appName: 'Hermes Agent',
+          isPackaged: true,
+          installStamp: stamp,
+          hermesHome,
+          resourcesPath,
+          checkStateCompat: async () => ({
+            ok: false,
+            stopClass: 'incompatible_saved_state',
+            status: 'incompatible_upgrade',
+            reason: 'blocked',
+            explanation: { message: 'Hermes kept your install', detail: 'detail' },
+            blockedProfiles: []
+          }),
+          log: () => undefined
+        })
+
+      try {
+        process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP = backupName
+        const supervised = await run()
+        expect(supervised.sourceMigrationResult).toMatchObject({ action: 'exit', reason: 'state-compat-blocked' })
+        expect(exit).toHaveBeenLastCalledWith(4)
+        expect(fs.existsSync(backupPath)).toBe(true)
+
+        delete process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP
+        await run()
+        expect(exit).toHaveBeenLastCalledWith(0)
+
+        process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP = backupName
+        Object.defineProperty(process, 'platform', { ...origPlatform, value: 'darwin' })
+        const nonLinux = await run()
+        expect(nonLinux.sourceMigrationResult).toMatchObject({ action: 'exit', reason: 'state-compat-blocked' })
+        expect(exit).toHaveBeenLastCalledWith(0)
+      } finally {
+        Object.defineProperty(process, 'platform', origPlatform)
         for (const [k, v] of Object.entries(origEnv)) {
           if (v === undefined) {
             delete process.env[k]

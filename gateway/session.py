@@ -1063,8 +1063,12 @@ class SessionStore(
             if slot.error is not None:
                 raise slot.error
             assert slot.result is not None
-            if touch_activity:
+            if touch_activity and persist_touch:
                 self.update_session(slot.result.session_key)
+            elif touch_activity:  # the owner's flight saved any repair; the plain touch waits too
+                with self._lock:
+                    if (live := self._entries.get(slot.result.session_key)) is not None:
+                        live.updated_at = _now()
             return slot.result
 
         try:

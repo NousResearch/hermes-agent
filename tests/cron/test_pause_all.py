@@ -28,7 +28,7 @@ def test_resume_all_leaves_the_users_own_pause_paused(three_jobs):
 
     with jobs.use_cron_store(three_jobs):
         paused = cron_command_lines("pause all")
-    assert "2" in paused[0] and "/cron resume all" in paused[0], paused
+    assert "2" in paused[0] and "/cron resume --all" in paused[0], paused
     assert _states(three_jobs) == {"digest": (False, PAUSE_ALL_REASON), "backup": (False, PAUSE_ALL_REASON),
                                    "mine": (False, "paused from /cron")}
 
@@ -117,5 +117,17 @@ def test_a_job_named_all_is_paused_by_name(tmp_path):
     with jobs.use_cron_store(tmp_path):
         jobs.create_job("ping", "every 1h", name="all")
         jobs.create_job("ping", "every 1h", name="other")
+        for command in ("pause other --all", "pause --all other", "pause all other"):
+            cron_command_lines(command)
+            assert all(j["enabled"] for j in jobs.load_jobs())
+        from gateway.session_cron_commands import _viewer_bulk_lines
+        from persistence.core.errors import AuthorityRefusal
+
+        with pytest.raises(AuthorityRefusal):
+            _viewer_bulk_lines("pause all")
+        undo = _viewer_bulk_lines("pause --all")[0].split("/cron ")[-1]
+        assert undo == "resume --all"
+        _viewer_bulk_lines(undo)
+        assert all(j["enabled"] for j in jobs.load_jobs())
         cron_command_lines("pause all")
     assert _states(tmp_path) == {"all": (False, "paused from /cron"), "other": (True, None)}

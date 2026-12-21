@@ -544,6 +544,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
                   'session:control' if definition or runner_command else 'session:submit')
     authority.authorize(actor, ref, capability)
     live = authority.sessions[ref.session_id]
+    bulk_only = canonical in _OWNER_COMMANDS and verdict == 'control' and ref.session_id in connection.subscriptions
     _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
     from gateway.session_history_mount import is_history_mount, read_only
     if is_history_mount(live):
@@ -575,7 +576,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         return await run_info_read(authority, live, canonical)
     if canonical in _OWNER_COMMANDS:
         from gateway.session_cron_commands import run_cron
-        return await run_cron(authority, arg)
+        return await run_cron(authority, arg, bulk_only=bulk_only)
 
     from gateway.session_command_sink import capture
     typed = '/' + canonical + (' ' + arg if arg else '')

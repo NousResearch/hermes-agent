@@ -181,7 +181,7 @@ def _wants_all(subcommand: str, opts: dict) -> bool:
         return False
     if opts["all"]:
         return True
-    if opts["positionals"][:1] != ["all"]:
+    if opts["positionals"] != ["all"]:
         return False
     from cron.jobs import AmbiguousJobReference, resolve_job_ref
     try:
@@ -253,7 +253,10 @@ def cron_command_lines(arg: str) -> list[str]:
     tokens = shlex.split(arg)
     if not tokens:
         return cron_overview_lines()
-    subcommand, opts = tokens[0].lower(), _parse_cron_flags(tokens[1:])
+    subcommand = tokens[0].lower()
+    if subcommand in {"pause", "resume"} and len(tokens) != 2:
+        return [_t("cron.usage_action", subcommand=subcommand)]
+    opts = _parse_cron_flags(tokens[1:])
     if opts is None:
         return [_t("cron.repeat_must_be_integer")]
     handler = _CRON_SUBCOMMANDS.get(subcommand)

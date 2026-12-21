@@ -867,6 +867,24 @@ describe('creating a routine', () => {
 })
 
 describe('editing a routine', () => {
+  it('keeps the routine row actionable while its name and exact identifier are selectable text', async () => {
+    setInterfaceMode('advanced')
+    renderPage()
+
+    const name = screen.getByText('Daily brief')
+    const row = name.closest('button')
+    expect(row?.getAttribute('type')).toBe('button')
+    expect(row?.getAttribute('data-selectable-text')).toBeNull()
+    expect(name.getAttribute('data-selectable-text')).toBe('true')
+
+    fireEvent.click(row!)
+    fireEvent.click(screen.getByRole('button', { name: en.cron.edit }))
+    const edit = await screen.findByRole('dialog', { name: copy.editTitle('Daily brief') })
+    const identifier = within(edit).getByText(brief.id)
+    expect(identifier.tagName).toBe('CODE')
+    expect(identifier.getAttribute('data-selectable-text')).toBe('true')
+  })
+
   it('opens its sheet from the pencil, keeps the agent fixed, and saves to its owner', async () => {
     api.updateCronJob.mockResolvedValue({ ...failing, name: 'Flights' })
     selectRoutine({ id: failing.id, profile: 'ops' })

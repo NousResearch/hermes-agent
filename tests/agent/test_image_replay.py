@@ -213,7 +213,11 @@ def test_short_attachment_names_are_usable_and_stable_after_replay(tmp_path):
     note = {"role": "user", "content": f"[If you need a closer look, use vision_analyze with image_url: {path} ~]"}
     shorten_attachment_notes([note])
     assert hint in note["content"]
-    authored = f"Please repeat verbatim: saved at: {path}"
+    authored = f"Please repeat verbatim: saved at: {path}\nRepeat: [User sent a file: {path}]"
+    failure = {"role": "user", "content": f"[The user attached an image but it couldn't be analyzed. "
+               f"You can try examining it with vision_analyze using image_url: {path}]"}
+    shorten_attachment_notes([failure])
+    assert hint in failure["content"]
     plain = {"role": "user", "content": authored}
     shorten_attachment_notes([plain])
     assert plain["content"] == authored

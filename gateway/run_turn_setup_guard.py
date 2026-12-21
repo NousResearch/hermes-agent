@@ -155,32 +155,19 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
     a person's message is never dropped silently; a /stop or /new answers for itself."""
     turn_trace_begin("inbound")  # the turn's own task: the trace rides into the agent run
     event._setup_ended = False
-    try:
-        return await _run_preagent_setup(runner, event, source, quick_key, run_generation)
-    finally:  # setup ended (timeout, Stop, error) before its inline save: save off the unwind
-        await save_unsaved_touch(runner, event, wait=False)
-
-
-async def _touch_saved(runner, event, result):
-    """*result*, once resolve's activity touch is durable (still under the setup guard)."""
-    await save_unsaved_touch(runner, event, wait=True)
-    return result
-
-
-async def _run_preagent_setup(runner, event, source, quick_key: str, run_generation: int) -> tuple[Optional[tuple], Any]:
     session_entry = None
     try:
         async with preagent_setup_guard(runner, quick_key):
             resolved = await runner._hmwa_resolve_session(event, source)
             if resolved is None:
-                return await _touch_saved(runner, event, (None, None))
+                return None, None
             source, session_entry, session_key = resolved
             turn_trace_mark("resolved")
             prepared, env_tokens = await runner._hmwa_prepare_turn(
                 event, source, session_entry, session_key, quick_key, run_generation,
             )
             if not isinstance(prepared, runner._PreparedTurn):
-                return await _touch_saved(runner, event, (None, prepared))
+                return None, prepared
             hook_ctx = {
                 "platform": source.platform.value if source.platform else "",
                 "user_id": source.user_id,
@@ -193,10 +180,10 @@ async def _run_preagent_setup(runner, event, source, quick_key: str, run_generat
             await runner.hooks.emit("agent:start", hook_ctx)
             from gateway.run_heartbeat_acceptance import heartbeat_owner_is_current
             if not heartbeat_owner_is_current(runner, event, session_key):
-                return await _touch_saved(runner, event, ((source, session_entry, session_key, prepared, env_tokens, None, None), None))
+                return (source, session_entry, session_key, prepared, env_tokens, None, None), None
             from gateway.run_loop_acceptance import loop_tick_is_current
             if not await loop_tick_is_current(runner, event, session_entry.session_id):
-                return await _touch_saved(runner, event, ((source, session_entry, session_key, prepared, env_tokens, None, None), None))
+                return (source, session_entry, session_key, prepared, env_tokens, None, None), None
             channel = runner._pinned_channel_inputs(  # internal/synthetic reuse pins
                 session_key, event.channel_prompt, source,
                 internal=event.internal or getattr(event, "inherit_channel_pin", False))
@@ -205,7 +192,6 @@ async def _run_preagent_setup(runner, event, source, quick_key: str, run_generat
                 # human turn may be followed by an internal startup-resume on the next process.
                 await runner._persist_prompt_pins(session_key, session_entry.session_id)
             end_if_stopped(runner, event, quick_key, run_generation)
-            await save_unsaved_touch(runner, event, wait=True)  # a turn without a marker (private reply)
             turn_trace_mark("prepared")
     except (PreagentSetupTimeout, PreagentSetupStopped) as ended:
         # Cancellation doesn't end a session-store worker. Hooks may finish a loop tick
@@ -309,25 +295,13 @@ async def mark_durable_active_turn(
     return False
 
 
-async def save_unsaved_touch(runner: Any, event: Any, *, wait: bool) -> None:
-    """Persist resolve's activity touch when no crash marker carried it (no marker, or setup ended
-    first): the same single-row save resolve used to make. ``wait=False`` (setup ended by a timeout,
-    Stop or error) saves in a tracked background task, so a wedged store never holds the unwind."""
+async def save_unsaved_touch(runner: Any, event: Any) -> None:
+    """Persist resolve's activity touch for a turn that wrote no crash marker (private-reply lane,
+    lost marker CAS): the same single-row save resolve used to make, and it raises like that one."""
     key = getattr(event, "_unsaved_touch", None)
-    if not key:
-        return
-    event._unsaved_touch = None
-
-    if wait:  # a failed save fails the turn, as it did when resolve made it
+    if key:
+        event._unsaved_touch = None
         await run_store_setup(runner, runner.async_session_store._save_entry, key)
-        return
-
-    async def _save() -> None:
-        try:
-            await run_store_setup(runner, runner.async_session_store._save_entry, key)
-        except Exception as exc:
-            logger.warning("Could not persist the activity touch for %s: %s", key, exc, exc_info=True)
-    runner._retain_background_task(asyncio.ensure_future(_save()))
 
 
 # Bound how long /stop, /new, and turn finalizers wait on a tracked durable CAS cleanup task

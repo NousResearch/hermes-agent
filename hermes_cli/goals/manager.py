@@ -26,14 +26,13 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
+from hermes_cli.goals import rotation
 from hermes_cli.goals.progress import PROGRESS_RULES, _truncate, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
 from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
 
 logger = logging.getLogger(__name__)
 
-
-# ── Constants & defaults ──────────────────────────────────────────────
 
 DEFAULT_JUDGE_TIMEOUT = 30.0
 # Judge output budget. Reasoning models burn hidden-reasoning tokens before the visible one-line
@@ -1198,9 +1197,7 @@ _JUDGE_CONFIG_HINT = (
 )
 
 
-def _identity(state: GoalState) -> dict[str, Any]:
-    """Snapshot the complete row, including concurrent gate and progress edits."""
-    return asdict(state)
+_identity = asdict  # Snapshot every field, including concurrent gate and progress edits.
 
 
 class GoalManager:
@@ -1224,7 +1221,8 @@ class GoalManager:
             self._judged = None
 
     def refresh(self) -> None:
-        """Re-read state from the DB (another writer, e.g. a tool, moved it)."""
+        """Re-read state from the DB (another writer, e.g. a tool, moved it; a compression moved it on)."""
+        self.session_id = rotation.live_session(_get_session_db(), self.session_id, _meta_key)
         self._state = load_goal(self.session_id)
 
     # --- introspection ------------------------------------------------
@@ -1295,16 +1293,13 @@ class GoalManager:
         state = self._state
         assert state is not None
         if self._judged is not None:
-            # One compare-and-set over the row as read: a replacement committed after this read wins.
-            db, key = _get_session_db(), _meta_key(self.session_id)
-            raw = db.state_meta.get(key) if db is not None else None
-            current = GoalState.from_json(raw) if raw else None
-            if db is None or current is None or _identity(current) != self._judged:
-                self.superseded = True
-                return state
-            self.superseded = not _write_goal(db, key, state, new_blocker, expected=raw)
-            if not self.superseded:
-                self._judged = _identity(state)  # a barrier may clear before the verdict is saved
+            db = _get_session_db()
+            landed = rotation.claimed_write(db, self.session_id, _meta_key,
+                rotation.matches_snapshot(GoalState.from_json, self._judged),
+                lambda sid, raw: _write_goal(db, _meta_key(sid), state, new_blocker, expected=raw))
+            self.superseded = landed is None
+            if landed:
+                self.session_id, self._judged = landed, _identity(state)  # a barrier may clear before the verdict is saved
             return state
         save_goal(self.session_id, state, new_blocker=new_blocker)
         return state
@@ -1365,6 +1360,7 @@ class GoalManager:
 
     def continue_after_edit(self, decision: dict[str, Any]) -> Optional[dict[str, Any]]:
         """Discard a late verdict about the old objective, but still account for the turn."""
+        self.session_id = rotation.live_session(_get_session_db(), self.session_id, _meta_key)  # edited after a compression
         previous, current = self._judged, load_goal(self.session_id)
         if not self._state or not previous or not current or not objective_changed_only(previous, _identity(current)):
             return None  # another change (including pause/resume or a replacement) wins
@@ -1803,11 +1799,14 @@ class GoalManager:
             f"Evaluate ONLY this prerequisite: {criterion}: {blocker}\n"
             "Return done if the prerequisite alone is satisfied, even if the underlying work is unfinished. "
             "Otherwise return needs_user. Do not assess the whole project.", evidence)
-        current = load_goal(self.session_id)
-        if current is None or _identity(current) != snapshot:
-            self._state, self.superseded = current, True
-            return _decision(current.status if current else None, False, None, "superseded",
+        found = rotation.locate(_get_session_db(), self.session_id, _meta_key,
+                                rotation.matches_snapshot(GoalState.from_json, snapshot))
+        if found is None:
+            self.refresh()
+            self.superseded = True
+            return _decision(self._state.status if self._state else None, False, None, "superseded",
                              "the goal changed while its blocker was checked", "")
+        self.session_id = found[0]
         with self.unless_replaced():
             return self._apply_blocker_verdict(state, blocker, verdict, reason, verify=verify, count_miss=count_miss)
 

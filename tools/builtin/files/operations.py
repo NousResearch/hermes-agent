@@ -392,10 +392,11 @@ class Shell:
                 if any(candidate.is_relative_to(root.resolve()) for root in roots):
                     return None
                 return resolved
-            # Looked up from "/" because the session directory is gone, a relative PATH entry
-            # answers relative to "/": right for this search, which also starts there, and wrong
-            # for every later one once the session has a directory again. Do not remember it.
-            if not lookup_cwd or os.path.isabs(resolved):
+            # Only cache a path (not a bare shell function/builtin name like "rg", which an
+            # execution host may inject per invocation and remove mid-session). Looked up from
+            # "/" because the session directory is gone, a relative PATH entry is also wrong
+            # once the session has a directory again. Do not remember it.
+            if ("/" in resolved or "\\" in resolved) and (not lookup_cwd or os.path.isabs(resolved)):
                 self._rg_resolution_cache[cmd] = resolved
             return resolved
         if _IS_WINDOWS and on_host:

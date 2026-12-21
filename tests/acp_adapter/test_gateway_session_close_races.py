@@ -43,13 +43,18 @@ async def test_close_cancels_both_running_and_queued_admissions():
 
     cancelled: list[tuple[str, str]] = []
 
-    async def fake_cancel(sid: str, aid: str):
-        cancelled.append((sid, aid))
-        agent._inflight.pop((sid, aid), None)
-        async with agent._changed:
-            agent._changed.notify_all()
+    async def fake_rpc(method: str, **params):
+        if method == "prompt.cancel":
+            for aid in params.get("admission_ids") or ([params["admission_id"]] if "admission_id" in params else []):
+                cancelled.append((params["session_id"], aid))
+                agent._inflight.pop((params["session_id"], aid), None)
+            async with agent._changed:
+                agent._changed.notify_all()
+            return {"admission_id": "", "status": "terminal", "outcome": "cancelled"}
+        return {}
 
-    agent._cancel_admission = fake_cancel
+    assert agent._gateway is not None
+    agent._gateway.rpc = fake_rpc
 
     await agent.close_session("s1")
 
@@ -70,6 +75,10 @@ async def test_close_during_pending_prompt_submit_cancels_late_ack():
                 submit_started.set()
                 await release_submit.wait()
                 return {"admission_id": "adm-late", "status": "queued"}
+            if method == "prompt.cancel":
+                for aid in params.get("admission_ids") or ([params["admission_id"]] if "admission_id" in params else []):
+                    cancelled.append((params["session_id"], aid))
+                return {"admission_id": "", "status": "terminal", "outcome": "cancelled"}
             if method == "session.detach":
                 return {"ok": True}
             return {"status": "ok"}
@@ -79,11 +88,6 @@ async def test_close_during_pending_prompt_submit_cancels_late_ack():
     agent._client = AsyncMock(return_value=fake)
     agent._prepare_submit = AsyncMock(return_value=("rk", "inp-1", ("hello", [])))
     agent._run_slash = AsyncMock(return_value=(False, "hello"))
-
-    async def fake_cancel(sid: str, aid: str):
-        cancelled.append((sid, aid))
-
-    agent._cancel_admission = fake_cancel
 
     prompt_task = asyncio.create_task(agent.prompt([{"type": "text", "text": "hello"}], "s1"))
     await submit_started.wait()
@@ -351,7 +355,7 @@ async def test_inprocess_close_waits_for_command_op_before_memory_shutdown():
 async def test_close_clears_pending_cancel_so_reloaded_thread_accepts_next_prompt():
     agent, _ = _make_gateway_agent()
     agent._submitting["s1"] = 1
-    agent._pending_cancels.add("s1")
+    agent._unacked_inputs["s1"] = ["stale-inp"]
 
     # Yield once so close_session enters wait before submitting clears.
     async def _release():
@@ -362,7 +366,7 @@ async def test_close_clears_pending_cancel_so_reloaded_thread_accepts_next_promp
     await agent.close_session("s1")
     await releaser
 
-    assert "s1" not in agent._pending_cancels
+    assert "s1" not in agent._unacked_inputs
 
 
 @pytest.mark.asyncio

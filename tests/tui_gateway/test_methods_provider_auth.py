@@ -266,3 +266,17 @@ def test_real_codex_and_nous_refreshers_adopt_same_account_and_refuse_cross_acco
         assert hot_swap("anthropic", owner_home=secondary_home) == 0
         assert hot_swap("anthropic", owner_home=launch_home) == 1
     launch_agent._try_refresh_anthropic_client_credentials.assert_called_once_with()
+
+    # Greptile P1: opaque xAI OAuth forced refresh checks expected_access_token under _auth_store_lock.
+    from contextlib import nullcontext
+    import pytest
+    from hermes_cli.auth import AuthError
+    from hermes_cli.auth_xai import resolve_xai_oauth_runtime_credentials
+
+    with patch("hermes_cli.auth_xai._read_xai_oauth_tokens", side_effect=[
+        {"tokens": {"access_token": "opaque-a", "refresh_token": "rt-a"}},
+        {"tokens": {"access_token": "opaque-b", "refresh_token": "rt-b"}},
+    ]), patch("hermes_cli.auth._auth_store_lock", return_value=nullcontext()):
+        with pytest.raises(AuthError) as exc_info:
+            resolve_xai_oauth_runtime_credentials(force_refresh=True, expected_access_token="opaque-a")
+    assert exc_info.value.code == "account_changed"

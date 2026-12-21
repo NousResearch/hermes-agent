@@ -20,9 +20,9 @@ const CACHE_TTL_MS = 10_000
 
 const PATH_CHAR = String.raw`[^\s"'\x60<>()[\]{}|,;]`
 // Runs of non-space path characters; a shell-escaped space (`my\ file.ts`)
-// stays inside the run. Quotes, brackets and trailing punctuation are trimmed
+// stays inside the run, and so does an apostrophe inside a word (`Bob's.md`). Quotes, brackets and trailing punctuation are trimmed
 // rather than linked, so `"x.py",` and `(src/a.ts)` still yield their path.
-const TOKEN_RE = new RegExp(String.raw`(?:\\ (?=${PATH_CHAR})|${PATH_CHAR})+`, 'g')
+const TOKEN_RE = new RegExp(String.raw`(?:\\ (?=${PATH_CHAR})|(?<=\w)'(?=\w)|${PATH_CHAR})+`, 'g')
 // A quoted run (`"docs/Bob's Notes.md"`, `"docs/a,b.md"`) is parsed up to its
 // matching quote as one path or none: its pieces are never offered. A single
 // quote inside a word is an apostrophe, not an opening quote.
@@ -214,8 +214,15 @@ function logicalLine(term: Terminal, row: number): LogicalLine {
 
   for (let index = first; index <= last; index++) {
     const line = buffer.getLine(index)
+    let end = line?.length ?? 0
 
-    for (let x = 0; line && x < line.length; x++) {
+    // A wide character that did not fit leaves the row's last cell unwritten
+    // before it wraps: that cell is not a printed space.
+    while (line && index < last && end > 0 && !line.getCell(end - 1, scratch)?.getChars()) {
+      end--
+    }
+
+    for (let x = 0; line && x < end; x++) {
       scratch = line.getCell(x, scratch)
       const width = scratch?.getWidth() ?? 1
 
@@ -251,6 +258,14 @@ async function openResolved(resolution: Resolution) {
   if (resolution.directory) {
     await window.hermesDesktop?.revealPath?.(resolution.path)
 
+    return
+  }
+
+  // The preview resolver retries a missing name in other spellings (`%20` as a
+  // space): open only while this exact file still exists.
+  const still = await window.hermesDesktop?.pathKind?.(resolution.path).catch(() => null)
+
+  if (still?.kind !== 'file' || still.path !== resolution.path) {
     return
   }
 

@@ -139,9 +139,11 @@ Expand-Archive $zip "$env:TEMP\uv_x" -Force
 
 **إذا اخترت إضافة استثناء بعد التحقّق:**
 
-- **Windows Defender:** افتح PowerShell بصفة مسؤول ونفّذ <code dir="ltr">Add-MpPreference -ExclusionPath "$env:LOCALAPPDATA\hermes\bin"</code>.
-- **Bitdefender:** أضف استثناءً من <span dir="ltr">Protection → Antivirus → Settings → Manage Exceptions</span>.
-- أضف **المجلد** إلى الاستثناءات بدلًا من استخدام بصمة الملف؛ فهيرمس يحدّث <code dir="ltr">uv</code> وتتغيّر البصمة مع كل إصدار.
+<ul dir="rtl">
+  <li><strong dir="ltr">Windows Defender</strong>: افتح PowerShell بصفة مسؤول ونفّذ <code dir="ltr">Add-MpPreference -ExclusionPath "$env:LOCALAPPDATA\hermes\bin"</code>.</li>
+  <li><strong dir="ltr">Bitdefender</strong>: أضف استثناءً من <span dir="ltr">Protection → Antivirus → Settings → Manage Exceptions</span>.</li>
+  <li>أضف <strong>المجلد</strong> إلى الاستثناءات بدلًا من استخدام بصمة الملف؛ فهيرمس يحدّث <code dir="ltr">uv</code> وتتغيّر البصمة مع كل إصدار.</li>
+</ul>
 
 للمزيد من التفاصيل، راجع البلاغات في مستودع Astral: [astral-sh/uv#13553](https://github.com/astral-sh/uv/issues/13553)، و[astral-sh/uv#15011](https://github.com/astral-sh/uv/issues/15011)، و[astral-sh/uv#10079](https://github.com/astral-sh/uv/issues/10079).
 
@@ -169,8 +171,10 @@ Expand-Archive $zip "$env:TEMP\uv_x" -Force
 
 لا يلزمك تغيير مزوّدك المفضّل لاستخدام هيرمس. لكن إذا كنت لا تريد إدارة مفاتيح API منفصلة للنموذج، والبحث على الويب، وتوليد الصور، وتحويل النص إلى كلام، والمتصفّح السحابي، فإن **[Nous Portal](https://portal.nousresearch.com)** يوفّر هذه الخدمات في اشتراك واحد:
 
-- **أكثر من 300 نموذج:** اختر أيًّا منها باستخدام <code dir="ltr">/model &lt;name&gt;</code>.
-- **بوابة الأدوات (Tool Gateway):** ابحث على الويب، وولّد الصور عبر FAL، وحوّل النص إلى كلام عبر OpenAI، واستخدم متصفّحًا سحابيًا عبر Browser Use. تمرّ الطلبات عبر اشتراكك من دون الحاجة إلى حسابات إضافية.
+<ul dir="rtl">
+  <li><strong>أكثر من 300 نموذج:</strong> اختر أيًّا منها باستخدام <code dir="ltr">/model &lt;name&gt;</code>.</li>
+  <li><strong>بوابة الأدوات (Tool Gateway):</strong> ابحث على الويب، وولّد الصور عبر FAL، وحوّل النص إلى كلام عبر OpenAI، واستخدم متصفّحًا سحابيًا عبر Browser Use. تمرّ الطلبات عبر اشتراكك من دون الحاجة إلى حسابات إضافية.</li>
+</ul>
 
 بعد تثبيت هيرمس، نفّذ الأمر التالي:
 
@@ -256,14 +260,16 @@ hermes import-agent claude-code
 
 ما الذي يُستورد من OpenClaw؟
 
-- **الشخصية:** ملف <code dir="ltr">SOUL.md</code>.
-- **الذاكرة:** مدخلات الملفين <code dir="ltr">MEMORY.md</code> و<code dir="ltr">USER.md</code>.
-- **المهارات:** تُنقل المهارات التي أنشأها المستخدم إلى <code dir="ltr">~/.hermes/skills/openclaw-imports/</code>.
-- **الأوامر المسموح بها:** أنماط الأوامر المعتمدة.
-- **إعدادات المراسلة:** إعدادات المنصّات والمستخدمون المسموح لهم ودليل العمل.
-- **مفاتيح API:** المفاتيح المسموح باستيرادها لخدمات مثل Telegram وOpenRouter وOpenAI وAnthropic وElevenLabs، فقط عند استخدام <code dir="ltr">--migrate-secrets</code>.
-- **ملفات تحويل النص إلى كلام:** ملفات الصوت الموجودة في مساحة العمل.
-- **تعليمات مساحة العمل:** ملف <code dir="ltr">AGENTS.md</code> عند استخدام <code dir="ltr">--workspace-target</code>.
+<ul dir="rtl">
+  <li><strong>الشخصية:</strong> ملف <code dir="ltr">SOUL.md</code>.</li>
+  <li><strong>الذاكرة:</strong> مدخلات الملفين <code dir="ltr">MEMORY.md</code> و<code dir="ltr">USER.md</code>.</li>
+  <li><strong>المهارات:</strong> تُنقل المهارات التي أنشأها المستخدم إلى <code dir="ltr">~/.hermes/skills/openclaw-imports/</code>.</li>
+  <li><strong>الأوامر المسموح بها:</strong> أنماط الأوامر المعتمدة.</li>
+  <li><strong>إعدادات المراسلة:</strong> إعدادات المنصّات والمستخدمون المسموح لهم ودليل العمل.</li>
+  <li><strong>مفاتيح API:</strong> المفاتيح المسموح باستيرادها لخدمات مثل Telegram وOpenRouter وOpenAI وAnthropic وElevenLabs، فقط عند استخدام <code dir="ltr">--migrate-secrets</code>.</li>
+  <li><strong>ملفات تحويل النص إلى كلام:</strong> ملفات الصوت الموجودة في مساحة العمل.</li>
+  <li><strong>تعليمات مساحة العمل:</strong> ملف <code dir="ltr">AGENTS.md</code> عند استخدام <code dir="ltr">--workspace-target</code>.</li>
+</ul>
 
 ما زال الأمر القديم <code dir="ltr">hermes claw migrate</code> يعمل. راجع [دليل الانتقال من OpenClaw](https://hermesagent.com/docs/guides/migrate-from-openclaw) و[دليل الاستيراد من وكلاء آخرين](https://hermesagent.com/docs/user-guide/import-from-other-agents).
 
@@ -279,11 +285,13 @@ hermes import-agent claude-code
 
 ## المجتمع
 
-- 💬 [Discord](https://discord.gg/NousResearch)
-- 📚 [مستودع المهارات](https://agentskills.io)
-- 🐛 [بلاغات المشكلات](https://github.com/NousResearch/hermes-agent/issues)
-- 🔌 [computer-use-linux](https://github.com/avifenesh/computer-use-linux): خادم MCP للتحكّم في سطح مكتب Linux من هيرمس أو من مضيفات MCP أخرى. يدعم أشجار إمكانية الوصول عبر AT-SPI، والإدخال على Wayland وX11، ولقطات الشاشة، واستهداف النوافذ عبر مدير العرض.
-- 🔌 [HermesClaw](https://github.com/AaronWong1999/hermesclaw): جسر طوّره المجتمع لتشغيل Hermes Agent وOpenClaw على حساب WeChat نفسه.
+<ul dir="rtl">
+  <li>💬 <a href="https://discord.gg/NousResearch" dir="ltr">Discord</a></li>
+  <li>📚 <a href="https://agentskills.io">مستودع المهارات</a></li>
+  <li>🐛 <a href="https://github.com/NousResearch/hermes-agent/issues">بلاغات المشكلات</a></li>
+  <li>🔌 <a href="https://github.com/avifenesh/computer-use-linux" dir="ltr">computer-use-linux</a>: خادم MCP للتحكّم في سطح مكتب Linux من هيرمس أو من مضيفات MCP أخرى. يدعم أشجار إمكانية الوصول عبر AT-SPI، والإدخال على Wayland وX11، ولقطات الشاشة، واستهداف النوافذ عبر مدير العرض.</li>
+  <li>🔌 <a href="https://github.com/AaronWong1999/hermesclaw" dir="ltr">HermesClaw</a>: جسر طوّره المجتمع لتشغيل Hermes Agent وOpenClaw على حساب WeChat نفسه.</li>
+</ul>
 
 ---
 

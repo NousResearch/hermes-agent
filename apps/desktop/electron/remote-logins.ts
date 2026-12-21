@@ -83,9 +83,9 @@ export class RemoteLogins {
     if (cloud || tokens) {
       deps.clear(key, cloud ? undefined : nativeLoginKey(tokens))
     }
-    if (cloud || (slot && !tokens)) {
-      await deps.clearCookies(key)
-    } else if (fallback && await deps.clearCookies(key)) {
+    const clearCookie = cloud || (slot && !tokens) || fallback
+    const cookiePending = clearCookie && !await deps.clearCookies(key)
+    if (fallback && !cookiePending) {
       slot.usedCookie = false
     }
     const status = (cookies: boolean) => {
@@ -95,7 +95,7 @@ export class RemoteLogins {
       const replaced = remaining && !cloud && (switched || Boolean(saved && nativeLoginKey(saved) !== nativeLoginKey(tokens)))
       const connected = replaced ? this.slots.has(key) && this.connected(key, cookies) : remaining
       if (slot && !cloud) {
-        slot.retryCleanup = connected && !replaced
+        slot.retryCleanup = !replaced && (connected || !!cookiePending)
       }
       return { connected, replaced }
     }

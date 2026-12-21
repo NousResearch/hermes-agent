@@ -10,6 +10,14 @@ const home = mkdtempSync(join(tmpdir(), 'window-config-'))
 type Handler = (event: unknown, input?: unknown) => Promise<{ remoteOauthConnected: boolean }>
 const handlers = new Map<string, Handler>()
 const load = vi.fn()
+let ready = false
+const jar = {
+  cookies: { get: vi.fn(), remove: vi.fn() },
+  setPermissionRequestHandler: vi.fn(),
+  setPermissionCheckHandler: vi.fn(),
+  webRequest: new Proxy({}, { get: () => vi.fn() }),
+  flushStorageData: vi.fn()
+}
 
 // Register the actual IPC handlers without opening windows, starting a backend or watching files.
 vi.mock('./gateway-connections-store', async importOriginal => {
@@ -38,7 +46,7 @@ vi.mock('electron', () => ({
     commandLine: { appendSwitch: vi.fn(), hasSwitch: () => false },
     disableHardwareAcceleration: vi.fn(),
     requestSingleInstanceLock: () => true,
-    isReady: () => false,
+    isReady: () => ready,
     whenReady: () => new Promise(() => {}),
     setAsDefaultProtocolClient: vi.fn(),
     isDefaultProtocolClient: () => true,
@@ -49,7 +57,7 @@ vi.mock('electron', () => ({
   Menu: { setApplicationMenu: vi.fn() },
   protocol: { registerSchemesAsPrivileged: vi.fn() },
   safeStorage: { isEncryptionAvailable: () => false },
-  session: { fromPartition: () => null },
+  session: { fromPartition: () => jar },
   BrowserWindow: {},
   globalShortcut: {},
   powerSaveBlocker: {},
@@ -93,4 +101,24 @@ it.each(['save', 'apply'])('%s reports the same window login as Get after a shar
     remoteAuthMode: 'oauth'
   })
   expect(saved.remoteOauthConnected).toBe(false)
+})
+
+it('offers retry when the cookie jar recovers after sign-out', async () => {
+  const event = { sender: { send: vi.fn() } }
+  const get = () => handlers.get('hermes:connection-config:get')!(event)
+  const logout = () => handlers.get('hermes:connection-config:oauth-logout')!(event, remoteUrl)
+  const cookie = { name: 'hermes_session_at', value: 'fixture', domain: 'config.example', path: '/', secure: true }
+  ready = true
+  load.mockReturnValue(null)
+  jar.cookies.get.mockResolvedValue([cookie])
+  jar.cookies.remove.mockImplementation(async () => { jar.cookies.get.mockResolvedValue([]) })
+  expect((await get()).remoteOauthConnected).toBe(true)
+  jar.cookies.get.mockRejectedValue(new Error('unavailable'))
+  await logout()
+  expect(jar.cookies.remove).not.toHaveBeenCalled()
+  jar.cookies.get.mockResolvedValue([cookie])
+  expect((await get()).remoteOauthConnected).toBe(true)
+  await logout()
+  expect(jar.cookies.remove).toHaveBeenCalledOnce()
+  expect((await get()).remoteOauthConnected).toBe(false)
 })

@@ -68,6 +68,54 @@ it('reopens Settings for cookie cleanup without adopting a replacement', async (
   expect(logins.connected(url, true)).toBe(false)
 })
 
+it('retries fallback cleanup after the cookie jar becomes readable', async () => {
+  const { logins, deps } = setup()
+  await logins.mint(url, async mark => {
+    mark()
+    return 'cookie'
+  })
+  await logins.mint(url, async () => 'native')
+  deps.clearCookies.mockResolvedValueOnce(false)
+  await logins.logout(url, deps)
+  expect(logins.connected(url, false)).toBe(false)
+  expect(logins.connected(url, true)).toBe(true)
+  expect(() => logins.dial(url, 'late')).toThrow()
+  await logins.logout(url, deps)
+  expect(deps.clearCookies).toHaveBeenCalledTimes(2)
+  expect(logins.connected(url, true)).toBe(false)
+})
+
+it('does not offer native cleanup for an unused cookie after the record disappears', async () => {
+  const { logins, deps } = setup()
+  logins.capture(url)
+  deps.clear.mockImplementationOnce(() => {})
+  deps.liveCookies.mockResolvedValue(true)
+  await logins.logout(url, deps)
+  expect(logins.connected(url, true)).toBe(true)
+  deps.load.mockReturnValue(null)
+  expect(logins.connected(url, true)).toBe(false)
+})
+
+it('reports a new cookie login selected while native confirmation is pending', async () => {
+  const { logins, deps } = setup()
+  logins.capture(url)
+  deps.liveCookies.mockResolvedValue(true)
+  const pending = logins.logout(url, deps)
+  logins.signIn(url, null)
+  await expect(pending).resolves.toMatchObject({ connected: true, replaced: true })
+  expect(deps.clearCookies).not.toHaveBeenCalled()
+})
+
+it('counts a live Cloud cookie even with captured native tokens', async () => {
+  const { logins, deps } = setup()
+  logins.capture(url)
+  deps.cloud = () => true
+  deps.liveCookies.mockResolvedValue(true)
+  await expect(logins.logout(url, deps)).resolves.toMatchObject({ connected: true, replaced: false })
+  expect(deps.clearCookies).toHaveBeenCalledOnce()
+  expect(deps.post).not.toHaveBeenCalled()
+})
+
 it('ignores an unused cookie after confirmed native sign-out', async () => {
   const { logins, deps } = setup()
   logins.dial(url, 'native')

@@ -252,8 +252,9 @@ failed no step (the runner was lost), failed a setup step (`Set up job`,
 checkout, `setup-pm`), or logged a network error in its first failed step
 (`Failed to connect`, `Operation timed out`, `content-length mismatch`, ...).
 A warning from a passing step doesn't count. GitHub reports step times to the
-second, so the sequencer ignores the second shared with a preceding step. If
-another step starts in the failed step's last second, the sequencer counts
+second, so the sequencer ignores network errors in the second shared with a
+preceding step, though an `##[error]` there still counts as an earlier error.
+If another step starts in the failed step's last second, the sequencer counts
 lines through the first `##[error]` only if it appears in that second before
 the next step's log starts. If the error appeared earlier or there's no such
 marker, it ignores the shared second.

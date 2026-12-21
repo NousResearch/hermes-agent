@@ -346,7 +346,11 @@ function failedTurnRetryField(
   // earlier visible prompt would rewind a different turn.
   const sourceUser = messages.slice(0, index).findLast(candidate => candidate.role === 'user')
 
-  if (!sourceUser || sourceUser.display_kind === 'hidden') {
+  // A notice-started turn (a delivered result) has no prompt of the user's to resend.
+  const noticePrompt =
+    sourceUser?.display_kind !== CONTENT_REFUSED_DISPLAY_KIND && isMachineNotice(sourceUser?.display_kind)
+
+  if (!sourceUser || sourceUser.display_kind === 'hidden' || noticePrompt) {
     return {}
   }
 
@@ -585,16 +589,13 @@ function timelineDisplayContent(message: SessionMessage, content: string): strin
 // The collapsible result under a background notice: the producer's envelope parsed out,
 // or an internal notification's result without the text addressed to the model.
 function asyncResultField(message: SessionMessage, content: unknown): Pick<ChatMessage, 'asyncResult'> {
-  const raw = displayContentForMessage(message.role, message.content || content)
-
   if (message.display_kind === 'internal_notification') {
-    const body = internalNotificationNotice(raw).body
-
-    return body ? { asyncResult: body } : {}
+    // The same text the title is parsed from; an empty body still marks the turn a notice started.
+    return { asyncResult: internalNotificationNotice(displayContentForMessage(message.role, content)).body }
   }
 
   return message.display_kind === 'async_delegation_complete' || message.display_kind === 'process_complete'
-    ? { asyncResult: asyncResultBody(raw) }
+    ? { asyncResult: asyncResultBody(displayContentForMessage(message.role, message.content || content)) }
     : {}
 }
 

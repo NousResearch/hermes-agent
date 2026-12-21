@@ -8,6 +8,16 @@ approval:
   prompt_smart_deny: "      Choix [o/R] : "
   smart_deny_once_inputs: "o,once,fois"
   smart_deny_deny_inputs: "d,deny,r,refuser"
+  why:
+    manual: "Demandé parce que les approbations sont en mode Manuel et qu'aucune approbation enregistrée pour cette conversation ou ce profil ne couvre cela. Une approbation de session ne couvre que la conversation où elle a été donnée."
+    smart_escalated: "Demandé parce que la revue intelligente n'a pas pu l'approuver seule et qu'aucune approbation enregistrée pour cette conversation ou ce profil ne la couvre. Une approbation de session ne couvre que la conversation où elle a été donnée."
+    smart_denied: "Demandé parce que la revue intelligente l'a jugé risqué ; seule une réponse ponctuelle est proposée."
+    one_run: "Demandé parce que ce type de commande est approuvé une exécution à la fois ; les approbations enregistrées ne la couvrent jamais."
+    partial: "Une approbation enregistrée couvre déjà {covered}, mais pas {pending}."
+    near_rule: "La règle enregistrée `{rule}` de ce profil ne correspond pas exactement à cette commande."
+    chained: "La règle enregistrée `{rule}` de ce profil ne peut pas correspondre : les règles de commande enregistrées ne s'appliquent jamais aux commandes reliées par des opérateurs shell."
+    scope_session: "approbation de session, ce chat uniquement"
+    scope_permanent: "approbation Toujours, ce profil"
   timeout: "      ⏱ Aucune réponse en {waited} — la commande n'a pas été exécutée. Redemandez pour réessayer, ou augmentez la limite : hermes config set approvals.timeout {suggested}"
   allowed_once: "      ✓ Autorisé une fois"
   allowed_session: "      ✓ Autorisé pour cette session"
@@ -29,6 +39,7 @@ approval:
     notify_failed: "La demande d'approbation n'a pas pu être transmise — la {noun} n'a pas été exécutée."
     cancelled: "La demande d'approbation a été retirée ou ne vous est jamais parvenue — la {noun} n'a pas été exécutée."
     blocked: "Cette {noun} n'est pas autorisée dans une session sans supervision — elle n'a pas été exécutée."
+    preapproved: "Ce chat n’exécute que les actions préapprouvées — {noun} a été ignoré."
     default: "Cette {noun} n'a pas été exécutée."
   noun:
     command: "commande"
@@ -2754,6 +2765,7 @@ cli:
     failed: "Échec de l'orientation : {error}"
     queued: "⏩ Consigne mise en file — transmise après le prochain appel d'outil : {preview}"
     rejected_empty: "Consigne refusée (contenu vide)."
+    unconfirmed: "La livraison de la correction n'a pas pu être confirmée ; elle n'a pas été renvoyée pour éviter les doublons. Appuyez sur Flèche haut pour rappeler votre texte si besoin."
     no_agent_queued: "Aucun agent en cours ; mis en file pour le prochain tour : {preview}"
   title:
     session_id: "ID de session : {session_id}"

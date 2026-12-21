@@ -503,6 +503,7 @@ export const arSettings = {
     },
     fieldLabels: {
       'voice.voiceChatMode': 'نوع المكالمة',
+      'voice.gptLive.model': 'نموذج GPT-Live',
       'voice.gptLive.voice': 'صوت GPT-Live',
       'voice.gptLive.instructions': 'شخصية GPT-Live',
       'voice.clientDirect': 'الاتصال بمزوّدي الصوت مباشرة',
@@ -634,6 +635,8 @@ export const arSettings = {
       'tts.xai.speed': 'سرعة التشغيل. 0.7 = أبطأ، 1.0 = عادية، 1.5 = أسرع.',
       'voice.gptLive.instructions':
         'جمل إضافية لشخصية الصوت المباشر (النبرة والسرعة واللغة). يحتفظ Hermes بموجّه النظام الخاص به.',
+      'voice.gptLive.model':
+        'نموذج الصوت المباشر من OpenAI. اتركه فارغًا لاستخدام gpt-live-1.2 مع أرصدة Nous وgpt-live-1.1 مع مفتاح OpenAI API؛ يستخدم تسجيل الدخول عبر ChatGPT نموذجه الخاص دائمًا. gpt-live-1 متوقف.',
       'voice.gptLive.voice': 'الصوت المستخدم في وضع GPT-Live. تُقبل معرّفات الأصوات المخصصة.',
       'voice.voiceChatMode':
         'يختار «تلقائي» أول صوت مباشر أدناه يمكنه البدء (GPT-Live ثم Grok Voice ثم Gemini Live)، وإلا فالوضع المتسلسل. يحوّل الوضع المتسلسل كلامك إلى نص لـ Hermes ثم يقرأ الرد بصوت عالٍ عبر المزوّدين أدناه. تتحدث GPT-Live وGrok Voice وGemini Live عبر نموذج صوت مباشر واحد يسلّم المهام الفعلية إلى Hermes. يعمل GPT-Live بتسجيل دخول ChatGPT أو بمفتاح OpenAI API (0.05 دولار للدقيقة لطبقة الصوت)، وGrok Voice بتسجيل دخول SuperGrok / X Premium+ أو بمفتاح xAI API، وGemini Live بمفتاح Gemini API؛ وتحدد الحسابات أدناه ما يستخدمه كل منها. لا يُستخدم ElevenLabs Realtime إلا إذا اخترته: يعمل بمفتاح ElevenLabs API ورصيد خطتك (0.08 دولار للدقيقة إضافةً إلى رموز النموذج).',
@@ -812,6 +815,7 @@ export const arSettings = {
       clear: 'مسح'
     },
     gateway: {
+      sshRetryPaused: (seconds: number) => `أُوقفت إعادة المحاولة مؤقتًا لمدة ${seconds} ث.`,
       loading: 'جار تحميل إعدادات البوابة...',
       unavailableTitle: 'إعدادات البوابة غير متاحة',
       unavailableDesc: 'جسر IPC في سطح المكتب لا يوفّر إعدادات البوابة.',

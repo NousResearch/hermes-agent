@@ -1,6 +1,7 @@
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
-import type { ApprovalRunsOnCopy } from '@/i18n/types_approval'
+import type { ApprovalBoundaryCopy, ApprovalRunsOnCopy } from '@/i18n/types_approval'
+import type { ApprovalBoundary, ApprovalFactSource } from '@/store/prompts'
 
 // The backend name (`ApprovalRequestParams.runs_on`) → the line's wording. `local` is the agent's
 // own machine and draws nothing, as before; a name not listed here is a plugin backend.
@@ -34,16 +35,61 @@ export function approvalRunsOnLine(runsOn: string | undefined, copy: ApprovalRun
   return { device, hint: device ? copy.deviceHint : copy.agentHint, label }
 }
 
+export interface ApprovalBoundaryFact {
+  key: 'host' | 'availability' | 'files' | 'network'
+  label: string
+  source?: ApprovalFactSource
+  value: string
+}
+
+/** A listed scope's Files value: the paths (and how many more), none for an explicitly empty
+ *  list, and not reported when the list was missing or unreadable. */
+function listedFiles({ moreCount, paths }: ApprovalBoundary['mounts'], copy: ApprovalBoundaryCopy): string {
+  if (!paths) {
+    return copy.files.unknown
+  }
+
+  if (!paths.length) {
+    return copy.filesNone
+  }
+
+  return moreCount ? `${paths.join(', ')}, ${copy.filesMore(moreCount)}` : paths.join(', ')
+}
+
+/** The boundary facts as the card lists them, each with how the backend knows it. */
+export function approvalBoundaryFacts(boundary: ApprovalBoundary, copy: ApprovalBoundaryCopy): ApprovalBoundaryFact[] {
+  const { mounts, network } = boundary
+
+  const files = mounts.scope === 'listed' ? listedFiles(mounts, copy) : copy.files[mounts.scope]
+
+  return [
+    { key: 'host', label: copy.hostLabel, value: boundary.host === 'device' ? copy.device : copy.toolHost },
+    {
+      key: 'availability',
+      label: copy.availabilityLabel,
+      value: copy.availability[boundary.availability]
+    },
+    {
+      key: 'files',
+      label: copy.filesLabel,
+      source: mounts.source,
+      value: mounts.hostAccess ? `${files} · ${copy.hostAccess}` : files
+    },
+    { key: 'network', label: copy.networkLabel, source: network.source, value: copy.network[network.policy] }
+  ]
+}
+
 /** The command card's "where it runs" line: the user's computer is never drawn like the agent's machine. */
-export function ApprovalRunsOn({ runsOn }: { runsOn?: string }) {
+export function ApprovalRunsOn({ boundary, runsOn }: { boundary?: ApprovalBoundary; runsOn?: string }) {
   const { t } = useI18n()
   const line = approvalRunsOnLine(runsOn, t.assistant.approval.runsOn)
+  const copy = t.assistant.approval.boundary
 
   if (!line) {
     return null
   }
 
-  return (
+  const lineEl = (
     <p
       className="m-0 flex min-w-0 items-start gap-1.5 px-2.5 pt-1.5 text-xs leading-relaxed"
       data-runs-on={runsOn}
@@ -64,5 +110,47 @@ export function ApprovalRunsOn({ runsOn }: { runsOn?: string }) {
         </span>
       </span>
     </p>
+  )
+
+  if (!boundary) {
+    return lineEl
+  }
+
+  const unavailable = boundary.availability === 'unavailable'
+
+  return (
+    <>
+      {lineEl}
+      {unavailable && (
+        <p
+          className="m-0 mx-2.5 mt-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1 text-xs font-semibold text-destructive"
+          data-slot="tool-approval-unavailable"
+          role="alert"
+        >
+          {copy.unavailableNotice}
+        </p>
+      )}
+      <dl
+        className="m-0 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 px-2.5 pt-1 text-[0.6875rem] leading-relaxed"
+        data-availability={boundary.availability}
+        data-host={boundary.host}
+        data-slot="tool-approval-boundary"
+      >
+        {approvalBoundaryFacts(boundary, copy).map(fact => (
+          <div className="contents" data-fact={fact.key} key={fact.key}>
+            <dt className="text-(--ui-text-tertiary)">{fact.label}</dt>
+            <dd className="m-0 min-w-0 break-words text-(--ui-text-primary)">
+              {fact.value}
+              {fact.source && (
+                <span className="text-(--ui-text-tertiary)" data-source={fact.source}>
+                  {' · '}
+                  {copy.source[fact.source]}
+                </span>
+              )}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </>
   )
 }

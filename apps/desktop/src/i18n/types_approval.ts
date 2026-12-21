@@ -34,10 +34,32 @@ export interface ApprovalCopy {
     alwaysTitle: string
     alwaysDescription: string
   }
+  /** A connector call's effect on its card (`ApprovalRequest.effect`). */
+  effect: ApprovalEffectCopy
   /** The tool row badge for a call that ran on the user's computer, and the first-use card. */
   device: UserDeviceBadgeCopy
   /** On a command card: the machine the command will run on (`runs_on`). */
   runsOn: ApprovalRunsOnCopy
+  boundary: ApprovalBoundaryCopy
+}
+
+/** The facts under the runs-on line (approval/boundary.py), each labelled by how Hermes knows it. */
+export interface ApprovalBoundaryCopy {
+  hostLabel: string
+  toolHost: string
+  device: string
+  availabilityLabel: string
+  availability: Record<'verified' | 'configured' | 'unavailable' | 'unknown', string>
+  unavailableNotice: string
+  filesLabel: string
+  files: Record<'host' | 'device' | 'unknown', string>
+  filesNone: string
+  /** The listed mounts past the ones the card draws. */
+  filesMore: (count: number) => string
+  hostAccess: string
+  networkLabel: string
+  network: Record<'unrestricted' | 'on' | 'off' | 'unknown', string>
+  source: Record<'verified' | 'configured' | 'unknown', string>
 }
 
 export interface ApprovalRunsOnCopy {
@@ -63,4 +85,18 @@ export interface UserDeviceBadgeCopy {
   allow: string
   deny: string
   askFailed: string
+}
+
+export interface ApprovalEffectCopy {
+  sendsTo: string
+  draftFor: string
+  draftNotSent: string
+  deletesIn: string
+  actsAs: string
+  accountUnknown: string
+  undoable: string
+  notUndoable: string
+  recipientsUnread: string
+  undoUnknown: string
+  unread: string
 }

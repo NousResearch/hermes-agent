@@ -938,7 +938,8 @@ async function enrichPreviewTarget(target: PreviewTarget | null, scope?: Desktop
 export async function normalizeOrLocalPreviewTarget(
   rawTarget: string,
   cwd?: string | null,
-  scope?: DesktopFsSessionScope
+  scope?: DesktopFsSessionScope,
+  options?: { includeLocalDirectory?: boolean }
 ): Promise<PreviewTarget | null> {
   try {
     const normalized = await window.hermesDesktop?.normalizePreviewTarget?.(rawTarget, cwd || undefined)
@@ -950,6 +951,10 @@ export async function normalizeOrLocalPreviewTarget(
       // that cannot be previewed. A remote backend's paths (the window's, or
       // `scope`'s owner's) are not on this machine, so they keep the fabricated
       // fallback the gateway read resolves later.
+      if (options?.includeLocalDirectory && normalized.previewKind === 'directory' && desktopFsReadsThisMachine(scope)) {
+        return normalized
+      }
+
       if (normalized.previewKind === 'directory' || normalized.previewKind === 'missing') {
         return desktopFsReadsThisMachine(scope) ? null : enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope)
       }

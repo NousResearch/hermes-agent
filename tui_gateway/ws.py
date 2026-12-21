@@ -461,6 +461,8 @@ def _authority_connection(ws: Any, transport: WSTransport, auth_identity: dict |
         getattr(getattr(ws, 'app', None), 'state', None), 'session_authority', None)
     if authority is None:
         return None
+    from tui_gateway.methods_provider_auth import register_session_authority
+    register_session_authority(authority)
     from gateway.session_controls import AuthorityConnection
     return AuthorityConnection(authority, transport, auth_identity or {}, operator=operator)
 
@@ -992,6 +994,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             "skin": skin_payload, "skin_etag": transport.skin_etag, "change_events": True, "heartbeat": True,
             "replay_epoch": replay_epoch(), "resumed_handshake": transport.has_session_authority,
             **({"session_authority": True, "reply_surface": True} if authority_connection is not None else {}),
+            **({"observe_computer": True} if getattr(authority_connection, "native_owner", False) is True else {}),
         }
         if transport.host_scoped:
             # ``skin`` is the socket's own scope home: the launch home, or a Webapp ticket's profile.

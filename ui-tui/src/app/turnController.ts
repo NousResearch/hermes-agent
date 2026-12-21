@@ -322,13 +322,18 @@ class TurnController {
     this.applyNotice(notice)
   }
 
-  // Drop all notice state — pending + timer + visible (R3-H5). Called by
-  // reset()/fullReset() so a session A notice can't bleed into session B.
+  // Drop session-scoped notice state — pending + timer + visible (R3-H5). Called by
+  // reset()/fullReset() so a session A notice can't bleed into session B, while preserving
+  // account-wide OAuth health notices (`provider.auth.*`) across chat resets and startup.
   private clearNoticeState() {
-    this.pendingNotice = null
-    this.clearNoticeTimer()
+    if (!this.pendingNotice?.key?.startsWith('provider.auth.')) {
+      this.pendingNotice = null
+    }
 
-    if (getUiState().notice) {
+    const current = getUiState().notice
+
+    if (current && !current.key?.startsWith('provider.auth.')) {
+      this.clearNoticeTimer()
       patchUiState({ notice: null })
     }
   }

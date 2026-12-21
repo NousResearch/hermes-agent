@@ -373,6 +373,18 @@ def get_cache_directory_mounts(container_base: str = "/root/.hermes") -> list[di
     return [_mount(h, c) for h, c in _cache_dir_roots(container_base, create_missing=True)]
 
 
+def readonly_mount_targets(container_base: str = "/root/.hermes", *, include_caches: bool) -> list[str]:
+    """Container paths the credential-file, skills and (with *include_caches*) cache mounts bind, in
+    that order, read without their host-side work (no sanitized skills copy, no cache-dir creation):
+    what an approval card can disclose about a Docker sandbox without naming host paths."""
+    targets = [m["container_path"] for m in get_credential_file_mounts()]
+    targets += [cp for _, cp in _skill_dir_roots(container_base)]
+    if include_caches:  # the backend creates a missing cache dir, so every one is bound
+        base = container_base.rstrip("/")
+        targets += [f"{base}/{new_subpath}" for new_subpath, _ in _CACHE_DIRS]
+    return targets
+
+
 def _remap_cache_path(path: str, container_base: str, src: str, dst: str, join: Callable[[str, Path], str]) -> Optional[str]:
     """Translate *path* from the *src* side of a cache mount to its *dst* side; None if unmounted."""
     for mount in get_cache_directory_mounts(container_base=container_base):

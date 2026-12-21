@@ -76,7 +76,8 @@ def serve(tmp_path):
 
 
 @pytest.mark.parametrize("auth, required, refusal", [
-    ({"headers": {"Authorization": "Bearer ${MCP_NOTES_API_KEY}"}}, "Bearer static-token", "not OAuth"),
+    # Literal static header (no rotatable ${VAR} ref) hits mcp_oauth.start()'s "not OAuth" guard.
+    ({"headers": {"Authorization": "Bearer static-token"}}, "Bearer static-token", "not OAuth"),
     # The probe starts an OAuth flow, and this server offers no authorization server to run it on.
     ({}, "", "Registration failed"),
 ], ids=["static-header", "no-auth"])

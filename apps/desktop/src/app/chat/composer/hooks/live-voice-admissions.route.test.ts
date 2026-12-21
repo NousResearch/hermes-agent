@@ -69,6 +69,8 @@ interface RouteCase {
   refused?: boolean
   /** A first cancel fails, the call hangs up and the chat's owner reads differently; then Retry. */
   hangUpRetry?: boolean
+  /** The chat's owner as it reads after the ack, before the send resolves (journal retirement). */
+  afterAck?: SessionOwnerScope
   expected: { owner: unknown; session: string }[]
 }
 
@@ -82,6 +84,10 @@ it.each<[string, RouteCase]>([
   ['fresh draft', { acked: 's-new', after: connB, before: undefined, chat: null, expected: onB('s-new') }],
   ['unknown -> exact', { acked: 's-tile', after: connB, before: undefined, chat: 's-tile', expected: onB('s-tile') }],
   ['bare profile -> exact', { acked: 's-tile', after: connB, before: 'work', chat: 's-tile', expected: onB('s-tile') }],
+  [
+    'owner changes between the ack and the send resolving',
+    { acked: 's-tile', after: connB, afterAck: connA, before: connB, chat: 's-tile', expected: onB('s-tile') }
+  ],
   ['no gateway', { acked: 's-tile', after: connB, before: connB, chat: 's-tile', expected: [], gateway: false }],
   ['refused', { acked: 's-tile', after: connB, before: connB, chat: 's-tile', expected: [], refused: true }],
   [
@@ -111,6 +117,11 @@ it.each<[string, RouteCase]>([
       // The submit learns the session's exact owner before it is acked.
       owner.now = routeCase.after
       observers.forEach(observer => observer('adm-1', 'queued', submissionId, routeCase.acked))
+
+      if (routeCase.afterAck !== undefined) {
+        owner.now = routeCase.afterAck
+        await Promise.resolve()
+      }
 
       return !routeCase.refused
     })

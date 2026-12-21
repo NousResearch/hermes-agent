@@ -162,34 +162,36 @@ export function watchTurnStarts(sessionId: string, starts: TurnStart[]): () => v
 
 /** Send under a fresh `submission_id` and resolve the owner admission it got (the ack names the
  *  submission it was sent under and the session it went to); `false` when the send was refused. The
- *  route is resolved once acked, by the resolver the submit path used (knownOwnerForSession): an
- *  exact route learned during the submit wins over whatever was known before it. */
+ *  route is resolved at the ack, by the resolver the submit path used (knownOwnerForSession): an
+ *  exact route learned during the submit wins over whatever was known before it, and nothing that
+ *  happens after the ack moves it. */
 export async function sendForAdmission(
   send: (submissionId: string) => Promise<boolean | void>,
   sessionAtSend?: null | string
 ): Promise<LiveAdmission> {
   const submissionId = randomUuid()
   let admissionId: null | string = null
-  let ackedSession: string | undefined
+  let route: AdmissionRoute | undefined
 
+  // Resolved at the ack itself: what the submit does after it (journal retirement) may move the
+  // chat's owner, and the admission stays where it was acked.
   const stop = observeCanonicalAdmissions((admission, _status, submission, session) => {
+    const sessionId = session ?? sessionAtSend
+
     if (submission === submissionId) {
       admissionId = admission
-      ackedSession = session
+      route = sessionId ? { owner: knownOwnerForSession(sessionId), sessionId } : undefined
     }
   })
 
   const accepted = await send(submissionId).finally(stop)
 
+  // A send that ends refused keeps nothing it saw.
   if (accepted !== true) {
     return false
   }
 
-  const sessionId = ackedSession ?? sessionAtSend ?? null
-
-  return admissionId && sessionId
-    ? { admissionId, route: { owner: knownOwnerForSession(sessionId), sessionId } }
-    : { admissionId }
+  return admissionId && route ? { admissionId, route } : { admissionId }
 }
 
 /** A live call's owner-admission plumbing for chat `sessionId`: each request's send (`send`), the

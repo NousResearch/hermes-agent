@@ -150,27 +150,33 @@ def test_hot_swap_refreshes_session_authority_tuple_cache_entries(tmp_path: Path
     agent_b._try_refresh_codex_client_credentials.assert_not_called()
 
 
-def _make_fake_jwt(sub: str, exp: int) -> str:
+def _make_fake_jwt(sub: str, exp: int, *, chatgpt_account_id: str | None = None) -> str:
     import base64
     import json
 
     def _b64(obj: dict) -> str:
         return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
 
-    return f"{_b64({'alg': 'none'})}.{_b64({'sub': sub, 'exp': exp})}.sig"
+    claims: dict = {"sub": sub, "exp": exp}
+    if chatgpt_account_id is not None:
+        claims["https://api.openai.com/auth"] = {
+            "chatgpt_account_id": chatgpt_account_id,
+            "chatgpt_user_id": sub,
+        }
+    return f"{_b64({'alg': 'none'})}.{_b64(claims)}.sig"
 
 
 def test_real_codex_and_nous_refreshers_adopt_same_account_and_refuse_cross_account():
-    """Greptile R5 Issues 1 & 2: real Codex & Nous refreshers adopt same-account tokens and refuse swaps."""
+    """Greptile R5/R6: real Codex & Nous refreshers adopt same workspace/account and refuse swaps."""
     import threading
     import time
     from agent.client_lifecycle import ClientLifecycleMixin
     from gateway.session_provider_auth import refresh_single_agent_credentials
 
     future = int(time.time()) + 3600
-    codex_old = _make_fake_jwt("acct-A", future)
-    codex_same_new = _make_fake_jwt("acct-A", future + 100)
-    codex_other = _make_fake_jwt("acct-B", future + 100)
+    codex_old = _make_fake_jwt("user-A", future, chatgpt_account_id="ws-personal")
+    codex_same_ws_new = _make_fake_jwt("user-A", future + 100, chatgpt_account_id="ws-personal")
+    codex_other_ws = _make_fake_jwt("user-A", future + 100, chatgpt_account_id="ws-team")
 
     class _FakeAgent(ClientLifecycleMixin):
         def __init__(self, provider: str, api_mode: str, api_key: str):
@@ -188,11 +194,11 @@ def test_real_codex_and_nous_refreshers_adopt_same_account_and_refuse_cross_acco
             self.adopted.append((api_key, reason))
             return True
 
-    # Codex: same-account rotation adopts; different account refuses.
+    # Codex: same user but DIFFERENT workspace (chatgpt_account_id) refuses swap; same workspace adopts.
     codex_agent = _FakeAgent("openai-codex", "codex_responses", codex_old)
     with patch(
         "hermes_cli.auth.resolve_codex_runtime_credentials",
-        return_value={"api_key": codex_other, "base_url": "https://example.test/v1"},
+        return_value={"api_key": codex_other_ws, "base_url": "https://example.test/v1"},
     ):
         assert refresh_single_agent_credentials(
             codex_agent, "openai-codex", "_try_refresh_codex_client_credentials", {"force": False}
@@ -201,12 +207,12 @@ def test_real_codex_and_nous_refreshers_adopt_same_account_and_refuse_cross_acco
 
     with patch(
         "hermes_cli.auth.resolve_codex_runtime_credentials",
-        return_value={"api_key": codex_same_new, "base_url": "https://example.test/v1"},
+        return_value={"api_key": codex_same_ws_new, "base_url": "https://example.test/v1"},
     ):
         assert refresh_single_agent_credentials(
             codex_agent, "openai-codex", "_try_refresh_codex_client_credentials", {"force": False}
         ) is True
-    assert codex_agent.api_key == codex_same_new
+    assert codex_agent.api_key == codex_same_ws_new
 
     # Nous: different account refuses because require_account is threaded; same account adopts.
     nous_old = _make_fake_jwt("nous-A", future)

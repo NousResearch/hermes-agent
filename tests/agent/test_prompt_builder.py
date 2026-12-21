@@ -305,7 +305,7 @@ class TestBuildSkillsSystemPrompt:
         assert "Updated guide" in build_skills_system_prompt()
         assert pb._load_skills_snapshot(skill.parents[1]) is not None
 
-    @pytest.mark.parametrize("failure", ["local", "external", "enumeration"])
+    @pytest.mark.parametrize("failure", ["local", "external", "enumeration", "external_enumeration"])
     def test_incomplete_skill_scan_retries_without_file_changes(self, monkeypatch, tmp_path, failure):
         from agent import prompt_builder as pb
         from agent.skill_utils import TIER_EXTERNAL
@@ -313,7 +313,7 @@ class TestBuildSkillsSystemPrompt:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         local = tmp_path / "skills"
         local.mkdir()
-        root = tmp_path / "extra" if failure == "external" else local
+        root = tmp_path / "extra" if failure.startswith("external") else local
         guide = root / "guide"
         guide.mkdir(parents=True)
         (guide / "SKILL.md").write_text("---\ndescription: Valid guide\n---\n", encoding="utf-8")
@@ -326,7 +326,7 @@ class TestBuildSkillsSystemPrompt:
             assert "Valid guide" in build()
             pb.clear_skills_system_prompt_cache()
         before = pb._build_skills_manifest(root)
-        target = pb.iter_skill_index_files if failure == "enumeration" else pb._parse_skill_file
+        target = pb.iter_skill_index_files if failure.endswith("enumeration") else pb._parse_skill_file
         parked = tmp_path / "parked"
 
         def interrupt_read(frame, event, arg):
@@ -343,7 +343,7 @@ class TestBuildSkillsSystemPrompt:
         finally:
             sys.setprofile(previous)
         assert "Valid guide" not in first
-        assert ("- guide" in first) == (failure != "enumeration")
+        assert ("- guide" in first) == (not failure.endswith("enumeration"))
         assert pb._build_skills_manifest(root) == before
         assert not pb._SKILLS_PROMPT_CACHE
         assert (pb._load_skills_snapshot(local) is not None) == bool(extra)

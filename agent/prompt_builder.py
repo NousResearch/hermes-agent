@@ -1453,7 +1453,8 @@ def _build_skills_system_prompt_inner(
     # config alone served the pre-change index to every running session until restart (#92313).
     manifest = _build_skills_manifest(skills_dir)
     files = frozenset((rel, *sig) for rel, sig in manifest.items())
-    files |= {(str(d), rel, *sig) for _, d in extra_roots for rel, sig in _build_skills_manifest(d).items()}
+    extra_manifests = {d: _build_skills_manifest(d) for _, d in extra_roots}
+    files |= {(str(d), rel, *sig) for d, index in extra_manifests.items() for rel, sig in index.items()}
     cache_key = (
         str(skills_dir), tuple((t, str(d)) for t, d in extra_roots), files,
         tuple(sorted(str(t) for t in (available_tools or set()))),
@@ -1497,8 +1498,15 @@ def _build_skills_system_prompt_inner(
     for root in project_roots:
         rows += _scan_extra_root(root, iter_project_skill_files(root), TIER_PROJECT, "Error reading project skill %s: %s", failures)
     rows += [({**entry, "tier": TIER_LOCAL, "root": skills_dir}, ok) for entry, ok in candidates]
-    for tier, root in ((t, d) for t, d in extra_roots if t != TIER_PROJECT and d.exists()):
-        rows += _scan_extra_root(root, iter_skill_index_files(root, "SKILL.md"), tier, "Error reading external skill %s: %s", failures)
+    for tier, root in extra_roots:
+        if tier == TIER_PROJECT:
+            continue  # Project roots have a different discovery policy.
+        extra = _scan_extra_root(root, iter_skill_index_files(root, "SKILL.md"), tier, "Error reading external skill %s: %s", failures)
+        # A silently skipped subtree must not poison the LRU, even on a local snapshot hit.
+        expected = {Path(rel).as_posix() for rel in extra_manifests[root] if Path(rel).name == "SKILL.md"}
+        if expected != {entry["rel"] for entry, _ in extra}:
+            failures.append(root)
+        rows += extra
     resolved = resolve_skill_catalog([
         {**entry, "name": _entry_name(entry), "path": entry["root"] / entry["rel"],
          "visible": ok and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})}

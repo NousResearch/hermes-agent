@@ -465,17 +465,11 @@ fn build_full_native_registry_with_vision(
 ) -> HermesResult<ToolRegistry> {
     let mut registry = build_default_registry();
 
-    let browser_cdp_config = secrets
-        .get("HERMES_BROWSER_CDP_URL")
-        .or_else(|| secrets.get("HERMES_CDP_ENDPOINT"))
-        .map_or_else(CdpConfig::default, |endpoint| {
-            CdpConfig::new(endpoint.as_str())
-        });
     let browser_sessions = Arc::new(BrowserSessionManager::default());
     registry.register(Arc::new(BrowserTool::with_cdp_config(
         Arc::clone(&browser_sessions),
         BrowserUrlPolicy::default(),
-        browser_cdp_config,
+        resolve_cdp_config(secrets),
     )));
     registry.register(Arc::new(BrowserDialogTool::with_registry(
         Arc::clone(&browser_sessions),
@@ -484,14 +478,8 @@ fn build_full_native_registry_with_vision(
     registry.register(Arc::new(BrowserExecTool::with_tokio_runner(Arc::new(
         ExecApprovalGate::default(),
     ))));
-    let desktop_cdp_config = secrets
-        .get("HERMES_CDP_ENDPOINT")
-        .or_else(|| secrets.get("HERMES_BROWSER_CDP_URL"))
-        .map_or_else(CdpConfig::default, |endpoint| {
-            CdpConfig::new(endpoint.as_str())
-        });
     registry.register(Arc::new(ComputerUseTool::new(
-        Arc::new(LazyCdpDesktopBackend::new(desktop_cdp_config)),
+        Arc::new(LazyCdpDesktopBackend::new(resolve_cdp_config(secrets))),
         Viewport::default(),
     )));
     registry.register(Arc::new(SpeakTool::new()));
@@ -535,12 +523,53 @@ fn build_full_native_registry_with_vision(
     Ok(registry)
 }
 
+fn resolve_cdp_config(secrets: &SecretScope) -> CdpConfig {
+    secrets
+        .get("HERMES_BROWSER_CDP_URL")
+        .or_else(|| secrets.get("HERMES_CDP_ENDPOINT"))
+        .map_or_else(CdpConfig::default, |endpoint| {
+            CdpConfig::new(endpoint.as_str())
+        })
+}
+
+fn validate_custom_cloud_sandbox_api_url(env_key: &str, secrets: &SecretScope) -> HermesResult<()> {
+    let Some(raw_url) = secrets.get(env_key) else {
+        return Ok(());
+    };
+    let url = hermes_security::SsrfPolicy::validate_url(raw_url.as_str(), false).map_err(|_| {
+        HermesError::Security(format!(
+            "{env_key} must be a public HTTPS URL without userinfo or a private, loopback, or metadata destination"
+        ))
+    })?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return Err(HermesError::Security(format!(
+            "{env_key} must be a public HTTPS URL without userinfo or a private, loopback, or metadata destination"
+        )));
+    }
+    Ok(())
+}
+
 /// Construct any of the 7 supported terminal/cloud-sandbox backends.
 pub(crate) fn build_terminal_backend(
     config: &HermesConfig,
     secrets: &SecretScope,
     workspace_root: PathBuf,
 ) -> HermesResult<Arc<dyn TerminalBackend>> {
+    match config.terminal.backend {
+        TerminalBackendKind::Modal => {
+            validate_custom_cloud_sandbox_api_url("HERMES_MODAL_API_URL", secrets)?;
+        }
+        TerminalBackendKind::Daytona => {
+            validate_custom_cloud_sandbox_api_url("HERMES_DAYTONA_API_URL", secrets)?;
+        }
+        TerminalBackendKind::Vercel => {
+            validate_custom_cloud_sandbox_api_url("HERMES_VERCEL_API_URL", secrets)?;
+        }
+        TerminalBackendKind::Local
+        | TerminalBackendKind::Docker
+        | TerminalBackendKind::Ssh
+        | TerminalBackendKind::Kubernetes => {}
+    }
     match config.terminal.backend {
         TerminalBackendKind::Local
         | TerminalBackendKind::Docker
@@ -764,11 +793,12 @@ pub(crate) fn mcp_oauth_cimd_setting(secrets: &SecretScope, server_name: &str) -
         .map(|value| value.to_string())
 }
 
-fn clear_mcp_oauth_cimd_settings(secrets: &mut SecretScope) {
-    for key in secrets.keys() {
-        if key.starts_with(MCP_OAUTH_CIMD_SECRET_PREFIX) {
-            secrets.remove(&key);
-        }
+fn clear_mcp_oauth_cimd_settings<'a>(
+    secrets: &mut SecretScope,
+    server_names: impl Iterator<Item = &'a String>,
+) {
+    for name in server_names {
+        secrets.remove(&mcp_oauth_cimd_secret_key(name));
     }
 }
 
@@ -963,7 +993,7 @@ pub(crate) async fn register_mcp_tools(
 /// servers receive it only through the child environment, while HTTP/SSE
 /// servers carry it as an authorization header and never in the URL. Returns
 /// `None` after logging a warning when the server must be skipped because its
-/// configured credential is missing or blank, its stdio command or HTTP URL is
+/// configured credential is missing or unsafe, its stdio command or HTTP URL is
 /// absent, or its transport is unsupported.
 fn build_mcp_transport_client(
     name: &str,
@@ -989,7 +1019,7 @@ fn build_mcp_transport_client(
         if server.bearer_token_env.is_some() {
             tracing::warn!(
                 server = %log_server,
-                "skipping MCP server with blank configured bearer credential"
+                "skipping MCP server with blank or unsafe configured bearer credential"
             );
             return None;
         }
@@ -1032,11 +1062,18 @@ fn build_mcp_transport_client(
                 } else {
                     McpHttpClient::new(url)?
                 };
+                let scoped_secrets = mcp_http_secret_scope(
+                    name,
+                    credential
+                        .as_ref()
+                        .map(|(key, token)| (key.as_str(), token.as_str())),
+                    oauth_cimd.as_deref(),
+                )?;
                 let mut client = client
                     .with_pin_store(pins)
                     .with_allowed_tools(allowed_tools)
                     .with_sse(transport == "sse")
-                    .with_secret_scope(Arc::new(secrets.clone()));
+                    .with_secret_scope(Arc::new(scoped_secrets));
                 if let Some(cimd) = oauth_cimd.as_ref() {
                     client = client.with_cimd_client_id(cimd.as_str())?;
                 }
@@ -1138,12 +1175,29 @@ fn register_mcp_descriptor(
     }
 }
 
+fn mcp_http_secret_scope(
+    name: &str,
+    credential: Option<(&str, &str)>,
+    oauth_cimd: Option<&str>,
+) -> HermesResult<SecretScope> {
+    let mut scoped = SecretScope::in_memory();
+    if let Some((key, token)) = credential {
+        scoped.set(key, token)?;
+    }
+    if let Some(cimd) = oauth_cimd {
+        scoped.set(&mcp_oauth_cimd_secret_key(name), cimd)?;
+    }
+    Ok(scoped)
+}
+
 pub(crate) fn mcp_token_env(_name: &str, server: &hermes_core::McpServerConfig) -> Option<String> {
+    let is_stdio = server.transport.trim().eq_ignore_ascii_case("stdio");
     server
         .bearer_token_env
         .as_deref()
-        .map(|key| key.trim().to_owned())
-        .filter(|key| !key.is_empty())
+        .map(str::trim)
+        .filter(|key| hermes_core::config::is_valid_mcp_bearer_token_env(key, is_stdio))
+        .map(str::to_owned)
 }
 
 /// Resolve only the active home, without opening or creating profile state.
@@ -1262,7 +1316,7 @@ pub(crate) fn initial_tui_state(
 /// so profile-scoped secrets, credential-shaped values, and URL userinfo are
 /// stripped before the message reaches logs.
 fn redact_i18n_error(error: &HermesError, secrets: &SecretScope) -> String {
-    crate::output::redact_display_text(&error.to_string(), secrets)
+    sanitize_mcp_diagnostic(&error.to_string(), secrets)
 }
 
 /// Attach the terminal UI translation catalog, falling back to English when the
@@ -1278,12 +1332,13 @@ fn attach_tui_i18n_catalog(
         Ok(catalog) => state.with_i18n_catalog(catalog),
         Err(error) => {
             let error = redact_i18n_error(&error, secrets);
+            let language = sanitize_mcp_diagnostic(language, secrets);
             tracing::warn!(
                 %error,
-                language,
+                %language,
                 "failed to load terminal UI translation catalog"
             );
-            if normalize_language(language) == "en" {
+            if normalize_language(&language) == "en" {
                 return state;
             }
             match I18nCatalog::load_with_tui_overlay(home, bundled_locales_dir, "en") {
@@ -1401,8 +1456,11 @@ fn merge_mcp_servers_json_entries(
     secrets: Option<&mut SecretScope>,
     raw: &str,
 ) -> HermesResult<()> {
+    let empty_secrets = SecretScope::in_memory();
+    let redaction_secrets = secrets.as_deref().unwrap_or(&empty_secrets);
     let document: serde_json::Value = serde_json::from_str(raw).map_err(|error| {
-        HermesError::Validation(format!("invalid HERMES_MCP_SERVERS_JSON: {error}"))
+        let detail = sanitize_mcp_diagnostic(&error.to_string(), redaction_secrets);
+        HermesError::Validation(format!("invalid HERMES_MCP_SERVERS_JSON: {detail}"))
     })?;
     let mut entries = Vec::new();
     match document {
@@ -1438,26 +1496,54 @@ fn merge_mcp_servers_json_entries(
         }
     }
     let mut merged = config.mcp_servers.clone();
-    let mut oauth_cimd = Vec::new();
+    let mut oauth_cimd = std::collections::BTreeMap::new();
     for (name, value) in entries {
-        let (server, cimd) = parse_mcp_server(&name, value)?;
-        if let Some(cimd) = cimd {
-            oauth_cimd.push((name.clone(), cimd));
-        }
+        let (server, cimd) = parse_mcp_server(&name, value, redaction_secrets)?;
+        oauth_cimd.insert(name.clone(), cimd);
         merged.insert(name, server);
     }
-    config.mcp_servers = merged;
-    config.validate()?;
+    let mut candidate = config.clone();
+    candidate.mcp_servers = merged;
+    candidate
+        .validate()
+        .map_err(|error| redact_mcp_validation_error(error, redaction_secrets))?;
+    config.mcp_servers = candidate.mcp_servers;
     if let Some(secrets) = secrets {
-        clear_mcp_oauth_cimd_settings(secrets);
+        clear_mcp_oauth_cimd_settings(secrets, oauth_cimd.keys());
         for (name, cimd) in oauth_cimd {
-            secrets.set(&mcp_oauth_cimd_secret_key(&name), cimd)?;
+            if let Some(cimd) = cimd {
+                secrets.set(&mcp_oauth_cimd_secret_key(&name), cimd)?;
+            }
         }
     }
     Ok(())
 }
 
+fn redact_mcp_validation_error(error: HermesError, secrets: &SecretScope) -> HermesError {
+    match error {
+        HermesError::Validation(message) => {
+            HermesError::Validation(sanitize_mcp_diagnostic(&message, secrets))
+        }
+        HermesError::Config(message) => {
+            HermesError::Config(sanitize_mcp_diagnostic(&message, secrets))
+        }
+        HermesError::Serialization(message) => {
+            HermesError::Serialization(sanitize_mcp_diagnostic(&message, secrets))
+        }
+        other => other,
+    }
+}
+
 fn parse_mcp_server(
+    server_name: &str,
+    value: serde_json::Value,
+    secrets: &SecretScope,
+) -> HermesResult<(hermes_core::McpServerConfig, Option<String>)> {
+    parse_mcp_server_inner(server_name, value)
+        .map_err(|error| redact_mcp_validation_error(error, secrets))
+}
+
+fn parse_mcp_server_inner(
     server_name: &str,
     mut value: serde_json::Value,
 ) -> HermesResult<(hermes_core::McpServerConfig, Option<String>)> {
@@ -1476,6 +1562,11 @@ fn parse_mcp_server(
     ];
     let mut oauth_cimd = None;
     if let Some(fields) = value.as_object_mut() {
+        if fields.contains_key("type") && fields.contains_key("transport") {
+            return Err(HermesError::Validation(
+                "MCP server must not specify both 'type' and 'transport'".to_owned(),
+            ));
+        }
         if let Some(transport) = fields.remove("type") {
             fields.insert("transport".to_owned(), transport);
         }
@@ -1491,6 +1582,14 @@ fn parse_mcp_server(
     let server: hermes_core::McpServerConfig = serde_json::from_value(value).map_err(|error| {
         HermesError::Validation(format!("invalid MCP server definition: {error}"))
     })?;
+    if let Some(key) = server.bearer_token_env.as_deref() {
+        let is_stdio = server.transport.trim().eq_ignore_ascii_case("stdio");
+        if !hermes_core::config::is_valid_mcp_bearer_token_env(key, is_stdio) {
+            return Err(HermesError::Validation(format!(
+                "MCP server '{server_name}' has an invalid or unsafe bearer_token_env"
+            )));
+        }
+    }
     if oauth_cimd.is_some()
         && !matches!(
             server.transport.trim().to_ascii_lowercase().as_str(),
@@ -1529,9 +1628,10 @@ fn validate_session_id(id: &str) -> HermesResult<()> {
             character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
         })
     {
-        return Err(HermesError::Validation(format!(
-            "invalid session ID '{id}'; expected 1..=128 ASCII letters, digits, '-', '_', or '.'"
-        )));
+        return Err(HermesError::Validation(
+            "invalid session ID; expected 1..=128 ASCII letters, digits, '-', '_', or '.'"
+                .to_owned(),
+        ));
     }
     Ok(())
 }
@@ -1570,6 +1670,7 @@ mod tests {
     #[test]
     fn whitespace_only_mcp_token_environment_name_is_absent() {
         let mut server = hermes_core::McpServerConfig {
+            transport: "http".to_owned(),
             bearer_token_env: Some(" \t\r\n ".to_owned()),
             ..hermes_core::McpServerConfig::default()
         };
@@ -1580,6 +1681,297 @@ mod tests {
             super::mcp_token_env("server", &server),
             Some("HERMES_MCP_TOKEN".to_owned())
         );
+
+        server.transport = "stdio".to_owned();
+        assert_eq!(super::mcp_token_env("server", &server), None);
+    }
+
+    #[test]
+    fn mcp_ingestion_rejects_unsafe_credentials_and_transport_conflicts() {
+        let mut server = hermes_core::McpServerConfig {
+            transport: "https".to_owned(),
+            url: Some("https://mcp.example.invalid/mcp".to_owned()),
+            ..hermes_core::McpServerConfig::default()
+        };
+        for rejected in [
+            "OPENAI_API_KEY",
+            "AWS_SECRET_ACCESS_KEY",
+            "HERMES_MCP_SERVERS_JSON",
+            "HERMES_GATEWAY_TOKEN",
+            "MCP_TOKÉN",
+        ] {
+            server.bearer_token_env = Some(rejected.to_owned());
+            assert_eq!(super::mcp_token_env("server", &server), None);
+            assert!(
+                super::build_mcp_transport_client(
+                    "server",
+                    &server,
+                    "https",
+                    &SecretScope::in_memory(),
+                    false,
+                )
+                .is_none()
+            );
+
+            let raw = serde_json::json!({
+                "server": {
+                    "transport": "https",
+                    "url": "https://mcp.example.invalid/mcp",
+                    "bearer_token_env": rejected
+                }
+            })
+            .to_string();
+            let mut config = HermesConfig::default();
+            assert!(super::merge_mcp_servers_json(&mut config, &raw).is_err());
+            assert_eq!(config.mcp_servers.len(), 0);
+        }
+        server.transport = "stdio".to_owned();
+        server.command = Some("/bin/echo".to_owned());
+        server.bearer_token_env = Some("HERMES_MCP_TOKEN".to_owned());
+        assert_eq!(super::mcp_token_env("server", &server), None);
+
+        let mut config = HermesConfig::default();
+        let error = super::merge_mcp_servers_json(
+            &mut config,
+            r#"{"server":{"type":"http","transport":"https","url":"https://mcp.example.invalid/mcp"}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("both 'type' and 'transport'"), "{error}");
+        assert_eq!(config.mcp_servers.len(), 0);
+    }
+
+    #[test]
+    fn mcp_parse_errors_redact_profile_secrets_and_log_controls() {
+        let scoped_secret = concat!("mcp-json-", "fixture-secret");
+        let field_name = format!("{scoped_secret}\n\u{202e}");
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("MCP_APP_FIXTURE_TOKEN", scoped_secret).unwrap();
+        let mut fields = serde_json::Map::new();
+        fields.insert(
+            "transport".to_owned(),
+            serde_json::Value::String("http".to_owned()),
+        );
+        fields.insert(
+            "url".to_owned(),
+            serde_json::Value::String("https://mcp.example.invalid/mcp".to_owned()),
+        );
+        fields.insert(field_name, serde_json::Value::Bool(true));
+        let raw = serde_json::json!({"server": fields}).to_string();
+        let mut config = HermesConfig::default();
+
+        let error = super::merge_mcp_servers_json_with_oauth(&mut config, &mut secrets, &raw)
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains(scoped_secret), "{error}");
+        assert!(error.contains("[REDACTED]"), "{error}");
+        assert!(!error.chars().any(char::is_control), "{error:?}");
+        assert!(!error.chars().any(super::is_bidi_control), "{error:?}");
+        assert_eq!(config.mcp_servers.len(), 0);
+    }
+
+    #[test]
+    fn duplicate_mcp_entries_clear_cimd_without_wiping_untouched_servers() {
+        let client_id = "https://first.example.com/oauth/client-metadata.json";
+        let untouched_id = "https://untouched.example.com/oauth/client-metadata.json";
+        let duplicate_key = super::mcp_oauth_cimd_secret_key("duplicate");
+        let untouched_key = super::mcp_oauth_cimd_secret_key("yaml-only");
+        let mut config = HermesConfig::default();
+        let mut secrets = SecretScope::in_memory();
+        secrets.set(&untouched_key, untouched_id).unwrap();
+
+        let omitted = serde_json::json!([
+            {
+                "name": "duplicate",
+                "transport": "http",
+                "url": "https://mcp.example.invalid/mcp",
+                "oauth": {"client_metadata_url": client_id}
+            },
+            {
+                "name": "duplicate",
+                "transport": "http",
+                "url": "https://mcp.example.invalid/final"
+            }
+        ])
+        .to_string();
+        super::merge_mcp_servers_json_with_oauth(&mut config, &mut secrets, &omitted).unwrap();
+        assert!(secrets.get(&duplicate_key).is_none());
+        assert_eq!(
+            secrets.get(&untouched_key).map(|value| value.to_string()),
+            Some(untouched_id.to_owned())
+        );
+
+        let switched = serde_json::json!([
+            {
+                "name": "duplicate",
+                "transport": "http",
+                "url": "https://mcp.example.invalid/mcp",
+                "oauth": {"client_metadata_url": client_id}
+            },
+            {
+                "name": "duplicate",
+                "transport": "stdio",
+                "command": "/bin/echo"
+            }
+        ])
+        .to_string();
+        super::merge_mcp_servers_json_with_oauth(&mut config, &mut secrets, &switched).unwrap();
+        assert!(secrets.get(&duplicate_key).is_none());
+        assert_eq!(
+            config.mcp_servers.get("duplicate").map(|server| {
+                (
+                    server.transport.as_str(),
+                    server.command.as_deref(),
+                    server.url.as_deref(),
+                )
+            }),
+            Some(("stdio", Some("/bin/echo"), None))
+        );
+
+        let disabled = serde_json::json!([
+            {
+                "name": "duplicate",
+                "transport": "http",
+                "url": "https://mcp.example.invalid/mcp",
+                "oauth": {"client_metadata_url": client_id}
+            },
+            {
+                "name": "duplicate",
+                "transport": "http",
+                "url": "https://mcp.example.invalid/final",
+                "oauth": {"cimd": false}
+            }
+        ])
+        .to_string();
+        super::merge_mcp_servers_json_with_oauth(&mut config, &mut secrets, &disabled).unwrap();
+        assert!(secrets.get(&duplicate_key).is_none());
+        assert_eq!(
+            secrets.get(&untouched_key).map(|value| value.to_string()),
+            Some(untouched_id.to_owned())
+        );
+    }
+
+    #[test]
+    fn mcp_http_scope_contains_only_the_server_token_and_cimd() {
+        let token = concat!("mcp-scoped-", "fixture-token");
+        let cimd = "https://client.example.com/oauth/client-metadata.json";
+        let scoped = super::mcp_http_secret_scope(
+            "scoped-server",
+            Some(("MCP_SCOPED_TOKEN", token)),
+            Some(cimd),
+        )
+        .unwrap();
+        let cimd_key = super::mcp_oauth_cimd_secret_key("scoped-server");
+
+        assert_eq!(scoped.keys().len(), 2);
+        assert_eq!(
+            scoped
+                .get("MCP_SCOPED_TOKEN")
+                .map(|value| value.to_string()),
+            Some(token.to_owned())
+        );
+        assert_eq!(
+            scoped.get(&cimd_key).map(|value| value.to_string()),
+            Some(cimd.to_owned())
+        );
+        assert!(scoped.get("OPENAI_API_KEY").is_none());
+        assert_eq!(
+            super::mcp_http_secret_scope("empty", None, None)
+                .unwrap()
+                .keys()
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn custom_cloud_sandbox_urls_require_public_https() {
+        for (backend, env_key, credential_key) in [
+            (
+                hermes_core::TerminalBackendKind::Modal,
+                "HERMES_MODAL_API_URL",
+                "MODAL_BEARER_TOKEN",
+            ),
+            (
+                hermes_core::TerminalBackendKind::Daytona,
+                "HERMES_DAYTONA_API_URL",
+                "DAYTONA_API_KEY",
+            ),
+            (
+                hermes_core::TerminalBackendKind::Vercel,
+                "HERMES_VERCEL_API_URL",
+                "VERCEL_TOKEN",
+            ),
+        ] {
+            for rejected in [
+                "http://8.8.8.8/api",
+                "https://127.0.0.1/api",
+                "https://10.0.0.1/api",
+                "https://169.254.169.254/latest/meta-data",
+                concat!(
+                    "https://user:fixture-password",
+                    "@",
+                    "8.8.8.8/api?reflect=fixture-sensitive"
+                ),
+            ] {
+                let mut config = HermesConfig::default();
+                config.terminal.backend = backend;
+                let mut secrets = SecretScope::in_memory();
+                secrets.set(env_key, rejected).unwrap();
+                secrets
+                    .set(credential_key, "fixture-cloud-credential")
+                    .unwrap();
+                let error = match super::build_terminal_backend(
+                    &config,
+                    &secrets,
+                    PathBuf::from("/host/workspace"),
+                ) {
+                    Ok(_) => panic!("{backend:?} accepted unsafe URL {rejected}"),
+                    Err(error) => error,
+                };
+                assert!(matches!(error, HermesError::Security(_)), "{error}");
+                assert!(!error.to_string().contains("fixture-sensitive"));
+                assert!(!error.to_string().contains("fixture-password"));
+            }
+
+            let mut config = HermesConfig::default();
+            config.terminal.backend = backend;
+            let mut secrets = SecretScope::in_memory();
+            secrets.set(env_key, "https://8.8.8.8/api").unwrap();
+            secrets
+                .set(credential_key, "fixture-cloud-credential")
+                .unwrap();
+            assert!(
+                super::build_terminal_backend(&config, &secrets, PathBuf::from("/host/workspace"),)
+                    .is_ok(),
+                "{backend:?} rejected a public HTTPS API URL"
+            );
+        }
+    }
+
+    #[test]
+    fn cdp_resolution_uses_one_precedence_and_session_errors_are_sanitized() {
+        let primary = "http://127.0.0.1:9222";
+        let fallback = "http://127.0.0.1:9333";
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("HERMES_BROWSER_CDP_URL", primary).unwrap();
+        secrets.set("HERMES_CDP_ENDPOINT", fallback).unwrap();
+        assert_eq!(super::resolve_cdp_config(&secrets).endpoint, primary);
+        secrets.remove("HERMES_BROWSER_CDP_URL");
+        assert_eq!(super::resolve_cdp_config(&secrets).endpoint, fallback);
+        secrets.remove("HERMES_CDP_ENDPOINT");
+        assert_eq!(
+            super::resolve_cdp_config(&secrets).endpoint,
+            super::CdpConfig::default().endpoint
+        );
+
+        let identifier = ["session", "example.invalid"].join("@");
+        let error = super::validate_session_id(&format!("{identifier}\n\u{202e}"))
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains(&identifier), "{error}");
+        assert!(!error.chars().any(char::is_control), "{error:?}");
+        assert!(!error.chars().any(super::is_bidi_control), "{error:?}");
     }
 
     #[test]
@@ -2014,12 +2406,16 @@ mod tests {
         let mut secrets = SecretScope::in_memory();
         let secret = concat!("test-app-", "fixture-i18n-secret");
         secrets.set("I18N_TEST_TOKEN", secret).unwrap();
-        let error = HermesError::Config(format!("failed to parse locale containing {secret}"));
+        let error = HermesError::Config(format!(
+            "failed to parse locale containing {secret}\n\u{202e}"
+        ));
 
         let redacted = super::redact_i18n_error(&error, &secrets);
 
         assert!(!redacted.contains(secret));
         assert!(redacted.contains("[REDACTED]"));
+        assert!(!redacted.chars().any(char::is_control));
+        assert!(!redacted.chars().any(super::is_bidi_control));
     }
 
     #[test]

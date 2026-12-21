@@ -1374,11 +1374,18 @@ fn validate_mcp_server(name: &str, server: &McpServerConfig) -> HermesResult<()>
             "invalid MCP server name '{name}'; expected 1..=128 characters from [A-Za-z0-9_.-]"
         )));
     }
+    let transport = server.transport.trim().to_ascii_lowercase();
+    let is_stdio = transport == "stdio";
+    if let Some(key) = server.bearer_token_env.as_deref()
+        && !is_valid_mcp_bearer_token_env(key, is_stdio)
+    {
+        return Err(HermesError::Config(format!(
+            "MCP server '{name}' bearer_token_env is empty, unsafe, or does not match [A-Za-z_][A-Za-z0-9_]{{0,127}}"
+        )));
+    }
     if !server.enabled {
         return Ok(());
     }
-    let transport = server.transport.trim().to_ascii_lowercase();
-    let is_stdio = transport == "stdio";
     match transport.as_str() {
         "stdio" => {
             if server
@@ -1417,30 +1424,6 @@ fn validate_mcp_server(name: &str, server: &McpServerConfig) -> HermesResult<()>
             )));
         }
     }
-    if let Some(key) = server.bearer_token_env.as_deref().map(str::trim) {
-        let valid = !key.is_empty()
-            && key.len() <= 128
-            && key
-                .bytes()
-                .next()
-                .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-            && key
-                .bytes()
-                .skip(1)
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
-        if !valid {
-            return Err(HermesError::Config(format!(
-                "MCP server '{name}' bearer_token_env must match [A-Za-z_][A-Za-z0-9_]*"
-            )));
-        }
-        if is_dangerous_bearer_token_env(key)
-            || (is_stdio && key.to_ascii_uppercase().starts_with("HERMES_"))
-        {
-            return Err(HermesError::Config(format!(
-                "MCP server '{name}' bearer_token_env '{key}' is not allowed"
-            )));
-        }
-    }
     for (tool, digest) in &server.pinned_tool_hashes {
         if !is_valid_mcp_tool_name(tool) {
             return Err(HermesError::Config(format!(
@@ -1471,6 +1454,108 @@ fn validate_mcp_server(name: &str, server: &McpServerConfig) -> HermesResult<()>
         }
     }
     Ok(())
+}
+
+/// Return whether an MCP credential environment key has valid syntax and stays
+/// outside provider, cloud, gateway, messaging, and process-control namespaces.
+#[must_use]
+pub fn is_valid_mcp_bearer_token_env(key: &str, is_stdio: bool) -> bool {
+    let key = key.trim();
+    let valid_syntax = !key.is_empty()
+        && key.len() <= 128
+        && key
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && key
+            .bytes()
+            .skip(1)
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+    valid_syntax
+        && !is_dangerous_mcp_bearer_token_env(key)
+        && !(is_stdio && key.to_ascii_uppercase().starts_with("HERMES_"))
+}
+
+fn is_dangerous_mcp_bearer_token_env(key: &str) -> bool {
+    const EXACT: &[&str] = &[
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "OPENAI_COMPATIBLE_API_KEY",
+        "OPENROUTER_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "NOUS_API_KEY",
+        "LOCAL_API_KEY",
+        "COMPATIBLE_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "XAI_API_KEY",
+        "GROQ_API_KEY",
+        "FIREWORKS_API_KEY",
+        "DEEPINFRA_API_KEY",
+        "TOGETHER_API_KEY",
+        "HF_TOKEN",
+        "HUGGINGFACE_API_KEY",
+        "HUGGING_FACE_HUB_TOKEN",
+        "DASHSCOPE_API_KEY",
+        "QWEN_API_KEY",
+        "MINIMAX_API_KEY",
+        "ZAI_API_KEY",
+        "OLLAMA_API_KEY",
+        "LMSTUDIO_API_KEY",
+        "AZURE_API_KEY",
+        "AZURE_OPENAI_API_KEY",
+        "CLOUDFLARE_API_TOKEN",
+        "VERCEL_TOKEN",
+        "DAYTONA_API_KEY",
+        "MODAL_TOKEN_ID",
+        "MODAL_TOKEN_SECRET",
+        "MODAL_BEARER_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "HERMES_MCP_SERVERS_JSON",
+        "HERMES_WEBHOOK_SECRET",
+        "HERMES_PAIRING_SECRET",
+        "ELEVENLABS_API_KEY",
+        "FAL_KEY",
+        "TAVILY_API_KEY",
+        "BRAVE_API_KEY",
+        "HINDSIGHT_LLM_API_KEY",
+    ];
+    const PREFIXES: &[&str] = &[
+        "AWS_",
+        "HERMES_MCP_OAUTH_CIMD_",
+        "HERMES_GATEWAY_",
+        "HERMES_A2A_",
+        "TELEGRAM_",
+        "SLACK_",
+        "DISCORD_",
+        "WHATSAPP_",
+        "MSGRAPH_",
+        "MATRIX_",
+        "MATTERMOST_",
+        "NTFY_",
+        "DINGTALK_",
+        "FEISHU_",
+        "WECOM_",
+        "WEIXIN_",
+        "QQ_",
+        "HOME_ASSISTANT_",
+        "LINE_",
+        "SIGNAL_",
+        "BLUEBUBBLES_",
+        "GOOGLE_CHAT_",
+        "SIMPLEX_",
+        "TWILIO_",
+        "VOICE_TOOLS_",
+    ];
+    let normalized = key.to_ascii_uppercase();
+    let blocked_known_secret = crate::secrets::is_known_env_secret_key(&normalized)
+        && normalized != "HERMES_MCP_TOKEN"
+        && normalized != "HERMES_API_KEY";
+    is_dangerous_bearer_token_env(key)
+        || blocked_known_secret
+        || EXACT.contains(&normalized.as_str())
+        || PREFIXES.iter().any(|prefix| normalized.starts_with(prefix))
 }
 
 fn is_dangerous_bearer_token_env(key: &str) -> bool {
@@ -2463,6 +2548,28 @@ mod tests {
             "HTTPS_PROXY",
             "ALL_PROXY",
             "NO_PROXY",
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "OPENROUTER_API_KEY",
+            "GEMINI_API_KEY",
+            "VERCEL_TOKEN",
+            "DAYTONA_API_KEY",
+            "MODAL_TOKEN_ID",
+            "MODAL_TOKEN_SECRET",
+            "MODAL_BEARER_TOKEN",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "GITHUB_TOKEN",
+            "GH_TOKEN",
+            "HERMES_MCP_OAUTH_CIMD_ABCDEF0123456789",
+            "HERMES_MCP_SERVERS_JSON",
+            "HERMES_GATEWAY_TOKEN",
+            "HERMES_A2A_TOKEN",
+            "TELEGRAM_BOT_TOKEN",
+            "SLACK_BOT_TOKEN",
+            "DISCORD_TOKEN",
+            "WHATSAPP_TOKEN",
+            "MSGRAPH_CLIENT_SECRET",
         ] {
             let err = config_with_bearer_env(rejected).validate().unwrap_err();
             assert!(
@@ -2471,7 +2578,27 @@ mod tests {
             );
         }
 
-        for allowed in ["HERMES_MCP_TOKEN", "HERMES_API_KEY"] {
+        for invalid in [
+            "",
+            " ",
+            "1MCP_TOKEN",
+            "MCP-TOKEN",
+            "MCP_TOKEN.NAME",
+            "MCP_TOKÉN",
+            "MCP\u{200b}_TOKEN",
+        ] {
+            assert!(
+                config_with_bearer_env(invalid).validate().is_err(),
+                "expected invalid environment name {invalid:?} to be rejected"
+            );
+        }
+
+        for allowed in [
+            "HERMES_MCP_TOKEN",
+            "HERMES_API_KEY",
+            "MCP_SERVER_TOKEN",
+            "CUSTOM_KEY_1",
+        ] {
             assert!(
                 config_with_bearer_env(allowed).validate().is_ok(),
                 "expected {allowed} to be accepted"
@@ -3020,5 +3147,40 @@ mod tests {
                 "failed {key} assignment must leave approval unchanged"
             );
         }
+    }
+
+    #[test]
+    fn mcp_bearer_token_env_blocks_all_known_secret_and_platform_namespaces() {
+        for blocked in [
+            "ELEVENLABS_API_KEY",
+            "FAL_KEY",
+            "TAVILY_API_KEY",
+            "BRAVE_API_KEY",
+            "HINDSIGHT_LLM_API_KEY",
+            "HERMES_WEBHOOK_SECRET",
+            "HERMES_PAIRING_SECRET",
+            "MATRIX_ACCESS_TOKEN",
+            "MATTERMOST_TOKEN",
+            "NTFY_AUTH_TOKEN",
+            "DINGTALK_APP_SECRET",
+            "FEISHU_APP_SECRET",
+            "WECOM_SECRET",
+            "WEIXIN_TOKEN",
+            "QQ_APP_SECRET",
+            "HOME_ASSISTANT_TOKEN",
+            "VOICE_TOOLS_OPENAI_KEY",
+        ] {
+            assert!(
+                !is_valid_mcp_bearer_token_env(blocked, false),
+                "HTTP MCP bearer_token_env must reject {blocked}"
+            );
+            assert!(
+                !is_valid_mcp_bearer_token_env(blocked, true),
+                "stdio MCP bearer_token_env must reject {blocked}"
+            );
+        }
+        assert!(is_valid_mcp_bearer_token_env("HERMES_MCP_TOKEN", false));
+        assert!(is_valid_mcp_bearer_token_env("HERMES_API_KEY", false));
+        assert!(is_valid_mcp_bearer_token_env("CUSTOM_MCP_TOKEN", true));
     }
 }

@@ -132,7 +132,12 @@ def surface_voice_turn():
 
 
 def surface_turn_client():
-    """A copy of the client label the executing admission was stamped with, or ``None``."""
+    """A copy of the client label the executing admission was stamped with, or a steer/redirect's
+    client override on the running turn event, or ``None``."""
+    from gateway.session_context import bound_turn_client
+    override = bound_turn_client()
+    if override is not None:
+        return dict(override)
     client = (_surface_turn.get() or {}).get('client')
     return dict(client) if client is not None else None
 

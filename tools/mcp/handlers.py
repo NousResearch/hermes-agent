@@ -30,7 +30,8 @@ from tools.context import capture_thread_callbacks, current_tool_progress
 from tools.mcp.models import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field
 from tools.mcp import runtime as _loop
 from tools.mcp.models import (
-    _AdmissionLapsed, _call_admission, _check_call_admission, _foreign_admission, _resolve_server_key, _server_key)
+    _AdmissionLapsed, _call_admission, _caller_policy_key, _check_call_admission, _foreign_admission,
+    _resolve_server_key, _server_key)
 from tools.mcp.schema import (
     _MCP_HARD_RESULT_CAP_CHARS, _cache_mcp_audio_block, _cache_mcp_image_block, _mcp_result_with_native_images,
     _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
@@ -383,7 +384,8 @@ def _run_admitted(server_name: str, server: Any, call, tool_timeout: float):
     if not lapsed:
         return result
     # health: allow PLC0415 -- registration imports this module at its top: a module-level import is a cycle
-    if _detach_lapsed_adoption(key, _models._mcp_registry_scope(), admitted):
+    adopter_scope = _models._effective_caller_scope()
+    if adopter_scope is not None and _detach_lapsed_adoption(key, adopter_scope, admitted):
         logger.warning("MCP server '%s': the shared connection this profile adopted now runs with "
                        "another identity; detached, the next discovery re-evaluates it", server_name)
     return _RefusedRetry(tool_error(
@@ -746,7 +748,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             return error
         read_only = classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY
         with _store.lock:
-            parallel = _server_key(server_name) in _store.parallel_safe
+            parallel = _caller_policy_key(server_name) in _store.parallel_safe
         image_paths: list[str] = []
         report = current_tool_progress()
 
@@ -1657,9 +1659,13 @@ def _register_connected_into_current_scope(servers: dict) -> int:
     if scope is None:
         return 0
 
+    # A session tool scope owns the editor's servers. The profile's config is not their allowlist
+    # (the session's frozen manifest is), so a pass that connects a profile server leaves them alone.
+    session_owned = _models._is_session_tool_scope(scope)
     with _store.lock:
         omitted = {_key_name(key) for key, scopes in _store.tool_scopes.items()
-                   if scope in scopes and _key_name(key) not in servers}
+                   if scope in scopes and _key_name(key) not in servers
+                   and not (session_owned and _key_scope(key) == scope)}
         foreign = {_key_name(key) for key in _store.servers if _key_scope(key) != scope}
     from tools.mcp.manager import _owner_secret_scope  # health: allow PLC0415 -- avoid handlers<->manager cycle
     with _owner_secret_scope():
@@ -1696,6 +1702,10 @@ def _register_connected_into_current_scope(servers: dict) -> int:
             continue
         with _store.lock:
             if _server_key(name, scope, current=False) in _store.servers:
+                continue
+            if session_owned and _resolve_server_key(name, scope, current=False) in _store.servers:
+                # The serving profile's own connection: a session tool scope reaches it directly
+                # (``_resolve_server_key``), so there is nothing to adopt and nothing to leave behind.
                 continue
             shared = [(key, live) for key, live in _store.servers.items()
                       if _key_name(key) == name and getattr(live, "session", None) is not None

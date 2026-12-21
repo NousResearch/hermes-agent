@@ -59,6 +59,7 @@ const DENSITY = 'hermes.desktop.sessionListDensity'
 const MODE = 'hermes-desktop-mode-v1'
 const DRAFT = 'hermes.desktop.composerQueue.v1'
 const EDGE_HOVER = 'hermes.desktop.edgeHoverReveal.v1'
+const COMPOSER_AUTOPREDICT = 'hermes.desktop.composerAutopredict.v1'
 
 describe('machine UI preferences sync', () => {
   let stop: () => void = () => undefined
@@ -140,6 +141,30 @@ describe('machine UI preferences sync', () => {
     await vi.runAllTimersAsync()
     expect($edgeHoverReveal.get()).toBe(true)
     expect(window.localStorage.getItem(EDGE_HOVER)).toBe('true')
+  })
+
+  it('shares the composer autopredict switch with every open window', async () => {
+    const store = memoryStore(null)
+
+    stop = startUiPreferencesSync(store.bridge)
+    await vi.runAllTimersAsync()
+
+    // Loaded here, not statically: the store reads its seed as its module
+    // evaluates, which must happen after this test's storage is set up.
+    const { $composerAutopredict, setComposerAutopredict } = await import('@/store/composer-autopredict')
+
+    expect($composerAutopredict.get()).toBe(true)
+
+    setComposerAutopredict(false)
+    await vi.runAllTimersAsync()
+    expect(store.snapshot().values).toEqual({ [COMPOSER_AUTOPREDICT]: 'false' })
+    expect(window.localStorage.getItem(COMPOSER_AUTOPREDICT)).toBe('false')
+
+    // Another window turns it back on: this one follows without a reload.
+    store.external({ [COMPOSER_AUTOPREDICT]: 'true' })
+    await vi.runAllTimersAsync()
+    expect($composerAutopredict.get()).toBe(true)
+    expect(window.localStorage.getItem(COMPOSER_AUTOPREDICT)).toBe('true')
   })
 
   it('keeps a change made right before a reload and writes it on the next load', async () => {

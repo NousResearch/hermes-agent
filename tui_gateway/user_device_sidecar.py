@@ -27,6 +27,7 @@ class _SidecarOwner:
 
     profile_id = "tui-gateway-sidecar"
     sessions: Mapping[str, Any] = MappingProxyType({})
+    allows_unregistered_local_device = True
 
 
 _OWNER = _SidecarOwner()

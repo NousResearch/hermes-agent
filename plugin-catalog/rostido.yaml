@@ -1,19 +1,60 @@
 name: rostido
 title: Rostido
 repo: https://github.com/mmriz16/rostido-agent-plugins
-sha: 6875ae15d37d198e85a34936ee3062e28307fee0
+sha: 9e1acc6d4e216f506b5b7c56004f892ff72b559d
 subdir: hermes
-version: "1.0.0"
+version: "1.0.1"
 description: "Schedule and publish social media posts, answer comments and DMs, run Comment → DM rules and read analytics, and cut long videos into short clips with Auto Clip, across Instagram, Facebook, TikTok, YouTube, X, LinkedIn, Threads, Bluesky, Mastodon and more, through Rostido's hosted MCP server (Streamable HTTP at https://rostido.com/api/mcp, OAuth sign-in, no API key). Bundles the rostido workflow skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only; needs the Rostido Pro plan and one extra command after install: hermes mcp add rostido --url https://rostido.com/api/mcp --auth oauth (on Hermes before v1.0.0, then add `trust: untrusted` under mcp_servers.rostido in config.yaml, as the README shows, or that entry replaces the package's untrusted setting). Disclosure — every tool call goes to rostido.com and acts on the user's Rostido account; the tool set is served by that server at runtime and is not covered by the pinned sha. Published posts go out to the user's connected social accounts, reply_to_comment and send_message reply from those accounts, hide_comment hides comments, and an active Comment → DM rule sends DMs automatically on Instagram and Facebook from Rostido's servers with no further prompt. generate_clips spends Auto Clip credits from the user's Rostido balance, publish_clips saves clips as drafts or, with scheduledFor or publishNow, schedules or publishes them, and a file uploaded through create_upload_link is stored on Rostido's servers. The package marks the server untrusted, so Hermes asks before every tool call, read-only ones included, and refuses them in unattended runs; on Hermes before v1.0.0 that holds only once trust: untrusted is added to the mcp_servers.rostido entry as the README shows."
-maintainer: PT Rostido Teknologi Indonesia
+maintainer: Rostido
 tier: community
 category: tools
 docs_url: https://rostido.com/docs/mcp
 requires_hermes: ">=0.21.6"
+image: https://raw.githubusercontent.com/mmriz16/rostido-agent-plugins/9e1acc6d4e216f506b5b7c56004f892ff72b559d/hermes/assets/banner.png
+screenshots:
+- https://raw.githubusercontent.com/mmriz16/rostido-agent-plugins/9e1acc6d4e216f506b5b7c56004f892ff72b559d/hermes/assets/screenshot-compose.png
+- https://raw.githubusercontent.com/mmriz16/rostido-agent-plugins/9e1acc6d4e216f506b5b7c56004f892ff72b559d/hermes/assets/screenshot-schedule.png
+- https://raw.githubusercontent.com/mmriz16/rostido-agent-plugins/9e1acc6d4e216f506b5b7c56004f892ff72b559d/hermes/assets/screenshot-inbox.png
+- https://raw.githubusercontent.com/mmriz16/rostido-agent-plugins/9e1acc6d4e216f506b5b7c56004f892ff72b559d/hermes/assets/screenshot-auto-clip.png
 readme: true
 platforms: []
 capabilities:
-  provides_tools: []
+  provides_tools:
+  - list_accounts
+  - get_tiktok_creator_info
+  - list_posts
+  - create_post
+  - update_post
+  - delete_post
+  - sync_comments
+  - list_comments
+  - reply_to_comment
+  - hide_comment
+  - mark_comments_read
+  - list_youtube_playlists
+  - create_youtube_playlist
+  - get_analytics
+  - list_conversations
+  - get_conversation
+  - send_message
+  - list_dm_rules
+  - create_dm_rule
+  - set_dm_rule_active
+  - delete_dm_rule
+  - list_clip_projects
+  - create_clip_project
+  - get_clip_project
+  - generate_clips
+  - list_clips
+  - get_clip_video_url
+  - publish_clips
+  - get_clip_library
+  - get_clip_credits
+  - get_usage
+  - list_profiles
+  - create_profile
+  - create_profile_connect_link
+  - create_upload_link
   provides_hooks: []
   provides_middleware: []
   requires_env: []

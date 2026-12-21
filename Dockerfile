@@ -76,9 +76,11 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/hermes/tools
 # names (see .hermes/plans/termux-removal-commit-spec.md).
 # tmux backs the hermes-agent skill's interactive spawning recipe; the runtime
 # user cannot apt-get it later (no root, and the root fs resets on restart).
+# libportaudio2 is what the baked [audio-io] extra's sounddevice loads (see
+# python_deps); without it the import fails.
 RUN apt-get -o Acquire::Retries=3 update && \
     apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-    ca-certificates curl iputils-ping python3 python-is-python3 gcc g++ make cmake python3-dev python3-venv libffi-dev libolm-dev libatomic1 procps git openssh-client docker-cli xz-utils tmux \
+    ca-certificates curl iputils-ping python3 python-is-python3 gcc g++ make cmake python3-dev python3-venv libffi-dev libolm-dev libportaudio2 libatomic1 procps git openssh-client docker-cli xz-utils tmux \
     libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 && \
     rm -rf /var/lib/apt/lists/*
 
@@ -250,50 +252,24 @@ FROM runtime_base AS python_deps
 # frontend stats the readme path during dep resolution, so we `touch` an
 # empty placeholder — the real README is restored by `COPY . .` below.
 #
-# `pm.build_env --no-install-project --extra all --extra messaging --extra otlp`
-# installs the deps reachable through the composite `[all]` extra
-# (handpicked set intended for the production image; dependency groups are not selected),
-# plus gateway messaging adapters that should work in the published image
-# without a first-boot lazy install.  We do NOT use `--all-extras`:
-# that would pull in `[rl]` (atroposlib + tinker + torch + wandb from
-# git) and `[yc-bench]` (another git dep), neither of which belongs in
-# the published container.
+# `pm.build_env --all-extras` installs every extra pyproject.toml declares
+# except its `opt-in-extras` (kittentts, whose closure pulls torch): the same set
+# a native bundle builds (scripts/bundles/native.py). The image used to bake a
+# hand-picked --extra list and fell behind the bundles whenever an extra was
+# missing from it: google-chat, fal and documents were added one at a time, and
+# firecrawl never was, so web_extract on hosted agents depended on installing
+# it at first use, which is refused wherever lazy installs are off.
 #
-# Provider packages (anthropic, bedrock, azure-identity) are included
-# so Docker users can use these providers without requiring runtime
-# lazy-install access to PyPI (often blocked in containerized envs).
+# Some extras need system packages from runtime_base: [matrix-e2ee]'s python-olm
+# builds against libolm-dev (#30399), and [audio-io]'s sounddevice loads
+# libportaudio2.
 #
-# The [otlp] extra contains the SDK/exporter imported by Hermes when Gateway
-# Health export is enabled. Collector and observability-backend dependencies
-# remain external and are not part of the Hermes production image.
-#
-# The Matrix gateway's deps are baked in: the [matrix] extra for the plain
-# adapter, plus [matrix-e2ee] because python-olm (transitive via
-# mautrix[encryption]) builds from source on Python/image combinations without
-# usable wheels.  The Docker image is Linux-only, so keeping the native
-# libolm/build-toolchain packages here avoids the cross-platform failures that
-# kept [matrix] out of [all] while still making encrypted Matrix rooms work in
-# the published container. Fixes #30399.
-#
-# Google Chat's [google-chat] extra (google-cloud-pubsub + Chat API clients)
-# is baked so hosted/immutable images can enable the adapter without writing
-# the sealed venv.
-#
-# [fal] is baked because the image tool's availability check imports
-# fal_client whenever a FAL backend resolves, which the Nous-managed gateway
-# always does on hosted agents. Lazy-installing it at the gateway's first boot
-# builds a whole new venv generation on the volume (about 90s).
-#
-# --record-selection writes these extras to the store's facts.json as the venv
-# selection, as a bundle build does. Without it, the first opt-in extra a
-# container installs on use (FAL, a plugin's deps) records a selection of
-# just that extra, and every later boot runs a generation without the extras
-# baked here (aiohttp, so no API server). stage2's dependency refresh
-# restores this baseline into volumes that already lost it.
-#
-# The [documents] extra (python-docx, openpyxl, python-pptx, reportlab, pypdf;
-# ~25 MB) is baked so the microsoft-office and pdf skills work out of the box:
-# this venv is sealed and has no pip, so the agent could not add them itself.
+# --record-selection records what the build installed (inventoried as a bundle
+# build does) as the store's venv selection. Without it, the first opt-in extra
+# a container installs on use (a plugin's deps) records a selection of just that
+# extra, and every later boot runs a generation without the extras baked here
+# (aiohttp, so no API server). stage2's dependency refresh restores this
+# baseline into volumes that already lost it.
 #
 # Source binding is created after the source copy below. setup.py is copied here too: the
 # recorded selection's stamp hashes the packaging files, and must match the full tree copied below.
@@ -306,10 +282,7 @@ RUN touch ./README.md
 # install then runs with an empty cache and builds python-olm from source.
 RUN python3 -m pm.build_env --source /opt/hermes --python /usr/local/bin/python3 \
     --cache /opt/hermes/uv-cache \
-    --out /opt/hermes/.venv --no-install-project --sealed --record-selection \
-    --extra all --extra messaging --extra otlp --extra anthropic --extra bedrock \
-    --extra azure-identity --extra matrix --extra matrix-e2ee --extra google-chat \
-    --extra fal --extra documents
+    --out /opt/hermes/.venv --no-install-project --sealed --all-extras --record-selection
 
 # Icons render on the runtime environment: Pillow and resvg-py are core
 # dependencies. A stage of its own so the frontend stage keeps building its

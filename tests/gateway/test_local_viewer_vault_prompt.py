@@ -276,7 +276,7 @@ def test_closing_the_session_locks_only_the_managers_it_unlocked():
 
 def test_a_manager_unlocked_on_a_tool_worker_is_released_with_its_session():
     """browser_vault often runs on a tool worker (parallel calls): the unlock owner must cross that boundary
-    with the callbacks, or closing the chat leaves the manager unlocked until its idle timeout."""
+    with the callbacks, or closing the chat leaves the manager unlocked."""
     from agent.vault_backends import unlock
     from gateway.session_vault_prompt import release_unlocks, vault_prompt_scope
     from tools.context import propagate_context_to_thread

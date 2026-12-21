@@ -117,6 +117,42 @@ def _clarify_call(call_id: str = "clarify-1"):
     )
 
 
+@pytest.mark.parametrize("state,issuer", [("timeout", "timeout"), ("interrupted", "user")])
+def test_abandoned_pre_hook_cannot_start_late(tmp_path, monkeypatch, state, issuer):
+    from agent import tool_executor as te
+
+    agent = _make_agent(tmp_path)
+    monkeypatch.setattr(agent, "_session_db", None)
+    entered, release = threading.Event(), threading.Event()
+    futures, messages = [], []
+
+    def pre_hook(_agent, ref):
+        entered.set()
+        assert release.wait(15)
+        return None, ref.args
+
+    def poll(_agent, future, *_args):
+        futures.append(future)
+        assert entered.wait(10)
+        if state == "interrupted":
+            agent._tool_interrupt_reason = "user interrupt"
+        return state, None
+
+    monkeypatch.setattr(te, "_pre_tool_block", pre_hook)
+    monkeypatch.setattr(te, "_poll_sequential_future", poll)
+    monkeypatch.setattr(te, "_resolve_sequential_tool_timeout", lambda: 1.0)
+    with patch.object(agent, "_invoke_tool", return_value="late") as handler, patch.object(te, "_emit_terminal_post_tool_call") as post:
+        try:
+            execute_tool_calls_sequential(agent, SimpleNamespace(tool_calls=[_tool_call("waiting")]), messages, "task")
+        finally:
+            release.set()
+        futures[0].result(timeout=10)
+        post.assert_called_once()
+        assert post.call_args.kwargs["cancellation"] == {"issuer": issuer, "phase": "not_started"}
+        handler.assert_not_called()
+        assert messages[0]["effect_disposition"] == "none"
+
+
 def test_sequential_tool_timeout_emits_result_and_continues(tmp_path, monkeypatch):
     agent = _make_agent(tmp_path)
     first_started = threading.Event()
@@ -163,6 +199,7 @@ def test_sequential_tool_timeout_emits_result_and_continues(tmp_path, monkeypatc
     timeout_events = [event for event in terminal_events if event.get("error_type") == "tool_timeout"]
     assert len(timeout_events) == 1
     assert timeout_events[0]["status"] == "timeout"
+    assert timeout_events[0]["cancellation"] == {"issuer": "timeout", "phase": "in_flight"}
     agent._flush_messages_to_session_db.assert_called()
 
 

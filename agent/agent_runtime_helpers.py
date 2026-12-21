@@ -25,6 +25,7 @@ from agent.cache_bounds import publish_lru
 from agent.agent_init_session import agent_interface
 from agent.voice_turn_route import spoken_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
+from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import convert_scratchpad_to_think
@@ -35,9 +36,9 @@ from agent.custom_entry_pool import pool_matches_runtime, snapshot_pool_matches
 from agent.error_classifier import FailoverReason
 from agent.credential_pool_model_cooldowns import first_429_rotates, record_plan_window
 from agent.provider_error_resets import (
-    metadata_header, set_reset_from_retry_after, set_reset_from_unified_headers, set_reset_from_vendor_headers,
+    body_reset, metadata_header, set_reset_from_retry_after, set_reset_from_unified_headers, set_reset_from_vendor_headers,
 )
-from agent.retry_utils import reset_delay_from_message
+from agent.retry_utils import reset_delay_from_message, reset_envelope, retry_error_source
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
 from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, live_pool_entry
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
@@ -2006,10 +2007,12 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
     except Exception as _mw_err:
         logger.debug("tool_request middleware error: %s", _mw_err)
     block_message: Optional[str] = None
+    approved: Optional[ApprovalSnapshot] = None  # frozen at the gate: execution middleware runs after it
     if not pre_tool_block_checked:
-        block_message, function_args = _pre_tool_block_message(
-            agent, function_name, function_args, effective_task_id, tool_call_id, _tool_middleware_trace
-        )
+        with approvals_checked() as effects_seen:
+            block_message, function_args = _pre_tool_block_message(
+                agent, function_name, function_args, effective_task_id, tool_call_id, _tool_middleware_trace)
+        approved = ApprovalSnapshot.of(function_name, function_args, effects_seen)
     if block_message is not None:
         result = json.dumps({"error": block_message}, ensure_ascii=False)
         emit_terminal_post_tool_call(
@@ -2042,12 +2045,11 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
             )
     else:
         def _execute(next_args: dict) -> Any:
-            dispatch_kwargs = dict(
+            dispatch_kwargs: dict[str, Any] = dict(
                 tool_call_id=tool_call_id, session_id=agent.session_id or "", conversation_id=hook_ids["conversation_id"],
-                turn_id=getattr(agent, "_current_turn_id", "") or "",
-                api_request_id=getattr(agent, "_current_api_request_id", "") or "",
+                turn_id=getattr(agent, "_current_turn_id", "") or "", api_request_id=getattr(agent, "_current_api_request_id", "") or "",
                 enabled_tools=list(agent.valid_tool_names) if agent.valid_tool_names else None,
-                skip_pre_tool_call_hook=True, skip_tool_request_middleware=True,
+                skip_pre_tool_call_hook=True, skip_tool_request_middleware=True, tool_policy_checked=bool(pre_tool_block_checked),
                 enabled_toolsets=getattr(agent, "enabled_toolsets", None),
                 disabled_toolsets=getattr(agent, "disabled_toolsets", None),
                 tool_request_middleware_trace=list(_tool_middleware_trace),
@@ -2056,14 +2058,12 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
                 dispatch_kwargs["skip_tool_execution_middleware"] = True
             from tools import calls as call_path
             return call_path.handle_function_call(function_name, next_args, effective_task_id, **dispatch_kwargs)
-    if skip_tool_execution_middleware:
-        return _execute(function_args)
     from hermes_cli.middleware import run_tool_execution_middleware
-    return run_tool_execution_middleware(
-        function_name, function_args,
-        lambda next_args: _execute(next_args if isinstance(next_args, dict) else function_args),
-        original_args=function_args, **hook_ids,
-    )
+    with enforcing(approved):
+        if skip_tool_execution_middleware:
+            return _execute(function_args)
+        return run_tool_execution_middleware(function_name, function_args, lambda next_args: _execute(
+            next_args if isinstance(next_args, dict) else function_args), original_args=function_args, **hook_ids)
 
 
 def repair_tool_call(agent, tool_name: str) -> str | None:
@@ -2624,7 +2624,7 @@ def looks_like_codex_intermediate_ack(
     turn's own user row: ``messages`` is the whole session, #69778, and a nudge row starts no new turn).
     A response then needs a future ack + action marker, or a bounded pronounless clause + transition cue."""
     from agent.turn_context import reanchor_current_turn_user_idx as turn_user_idx
-    if any(isinstance(m, dict) and m.get("role") == "tool" for m in messages[turn_user_idx(messages, user_message) + 1:]):
+    if any(isinstance(m, dict) and m.get("role") == "tool" for m in messages[turn_user_idx(messages, user_message, getattr(agent, "_current_turn_message_uid", None)) + 1:]):
         return False
     assistant_text = agent._strip_think_blocks(assistant_content or "").strip().lower()
     if not assistant_text or len(assistant_text) > 1200:
@@ -3061,7 +3061,8 @@ def _iter_pool_sockets(client: Any):
 def extract_api_error_context(error: Exception) -> dict[str, Any]:
     """Extract structured rate-limit details from provider errors."""
     context: dict[str, Any] = {}
-    body = getattr(error, "body", None)
+    error = retry_error_source(error)
+    body = reset_envelope(error, getattr(error, "body", None))
     payload = (body.get("error") if isinstance(body.get("error"), dict) else body) if isinstance(body, dict) else None
     if isinstance(payload, dict):
         reason = payload.get("code") or payload.get("type") or payload.get("error")
@@ -3069,38 +3070,33 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
             context["reason"] = reason.strip()
         message = payload.get("message") or payload.get("error_description")
         if not message and isinstance(payload.get("error"), str):
-            # xAI uses a top-level string ``error`` beside a structured ``code``.
             message = payload.get("error")
         if isinstance(message, str) and message.strip():
             context["message"] = message.strip()
-        reset = next((payload.get(k) for k in ("resets_at", "reset_at") if payload.get(k) not in (None, "")), None)
-        if reset is not None:
-            context["reset_at"] = reset
-        elif isinstance(payload.get("resets_in_seconds"), (int, float)):
-            # Codex/ChatGPT usage-limit bodies carry a relative window beside (or instead of) the epoch.
-            context["reset_at"] = time.time() + float(payload["resets_in_seconds"])
+        if (reset := body_reset(payload) or (body_reset(body) if body is not payload else None)) is not None:
+            context["reset_at"] = reset[0]
         elif _parse_absolute_timestamp(openrouter_reset := metadata_header(payload, "x-ratelimit-reset")) is not None:
-            # OpenRouter echoes its limiter's headers inside the body (``metadata.headers``, epoch ms).
             context["reset_at"] = openrouter_reset
     headers = getattr(getattr(error, "response", None), "headers", None)
     for retry_after in (headers, *(s.get("retry_after") for s in (payload, body) if isinstance(s, dict))):  # header first
         set_reset_from_retry_after(context, retry_after)  # then a body retry_after, nested or beside the error object
     if headers:
-        ratelimit_reset = headers.get("x-ratelimit-reset")
-        if ratelimit_reset and "reset_at" not in context:
+        if "reset_at" not in context and (ratelimit_reset := headers.get("x-ratelimit-reset")):
             context["reset_at"] = ratelimit_reset
         record_plan_window(context, headers)
         if "reset_at" not in context:
             set_reset_from_vendor_headers(context, headers)
-        # Unconditional: the unified status says whether the account windows are even
-        # blocking, which matters to the pool whatever window another header named.
+        # Always read unified account status, even if another header supplied the deadline.
         set_reset_from_unified_headers(context, headers)
     if "message" not in context and str(error).strip():
         context["message"] = str(error).strip()[:500]
     if "reset_at" not in context and isinstance(context.get("message") or "", str):
-        delay = reset_delay_from_message(context.get("message") or "")
-        if delay is not None:
+        if (delay := reset_delay_from_message(context.get("message") or "")) is not None:
             context["reset_at"] = time.time() + delay
+    # Preserve the original timestamp for diagnostics only after all usable waits.
+    if "reset_at" not in context and isinstance(payload, dict) and ("reset_at" in payload or "resets_at" in payload):
+        if expired := body_reset(payload, keep_expired=True):
+            context["reset_at"] = expired[0]
     return context
 
 

@@ -168,8 +168,9 @@ def spoken_steer_row(agent: Any, steer_text: str) -> dict[str, Any]:
     """The mid-turn steer row for the text the steer buffer just handed over (``_drain_pending_steer``):
     spoken parts are framed in ``api_content``; the row is flagged a voice aside when all of it was spoken."""
     from agent.interrupt_control import last_drained_steer_parts
+    from agent.message_metadata import tag_turn_row
     from agent.prompt_builder import format_steer_marker, steer_user_row
-    row = steer_user_row(steer_text)
+    row = tag_turn_row(steer_user_row(steer_text))
     parts = last_drained_steer_parts(agent, steer_text)
     if any(mode for _, mode in parts):
         row["api_content"] = format_steer_marker(framed_steer_text(parts)).lstrip()

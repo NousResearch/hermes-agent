@@ -36,6 +36,21 @@ def test_bootstrap_frame_carries_the_admitted_author(tmp_path, monkeypatch):
             validate_bootstrap({**wire, 'turn_author': bad})
 
 
+def test_worker_turn_frames_the_quote_for_the_model_only():
+    from gateway.session_display import display_turn_scope
+    from gateway.session_kanban import run_worker_turns
+
+    seen = []
+    agent = SimpleNamespace(run_conversation=lambda text, **kw: seen.append((text, kw)) or {'final_response': 'ok'})
+    reply = {'author': 'assistant', 'excerpt': 'earlier', 'message_id': 'a1'}
+    with display_turn_scope('admission-1', {'reply_to': reply}):
+        run_worker_turns(agent, {'policy': {'kanban_json': None}, 'text': 'why?', 'turn_author': None}, [])
+    text, kw = seen[0]
+    assert text.startswith('[Reply context]') and text.endswith('why?')
+    assert kw['persist_user_message'] == 'why?'
+    assert kw['persist_user_display_metadata'] == {'reply_to': reply}
+
+
 def test_worker_turn_passes_the_author_to_run_conversation():
     from gateway.session_kanban import run_worker_turns
 

@@ -19,6 +19,27 @@
   padding-block-start: var(--portal-page-top-breadcrumb);
 }
 
+/* On compact windows the rail toggle joins Back. Give them a row above the entire Settings
+   header, including the breadcrumb, instead of floating over its first words. Tiles have no chrome. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] [data-page-surface]:has([data-slot='overlay-main']) [data-slot='overlay-chrome-start'] {
+    --portal-row-chrome: var(--portal-touch-target);
+    inset-inline-start: var(--portal-frame-inset);
+    gap: var(--portal-space-tight);
+  }
+
+  :root[data-shell='portal'] [data-page-surface]:not([data-in-tile]) [data-slot='overlay-split'] > [data-slot='overlay-main'] {
+    padding-block-start: calc(var(--portal-touch-target) + 2 * var(--portal-space-tight));
+  }
+}
+
+@container portal-header (max-width: 520px) {
+  :root[data-shell='portal'] [data-slot='overlay-main'] .portal-page-header-title > h1 {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
 /* The column's two flows, its header and its scroller, carry the centring and pad their content to
    the TEXT column, --portal-settings-inset inside the 640: the H1, descriptions, section heads,
    forms and every page's own content start there. Only the card primitives (SettingsCard,

@@ -283,6 +283,14 @@ class ProviderProfile:
     # Read from the catalog Hermes already fetches; when it is unreachable the built-in policy applies.
     prompt_cache_markers_from_catalog: bool = field(default=False, kw_only=True)
 
+    # The prompt-cache spec ("anthropic_spec" | "openai_spec") of a route whose own runtime places the
+    # cache markers, so Hermes' payload carries none: Claude Code behind an external-process provider
+    # asks Anthropic for its own 5m/1h tiers. The prompt-cache clock applies that spec to the route's
+    # marker-less requests, and keeps it on that spec's clock although a ``process://<name>`` base URL
+    # reads as a local host. None: markers on the wire mean Anthropic spec, none OpenAI spec, and a
+    # local URL has no clock expiry. Declare it from the upstream's cache contract, not the model name.
+    prompt_cache_spec: str | None = field(default=None, kw_only=True)
+
     # Private replay carriers use a namespaced '<provider>.native_assistant' type
     # in reasoning_details. Only this profile may receive its matching carrier;
     # other providers (including an unregistered fallback) get ordinary details only.
@@ -303,6 +311,7 @@ class ProviderProfile:
     # not probed: hints are built on the gateway's event loop, so they never run ``setup_status()``.
     # Keyword-only so a plugin subclass's own positional option keeps its slot.
     login_args: tuple = field(default=(), kw_only=True)
+    use_builtin_acp: bool = field(default=False, kw_only=True)
     # The env var naming a separate directory the CLI keeps one login in (e.g. "CLAUDE_CONFIG_DIR"). Declaring
     # it lets the app add accounts: the login runs against a fresh directory under the profile's home, and the
     # profile's ``auth_handler("add")`` gets that directory as the typed value (the `hermes auth add` row).
@@ -629,6 +638,14 @@ class ProviderProfile:
         pip entry point can supply its own transport without any core edit. See
         ``apps/docs/content/en/developer-guide/model-provider-plugin.md``.
         """
+        if self.use_builtin_acp and self.auth_type == "external_process":
+            from agent.acp_client import ACPClient
+
+            if not client_kwargs.get("command"):
+                client_kwargs["command"] = self.process_command
+            if client_kwargs.get("args") is None:
+                client_kwargs["args"] = list(self.process_args)
+            return ACPClient(**client_kwargs)
         return None
 
     def setup_status(self, **kwargs: Any) -> dict[str, Any] | None:

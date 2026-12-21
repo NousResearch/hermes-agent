@@ -933,6 +933,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       backdropDesc: string
       edgeHoverRevealTitle: string
       edgeHoverRevealDesc: string
+      composerAutopredictTitle: string
+      composerAutopredictDesc: string
       userBubbleTitle: string
       userBubbleDesc: string
       textDirectionTitle: string
@@ -1376,6 +1378,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       sshErrHostKey: string
       sshErrNotInstalled: string
       sshErrPlatform: string
+      sshRetryPaused: (seconds: number) => string
       sshErrTimeout: string
       sshErrUpdateRequired: string
       sshErrInteractiveAuth: string
@@ -3169,6 +3172,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     placeholderStarting: string
     placeholderReconnecting: string
     placeholderFollowUp: string
+    /** The key hint after a next-prompt suggestion: accepting fills the draft, never sends. */
+    useSuggestion: string
     browseAllSessions: string
     newSessionPlaceholders: readonly string[]
     followUpPlaceholders: readonly string[]
@@ -3288,6 +3293,15 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     queueSteer: string
     queueDelete: string
     queueLostNote: string
+    workerChecking: string
+    workerPaused: string
+    workerStillPaused: string
+    workerCheckAgain: string
+    workerInspect: string
+    workerLeavePaused: string
+    workerCheckFailed: string
+    workerNoProgress: string
+    workerReadFailed: string
     restoreImageDraft: string
     queueCancelFailed: string
     queueLostDiscard: string
@@ -3356,6 +3370,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       goalDoneTurns: (turns: number) => string
       goalTurn: (turn: number) => string
       goalActions: string
+      copyGoal: string
+      editGoal: string
+      stopGoal: string
       viewDetails: string
       addCriterion: string
       addCriterionDialogTitle: string
@@ -4248,6 +4265,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     zoneMenuLabel: (title: string) => string
     lastTabKeptTitle: string
     resizePanes: string
+    closePane: string
     lastTabKeptBody: string
     toggleStripTab: (title: string) => string
     minimize: string
@@ -4348,6 +4366,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       moreActions: string
       branchNewChat: string
       react: string
+      /** Reply / quote-reply to an earlier message (HADESK-838). */
+      reply: string
+      replyingTo: (author: string) => string
+      replyTargetUser: string
+      replyTargetAgent: string
+      cancelReply: string
       dismissError: string
       /** A reply paused for an automatic continuation (store/paused-replies.ts). */
       responseContinuing: string
@@ -4646,7 +4670,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     emptySlashCommand: string
     slashCommandIgnoredTitle: string
     slashCommandIgnoredBody: string
-    steerAttachmentsIgnoredBody: string
     desktopCommands: string
     skillCommandsAvailable: (count: number) => string
     warningLine: (message: string) => string
@@ -4664,6 +4687,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     sttCheckFailed: string
     stopFailed: string
     stopRetry: string
+    stopHoldNotStored: string
     regenerateFailed: string
     editFailed: string
     editTurnUnavailable: string
@@ -4671,6 +4695,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     readOnlyTranscriptTitle: string
     readOnlyTranscriptBody: string
     readOnlyTranscriptSendBlocked: string
+    machineUnreachable: (machine: string) => string
+    chatUpdatesPaused: string
+    sessionReconnectFailed: string
     resumeStrandedTitle: string
     resumeStrandedBody: string
     poolSlotTimeoutBody: string

@@ -526,6 +526,14 @@ class SessionTranscriptMixin(SessionStoreHost):
             logger.debug("has_platform_message_id lookup failed", exc_info=True)
             return False
 
+    def tool_attempt_counts(self, session_id: str, message_uid: str) -> dict[str, int]:
+        tip = self._compression_tip_for_session_id(self._follow_reroutes(session_id))
+        store = self._persistence_for_session_id(tip) if tip else None
+        if not tip or store is None:
+            # No store to ask is "could not read", never "nothing recorded".
+            raise TranscriptReadError(session_id)
+        return store.messages.tool_attempt_counts(tip, message_uid)
+
     def transcript_tail_role(self, session_id: str) -> Optional[str]:
         """Role of the newest live conversation row on the route ``load_transcript`` reads (``None``
         when empty, no DB, or the read fails — the boundary write would fail the same way)."""
@@ -659,10 +667,13 @@ class SessionTranscriptMixin(SessionStoreHost):
         row_id = store.messages.gateway_input_owner_row(current, owner)
         return None if row_id is None else (current, row_id)
 
-    def load_transcript(self, session_id: str) -> list[dict[str, Any]]:
+    def load_transcript(self, session_id: str, *, repair_alternation: bool = True) -> list[dict[str, Any]]:
         """Load all messages from a session's transcript (state.db is canonical). Reads follow the
         same routing writes use — the in-memory reroute map, then the durable compression tip —
-        otherwise the transcript "vanishes" while every message sits under the child."""
+        otherwise the transcript "vanishes" while every message sits under the child.
+
+        ``repair_alternation`` (default) heals a durable user;user wedge once for live replay. The restart
+        resume note passes False: that repair prunes the unanswered tool calls the note has to name."""
         if not self._persistence_for_session_id(session_id):
             return []
         session_id = self._follow_reroutes(session_id)
@@ -672,10 +683,9 @@ class SessionTranscriptMixin(SessionStoreHost):
             session_id = store.lineage.tip(session_id) or session_id
         try:
             from persistence.conversation.messages import ConversationRequest
-            # repair_alternation: this feeds LIVE REPLAY; heal a durable user;user wedge once here.
             store = self._persistence_for_session_id(session_id)
             return [m.as_openai_message() for m in store.messages.read_conversation(
-                session_id, ConversationRequest(repair_alternation=True))]
+                session_id, ConversationRequest(repair_alternation=repair_alternation))]
         except Exception as e:
             # Empty history is valid data; a failed canonical read is not — live-replay callers
             # must fail closed, not start from [].

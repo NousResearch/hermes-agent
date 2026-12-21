@@ -1,3 +1,6 @@
+import { LOCAL_CONNECTION_ID, registryBackendScopeKey } from '@hermes/shared'
+
+import { USER_STOP } from '@/api/pending-stops'
 import type { HermesConnection } from '@/global'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
@@ -57,18 +60,57 @@ export interface PrimaryIdentity {
 
 const primaryRiders = new Map<string, PrimaryIdentity>()
 const routeGenerations = new Map<string, number>()
+const COMPOSITE_SCOPE_PREFIX = 'conn:'
+
+// Keep bare profile names (from legacy `gatewayForProfile`) and explicit composite scopes (from
+// `probePrimaryRider` / `gatewayRouteState`) in the same key space when the primary connection id
+// is known, without collapsing another connection's composite scope onto the primary.
+function canonicalRiderScope(scope: string, connectionId: null | string): string {
+  const normalized = scope.trim()
+
+  if (!connectionId || normalized.startsWith(COMPOSITE_SCOPE_PREFIX)) {
+    return normalized
+  }
+
+  return registryBackendScopeKey(connectionId, normalized)
+}
 
 // A profile can move without replacing the primary. Capture both before IPC.
-export const primaryIdentity = (scope: string): PrimaryIdentity => ({
-  connectionId: $primaryGatewayRoute.get().connectionId,
-  gateway: gatewayState().primaryGateway,
-  generation: routeGenerations.get(scope)
-})
+export const primaryIdentity = (scope: string): PrimaryIdentity => {
+  const connectionId = $primaryGatewayRoute.get().connectionId
+  const key = canonicalRiderScope(scope, connectionId)
+
+  return {
+    connectionId,
+    gateway: gatewayState().primaryGateway,
+    generation: routeGenerations.get(key)
+  }
+}
 
 export function forgetPrimaryRiders(scopes: string[]): void {
-  const changed = scopes.some(scope => isPrimaryRider(scope))
+  const connectionId = $primaryGatewayRoute.get().connectionId
+  const gateway = gatewayState().primaryGateway
+  const keys = new Set<string>()
 
   for (const scope of scopes) {
+    const trimmed = scope.trim()
+    keys.add(trimmed)
+
+    // Only expand a bare local profile name onto the composite key when the primary itself is
+    // local; a remote primary's same-named profile (e.g. `conn:remote-1::work`) is distinct.
+    if (connectionId === LOCAL_CONNECTION_ID) {
+      keys.add(canonicalRiderScope(trimmed, connectionId))
+    }
+  }
+
+  // Check exact literal keys so a bare local scope never inspects or notifies for a remote rider.
+  const changed = [...keys].some(scope => {
+    const owner = primaryRiders.get(scope)
+
+    return Boolean(owner && owner.gateway === gateway && owner.connectionId === connectionId)
+  })
+
+  for (const scope of keys) {
     primaryRiders.delete(scope)
     routeGenerations.set(scope, (routeGenerations.get(scope) ?? 0) + 1)
   }
@@ -80,18 +122,19 @@ export function forgetPrimaryRiders(scopes: string[]): void {
 
 export function notePrimaryRider(owner: PrimaryIdentity, scope: string, rides: boolean): boolean {
   const current = primaryIdentity(scope)
+  const key = canonicalRiderScope(scope, current.connectionId)
   // A late answer still belongs to its request, but cannot update passive readers.
   const samePrimary = owner.gateway === current.gateway && owner.connectionId === current.connectionId
   if (!samePrimary || owner.generation !== current.generation) {
     return rides
   }
 
-  const changed = rides !== isPrimaryRider(scope, current)
+  const changed = rides !== isPrimaryRider(key, current)
 
   if (rides) {
-    primaryRiders.set(scope, owner)
+    primaryRiders.set(key, owner)
   } else {
-    primaryRiders.delete(scope)
+    primaryRiders.delete(key)
   }
 
   if (changed) {
@@ -102,9 +145,37 @@ export function notePrimaryRider(owner: PrimaryIdentity, scope: string, rides: b
 }
 
 export function isPrimaryRider(scope: string, current = primaryIdentity(scope)): boolean {
-  const owner = primaryRiders.get(scope)
+  const owner = primaryRiders.get(canonicalRiderScope(scope, current.connectionId))
 
   return Boolean(owner && owner.gateway === current.gateway && owner.connectionId === current.connectionId)
+}
+
+/**
+ * Binds a person's Stop on the client that already owns `scope` before the route lookup awaits:
+ * a snapshot that client receives meanwhile must not move the Stop to a newer run. The window's
+ * own profile goes straight to the primary, so it needs no pin.
+ */
+export function pinStopBeforeLookup(
+  method: string,
+  params: Record<string, unknown>,
+  key: string,
+  scope = key
+): Record<string, unknown> {
+  if (method !== 'session.interrupt' || !(USER_STOP in params)) {
+    return params
+  }
+
+  const registry = gatewayState()
+
+  if (scope === key && key === registry.primaryProfile) {
+    return params
+  }
+
+  if (isPrimaryRider(scope)) {
+    return registry.primaryGateway?.pinRoutedStop(params, key) ?? params
+  }
+
+  return registry.secondaries.get(scope)?.gateway.pinRoutedStop(params) ?? params
 }
 
 /** A bare profile routes directly to the primary only for its own profile.

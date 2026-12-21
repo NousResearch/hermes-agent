@@ -791,7 +791,7 @@ class Test413ByteProgressAndNoSessionWipe:
             _persist_session=lambda *a, **k: None,
             _compress_context=lambda msgs, *_a, **_k: (msgs, "sys"),
             _try_strip_image_parts_from_tool_messages=lambda *a, **k: False,
-            tools=None,
+            tools=None, _interrupt_requested=False, context_compressor=None,
         )
         msgs = [
             {"role": "user", "content": "H" * 200_000},

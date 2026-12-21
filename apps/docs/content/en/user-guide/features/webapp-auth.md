@@ -549,11 +549,19 @@ def register(ctx):
 
 Multiple providers can be registered side by side; `/login` lists all of them so the user can choose.
 
+Hermes reads your provider's `name` once, when it registers the provider. It must be a non-empty string, and that string stays the provider's name for as long as it is registered, even if `name` later answers something else:
+
+- `/login`, `/api/auth/providers` and `/api/status` show it, and sign-in dispatches on it.
+- The sign-in round trip returns to the provider that started it. Hermes writes the provider name, the post-login target and the native-app handle into its PKCE cookie itself; the same fields in your `start_login` payload are ignored.
+- The `provider` of every `Session` (and `TokenPrincipal`) Hermes accepts from your provider is set to that name, so the session cookie, the native app's token response, the audit log and later verification and refresh all name it. Hermes does this by copying the object with `dataclasses.replace`, so return a `Session` or `TokenPrincipal` itself; a subclass works only if its constructor accepts every dataclass field as a keyword.
+- If the name is not a string, the provider is ignored with a warning. The rest of your plugin still loads.
+
 Important provider hooks and flags:
 
 - **Logout & refresh replay:** Override `revoke_access_session(access_token=...)` when access tokens can outlive refresh tokens (logout passes the access-token cookie too). Set `refresh_reuse_detection = False` when a used refresh token stays valid, so the gate's 30-second refresh replay cache never serves a rotation revoked by logout.
 - **Native-app bearer isolation:** Behind the Webapp sign-in gate, a standalone bearer token (`Authorization: Bearer` or WebSocket `?token=`) is accepted only when no browser login on that listener could hold it, preventing cookie tokens from bypassing `hermes webapp --sign-out`. Three classes qualify: tokens minted by that listener's `/auth/native/*` flow, the deployment session token (`HERMES_DASHBOARD_SESSION_TOKEN` while `session-token` is enabled), and tokens issued directly by an IdP to a native app. For the last case, override `issued_to_native_app(token=...) -> bool` (only that same provider's `verify_session` may then accept the token; `/auth/native/refresh` refuses it; exceptions fail closed to `False`). The bundled Nous provider returns `True` for Portal machine passes (`hdk_` Desktop, `hmb_` mobile, or `act` claim derived from a Hermes install login) matching its portal URL and `client_id`, and `False` for browser (`acg_`) tokens.
 - **Single-account declaration:** Set `single_account = True` only when the provider itself can never admit more than one account. Left unset, Hermes surfaces the multi-account owner warning at startup, in `hermes doctor`, and in Desktop's **Web Access** pane ([one owner per Hermes](#one-owner-per-hermes)).
+- **Issuer id:** Override the read-only `issuer_id` property to return the public identifier of your registration with the identity issuer (an OAuth client id); the default is `None`. A direct local `GET /api/status` reports it under `auth_provider_issuers` (a property that raises reports `null`), so it must never be a secret.
 
 ## Non-interactive (bearer-token) auth
 
@@ -597,5 +605,20 @@ curl -s http://<host>:9120/api/status | jq '.auth_required, .auth_providers'
 - `auth_required: true` and your provider in `auth_providers` → the gate is active and ready.
 - `auth_required: false` → the Webapp is bound to loopback with no `webapp.public_url`.
 - `hermes webapp --status` reports the Webapp is off → read the printed reason (missing auth provider, invalid `webapp.public_url`, or port conflict), fix it, and run `hermes gateway restart`.
+
+On the machine itself, a direct request to a loopback address (`127.0.0.1`, `localhost` or `[::1]`) with no forwarding headers also gets two read-only fields, so a local supervisor (for example one that runs a tunnel in front of the Webapp) can check the live listener without signing in:
+
+```bash
+curl -s http://127.0.0.1:9120/api/status | jq '.bound_host, .auth_provider_issuers'
+# "127.0.0.1"
+# {"nous": "agent:<id>"}
+```
+
+- `bound_host`: the address this listener bound (`webapp.host`, or the dashboard's `--host`).
+- `auth_provider_issuers`: each provider's registered name (the key sign-in dispatches on, not whatever its `name` reports later) mapped to its public client id: the effective one for `nous` (the Webapp's own registration, then `HERMES_DASHBOARD_OAUTH_CLIENT_ID`, then `dashboard.oauth.client_id`), the configured one for `self-hosted`, and `null` for providers that have none. Its keys are exactly the `auth_providers` list, in the same order: both come from one read of the registry.
+
+Neither field is a secret. Both are left out unless the request is a direct local connection: a loopback socket peer, exactly one `Host` header naming a loopback address, and none of the headers a proxy adds when it relays a request (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Port`, `X-Forwarded-Server`, `X-Forwarded-Prefix`, `X-Real-IP`, `CF-Connecting-IP`, `CF-Ray`, `True-Client-IP`, `Via`). So a request from another machine, a tunnel on the same machine that forwards the public hostname as Host, and a same-machine proxy that rewrites Host to `localhost` but adds forwarding headers never see them.
+
+This check proves a direct local connection, not that the caller is on this machine. A same-machine relay that presents Host as `localhost` and adds no forwarding header looks exactly like a local client, so its remote callers would see both fields. Plain TCP forwarding (`ssh -L`, `socat`) is like that out of the box; an HTTP proxy is like that when it rewrites Host and strips forwarding headers. That is acceptable only because neither value is secret; don't expose the listener that way, and never return a secret from a provider's `issuer_id`.
 
 After signing in through the browser (or with a token), `GET /api/auth/me` returns the verified session identity and provider name.

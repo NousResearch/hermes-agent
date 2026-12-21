@@ -6,6 +6,8 @@ proved (Anthropic ``ephemeral_5m/1h_input_tokens``, OpenAI Responses ``ttl_30m/1
 the resulting COVERAGE: one deadline per tier the cached prefix holds. Every consumer (``/context``
 today; keep-alive, cold-cache pruning and idle compaction later) reads :func:`cache_window` (or
 :func:`stored_cache_window` with no live agent) instead of re-deriving a TTL.
+On Hermes' own managed llama-server every reply is recorded, cached tokens or none: its prompt
+stays in the slot that answered until the idle model is unloaded.
 
 The cache spec follows the API spec the request was sent on, not the vendor (two specs, no
 per-vendor lifetime table):
@@ -13,8 +15,10 @@ per-vendor lifetime table):
 - Anthropic spec: the request carries ``cache_control`` markers (Claude on any wire or gateway,
   MiniMax / Kimi / z.ai Anthropic endpoints, Qwen's explicit cache). The 5m or 1h it asked for is
   declared, clamped by the route's ceiling (``prompt_caching.route_ttl_ceilings``, else the provider's
-  ``prompt_cache_max_ttl``); a read restarts the tier, so ``deadline = read + tier``.
-- OpenAI spec: every request with no marker on a cached route (OpenAI of any generation, DeepSeek,
+  ``prompt_cache_max_ttl``); a read restarts the tier, so ``deadline = read + tier``. A provider whose
+  own runtime places the markers (Claude Code behind DirectSDK) declares this spec instead
+  (``prompt_cache_spec``): Hermes asked for no tier there, so only a reply's split proves one.
+- OpenAI spec: every other request with no marker on a cached route (OpenAI of any generation, DeepSeek,
   Qwen's implicit cache, GLM, Gemini, xAI, any OpenAI-compatible endpoint) is one automatic prefix
   cache treated as 30 minutes, renewed by a read: ``deadline = max(existing, read + 30m)``. A proven
   12h write (Responses ``ttl_12h_tokens``) is fixed at ``write + 12h``: a read only extends the
@@ -31,7 +35,8 @@ Two ends per window, because a documented minimum is not an expiry:
   its guarantee (warming still refreshes at 25 minutes) but is estimated to live ``read + 24h``; a
   local or private-network endpoint (loopback, RFC-1918, ``*.local``: a llama.cpp / vLLM / Ollama
   box) evicts on memory pressure, not on a clock, so it has no estimated end (``None`` with a known
-  confidence) and is never cold on the clock. A route switch or compaction still invalidates both.
+  confidence) and is never cold on the clock, unless its provider declares a cache spec (an external
+  process's ``process://<name>`` reads as a local host). A route switch or compaction still invalidates both.
 
 Consumers ask :func:`cache_certainly_warm` (before ``guaranteed_until``) or
 :func:`cache_certainly_cold` (past ``estimated_until``; never past only a minimum). Between the two
@@ -48,7 +53,8 @@ response, so a first pure read keeps the saved proof.
 
 Confidence: ``proven`` (the response named the tier), ``declared`` (what we sent, on a route known
 to honour it), ``assumed`` (no guarantee), ``unknown`` (no published retention, or the cache moved:
-route switch, fallback, compaction, or a runtime whose requests Hermes does not build).
+route switch, fallback, compaction, or a runtime whose requests Hermes does not build, including a
+runtime that places its own markers and whose reply named no tier).
 """
 
 from __future__ import annotations
@@ -61,7 +67,7 @@ import time
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Callable, Optional
 
-from agent.prompt_caching import TTL_SECONDS, route_ttl_ceiling
+from agent.prompt_caching import TTL_SECONDS, declared_cache_spec, route_ttl_ceiling
 
 logger = logging.getLogger(__name__)
 
@@ -187,8 +193,21 @@ def classify_route(*, provider: str, base_url: str, api_mode: str, model: str,
                    has_markers: bool, retention: Optional[str]) -> str:
     """Which cache spec governs the request: the API spec it was sent on, not the vendor. A request
     with ``cache_control`` markers is Anthropic spec on any wire or gateway (Claude anywhere, MiniMax /
-    Kimi / z.ai Anthropic endpoints, Qwen's explicit cache); every other cached request is OpenAI spec."""
-    return "anthropic_spec" if has_markers else "openai_spec"
+    Kimi / z.ai Anthropic endpoints, Qwen's explicit cache). One without follows the spec its provider
+    declares for the markers its own runtime places (``prompt_cache_spec``: Claude Code behind
+    DirectSDK); every other cached request is OpenAI spec."""
+    if has_markers:
+        return "anthropic_spec"
+    return declared_cache_spec(provider, base_url) or "openai_spec"
+
+
+def _openai_options(attempt: dict, route_class: str) -> tuple[Optional[str], Any]:
+    """``(ttl, retention)`` of the request's OpenAI cache options, counted on OpenAI-spec routes (and, as
+    before, on a request carrying markers). A marker-less route declared Anthropic spec runs its runtime's
+    own markers, so OpenAI options there prove no tier and stretch no expiry."""
+    if route_class == "openai_spec" or attempt.get("marker_ttl") is not None:
+        return attempt.get("openai_ttl"), attempt.get("retention")
+    return None, None
 
 
 def _written_tiers(tiers: dict[str, int]) -> tuple[str, ...]:
@@ -198,10 +217,15 @@ def _written_tiers(tiers: dict[str, int]) -> tuple[str, ...]:
 def _rule_anthropic_spec(ctx: _Ctx) -> _Verdict:
     """Claude rules: the tier the request asked for is declared (a response that names its tiers proves
     them), clamped by the route's ceiling when one is declared or configured: a route that keeps less
-    than it reports is believed at its ceiling."""
-    proven = _written_tiers(ctx.write_tiers)
-    tiers, confidence, reason = (proven, PROVEN, "anthropic_usage_split") if proven else (
-        (ctx.requested_ttl or "5m",), DECLARED, "anthropic_requested")
+    than it reports is believed at its ceiling. A request without markers (its runtime placed them and
+    picked 5m or 1h) declares no tier: only the response's split names it, else nothing is guaranteed."""
+    proven, requested = _written_tiers(ctx.write_tiers), ctx.requested_ttl
+    if proven:
+        tiers, confidence, reason = proven, PROVEN, "anthropic_usage_split"
+    elif requested is not None and requested in TTL_SECONDS:
+        tiers, confidence, reason = (requested,), DECLARED, "anthropic_requested"
+    else:
+        return _Verdict((), UNKNOWN, "runtime_tier_unreported")
     if ctx.ceiling is None or all(TTL_SECONDS.get(t, 0) <= TTL_SECONDS[ctx.ceiling] for t in tiers):
         return _Verdict(tiers, confidence, reason if ctx.ceiling is None or proven else f"route_ceiling_{ctx.ceiling}")
     clamped = tuple(sorted({min((t, ctx.ceiling), key=lambda ttl: TTL_SECONDS.get(ttl, 0)) for t in tiers},
@@ -262,17 +286,20 @@ def _ends(coverage: dict[str, float]) -> tuple[Optional[float], Optional[float]]
     return (min(coverage.values()), max(coverage.values())) if coverage else (None, None)
 
 
-def _estimated_end(coverage: dict[str, float], *, base_url: str, retention: Any, at: float,
+def _estimated_end(coverage: dict[str, float], *, provider: str, base_url: str, retention: Any, at: float,
                    previous: Optional[CacheEvent], carried: bool, idle_from: float) -> Optional[float]:
     """When the entry is treated as gone: for a local endpoint, the managed server's unload counted from
     ``idle_from`` (the response's completion: the model idles from there, not from the send) or None; else
     the latest coverage deadline, stretched to ``at + retention`` when the request asked for a longer
-    retention (and never shortened below what a carried event already estimated)."""
+    retention (and never shortened below what a carried event already estimated). A route whose provider
+    declares its cache spec is on that spec's clock wherever its URL points: an external process's
+    ``process://<name>`` reads as a local host, but the cache behind it is the hosted API's. Undeclared, it
+    stays local: the OpenAI-spec renewal is only a guess there, and pruning on it broke warm 1h entries."""
     from agent.model_metadata import is_local_endpoint
 
     if not coverage:
         return None
-    if is_local_endpoint(base_url):
+    if is_local_endpoint(base_url) and declared_cache_spec(provider, base_url) is None:
         return _managed_unload_end(base_url, max(at, idle_from))
     estimated = max(coverage.values())
     if isinstance(retention, str) and retention in _RETENTION_SECONDS:
@@ -294,6 +321,30 @@ def _managed_unload_end(base_url: str, idle_from: float) -> Optional[float]:
     from hermes_cli.local_runtime.supervisor import LlamaServerSupervisor
 
     return idle_from + LlamaServerSupervisor.IDLE_UNLOAD_S + 2 * _SWEEP_EVERY_S
+
+
+def _managed_idle_end(provider: str, base_url: str, idle_from: float) -> Optional[float]:
+    """:func:`_managed_unload_end` for a route on that clock: None for a hosted route (answered without
+    reading the local runtime's state), a provider that declares its cache spec, and a user's own local
+    server."""
+    from agent.model_metadata import is_local_endpoint
+
+    if not is_local_endpoint(base_url) or declared_cache_spec(provider, base_url) is not None:
+        return None
+    return _managed_unload_end(base_url, idle_from)
+
+
+def request_out_end(agent: Any) -> Optional[float]:
+    """The managed server's unload counted from the turn's latest request, while its reply is not on the
+    clock yet: the model is busy from that send, so its idle wait starts no earlier. None on every other
+    route, before the session's first reply, and once the reply is folded (its event counts from the
+    reply's completion)."""
+    attempt, event = getattr(agent, "_prompt_cache_attempt", None), getattr(agent, "_prompt_cache_clock", None)
+    sent_at = attempt.get("sent_at") if isinstance(attempt, dict) else None
+    if not isinstance(event, CacheEvent) or not isinstance(sent_at, (int, float)) or sent_at <= event.sent_at:
+        return None
+    return _managed_idle_end(str(getattr(agent, "provider", "") or ""), str(getattr(agent, "base_url", "") or ""),
+                             float(sent_at))
 
 
 def _confidence(verdict: _Verdict, previous: Optional[CacheEvent], carried: bool, write: int) -> tuple[str, str]:
@@ -500,12 +551,16 @@ def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, 
     are for a request sent outside the loop (a keep-alive): the event is stamped with the context
     that request was built from, so a rewrite committed meanwhile leaves the window unknown.
     ``upstream`` is :func:`response_upstream` of the reply. Called as the response completes.
-    Returns the new event, or None when the response touched no cache (the previous window stands)."""
+    Returns the new event, or None when the response touched no cache (the previous window stands).
+    A reply from Hermes' managed server always counts, cached tokens or none: it leaves its prompt in
+    the slot that answered and restarts the model's idle wait."""
     read, write = int(getattr(usage, "cache_read_tokens", 0) or 0), int(getattr(usage, "cache_write_tokens", 0) or 0)
-    if read + write <= 0:
+    touched = read + write > 0
+    if not touched:
         _learn_silent_miss(agent, usage, model=model, provider=provider, base_url=base_url, attempt=attempt,
                            upstream=upstream)
-        return None
+        if _managed_idle_end(provider, base_url, 0.0) is None:
+            return None
     moa_route, moa_attempt = _moa_destination(agent)
     if moa_route is not None:
         model, provider = moa_route.get("model") or model, moa_route.get("provider") or provider
@@ -514,11 +569,11 @@ def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, 
         str(getattr(agent, "session_id", "") or ""), _agent_generation(agent), None, _display_route(agent))
     previous = _valid_previous(agent, generation)
     attempt = moa_attempt or attempt or getattr(agent, "_prompt_cache_attempt", None) or {}
+    route_class = classify_route(provider=provider, base_url=base_url, api_mode=api_mode or "", model=model or "",
+                                 has_markers=attempt.get("marker_ttl") is not None, retention=attempt.get("retention"))
+    openai_ttl, retention = _openai_options(attempt, route_class)
     ctx = _Ctx(
-        route_class=classify_route(provider=provider, base_url=base_url, api_mode=api_mode or "", model=model or "",
-                                   has_markers=attempt.get("marker_ttl") is not None,
-                                   retention=attempt.get("retention")),
-        requested_ttl=attempt.get("marker_ttl") or attempt.get("openai_ttl"), retention=attempt.get("retention"),
+        route_class=route_class, requested_ttl=attempt.get("marker_ttl") or openai_ttl, retention=retention,
         write_tiers=dict(getattr(usage, "cache_write_by_ttl", ()) or ()), write_tokens=write,
         ceiling=route_ttl_ceiling(provider, base_url),
     )
@@ -527,11 +582,12 @@ def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, 
     if previous is not None and (previous.destination != destination or previous.route_class != ctx.route_class):
         previous = None
     at = float(attempt.get("sent_at") or time.time())
-    _learn(previous, provider, base_url, model, attempt, read, write, at, upstream=upstream, session_id=session_id)
+    if touched:  # a reply that reported nothing was weighed above (:func:`_learn_silent_miss`)
+        _learn(previous, provider, base_url, model, attempt, read, write, at, upstream=upstream, session_id=session_id)
     coverage, carried = _fold_coverage(previous, verdict, ctx.route_class, at, read, write)
     guaranteed = _ends(coverage)[0]
-    estimated = _estimated_end(coverage, base_url=base_url, retention=ctx.retention, at=at, previous=previous,
-                               carried=carried, idle_from=time.time())
+    estimated = _estimated_end(coverage, provider=provider, base_url=base_url, retention=ctx.retention, at=at,
+                               previous=previous, carried=carried, idle_from=time.time())
     if guaranteed is not None and estimated is not None:
         guaranteed = min(guaranteed, estimated)  # never warm past the moment the entry is certainly gone
     confidence, reason = _confidence(verdict, previous, carried, write)
@@ -577,7 +633,7 @@ def _payload_tier(api_kwargs: Any, write_tokens: int, *, provider: str, base_url
     attempt = attempt_facts(api_kwargs) or {}
     route_class = classify_route(provider=provider, base_url=base_url, api_mode=api_mode, model=model,
                                  has_markers=attempt.get("marker_ttl") is not None, retention=attempt.get("retention"))
-    requested = attempt.get("marker_ttl") or attempt.get("openai_ttl")
+    requested = attempt.get("marker_ttl") or _openai_options(attempt, route_class)[0]
     return _declared_tier(route_class, requested, write_tokens, provider, base_url)
 
 
@@ -770,7 +826,7 @@ def cache_certainly_cold(window: Any, *, now: Optional[float] = None) -> bool:
 
 _UNKNOWN_LINES = {"session_rotated": "cache_unknown_moved", "compacted": "cache_unknown_moved",
                   "route_changed": "cache_unknown_moved", "codex_app_server": "cache_unknown_runtime",
-                  "storage_unavailable": "cache_unknown_storage"}
+                  "runtime_tier_unreported": "cache_unknown_runtime", "storage_unavailable": "cache_unknown_storage"}
 
 
 def _duration(seconds: float) -> str:
@@ -853,12 +909,14 @@ _REWRITTEN_REASONS = frozenset({"compacted", "route_changed", "session_rotated"}
 def prompt_cache_warm_until(agent: Any) -> Optional[float]:
     """When the session's prompt cache goes cold (epoch seconds), for the live/cold indicator the status
     bars and ``/usage`` show: the window's estimated end, where ``/context`` says expired, pushed on by a
-    keep-alive still awaiting its reply. ``0.0`` when the next request certainly rewrites the prefix
+    keep-alive still awaiting its reply, or by a request out on Hermes' managed server
+    (:func:`request_out_end`). ``0.0`` when the next request certainly rewrites the prefix
     (compaction, route switch, new session); None when no cache was touched or its lifetime is unknown
     (an unknown route, a local server with no expiry), so surfaces show nothing rather than guess."""
     from agent.prompt_cache_lifecycle.warmer import cache_touch_snapshot
 
-    return _warm_until(*cache_touch_snapshot(agent))
+    end = _warm_until(*cache_touch_snapshot(agent))
+    return max(end, request_out_end(agent) or 0.0) if end else end
 
 
 def stored_prompt_cache_warm_until(raw_clock: Any, *, session_id: str, generation: Optional[int],

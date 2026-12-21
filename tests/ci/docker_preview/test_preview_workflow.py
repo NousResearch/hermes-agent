@@ -545,9 +545,10 @@ PREFILTER_AND_GATE = {
     "/preview ": (True, "unbound"),
     f"/preview {HEAD_SHA[:7]}": (True, "unbound"),
     f"/preview {HEAD_SHA.upper()}": (True, "unbound"),
-    f"/preview {HEAD_SHA}\n": (True, "unbound"),
-    f"/preview {HEAD_SHA}\r\n": (True, "unbound"),
-    f"/preview {HEAD_SHA} ": (True, "unbound"),
+    f"/preview {HEAD_SHA}\n": (True, "bound"),
+    f"/preview {HEAD_SHA}\r\n": (True, "bound"),
+    f"/preview {HEAD_SHA} ": (True, "bound"),
+    f"/preview {HEAD_SHA}\u00a0": (True, "unbound"),
     f"/preview {HEAD_SHA} please": (True, "unbound"),
     f"/preview {HEAD_SHA}\n/preview {HEAD_SHA}": (True, "unbound"),
     "/preview please": (True, "unbound"),
@@ -853,8 +854,9 @@ SETUP_SENTENCES = [
     # Using it.
     "comment `/preview <sha>` on the open PR (forks included), where `<sha>` is that commit's full 40-character SHA"
     " in lowercase",
-    "The comment must be exactly `/preview`, one space and the SHA, with nothing else: no other text or link, no"
-    " space or line break before or after it.",
+    "The comment must be exactly `/preview`, one space and the SHA, with nothing else: no other text or link and"
+    " no space or line break before it. Spaces or line breaks after the SHA are ignored, so pressing Enter before"
+    " posting is fine.",
     "The commit must be the PR's head when `auth` reads it: an older commit of the PR, or any commit that is not"
     " the PR's, builds nothing.",
     "A member's comment that starts with `/preview` in any other form (a short SHA, uppercase, extra text or"

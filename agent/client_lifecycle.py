@@ -706,10 +706,7 @@ class ClientLifecycleMixin:
         try:
             expected_tok = singleton_key or old_key
             if expected_tok:
-                try:
-                    creds = resolve(force_refresh=True, expected_access_token=expected_tok)
-                except TypeError:
-                    creds = resolve(force_refresh=True)
+                creds = resolve(force_refresh=True, expected_access_token=expected_tok)
             else:
                 creds = resolve(force_refresh=True)
         except Exception as exc:

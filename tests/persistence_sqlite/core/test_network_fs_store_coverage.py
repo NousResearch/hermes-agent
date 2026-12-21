@@ -1,7 +1,7 @@
 """Every Hermes SQLite store shares the network-filesystem journal policy (one helper, not per-store copies).
 
 Converting state.db alone left ``cron/executions.db``, ``cron/deliveries.db``, ``response_store.db`` and
-``projects.db`` in WAL. Each store opens through ``sqlite_support.apply_wal_with_fallback`` (directly or via
+``projects.db`` in WAL (and the hosted-room ``shared-state.db`` write connection). Each store opens through ``sqlite_support.apply_wal_with_fallback`` (directly or via
 ``sqlite_support.open_db``), so a fresh one on a network mount starts in DELETE like state.db does.
 """
 
@@ -54,4 +54,11 @@ def test_response_store_on_network_fs_starts_in_delete(network_home):
     path = network_home / "response_store.db"
     store = ResponseStore(db_path=str(path))
     store.close()
+    assert _header_mode(path) == "delete"
+
+
+def test_hosted_room_shared_state_on_network_fs_starts_in_delete(network_home):
+    from persistence.sqlite.gateway._hosted_store import _connect_shared
+    path = network_home / "shared-state.db"
+    _connect_shared(path, ()).close()
     assert _header_mode(path) == "delete"

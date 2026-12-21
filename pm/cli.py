@@ -638,13 +638,17 @@ def cmd_gc(args) -> int:
     removed, kept = _gc_store(store, facts)
     from hermes_cli.runtime_state import collect_generations
     from pm.environments import install_state_dir
+    from pm.operations import collect_environment_generations
     from pm.paths import repo_root
     from pm.runtime import collect_runtime_generations
     leased: list[Path] = []
+    state_dir = install_state_dir(repo_root())
     generations = collect_generations(repo_root(), leased_generations=leased)
-    runtimes = collect_runtime_generations(install_state_dir(repo_root()) / "pm-runtime")
+    runtimes = collect_runtime_generations(state_dir / "pm-runtime")
+    testenvs = collect_environment_generations(state_dir / "test-environment")
     print(f"gc: removed {removed}, kept {kept}; removed {len(generations)} dependency generations, "
-          f"{len(runtimes)} PM runtime generations, {len(orphans)} install state dir(s) of deleted checkouts")
+          f"{len(runtimes)} PM runtime generations, {len(testenvs)} test environment generations, "
+          f"{len(orphans)} install state dir(s) of deleted checkouts")
     if leased:
         # A live lease means a process still boots from that generation (a dashboard service
         # started before the last rebuild, a TUI gateway it spawned, ...). Name the culprits:

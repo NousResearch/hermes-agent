@@ -31,12 +31,12 @@ _TERMINAL_BLOCKED_PARAMS = {"background", "pty", "notify", "notify_on_complete",
 
 def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **identity) -> str:
     """Run one tool call a sandbox script made, then record it like the same call made directly."""
-    # health: allow PLC0415 -- tools.calls triggers discovery of code_execution_tool, which imports this module.
-    from tools import calls as tool_calls
-
     if tool_name == CONNECTOR_CALL:
         # Runs here, inside the cell's context, so the read uses the cell's profile scope.
         return rpc_read(tool_args, task_id=task_id, **identity)
+    # health: allow PLC0415 -- tools.calls triggers discovery of code_execution_tool, which imports this module.
+    from tools import calls as tool_calls
+
     with programmatic_file_read():
         result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **identity)
     note_nested_tool_call(tool_name, tool_args, task_id, result)

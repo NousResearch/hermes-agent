@@ -121,7 +121,10 @@ async def note_if_unviewed(authority, ref, row):
     if descriptor is None:
         return None
     from gateway.session_runtime_workers import tracked_write
-    if (live is None or (live.subscribers and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
+    # A bot's own post (an awareness wake into its Bot Chat) is never a turn: its text came from mail or
+    # messages someone else wrote, and only the user's reply to it may run the bot's tools.
+    as_bot = descriptor.get('posts_as_bot') is True
+    if not as_bot and (live is None or (live.subscribers and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
             or _wakes_unviewed_parent(authority, ref.session_id, live, descriptor)):
         # The claim left a closed row closed for a note; the turn reopens it as any first turn does.
         await reopen_for_turn(authority, ref)
@@ -135,12 +138,16 @@ async def note_if_unviewed(authority, ref, row):
     # Keyed by its admission: a claim is never replayed, and this keeps a write retry exact.
     await tracked_write(authority, partial(
         authority_persistence(authority).messages.append_completion_note, target, row['admission_id'], row['payload']['text'],
-        descriptor.get('display_kind', 'internal_notification'), metadata))
+        None if as_bot else descriptor.get('display_kind', 'internal_notification'), metadata,
+        role='assistant' if as_bot else 'user'))
     refresh = getattr(authority.runner, '_refresh_agent_cache_message_count', None)
-    if refresh is not None:  # the owner's own row: a cached agent stays, as after a turn's writes
+    if refresh is not None and live is not None:  # the owner's own row: a cached agent stays, as after a turn's writes
         await refresh(live.route, target)
     if 'plugin_card' in descriptor:  # viewers attached now paint it; a later one hydrates the row
         card = {**descriptor['plugin_card'], 'text': descriptor['display_text']}
         live.event_stream.publish(ref.session_id, card, event_type='plugin.card')
-    authority.pending_results[row['admission_id']] = {'result': {'final_response': '', 'messages': []}, 'usage': {}}
-    return ''
+    # A bot post is the chat's newest bot message: viewers attached now get it as the admission's reply
+    # (message.complete carries it; no turn ran and the row above is its only copy). A note says nothing.
+    said = row['payload']['text'] if as_bot else ''
+    authority.pending_results[row['admission_id']] = {'result': {'final_response': said, 'messages': []}, 'usage': {}}
+    return said

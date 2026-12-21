@@ -1,0 +1,550 @@
+"""The per-profile change queue: one row per changed item a watcher saw, plus each watcher's cursor.
+
+Both tables live in the profile's ``cron/executions.db`` (the file the watchers' own run ledger and
+incidents already use), so one transaction commits a tick's items AND its new cursor: a crash or a
+failed insert leaves the old cursor in place and the next tick reads the same changes again, and the
+``(account, item_id)`` key makes that re-read a no-op instead of a duplicate.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
+from email.utils import parseaddr
+from enum import Enum
+from pathlib import Path
+from typing import Iterator, Mapping, Optional, Sequence
+
+from hermes_constants import get_hermes_home
+from hermes_time import now as _hermes_now
+
+__all__ = ["Change", "ChangeSource", "ChangeState", "Held", "QueuedChange", "StateChange", "Verdict",
+    "change_of", "commit_tick", "count_changes_since", "delete_state", "drain_changes", "events_since",
+    "has_rows_in_flight", "hold_untriaged", "known_item_ids", "latest_of_app", "list_changes",
+    "list_in_states", "prune", "read_cursor", "read_state", "recent_changes", "record_event", "rekey_account", "resume_key",
+    "retire_account", "set_states", "take_for_triage", "transaction", "write_state"]
+
+_lock = threading.RLock()
+
+
+class ChangeSource(str, Enum):
+    push = "push"
+    pull = "pull"
+
+
+class ChangeState(str, Enum):
+    """``new`` (queued) -> ``drained`` (taken by triage) -> ``wake`` (needs you now, waiting for its
+    window) | ``digest`` | ``ignored``; a ``wake`` row ends ``woken`` (a wake told the user) or moves
+    to ``digest`` (held by the daily cap); a ``digest`` row ends ``digested``."""
+
+    new = "new"
+    drained = "drained"
+    wake = "wake"
+    digest = "digest"
+    ignored = "ignored"
+    woken = "woken"
+    digested = "digested"
+
+
+class Verdict(str, Enum):
+    needs_now = "needs_now"
+    digest = "digest"
+    ignore = "ignore"
+
+
+class Held(str, Enum):
+    """Why a needs_now item went to the digest instead of a wake."""
+
+    cap = "cap"
+    triage_unavailable = "triage_unavailable"
+    triage_limit = "triage_limit"  # past awareness.max_triage_calls_per_tick / _per_day: never sorted
+    muted = "muted"  # the user said "Don't interrupt me for <name>"
+    unanswered = "unanswered"  # triage answered the batch but not this item: not sorted, never a guess
+
+
+@dataclass(frozen=True)
+class Change:
+    """One changed item as a watcher extracted it: ids and a few short fields, never a body."""
+
+    app: str
+    item_id: str
+    kind: str
+    summary: Mapping[str, str] = field(default_factory=dict)
+
+
+def _dmarc_pass(domains: Optional[str], address: str) -> bool:
+    """Whether the watcher recorded a DMARC pass (``dmarc_pass``: checked domains) for ``address``."""
+    return address.rsplit("@", 1)[-1] in {d.strip() for d in str(domains or "").split(",") if d.strip()}
+
+
+@dataclass(frozen=True)
+class QueuedChange:
+    account: str
+    app: str
+    item_id: str
+    kind: str
+    summary: Mapping[str, str]
+    received_at: str
+    source: ChangeSource
+    state: ChangeState
+    verdict: Optional[Verdict] = None
+    reason: str = ""
+    held: Optional[Held] = None
+    triaged_at: Optional[str] = None
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> QueuedChange:
+        return cls(account=row["account"], app=row["app"], item_id=row["item_id"], kind=row["kind"],
+                   summary=json.loads(row["summary"] or "{}"), received_at=row["received_at"],
+                   source=ChangeSource(row["source"]), state=ChangeState(row["state"]),
+                   verdict=Verdict(row["verdict"]) if row["verdict"] else None, reason=row["reason"] or "",
+                   held=Held(row["held"]) if row["held"] else None, triaged_at=row["triaged_at"])
+
+    @property
+    def sender(self) -> str:
+        return self.summary.get("from") or self.summary.get("organizer") or self.summary.get("user") or ""
+
+    @property
+    def sender_ids(self) -> frozenset[str]:
+        """What identifies the sender for ``awareness.important_senders``, counting only identities
+        the provider vouches for: a Slack user id (assigned by Slack), and a mail ``From`` address
+        only when the watcher recorded the provider's DMARC pass for its domain (``dmarc_pass``). Never a
+        display name, never an unauthenticated address or a calendar organizer (both are the
+        sender's own claim)."""
+        ids: set[str] = set()
+        address = parseaddr(str(self.summary.get("from") or ""))[1].strip().lower()
+        if address.count("@") == 1 and " " not in address and _dmarc_pass(self.summary.get("dmarc_pass"), address):
+            ids.add(address)
+        user_id = str(self.summary.get("user_id") or "").strip().lower()
+        if user_id:
+            ids.add(user_id)
+        return frozenset(ids)
+
+    @property
+    def title(self) -> str:
+        return self.summary.get("subject") or self.summary.get("title") or self.summary.get("text") or ""
+
+
+def _db_path() -> Path:
+    # Same file as cron.executions / cron.incidents (their test override included).
+    from cron import executions
+
+    return Path(executions.EXECUTIONS_FILE or (get_hermes_home().resolve() / "cron" / "executions.db"))
+
+
+def _initialize_schema(conn: sqlite3.Connection) -> None:
+    from hermes_cli.sqlite_util import add_column_if_missing
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS awareness_changes (
+             account     TEXT NOT NULL,
+             app         TEXT NOT NULL,
+             item_id     TEXT NOT NULL,
+             kind        TEXT NOT NULL,
+             summary     TEXT NOT NULL DEFAULT '{}',
+             received_at TEXT NOT NULL,
+             source      TEXT NOT NULL,
+             state       TEXT NOT NULL DEFAULT 'new',
+             PRIMARY KEY (account, item_id)
+           )""")
+    for column in ("verdict", "reason", "held", "triaged_at", "handled_at"):
+        add_column_if_missing(conn, "awareness_changes", column, f"{column} TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_awareness_changes_state ON awareness_changes(state)")
+    # What the awareness pipeline did, for `hermes awareness status` (one row per event and account).
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS awareness_events (
+             at       TEXT NOT NULL,
+             kind     TEXT NOT NULL,
+             account  TEXT NOT NULL DEFAULT '',
+             items    INTEGER NOT NULL DEFAULT 0,
+             filtered INTEGER NOT NULL DEFAULT 0,
+             cost_usd REAL NOT NULL DEFAULT 0,
+             ref      TEXT NOT NULL DEFAULT ''
+           )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_awareness_events_at ON awareness_events(at)")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS awareness_cursors (
+             account    TEXT PRIMARY KEY,
+             cursor     TEXT NOT NULL,
+             updated_at TEXT NOT NULL
+           )""")
+    # People who matter (awareness.people): one row per person, keyed by the identity sender_ids
+    # matches (a lowercase mail address or a Slack user id). ``score`` is recomputed from ``signals``;
+    # ``feedback`` (learned from reactions to wakes) and ``choice`` (the user's own word) survive rebuilds.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS awareness_people (
+             person_id  TEXT PRIMARY KEY,
+             name       TEXT NOT NULL DEFAULT '',
+             signals    TEXT NOT NULL DEFAULT '{}',
+             score      REAL NOT NULL DEFAULT 0,
+             feedback   REAL NOT NULL DEFAULT 0,
+             choice     TEXT NOT NULL DEFAULT '',
+             updated_at TEXT NOT NULL
+           )""")
+    # Who each wake was about, and how the user reacted (NULL outcome: not known yet).
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS awareness_wake_people (
+             wake_id   TEXT NOT NULL,
+             person_id TEXT NOT NULL,
+             name      TEXT NOT NULL DEFAULT '',
+             at        TEXT NOT NULL,
+             outcome   TEXT,
+             PRIMARY KEY (wake_id, person_id)
+           )""")
+    # Messages main Hermes's chat could not take yet (``awareness.posts``): one row each, posted in
+    # ``seq`` order by whoever claims them (a tick, the digest, the gateway's drain).
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS awareness_posts (
+             seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+             post_id       TEXT NOT NULL UNIQUE,
+             text          TEXT NOT NULL,
+             headline      TEXT NOT NULL DEFAULT '',
+             source        TEXT NOT NULL DEFAULT '',
+             created_at    TEXT NOT NULL,
+             claimed_until REAL NOT NULL DEFAULT 0
+           )""")
+    # Small profile-wide values: when the user last spoke to Hermes, the last digest's text.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS awareness_state (
+             key        TEXT PRIMARY KEY,
+             value      TEXT NOT NULL,
+             updated_at TEXT NOT NULL
+           )""")
+
+
+@contextmanager
+def transaction() -> Iterator[sqlite3.Connection]:
+    """One immediate transaction on the profile's awareness tables (for awareness.people)."""
+    with _transaction() as conn:
+        yield conn
+
+
+@contextmanager
+def _transaction() -> Iterator[sqlite3.Connection]:
+    from cron.jobs import _ensure_cron_dir
+    from hermes_cli.sqlite_util import open_db, transaction
+
+    path = _db_path()
+    _ensure_cron_dir(path.parent)
+    conn = open_db(path, db_label="cron/executions.db", synchronous_full=True, initialize=_initialize_schema)
+    with _lock, transaction(conn, immediate=True) as tx:
+        yield tx
+
+
+# awareness_state keys.
+# An awareness_events kind: automated mail the free filter dropped before triage (``items`` of them).
+EVENT_SORTED_IN_CODE = "sorted_in_code"
+STATE_LAST_SEEN = "user_last_seen"  # when the user last sent Hermes a message (the come-back note)
+STATE_LAST_DIGEST = "last_digest_text"  # the last daily digest, reused by the come-back note
+STATE_TRIAGE_MODEL = "triage_model"  # the model the last triage call ran on (`hermes awareness status`)
+STATE_PEOPLE_BUILT = "people_built_at"  # the last full people rebuild (at most daily)
+STATE_PEOPLE_TRIED = "people_tried_at"  # the last rebuild attempt (a failed one retries after an hour)
+STATE_ACTIVITY = "activity_hours"  # when the user is active: counts per local hour (awareness.rhythm)
+STATE_PENDING_POSTS = "pending_posts"  # messages the chat's owner could not take yet (awareness.pipeline)
+STATE_AGENDA = "agenda"  # today's and tomorrow's calendar events as the last rebuild read them
+
+
+def read_state(key: str) -> Optional[tuple[str, str]]:
+    """``(value, updated_at)`` of a profile-wide awareness value, or None."""
+    with _transaction() as conn:
+        row = conn.execute("SELECT value, updated_at FROM awareness_state WHERE key=?", (key,)).fetchone()
+    return (row["value"], row["updated_at"]) if row is not None else None
+
+
+def write_state(key: str, value: str) -> Optional[str]:
+    """Store ``value`` under ``key``; returns the value it replaced (one transaction, so two
+    surfaces racing on the same first message see one previous value each, never the same)."""
+    now = _hermes_now().isoformat()
+    with _transaction() as conn:
+        row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone()
+        conn.execute("""INSERT INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
+                     (key, value, now))
+    return row["value"] if row is not None else None
+
+
+def delete_state(key: str) -> None:
+    with _transaction() as conn:
+        conn.execute("DELETE FROM awareness_state WHERE key=?", (key,))
+
+
+def resume_key(account: str) -> str:
+    """The awareness_state key of an account's unfinished backlog (where its next tick resumes)."""
+    return f"resume:{account}"
+
+
+def read_cursor(account: str) -> Optional[str]:
+    with _transaction() as conn:
+        row = conn.execute("SELECT cursor FROM awareness_cursors WHERE account=?", (account,)).fetchone()
+    return row["cursor"] if row is not None else None
+
+
+def commit_tick(account: str, changes: Sequence[Change], cursor: Optional[str], *,
+                source: ChangeSource = ChangeSource.pull) -> int:
+    """Insert ``changes`` and then store ``cursor``, in ONE transaction; returns how many were new.
+
+    An item already queued for this account is skipped (idempotent on ``(account, item_id)``). The
+    cursor is written only after every insert succeeded; ``None`` leaves the stored cursor alone."""
+    now = _hermes_now().isoformat()
+    added = 0
+    with _transaction() as conn:
+        for change in changes:
+            cur = conn.execute(
+                """INSERT OR IGNORE INTO awareness_changes
+                   (account, app, item_id, kind, summary, received_at, source, state)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'new')""",
+                (account, change.app, change.item_id, change.kind,
+                 json.dumps(dict(change.summary), ensure_ascii=False), now, source.value))
+            added += cur.rowcount or 0
+        if cursor is not None:
+            conn.execute(
+                """INSERT INTO awareness_cursors (account, cursor, updated_at) VALUES (?, ?, ?)
+                   ON CONFLICT(account) DO UPDATE SET cursor=excluded.cursor, updated_at=excluded.updated_at""",
+                (account, cursor, now))
+    return added
+
+
+def list_changes(state: Optional[ChangeState] = ChangeState.new, *, limit: int = 100) -> list[QueuedChange]:
+    """Oldest first; ``state=None`` lists every row."""
+    where, params = ("", ()) if state is None else (" WHERE state=?", (state.value,))
+    with _transaction() as conn:
+        rows = conn.execute(
+            "SELECT * FROM awareness_changes" + where + " ORDER BY received_at, rowid LIMIT ?",
+            (*params, int(limit))).fetchall()
+    return [QueuedChange.from_row(row) for row in rows]
+
+
+def latest_of_app(app: str, *, limit: int = 200) -> list[QueuedChange]:
+    """The newest ``limit`` rows of one app, any state (the triage's calendar context)."""
+    with _transaction() as conn:
+        rows = conn.execute("SELECT * FROM awareness_changes WHERE app=? ORDER BY received_at DESC, rowid DESC LIMIT ?",
+                            (app, int(limit))).fetchall()
+    return [QueuedChange.from_row(row) for row in rows]
+
+
+def change_of(account: str, item_id: str) -> Optional[QueuedChange]:
+    """The row of one item, any state, or None."""
+    with _transaction() as conn:
+        row = conn.execute("SELECT * FROM awareness_changes WHERE account=? AND item_id=?", (account, item_id)).fetchone()
+    return QueuedChange.from_row(row) if row is not None else None
+
+
+def recent_changes(*, limit: int = 500) -> list[QueuedChange]:
+    """The newest ``limit`` rows of every app, any state."""
+    with _transaction() as conn:
+        rows = conn.execute("SELECT * FROM awareness_changes ORDER BY received_at DESC, rowid DESC LIMIT ?",
+                            (int(limit),)).fetchall()
+    return [QueuedChange.from_row(row) for row in rows]
+
+
+def drain_changes(*, limit: int = 100) -> list[QueuedChange]:
+    """Take the oldest ``new`` changes and mark them ``drained`` atomically: the seam the triage
+    step consumes. Two drains never return the same row."""
+    with _transaction() as conn:
+        rows = conn.execute(
+            "SELECT * FROM awareness_changes WHERE state='new' ORDER BY received_at, rowid LIMIT ?",
+            (int(limit),)).fetchall()
+        conn.executemany("UPDATE awareness_changes SET state='drained' WHERE account=? AND item_id=?",
+                         [(row["account"], row["item_id"]) for row in rows])
+    return [replace(QueuedChange.from_row(row), state=ChangeState.drained) for row in rows]
+
+
+
+def waiting_for_triage() -> tuple[int, Optional[str]]:
+    """How many rows wait for triage (``new``, or ``drained`` by a tick that crashed), and when the
+    oldest was queued (None: none wait)."""
+    with _transaction() as conn:
+        row = conn.execute("SELECT COUNT(*) AS n, MIN(received_at) AS oldest FROM awareness_changes "
+                           "WHERE state IN ('drained', 'new')").fetchone()
+    return int(row["n"]), row["oldest"]
+
+
+def take_for_triage(*, limit: int = 50) -> list[QueuedChange]:
+    """The next triage batch: rows a crashed earlier tick left ``drained``, then ``new`` ones (marked
+    ``drained`` in the same transaction, so two ticks never triage the same row)."""
+    with _transaction() as conn:
+        rows = conn.execute(
+            """SELECT * FROM awareness_changes WHERE state IN ('drained', 'new')
+               ORDER BY CASE state WHEN 'drained' THEN 0 ELSE 1 END, received_at, rowid LIMIT ?""",
+            (int(limit),)).fetchall()
+        conn.executemany("UPDATE awareness_changes SET state='drained' WHERE account=? AND item_id=?",
+                         [(row["account"], row["item_id"]) for row in rows])
+    return [replace(QueuedChange.from_row(row), state=ChangeState.drained) for row in rows]
+
+
+@dataclass(frozen=True)
+class StateChange:
+    account: str
+    item_id: str
+    state: ChangeState
+    verdict: Optional[Verdict] = None
+    reason: Optional[str] = None
+    held: Optional[Held] = None
+
+
+def set_states(changes: Sequence[StateChange], *, triaged: bool = False) -> None:
+    """Move rows to their next state in one transaction; ``verdict``/``reason``/``held`` left None keep
+    the stored value. ``triaged`` stamps ``triaged_at``."""
+    now = _hermes_now().isoformat()
+    with _transaction() as conn:
+        conn.executemany(
+            """UPDATE awareness_changes SET state=?, verdict=COALESCE(?, verdict), reason=COALESCE(?, reason),
+                      held=COALESCE(?, held), triaged_at=CASE WHEN ? THEN ? ELSE triaged_at END, handled_at=?
+               WHERE account=? AND item_id=?""",
+            [(c.state.value, c.verdict.value if c.verdict else None, c.reason,
+              c.held.value if c.held else None, int(triaged), now, now, c.account, c.item_id) for c in changes])
+
+
+def list_in_states(*states: ChangeState, limit: Optional[int] = None) -> list[QueuedChange]:
+    """Every row in ``states`` (oldest first), or the oldest ``limit``."""
+    marks = ",".join("?" for _ in states)
+    with _transaction() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM awareness_changes WHERE state IN ({marks}) ORDER BY received_at, rowid LIMIT ?",
+            (*(s.value for s in states), -1 if limit is None else int(limit))).fetchall()
+    return [QueuedChange.from_row(row) for row in rows]
+
+
+def record_event(kind: str, *, account: str = "", items: int = 0, filtered: int = 0, cost_usd: float = 0.0,
+                 ref: str = "") -> None:
+    with _transaction() as conn:
+        conn.execute("INSERT INTO awareness_events (at, kind, account, items, filtered, cost_usd, ref) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                     (_hermes_now().isoformat(), kind, account, int(items), int(filtered), float(cost_usd), ref))
+
+
+def reserve_call(rows: Sequence[tuple[str, str, int]], ref: str, *, counted_kinds: Sequence[str], limit: int,
+                 since_iso: str) -> bool:
+    """Record ``rows`` (``(kind, account, items)``, one call's reservation under ``ref``) only if fewer
+    than ``limit`` distinct calls of ``counted_kinds`` were made since ``since_iso``; True when
+    recorded. One immediate transaction, so a tick and a user's turn spending the same daily limit
+    can never both take its last call."""
+    marks = ",".join("?" for _ in counted_kinds)
+    with _transaction() as conn:
+        used = conn.execute(f"SELECT COUNT(DISTINCT ref) FROM awareness_events WHERE kind IN ({marks}) "
+                            "AND julianday(at) >= julianday(?)", (*counted_kinds, since_iso)).fetchone()[0]
+        if used >= limit:
+            return False
+        at = _hermes_now().isoformat()
+        conn.executemany("INSERT INTO awareness_events (at, kind, account, items, filtered, cost_usd, ref) "
+                         "VALUES (?, ?, ?, ?, 0, 0.0, ?)", [(at, kind, account, int(items), ref) for kind, account, items in rows])
+    return True
+
+
+def events_since(since_iso: str) -> list[dict]:
+    """Events at or after ``since_iso`` (compared as instants: stored stamps carry their offset)."""
+    with _transaction() as conn:
+        rows = conn.execute("SELECT * FROM awareness_events WHERE julianday(at) >= julianday(?) ORDER BY at",
+                            (since_iso,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def count_changes_since(since_iso: str) -> dict[str, int]:
+    with _transaction() as conn:
+        rows = conn.execute("SELECT account, COUNT(*) AS n FROM awareness_changes "
+                            "WHERE julianday(received_at) >= julianday(?) GROUP BY account", (since_iso,)).fetchall()
+    return {row["account"]: int(row["n"]) for row in rows}
+
+
+def hold_untriaged(held: Held, reason: str) -> dict[str, int]:
+    """Send every row still waiting for triage straight to the digest, unsorted; per-account counts."""
+    now = _hermes_now().isoformat()
+    with _transaction() as conn:
+        rows = conn.execute("SELECT account, COUNT(*) AS n FROM awareness_changes WHERE state IN ('new', 'drained') "
+                            "GROUP BY account").fetchall()
+        conn.execute("""UPDATE awareness_changes SET state='digest', verdict='digest', reason=?, held=?,
+                               triaged_at=?, handled_at=? WHERE state IN ('new', 'drained')""",
+                     (reason, held.value, now, now))
+    return {row["account"]: int(row["n"]) for row in rows}
+
+
+# Rows in an end state are kept this long (so a feed re-delivering an item stays deduplicated), then
+# deleted; events are kept for the digest's look-back and `hermes awareness status`.
+DONE_ROWS_KEEP_DAYS = 7
+EVENTS_KEEP_DAYS = 30
+# Rows still waiting (for triage, a wake or the digest) are bounded too, so a flood or a paused digest
+# job cannot grow the file without end: past this many per account the oldest unsorted ones go first.
+PENDING_ROWS_PER_ACCOUNT = 5000
+PENDING_ROWS_KEEP_DAYS = 30
+
+
+def prune(now_iso: str) -> int:
+    """Delete finished rows older than ``DONE_ROWS_KEEP_DAYS``, pending rows older than
+    ``PENDING_ROWS_KEEP_DAYS`` or past ``PENDING_ROWS_PER_ACCOUNT``, and old events; returns how many
+    rows went. Dropped pending rows are counted in a ``dropped`` event per account."""
+    removed = 0
+    with _transaction() as conn:
+        removed += int(conn.execute(
+            """DELETE FROM awareness_changes WHERE state IN ('woken', 'ignored', 'digested')
+               AND julianday(COALESCE(handled_at, received_at)) < julianday(?) - ?""",
+            (now_iso, DONE_ROWS_KEEP_DAYS)).rowcount or 0)
+        dropped: dict[str, int] = {}
+        for row in conn.execute("""SELECT account, COUNT(*) AS n FROM awareness_changes WHERE state NOT IN ('woken', 'ignored', 'digested') GROUP BY account""").fetchall():
+            old = conn.execute(
+                """DELETE FROM awareness_changes WHERE account=? AND state IN ('new', 'drained', 'wake', 'digest')
+                   AND julianday(received_at) < julianday(?) - ?""", (row["account"], now_iso, PENDING_ROWS_KEEP_DAYS))
+            excess = int(row["n"]) - int(old.rowcount or 0) - PENDING_ROWS_PER_ACCOUNT
+            if excess > 0:
+                # Unsorted overflow first, then the oldest of the rest; a needs_now row waiting for its wake last.
+                conn.execute(
+                    """DELETE FROM awareness_changes WHERE rowid IN (
+                         SELECT rowid FROM awareness_changes WHERE account=? AND state IN ('new', 'drained', 'digest', 'wake')
+                         ORDER BY CASE WHEN held='triage_limit' THEN 0 WHEN state='wake' THEN 2 ELSE 1 END,
+                                  received_at, rowid LIMIT ?)""", (row["account"], excess))
+            gone = int(old.rowcount or 0) + max(0, excess)
+            if gone:
+                dropped[row["account"]] = gone
+        for account, n in dropped.items():
+            conn.execute("INSERT INTO awareness_events (at, kind, account, items) VALUES (?, 'dropped', ?, ?)",
+                         (now_iso, account, n))
+            removed += n
+        conn.execute("DELETE FROM awareness_events WHERE julianday(at) < julianday(?) - ?", (now_iso, EVENTS_KEEP_DAYS))
+    return removed
+
+
+def known_item_ids(account: str, item_ids: Sequence[str]) -> set[str]:
+    """Which of ``item_ids`` this account already has a row for (in any state)."""
+    if not item_ids:
+        return set()
+    with _transaction() as conn:
+        found: set[str] = set()
+        for start in range(0, len(item_ids), 500):
+            chunk = list(item_ids[start:start + 500])
+            marks = ",".join("?" for _ in chunk)
+            found.update(row["item_id"] for row in conn.execute(
+                f"SELECT item_id FROM awareness_changes WHERE account=? AND item_id IN ({marks})", (account, *chunk)))
+    return found
+
+
+def has_rows_in_flight(account: str) -> bool:
+    """Whether a triage (``drained``) or a wake (``wake``) may hold rows of ``account`` by key."""
+    with _transaction() as conn:
+        row = conn.execute("SELECT 1 FROM awareness_changes WHERE account=? AND state IN ('drained', 'wake') LIMIT 1",
+                           (account,)).fetchone()
+    return row is not None
+
+
+def rekey_account(old: str, new: str) -> None:
+    """Move an account's rows, cursor and events from key ``old`` to ``new`` (its connection id).
+    Rows already under ``new`` win, so a re-key that ran before is never doubled."""
+    with _transaction() as conn:
+        conn.execute("UPDATE OR IGNORE awareness_changes SET account=? WHERE account=?", (new, old))
+        conn.execute("DELETE FROM awareness_changes WHERE account=?", (old,))
+        conn.execute("UPDATE OR IGNORE awareness_cursors SET account=? WHERE account=?", (new, old))
+        conn.execute("DELETE FROM awareness_cursors WHERE account=?", (old,))
+        conn.execute("UPDATE awareness_events SET account=? WHERE account=?", (new, old))
+        conn.execute("UPDATE OR IGNORE awareness_state SET key=? WHERE key=?", (resume_key(new), resume_key(old)))
+        conn.execute("DELETE FROM awareness_state WHERE key=?", (resume_key(old),))
+
+
+def retire_account(account: str) -> int:
+    """Drop an account's pending rows (waiting for triage, a wake or the digest) when watching stops,
+    so a stopped account causes no further model work; finished rows stay for deduplication."""
+    with _transaction() as conn:
+        cur = conn.execute("DELETE FROM awareness_changes WHERE account=? AND state IN "
+                           "('new', 'drained', 'wake', 'digest')", (account,))
+        conn.execute("DELETE FROM awareness_state WHERE key=?", (resume_key(account),))
+    return int(cur.rowcount or 0)

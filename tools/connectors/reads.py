@@ -28,9 +28,10 @@ from tools.connectors.read_allowlist import READ_ALLOWLIST
 from tools.connectors.read_request import ACCOUNT_ARGUMENT, ConnectorReadError, Failure, ReadRequest, error_payload, raise_failure
 from tools.mcp import manager as mcp_manager
 from tools.mcp.policy import READ_ONLY_REFUSED, read_only_call
+from tools.mcp.stderr_cause import BARE_TOOL_ERROR, StderrMark, logged_cause, stderr_mark
 from tools.registry import registry
 
-__all__ = ["connector_read", "rpc_read"]
+__all__ = ["connector_read", "hosted_is_read", "rpc_read"]
 
 _SIGN_IN = "Run `hermes auth upgrade` to sign in to Nous Portal."
 
@@ -88,6 +89,15 @@ def _hosted_read(request: ReadRequest, *, identity: Mapping[str, Any]) -> dict[s
     return result
 
 
+def hosted_is_read(app: str, tool: str) -> bool:
+    """Whether a hosted tool passes the same read rule ``hermes connectors call`` applies."""
+    try:
+        _hosted_read_slug(app, tool)
+    except ConnectorReadError:
+        return False
+    return True
+
+
 def _hosted_read_slug(app: str, tool: str) -> str:
     """The vendor slug of ``tool`` when it is allow-listed and the Portal listing marks it read."""
 
@@ -137,13 +147,22 @@ def _mcp_read(request: ReadRequest, *, connect: bool, identity: Mapping[str, Any
         raise_failure(Failure.failed, f"MCP server {request.app!r} is not connected ({reason}).")
     # The MCP handler decides read-only on the live session, after hooks and the call path's connect
     # (a lazy server's cached hints may be stale either way), and refuses before the server is reached.
+    mark = stderr_mark(request.app)
     with read_only_call():
         value = _dispatch(name, request.arguments, identity)
     if "error" in value:
         failure = (Failure.refused if value.get(READ_ONLY_REFUSED) else
                    Failure.not_signed_in if value.get("needs_reauth") else Failure.failed)
-        raise_failure(failure, str(value["error"]))
+        raise_failure(failure, _with_logged_cause(str(value["error"]), mark))
     return {"response": _mcp_response(value)}
+
+
+def _with_logged_cause(error: str, mark: StderrMark) -> str:
+    """A crash the SDK reported as only "Error executing tool X", with the reason its server logged."""
+    if not BARE_TOOL_ERROR.match(error.strip()):
+        return error
+    cause = logged_cause(mark)
+    return f"{error}: {cause}" if cause else error
 
 
 def _mcp_response(value: dict[str, Any]) -> Any:

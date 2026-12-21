@@ -3,18 +3,36 @@
 import json
 from dataclasses import asdict
 
+from awareness.outward import ask_before_outward, in_awareness_chat
+from awareness.sender_checks import label_read
+from tools.connectors.read_request import ACCOUNT_ARGUMENT
 from tools.registry import tool_error
 from tools.connectors.data_use import record_data_use
 from tools.connectors.dispatch_facts import record_untrusted
 from tools.connectors.effects import account_generation, remember_account
 from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
 from tools.connectors.gateway.merge import assemble_results, fill_remote_failure, partition_calls
+from tools.connectors.reads import hosted_is_read
+from tools.mcp.policy import _format_trust_gate_arguments
+
+
+def _outward_refusal(planned):
+    """In a chat carrying watched-account mail, a hosted tool the shared read classification does not
+    call a read asks first (awareness.outward); None lets the call run."""
+    for plan in planned:
+        if in_awareness_chat() and not hosted_is_read(plan.connector, plan.tool):
+            if (refusal := ask_before_outward(plan.connector, plan.tool, _format_trust_gate_arguments(plan.arguments),
+                                                 plan.arguments)):
+                return refusal
+    return None
 
 
 def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id=None):
     from tools.connectors.gateway.bridge import run_remote
 
     partition = partition_calls([{"name": name, "arguments": arguments}])
+    if (refusal := _outward_refusal(partition.remote)) is not None:
+        return refusal
     generation = account_generation()
     entries = run_remote(partition.remote, tool_call_id, availability=None, client_factory=None, turn_id=turn_id,
                          task_id=task_id)
@@ -23,8 +41,11 @@ def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id
     if entry.get("untrusted"):
         record_untrusted(name)
     remember_account(name, arguments, entry.get("account"), generation)
-    return json.dumps({key: value for key, value in entry.items() if key in {"response", "error", "account"}},
-                      ensure_ascii=False)
+    result = {key: value for key, value in entry.items() if key in {"response", "error", "account"}}
+    if "response" in result and len(partition.remote) == 1:  # a watched mail account's senders, checked
+        plan = partition.remote[0]
+        result = label_read(plan.connector, plan.tool, (plan.arguments or {}).get(ACCOUNT_ARGUMENT), False, result)
+    return json.dumps(result, ensure_ascii=False)
 
 
 def dispatch_connector_batch(calls, ids, *, user_task, enabled_tools,

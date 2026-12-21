@@ -247,3 +247,68 @@ def test_parked_mcp_tool_goes_to_dispatch_where_the_call_path_revives_it(monkeyp
                         lambda name, *_a, **_k: dispatched.append(name) or json.dumps({"result": "[]"}))
     assert connector_read(ReadRequest(app="inbox", tool="list_messages", mcp=True)) == {"response": []}
     assert dispatched == ["mcp__inbox__list_messages"]
+
+
+def test_a_crash_the_sdk_reports_bare_carries_the_reason_its_server_logged(monkeypatch):
+    """The SDK answers a crashed tool with only "Error executing tool X" and logs the exception to the
+    server's stderr: the read's error (the watcher's broken-account Details) quotes that line, redacted
+    as log lines are. Only THAT server's stderr counts: another server failing meanwhile in the same
+    profile (both copy into one shared log) is not this read's cause."""
+    import io
+
+    from tools.mcp.transport import _StderrTee
+
+    secret = "ghp_" + "a" * 36
+    traceback = ("╰──────────────╯\n"
+                 "RuntimeError: 401 Unauthorized: the account's sign-in\n"
+                 f"expired (token {secret}).\n"
+                 "\n"
+                 "UnexpectedToolError: Error executing\n"
+                 "tool GMAIL_GET_PROFILE\n")
+    shared = io.StringIO()
+    inbox, other = _StderrTee(shared, server="inbox"), _StderrTee(shared, server="calendar")
+
+    def handle(_name, *_a, **_k):
+        inbox.sink.write(traceback.encode())
+        other.sink.write(b"ValueError: calendar quota exceeded\n")  # logged after ours, by another server
+        other.close()
+        return json.dumps({"error": "Error executing tool GMAIL_GET_PROFILE"})
+
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
+    monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
+    monkeypatch.setattr(tool_calls, "handle_function_call", handle)
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(ReadRequest(app="inbox", tool="GMAIL_GET_PROFILE", mcp=True))
+    message = str(raised.value)
+    assert message.startswith("Error executing tool GMAIL_GET_PROFILE: RuntimeError: 401 Unauthorized: "
+                              "the account's sign-in expired")
+    assert secret not in message and "calendar quota" not in message
+    inbox.close()
+
+
+def test_a_server_restarted_during_the_read_still_says_why(monkeypatch):
+    """A parked or recycled server restarts mid-call with a fresh stderr capture: its crash line is
+    read from the new capture's start, not from the old capture's byte count."""
+    import io
+
+    from tools.mcp.transport import _StderrTee
+
+    shared = io.StringIO()
+    old = _StderrTee(shared, server="inbox")
+    old.sink.write(b"x" * 5000 + b"\n")  # a long-running server's earlier chatter
+    old.close()
+    fresh: list = []
+
+    def handle(_name, *_a, **_k):
+        new = _StderrTee(shared, server="inbox")  # the restart replaces the capture
+        new.sink.write(b"RuntimeError: token revoked\n")
+        fresh.append(new)
+        return json.dumps({"error": "Error executing tool GMAIL_GET_PROFILE"})
+
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
+    monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
+    monkeypatch.setattr(tool_calls, "handle_function_call", handle)
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(ReadRequest(app="inbox", tool="GMAIL_GET_PROFILE", mcp=True))
+    assert str(raised.value) == "Error executing tool GMAIL_GET_PROFILE: RuntimeError: token revoked"
+    fresh[0].close()

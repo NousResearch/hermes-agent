@@ -189,6 +189,20 @@ def consume_surface_switch_note(agent: Any) -> str:
     return _pop_turn_note(agent, "_surface_switch_note")
 
 
+def awareness_turn_notes(agent: Any, user_content: Any) -> str:
+    """Awareness's one-shot notes for a person's turn: a "Don't interrupt me for <name>" / "Always
+    let <name> through" choice recorded (awareness/choices.py), and the "while you were away" note
+    for their first message after being away (awareness/comeback.py). Never fails the turn."""
+    from awareness.choices import choice_note
+    from awareness.comeback import away_note
+
+    try:
+        return "\n\n".join(part for part in (choice_note(agent, user_content), away_note(agent)) if part)
+    except Exception:  # health: allow BLE001 -- a broken awareness store must never block the user's turn
+        logger.warning("awareness turn notes failed", exc_info=True)
+        return ""
+
+
 def consume_skills_index_note(agent: Any) -> str:
     """Pop the skills-index delta staged by the system-prompt restore; same channel as above."""
     return _pop_turn_note(agent, "_skills_index_note")
@@ -1097,17 +1111,23 @@ def _collect_pre_llm_call_context(
 
 
 def _merge_gateway_notes(
-    agent: Any, messages: list[Any], current_turn_user_idx: int, plugin_user_context: str, spoken_note: str
+    agent: Any, messages: list[Any], current_turn_user_idx: int, plugin_user_context: str, spoken_note: str,
+    *, blocked: bool = False,
 ) -> str:
     """Must-deliver per-turn notes ride the user-message injection channel (one-shot) so the
     ephemeral system prompt stays byte-stable: the spoken-turn note, the gateway's staged notes, plugin go-live notices no
     tool result carried, then the surface-switch correction. Multimodal (list) content can't take the
     string sidecar — append a durable text part instead."""
     forward_lsp_verdicts(agent)  # late LSP verdicts on last turn's edits ride the plugin-notice queue
+    _user_message = messages[current_turn_user_idx] if 0 <= current_turn_user_idx < len(messages) else None
+    _user_content = _user_message.get("content") if isinstance(_user_message, dict) else None
     _turn_notes = "\n\n".join(
         part for part in (spoken_note, consume_gateway_turn_context_notes(agent), pop_plugin_notices(agent),
                           consume_surface_switch_note(agent),
-                          consume_skills_index_note(agent)) if part
+                          consume_skills_index_note(agent),
+                          # A vetoed turn never reaches a model: no paid summary, and the user is not
+                          # marked back, so their next allowed message still gets it.
+                          "" if blocked else awareness_turn_notes(agent, _user_content)) if part
     )
     if not _turn_notes:
         return plugin_user_context
@@ -1560,7 +1580,8 @@ def build_turn_context(
     from agent.voice_turn_route import voice_turn_note
     spoken_reply_note = voice_turn_note(agent)
     plugin_user_context = _merge_gateway_notes(
-        agent, messages, current_turn_user_idx, plugin_user_context, spoken_reply_note
+        agent, messages, current_turn_user_idx, plugin_user_context, spoken_reply_note,
+        blocked=bool(plugin_block_message),
     )
 
     _bind_interrupt_scope(agent, ra)

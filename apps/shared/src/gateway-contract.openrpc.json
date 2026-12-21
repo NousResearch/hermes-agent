@@ -24387,7 +24387,7 @@
       },
       "InboxItem": {
         "additionalProperties": false,
-        "description": "A scheduled job's finished (or still running) run session filed into the profile's Inbox.",
+        "description": "One Inbox row. ``run``: a scheduled job's finished (or still running) run session.\n``message``: a message a profile posted into an ongoing chat (an awareness wake or digest, a bot's\nroutine result): ``session_id`` is that chat's live tip, ``message_id`` the message's row there\n(None once it is gone: deleted or compressed away), ``record_id`` what ``inbox.read`` marks.",
         "properties": {
           "session_id": {
             "title": "Session Id",
@@ -24416,6 +24416,75 @@
           "running": {
             "title": "Running",
             "type": "boolean"
+          },
+          "kind": {
+            "default": "run",
+            "enum": [
+              "run",
+              "message"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "record_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Record Id"
+          },
+          "message_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message Id"
+          },
+          "chat_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Chat Title"
+          },
+          "headline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Headline"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
           }
         },
         "required": [
@@ -24449,6 +24518,17 @@
             "default": 50,
             "title": "Limit",
             "type": "integer"
+          },
+          "kinds": {
+            "items": {
+              "enum": [
+                "run",
+                "message"
+              ],
+              "type": "string"
+            },
+            "title": "Kinds",
+            "type": "array"
           }
         },
         "title": "InboxListParams",
@@ -24499,6 +24579,27 @@
             "default": true,
             "title": "Read",
             "type": "boolean"
+          },
+          "kind": {
+            "default": "run",
+            "enum": [
+              "run",
+              "message"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "record_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Record Id"
           }
         },
         "required": [
@@ -24517,6 +24618,18 @@
           "unread": {
             "title": "Unread",
             "type": "boolean"
+          },
+          "record_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Record Id"
           }
         },
         "required": [
@@ -56389,7 +56502,7 @@
     },
     {
       "name": "inbox.list",
-      "summary": "The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first.",
+      "summary": "The owning profile's Inbox, newest first: cron run sessions filed by deliver=inbox, and with kinds=['message'] the messages it posted into an ongoing chat.",
       "params": [
         {
           "name": "params",
@@ -56407,7 +56520,7 @@
     },
     {
       "name": "inbox.read",
-      "summary": "Mark one Inbox item read (or unread): the session's shared last_read_at watermark.",
+      "summary": "Mark one Inbox item read (or unread): a run's session watermark (last_read_at), or a message record's own read state (kind='message', record_id).",
       "params": [
         {
           "name": "params",

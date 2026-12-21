@@ -1,11 +1,11 @@
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
-Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
-docs of config.yaml.
+Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing docs of config.yaml.
 """
 
 from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
+from hermes_cli.config_defaults_awareness import AWARENESS_DEFAULTS
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 from hermes_cli.config_schema import (
     AttachmentsSection,
@@ -748,7 +748,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # delegation.provider pins. "auto" + "" = main agent's model. api_mode forces transport:
         # chat_completions | anthropic_messages | codex_responses.
         "review": {"provider": "auto", "model": "", "base_url": "", "api_key": "", "api_mode": ""},
-        "mcp": _aux(30),
+        "mcp": _aux(30), "awareness": _aux(60),  # awareness: batched change triage + the daily digest
         # prefer_fast_model opts in to the provider fast tier; auto otherwise = main model.
         "title_generation": {
             "enabled": True,
@@ -1186,7 +1186,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # gemini mode: verbatim | smart (drops fillers, applies spoken self-corrections); blank language = stt.language
         "gemini": {"model": "gemini-transcribe-1", "language": "", "mode": "verbatim"},
     },
-
+    "awareness": AWARENESS_DEFAULTS,  # wake window / daily cap / digest / quiet hours (watching-accounts.md)
     "voice": VOICE_DEFAULTS,
     # Native images (vision_analyze, browser screenshots, replayed user images) are re-sent on every later call.
     "vision": {
@@ -1960,10 +1960,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
                 "set_theme", "read_terminal", "read_window_below", "focus_pane",
             ],
         },
-        # Remote connector discovery/lifecycle through the Nous tool gateway.
-        # The flag is the user's off switch; availability additionally requires
-        # the portal sign-in every managed tool gates on.
-        "connectors": {"enabled": True},
+        # Remote connector discovery/lifecycle through the Nous tool gateway. ``enabled`` is the user's
+        # off switch (availability also needs the portal sign-in); ``watch`` lists the accounts the
+        # user let Hermes watch for changes (`hermes connectors watch`), empty = nothing watched.
+        "connectors": {"enabled": True, "watch": []},
     },
     "logging": {  # File logging to ~/.hermes/logs/: agent.log captures INFO+, errors.log WARNING+.
         "level": "INFO",       # minimum level for agent.log: DEBUG, INFO, WARNING

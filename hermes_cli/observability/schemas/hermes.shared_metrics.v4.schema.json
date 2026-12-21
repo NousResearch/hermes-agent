@@ -3787,6 +3787,7 @@
           "properties": {
             "toolset": {
               "enum": [
+                "awareness_reads",
                 "bot_room",
                 "browser",
                 "catalog",
@@ -5807,6 +5808,7 @@
                 "clarify",
                 "close_terminal",
                 "computer_use",
+                "connector_read",
                 "cronjob_manage",
                 "delegate_task",
                 "desktop_preview",

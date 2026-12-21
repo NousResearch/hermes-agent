@@ -99,7 +99,8 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes memory` | Configure external memory provider. Plugin-specific subcommands (e.g. `hermes honcho`) register automatically when their provider is active. |
 | `hermes acp` | Run Hermes as an ACP server for editor integration. |
 | `hermes mcp` | Manage MCP server configurations. Running Hermes as an MCP server is the [mcp-serve plugin](../user-guide/features/mcp.md#running-hermes-as-an-mcp-server). |
-| `hermes connectors` | List, connect, rename and disconnect hosted connector accounts, turn apps on or off per agent; `call` runs one read-only app tool for scripts. |
+| `hermes connectors` | List, connect, rename and disconnect hosted connector accounts, turn apps on or off per agent; `call` runs one read-only app tool for scripts; `watch` turns an account's change watcher on or off. |
+| `hermes awareness` | Inspect the change queue the account watchers fill, and what watching cost. |
 | `hermes plugins` | Manage Hermes Agent plugins (install, enable, disable, remove). |
 | `hermes portal` | Nous Portal status, subscription link, and Tool Gateway routing. See [Tool Gateway](../user-guide/features/tool-gateway.mdx). |
 | `hermes tools` | Configure enabled tools per platform. |
@@ -1805,11 +1806,13 @@ Manage hosted connector accounts (apps such as Gmail reached through the Nous to
 
 | Subcommand | Description |
 |------------|-------------|
-| `list` | List connectors and whether each is connected. |
+| `list` | List connectors, whether each is connected, and which accounts are watched. |
 | `accounts [app] [--all]` | List accounts, for one app or all of them. `--all` includes retired accounts. |
-| `connect <app> [--alias NAME] [--reconnect [--force]]` | Print the link to connect an account, then wait until it is connected or the deadline passes. Ctrl-C stops waiting. `--alias` names the account; a new name adds another account. `--reconnect` repairs the named account and deletes nothing; on an account that is already connected it says so and does nothing unless `--force` is given. |
+| `connect <app> [--alias NAME] [--reconnect [--force]] [--watch\|--no-watch]` | Print the link to connect an account, then wait until it is connected or the deadline passes. Ctrl-C stops waiting. `--alias` names the account; a new name adds another account. `--reconnect` repairs the named account and deletes nothing; on an account that is already connected it says so and does nothing unless `--force` is given. After a new account connects, it asks whether Hermes may watch it (default no); `--watch` / `--no-watch` answer up front. |
 | `rename <app> <name-or-label> --to <new>` | Rename an account. An unnamed account is matched by its app label. |
 | `disconnect <app> [--alias NAME] [--yes]` | Remove an account. Asks to confirm unless you pass `--yes`. |
+| `call <app> <tool> [--account NAME] [--args JSON] [--mcp]` | Run one read-only app tool and print its JSON result; see [below](#hermes-connectors-call). |
+| `watch <account> on\|off` | Let Hermes watch an account for changes, or stop. `<account>` is `<app>`, `<app>/<name>` or `mcp:<server>`. Turning it on creates the account's built-in `Watch <account>` job (every 5 minutes, no model tokens); off removes it. Needs no sign-in to record the choice. See [Watching accounts](../user-guide/features/watching-accounts.md). |
 | `enable <app>` / `disable <app>` | Turn an app on or off for this agent (profile) only; other agents keep it. Local setting, no sign-in needed. Use `hermes -p <agent> connectors disable gmail` for another agent. See [Choose which agents use an app](../user-guide/features/tool-gateway.mdx#choose-which-agents-use-an-app). |
 | `call <app> <tool> [--account NAME] [--args JSON] [--mcp]` | Run one read-only app tool and print its JSON result; see [below](#hermes-connectors-call). |
 
@@ -1848,6 +1851,22 @@ Anything else is refused. The exit status is the contract a script relies on:
 
 The message for a non-zero exit goes to stderr. The call reads as the profile it runs under: a cron
 script of profile `work` uses `work`'s accounts and MCP servers.
+
+## `hermes awareness`
+
+```bash
+hermes awareness queue [--all] [--limit N] [--drain] [--json]
+hermes awareness status [--json]
+```
+
+Shows the change queue the [account watchers](../user-guide/features/watching-accounts.md) fill: new
+mail, calendar changes and Slack messages from the accounts you watch, oldest first, then each
+account's cursor. `--all` includes changes already handed on; `--drain` hands the listed new changes
+on (marks them drained) to the next triage. `status` prints, per watched account, the last 24 hours:
+changes seen, filtered, queued, triage calls, wakes, items the daily cap held back, broken-watcher
+notices and model cost, plus "Hermes stepped in N times today" (and, only once the daily limit
+held something back, "Daily limit reached: Hermes saved N more for your digest"), the learned quiet
+hours and the learned digest time.
 
 ## `hermes plugins`
 

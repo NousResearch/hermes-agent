@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+
 
 def _cmd_connectors(args):
     from hermes_cli.connectors_cmd import cmd_connectors
@@ -30,6 +32,17 @@ def build_connectors_parser(subparsers) -> None:
     connect.add_argument("--reconnect", action="store_true", help="Repair an account that stopped working")
     connect.add_argument(
         "--force", action="store_true", help="With --reconnect, sign in again even if the account is connected")
+    connect.add_argument(
+        "--watch", action=argparse.BooleanOptionalAction, default=None,
+        help="Let Hermes watch the new account for changes (asked when omitted; default no)")
+
+    watch = actions.add_parser(
+        "watch", help="Let Hermes watch an account for changes, or stop",
+        description="Turn change watching on or off for one account. A watched account is checked every "
+                    "5 minutes by a built-in scheduled job that reads only; the auxiliary model sorts what changed. "
+                    "ACCOUNT is <app>, <app>/<account name>, or mcp:<server>.")
+    watch.add_argument("account", help="For example gmail, gmail/work or mcp:mail")
+    watch.add_argument("state", choices=("on", "off"), help="on to watch, off to stop")
 
     rename = actions.add_parser("rename", help="Rename an account")
     rename.add_argument("app", help="App the account belongs to")
@@ -63,6 +76,12 @@ def build_connectors_parser(subparsers) -> None:
     parser.set_defaults(func=_cmd_connectors)
     transfer = subparsers.add_parser("connector-transfer", help="Process a Desktop file transfer from standard input")
     transfer.set_defaults(func=_transfer)
+
+    # Registered here, not in main.py: main.py is past its size cap, and awareness reads what the
+    # connectors watch.
+    from hermes_cli.subcommands.awareness import build_awareness_parser
+
+    build_awareness_parser(subparsers)
 
 
 def _transfer(args) -> None:

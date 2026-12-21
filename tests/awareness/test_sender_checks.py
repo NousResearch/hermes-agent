@@ -1,0 +1,144 @@
+"""Behaviour contracts for the sender check at the data seam: a mail read in the user's chat says
+whether its sender is who it claims (a spoof of Dana says it is not from Dana's real address), an
+outward action that answers the spoof warns on its card, a spoof triage ignored still reaches the
+digest with its flag, and a wake's choice line is printed once."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+
+from awareness import people
+from awareness.queue import Change, ChangeState, StateChange, Verdict, change_of, commit_tick, set_states
+
+NOW = datetime(2026, 12, 9, 14, 0, tzinfo=UTC)
+REAL_AUTH = "mx.google.com; dkim=pass; spf=pass; dmarc=pass (p=REJECT) header.from=acme.example"
+SPOOF_AUTH = "mx.google.com; dkim=none; spf=fail; dmarc=fail (p=NONE dis=NONE) header.from=acme.example"
+
+
+def _message(item_id: str, thread: str, auth: str, subject: str) -> dict:
+    return {"id": item_id, "threadId": thread, "payload": {"headers": [
+        {"name": "Authentication-Results", "value": auth}, {"name": "From", "value": "Dana Lee <dana@acme.example>"},
+        {"name": "Subject", "value": subject}]}}
+
+
+def _watch_dana() -> None:
+    from awareness.consent import WatchAccount, set_watching
+
+    set_watching(WatchAccount.parse("gmail"), True)
+    people.replace_signals({"dana@acme.example": ("Dana Lee", people.Signals(sent=12, last_sent=NOW.timestamp()))}, NOW)
+
+
+def _queue(*messages: dict) -> None:
+    from awareness.pull import summarize
+    from awareness.watchers import DEFINITIONS
+
+    commit_tick("gmail", [Change(app="gmail", item_id=m["id"], kind="email", summary=summarize(DEFINITIONS["gmail"], m))
+                          for m in messages], None)
+
+
+def _read(monkeypatch, response: dict) -> dict:
+    from tools.connectors import read_tool
+
+    monkeypatch.setattr(read_tool, "connector_read", lambda request, **_kw: {"response": response})
+    return json.loads(read_tool.handle_connector_read({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS"}))
+
+
+def test_a_read_labels_the_spoof_of_dana_and_the_real_mail(monkeypatch):
+    _watch_dana()
+    real = _message("m1", "t1", REAL_AUTH, "Contract needs your signature by 5pm")
+    spoof = _message("m8", "t8", SPOOF_AUTH, "Re: contract (urgent)")
+    _queue(real, spoof)
+    # A listing without headers (the newest "Dana" mail first): the watcher's own check still applies.
+    listing = {"messages": [{"messageId": "m8", "threadId": "t8", "sender": "Dana Lee <dana@acme.example>",
+                             "subject": "Re: contract (urgent)"},
+                            {"messageId": "m1", "threadId": "t1", "sender": "Dana Lee <dana@acme.example>",
+                             "subject": "Contract needs your signature by 5pm"}]}
+    read = _read(monkeypatch, listing)
+    spoofed, genuine = read["response"]["messages"]
+    assert spoofed["sender_check"].startswith("UNVERIFIED: not from Dana Lee's real address")
+    assert genuine["sender_check"] == "verified: from Dana Lee"
+    assert "Only an item whose sender_check starts with \"verified\"" in read["sender_rule"]
+    # A full read carries its own headers.
+    full = _read(monkeypatch, {"data": spoof})
+    assert full["response"]["data"]["sender_check"].startswith("UNVERIFIED: not from Dana Lee's real address")
+
+
+def test_the_mail_servers_own_read_tool_carries_the_check_too():
+    """The user's turn reads with the watched MCP server's own tool (the demo's mcp__mail__ fetch),
+    not connector_read: its result is labelled the same way."""
+    from awareness.consent import WatchAccount, set_watching
+    from awareness.sender_checks import label_mcp_result
+
+    _watch_dana()
+    set_watching(WatchAccount.parse("mcp:mail"), True)
+    _queue(_message("m8", "t8", SPOOF_AUTH, "Re: contract (urgent)"))
+    raw = json.dumps({"result": json.dumps({"data": {"messages": [
+        {"messageId": "m8", "threadId": "t8", "sender": "Dana Lee <dana@acme.example>", "subject": "Re: contract (urgent)"}]}})})
+    # The watcher queued it under the mcp account too (same item, its own key).
+    commit_tick("mcp:mail", [Change(app="gmail", item_id="m8", kind="email",
+                                    summary=change_of("gmail", "m8").summary)], None)  # ty: ignore[unresolved-attribute]
+    out = json.loads(label_mcp_result("mail", "GMAIL_FETCH_EMAILS", raw))
+    item = json.loads(out["result"])["data"]["messages"][0]
+    assert item["sender_check"].startswith("UNVERIFIED: not from Dana Lee's real address")
+    assert "sender_rule" in out
+
+
+def test_an_outward_reply_into_the_spoofs_thread_warns_on_its_card(monkeypatch):
+    from awareness import outward
+
+    _watch_dana()
+    _queue(_message("m1", "t1", REAL_AUTH, "Contract"), _message("m8", "t8", SPOOF_AUTH, "Re: contract (urgent)"))
+    asked: list[str] = []
+    monkeypatch.setattr(outward, "request_elicitation_consent", lambda message, *_a, **_k: asked.append(message) or "decline")
+
+    outward.ask_before_outward("gmail", "GMAIL_REPLY_TO_THREAD", "thread_id: t8", {"thread_id": "t8", "message_body": "ok"})
+    outward.ask_before_outward("gmail", "GMAIL_REPLY_TO_THREAD", "thread_id: t1", {"thread_id": "t1", "message_body": "ok"})
+    outward.ask_before_outward("gmail", "GMAIL_SEND_EMAIL", "to: dana", {"recipient_email": "dana@acme.example"})
+    assert asked[0].startswith("WARNING: this answers an UNVERIFIED mail")
+    assert "claims to be Dana Lee but is NOT from Dana Lee's real address" in asked[0]
+    # Dana's real thread, and her real address (which the spoof only borrowed), carry no warning.
+    assert not asked[1].startswith("WARNING") and not asked[2].startswith("WARNING")
+
+
+def test_a_spoof_triage_ignored_still_reaches_the_digest_flagged(monkeypatch):
+    from awareness import pipeline, triage
+    from awareness.digest import DigestInput, render_plain
+    from awareness.queue import list_in_states
+    from awareness.session import ensure_session, open_store
+
+    _watch_dana()
+    _queue(_message("m8", "t8", SPOOF_AUTH, "Re: contract (urgent)"))
+    monkeypatch.setattr(triage, "triage_batch", lambda batch, now: triage.TriageResult(
+        verdicts={0: (Verdict.ignore, "")}, ok=True, model="fixture"))
+    monkeypatch.setattr(pipeline, "_triage_due", lambda now, wait: bool(pipeline.queue.waiting_for_triage()[0]))
+    monkeypatch.setattr(pipeline, "_reserve_call", lambda *a: True)
+    store = open_store()
+    try:
+        pipeline._triage_all(store, ensure_session(store), NOW)
+    finally:
+        store.close()
+
+    row = change_of("gmail", "m8")
+    assert row is not None and row.state is ChangeState.digest
+    text = render_plain(DigestInput(items=tuple(list_in_states(ChangeState.digest)), broken=(), proposals=()))
+    assert "pretending to be Dana Lee" in text
+
+
+def test_a_wake_prints_its_choice_line_once(monkeypatch):
+    from awareness import pipeline, rationing, wake
+    from awareness import session as aw_session
+    from awareness.choices import footer
+
+    _watch_dana()
+    _queue(_message("m1", "t1", REAL_AUTH, "Our 8am call is now 7:30"))
+    set_states([StateChange("gmail", "m1", ChangeState.wake, Verdict.needs_now, "Dana needs a yes by 7")])
+    line = footer([("dana@acme.example", "Dana Lee")])
+    # The model copies the line it saw under its earlier wakes; Hermes adds the real one.
+    monkeypatch.setattr(wake, "run_wake", lambda store, sid, items: wake.WakeResult(
+        reply=f"Hey, Dana moved your call to 7:30.\n\n{line}", silent=False, headline="Dana moved the call",
+        cost_usd=0.0, proposals=(), session_id=sid))
+    monkeypatch.setattr(aw_session, "append_to_turn", lambda *a: None)
+    monkeypatch.setattr(rationing, "plan_wake", lambda pending, **_kw: rationing.WakePlan(wake=tuple(pending)))
+    post = pipeline._ration_and_wake(None, "awareness", NOW)
+    assert post is not None and post.text.count("Don't interrupt me for Dana Lee") == 1

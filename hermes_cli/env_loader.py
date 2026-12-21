@@ -30,7 +30,11 @@ from hermes_constants import hermes_home_key, is_launch_only_env_key
 from hermes_cli.left_core_migration import profile_env_names
 from pm.environments import remember_inherited_path
 from utils import atomic_replace, mkstemp_beside
-from hermes_cli.config_env_refs import refs_read_from
+from hermes_cli.config_env_refs import (
+    clear_external_secrets_skipped,
+    mark_external_secrets_skipped,
+    refs_read_from,
+)
 from hermes_cli.profile_env import global_env_snapshot, is_global_env, is_process_home, load_env_file
 
 logger = logging.getLogger(__name__)
@@ -448,8 +452,10 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
         _SECRET_SOURCE_WRITES_BY_HOME.clear()
         _SKIPPED_SOURCE_VALUES_BY_HOME.clear()
         _RELEASED_BRIDGE_CLAIMS_BY_HOME.clear()
+        clear_external_secrets_skipped()
         return
     home_key = hermes_home_key(hermes_home)
+    clear_external_secrets_skipped(hermes_home)
     with _SECRET_SOURCE_RECORD_LOCK:
         _HOME_GENERATIONS[home_key] = _HOME_GENERATIONS.get(home_key, 0) + 1
         _APPLIED_HOMES.discard(home_key)
@@ -1119,7 +1125,12 @@ def load_hermes_dotenv(
             from hermes_cli import _early_recovery
 
             if not _early_recovery._should_skip_external_secret_sources():
+                clear_external_secrets_skipped(home_path)
                 hydrate_profile_secret_sources(home_path)
+            elif home_key not in _APPLIED_HOMES:
+                mark_external_secrets_skipped(home_path)
+        elif home_key not in _APPLIED_HOMES:
+            mark_external_secrets_skipped(home_path)
         return []
 
     loaded: list[Path] = []
@@ -1197,7 +1208,12 @@ def load_hermes_dotenv(
     # updater process or the self-lock preflight will recreate the marker and exit 2 again. Dotenv and
     # managed env still load in both cases; only external source resolution is unnecessary for the updater.
     if load_external_secrets and not elsewhere and not _early_recovery._should_skip_external_secret_sources():
+        clear_external_secrets_skipped(home_path)
         _apply_external_secret_sources(home_path)
+    elif (not load_external_secrets or _early_recovery._should_skip_external_secret_sources()) and (
+        hermes_home_key(home_path) not in _APPLIED_HOMES
+    ):
+        mark_external_secrets_skipped(home_path)
     _apply_managed_env(load_pass=load_pass)
 
     # config.yaml owns terminal.*, but the override=True loads above let a stale TERMINAL_ENV=docker in

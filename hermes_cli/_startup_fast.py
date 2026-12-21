@@ -24,9 +24,12 @@ toward the slow path, which then does the authoritative parse).
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 import os
 import sys
 import zipimport
+
+_FAST_VERSION_ACTIVE: ContextVar[bool] = ContextVar("hermes_fast_version_active", default=False)
 
 __all__ = [
     "ROOT_CONTAINER_MODE",
@@ -302,5 +305,9 @@ def try_fast_version(argv: list[str] | None = None) -> bool:
     if container_mode_may_be_active():
         return False
 
-    print_fast_version_info()
+    token = _FAST_VERSION_ACTIVE.set(True)
+    try:
+        print_fast_version_info()
+    finally:
+        _FAST_VERSION_ACTIVE.reset(token)
     return True

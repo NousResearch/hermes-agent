@@ -46,7 +46,17 @@ from hermes_constants import LAUNCH_ONLY_ENV_KEYS, get_hermes_home, is_launch_on
 from utils import atomic_replace, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
 from hermes_cli.config_set_scalars import _SCALAR_WORDS, _coerce_float, _coerce_int, _legacy_boolean_word, _quoted_bool
 from hermes_cli.config_issues import ConfigIssue, _issue
-from hermes_cli.config_env_refs import _env_ref_lookup, env_snapshot_current, one_override_scope_per_read, process_env_key
+from hermes_cli.config_env_refs import (
+    _ENV_REF_RE,
+    _env_ref_lookup,
+    env_ref_var_name as _env_ref_var_name,
+    env_snapshot_current,
+    expand_env_match,
+    expand_env_vars,
+    is_non_env_secret_ref as _is_non_env_secret_ref,
+    one_override_scope_per_read,
+    process_env_key,
+)
 from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
 from hermes_cli.config_backend import (
@@ -1333,60 +1343,14 @@ def _strip_dotted_keys(cfg: dict, dotted_keys: set) -> tuple[dict, set]:
     return cfg, stripped
 
 
-_ENV_REF_RE = re.compile(r"\${([^}]+)}")
-
-
 def _env_expand_match(m: re.Match) -> str:
-    """Expand one ``${VAR}`` (legacy bare name) or ``${env:VAR}`` (Cursor-style SecretRef).
-    Other SecretRef sources (``file:``, ``bitwarden:``, ``vault:``...) are NOT resolved here:
-    external backends inject their values into the environment at startup (the ``secrets:``
-    block), so a config ref only ever needs the env shape. Unresolved refs stay verbatim so
-    callers can detect them."""
-    raw = m.group(0)
-    inner = m.group(1).strip()
-    name = _env_ref_var_name(inner)
-    if name is None:
-        if not inner.startswith("env:") and _is_non_env_secret_ref(inner):
-            logger.warning(
-                "Config ref %r uses source %r which is not resolvable in "
-                "config.yaml — external secret sources inject env vars at "
-                "startup, so reference the variable as ${env:NAME} instead",
-                raw, inner.split(":", 1)[0])
-        return raw  # non-env source, or empty ``${env:}``
-    val = _env_ref_lookup(name)
-    if val is not None:
-        return val
-    if inner.startswith("env:"):
-        logger.warning(
-            "Config ref %r: %s is not set (check ~/.hermes/.env); "
-            "keeping the literal placeholder", raw, name)
-    return raw
+    """Expand one ``${VAR}`` / ``${env:VAR}`` match, logging on ``hermes_cli.config``."""
+    return expand_env_match(m, log=logger)
 
 
-def _is_non_env_secret_ref(ref: str) -> bool:
-    """True for a SecretRef body with a non-``env`` source (``bitwarden:FOO``, ``vault:...``)."""
-    return ":" in ref and re.match(r"^[a-z][a-z0-9_-]*:", ref) is not None
-
-
-def _env_ref_var_name(ref: str) -> Optional[str]:
-    """Env-var name a ``${...}`` body reads, or None for a non-env source / empty ``env:``."""
-    ref = ref.strip()
-    if ref.startswith("env:"):
-        return ref[len("env:"):].strip() or None
-    if _is_non_env_secret_ref(ref):
-        return None
-    return ref
-
-
-def _expand_env_vars(obj):
+def _expand_env_vars(obj, *, home: Optional[Path] = None):
     """Recursively expand ``${VAR}`` / ``${env:VAR}`` in string values (keys/non-strings untouched)."""
-    if isinstance(obj, str):
-        return _ENV_REF_RE.sub(_env_expand_match, obj)
-    if isinstance(obj, dict):
-        return {k: _expand_env_vars(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_expand_env_vars(item) for item in obj]
-    return obj
+    return expand_env_vars(obj, log=logger, home=home)
 
 
 def _env_ref_snapshot(obj, snapshot=None):
@@ -1895,7 +1859,7 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
             merged_good = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), raw_good)
             apply_user_moa_presets(merged_good, raw_good)
             normalized = _canonicalize_config(merged_good)
-            expanded_good: dict[str, Any] = _expand_env_vars(normalized)  # type: ignore[assignment]
+            expanded_good: dict[str, Any] = _expand_env_vars(normalized, home=config_path.parent)  # type: ignore[assignment]
             lkg, _ = _merge_managed_overlay(expanded_good)
             fallback = "last-known-good-backup"
     _warn_config_parse_failure(
@@ -1904,7 +1868,7 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
         return None
     # save_config() stores the pre-expansion dict (templates preserved); the load path stores the
     # expanded one. Expand defensively — idempotent when already expanded.
-    lkg_copy = FailedConfigRead(_expand_env_vars(copy.deepcopy(lkg)), error=exc)
+    lkg_copy = FailedConfigRead(_expand_env_vars(copy.deepcopy(lkg), home=config_path.parent), error=exc)
     if cache_sig is not None:
         # Cache under the failed file's signature (empty env snapshot: always valid) so repeated
         # loads don't re-parse the fallback; fixing the file changes the signature and reloads
@@ -1997,12 +1961,14 @@ def _load_config_impl(
                 if lkg is not None:
                     return copy.deepcopy(lkg) if want_deepcopy else lkg
                 fb = FailedConfigRead(
-                    _merge_managed_overlay(_expand_env_vars(_canonicalize_config(config)))[0], error=e, fallback="defaults")
+                    _merge_managed_overlay(_expand_env_vars(_canonicalize_config(config), home=target_path.parent))[0],
+                    error=e, fallback="defaults",
+                )
                 if cache_sig is not None and backup:
                     _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, fb, {})
                 return copy.deepcopy(fb) if want_deepcopy else fb
         normalized = _canonicalize_config(config)
-        expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized))
+        expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized, home=target_path.parent))
         has_user = bool(user_sig is not None and user_config)
         if backup:
             _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded) if has_user else None

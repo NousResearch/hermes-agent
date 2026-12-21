@@ -493,6 +493,7 @@ export const arChat = {
     readOnlyTranscriptSendBlocked: 'هذه المحادثة مفتوحة كنصّ محفوظ للقراءة فقط — الإرسال معطّل.',
     machineUnreachable: machine => (machine ? `تعذّر الوصول إلى ${machine}` : 'تعذّر الوصول إلى الجهاز'),
     chatUpdatesPaused: 'التحديثات والإرسال متوقفان مؤقتًا',
+    chatReconnecting: 'جارٍ إعادة توصيل هذه المحادثة…',
     sessionReconnectFailed: 'تعذّر إعادة الاتصال بهذه الجلسة',
     resumeStrandedTitle: 'تعذّر تحميل هذه الجلسة',
     resumeStrandedBody: 'فشل الاتصال بهذه الجلسة وتوقفت إعادة المحاولة التلقائية. تأكد من تشغيل البوابة، ثم حاول مجددا.',

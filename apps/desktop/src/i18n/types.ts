@@ -4713,6 +4713,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     readOnlyTranscriptSendBlocked: string
     machineUnreachable: (machine: string) => string
     chatUpdatesPaused: string
+    chatReconnecting: string
     sessionReconnectFailed: string
     resumeStrandedTitle: string
     resumeStrandedBody: string

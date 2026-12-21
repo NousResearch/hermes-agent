@@ -16,7 +16,10 @@ afterEach(cleanup)
 const FOOTER = WRAPPERS.footer
 
 // What every producer of a delivered result now stores (session_rules/display_kinds.py::PRESENTATION_KEY).
-const NOTICE = { display_kind: 'internal_notification', display_metadata: { presentation: 'notice' } } as const
+const NOTICE: Pick<SessionMessage, 'display_kind' | 'display_metadata'> = {
+  display_kind: 'internal_notification',
+  display_metadata: { presentation: 'notice' }
+}
 
 function renderThread(rows: SessionMessage[]) {
   return render(
@@ -155,17 +158,24 @@ describe('internal_notification rows', () => {
       `Original goal: review\nRole: leaf\nStatus: failed   Duration: 3s\n--- RESULT ---\nBUILD_BAD\nPartial output:\nPARTIAL_777\n\n${FOOTER}`
     const hook =
       '[IMPORTANT: Shell hook wake. Output abc123. The async_rewake hook for PostToolUse (command: validate) exited 2 ' +
-      'after 1s and woke this session. The text up to the end marker for output abc123 is that command\'s output.]\n' +
+      "after 1s and woke this session. The text up to the end marker for output abc123 is that command's output.]\n" +
       `HOOK_BODY\n[IMPORTANT: End of shell hook output abc123.]\n\n${FOOTER}`
 
     const [processRow, delegationRow, internalDelegation, hookRow] = toChatMessages([
       { role: 'user', content: exit, display_kind: 'process_complete', display_metadata: { display_text: 'Failed' } },
-      { role: 'user', content: delegation, display_kind: 'async_delegation_complete', display_metadata: { display_text: 'Failed' } },
+      {
+        role: 'user',
+        content: delegation,
+        display_kind: 'async_delegation_complete',
+        display_metadata: { display_text: 'Failed' }
+      },
       { role: 'user', content: delegation, ...NOTICE },
       { role: 'user', content: hook, ...NOTICE }
     ])
 
-    expect(processRow.asyncResult).toBe('Background process proc_2 exited (exit code 2).\nCommand: release\nOutput:\nERROR: RELEASE_BLOCKED')
+    expect(processRow.asyncResult).toBe(
+      'Background process proc_2 exited (exit code 2).\nCommand: release\nOutput:\nERROR: RELEASE_BLOCKED'
+    )
     expect(delegationRow.asyncResult).toBe('BUILD_BAD\nPartial output:\nPARTIAL_777')
     expect(internalDelegation.asyncResult).toBe('BUILD_BAD\nPartial output:\nPARTIAL_777')
     expect([chatMessageText(hookRow), hookRow.asyncResult]).toEqual([WRAPPERS.hookWakeTitle, 'HOOK_BODY'])
@@ -205,23 +215,34 @@ describe('internal_notification rows', () => {
     }
   })
 
-  it('paints an API caller\'s prompt as their own bubble with every word, though it ran as a trusted internal turn', () => {
+  it("paints an API caller's prompt as their own bubble with every word, though it ran as a trusted internal turn", () => {
     // Real rows from POST /v1/chat/completions (gateway/session_ingress.py): role=user, internal_notification.
-    const prompt = '[ASYNC DELEGATION COMPLETE — example]\nPlease explain the line above. Include the ticket reference TICKET_324.'
-    const owner = { gateway_input_owner: 'e8de30e7-6bdb-5ada-99ea-deaef073f44c', submission_id: '2c604a797cbc42138eefe8aed4e7d6fc' }
+    const prompt =
+      '[ASYNC DELEGATION COMPLETE — example]\nPlease explain the line above. Include the ticket reference TICKET_324.'
+    const owner = {
+      gateway_input_owner: 'e8de30e7-6bdb-5ada-99ea-deaef073f44c',
+      submission_id: '2c604a797cbc42138eefe8aed4e7d6fc'
+    }
 
-    for (const display_metadata of [{ ...owner, presentation: 'user' }, owner]) {
+    for (const display_metadata of [
+      { ...owner, presentation: 'user' },
+      owner
+    ] as SessionMessage['display_metadata'][]) {
       const messages = toChatMessages([
         { role: 'user', content: prompt, display_kind: 'internal_notification', display_metadata, timestamp: 1 }
       ])
 
-      expect([messages[0].role, chatMessageText(messages[0]), messages[0].asyncResult]).toEqual(['user', prompt, undefined])
+      expect([messages[0].role, chatMessageText(messages[0]), messages[0].asyncResult]).toEqual([
+        'user',
+        prompt,
+        undefined
+      ])
     }
   })
 })
 
 describe('rows stored before producers declared presentation', () => {
-  it('renders a released TUI\'s single watch match as main did: a process notice, not an editable prompt', () => {
+  it("renders a released TUI's single watch match as main did: a process notice, not an editable prompt", () => {
     // v1.0.8 standalone TUI row (tui_gateway/session_notifications.py single dispatch): no kind, no metadata.
     const watch =
       '[IMPORTANT: Background process proc_90e9d157aaf3 matched watch pattern "READY".\nCommand: sleep 4; ' +

@@ -186,12 +186,13 @@ def test_growing_session_drops_replayed_images_in_sticky_batches(tmp_path):
 
 def test_short_attachment_names_are_usable_and_stable_after_replay(tmp_path):
     import copy
+    import sys
     from agent.image_replay import shorten_attachment_notes
     from gateway.session_ingress_media import _short_names, native_inputs_root, restore_native_media
     import hashlib
 
     _config()
-    name = "holiday [1] copy.png"
+    name = "holiday [1] copy.png" if sys.platform == "win32" else "holiday [1] | copy.png"
     retained = native_inputs_root() / hashlib.sha256(_PNG).hexdigest() / name
     first = retained.parent.parent.parent / "files" / next(_short_names(retained))[0]
     first.parent.mkdir(exist_ok=True)

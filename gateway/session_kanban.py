@@ -11,6 +11,39 @@ import sqlite3
 from persistence.core.errors import AuthorityRefusal
 
 
+def _parse_kanban_context(raw, *, required: bool = False, refusal: bool = False):
+    """Decode ``policy.kanban_json`` into a dict, or ``None`` when absent.
+
+    Malformed or non-object JSON raises ``AuthorityRefusal('invalid_kanban_policy')`` on RPC
+    boundaries (``refusal=True``) and ``ValueError('invalid_kanban_policy')`` on worker paths.
+    """
+    err_cls = AuthorityRefusal if refusal else ValueError
+    if raw is None or raw == '':
+        if required:
+            raise err_cls('invalid_kanban_policy')
+        return None
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError) as exc:
+        raise err_cls('invalid_kanban_policy') from exc
+    if parsed is None:
+        if required:
+            raise err_cls('invalid_kanban_policy')
+        return None
+    if not isinstance(parsed, dict):
+        raise err_cls('invalid_kanban_policy')
+    return parsed
+
+
+def _parse_event_payload(raw):
+    """Decode a ``task_events.payload`` JSON object, returning ``None`` if unreadable."""
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
 def build_kanban_policy(connection, params, config):
     from hermes_cli import kanban_db as kb
     from hermes_cli.profiles import resolve_profile_env
@@ -38,8 +71,12 @@ def build_kanban_policy(connection, params, config):
                 raise AuthorityRefusal('profile_mismatch')
             bound = conn.execute("SELECT payload FROM task_events WHERE task_id=? AND run_id=? AND kind='owner_admitted' ORDER BY id DESC LIMIT 1",
                                  (task.id, task.current_run_id)).fetchone()
-            if bound and json.loads(bound[0])['request_id'] != 'kanban:' + json.dumps([board, task.id, task.current_run_id], separators=(',', ':')):
-                raise AuthorityRefusal('stale_kanban_claim')
+            if bound:
+                bound_payload = _parse_event_payload(bound[0])
+                if bound_payload is None:
+                    raise AuthorityRefusal('invalid_kanban_claim')
+                if bound_payload.get('request_id') != 'kanban:' + json.dumps([board, task.id, task.current_run_id], separators=(',', ':')):
+                    raise AuthorityRefusal('stale_kanban_claim')
             context = kb.build_worker_context(conn, task.id)
             skills = list(task.skills or ())
             if kb._retry_status_for_run(conn, task.id, task.current_run_id) == 'review':
@@ -105,7 +142,7 @@ async def run_task(connection, params):
     saved = store.bindings.receipt(sid) if store.sessions.get(sid) is not None else None
     if saved is not None:
         policy = restore_policy(saved.policy)
-        context = json.loads(policy.kanban_json or '{}')
+        context = _parse_kanban_context(policy.kanban_json, refusal=True) or {}
         if (not connection.native_owner or set(params) not in ({'board', 'task_id', 'run_id', 'claim_lock'}, {'board', 'task_id', 'run_id', 'claim_lock', 'db'})
                 or any(params[k] != context.get(k) for k in params)):
             raise AuthorityRefusal('permission_denied')
@@ -120,7 +157,7 @@ async def run_task(connection, params):
     import os
     import psutil
     from hermes_cli.process_identity import worker_birth
-    context = json.loads(policy.kanban_json)
+    context = _parse_kanban_context(policy.kanban_json, required=True, refusal=True)
 
     def admit_claim():
         # The Kanban DB is the cross-profile dispatch bus (busy_timeout up to 120 s): the claim
@@ -132,7 +169,8 @@ async def run_task(connection, params):
             marker = conn.execute("SELECT payload FROM task_events WHERE task_id=? AND run_id=? AND kind='owner_admitted' ORDER BY id DESC LIMIT 1",
                                   (params['task_id'], params['run_id'])).fetchone()
             if marker:
-                if json.loads(marker[0])['session_id'] != ref.session_id:
+                marker_payload = _parse_event_payload(marker[0])
+                if marker_payload is None or marker_payload.get('session_id') != ref.session_id:
                     raise AuthorityRefusal('stale_kanban_claim')
             else:
                 task = kb.get_task(conn, params['task_id'])
@@ -168,7 +206,7 @@ async def run_task(connection, params):
 def bind_worker_context(frame):
     """Only the adopted private exec calls this, before tool discovery imports."""
     import os
-    context = json.loads(frame['policy'].get('kanban_json') or 'null')
+    context = _parse_kanban_context(frame['policy'].get('kanban_json'))
     if context is None:
         return
     if frame['policy']['source'] != 'kanban':
@@ -207,7 +245,8 @@ def bind_worker_context(frame):
                                    (task.id, context['run_id'])).fetchone()
     # Heartbeats extend the claim by the TTL the dispatcher claimed it with (a spawned worker
     # inherited it from the dispatcher's environment); this daemon's own default is not that.
-    expires = json.loads(claimed[0]).get('expires') if claimed else None
+    claimed_payload = _parse_event_payload(claimed[0]) if claimed else None
+    expires = claimed_payload.get('expires') if claimed_payload else None
     if isinstance(expires, int) and claimed[1]:
         env['HERMES_KANBAN_CLAIM_TTL_SECONDS'] = str(max(1, expires - int(claimed[1])))
     _watch_submitter(Path(context['db']), context['run_id'])
@@ -279,7 +318,7 @@ def _worker_workspace(frame):
 
 
 def _run_worker_turns(agent, frame, history):
-    context = json.loads(frame['policy'].get('kanban_json') or 'null')
+    context = _parse_kanban_context(frame['policy'].get('kanban_json'))
     if context is None:
         from agent.reply_quote import with_reply_context
         from gateway.reply_delivery import managed_reply_kwargs
@@ -321,7 +360,7 @@ def _run_worker_turns(agent, frame, history):
 def record_start_failure(frame, exc):
     """The worker died before any turn ran (agent construction resolves credentials): book the
     one-shot CLI's credential exit (75 quota wall / 78 re-login / 1) instead of a bare crash."""
-    context = json.loads(frame['policy'].get('kanban_json') or 'null')
+    context = _parse_kanban_context(frame['policy'].get('kanban_json'))
     if context is None:
         return
     from hermes_cli.turn_exit import credential_failure_flags, turn_exit_code
@@ -350,7 +389,7 @@ def record_worker_loss(policy, reason, *, pid=None, bound=False):
     Never raises: the caller's own loss handling must not depend on the board write.
     """
     try:
-        context = json.loads(policy.kanban_json or 'null')
+        context = _parse_kanban_context(policy.kanban_json)
         if not context:
             return
         from hermes_cli.kanban_db_connect import connect_closing
@@ -374,7 +413,7 @@ def _bound_worker_matches(conn, context):
     import os
     row = conn.execute("SELECT payload FROM task_events WHERE task_id=? AND run_id=? AND kind='worker_bound' ORDER BY id DESC LIMIT 1",
         (context['task_id'], context['run_id'])).fetchone()
-    bound = json.loads(row[0]) if row else {}
+    bound = (_parse_event_payload(row[0]) or {}) if row else {}
     return (bound.get('pid'), bound.get('claim_lock')) == (os.getpid(), context['claim_lock'])
 
 
@@ -398,7 +437,7 @@ def worker_result(path, params):
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as conn:
         row = conn.execute("SELECT payload FROM task_events WHERE run_id=? AND task_id=? AND kind='worker_result' ORDER BY id DESC LIMIT 1",
             (params['run_id'], params['task_id'])).fetchone()
-        result = json.loads(row[0]) if row else {}
+        result = (_parse_event_payload(row[0]) or {}) if row else {}
         return result if result.get('claim_lock') == params['claim_lock'] else {}
 
 

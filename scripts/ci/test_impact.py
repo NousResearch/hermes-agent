@@ -115,7 +115,8 @@ def _is_harness(path: str) -> bool:
 
 
 def _git(root: Path, *args: str) -> list[str]:
-    out = subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True, encoding="utf-8")
+    out = subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True, encoding="utf-8",
+                         stdin=subprocess.DEVNULL, timeout=120)
     return [line for line in out.stdout.splitlines() if line.strip()]
 
 

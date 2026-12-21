@@ -979,6 +979,21 @@ def expand_direct_api_alias(provider: Optional[str], existing_base: Optional[str
     return "custom", (existing_base or "").strip() or get_secret_str("OPENAI_BASE_URL", "").strip().rstrip("/") or target_base
 
 
+# The registered provider each direct alias IS on its own public endpoint.
+_DIRECT_API_PROVIDERS: dict[str, str] = {"openai": "openai-api"}
+
+
+def direct_alias_provider(alias: Optional[str], base_url: Any) -> str:
+    """The provider a runtime resolved through a direct alias reports: the registered provider when the
+    alias landed on that provider's own host (``openai`` at api.openai.com is ``openai-api``, so
+    first-party gates such as /fast see it), else ``custom`` (a proxy from ``OPENAI_BASE_URL``)."""
+    from utils import base_url_hostname
+    key = _clean(alias).lower()
+    registered, public = _DIRECT_API_PROVIDERS.get(key), _DIRECT_API_BASE_URLS.get(key)
+    host = base_url_hostname(str(base_url or ""))
+    return registered if registered and host and host == base_url_hostname(public) else "custom"
+
+
 def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Optional[str],
                                   explicit_base_url: str) -> dict[str, Any]:
     """Bare ``custom`` + explicit base_url (e.g. a ``model_aliases:`` direct alias)."""

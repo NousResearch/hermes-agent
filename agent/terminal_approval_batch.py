@@ -14,10 +14,21 @@ import time
 from contextlib import contextmanager
 from typing import Any
 
-from tools.thread_context import propagate_context_to_thread
+from approval.boundary import availability as boundary_availability
+from tools.context import propagate_context_to_thread
 
 _batch: contextvars.ContextVar[Any] = contextvars.ContextVar("terminal_approval_batch", default=None)
 _slot: contextvars.ContextVar[Any] = contextvars.ContextVar("terminal_approval_slot", default=None)
+
+
+def _device_availability(task_id, config) -> str | None:
+    """``unavailable`` for a user-device call whose Desktop route is gone, ``verified`` while it is
+    connected (the call's own route is not bound yet, so the gate could not check it); None off-device."""
+    if config.get("env_type") != "device":
+        return None
+    from tools.user_device.binding import route_for_task
+    route = route_for_task(task_id)
+    return "verified" if route is not None and not route.withdrawn and route.connected() else "unavailable"
 
 
 class _CancelledPreparation(Exception):
@@ -26,7 +37,9 @@ class _CancelledPreparation(Exception):
 
 class _TerminalSlot:
     def __init__(self, batch, parsed, index):
+        from agent.tool_dispatch_helpers import _TerminalPostClaim
         self.batch, self.parsed, self.index = batch, parsed, index
+        self.post_claim = _TerminalPostClaim()
         self.ready = threading.Event()
         self.release = threading.Event()
         self.future: Any = None
@@ -49,9 +62,11 @@ class _TerminalSlot:
         try:
             # Read policy only. _plan_execution/_acquire_env resolve cwd and
             # shell state later, after the previous result has been persisted.
-            config = tt._get_env_config()
+            # Mirror device_dispatch before preparing consent. A user-device call uses
+            # its own terminal environment, not the agent's backend or bind mounts.
+            config = {"env_type": "device"} if ref.args.get("device") == "user" else tt._get_env_config()
             if isinstance(ref.args.get("command"), str):
-                from tools.approval_context import set_current_observability_context, reset_current_observability_context
+                from approval.context import set_current_observability_context, reset_current_observability_context
                 tokens = set_current_observability_context(
                     tool_call_id=ref.call_id, session_id=self.batch.agent.session_id or "",
                     turn_id=getattr(self.batch.agent, "_current_turn_id", "") or "",
@@ -62,7 +77,10 @@ class _TerminalSlot:
                     if not ref.args.get("background"):
                         command = tt.trailing_amp_background_command(command) or command
                     self.guard_key = (command, config["env_type"], tt._docker_has_host_access(config))
-                    self.decision = tt._check_all_guards(*self.guard_key)
+                    # Consent is prepared before device_dispatch checks the route, so check it here:
+                    # the card says the computer is unavailable instead of implying it will run there.
+                    with boundary_availability(_device_availability(self.batch.task_id, config)):
+                        self.decision = tt._check_all_guards(*self.guard_key)
                 finally:
                     reset_current_observability_context(tokens)
         finally:
@@ -74,11 +92,12 @@ class _TerminalSlot:
 
     def run(self):
         from agent import tool_executor as te
+        from agent.tool_dispatch_helpers import _bound_post_claim
         token = _slot.set(self)
         pc, batch = self.parsed, self.batch
         ref = pc.ref(batch.task_id)
         try:
-            with te._registered_tool_worker(batch.agent) as tid:
+            with te._registered_tool_worker(batch.agent) as tid, _bound_post_claim(self.post_claim):
                 self.tids.append(tid)
                 self.check_cancelled()
                 dispatch = te._resolve_sequential_dispatch(batch.agent, ref, batch.messages)
@@ -86,6 +105,7 @@ class _TerminalSlot:
                     batch.agent, **ref.middleware_kwargs(), execute=dispatch.execute,
                     scope_block=pc.scope_block, display_index=self.index + 1,
                     authorization_gate=batch.authorization_gate,
+                    emit_tool_start=dispatch.emit_tool_start,
                 )
         finally:
             self.ready.set()
@@ -95,10 +115,10 @@ class _TerminalSlot:
 class _TerminalBatch:
     def __init__(self, agent, messages, task_id, parsed):
         from agent.tool_executor import _ConcurrentToolAuthorizationGate
-        from tools.daemon_pool import DaemonThreadPoolExecutor
+        from agent.daemon_pool import DaemonThreadPoolExecutor
         self.agent, self.messages, self.task_id = agent, messages, task_id
         self.cancelled = threading.Event()
-        self.pending_approvals = []  # guarded by tools.approval._lock
+        self.pending_approvals = []  # guarded by approval.gate._lock
         self.authorization_gate = _ConcurrentToolAuthorizationGate()
         self.executor = DaemonThreadPoolExecutor(max_workers=len(parsed))
         self.slots = [_TerminalSlot(self, pc, i) for i, pc in enumerate(parsed)]
@@ -127,7 +147,7 @@ class _TerminalBatch:
 
     def close(self):
         from agent.tool_executor import _interrupt_worker_tids
-        from tools import approval
+        from approval import gate as approval
         # Withdraw only this batch's requests, including a worker wedged in
         # notify_cb. Thread interrupts alone leave those requests actionable.
         with approval._lock:
@@ -159,7 +179,8 @@ def bind_prepared_dispatch(dispatch):
     """A middleware-owned thread must not lose the batch's execution barrier."""
     slot = _slot.get()
     if slot is None:
-        return dispatch
+        from agent.tool_dispatch_helpers import _bind_worker_dispatch
+        return _bind_worker_dispatch(dispatch)
     from agent.tool_executor import _registered_tool_worker
 
     owner_tid = threading.get_ident()
@@ -187,6 +208,17 @@ def bind_prepared_dispatch(dispatch):
         return invoke(*args, **kwargs)
 
     return once
+
+
+def claim_skipped_post(tool_call) -> bool:
+    """Preparation can time out before take_prepared_call while a slot's worker is still in a pre-hook that
+    may later block the call. Claim its one terminal report without releasing the slot."""
+    batch = _batch.get()
+    if batch is not None:
+        for slot in batch.slots:
+            if slot.parsed.tool_call is tool_call:
+                return slot.post_claim.claim()
+    return True
 
 
 def take_prepared_call(call_id):
@@ -231,7 +263,7 @@ def consume_prepared_guard(command, env_type, has_host_access):
     if slot.batch.failure_seen and slot.decision is not None:
         slot.decision = None
         return None
-    from tools.approval_context import _approval_tool_call_id
+    from approval.context import _approval_tool_call_id
     if (_approval_tool_call_id.get() != slot.parsed.ref(slot.batch.task_id).call_id
             or slot.guard_key != (command, env_type, has_host_access)):
         return None
@@ -240,7 +272,7 @@ def consume_prepared_guard(command, env_type, has_host_access):
     # approvals.mode off, the allowlist, a clean command) is policy, and the policy in force NOW
     # governs: switching YOLO or "Approvals: off" off mid-batch must stop the later commands.
     if decision is not None and decision.get("approved") and not decision.get("user_approved"):
-        from tools.approval_context import _get_approval_mode
+        from approval.context import _get_approval_mode
         if not (decision.get("smart_approved") and _get_approval_mode() == "smart"):
             return None
     return decision
@@ -276,6 +308,11 @@ def validate_prepared_terminal(args):
             raise RuntimeError("Terminal arguments changed after approval preparation; command was not started")
 
 
+def _is_non_agent_device(args) -> bool:
+    from tools.user_device.descriptor import remote_device_name  # health: allow PLC0415 -- leaf descriptor helper
+    return remote_device_name(args) is not None
+
+
 def terminal_approval_runs(agent, calls):
     """Keep nonterminal barriers, but batch adjacent terminals in mixed segments."""
     from itertools import groupby
@@ -283,7 +320,7 @@ def terminal_approval_runs(agent, calls):
 
     def is_terminal(call):
         pc = _parse_tool_call(agent, call, flatten_probe=True)
-        return pc.name == "terminal" and pc.parse_error is None
+        return pc.name == "terminal" and pc.parse_error is None and not _is_non_agent_device(getattr(pc, "args", None))
 
     for _, run in groupby(calls, key=is_terminal):
         yield list(run)
@@ -292,17 +329,18 @@ def terminal_approval_runs(agent, calls):
 @contextmanager
 def terminal_approval_batch(agent, calls, messages, task_id):
     from gateway.session_context import get_session_env
-    from tools import approval
+    from approval import gate as approval
     from agent.tool_executor import _parse_tool_call
     if (len(calls) < 2 or get_session_env("HERMES_SESSION_SOURCE") != "desktop"
             or approval._gateway_notify_cb(approval.get_current_session_key()) is None):
         yield
         return
     parsed = [_parse_tool_call(agent, call, flatten_probe=True) for call in calls]
-    # Never prepare across a nonterminal barrier; leave mixed segments and
-    # malformed calls with the established sequential path.
+    # Never prepare across a nonterminal barrier; leave mixed segments, non-agent
+    # device calls (whose env_type and [machine: ...] approval label are resolved in
+    # device_dispatch), and malformed calls with the established sequential path.
     ids = [pc.ref(task_id).call_id for pc in parsed]
-    if (any(pc.name != "terminal" or pc.parse_error is not None for pc in parsed)
+    if (any(pc.name != "terminal" or pc.parse_error is not None or _is_non_agent_device(getattr(pc, "args", None)) for pc in parsed)
             or not all(ids) or len(set(ids)) != len(ids)):
         yield
         return

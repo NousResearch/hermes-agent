@@ -213,6 +213,86 @@ describe('probePluginRepo', () => {
 
     expect(result).toMatchObject({ ok: true, agent: true, agentName: 'nested-agent' })
   })
+
+  it('reads a catalog pick at its pin when the plugin folder lives only on another branch', async () => {
+    // A catalog pin on a side branch: the default branch never had the folder, the install checks out the pin.
+    const repo = mkdtemp('hermes-plugin-pinned-')
+    roots.push(repo)
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' }).toString().trim()
+    const ident = ['-c', 'user.email=fixture@example.com', '-c', 'user.name=Fixture']
+    git('init', '-q', '-b', 'main')
+    git('config', 'uploadpack.allowFilter', 'true')
+    fs.writeFileSync(path.join(repo, 'README.md'), 'no plugin here\n')
+    git('add', '.')
+    git(...ident, 'commit', '-qm', 'main')
+    git('checkout', '-q', '-b', 'hermes')
+    const plugin = path.join(repo, '.hermes-plugin')
+    fs.mkdirSync(plugin)
+    fs.writeFileSync(path.join(plugin, 'plugin.yaml'), 'name: pinned-agent\n')
+    fs.writeFileSync(path.join(plugin, '__init__.py'), 'def register(ctx): pass\n')
+    git('add', '.')
+    git(...ident, 'commit', '-qm', 'plugin')
+    const pin = git('rev-parse', 'HEAD')
+    git('checkout', '-q', 'main')
+    const identifier = `${pathToFileURL(repo).href}#.hermes-plugin`
+
+    expect(await probePluginRepo('git', identifier)).toMatchObject({
+      ok: false,
+      error: "Plugin subdirectory '.hermes-plugin' does not exist in the repository."
+    })
+    expect(await probePluginRepo('git', identifier, { ref: pin.toUpperCase() })).toMatchObject({
+      ok: true,
+      agent: true,
+      agentName: 'pinned-agent',
+      sha: pin
+    })
+    expect(await probePluginRepo('git', identifier, { ref: 'main' })).toMatchObject({
+      ok: false,
+      error: 'A pinned revision must be a full 40-character commit SHA.'
+    })
+    const missing = await probePluginRepo('git', identifier, { ref: 'f'.repeat(40) })
+    expect(missing.ok).toBe(false)
+    expect(missing.error).toContain('The pinned commit (ffffffffffff) could not be checked out.')
+    expect(missing.error).not.toContain('catalog')
+  }, 30_000)
+
+  it('reports the manifest capability ids as declared, and an empty declaration as empty', async () => {
+    // The ids are reported as written (the host decides which it supports); a manifest that declares none
+    // reports `[]`, so the install dialog knows there is nothing for the host to decide.
+    const repo = mkdtemp('hermes-plugin-declared-')
+    roots.push(repo)
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' })
+
+    const write = (folder: string, files: Record<string, string>) => {
+      fs.mkdirSync(path.join(repo, folder), { recursive: true })
+
+      for (const [name, body] of Object.entries(files)) {
+        fs.writeFileSync(path.join(repo, folder, name), body)
+      }
+    }
+
+    write('declares', {
+      'plugin.yaml':
+        'name: declares\ncapabilities:\n  - llm.session_fork\n  - conversation.cards\n  - " conversation.cards "\n  - future.unsupported\n',
+      '__init__.py': 'def register(ctx): pass\n'
+    })
+    write('plain', { 'plugin.yaml': 'name: plain\n', '__init__.py': 'def register(ctx): pass\n' })
+    write('portable', { 'plugin.json': JSON.stringify({ name: 'portable', capabilities: ['conversation.cards'] }) })
+    git('init', '-q')
+    git('config', 'uploadpack.allowFilter', 'true')
+    git('add', '.')
+    git('-c', 'user.email=fixture@example.com', '-c', 'user.name=Fixture', 'commit', '-qm', 'init')
+    const probe = (folder: string) => probePluginRepo('git', `${pathToFileURL(repo).href}#${folder}`)
+
+    expect(await probe('declares')).toMatchObject({
+      ok: true,
+      agent: true,
+      declaredCapabilities: ['conversation.cards', 'future.unsupported', 'llm.session_fork']
+    })
+    expect(await probe('plain')).toMatchObject({ ok: true, agent: true, declaredCapabilities: [] })
+    // Agent Plugins v1 drops unknown top-level fields: a portable `capabilities` list declares nothing.
+    expect(await probe('portable')).toMatchObject({ ok: true, agent: true, declaredCapabilities: [] })
+  }, 30_000)
 })
 
 describe('installDesktopPluginFromGit', () => {
@@ -260,12 +340,16 @@ describe('installDesktopPluginFromGit', () => {
     fs.writeFileSync(path.join(repo, 'desktop', 'panel.js'), 'moved\n')
     git('-c', 'user.email=fixture@example.com', '-c', 'user.name=Fixture', 'commit', '-qam', 'moved')
 
-    const result = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot, false, probe.sha)
+    const result = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot, { sha: probe.sha })
 
     expect(result).toMatchObject({ ok: true })
     expect(fs.readFileSync(path.join(appRoot, result.pluginName!, 'panel.js'), 'utf8')).toBe('reviewed\n')
 
-    const refused = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot, true, 'f'.repeat(40))
+    const refused = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot, {
+      force: true,
+      sha: 'f'.repeat(40)
+    })
+
     expect(refused).toMatchObject({ ok: false, sourceMoved: true })
     expect(refused.error).toContain('the source may have changed since you reviewed it')
     expect(fs.readFileSync(path.join(appRoot, result.pluginName!, 'panel.js'), 'utf8')).toBe('reviewed\n')
@@ -283,7 +367,7 @@ describe('installDesktopPluginFromGit', () => {
     const appRoot = mkdtemp('hermes-plugin-root-')
     roots.push(appRoot)
 
-    const result = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot, false, tagObject)
+    const result = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot, { sha: tagObject })
 
     expect(result).toMatchObject({ ok: true })
     expect(fs.readFileSync(path.join(appRoot, result.pluginName!, 'panel.js'), 'utf8')).toBe('reviewed\n')
@@ -332,7 +416,7 @@ describe('installDesktopPluginFromGit', () => {
     git('add', '-A')
     git('-c', 'user.email=f@example.com', '-c', 'user.name=F', 'commit', '-qm', 'link')
 
-    const refused = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot, true)
+    const refused = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot, { force: true })
 
     expect(refused.ok).toBe(false)
     expect(refused.error).toContain('symbolic link')
@@ -345,7 +429,7 @@ describe('installDesktopPluginFromGit', () => {
     fs.writeFileSync(path.join(repo, 'desktop', 'panel.js'), 'replaced\n')
     git('add', '-A')
     git('-c', 'user.email=f@example.com', '-c', 'user.name=F', 'commit', '-qm', 'plain')
-    expect(await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot, true)).toMatchObject({
+    expect(await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot, { force: true })).toMatchObject({
       ok: true
     })
     expect(fs.readdirSync(appRoot)).toEqual([installed.pluginName])
@@ -369,6 +453,95 @@ describe('installDesktopPluginFromGit', () => {
     expect(result).toMatchObject({ ok: true })
     expect(fs.readdirSync(path.join(appRoot, result.pluginName!)).sort()).toEqual(['asset.bin', 'plugin.js'])
   }, 60_000)
+
+  it.each(['..', 'C:..', 'a/b', 'nul .js', 'C:foo', '.hidden', 'gizmo.', 'x'.repeat(129)])(
+    'refuses a package named %s on a forced install and deletes nothing',
+    async name => {
+      // The folder name comes from the package's manifest: `..` would make a forced install replace
+      // the Hermes home that holds desktop-plugins/.
+      const repo = pluginRepo(name)
+      const home = mkdtemp('hermes-home-')
+      roots.push(home)
+      const appRoot = path.join(home, 'desktop-plugins')
+      fs.mkdirSync(appRoot)
+      fs.writeFileSync(path.join(home, 'config.yaml'), 'keep\n')
+
+      const result = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot, { force: true })
+
+      expect(fs.readFileSync(path.join(home, 'config.yaml'), 'utf8')).toBe('keep\n')
+      expect(result.ok).toBe(false)
+      expect(result.error).toContain('is not a desktop plugin folder name')
+      expect(fs.readdirSync(appRoot)).toEqual([])
+    }
+  )
+
+  it('refuses a plugin.json name with a long inner run of spaces without stalling', async () => {
+    // Stripping the trailing run must stay linear: this name is repository-controlled, and the
+    // check runs synchronously in the main process. A quadratic strip takes about 30 s here.
+    const repo = pluginRepo(null)
+    fs.writeFileSync(path.join(repo, 'plugin.json'), JSON.stringify({ name: 'a' + ' '.repeat(200_000) + 'b' }))
+    execFileSync('git', ['add', '-A'], { cwd: repo, stdio: 'pipe' })
+    execFileSync('git', ['-c', 'user.email=f@example.com', '-c', 'user.name=F', 'commit', '-qm', 'manifest'], {
+      cwd: repo,
+      stdio: 'pipe'
+    })
+    const appRoot = mkdtemp('hermes-plugin-root-')
+    roots.push(appRoot)
+
+    const result = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot)
+
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('is not a desktop plugin folder name')
+    expect(fs.readdirSync(appRoot)).toEqual([])
+  }, 10_000)
+
+  it('names the package marker after the folder when a plugin.json name has outer spaces', async () => {
+    // The folder name is trimmed; a marker naming the untrimmed package would not pair with that folder.
+    const repo = pluginRepo(null)
+    fs.writeFileSync(path.join(repo, 'plugin.json'), JSON.stringify({ name: ' spaced ' }))
+    execFileSync('git', ['add', '-A'], { cwd: repo, stdio: 'pipe' })
+    execFileSync('git', ['-c', 'user.email=f@example.com', '-c', 'user.name=F', 'commit', '-qm', 'manifest'], {
+      cwd: repo,
+      stdio: 'pipe'
+    })
+    const appRoot = mkdtemp('hermes-plugin-root-')
+    roots.push(appRoot)
+
+    const result = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot)
+
+    expect(result).toMatchObject({ ok: true, pluginName: 'spaced' })
+    const marker = JSON.parse(fs.readFileSync(path.join(appRoot, 'spaced', PACKAGE_MARKER), 'utf8'))
+    expect(marker.package).toBe('spaced')
+  })
+
+  it.each([
+    // 79 code points (the 128 cap counts code points, as Python's len() does), 129 UTF-16 units, 229 UTF-8 bytes.
+    [
+      'a non-BMP name over 128 UTF-16 units',
+      '\u{1F600}'.repeat(50) + 'x'.repeat(29),
+      '\u{1F600}'.repeat(50) + 'x'.repeat(29)
+    ],
+    // Trimmed like Python's str.strip(): U+FEFF is kept, U+0085 and U+001C are stripped.
+    ['a BOM-prefixed name', '\ufeffgizmo', '\ufeffgizmo'],
+    ['a name wrapped in NEL and U+001C', '\x85gizmo\x1c', 'gizmo']
+  ])('installs %s under the folder the agent side picks', async (_label, name, folder) => {
+    const repo = pluginRepo(null)
+    fs.writeFileSync(path.join(repo, 'plugin.json'), JSON.stringify({ name }))
+    execFileSync('git', ['add', '-A'], { cwd: repo, stdio: 'pipe' })
+    execFileSync('git', ['-c', 'user.email=f@example.com', '-c', 'user.name=F', 'commit', '-qm', 'manifest'], {
+      cwd: repo,
+      stdio: 'pipe'
+    })
+    const appRoot = mkdtemp('hermes-plugin-root-')
+    roots.push(appRoot)
+
+    const result = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot)
+
+    expect(result).toMatchObject({ ok: true, pluginName: folder })
+    expect(fs.readdirSync(appRoot)).toEqual([folder])
+    const marker = JSON.parse(fs.readFileSync(path.join(appRoot, folder, PACKAGE_MARKER), 'utf8'))
+    expect(marker.package).toBe(folder)
+  })
 
   it('stamps the package marker on a unified package half and names the folder after the agent package', async () => {
     // Without the marker the Plugins page has no evidence that this copy is the
@@ -454,5 +627,19 @@ describe('installDesktopPluginFromGit', () => {
     expect(result.ok).toBe(true)
     expect(fs.existsSync(path.join(appRoot, String(result.pluginName), 'plugin.js'))).toBe(true)
     expect(fs.existsSync(path.join(appRoot, String(result.pluginName), PACKAGE_MARKER))).toBe(false)
+  })
+
+  it('returns git-unavailable without spawning git when gitBin is null', async () => {
+    const repo = pluginRepo(null)
+    const appRoot = mkdtemp('hermes-plugin-root-')
+    roots.push(appRoot)
+
+    const probed = await probePluginRepo(null, pathToFileURL(repo).href)
+
+    expect(probed).toMatchObject({ ok: false, error: 'git is not available', agent: false, desktop: false })
+
+    const installed = await installDesktopPluginFromGit(null, pathToFileURL(repo).href, appRoot)
+
+    expect(installed).toMatchObject({ ok: false, error: 'git is not available' })
   })
 })

@@ -1,14 +1,26 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
 import { getSession } from '@/hermes'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { clearSessionDraft, stashSessionDraft } from '@/store/composer'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $activeGatewayProfile, $profiles } from '@/store/profile'
+import { approvalKindFields, clearAllPrompts, setApprovalRequest } from '@/store/prompts'
 import { $connection, $gatewayState, $sessions, setSessions } from '@/store/session'
-import { $sessionTiles, openSessionTile, reopenLastClosedTile, type SessionTile } from '@/store/session-states'
+import {
+  $sessionStates,
+  $sessionTiles,
+  openSessionTile,
+  publishSessionState,
+  reopenLastClosedTile,
+  type SessionTile
+} from '@/store/session-states'
 
 import {
+  requestCloseSessionTile,
+  sessionTileContent,
   sessionTileResumeFailure,
   shouldResumeSessionTile,
   startTileBackendIdentityGuard,
@@ -289,5 +301,87 @@ describe('startUnrestoredTileTitleBackfill retires dead tiles (#125678)', () => 
     await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(rungs))
     await new Promise(resolve => setTimeout(resolve, 0))
     expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['dead-chat'])
+  })
+})
+describe('requestCloseSessionTile', () => {
+  const open = () => {
+    $sessionTiles.set([{ runtimeId: 'rt-1', storedSessionId: 'stored-1' }])
+    publishSessionState('rt-1', createClientSessionState('stored-1'))
+  }
+
+  afterEach(() => {
+    clearAllPrompts()
+    $sessionTiles.set([])
+    $sessionStates.set({})
+  })
+
+  it('closes the tab of a settled chat at once', () => {
+    open()
+
+    requestCloseSessionTile('stored-1')
+
+    expect($sessionTiles.get()).toEqual([])
+  })
+
+  it('keeps the tab of a chat that waits on a folder or site card open until the person confirms', () => {
+    // Such a card outlives its turn: the chat is settled and the person still owes it an answer.
+    open()
+    setApprovalRequest({
+      sessionId: 'rt-1',
+      command: '',
+      description: '',
+      requestId: 'card-1',
+      ...approvalKindFields({ host: 'example.com', kind: 'network' })
+    })
+
+    requestCloseSessionTile('stored-1')
+
+    expect($sessionTiles.get()).toEqual([{ runtimeId: 'rt-1', storedSessionId: 'stored-1' }])
+  })
+})
+
+
+describe('sessionTileContent', () => {
+  it('keeps an already-painted chat mounted after its runtime binding is cleared', () => {
+    // resetTileRuntimeBindings / a dropped secondary clears the binding; the
+    // painted runtime keeps the transcript + composer (and the typed draft)
+    // mounted while the resume effect rebinds.
+    expect(sessionTileContent(null, 'runtime-old', undefined, true)).toEqual({
+      kind: 'chat',
+      runtimeId: 'runtime-old'
+    })
+  })
+
+  it('keeps the painted chat behind an inline error instead of a full-pane wall', () => {
+    expect(sessionTileContent(null, 'runtime-old', 'connection lost', true)).toEqual({
+      kind: 'chat',
+      runtimeId: 'runtime-old'
+    })
+  })
+
+  it('still shows the cold loader for a tile that never painted', () => {
+    expect(sessionTileContent(null, null, undefined, false)).toEqual({ kind: 'spinner' })
+  })
+
+  it('still shows the full-pane error wall when a first open fails', () => {
+    expect(sessionTileContent(null, null, 'boom', false)).toEqual({ error: 'boom', kind: 'error' })
+  })
+
+  it('prefers a live binding over the held one', () => {
+    expect(sessionTileContent('runtime-new', 'runtime-old', undefined, true)).toEqual({
+      kind: 'chat',
+      runtimeId: 'runtime-new'
+    })
+  })
+
+  it('puts a wrong-backend latch on the full-pane card, not behind a chat', () => {
+    expect(sessionTileContent('runtime-old', 'runtime-old', WRONG_BACKEND_TILE_ERROR, true)).toEqual({
+      error: WRONG_BACKEND_TILE_ERROR,
+      kind: 'error'
+    })
+  })
+
+  it('puts an empty tile error on the full-pane card', () => {
+    expect(sessionTileContent(null, 'runtime-old', 'boom', false)).toEqual({ error: 'boom', kind: 'error' })
   })
 })

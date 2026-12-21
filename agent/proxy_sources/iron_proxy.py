@@ -28,6 +28,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from hermes_cli._subprocess_compat import pid_exists_stdlib
 from utils import atomic_json_write, atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -616,19 +617,8 @@ def _pid_alive(pid: int) -> bool:
     """True iff ``pid`` is alive AND an iron-proxy process.  PID-reuse defense, in priority order: nonce in
     /proc/<pid>/environ, argv[0] basename in /proc/<pid>/cmdline, ``ps -o comm=`` basename (a loose
     ``"iron-proxy" in cmdline`` would hit ``tail iron-proxy.log``)."""
-    if pid <= 0:
+    if pid <= 0 or not pid_exists_stdlib(pid):
         return False
-    try:
-        # psutil when available: os.kill(pid, 0) on Windows is a HARD kill (bpo-14484).
-        import psutil  # type: ignore
-        if not psutil.pid_exists(pid):
-            return False
-    except ImportError:
-        if platform.system() != "Windows":
-            try:
-                os.kill(pid, 0)  # windows-footgun: ok — POSIX-only branch
-            except (ProcessLookupError, PermissionError, OSError):
-                return False
     # Strong proof: nonce from this process's start_proxy and/or the on-disk sibling file.
     nonce_candidates = [n for n in dict.fromkeys((_proxy_nonce, _read_persisted_nonce())) if n]
     if nonce_candidates:
@@ -636,9 +626,15 @@ def _pid_alive(pid: int) -> bool:
             env_bytes = Path(f"/proc/{pid}/environ").read_bytes()
             if any(f"{_HERMES_IRON_PROXY_NONCE_ENV}={n}".encode() in env_bytes for n in nonce_candidates):
                 return True
-    with suppress(OSError):
-        if (cmdline_path := Path(f"/proc/{pid}/cmdline")).exists():
-            return os.path.basename(cmdline_path.read_bytes().split(b"\x00")[0].decode("utf-8", errors="ignore")).startswith("iron-proxy")
+    if Path("/proc/self/cmdline").exists():  # Linux: /proc answers for every pid
+        try:
+            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+        except (FileNotFoundError, ProcessLookupError):
+            return False  # exited since the liveness probe; `ps` would fail and read as alive below
+        except OSError:
+            cmdline = None
+        if cmdline is not None:
+            return os.path.basename(cmdline.split(b"\x00")[0].decode("utf-8", errors="ignore")).startswith("iron-proxy")
     with suppress(OSError, subprocess.TimeoutExpired):  # macOS / non-Linux fallback
         res = _run(["ps", "-p", str(pid), "-o", "comm="], timeout=2, text=True)
         if res.returncode == 0:

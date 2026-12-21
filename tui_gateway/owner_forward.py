@@ -76,17 +76,22 @@ def discover_owner(home: Path):
 
 
 @contextlib.asynccontextmanager
-async def connect_owner(home: Path, endpoint, *, scope=None, max_size: int = 2 ** 20):
+async def connect_owner(home: Path, endpoint, *, scope=None, max_size: int | None = None):
     """A ``GatewayClient`` on ``endpoint``, the ready gateway serving ``home``; ``scope``: the
     ticket's profile scope (``"host"``: the one native Desktop holds); ``max_size``: the largest
-    answer frame accepted (websockets' 1 MiB default)."""
+    answer frame accepted (the client path's bound: a forwarded prompt's answer carries the
+    session's whole resume snapshot, which passes websockets' 1 MiB default on a long chat)."""
+    from hermes_cli import gateway_client
     from hermes_cli.gateway_client import GATEWAY_WS_PROTOCOL, GatewayClient, _session_ticket, gateway_ws_target
     from websockets.asyncio.client import connect
 
+    if max_size is None:
+        max_size = gateway_client.DEFAULT_MAX_FRAME_BYTES
     ticket = await asyncio.to_thread(_session_ticket, home, endpoint, scope=scope)
     url, protocols = gateway_ws_target(endpoint, ticket)
     # Loopback owner dial: never through HTTP(S)_PROXY (websockets>=14 honours it by default).
-    async with connect(url, subprotocols=protocols, open_timeout=10, proxy=None, max_size=max_size) as ws:
+    async with connect(url, subprotocols=protocols, open_timeout=10, proxy=None, max_size=max_size,
+                       **gateway_client.gateway_owner_keepalive(url)) as ws:
         if ws.subprotocol != GATEWAY_WS_PROTOCOL:
             raise OwnerUnavailable("the gateway answered with another protocol")
         async with GatewayClient(ws) as client:
@@ -98,6 +103,7 @@ def forwardable(refusal: Any, session: dict, text: Any, params: dict) -> bool:
     if getattr(refusal, "ledger_status", None) not in FORWARDABLE_LEDGER_STATES:
         return False
     return (isinstance(text, str) and bool(text.strip()) and not session.get("attached_images")
+            and not session.get("attached_media")  # the owner's prompt.submit cannot carry a staged clip
             and not any(params.get(key) is not None for key in (
                 "truncate_before_user_ordinal", "truncate_before_row_id", "truncate_before_message_id")))
 
@@ -120,7 +126,8 @@ def _payload_for(event_type: str, payload: Any) -> dict | None:
 
 
 class _Relay:
-    def __init__(self, sid: str, session: dict, key: str, home: Path, endpoint, text: str, emit):
+    def __init__(self, sid: str, session: dict, key: str, home: Path, endpoint, text: str, emit, goal_resume: str | None = None):
+        self.goal_resume = goal_resume
         self.sid, self.session, self.key, self.home, self.text, self.emit = sid, session, key, home, text, emit
         self.endpoint, self.listed = endpoint, None
         self.admitted: Future = Future()
@@ -137,7 +144,9 @@ class _Relay:
 
     async def _run(self) -> None:
         async with connect_owner(self.home, self.endpoint) as client:
-            attached = await client.rpc("session.resume", session_id=self.key)
+            # History is not used: only session_id. A stored transcript past the frame cap
+            # (8 MiB) closed the socket before prompt.submit (#145215, kvnloo).
+            attached = await client.rpc("session.resume", session_id=self.key, omit_messages=True)
             target = str(attached.get("session_id") or self.key)
             receipt = await self._submit(client, target)
             if receipt.get("voice_stopped") is True:
@@ -162,7 +171,8 @@ class _Relay:
         from hermes_cli.gateway_client import GatewayRPCError
         try:
             return await client.rpc("prompt.submit", session_id=target, text=self.text,
-                                    submission_id=self.request_id)
+                                    submission_id=self.request_id,
+                                    **({"goal_resume": self.goal_resume} if self.goal_resume else {}))
         except Exception as exc:
             # The owner names its refusal in ``data.reason``; ``message`` may be a display string.
             reason = exc.data.get("reason", str(exc)) if isinstance(exc, GatewayRPCError) else None
@@ -232,7 +242,8 @@ def forward_rpc(home: Path, endpoint, method: str, params: dict) -> Any:
     return asyncio.run(call())
 
 
-def forward_prompt(sid: str, session: dict, text: str, *, emit=None, home: Path | None = None) -> dict:
+def forward_prompt(sid: str, session: dict, text: str, *, emit=None, home: Path | None = None,
+                   goal_resume: str | None = None) -> dict:
     """Admit ``text`` into the owner's FIFO for this session; the owner's receipt.
 
     Raises ``OwnerNotRunning`` when no gateway serves the home, ``OwnerUnavailable`` (or the
@@ -243,7 +254,7 @@ def forward_prompt(sid: str, session: dict, text: str, *, emit=None, home: Path 
     if not key:
         raise OwnerUnavailable("the chat has no stored session yet")
     home = Path(home or session.get("profile_home") or server._hermes_home).resolve()
-    relay = _Relay(sid, session, key, home, discover_owner(home), text, emit or server._emit)
+    relay = _Relay(sid, session, key, home, discover_owner(home), text, emit or server._emit, goal_resume)
     from agent.memory_provider import spawn_context_thread
     spawn_context_thread(relay.run, name=f"owner-forward-{key[:24]}").start()
     try:

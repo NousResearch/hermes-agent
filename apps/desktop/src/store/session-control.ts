@@ -1,5 +1,6 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
 import { atom } from 'nanostores'
+
+import { gatewayRefusalDetail } from '@/lib/gateway-rpc'
 
 import { $gateway } from './gateway'
 import { refreshSessionGoal } from './goals'
@@ -87,6 +88,7 @@ export interface SessionControlSnapshot {
 
 export type SessionControlAction =
   | 'goal.clear'
+  | 'goal.edit'
   | 'goal.pause'
   | 'goal.resume'
   | 'goal.unwait'
@@ -100,9 +102,10 @@ export type SessionControlAction =
   | 'subgoal.clear'
   | 'subgoal.remove'
 
-export type SessionControlActionArgs = { index: number } | { text: string }
+export type SessionControlActionArgs = { index: number } | { text: string; expected_title?: string }
 
 export interface SessionControlDispatch {
+  goalResume?: string
   display: string | null
   message: string | null
   notice: string | null
@@ -660,25 +663,9 @@ function beginAction(sessionId: string, action: SessionControlAction): number {
   return token
 }
 
-interface GatewayRefusalData {
-  detail?: string
-}
-
-// A gateway refusal carries its reason code as the message and the human reason as data.detail.
-function refusalDetail(error: Error): string {
-  if (!(error instanceof JsonRpcGatewayError)) {
-    return ''
-  }
-
-  // SAFETY: `error.data` is the gateway's own refusal data (gateway/session_controls.py::_refusal_data); an absent detail reads as empty.
-  const data = (error.data ?? {}) as GatewayRefusalData
-
-  return data.detail ?? ''
-}
-
 function boundedError(error: unknown): string {
   const message =
-    (error instanceof Error ? refusalDetail(error) : '') ||
+    gatewayRefusalDetail(error) ||
     (error instanceof Error
       ? error.message
       : isRecord(error) && typeof error.message === 'string'
@@ -860,7 +847,9 @@ export async function runSessionControlAction(
       applyParsedSnapshot(sessionId, snapshot)
     }
 
-    return dispatch
+    return isRecord(response) && typeof response.goal_resume === 'string'
+      ? { ...dispatch, goalResume: response.goal_resume }
+      : dispatch
   } catch (error) {
     if (isMethodNotFound(error)) {
       const transitioned = eventVersion === currentEventVersion(sessionId) ? markUnsupported(sessionId, token) : false
@@ -876,7 +865,7 @@ export async function runSessionControlAction(
       publishFailure(sessionId, token, error, true)
     }
 
-    const detail = error instanceof Error ? refusalDetail(error) : ''
+    const detail = gatewayRefusalDetail(error)
 
     throw detail ? new Error(detail, { cause: error }) : error
   }

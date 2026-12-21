@@ -13,6 +13,8 @@ resolved. Regression coverage for #139377 and #139699.
 import asyncio
 from contextlib import closing
 import json
+import logging
+import os
 import queue
 import sqlite3
 from types import SimpleNamespace
@@ -22,7 +24,11 @@ import pytest_asyncio
 
 from gateway.config import GatewayConfig
 from gateway.run import GatewayRunner
-from hermes_state_runtime import list_session_admissions
+from gateway.session_authorities import active_authority
+from persistence_assembly import close_stores_under, store_location
+from tests.fixtures.storage_holder import raw_holder
+from tests.fixtures.storage_read import transcript_rows
+from tests.fixtures.storage_seed import seed_session
 from tests.waiting import async_wait_until
 
 AUTHOR = {'id': 'bot:alpha', 'name': 'alpha', 'is_bot': True}
@@ -43,8 +49,6 @@ class _Gateway:
                 'api_key': 'loopback-only'}}))
         monkeypatch.setattr(Path, 'home', lambda: tmp_path)
         monkeypatch.setenv('HERMES_HOME', str(root))
-        import hermes_state
-        monkeypatch.setattr(hermes_state, 'DEFAULT_DB_PATH', hermes_state._IMPORT_DEFAULT_DB_PATH)
         self.turns, self.gate = [], None
         self.runner, self.connections = None, []
 
@@ -80,7 +84,7 @@ class _Gateway:
             await connection.close()
         self.connections = []
         for authority in getattr(self.runner, 'session_authorities', None) or []:
-            authority.db.close()
+            close_stores_under(authority.persistence.scope.profile_dir)
         for _, home in self.homes:
             process_ownership.release(home)
 
@@ -105,12 +109,12 @@ class _Gateway:
         return viewer
 
     def rows(self, authority, session_id):
-        return list_session_admissions(authority.db, session_id=session_id, pending_only=False)
+        return authority.persistence.admissions.list(session_id=session_id, pending_only=False)
 
     async def settled(self, authority, session_id, count):
         def done():
             rows = self.rows(authority, session_id)
-            return len(rows) >= count and all(row['status'] == 'terminal' for row in rows)
+            return len(rows) >= count and all(row.status == 'terminal' for row in rows)
         await async_wait_until(done, timeout=30, what=f'{count} settled admissions')
 
     def process_event(self, authority, session_id, kind, process='proc_job', **fields):
@@ -165,7 +169,7 @@ async def test_a_liveness_tick_is_admitted_into_the_session_that_started_the_pro
     # The claim's message.start card: the wake stays machinery, and an idle CLI opens the turn with a
     # one-line receipt.
     [row] = gateway.rows(gateway.primary, sid)
-    card = _card({'payload': admission_display(row['payload'])})
+    card = _card({'payload': admission_display(row.payload)})
     assert card is not None and (card['display_kind'], card['display_text']) == (
         'internal_notification', 'Background Process Output after 1m: make test')
 
@@ -197,7 +201,7 @@ async def test_waiting_ticks_fold_into_one_turn_and_none_outlives_its_process(ga
     gateway.gate.set()
     await gateway.settled(primary, sid, 8)
 
-    assert {row['request_id']: row['outcome'] for row in gateway.rows(primary, sid)} == {
+    assert {row.request_id: row.outcome for row in gateway.rows(primary, sid)} == {
         '["heartbeat","proc_1","proc_1-tick-1"]': 'completed',
         '["heartbeat","proc_12","proc_12-tick-1"]': 'cancelled',
         '["heartbeat","proc_12","proc_12-tick-2"]': 'cancelled',
@@ -216,15 +220,12 @@ async def messaging(tmp_path, monkeypatch):
     from gateway.platforms.event import MessageEvent
     from gateway.session_authority import SessionAuthority, initialize_session_authority
     from gateway.session_ingress_context import native_callback, register_transport_home
-    from hermes_state import SessionDB
     from plugins.platforms.discord.adapter import DiscordAdapter
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
     monkeypatch.setenv('DISCORD_ALLOWED_USERS', '42')
     monkeypatch.setattr(SessionAuthority, '_schedule', lambda self, ref: None)
     runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / 'sessions'))
-    db = SessionDB(tmp_path / 'state.db')
-    runner.session_store._db = runner._session_db = db
-    authority = await initialize_session_authority(runner, profile_id='default', instance_id='ticks', db=db)
+    authority = await initialize_session_authority(runner, profile_id='default', instance_id='ticks')
     adapter = DiscordAdapter(PlatformConfig(enabled=True, token='***', typing_indicator=False))
     runner.adapters = {Platform.DISCORD: adapter}
     runner._wire_adapter_handlers(adapter)
@@ -240,7 +241,7 @@ async def messaging(tmp_path, monkeypatch):
             'type': kind, 'session_id': 'proc_job', 'started_at': 1.0, 'session_key': route, 'parent_session_id': owner,
             'platform': 'discord', 'command': 'make test', **chat, **fields})
     finally:
-        db.close()
+        runner.session_store.close_all_db_handles()
 
 
 @pytest.mark.asyncio
@@ -257,13 +258,208 @@ async def test_a_messaging_chat_gets_its_ticks_folded_and_none_after_the_complet
     assert await messaging.runner._inject_watch_notification('[proc_job finished]', exited) is True
     assert await drain(messaging.event('heartbeat', **_tick_fields('proc_job', 3))) == 0
 
-    rows = list_session_admissions(messaging.authority.db, session_id=messaging.owner, pending_only=False)
-    automation = {row['request_id']: row for row in rows if row['principal_id'] == 'automation:' + messaging.route}
-    assert {key: row['outcome'] for key, row in automation.items()} == {
+    rows = messaging.authority.persistence.admissions.list(session_id=messaging.owner, pending_only=False)
+    automation = {row.request_id: row for row in rows if row.principal_id == 'automation:' + messaging.route}
+    assert {key: row.outcome for key, row in automation.items()} == {
         '["heartbeat","proc_job","proc_job-tick-1"]': 'cancelled',
         '["heartbeat","proc_job","proc_job-tick-2"]': 'cancelled', '["completion","proc_job",1.0]': None}
-    folded = automation['["heartbeat","proc_job","proc_job-tick-2"]']['payload']['text']
+    folded = automation['["heartbeat","proc_job","proc_job-tick-2"]'].payload['text']
     assert _tick_output(folded) == 'proc_job/1\nproc_job/2\n'
+
+
+def _poll_retained(event, *, notify=True):
+    from gateway.session_context import scoped_current_session_id
+    from terminal_backends.process_registry import ProcessRegistry, ProcessSession
+    from terminal_backends.process_registry_results import save_completed_result
+
+    session = ProcessSession(id=event['session_id'], command=event['command'], session_key=event['session_key'],
+                             parent_session_id=event['parent_session_id'], started_at=event['started_at'],
+                             exited=True, exit_code=event['exit_code'], notify_on_complete=notify)
+    save_completed_result(session)
+    registry = ProcessRegistry()
+    with scoped_current_session_id(session.parent_session_id):
+        result = registry.poll(session.id)
+    assert result['exit_code'] == session.exit_code and registry.completion_queue.empty()
+    return result
+
+
+def test_retained_exit_without_a_session_store_remains_inspectable(tmp_path, monkeypatch):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    event = dict(session_id='proc_missing', command='job', parent_session_id='parent',
+                 session_key='route', started_at=1.0, exit_code=7)
+    assert _poll_retained(event)['completion_handoff']['admission'] == 'unknown'
+    assert not (tmp_path / 'state.db').exists()
+
+
+def _compress_messaging(messaging):
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+
+    db, runner, root = messaging.authority.persistence, messaging.runner, messaging.owner
+    child = root + '-child'
+    db.lineage.publish_compression_child(root, CompressionChild(session_id=child, source='discord'),
+                                         [NewMessage.from_live({'role': 'user', 'content': 'summary'})],
+                                         require_compression_lease=False)
+    assert runner.session_store.advance_compression_session(messaging.route, root, child) is not None
+    return child
+
+
+@pytest.mark.asyncio
+async def test_retained_exit_reports_admission_of_each_batched_process_after_compression(messaging):
+    db, runner, root = messaging.authority.persistence, messaging.runner, messaging.owner
+    child = _compress_messaging(messaging)
+    events = [messaging.event('completion', session_id=process, parent_session_id=child, exit_code=7, output='done')
+              for process in ('proc_one', 'proc_two')]
+    accepted = await asyncio.gather(*(runner._enqueue_process_completion_notification('done', e) for e in events))
+    assert accepted == [True, True]
+    for event in events:
+        assert _poll_retained(event)['completion_handoff'] == {
+            'parent_session_id': child, 'producer_identity': ('completion', event['session_id'], 1.0),
+            'admission': 'recorded'}
+    assert _poll_retained(dict(events[0], session_key='other'))['completion_handoff']['admission'] == 'unknown'
+    assert len(db.admissions.list(session_id=root, pending_only=False)) == 2  # human + one batch
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('resume', [False, True])
+async def test_retained_exit_follows_only_its_own_conversation_across_route_changes(monkeypatch, resume):
+    from tests.gateway.test_authority_lane_moves_on import _app_turn, _chat
+    from tests.gateway.test_detached_conversation_lifecycle import _moved_on, _process_event
+    from tests.gateway.test_detached_conversation_results import _chat_started
+
+    runner, adapter, authority, source, sent, _, _, lane, ref = await _moved_on(monkeypatch)
+    assert await _app_turn(authority, ref, 'app on A') == ('terminal', 'completed')
+    owner = ref.session_id
+    if resume:
+        event = _process_event(runner, authority.sessions[owner], owner, exit_code=0, output='done')
+        await _chat(adapter, source, sent, '/resume First chat')
+    else:
+        event = _chat_started('process', lane, owner)
+    assert event['session_key'] != authority.sessions[owner].route
+    assert await runner._inject_watch_notification('[process finished]', dict(event)) is True
+    await asyncio.wait_for(authority.sessions[owner].task, 10)
+    assert _poll_retained(event)['completion_handoff']['admission'] == 'recorded'
+    for wrong in ('agent:main:discord:dm:99', f'agent:other:detached:{owner}', 'agent:main:detached:other'):
+        assert _poll_retained(dict(event, session_key=wrong))['completion_handoff']['admission'] == 'unknown'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reset', [False, True])
+async def test_retained_exit_matches_only_the_settled_local_process_incarnation(gateway, reset):
+    from gateway.session_authorities import owner_scope
+
+    primary, sid = gateway.primary, gateway.launch.session_id
+    if reset:
+        with owner_scope(primary):
+            gateway.runner.session_store.reset_session(primary.sessions[sid].route)
+    event = gateway.process_event(primary, sid, 'completion', exit_code=7)
+    assert (event['parent_session_id'] != sid) is reset
+    assert await gateway.runner._deliver_completion_notification('[job finished]', event) is True
+    await gateway.settled(primary, sid, 1)
+    with owner_scope(primary):
+        assert _poll_retained(event)['completion_handoff']['admission'] == 'recorded'
+        assert _poll_retained(dict(event, started_at=2.0))['completion_handoff']['admission'] == 'unknown'
+        assert 'completion_handoff' not in _poll_retained(event, notify=False)
+    assert len(gateway.rows(primary, sid)) == 1
+
+
+def test_retained_exit_requires_proof_after_compression_during_config_outage(messaging, monkeypatch, caplog):
+    from gateway.session_context import scoped_current_session_id
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_constants import get_hermes_home
+    from terminal_backends.process_registry import ProcessRegistry
+    from terminal_backends.process_registry_results import load_completed_results
+
+    event = messaging.event('completion', exit_code=7)
+    _poll_retained(event)
+    _poll_retained(messaging.event('completion', session_id='proc_two', exit_code=3))
+    child = _compress_messaging(messaging)
+    _poll_retained(messaging.event('completion', session_id='proc_mine', parent_session_id=child, exit_code=5))
+    # Oldest receipt loads last, so the owned one is served only if it survives the earlier failed proof.
+    receipts = get_hermes_home() / 'logs' / 'process-results'
+    oldest = min(path.stat().st_mtime for path in receipts.glob('proc_*.json')) - 60
+    os.utime(receipts / 'proc_mine.json', (oldest, oldest))
+    reads = []
+
+    def unavailable():
+        reads.append('config')
+        raise ConfigBackendUnavailable('offline')
+
+    def withheld():
+        return [r for r in caplog.records if 'Could not verify access' in r.getMessage()]
+
+    with scoped_current_session_id(child):
+        with monkeypatch.context() as outage:
+            outage.setattr('hermes_cli.config.load_config_readonly', unavailable)
+            with caplog.at_level(logging.WARNING, logger='terminal_backends.process_registry'):
+                # One outage withholds every foreign parent's receipt after one failed proof, under one WARNING.
+                assert set(load_completed_results()) == {'proc_mine'}
+                assert len(reads) == 1 and len(withheld()) == 1
+                message = withheld()[0].getMessage()
+                assert 'proc_job' in message and 'proc_two' in message and 'proc_mine' not in message
+                assert ProcessRegistry().poll(event['session_id'])['status'] == 'not_found'
+        assert {r.levelno for r in withheld()} == {logging.WARNING}
+        assert ProcessRegistry().poll(event['session_id'])['exit_code'] == 7
+
+
+def test_retained_exit_survives_config_outage_during_admission_lookup(tmp_path, monkeypatch):
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    def unavailable():
+        raise ConfigBackendUnavailable('offline')
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setattr('hermes_cli.config.load_config_readonly', unavailable)
+    event = dict(session_id='proc_offline', command='job', parent_session_id='parent',
+                 session_key='route', started_at=1.0, exit_code=7)
+    assert _poll_retained(event)['completion_handoff']['admission'] == 'unknown'
+
+
+def test_retained_exit_survives_a_malformed_admission_on_its_route(messaging):
+    from gateway.session_automation import _process_completed
+    from session_rules.automation import encode_completion_identity
+
+    db, authority, owner, route = messaging.authority.persistence, messaging.authority, messaging.owner, messaging.route
+    event = messaging.event('completion', session_id='proc_two', exit_code=7)
+
+    def admit(request_id, payload):
+        db.admissions.admit(epoch=authority.epoch, principal_id='automation:' + route, session_id=owner,
+                            request_id=request_id, payload=payload)
+
+    # Stored JSON, seeded directly: one malformed row on the route must not make poll or the tick check raise.
+    admit('malformed', {'native_text_v1': ['invalid']})
+    assert _poll_retained(event)['completion_handoff']['admission'] == 'unknown'
+    assert _process_completed(messaging.runner, authority, owner, event) is False
+    ids = [encode_completion_identity(('completion', p, 1.0)) for p in ('proc_one', 'proc_two')]
+    admit(ids[0], {'native_text_v1': {'text': 'done', 'automation': {'identity': ids[0], 'identities': ids}}})
+    assert _poll_retained(event)['completion_handoff']['admission'] == 'recorded'
+    assert _process_completed(messaging.runner, authority, owner, event) is True
+
+
+def test_retained_exit_is_withheld_with_one_warning_under_an_unsupported_provider(messaging, monkeypatch, caplog):
+    import persistence_assembly
+    from gateway.session_context import scoped_current_session_id
+    from hermes_constants import get_hermes_home
+    from terminal_backends.process_registry import ProcessRegistry
+    from terminal_backends.process_registry_results import load_completed_results
+
+    for process in ('proc_job', 'proc_two'):
+        _poll_retained(messaging.event('completion', session_id=process, exit_code=7))
+    child = _compress_messaging(messaging)
+    _poll_retained(messaging.event('completion', session_id='proc_mine', parent_session_id=child, exit_code=5))
+    config, attempts = get_hermes_home() / 'config.yaml', []
+    resolve = persistence_assembly._provider_for_home
+    monkeypatch.setattr(persistence_assembly, '_provider_for_home', lambda home: attempts.append(home) or resolve(home))
+
+    with scoped_current_session_id(child):
+        config.write_text(json.dumps({'persistence': {'provider': 'unsupported'}}))
+        with caplog.at_level(logging.WARNING, logger='terminal_backends.process_registry'):
+            assert set(load_completed_results()) == {'proc_mine'}
+        [warning] = [r.getMessage() for r in caplog.records if 'Could not verify access' in r.getMessage()]
+        assert len(attempts) == 1 and 'unsupported' in warning
+        assert 'proc_job' in warning and 'proc_two' in warning and 'proc_mine' not in warning
+        config.write_text(json.dumps({'persistence': {'provider': 'sqlite'}}))
+        assert ProcessRegistry().poll('proc_job')['exit_code'] == 7
 
 
 async def _drain_one(runner, event):
@@ -274,8 +470,8 @@ async def _drain_one(runner, event):
 
 
 def _automation_rows(messaging):
-    rows = list_session_admissions(messaging.authority.db, session_id=messaging.owner, pending_only=False)
-    return {row['request_id']: row for row in rows if row['principal_id'] == 'automation:' + messaging.route}
+    rows = messaging.authority.persistence.admissions.list(session_id=messaging.owner, pending_only=False)
+    return {row.request_id: row for row in rows if row.principal_id == 'automation:' + messaging.route}
 
 
 @pytest.mark.asyncio
@@ -286,16 +482,16 @@ async def test_a_refused_replacement_leaves_the_earlier_tick_queued_and_the_fold
     assert await _drain_one(messaging.runner, tick(1)) == 0
     messaging.authority.retiring = True  # the replacement is refused
     assert await _drain_one(messaging.runner, tick(2)) == 1, 'a refused tick is requeued'
-    assert {key: row['status'] for key, row in _automation_rows(messaging).items()} == {
+    assert {key: row.status for key, row in _automation_rows(messaging).items()} == {
         '["heartbeat","proc_job","proc_job-tick-1"]': 'queued'}, 'the accepted tick was cancelled'
 
     messaging.authority.retiring = False
     messaging.runner.__dict__.pop('_admitted_heartbeat_ticks', None)  # what a restart forgets
     assert await _drain_one(messaging.runner, tick(2)) == 0
     rows = _automation_rows(messaging)
-    assert {key: row['outcome'] for key, row in rows.items()} == {
+    assert {key: row.outcome for key, row in rows.items()} == {
         '["heartbeat","proc_job","proc_job-tick-1"]': 'cancelled', '["heartbeat","proc_job","proc_job-tick-2"]': None}
-    assert _tick_output(rows['["heartbeat","proc_job","proc_job-tick-2"]']['payload']['text']) == 'proc_job/1\nproc_job/2\n'
+    assert _tick_output(rows['["heartbeat","proc_job","proc_job-tick-2"]'].payload['text']) == 'proc_job/1\nproc_job/2\n'
     # A retry of the admitted replacement (its acknowledgement lost) is dropped, never folded again.
     assert await _drain_one(messaging.runner, tick(2)) == 0
     assert len(_automation_rows(messaging)) == 2
@@ -312,7 +508,7 @@ async def test_a_tick_drained_during_a_restart_drain_leaves_the_committed_tick_q
         assert await _drain_one(messaging.runner, tick(2)) == 1, 'a refused tick is requeued'
     finally:
         messaging.runner._draining = False
-    assert {key: (row['status'], row['outcome']) for key, row in _automation_rows(messaging).items()} == {
+    assert {key: (row.status, row.outcome) for key, row in _automation_rows(messaging).items()} == {
         '["heartbeat","proc_job","proc_job-tick-1"]': ('queued', None)}
 
 
@@ -326,18 +522,17 @@ async def test_a_tick_whose_replaced_tick_starts_first_is_admitted_with_only_its
     async def claimed_first(adapter, event, identity, replaces=None):
         if replaces is not None:  # the drain claims the waiting tick between the check and the write
             # (The fixture's human message still heads the FIFO, so the claim is stamped directly.)
-            with authority.db._lock:
-                authority.db._conn.execute("UPDATE session_admissions SET status='started',owner_epoch=?,generation=1 "
-                                           "WHERE admission_id=?", (authority.epoch, replaces))
-                authority.db._conn.commit()
+            raw_holder(authority.persistence)._execute_write(lambda conn: conn.execute(
+                "UPDATE session_admissions SET status='started',owner_epoch=?,generation=1 "
+                "WHERE admission_id=?", (authority.epoch, replaces)))
         return await admit(adapter, event, identity, replaces)
     monkeypatch.setattr(authority, 'admit_automation', claimed_first)
 
     assert await _drain_one(messaging.runner, tick(2)) == 0
     rows = _automation_rows(messaging)
-    assert {key: row['status'] for key, row in rows.items()} == {
+    assert {key: row.status for key, row in rows.items()} == {
         '["heartbeat","proc_job","proc_job-tick-1"]': 'started', '["heartbeat","proc_job","proc_job-tick-2"]': 'queued'}
-    assert _tick_output(rows['["heartbeat","proc_job","proc_job-tick-2"]']['payload']['text']) == 'proc_job/2\n'
+    assert _tick_output(rows['["heartbeat","proc_job","proc_job-tick-2"]'].payload['text']) == 'proc_job/2\n'
 
 
 @pytest.mark.asyncio
@@ -362,7 +557,7 @@ async def test_a_tick_admitted_while_its_completion_lands_never_queues_behind_it
     await asyncio.wait({completion}, timeout=1)
     gate.set()
     assert (await tick, await completion) == (0, True)
-    assert {key: row['outcome'] for key, row in _automation_rows(messaging).items()} == {
+    assert {key: row.outcome for key, row in _automation_rows(messaging).items()} == {
         '["heartbeat","proc_job","proc_job-tick-1"]': 'cancelled', '["completion","proc_job",1.0]': None}
 
 
@@ -373,7 +568,7 @@ async def test_job_output_that_looks_like_a_cut_marker_keeps_the_earlier_output(
     for seq, output in ((1, 'proc_job/1\n'), (2, literal)):
         assert await _drain_one(messaging.runner, messaging.event(
             'heartbeat', **_tick_fields('proc_job', seq, output))) == 0
-    folded = _automation_rows(messaging)['["heartbeat","proc_job","proc_job-tick-2"]']['payload']['text']
+    folded = _automation_rows(messaging)['["heartbeat","proc_job","proc_job-tick-2"]'].payload['text']
     assert _tick_output(folded) == 'proc_job/1\n' + literal
 
 
@@ -386,11 +581,9 @@ async def test_a_late_tick_of_a_settled_batch_member_is_dropped(messaging):
              for process in ('proc_a', 'proc_b')]
     primary = dict(batch[0], _automation_identities=[producer_identity(messaging.runner, e) for e in batch])
     assert await messaging.runner._inject_watch_notification('[2 finished]', primary) is True
-    with messaging.authority.db._lock:
-        messaging.authority.db._conn.execute(
-            "UPDATE session_admissions SET status='terminal',outcome='completed' WHERE request_id=?",
-            ('["completion","proc_a",1.0]',))
-        messaging.authority.db._conn.commit()
+    raw_holder(messaging.authority.persistence)._execute_write(lambda conn: conn.execute(
+        "UPDATE session_admissions SET status='terminal',outcome='completed' WHERE request_id=?",
+        ('["completion","proc_a",1.0]',)))
 
     assert await _drain_one(messaging.runner, messaging.event(
         'heartbeat', session_id='proc_b', **_tick_fields('proc_b', 1))) == 0
@@ -414,7 +607,7 @@ async def test_a_served_profiles_bot_chat_takes_every_dm_with_no_client_attached
 
     # A turn in a served profile's local chat records the launch profile as its transport; a restart
     # reads the chat back over that row.
-    db = gateway.secondary.db.db_path
+    db = store_location(gateway.secondary.persistence.scope)
     await gateway.stop()
     with closing(sqlite3.connect(db)) as conn:
         assert conn.execute('SELECT transport_profile FROM sessions WHERE id=?', (chat,)).fetchone() == ('default',)
@@ -428,6 +621,88 @@ async def test_a_served_profiles_bot_chat_takes_every_dm_with_no_client_attached
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('retry_first', [True, False])
+async def test_closed_process_batch_replays_only_the_new_result(gateway, retry_first):
+    owner = gateway.secondary
+    sid = gateway.create(owner, gateway.connect(owner), 'served', 'cli').session_id
+    retry, fresh = [gateway.process_event(owner, sid, 'completion', process=name, exit_code=7, output=f'RESULT_{name}')
+                    for name in ('proc_alpha', 'proc_bravo')]
+    target = retry['parent_session_id']
+    assert owner.persistence.bindings.end_idle(epoch=owner.epoch, session_id=sid, target_id=target, reason='cli_close')
+    assert await gateway.runner._deliver_completion_notification('[finished] RESULT_proc_alpha', retry) is True
+    await gateway.settled(owner, sid, 1)
+
+    await gateway.stop()
+    await gateway.start()
+    runner, owner = gateway.runner, gateway.secondary
+    assert sid not in owner.sessions
+    assert active_authority(runner) is gateway.primary
+    events = (retry, fresh) if retry_first else (fresh, retry)
+    key = (retry['session_key'], target)
+    waiters = [asyncio.get_running_loop().create_future() for _ in events]
+    runner._completion_notification_batches[key] = [
+        (f"[finished] {event['output']}", event, waiter) for event, waiter in zip(events, waiters)]
+    await runner._flush_process_completion_batch(key)
+    assert [waiter.result() for waiter in waiters] == [True, True]
+    assert active_authority(runner) is gateway.primary
+    assert len(gateway.rows(owner, sid)) == 2
+    await gateway.settled(owner, sid, 2)
+    notes = ''.join(str(row.get('content')) for row in transcript_rows(owner.persistence, target))
+    assert notes.count(retry['output']) == notes.count(fresh['output']) == 1
+    assert owner.persistence.sessions.get(target).end_reason == 'cli_close'
+    assert not gateway.rows(gateway.primary, gateway.launch.session_id)
+    assert not gateway.turns
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('retry_first', [True, False])
+async def test_detached_process_batch_checks_its_profile_after_a_restart(gateway, retry_first):
+    """A served profile's old conversation the app keeps after the chat's /new: its process results
+    carry the detached key, which has no chat fields, and nothing is mounted after a restart. The
+    batch still checks the key's profile, so a retry never hides the new result or repeats itself."""
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.session_authorities import owner_scope
+    from gateway.session_contract import Submission
+    from gateway.session_route_recovery import restore_routed_session
+    owner, store = gateway.secondary, gateway.runner.session_store
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id='555', chat_type='dm', user_id='u1', profile='beta')
+    with owner_scope(owner):
+        entry = store.get_or_create_session(source)
+        old = entry.session_id
+        current = store.reset_session(entry.session_key).session_id
+        ref = restore_routed_session(owner, old)
+        await owner.submit(gateway.connect(owner).actor, Submission('app on A', ref, {'text': 'app on A'}, 'queue'))
+    await gateway.settled(owner, old, 1)
+    await asyncio.wait_for(owner.sessions[old].task, 10)
+    key = owner.sessions[old].route
+    assert key == f'agent:beta:detached:{old}'
+    retry, fresh = ({'type': 'completion', 'session_id': name, 'started_at': 1.0, 'session_key': key,
+                     'parent_session_id': old, 'command': 'make test', 'output': f'RESULT_{name}', 'exit_code': 7,
+                     'platform': 'telegram', 'chat_id': '555', 'chat_type': 'dm', 'user_id': 'u1'}
+                    for name in ('proc_alpha', 'proc_bravo'))
+    assert await gateway.runner._deliver_completion_notification('[finished] RESULT_proc_alpha', dict(retry)) is True
+    await gateway.settled(owner, old, 2)
+
+    await gateway.stop()
+    await gateway.start()
+    runner, owner = gateway.runner, gateway.secondary
+    assert old not in owner.sessions
+    events = (retry, fresh) if retry_first else (fresh, retry)
+    batch = (key, old)
+    waiters = [asyncio.get_running_loop().create_future() for _ in events]
+    runner._completion_notification_batches[batch] = [
+        (f"[finished] {event['output']}", dict(event), waiter) for event, waiter in zip(events, waiters)]
+    await runner._flush_process_completion_batch(batch)
+    assert [waiter.result() for waiter in waiters] == [True, True]
+    await gateway.settled(owner, old, 3)
+    notes = ''.join(str(row.get('content')) for row in transcript_rows(owner.persistence, old))
+    assert notes.count('RESULT_proc_alpha') == notes.count('RESULT_proc_bravo') == 1
+    assert not any('RESULT_' in str(row.get('content')) for row in transcript_rows(owner.persistence, current))
+    assert not gateway.rows(gateway.primary, gateway.launch.session_id)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('origin', ['created', 'legacy'])
 async def test_a_served_profiles_desktop_session_admits_its_own_process_notices(gateway, origin):
     secondary = gateway.secondary
@@ -438,8 +713,8 @@ async def test_a_served_profiles_desktop_session_admits_its_own_process_notices(
         # A row written by a Desktop before the session authority existed; resuming it adopts it.
         desktop = gateway.connect(secondary, provider='local', profile_id=secondary.profile_id,
                                   instance_id=secondary.instance_id)
-        sid = secondary.db.create_session(LEGACY_DESKTOP_ID, source='desktop', model='desk-model',
-                                          cwd=str(gateway.tmp_path))
+        sid = seed_session(secondary.persistence, LEGACY_DESKTOP_ID, 'desktop', model='desk-model',
+                           cwd=str(gateway.tmp_path))
     resumed = await desktop.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': sid}})
     assert 'result' in resumed, resumed
     submitted = await desktop.dispatch({'id': 2, 'method': 'prompt.submit', 'params': {

@@ -13,6 +13,8 @@ vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarma
 const {
   $profiles,
   $profilesByConnection,
+  $unfinishedDeletesByConnection,
+  $unfinishedProfileDeletes,
   freshProfileRoster,
   invalidateProfileListFetches,
   refreshActiveProfile,
@@ -49,7 +51,9 @@ afterEach(() => {
   invalidateProfileListFetches()
   $connection.set(null)
   $profilesByConnection.set(new Map())
+  $unfinishedDeletesByConnection.set(new Map())
   $profiles.set([])
+  $unfinishedProfileDeletes.set([])
   setApiRequestConnection(null)
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -185,4 +189,46 @@ it('authorizes only the accepted fresh source roster, never a cached paint or st
   expect(api.mock.calls.at(-1)?.[0].connectionId).toBe('source-a')
   invalidateProfileListFetches()
   expect(freshProfileRoster('source-a')).toBeNull()
+})
+
+it('keeps this host as the list source when a launched profile becomes active', async () => {
+  const list = [profile('default'), profile('work')]
+  const api = vi.fn(async () => ({ profiles: list }))
+  vi.stubGlobal('window', { hermesDesktop: { api } })
+  $connection.set({ baseUrl: 'http://127.0.0.1:9120', mode: 'local', profile: 'default' } as HermesConnection)
+  await refreshProfiles()
+
+  // The sandbox launcher answers on its own loopback port, but main lists
+  // profiles from the host for it: same source, so the rail keeps its list.
+  $connection.set({
+    baseUrl: 'http://127.0.0.1:47911',
+    launcher: { plugin: 'openshell' },
+    mode: 'remote',
+    profile: 'work'
+  } as HermesConnection)
+
+  expect($profiles.get()).toBe(list)
+  expect($profilesByConnection.get().get('local')).toBe(list)
+
+  // A genuinely remote host is another source.
+  $connection.set({ baseUrl: 'https://box.example:9119', mode: 'remote', profile: 'default' } as HermesConnection)
+  expect($profiles.get()).toEqual([])
+})
+
+it('brings a source unfinished-delete notices back with its cached list, without a refetch', async () => {
+  const list = [profile('default')]
+  const unfinished = [{ message: 'finish it with `hermes profile delete gone`', name: 'gone', path: '/p/gone' }]
+  const api = vi.fn(async () => ({ profiles: list, unfinished_deletes: unfinished }))
+  vi.stubGlobal('window', { hermesDesktop: { api } })
+  activate('source-a')
+  await refreshProfiles()
+  expect($unfinishedProfileDeletes.get()).toBe(unfinished)
+
+  activate('source-b')
+  expect($unfinishedProfileDeletes.get()).toEqual([])
+
+  activate('source-a')
+  expect(api).toHaveBeenCalledTimes(1)
+  expect($profiles.get()).toBe(list)
+  expect($unfinishedProfileDeletes.get()).toBe(unfinished)
 })

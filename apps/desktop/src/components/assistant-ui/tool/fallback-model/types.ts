@@ -11,6 +11,10 @@ export interface ToolPart {
   interrupted?: boolean
   isError?: boolean
   result?: unknown
+  resultBytes?: number
+  resultChars?: number
+  resultRowId?: number
+  resultTruncated?: boolean
   timestamp?: number
   toolCallId?: string
   toolName: string

@@ -20,7 +20,7 @@
 
 import { getSession } from '@/hermes'
 import { mapPool } from '@/lib/pool'
-import { $pinnedSessionIds, unpinSession } from '@/store/layout'
+import { $pinnedSessionIds, dropPinnedSession } from '@/store/layout'
 import {
   $activeGatewayProfile,
   $freshProfileRosterRevision,
@@ -28,6 +28,7 @@ import {
   normalizeProfileKey
 } from '@/store/profile'
 import { $connection, $sessions } from '@/store/session'
+import { notFoundRefusalVerdict } from '@/store/session-gone-latch'
 
 import { forgetPinSyncState } from './session-pin-sync'
 
@@ -60,6 +61,14 @@ let sweepTimer: ReturnType<typeof setTimeout> | undefined
 type Verdict = 'alive' | 'dead' | 'unknown'
 
 function isNotFoundError(error: unknown): boolean {
+  // A structured refusal decides by its reason: only `not_found` means the
+  // session is gone (the same rule as session-gone-latch).
+  const refusal = notFoundRefusalVerdict(error)
+
+  if (refusal !== undefined) {
+    return refusal
+  }
+
   // The HTTP transport prefixes status and raw response body. A route/proxy
   // 404 is not proof that the session detail endpoint looked up this id.
   const message = error instanceof Error ? error.message : String(error)
@@ -147,7 +156,7 @@ function dropDeadId(id: string, connectionId: string, probedProfiles: number): v
   // re-PATCH the dead id (a fresh 404 on every boot — the noise we're removing).
   if ($pinnedSessionIds.get().includes(id)) {
     forgetPinSyncState(id)
-    unpinSession(id)
+    dropPinnedSession(id)
     // The one destructive step this module takes leaves a trace in desktop.log
     // (id and verdict basis only, never content), so a vanished pin can be tied
     // to this sweep instead of being inferred from timestamps (#144702).

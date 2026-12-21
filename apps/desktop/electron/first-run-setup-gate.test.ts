@@ -19,7 +19,7 @@ async function settledState(promise: Promise<unknown>) {
 }
 
 test('first-run setup gate skips non-bootstrap backends', async () => {
-  const prompts = []
+  const prompts: unknown[] = []
   const gate = createFirstRunSetupGate({ promptChoice: backend => prompts.push(backend), stuckAfterMs: 0 })
 
   await gate.wait({ kind: 'remote' })
@@ -31,7 +31,7 @@ test('first-run setup gate skips non-bootstrap backends', async () => {
 })
 
 test('first-run setup gate prompts once for concurrent waits', async () => {
-  const prompts = []
+  const prompts: unknown[] = []
   const gate = createFirstRunSetupGate({ promptChoice: backend => prompts.push(backend), stuckAfterMs: 0 })
 
   const first = gate.wait(bootstrapBackend)
@@ -61,7 +61,7 @@ test('continueLocal keeps the setup choice visible until bootstrap owns the over
 })
 
 test('retry reset preserves the local install confirmation', async () => {
-  const prompts = []
+  const prompts: unknown[] = []
   const gate = createFirstRunSetupGate({ promptChoice: backend => prompts.push(backend), stuckAfterMs: 0 })
 
   const pending = gate.wait(bootstrapBackend)
@@ -88,7 +88,7 @@ test('retry reset explicitly settles an active waiter without allowing local boo
 })
 
 test('repair reset clears the local install confirmation and shows the gate again', async () => {
-  const prompts = []
+  const prompts: unknown[] = []
   const gate = createFirstRunSetupGate({ promptChoice: backend => prompts.push(backend), stuckAfterMs: 0 })
 
   const pending = gate.wait(bootstrapBackend)
@@ -104,6 +104,29 @@ test('repair reset clears the local install confirmation and shows the gate agai
 
   gate.continueLocal()
   await next
+})
+
+test('a previously ready local gateway only allows setup again for explicit repair', async () => {
+  const gate = createFirstRunSetupGate({ stuckAfterMs: 0 })
+  const initialSetup = gate.wait(bootstrapBackend)
+
+  gate.continueLocal()
+  await initialSetup
+  assert.equal(gate.wasLocalGatewayReady(), false)
+  gate.markLocalGatewayReady()
+  assert.equal(gate.wasLocalGatewayReady(), true)
+
+  await assert.rejects(gate.wait(bootstrapBackend), /Retry the gateway connection/)
+  // Installer entries outside the primary boot (secondary profiles, gateway restarts) ask the same question.
+  assert.throws(() => gate.refuseReinstallAfterReady(bootstrapBackend), /Retry the gateway connection/)
+  gate.refuseReinstallAfterReady(bootstrapBackend, true)
+
+  gate.resetForRepair()
+  const repair = gate.wait(bootstrapBackend, true)
+
+  assert.equal(gate.hasWaiter(), true)
+  gate.continueLocal()
+  assert.equal(await repair, 'continue-local')
 })
 
 test('remote apply settles the gated boot for remote re-resolution and hides the choice', async () => {

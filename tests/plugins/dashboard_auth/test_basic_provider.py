@@ -8,17 +8,22 @@ import path as a package) and exercises the provider behaviour + the
 
 from __future__ import annotations
 
+import base64
 import secrets
+import sys
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
+import plugins.dashboard_auth._shared as dashboard_auth_shared
 import plugins.dashboard_auth.basic as basic_plugin
 from hermes_cli.dashboard_auth import (
     InvalidCredentialsError,
     RefreshExpiredError,
     assert_protocol_compliance,
+    clear_providers,
+    get_provider,
 )
 
 
@@ -37,6 +42,8 @@ def _clear_basic_env(monkeypatch):
         "HERMES_DASHBOARD_BASIC_AUTH_TTL_SECONDS",
     ):
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(dashboard_auth_shared, "_PROCESS_FALLBACK_SECRETS", {})
+    monkeypatch.setattr(dashboard_auth_shared, "_PROCESS_UNSAVED_REVOCATIONS", {})
 
 
 # ---------------------------------------------------------------------------
@@ -227,3 +234,138 @@ class TestRegister:
         p2 = ctx2.register_dashboard_auth_provider.call_args.args[0]
         s = p1.complete_password_login(username="admin", password="hunter2")
         assert p2.verify_session(access_token=s.access_token) is not None
+
+    def test_rediscovery_without_secret_keeps_sessions(self, basic, monkeypatch):
+        # Plugin re-discovery runs register() again in the same process; with no secret
+        # configured the per-process key must survive it, or every session is dropped.
+        monkeypatch.setattr(basic, "_load_config_basic_auth_section", dict)
+        monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "admin")
+        monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "hunter2")
+
+        ctx1, ctx2 = MagicMock(), MagicMock()
+        basic.register(ctx1)
+        p1 = ctx1.register_dashboard_auth_provider.call_args.args[0]
+        s = p1.complete_password_login(username="admin", password="hunter2")
+        basic.register(ctx2)
+        p2 = ctx2.register_dashboard_auth_provider.call_args.args[0]
+        assert p2.verify_session(access_token=s.access_token) is not None
+        assert p2.refresh_session(refresh_token=s.refresh_token).user_id == "admin"
+
+    def test_forced_discover_plugins_without_secret_keeps_sessions(self, tmp_path, monkeypatch):
+        # Real forced re-discovery evicts and re-execs ``hermes_plugins.dashboard_auth__basic``.
+        # The fallback signing key must survive module eviction, not just a second register() call.
+        import hermes_cli.plugins as plugins_mod
+
+        home = tmp_path / "hermes"
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "admin")
+        monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "hunter2")
+        clear_providers()
+        try:
+            with patch.object(plugins_mod, "_plugin_manager", None):
+                plugins_mod.discover_plugins(force=True)
+                p1 = get_provider("basic")
+                assert p1 is not None
+                mod1 = sys.modules[type(p1).__module__]
+                s = p1.complete_password_login(username="admin", password="hunter2")
+
+                plugins_mod.discover_plugins(force=True)
+                p2 = get_provider("basic")
+                assert p2 is not None and p2 is not p1
+                mod2 = sys.modules[type(p2).__module__]
+                assert mod2 is not mod1  # proves _load_directory_module evicted and re-executed it
+                assert p2.verify_session(access_token=s.access_token) is not None
+                assert p2.refresh_session(refresh_token=s.refresh_token).user_id == "admin"
+        finally:
+            clear_providers()
+
+    def test_forced_discover_plugins_preserves_unsaved_logout_after_write_failure(self, tmp_path, monkeypatch):
+        # If saving the revocation file fails (e.g. disk full / read-only), forced re-discovery
+        # keeps the same fallback signing key, so the unsaved logout must survive provider
+        # replacement and keep both access and refresh tokens rejected.
+        import hermes_cli.plugins as plugins_mod
+
+        home = tmp_path / "hermes"
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "admin")
+        monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "hunter2")
+        clear_providers()
+        try:
+            with patch.object(plugins_mod, "_plugin_manager", None):
+                plugins_mod.discover_plugins(force=True)
+                p1 = get_provider("basic")
+                assert p1 is not None
+                mod1 = sys.modules[type(p1).__module__]
+                logged_out = p1.complete_password_login(username="admin", password="hunter2")
+                kept = p1.complete_password_login(username="admin", password="hunter2")
+
+                def _fail_write(*_args, **_kwargs):
+                    raise OSError("read-only filesystem")
+
+                monkeypatch.setattr(mod1, "atomic_json_write", _fail_write)
+                p1.revoke_session(refresh_token=logged_out.refresh_token)
+                revoked_file = home / basic_plugin._REVOKED_PATH
+                assert not revoked_file.exists()
+
+                plugins_mod.discover_plugins(force=True)
+                p2 = get_provider("basic")
+                assert p2 is not None and p2 is not p1
+                mod2 = sys.modules[type(p2).__module__]
+                assert mod2 is not mod1
+                assert p2.verify_session(access_token=logged_out.access_token) is None
+                with pytest.raises(RefreshExpiredError):
+                    p2.refresh_session(refresh_token=logged_out.refresh_token)
+                assert p2.verify_session(access_token=kept.access_token) is not None
+
+                # Once disk writes succeed again, the earlier unsaved logout is flushed to disk too.
+                p2.revoke_session(refresh_token=kept.refresh_token)
+                assert revoked_file.exists()
+                assert all(
+                    store.snapshot(0) == {}
+                    for store in dashboard_auth_shared._PROCESS_UNSAVED_REVOCATIONS.values()
+                )
+                monkeypatch.setattr(dashboard_auth_shared, "_PROCESS_UNSAVED_REVOCATIONS", {})
+                plugins_mod.discover_plugins(force=True)
+                p3 = get_provider("basic")
+                assert p3 is not None
+                assert p3.verify_session(access_token=logged_out.access_token) is None
+                assert p3.verify_session(access_token=kept.access_token) is None
+        finally:
+            clear_providers()
+
+    def test_fallback_key_is_per_home(self, basic, monkeypatch, tmp_path):
+        keys = {}
+        for name in ("a", "b", "a"):
+            monkeypatch.setenv("HERMES_HOME", str(tmp_path / name))
+            keys.setdefault(name, basic._resolve_secret({}))
+            assert basic._resolve_secret({}) == keys[name]
+        assert keys["a"] != keys["b"]
+
+    def test_configured_secret_wins_and_rotates_on_rediscovery(self, basic, monkeypatch):
+        cfg = {}
+        monkeypatch.setattr(basic, "_load_config_basic_auth_section", lambda: cfg)
+        monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "admin")
+        monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "hunter2")
+        cfg_key, env_key = secrets.token_bytes(32), secrets.token_bytes(32)
+
+        def register_and_login():
+            ctx = MagicMock()
+            basic.register(ctx)
+            provider = ctx.register_dashboard_auth_provider.call_args.args[0]
+            return provider, provider.complete_password_login(username="admin", password="hunter2")
+
+        _, old = register_and_login()  # random fallback key
+        for set_secret, expected in (
+            (lambda: cfg.update(secret=base64.b64encode(cfg_key).decode()), cfg_key),
+            (lambda: monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_SECRET", base64.b64encode(env_key).decode()),
+             env_key),  # env wins over config
+        ):
+            set_secret()
+            assert basic._resolve_secret(cfg) == expected
+            provider, new = register_and_login()
+            assert provider.verify_session(access_token=old.access_token) is None
+            with pytest.raises(RefreshExpiredError):
+                provider.refresh_session(refresh_token=old.refresh_token)
+            old = new

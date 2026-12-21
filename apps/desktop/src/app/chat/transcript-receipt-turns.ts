@@ -98,7 +98,9 @@ const pageReplyRows = (page: ChatMessage[]): Set<number> =>
   new Set(
     page.flatMap(message =>
       message.role === 'assistant'
-        ? message.parts.flatMap(part => (part.type === 'text' && part.sourceRowId !== undefined ? [part.sourceRowId] : []))
+        ? message.parts.flatMap(part =>
+            part.type === 'text' && part.sourceRowId !== undefined ? [part.sourceRowId] : []
+          )
         : []
     )
   )
@@ -208,7 +210,9 @@ export function dropReceiptTurnsThePageHolds(window: ChatMessage[], page: ChatMe
     indices.forEach(at => dropped.add(at))
 
     for (let at = indices[0] ?? index; at < index; at += 1) {
-      const anchor = isLocalSystemNotice(window[at]) ? nextDroppedRowId(window, indices, at, message.persistedTurn) : undefined
+      const anchor = isLocalSystemNotice(window[at])
+        ? nextDroppedRowId(window, indices, at, message.persistedTurn)
+        : undefined
 
       if (anchor !== undefined) {
         noticeAnchors.set(window[at].id, anchor)
@@ -217,6 +221,127 @@ export function dropReceiptTurnsThePageHolds(window: ChatMessage[], page: ChatMe
   })
 
   return { window: dropped.size ? window.filter((_, index) => !dropped.has(index)) : window, noticeAnchors }
+}
+
+const toolCallIds = (messages: ChatMessage[]): Set<string> =>
+  new Set(
+    messages.flatMap(message =>
+      message.parts.flatMap(part => (part.type === 'tool-call' && part.toolCallId ? [part.toolCallId] : []))
+    )
+  )
+
+/** The window and page with the page's partial copies of boundary-cut turns swapped for the live rows. */
+export interface BoundaryCutSwap {
+  window: ChatMessage[]
+  page: ChatMessage[]
+}
+
+/**
+ * The page's copy of the receipt bubble, kept as the turn's receipt bubble: it
+ * keeps the receipt, so the next refresh recognises the same turn again, and
+ * the tool cards the live bubble drew in front of the reply (the last step's
+ * tool, which the dropped partial copy carried), which a text-only reply row
+ * cannot express.
+ */
+function asReceiptBubble(row: ChatMessage, live: ChatMessage, receipt: PersistedTurn): ChatMessage {
+  const stored = toolCallIds([row])
+  const tools = live.parts.filter(part => part.type === 'tool-call' && part.toolCallId && !stored.has(part.toolCallId))
+
+  return { ...row, persistedTurn: row.persistedTurn ?? receipt, parts: [...tools, ...row.parts] }
+}
+
+/**
+ * A turn longer than one page settles with the newest page starting inside it:
+ * the page holds the turn's later narration and tool rows (folded under the
+ * page's first row), a turn user row the window never drew (the iteration-limit
+ * notice) and the reply, but not the prompt. The window drew the whole turn
+ * live, and its narration bubbles carry no stored ids, so the stored-id merge
+ * kept every live bubble AND the page's partial copy: the turn's later steps
+ * drew twice, and the extra copy pushed the prompt out of the render window.
+ *
+ * When the window holds the receipt turn from its prompt and the page starts
+ * after the turn's first row, the window's unbound live bubbles are the whole
+ * run. A page assistant row inside the receipt with unbound steps, no bound
+ * rows except the final reply and every tool call present in the window is that
+ * run's partial copy: it goes, and the live bubbles take its place in the page,
+ * so the page's own rows after it (the notice, the reply) keep their stored
+ * order. A standalone reply keeps the page's copy (see `asReceiptBubble`);
+ * a folded reply moves with the live steps instead.
+ */
+export function swapPageRowsCutByTheBoundaryForLiveCopy(window: ChatMessage[], page: ChatMessage[]): BoundaryCutSwap {
+  const pageRows = page.flatMap(transcriptRowIds)
+
+  if (!pageRows.length) {
+    return { window, page }
+  }
+
+  const pageFirst = Math.min(...pageRows)
+  let swapped = { window, page }
+
+  window.forEach((message, end) => {
+    const bounds = message.persistedTurn && !message.pending ? receiptBounds(message) : null
+
+    if (!bounds || bounds.first >= pageFirst || bounds.last < pageFirst) {
+      return
+    }
+
+    const turn = windowTurnIndices(window, end, bounds.first, bounds.last, bounds.receipt).map(index => window[index])
+    const isLive = (row: ChatMessage) => row.role === 'assistant' && !transcriptRowIds(row).length
+    const bound = new Set(turn.flatMap(transcriptRowIds))
+    const turnTools = toolCallIds(turn)
+
+    // Without a notice the page folds the final answer into the last tool
+    // run. Only that answer may already be bound, never a standalone reply.
+    const final = message.rowId === bounds.receipt.final_assistant_row_id ? message.rowId : undefined
+    const partial = (row: ChatMessage) => {
+      const rows = transcriptRowIds(row)
+
+      return (
+        row.role === 'assistant' &&
+        rows.some(id => !bound.has(id)) &&
+        rows.every(id => id >= bounds.first && id <= bounds.last && (id === final || !bound.has(id))) &&
+        [...toolCallIds([row])].every(id => turnTools.has(id))
+      )
+    }
+
+    if (!turn.some(isLive) || !swapped.page.some(partial)) {
+      return
+    }
+
+    // The stored-id merge already carries each run of unbound bubbles with
+    // the bound steer that follows it, even when that steer predates the page.
+    // Only the run after the last steer needs a slot in the refreshed page.
+    const lastUser = turn.findLastIndex(row => row.role === 'user' && row.rowId !== undefined)
+    const userId = turn[lastUser]?.rowId ?? bounds.first
+    const trailing = turn.slice(lastUser + 1).filter(isLive)
+    const moved = new Set<ChatMessage>()
+
+    const rest = swapped.page.flatMap(row => {
+      if (partial(row)) {
+        if (transcriptRowIds(row).every(id => id < userId)) {
+          return []
+        }
+
+        const replacement = moved.size ? [] : trailing
+        replacement.forEach(bubble => moved.add(bubble))
+
+        if (final !== undefined && transcriptRowIds(row).includes(final)) {
+          moved.add(message)
+          return [...replacement, message]
+        }
+
+        return replacement
+      }
+
+      return [
+        row.rowId !== undefined && row.rowId === message.rowId ? asReceiptBubble(row, message, bounds.receipt) : row
+      ]
+    })
+
+    swapped = { window: swapped.window.filter(row => !moved.has(row)), page: rest }
+  })
+
+  return swapped
 }
 
 /**
@@ -270,6 +395,12 @@ export function dropPageRowsOfStoppedTurns(window: ChatMessage[], page: ChatMess
  * fold whose stored rows the window's fold all carries, while the window's
  * fold also carries rows older than the page, is that turn cut by the page
  * boundary: the window's whole fold stays and the page's partial copy goes.
+ *
+ * A fold records only its first row and its text rows, not the tool-call rows
+ * between them. A page that opens on one of those tool-call rows names it as
+ * its first row, and no window message lists it. A row inside the window
+ * fold's span that no window message claims is one that fold absorbed, when
+ * the page fold is the same role and shares one of the fold's listed rows.
  */
 export function dropPageFoldsCutByTheBoundary(window: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
   const pageRows = page.flatMap(transcriptRowIds)
@@ -279,15 +410,31 @@ export function dropPageFoldsCutByTheBoundary(window: ChatMessage[], page: ChatM
   }
 
   const pageFirst = Math.min(...pageRows)
+  const windowRows = new Set(window.flatMap(transcriptRowIds))
 
   const wholeFolds = window
-    .map(message => new Set(transcriptRowIds(message)))
-    .filter(rows => [...rows].some(id => id < pageFirst))
+    .map(message => ({ role: message.role, rows: transcriptRowIds(message) }))
+    .filter(({ rows }) => rows.some(id => id < pageFirst))
+    .map(({ role, rows }) => ({ first: Math.min(...rows), last: Math.max(...rows), role, rows: new Set(rows) }))
+
+  const carries = (whole: (typeof wholeFolds)[number], message: ChatMessage, rows: number[]) => {
+    if (rows.every(id => whole.rows.has(id))) {
+      return true
+    }
+
+    const absorbed = (id: number) => id > whole.first && id < whole.last && !windowRows.has(id)
+
+    return (
+      message.role === whole.role &&
+      rows.some(id => whole.rows.has(id)) &&
+      rows.every(id => whole.rows.has(id) || absorbed(id))
+    )
+  }
 
   const cut = (message: ChatMessage) => {
     const rows = transcriptRowIds(message)
 
-    return rows.length > 0 && wholeFolds.some(whole => rows.every(id => whole.has(id)))
+    return rows.length > 0 && wholeFolds.some(whole => carries(whole, message, rows))
   }
 
   return page.some(cut) ? page.filter(message => !cut(message)) : page

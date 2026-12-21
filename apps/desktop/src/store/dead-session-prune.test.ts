@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection } from '@/api/client'
@@ -78,6 +80,7 @@ beforeEach(async () => {
 afterEach(() => {
   clearSessionDraft('dead-draft-session')
   clearSessionDraft('__new__')
+  clearSessionDraft('__new__:fresh-chat-1')
   $sessions.set([])
   $pinnedSessionIds.set([])
   $queuedPromptsBySession.set({})
@@ -95,6 +98,23 @@ describe('__runDeadSessionPrunePass', () => {
     // Active-scope probe first, then each other profile.
     expect(getSessionMock).toHaveBeenCalledWith('dead-pin', { connectionId: 'local', profile: 'default' })
     expect(getSessionMock).toHaveBeenCalledWith('dead-pin', { connectionId: 'local', profile: 'work' })
+  })
+
+  it('prunes on a structured not_found refusal and defers on any other 4001 reason', async () => {
+    $sessions.set([row('unrelated')])
+    $pinnedSessionIds.set(['refused-pin'])
+    getSessionMock.mockRejectedValue(
+      new JsonRpcGatewayError('session not found', { code: 4001, data: { reason: 'permission_denied' } })
+    )
+
+    await __runDeadSessionPrunePass()
+
+    expect($pinnedSessionIds.get()).toEqual(['refused-pin'])
+
+    getSessionMock.mockRejectedValue(new JsonRpcGatewayError('not_found', { code: 4001, data: { reason: 'not_found' } }))
+    await __runDeadSessionPrunePass()
+
+    expect($pinnedSessionIds.get()).toEqual([])
   })
 
   it('keeps a pin whose session lives on another profile, and caches it as alive', async () => {
@@ -201,15 +221,18 @@ describe('__runDeadSessionPrunePass', () => {
     setSessionOwnerHint('dead-draft-session', { connectionId: 'local', profile: 'default' })
     stashSessionDraft('dead-draft-session', 'stale text', [])
     stashSessionDraft('__new__', 'brand new', [])
+    stashSessionDraft('__new__:fresh-chat-1', 'typed into new chat', [])
     reloadPersistedDrafts()
     getSessionMock.mockRejectedValue(notFound())
 
     await __runDeadSessionPrunePass()
 
     expect(getSessionMock).toHaveBeenCalledWith('dead-draft-session', { connectionId: 'local', profile: 'default' })
+    expect(getSessionMock).not.toHaveBeenCalledWith('__new__:fresh-chat-1', expect.anything())
     expect($pinnedSessionIds.get()).toEqual([])
     expect(takeSessionDraft('dead-draft-session').text).toBe('stale text')
     expect(takeSessionDraft('__new__').text).toBe('brand new')
+    expect(takeSessionDraft('__new__:fresh-chat-1').text).toBe('typed into new chat')
     expect(JSON.parse(window.localStorage.getItem('hermes:composer-drafts:v3') ?? '{}')['dead-draft-session']).toBe(
       'stale text'
     )
@@ -359,6 +382,20 @@ describe('__runDeadSessionPrunePass', () => {
     expect(getSessionMock).toHaveBeenCalledWith('dead-a', { connectionId: 'local', profile: 'default' })
     expect(persisted['dead-a']).toBe('delete me')
     expect(persisted['other-b']).toBe('NEW B')
+  })
+
+  it("never prunes a new chat's queue: its first message waits there while the profile's backend restarts", async () => {
+    // A new chat's queue is keyed by its fresh draft scope, not by a session id: probed by id, every backend
+    // that answers says "session not found". A first message held for a restart (use-composer-submit) waits
+    // under that key until the backend is back and the message has been sent.
+    $sessions.set([row('unrelated')])
+    enqueueQueuedPrompt('__new__:7759f487', { text: 'a first message', attachments: [] })
+    getSessionMock.mockRejectedValue(notFound())
+
+    await __runDeadSessionPrunePass()
+
+    expect(getQueuedPrompts('__new__:7759f487').map(entry => entry.text)).toEqual(['a first message'])
+    expect(getSessionMock).not.toHaveBeenCalledWith('__new__:7759f487', expect.anything())
   })
 
   it('skips ids already covered by loaded sidebar rows', async () => {

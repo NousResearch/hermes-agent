@@ -1161,6 +1161,9 @@ def session_totals_lock(agent: Any) -> Any:
     response accounting). Identity is preserved before and after warmer creation."""
     lock = getattr(agent, "_session_totals_lock", None)
     if lock is None:
+        warmer = getattr(agent, "_prompt_cache_warmer", None)
+        if warmer is not None:
+            return warmer._lock
         with _SESSION_TOTALS_LOCK_GUARD:
             lock = getattr(agent, "_session_totals_lock", None)
             if lock is None:

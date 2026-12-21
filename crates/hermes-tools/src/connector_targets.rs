@@ -78,6 +78,9 @@ const LAUNCH_TOKEN_LIMIT_ERROR: &str =
 const INLINE_SCRIPT_DEPTH_ERROR: &str = "Refused MCP inline shell script nested too deeply.";
 /// Windows and JavaScript launcher extensions normalized off token names.
 const LAUNCHER_EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat", ".ps1", ".cjs", ".mjs", ".js"];
+/// Bounded neutral refusal for malformed or unparsed MCP server URLs.
+const INVALID_MCP_URL_ERROR: &str =
+    "Invalid MCP server URL: expected https://... (or http://localhost...).";
 
 const CONNECTORS_SHAPE_ERROR: &str = "'connectors' must be a list of names or {name, mcp} objects.";
 const ALLOWED_TARGET_FIELDS: &[&str] = &[
@@ -382,6 +385,42 @@ pub fn parse_status_filter(args: &Map<String, Value>) -> Result<StatusFilter, St
     Ok(StatusFilter { kind, state, query })
 }
 
+/// Return whether a free-text `status` query matches any of `fields`.
+///
+/// A missing or empty query matches everything. The query is lowercased and
+/// split on runs of Unicode whitespace, `-`, and `_` into non-empty tokens.
+/// Each field is lowercased and matched independently: when the query has
+/// tokens, every token must occur in the same field after whitespace, `-`, and
+/// `_` are removed from that field. A separator-only query instead requires a
+/// literal lowercased substring match against one field.
+#[must_use]
+pub fn status_query_matches(query: Option<&str>, fields: &[&str]) -> bool {
+    let Some(query) = query else {
+        return true;
+    };
+    if query.is_empty() {
+        return true;
+    }
+    let lowered_query = query.to_lowercase();
+    let tokens: Vec<&str> = lowered_query
+        .split(|ch: char| ch.is_whitespace() || ch == '-' || ch == '_')
+        .filter(|token| !token.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return fields
+            .iter()
+            .any(|field| field.to_lowercase().contains(lowered_query.as_str()));
+    }
+    fields.iter().any(|field| {
+        let haystack: String = field
+            .to_lowercase()
+            .chars()
+            .filter(|&ch| !(ch.is_whitespace() || ch == '-' || ch == '_'))
+            .collect();
+        tokens.iter().all(|&token| haystack.contains(token))
+    })
+}
+
 /// Extract referenced secret environment variable names from template values.
 ///
 /// Scans `${...}` references, skips context variables and safe process
@@ -454,9 +493,7 @@ pub fn check_mcp_remote(command: &str, args: &[String]) -> Option<String> {
 /// ranges.
 #[must_use]
 pub fn check_mcp_url(url: &str) -> Option<String> {
-    let invalid = || {
-        format!("Invalid MCP server URL '{url}': expected https://... (or http://localhost...).")
-    };
+    let invalid = || INVALID_MCP_URL_ERROR.to_owned();
     if url.trim() != url || url.chars().any(|ch| matches!(ch, '\r' | '\n' | '\0')) {
         return Some(invalid());
     }
@@ -2423,5 +2460,76 @@ mod tests {
         assert_eq!(refs.first().map(String::as_str), Some("VAR_0"));
         let last = format!("VAR_{}", MAX_ENV_REF_VALUES - 1);
         assert_eq!(refs.last().map(String::as_str), Some(last.as_str()));
+    }
+
+    #[test]
+    fn malformed_url_errors_never_echo_embedded_credentials() {
+        let credential_url = "https://user:supersecret@example.com:badport";
+        let error = check_mcp_url(credential_url)
+            .unwrap_or_else(|| panic!("malformed credential URL was accepted"));
+        assert!(!error.contains("supersecret"), "{error}");
+        assert!(!error.contains("user"), "{error}");
+        assert!(!error.contains("example.com"), "{error}");
+        assert!(!error.contains("badport"), "{error}");
+        assert!(error.len() <= 256, "{error}");
+        assert!(error.starts_with("Invalid MCP server URL"), "{error}");
+
+        for malformed in [
+            " https://user:supersecret@example.com:badport",
+            "https://user:supersecret@example.com:99999",
+            "ftp://user:supersecret@example.com/mcp",
+            "https:///user:supersecret@example.com",
+            "https://user:supersecret@example.com/mcp\r\n",
+        ] {
+            let Some(error) = check_mcp_url(malformed) else {
+                panic!("malformed URL was accepted: {malformed:?}");
+            };
+            assert!(!error.contains("supersecret"), "{malformed:?}: {error}");
+            assert!(!error.contains("user:"), "{malformed:?}: {error}");
+            assert!(!error.contains("example.com"), "{malformed:?}: {error}");
+        }
+
+        let embedded = check_mcp_url("https://user:supersecret@example.com/mcp")
+            .unwrap_or_else(|| panic!("credential-bearing but parseable URL was accepted"));
+        assert!(embedded.contains("embedded credentials"), "{embedded}");
+        assert!(!embedded.contains("supersecret"), "{embedded}");
+    }
+
+    #[test]
+    fn status_query_matches_lowercases_and_squashes_separators_per_field() {
+        assert!(status_query_matches(None, &[]));
+        assert!(status_query_matches(Some(""), &[]));
+        assert!(status_query_matches(Some(""), &["google"]));
+
+        assert!(status_query_matches(
+            Some("google drive"),
+            &["Google Drive"]
+        ));
+        assert!(status_query_matches(Some("google drive"), &["googledrive"]));
+        assert!(status_query_matches(Some("GOOGLE-drive"), &["googledrive"]));
+        assert!(status_query_matches(Some("google_drive"), &["GoogleDrive"]));
+        assert!(status_query_matches(Some("onedrive"), &["one_drive"]));
+        assert!(status_query_matches(Some("one_drive"), &["OneDrive"]));
+        assert!(status_query_matches(
+            Some("google\u{00a0}drive"),
+            &["Google Drive"]
+        ));
+
+        assert!(!status_query_matches(
+            Some("google drive"),
+            &["google", "drive"]
+        ));
+        assert!(!status_query_matches(
+            Some("google drive"),
+            &["google cloud", "drive"]
+        ));
+        assert!(!status_query_matches(Some("google drive"), &[]));
+
+        assert!(status_query_matches(Some("-"), &["foo-bar"]));
+        assert!(status_query_matches(Some("_"), &["ONE_DRIVE"]));
+        assert!(status_query_matches(Some(" "), &["Google Drive"]));
+        assert!(!status_query_matches(Some("-"), &["GoogleDrive"]));
+        assert!(!status_query_matches(Some("   "), &["Google Drive"]));
+        assert!(!status_query_matches(Some("_"), &["one-drive"]));
     }
 }

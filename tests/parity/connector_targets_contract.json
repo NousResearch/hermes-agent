@@ -161,13 +161,13 @@
       "name": "url_ftp_scheme_refused",
       "kind": "check_mcp_url",
       "url": "ftp://mcp.example.test/mcp",
-      "expected_error": "Invalid MCP server URL 'ftp://mcp.example.test/mcp': expected https://... (or http://localhost...)."
+      "expected_error": "Invalid MCP server URL: expected https://... (or http://localhost...)."
     },
     {
       "name": "url_https_missing_host",
       "kind": "check_mcp_url",
       "url": "https:///no-host",
-      "expected_error": "Invalid MCP server URL 'https:///no-host': expected https://... (or http://localhost...)."
+      "expected_error": "Invalid MCP server URL: expected https://... (or http://localhost...)."
     },
     {
       "name": "env_refs_dedup_first_seen",

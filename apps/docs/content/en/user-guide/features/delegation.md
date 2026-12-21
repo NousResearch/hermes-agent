@@ -112,6 +112,17 @@ delegate_task(
 
 The subagent's first message is your context followed by the goal. Its system prompt instructs it to complete the task and provide a structured summary of what it did, what it found, any files modified, and any issues encountered.
 
+### Check receipts: what the subagent actually ran
+
+A subagent's summary is its own account. Alongside it, the result carries a `checks` record that Hermes builds from the subagent's tool results, so the parent does not have to choose between believing "all tests pass" and running the suite again:
+
+- **`runs`**: each test, lint, type-check or build command the subagent ran in the foreground, with its `exit_code`, the verdict line from its output (for example `371 passed in 50.43s`), `passed`, and `current`.
+- **`current`** is true when the command ran after the subagent's last `patch` or `write_file`, so it judged the files as returned. A run from before a later edit is reported as stale; only the newest stale run is kept, and only when nothing ran after it.
+- **`passed`** needs exit code 0 and a verdict line with no failures. A piped command such as `pytest | tail` exits 0 on a red suite, so the verdict line decides.
+- **`files_changed`**: paths the subagent wrote with `patch` or `write_file`.
+
+Background completion notices show the same record as a `Checks it ran` block. The parent is told to rely on a check marked passed and current, and to run a check itself only when it is missing, failed or stale, or after it changes files. Background commands and commands still running have no exit code and are left out. Edits made through shell commands are not seen, so they do not mark an earlier run stale.
+
 ### Forwarding Images to a Subagent
 
 Text context is not enough when the task is inherently visual — a screenshot the user sent, a design mock, a rendered chart. Each task accepts an optional `images` list (up to 8 entries; local file paths, `http(s)` URLs or `data:image/...` URLs):

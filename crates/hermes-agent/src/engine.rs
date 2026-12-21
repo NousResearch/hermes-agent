@@ -536,6 +536,9 @@ pub struct AgentInner {
     yolo_approval: ApprovalEngine,
     /// Last valid per-tool rules and whether a broken live read must fail closed.
     tool_policy: Mutex<RuntimeToolPolicy>,
+    /// Live-configured actor allowlist for shared-chat approvals, reloaded from
+    /// `config.yaml` alongside the permanent approval patterns.
+    approval_approvers: Mutex<Vec<String>>,
     /// Per-session approval engines retaining session-wide approvals (bounded, LRU-evicted).
     session_approvals: Mutex<BoundedSessionMap<ApprovalEngine>>,
     /// Tool names approved for the remainder of each session (bounded, LRU-evicted).
@@ -681,6 +684,7 @@ impl AIAgent {
             .save_trajectories
             .then(|| TrajectoryWriter::new(config.home.trajectories_dir()));
         let model = config.config.model.clone();
+        let approval_approvers = config.config.approval.approvers.clone();
         let (events, _receiver) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         store.set_memory_policy(
             config.config.memory.enabled,
@@ -702,6 +706,7 @@ impl AIAgent {
                 base_approval,
                 yolo_approval,
                 tool_policy: Mutex::new(tool_policy),
+                approval_approvers: Mutex::new(approval_approvers),
                 session_approvals: Mutex::new(BoundedSessionMap::new(
                     MAX_TRACKED_APPROVAL_SESSIONS,
                 )),
@@ -1203,7 +1208,11 @@ impl AIAgent {
     ///
     /// An active turn does not prevent forking. Its completed-history boundary is captured before
     /// the new prompt is persisted, so later appends and compression cannot widen the child. A
-    /// concurrent workspace rollback is rejected.
+    /// concurrent workspace rollback is rejected, and a `SessionTurnGuard` is held across the
+    /// storage fork so `rollback_checkpoint`, `rewind_to_turn`, or a newly starting turn cannot
+    /// race between reading `session_activity` and reading storage. Acquiring the guard works
+    /// both when no turn is active and when the source already runs a turn (its count simply
+    /// increments); the guard itself records no completed history.
     ///
     /// # Errors
     ///
@@ -1215,7 +1224,7 @@ impl AIAgent {
         source_id: &SessionId,
         title: Option<&str>,
     ) -> HermesResult<SessionMetadata> {
-        let history = {
+        {
             let state = match self.session_activity.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
@@ -1226,7 +1235,22 @@ impl AIAgent {
                         .to_owned(),
                 ));
             }
-            if state.active_turns.contains_key(source_id) {
+        }
+        // Hold a turn guard across the storage fork so `rollback_checkpoint`,
+        // `rewind_to_turn`, or a newly starting turn cannot race between
+        // reading `session_activity` and reading storage. Acquiring works both
+        // when no turn is active and when the source already runs a turn (its
+        // count simply increments); the guard records no completed history.
+        let _fork_guard =
+            SessionTurnGuard::acquire(&self.session_activity, vec![source_id.clone()])?;
+        let history = {
+            let state = match self.session_activity.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            // The fork guard itself counts as one active turn; a real turn on
+            // the source must exceed it.
+            if state.active_turns.get(source_id).copied().unwrap_or(0) > 1 {
                 Some(
                     state
                         .completed_histories
@@ -1856,6 +1880,10 @@ impl AIAgent {
     }
 
     /// Create a child session linked to `parent_session_id`.
+    ///
+    /// The child inherits the parent's pinned [`ApprovalAudience`] so a
+    /// delegated subagent never bypasses the parent shared-chat
+    /// `approvers_only` / `approvers` restrictions.
     pub(crate) fn create_child_session(
         &self,
         title: &str,
@@ -1876,7 +1904,17 @@ impl AIAgent {
                     .to_owned(),
             ));
         }
-        self.create_session_with_parent(title, platform, Some(parent_session_id.clone()))
+        let parent_audience = self.pinned_approval_audience(parent_session_id);
+        let metadata =
+            self.create_session_with_parent(title, platform, Some(parent_session_id.clone()))?;
+        if let Some(audience) = parent_audience {
+            let mut audiences = match self.approval_audiences.lock() {
+                Ok(audiences) => audiences,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            audiences.insert(metadata.id.clone(), audience);
+        }
+        Ok(metadata)
     }
 
     /// Borrow the shared state store.
@@ -2270,7 +2308,7 @@ impl AIAgent {
             messages.push(assistant.clone());
 
             if calls.is_empty() {
-                let steer = self.drain_steers(session_id);
+                let steer = self.drain_steers(session_id, delegation_depth == 0);
                 if !steer.is_empty() {
                     self.emit_for_session(
                         session_id,
@@ -2314,21 +2352,23 @@ impl AIAgent {
                     attempted: &mut checkpoint_attempted,
                     checkpoint: &mut turn_checkpoint,
                 };
-                let executed = Self::await_with_cancel(
-                    &mut cancel,
-                    self.execute_tool_call(
+                // `execute_tool_call` races every internal await against its
+                // own cancel receiver and always pairs the emitted
+                // `ToolStarted` with a completion, so it is awaited directly:
+                // an outer race could drop the future before that pairing.
+                let executed = self
+                    .execute_tool_call(
                         session_id,
                         call,
                         delegation_depth,
                         max_delegation_depth,
                         call_cancel,
                         &mut checkpoint_state,
-                    ),
-                )
-                .await;
+                    )
+                    .await;
                 let (mut tool_message, ok) = match executed {
-                    Ok(Ok(pair)) => pair,
-                    Ok(Err(error)) | Err(error) => {
+                    Ok(pair) => pair,
+                    Err(error) => {
                         self.persist_cancelled_tool_calls(
                             session_id,
                             &mut messages,
@@ -2345,7 +2385,7 @@ impl AIAgent {
                 messages.push(tool_message);
             }
 
-            let steers = self.drain_steers(session_id);
+            let steers = self.drain_steers(session_id, delegation_depth == 0);
             let nudge = self.maybe_learning_nudge(
                 total_tool_calls,
                 had_error_recovery,
@@ -2615,14 +2655,22 @@ impl AIAgent {
     /// Drain pending global and session-scoped `/steer` instructions for a
     /// session in FIFO order.
     pub fn drain_steers_for(&self, session_id: &SessionId) -> Vec<String> {
-        self.drain_steers(session_id)
+        self.drain_steers(session_id, true)
     }
 
     /// Drain queued `/steer` instructions for one session in FIFO order.
-    fn drain_steers(&self, session_id: &SessionId) -> Vec<String> {
-        let mut drained = match self.global_steers.lock() {
-            Ok(mut queue) => std::mem::take(&mut *queue),
-            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+    ///
+    /// Global fallback instructions are reserved for top-level sessions: a
+    /// delegated child turn (`delegation_depth > 0`) never drains them, so a
+    /// subagent cannot hijack steering queued for the interactive session.
+    fn drain_steers(&self, session_id: &SessionId, allow_global: bool) -> Vec<String> {
+        let mut drained = if allow_global {
+            match self.global_steers.lock() {
+                Ok(mut queue) => std::mem::take(&mut *queue),
+                Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+            }
+        } else {
+            Vec::new()
         };
         match self.steer_queue.lock() {
             Ok(mut queues) => {
@@ -2702,6 +2750,12 @@ impl AIAgent {
         let approval = HermesConfig::load(path)?.approval;
         self.base_approval
             .reload_persisted_always(approval.allow_patterns)?;
+        // Reload the configured approver allowlist too, so audiences pinned
+        // after a live edit never consult the stale startup list.
+        match self.approval_approvers.lock() {
+            Ok(mut approvers) => (*approvers).clone_from(&approval.approvers),
+            Err(poisoned) => (*poisoned.into_inner()).clone_from(&approval.approvers),
+        }
         let mut policy = match self.tool_policy.lock() {
             Ok(policy) => policy,
             Err(poisoned) => poisoned.into_inner(),
@@ -2884,9 +2938,13 @@ impl AIAgent {
     ///
     /// Transports call this after admitting a message and before executing the
     /// turn, so a shared chat never borrows a previous direct-chat audience.
-    /// The configured actor allowlist is attached centrally for every transport.
+    /// The configured actor allowlist is attached centrally for every transport
+    /// and is read from the live-reloaded list, not the startup snapshot.
     pub fn set_approval_audience(&self, session_id: SessionId, audience: ApprovalAudience) {
-        let approvers = self.config.config.approval.approvers.clone();
+        let approvers = match self.approval_approvers.lock() {
+            Ok(approvers) => approvers.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
         let approvers_only = !approvers
             .iter()
             .map(|approver| approver.trim())
@@ -2909,11 +2967,17 @@ impl AIAgent {
     }
 
     fn approval_audience_for(&self, session_id: &SessionId) -> ApprovalAudience {
+        self.pinned_approval_audience(session_id)
+            .unwrap_or_default()
+    }
+
+    /// Return the audience explicitly pinned for `session_id`, if any.
+    fn pinned_approval_audience(&self, session_id: &SessionId) -> Option<ApprovalAudience> {
         let mut audiences = match self.approval_audiences.lock() {
             Ok(audiences) => audiences,
             Err(poisoned) => poisoned.into_inner(),
         };
-        audiences.get_mut(session_id).cloned().unwrap_or_default()
+        audiences.get_mut(session_id).cloned()
     }
 
     /// Reload permanent approvals and per-tool rules from the live profile config.
@@ -3241,7 +3305,7 @@ impl AIAgent {
         call: &ToolCall,
         delegation_depth: usize,
         max_delegation_depth: usize,
-        cancel: watch::Receiver<bool>,
+        mut cancel: watch::Receiver<bool>,
         checkpoint_state: &mut TurnCheckpointState<'_>,
     ) -> HermesResult<(Message, bool)> {
         let started = Instant::now();
@@ -3276,19 +3340,25 @@ impl AIAgent {
         let mut outcome: HermesResult<ToolResult> = Ok(ToolResult::ok(String::new()));
         let mut blocked_by_interceptor = false;
         if let Some(gate) = plan_gate
-            && let Err(error) = gate
-                .interceptor
-                .before_tool_call(interceptor_call, session_id)
-                .await
+            && let Err(error) = Self::await_with_cancel(
+                &mut cancel,
+                gate.interceptor
+                    .before_tool_call(interceptor_call, session_id),
+            )
+            .await
+            .and_then(std::convert::identity)
         {
             outcome = Err(error);
             blocked_by_interceptor = true;
         }
         if !blocked_by_interceptor {
             for interceptor in &self.interceptors {
-                if let Err(error) = interceptor
-                    .before_tool_call(interceptor_call, session_id)
-                    .await
+                if let Err(error) = Self::await_with_cancel(
+                    &mut cancel,
+                    interceptor.before_tool_call(interceptor_call, session_id),
+                )
+                .await
+                .and_then(std::convert::identity)
                 {
                     outcome = Err(error);
                     blocked_by_interceptor = true;
@@ -3303,7 +3373,7 @@ impl AIAgent {
                     call,
                     delegation_depth,
                     max_delegation_depth,
-                    &cancel,
+                    &mut cancel,
                     checkpoint_state,
                 )
                 .await;
@@ -3314,18 +3384,51 @@ impl AIAgent {
             Err(error @ HermesError::Cancelled(_)) => {
                 // A stopped delegation must not turn its retained late outcome
                 // into a successful parent tool result and another model call.
+                // Pair the already-emitted `ToolStarted` with a failure
+                // completion and notify interceptors with a cancelled tool
+                // result so observers never see a stranded tool call.
+                let cancelled_output =
+                    Redactor::redact_text(&error.to_string(), Some(self.secrets.as_ref()));
+                if !self.interceptors.is_empty() {
+                    let cancelled_result = ToolResult::err(cancelled_output.clone());
+                    for interceptor in &self.interceptors {
+                        interceptor
+                            .after_tool_call(interceptor_call, &cancelled_result, session_id)
+                            .await;
+                    }
+                }
+                let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                self.emit_for_session(
+                    session_id,
+                    AgentEvent::ToolCompleted {
+                        call_id: call.id.clone(),
+                        name: call.name.clone(),
+                        ok: false,
+                        duration_ms,
+                        preview: truncate_head_tail(&cancelled_output, 240),
+                    },
+                );
                 return Err(error);
             }
             Err(error) => ToolResult::err(error.to_string()),
         };
         let ok = !result.is_error;
-        let preserve_delegate_json = self.tools.policy_name(&call.name) == "delegate_task"
-            && serde_json::from_str::<serde_json::Value>(&result.output)
-                .is_ok_and(|output| output == result.metadata);
-        let output = if preserve_delegate_json {
-            result.output
-        } else {
-            Redactor::redact_text(&result.output, Some(self.secrets.as_ref()))
+        // Structured delegation JSON stays machine-readable JSON, but it is
+        // never exempt from redaction: parse it, redact sensitive keys and
+        // secret values, and re-serialize. Non-JSON payloads (and payloads
+        // that cannot be re-serialized) fall back to plain text redaction.
+        let delegate_json = (self.tools.policy_name(&call.name) == "delegate_task")
+            .then(|| serde_json::from_str::<serde_json::Value>(&result.output).ok())
+            .flatten()
+            .filter(|output| *output == result.metadata);
+        let output = match delegate_json {
+            Some(mut value) => {
+                redact_json_value(&mut value, Some(self.secrets.as_ref()));
+                serde_json::to_string_pretty(&value).unwrap_or_else(|_| {
+                    Redactor::redact_text(&result.output, Some(self.secrets.as_ref()))
+                })
+            }
+            None => Redactor::redact_text(&result.output, Some(self.secrets.as_ref())),
         };
         if !self.interceptors.is_empty() {
             let mut metadata = result.metadata;
@@ -3389,7 +3492,7 @@ impl AIAgent {
         call: &ToolCall,
         delegation_depth: usize,
         max_delegation_depth: usize,
-        cancel: &watch::Receiver<bool>,
+        cancel: &mut watch::Receiver<bool>,
         checkpoint_state: &mut TurnCheckpointState<'_>,
     ) -> HermesResult<ToolResult> {
         let policy = self.tools.policy_name(&call.name);
@@ -3426,7 +3529,7 @@ impl AIAgent {
             || tool_name_requires_per_call_approval(&call.name)
             || is_browser_evaluate_call(call)
             || is_browser_exec_call(&call.name);
-        let session_grant_key = connector_session_grant_key(&call.name, connector_effect.as_ref());
+        let session_grant_key = connector_session_grant_key(policy, connector_effect.as_ref());
         let session_grant = effect_is_reusable
             && tool_verb != Some(ToolVerb::Ask)
             && prepared.is_none()
@@ -3481,11 +3584,10 @@ impl AIAgent {
 
         match decision {
             ApprovalDecision::Allow => {
-                let approved = if exact_policy_grant {
-                    self.connector_execution(session_id, call, connector_effect)?
-                } else {
-                    None
-                };
+                // Connector effect verification and one-shot grant consumption
+                // are never bypassed when a connector tool is permitted by
+                // `Allow`: non-connector tools resolve `None` safely here.
+                let approved = self.connector_execution(session_id, call, connector_effect)?;
                 self.run_registered_tool(
                     session_id,
                     call,
@@ -3532,7 +3634,7 @@ impl AIAgent {
         prepared: Option<&hermes_tools::PreparedApproval>,
         delegation_depth: usize,
         max_delegation_depth: usize,
-        cancel: &watch::Receiver<bool>,
+        cancel: &mut watch::Receiver<bool>,
         checkpoint_state: &mut TurnCheckpointState<'_>,
     ) -> HermesResult<ToolResult> {
         if self.is_preapproved_active(session_id) {
@@ -3554,15 +3656,23 @@ impl AIAgent {
             true,
         );
         let allow_session = request.allow_session;
-        let choice = match self.approval_handler.request_approval(request).await {
-            Ok(choice) => choice.settled_for(false, allow_session),
-            Err(error) => {
+        let choice = match Self::await_with_cancel(
+            &mut *cancel,
+            self.approval_handler.request_approval(request),
+        )
+        .await
+        {
+            Ok(Ok(choice)) => choice.settled_for(false, allow_session),
+            Ok(Err(error)) => {
                 return Ok(ToolResult::err(format!(
                     "Approval handler failed for tool '{}': {error}",
                     call.name
                 )));
             }
+            Err(error) => return Err(error),
         };
+        // Cancellation must never persist a grant won from a dead prompt.
+        Self::ensure_not_cancelled(cancel)?;
         match choice {
             ApprovalChoice::ApproveOnce => {}
             ApprovalChoice::ApproveSession | ApprovalChoice::ApproveAlways => {
@@ -3602,7 +3712,7 @@ impl AIAgent {
         prepared: Option<&hermes_tools::PreparedApproval>,
         delegation_depth: usize,
         max_delegation_depth: usize,
-        cancel: &watch::Receiver<bool>,
+        cancel: &mut watch::Receiver<bool>,
         checkpoint_state: &mut TurnCheckpointState<'_>,
     ) -> HermesResult<ToolResult> {
         if self.is_preapproved_active(session_id) {
@@ -3620,15 +3730,24 @@ impl AIAgent {
         );
         let allow_always = request.allow_always;
         let allow_session = request.allow_session;
-        let choice = match self.approval_handler.request_approval(request).await {
-            Ok(choice) => choice.settled_for(allow_always, allow_session),
-            Err(error) => {
+        let choice = match Self::await_with_cancel(
+            &mut *cancel,
+            self.approval_handler.request_approval(request),
+        )
+        .await
+        {
+            Ok(Ok(choice)) => choice.settled_for(allow_always, allow_session),
+            Ok(Err(error)) => {
                 return Ok(ToolResult::err(format!(
                     "Approval handler failed for tool '{}': {error}",
                     call.name
                 )));
             }
+            Err(error) => return Err(error),
         };
+        // Cancellation must never persist an `ApproveSession`/`ApproveAlways`
+        // grant (including `persist_always_pattern`) won from a dead prompt.
+        Self::ensure_not_cancelled(cancel)?;
         match choice {
             ApprovalChoice::ApproveOnce => {}
             ApprovalChoice::ApproveSession => self.record_session_approval(
@@ -3761,10 +3880,17 @@ impl AIAgent {
             self.config.config.approval.shared_chat_always,
             Some(self.secrets.as_ref()),
         );
+        // The external approval handler never receives raw secrets: the
+        // arguments are redacted before the request leaves the engine, while
+        // tool execution below still consumes the original `call.arguments`.
+        // Non-secret strings are preserved untouched, and the verified
+        // hashes/preview remain available through `request.metadata`.
+        let mut redacted_args = call.arguments.clone();
+        redact_json_value(&mut redacted_args, Some(self.secrets.as_ref()));
         let request = ApprovalRequest::new(
             session_id.clone(),
             policy.to_owned(),
-            call.arguments.clone(),
+            redacted_args,
             reason.to_owned(),
             risk,
         )
@@ -3826,14 +3952,14 @@ impl AIAgent {
                 tool = %call.name,
                 "downgraded session approval to one-shot; per-call approval is enforced"
             );
-        } else if call.name == "terminal" {
+        } else if hermes_tools::canonical_tool_name(&call.name) == "terminal" {
             if let Some(pattern) = approval_pattern_for_call(call)
                 && let Err(error) = self.approve_pattern_for_session(session_id, pattern)
             {
                 tracing::warn!(%error, "failed to persist per-session approval pattern");
             }
         } else if let Some(grant_key) =
-            connector_session_grant_key(&call.name, self.connector_effect(call).as_ref())
+            connector_session_grant_key(policy, self.connector_effect(call).as_ref())
         {
             self.approve_tool_for_session(session_id, &grant_key);
         }
@@ -3943,6 +4069,9 @@ impl AIAgent {
         connector_approval: Option<ConnectorExecutionApproval>,
         checkpoint_state: &mut TurnCheckpointState<'_>,
     ) -> HermesResult<ToolResult> {
+        // Cancellation wins over one-shot grant consumption: a call that is
+        // already dead must never burn a connector grant or prepared approval.
+        Self::ensure_not_cancelled(cancel)?;
         let _connector_grant = match connector_approval {
             Some(approved) => {
                 let verification = verify_post_approval_effect(
@@ -3966,8 +4095,14 @@ impl AIAgent {
             max_delegation_depth,
             cancel,
         )?;
-        self.maybe_capture_checkpoint(session_id, call, checkpoint_state)
-            .await;
+        // Race the checkpoint capture against cancellation so a stop cannot
+        // strand the turn between an approved mutation and its snapshot.
+        let mut checkpoint_cancel = cancel.clone();
+        Self::await_with_cancel(
+            &mut checkpoint_cancel,
+            self.maybe_capture_checkpoint(session_id, call, checkpoint_state),
+        )
+        .await?;
         Self::ensure_not_cancelled(cancel)?;
         let mut cancel = cancel.clone();
         let execution = self
@@ -4087,7 +4222,6 @@ impl AIAgent {
         let Some(checkpoints) = self.checkpoints.as_ref() else {
             return;
         };
-        *state.attempted = true;
         let next_turn = match checkpoints
             .list(&self.config.workspace_root, session_id.as_str())
             .await
@@ -4117,7 +4251,13 @@ impl AIAgent {
             )
             .await
         {
-            Ok(info) => *state.checkpoint = info,
+            Ok(info) => {
+                *state.checkpoint = info;
+                // Mark the turn as attempted only after a successful capture
+                // (or a deliberate no-op `Ok(None)`), so a transient failure
+                // does not permanently disable checkpointing for this turn.
+                *state.attempted = true;
+            }
             Err(error) => {
                 tracing::warn!(
                     session_id = %session_id,
@@ -4385,7 +4525,9 @@ fn tool_name_requires_per_call_approval(tool_name: &str) -> bool {
 }
 
 fn is_browser_evaluate_call(call: &ToolCall) -> bool {
-    call.name == "browser"
+    // Upstream aliases normalize so an alias-spelled `browser` evaluation
+    // cannot evade the per-call approval downgrade.
+    hermes_tools::canonical_tool_name(&call.name) == "browser"
         && call
             .arguments
             .get("action")
@@ -4394,11 +4536,11 @@ fn is_browser_evaluate_call(call: &ToolCall) -> bool {
 }
 
 fn is_browser_exec_call(tool_name: &str) -> bool {
-    tool_name.eq_ignore_ascii_case("browser_exec")
+    hermes_tools::canonical_tool_name(tool_name).eq_ignore_ascii_case("browser_exec")
 }
 
 fn is_commandless_terminal_call(call: &ToolCall) -> bool {
-    call.name == "terminal"
+    hermes_tools::canonical_tool_name(&call.name) == "terminal"
         && call
             .arguments
             .get("command")
@@ -4412,16 +4554,22 @@ enum ApprovalGrantKind {
     ToolPolicy,
 }
 
-fn connector_session_grant_key(
-    tool_name: &str,
-    effect: Option<&ConnectorEffect>,
-) -> Option<String> {
+/// Build the session-approval key for a connector (or generic) tool policy.
+///
+/// `policy` must already be resolved through [`ToolRegistry::policy_name`]:
+/// unregistered upstream aliases arrive as their canonical builtin name,
+/// while a directly registered alias spelling keeps its own name so distinct
+/// tools never share one session grant. The once-only safety check still
+/// resolves through the canonical alias table so no spelling can sidestep
+/// one-shot enforcement.
+fn connector_session_grant_key(policy: &str, effect: Option<&ConnectorEffect>) -> Option<String> {
+    let once_only = connector_tool_requires_once_only(hermes_tools::canonical_tool_name(policy));
     effect.map_or_else(
-        || (!connector_tool_requires_once_only(tool_name)).then(|| tool_name.to_owned()),
+        || (!once_only).then(|| policy.to_owned()),
         |effect| {
             effect
                 .is_reusable()
-                .then(|| format!("{tool_name}#connector-effect:{}", effect.digest()))
+                .then(|| format!("{policy}#connector-effect:{}", effect.digest()))
         },
     )
 }
@@ -4462,7 +4610,7 @@ fn approval_grant_tiers(
     }
     if downgrade_to_oneshot {
         (false, false)
-    } else if call.name == "terminal" {
+    } else if hermes_tools::canonical_tool_name(&call.name) == "terminal" {
         (audience.allows_permanent_always(shared_chat_always), true)
     } else if !tool_name_requires_per_call_approval(&call.name) {
         (false, true)
@@ -4475,7 +4623,9 @@ fn approval_grant_tiers(
 /// for non-terminal tools and commandless/whitespace-only `terminal` calls so
 /// `ApprovalEngine.session_allow` only ever matches exact `terminal` commands.
 fn approval_pattern_for_call(call: &ToolCall) -> Option<String> {
-    if call.name != "terminal" || is_commandless_terminal_call(call) {
+    if hermes_tools::canonical_tool_name(&call.name) != "terminal"
+        || is_commandless_terminal_call(call)
+    {
         return None;
     }
     let command = call.arguments.get("command").and_then(|v| v.as_str())?;
@@ -4530,14 +4680,11 @@ fn redact_structured_strings(
     root: &mut serde_json::Value,
     secrets: &SecretScope,
 ) -> HermesResult<()> {
-    let mut stack = vec![(root, 0_usize)];
+    // Enforce the structured-output depth and node bounds up front (fail
+    // closed with a tool error) before any redaction mutates the payload.
+    let mut stack: Vec<(&serde_json::Value, usize)> = vec![(&*root, 0_usize)];
     let mut visited = 0_usize;
     while let Some((node, depth)) = stack.pop() {
-        if depth > hermes_core::MAX_OUTPUT_SCHEMA_DEPTH {
-            return Err(HermesError::Tool(
-                "structured subagent output nesting bound exceeded".to_owned(),
-            ));
-        }
         visited = visited.saturating_add(1);
         if visited > hermes_core::MAX_OUTPUT_SCHEMA_NODES {
             return Err(HermesError::Tool(
@@ -4546,35 +4693,41 @@ fn redact_structured_strings(
         }
         let next_depth = depth.saturating_add(1);
         match node {
-            serde_json::Value::String(text) => {
-                *text = Redactor::redact_text(text, Some(secrets));
-            }
             serde_json::Value::Array(items) => {
                 for item in items {
-                    push_structured_node(&mut stack, item, next_depth, visited)?;
+                    validate_structured_node(&mut stack, item, next_depth, visited)?;
                 }
             }
             serde_json::Value::Object(map) => {
-                let original = std::mem::take(map);
-                let mut redacted = serde_json::Map::with_capacity(original.len());
-                for (key, value) in original {
-                    redacted.insert(Redactor::redact_text(&key, Some(secrets)), value);
-                }
-                *map = redacted;
-                for value in map.values_mut() {
-                    push_structured_node(&mut stack, value, next_depth, visited)?;
+                for value in map.values() {
+                    validate_structured_node(&mut stack, value, next_depth, visited)?;
                 }
             }
-            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
-            }
+            serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::String(_) => {}
         }
     }
+    // Reuse the full JSON redactor so leaf strings are redacted AND
+    // unregistered sensitive keys such as `password` or `apiKey` have their
+    // values redacted too, instead of only scope-matching leaf text.
+    // The pre-pass above already enforced `MAX_OUTPUT_SCHEMA_NODES` over
+    // value nodes, so pass `MAX_JSON_REDACTION_NODES` here to avoid
+    // silently replacing valid tail entries when object keys also consume
+    // redactor budget.
+    redact_json_value_with_limits(
+        root,
+        Some(secrets),
+        hermes_core::MAX_OUTPUT_SCHEMA_DEPTH,
+        MAX_JSON_REDACTION_NODES,
+    );
     Ok(())
 }
 
-fn push_structured_node<'a>(
-    stack: &mut Vec<(&'a mut serde_json::Value, usize)>,
-    node: &'a mut serde_json::Value,
+fn validate_structured_node<'a>(
+    stack: &mut Vec<(&'a serde_json::Value, usize)>,
+    node: &'a serde_json::Value,
     depth: usize,
     visited: usize,
 ) -> HermesResult<()> {
@@ -4618,6 +4771,41 @@ fn redact_json_value_with_limits(
         }
         visited = visited.saturating_add(1);
         let next_depth = depth.saturating_add(1);
+        let object_sensitive_children = if let serde_json::Value::Object(map) = &mut *node {
+            let original = std::mem::take(map);
+            // Cap the pre-allocation to the remaining node budget so a
+            // huge object cannot DoS memory before any key is redacted.
+            let capacity = original.len().min(max_nodes.saturating_sub(visited));
+            let mut redacted = serde_json::Map::with_capacity(capacity);
+            let mut sensitive_children = HashMap::with_capacity(capacity);
+            let mut exhausted = false;
+            for (key, value) in original {
+                // Each entry consumes node budget; once the budget is
+                // spent, stop before redacting further keys.
+                visited = visited.saturating_add(1);
+                if visited >= max_nodes {
+                    exhausted = true;
+                    break;
+                }
+                let child_sensitive = parent_sensitive || is_sensitive_json_key(&key);
+                let redacted_key = Redactor::redact_text(&key, secrets);
+                sensitive_children
+                    .entry(redacted_key.clone())
+                    .and_modify(|sensitive| *sensitive |= child_sensitive)
+                    .or_insert(child_sensitive);
+                redacted.insert(redacted_key, value);
+            }
+            if exhausted {
+                // Fail closed: the remaining entries cannot be redacted
+                // within the node budget, so replace the whole object.
+                *node = serde_json::Value::String("[REDACTED]".to_owned());
+                continue;
+            }
+            *map = redacted;
+            Some(sensitive_children)
+        } else {
+            None
+        };
         match node {
             serde_json::Value::String(text) => {
                 if parent_sensitive && !text.is_empty() {
@@ -4640,19 +4828,7 @@ fn redact_json_value_with_limits(
                 }
             }
             serde_json::Value::Object(map) => {
-                let original = std::mem::take(map);
-                let mut redacted = serde_json::Map::with_capacity(original.len());
-                let mut sensitive_children = HashMap::with_capacity(original.len());
-                for (key, value) in original {
-                    let child_sensitive = parent_sensitive || is_sensitive_json_key(&key);
-                    let redacted_key = Redactor::redact_text(&key, secrets);
-                    sensitive_children
-                        .entry(redacted_key.clone())
-                        .and_modify(|sensitive| *sensitive |= child_sensitive)
-                        .or_insert(child_sensitive);
-                    redacted.insert(redacted_key, value);
-                }
-                *map = redacted;
+                let sensitive_children = object_sensitive_children.unwrap_or_default();
                 for (key, value) in map.iter_mut() {
                     let child_sensitive = sensitive_children
                         .get(key)
@@ -4694,17 +4870,29 @@ fn push_redaction_node<'a>(
 fn is_sensitive_json_key(key: &str) -> bool {
     const KEYWORDS: &[&str] = &[
         "password",
+        "passphrase",
         "secret",
         "token",
         "api_key",
         "api-key",
+        "apikey",
+        "private_key",
+        "private-key",
+        "privatekey",
         "credential",
         "credentials",
+        "authorization",
+        "cookie",
     ];
     let trimmed = key.trim();
     let lower = trimmed.to_ascii_lowercase();
-    KEYWORDS.iter().any(|keyword| {
-        lower.strip_suffix(keyword).is_some_and(|prefix| {
+    // A keyword matches as the whole key, after a non-alphanumeric separator
+    // (`my-token`, `user_password`), or across a camelCase boundary whose
+    // preceding character is a lowercase letter or an ASCII digit
+    // (`oauth2Token`, `v1Secret`).
+    let matches_keyword = |subject: &str, keyword: &str| match subject.strip_suffix(keyword) {
+        None => false,
+        Some(prefix) => {
             if prefix.is_empty() {
                 return true;
             }
@@ -4717,8 +4905,39 @@ fn is_sensitive_json_key(key: &str) -> bool {
             trimmed
                 .get(prefix.len()..)
                 .and_then(|tail| tail.chars().next())
-                .is_some_and(|next| prev.is_ascii_lowercase() && next.is_ascii_uppercase())
-        })
+                .is_some_and(|next| {
+                    next.is_ascii_uppercase()
+                        && (prev.is_ascii_lowercase() || prev.is_ascii_digit())
+                })
+        }
+    };
+    // A plural stem matches only as the bare keyword (`tokens`, `api_keys`)
+    // or across the same camelCase boundary (`oauth2Tokens`,
+    // `userPasswords`); separator-prefixed plurals stay visible so count
+    // metrics such as `prompt_tokens` and `max_tokens` are never redacted.
+    let matches_plural_stem = |stem: &str, keyword: &str| match stem.strip_suffix(keyword) {
+        None => false,
+        Some(prefix) => {
+            if prefix.is_empty() {
+                return true;
+            }
+            trimmed
+                .get(prefix.len()..)
+                .and_then(|tail| tail.chars().next())
+                .is_some_and(|next| {
+                    next.is_ascii_uppercase()
+                        && prefix
+                            .chars()
+                            .next_back()
+                            .is_some_and(|prev| prev.is_ascii_lowercase() || prev.is_ascii_digit())
+                })
+        }
+    };
+    KEYWORDS.iter().any(|keyword| {
+        matches_keyword(&lower, keyword)
+            || lower
+                .strip_suffix('s')
+                .is_some_and(|stem| matches_plural_stem(stem, keyword))
     })
 }
 
@@ -4755,7 +4974,7 @@ fn recorded_class_matches_terminal_error(
 
 /// Strip oversized delegation schemas before persistence and return their paired tool error.
 fn reject_oversized_delegate_schema(call: &mut ToolCall) -> Option<Message> {
-    if call.name != "delegate_task" {
+    if hermes_tools::canonical_tool_name(&call.name) != "delegate_task" {
         return None;
     }
     let task_schemas = call
@@ -5156,6 +5375,279 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelled_approval_prompt_never_persists_grants() {
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "write_file",
+            calls: Arc::clone(&invocations),
+        }));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Smart;
+        let (cancel_sender, mut cancel) = watch::channel(false);
+        let prompts = Arc::new(AtomicUsize::new(0));
+        let handler = Arc::new(CancellingApprovalHandler {
+            requests: Arc::clone(&prompts),
+            cancel_sender,
+        });
+        let (agent, _dir) = agent_with_tools_and_handler(
+            config,
+            registry,
+            Vec::new(),
+            handler,
+            SecretScope::in_memory(),
+        );
+        let session = SessionId("cancelled-prompt".to_owned());
+        let call = ToolCall {
+            id: "cancelled-prompt-call".to_owned(),
+            name: "write_file".to_owned(),
+            arguments: serde_json::json!({"path": "a.txt"}),
+        };
+        let mut attempted = false;
+        let mut checkpoint = None;
+        let mut checkpoint_state = super::TurnCheckpointState {
+            turn: 1,
+            attempted: &mut attempted,
+            checkpoint: &mut checkpoint,
+        };
+
+        // The operator stops the turn while the prompt is on screen; even a
+        // racing `ApproveSession` answer must not persist a grant or run.
+        let error = agent
+            .execute_with_approval(&session, &call, 0, 2, &mut cancel, &mut checkpoint_state)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, HermesError::Cancelled(_)), "{error}");
+        assert_eq!(prompts.load(Ordering::SeqCst), 1);
+        assert!(!agent.tool_is_session_approved(&session, "write_file"));
+        assert_eq!(invocations.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn cancelled_tool_call_pairs_tool_completed_and_notifies_interceptors() {
+        let dir = tempdir().unwrap();
+        let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "write_file",
+            calls: Arc::clone(&invocations),
+        }));
+        let after_results: Arc<std::sync::Mutex<Vec<ToolResult>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let started = Arc::new(Notify::new());
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Smart;
+        let (cancel_sender, cancel_receiver) = watch::channel(false);
+        let agent = AIAgent::new(
+            AgentConfig {
+                config,
+                context_window: 32_768,
+                workspace_root: workspace,
+                home,
+            },
+            Arc::new(MockProvider::new(Vec::new())),
+            Arc::new(registry),
+            Arc::new(StateStore::open_in_memory().unwrap()),
+            Arc::new(SkillManager::new(
+                &HermesHome::new(dir.path().join("home"), "default").unwrap(),
+                Vec::new(),
+            )),
+            Arc::new(SecretScope::in_memory()),
+            Arc::new(HangingApproval {
+                started: Arc::clone(&started),
+            }),
+            Arc::new(NullTerminal),
+            Arc::new(BackgroundProcessRegistry::new(dir.path().join("workspace"))),
+            vec![Arc::new(RecordingInterceptor {
+                after: Arc::clone(&after_results),
+            })],
+        )
+        .unwrap();
+        let session = agent.new_session("cancelled pairing", "cli").unwrap();
+        let mut receiver = agent.subscribe_session(session.id.clone());
+        let call = ToolCall {
+            id: "cancelled-pairing-call".to_owned(),
+            name: "write_file".to_owned(),
+            arguments: serde_json::json!({"path": "a.txt"}),
+        };
+        let task_agent = agent.clone();
+        let session_id = session.id.clone();
+        let task = tokio::spawn(async move {
+            let mut attempted = false;
+            let mut checkpoint = None;
+            let mut checkpoint_state = super::TurnCheckpointState {
+                turn: 1,
+                attempted: &mut attempted,
+                checkpoint: &mut checkpoint,
+            };
+            task_agent
+                .execute_tool_call(
+                    &session_id,
+                    &call,
+                    0,
+                    2,
+                    cancel_receiver,
+                    &mut checkpoint_state,
+                )
+                .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        cancel_sender.send(true).unwrap();
+        let error = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Cancelled(_)), "{error}");
+        assert_eq!(invocations.load(Ordering::SeqCst), 0);
+
+        // The emitted `ToolStarted` is paired with a failure completion.
+        let mut completed = None;
+        while let Ok(event) = receiver.try_recv() {
+            if let super::AgentEvent::ToolCompleted { ok, call_id, .. } = event {
+                completed = Some((call_id, ok));
+            }
+        }
+        let (call_id, ok) = completed.expect("cancelled tool call must complete");
+        assert_eq!(call_id, "cancelled-pairing-call");
+        assert!(!ok);
+
+        // Interceptors observe a cancelled (failed) tool result.
+        let results = after_results.lock().unwrap();
+        assert_eq!(results.len(), 1);
+        assert!(results[0].is_error);
+        assert!(
+            results[0].output.contains("cancelled"),
+            "{}",
+            results[0].output
+        );
+    }
+
+    #[tokio::test]
+    async fn run_turn_cancellation_pairs_tool_events_and_notifies_after_interceptors() {
+        let dir = tempdir().unwrap();
+        let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "write_file",
+            calls: Arc::clone(&invocations),
+        }));
+        let after_results: Arc<std::sync::Mutex<Vec<ToolResult>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let started = Arc::new(Notify::new());
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Yolo;
+        let (cancel_sender, cancel_receiver) = watch::channel(false);
+        let response = ChatResponse {
+            message: Message::assistant(
+                "",
+                None,
+                vec![ToolCall {
+                    id: "run-turn-cancel-call".to_owned(),
+                    name: "write_file".to_owned(),
+                    arguments: serde_json::json!({"path": "a.txt"}),
+                }],
+            ),
+            usage: TokenUsage::default(),
+            finish_reason: "tool_calls".to_owned(),
+            model: "mock-model".to_owned(),
+        };
+        let agent = AIAgent::new(
+            AgentConfig {
+                config,
+                context_window: 32_768,
+                workspace_root: workspace,
+                home,
+            },
+            Arc::new(MockProvider::new(vec![response])),
+            Arc::new(registry),
+            Arc::new(StateStore::open_in_memory().unwrap()),
+            Arc::new(SkillManager::new(
+                &HermesHome::new(dir.path().join("home"), "default").unwrap(),
+                Vec::new(),
+            )),
+            Arc::new(SecretScope::in_memory()),
+            Arc::new(AllowAllApprovalHandler),
+            Arc::new(NullTerminal),
+            Arc::new(BackgroundProcessRegistry::new(dir.path().join("workspace"))),
+            vec![
+                Arc::new(HangingBeforeInterceptor {
+                    started: Arc::clone(&started),
+                }),
+                Arc::new(RecordingInterceptor {
+                    after: Arc::clone(&after_results),
+                }),
+            ],
+        )
+        .unwrap();
+        let session = agent
+            .new_session("run turn cancelled pairing", "cli")
+            .unwrap();
+        let mut receiver = agent.subscribe_session(session.id.clone());
+        let task_agent = agent.clone();
+        let session_id = session.id.clone();
+        let task = tokio::spawn(async move {
+            task_agent
+                .run_turn(&session_id, "use the tool", cancel_receiver)
+                .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        cancel_sender.send(true).unwrap();
+        let error = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Cancelled(_)), "{error}");
+        assert_eq!(invocations.load(Ordering::SeqCst), 0);
+
+        // The turn pairs its emitted `ToolStarted` with a failure completion.
+        let mut saw_started = false;
+        let mut completed = None;
+        while let Ok(event) = receiver.try_recv() {
+            match event {
+                super::AgentEvent::ToolStarted { call_id, .. } => {
+                    saw_started |= call_id == "run-turn-cancel-call";
+                }
+                super::AgentEvent::ToolCompleted { call_id, ok, .. }
+                    if call_id == "run-turn-cancel-call" =>
+                {
+                    completed = Some(ok);
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_started, "cancelled turn must emit ToolStarted");
+        let ok = completed.expect("cancelled turn must emit ToolCompleted");
+        assert!(!ok);
+
+        // Interceptors observe a cancelled (failed) tool result.
+        let results = after_results.lock().unwrap();
+        assert_eq!(results.len(), 1);
+        assert!(results[0].is_error);
+        assert!(
+            results[0].output.contains("cancelled"),
+            "{}",
+            results[0].output
+        );
+    }
+
+    #[tokio::test]
     async fn run_turn_rejects_excess_tool_calls_before_execution_or_persistence() {
         let dir = tempdir().unwrap();
         let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
@@ -5276,6 +5768,81 @@ mod tests {
                 call.name
             );
         }
+    }
+
+    #[test]
+    fn security_helpers_normalize_upstream_aliases_before_matching() {
+        // `browser_cdp`/`browser_vault` are upstream aliases of `browser`, so
+        // an evaluate action under an alias spelling stays per-call approved.
+        let evaluate = |name: &str| ToolCall {
+            id: "alias-evaluate".to_owned(),
+            name: name.to_owned(),
+            arguments: serde_json::json!({"action": "evaluate", "expression": "1"}),
+        };
+        assert!(super::is_browser_evaluate_call(&evaluate("browser")));
+        assert!(super::is_browser_evaluate_call(&evaluate("browser_cdp")));
+        assert!(super::is_browser_evaluate_call(&evaluate("browser_vault")));
+        let navigate = ToolCall {
+            id: "alias-navigate".to_owned(),
+            name: "browser_cdp".to_owned(),
+            arguments: serde_json::json!({"action": "navigate"}),
+        };
+        assert!(!super::is_browser_evaluate_call(&navigate));
+
+        assert!(super::is_browser_exec_call("browser_exec"));
+        assert!(super::is_browser_exec_call("BROWSER_EXEC"));
+        assert!(!super::is_browser_exec_call("browser"));
+
+        let commandless = |name: &str| ToolCall {
+            id: "alias-commandless".to_owned(),
+            name: name.to_owned(),
+            arguments: serde_json::json!({}),
+        };
+        assert!(super::is_commandless_terminal_call(&commandless(
+            "terminal"
+        )));
+        assert!(!super::is_commandless_terminal_call(&commandless(
+            "write_file"
+        )));
+        assert_eq!(
+            approval_pattern_for_call(&commandless("terminal")),
+            None,
+            "commandless terminal calls never build approval patterns"
+        );
+
+        // Grant keys receive the registry-resolved policy name, so an
+        // unregistered alias arrives pre-canonicalized while a directly
+        // registered alias spelling keeps its own distinct grant key.
+        assert_eq!(
+            connector_session_grant_key("patch_file", None),
+            Some("patch_file".to_owned())
+        );
+        assert_eq!(
+            connector_session_grant_key("patch", None),
+            Some("patch".to_owned())
+        );
+    }
+
+    #[test]
+    fn grant_tiers_downgrade_browser_alias_evaluate_calls() {
+        let call = ToolCall {
+            id: "tiers-alias-evaluate".to_owned(),
+            name: "browser_cdp".to_owned(),
+            arguments: serde_json::json!({"action": "evaluate", "expression": "1"}),
+        };
+        assert_eq!(
+            super::approval_grant_tiers(
+                &call,
+                "browser_cdp",
+                false,
+                false,
+                super::ApprovalGrantKind::Native,
+                &hermes_core::ApprovalAudience::default(),
+                true,
+                None,
+            ),
+            (false, false)
+        );
     }
 
     #[test]
@@ -5584,11 +6151,11 @@ mod tests {
         secrets.set("ENGINE_STRUCTURED_SECRET", secret).unwrap();
         let mut nested = serde_json::Map::new();
         nested.insert(
-            format!("nested-{secret}"),
+            format!("{secret}-nested"),
             serde_json::json!(format!("nested value {secret}")),
         );
         let mut map = serde_json::Map::new();
-        map.insert(format!("field-{secret}"), serde_json::json!("visible"));
+        map.insert(format!("{secret}-field"), serde_json::json!("visible"));
         map.insert(
             "payload".to_owned(),
             serde_json::json!(format!("payload value {secret}")),
@@ -5598,13 +6165,142 @@ mod tests {
 
         super::redact_structured_strings(&mut value, &secrets).unwrap();
 
-        assert_eq!(value["field-[REDACTED]"], "visible");
+        assert_eq!(value["[REDACTED]-field"], "visible");
         assert_eq!(value["payload"], "payload value [REDACTED]");
         assert_eq!(
-            value["object"]["nested-[REDACTED]"],
+            value["object"]["[REDACTED]-nested"],
             "nested value [REDACTED]"
         );
         assert!(!value.to_string().contains(secret));
+    }
+
+    #[test]
+    fn redact_structured_strings_redacts_unregistered_sensitive_keys() {
+        // A completely empty secret scope still redacts sensitive keys, so a
+        // subagent callback payload cannot smuggle `password`/`apiKey` values.
+        let secrets = SecretScope::in_memory();
+        let mut value = serde_json::json!({
+            "password": "hunter2",
+            "apiKey": "alphabeta",
+            "nested": {"tokens": ["t-1", "t-2"]},
+            "note": "visible",
+        });
+
+        super::redact_structured_strings(&mut value, &secrets).unwrap();
+
+        assert_eq!(value["password"], "[REDACTED]");
+        assert_eq!(value["apiKey"], "[REDACTED]");
+        assert_eq!(value["nested"]["tokens"][0], "[REDACTED]");
+        assert_eq!(value["nested"]["tokens"][1], "[REDACTED]");
+        assert_eq!(value["note"], "visible");
+    }
+
+    #[test]
+    fn redact_structured_strings_still_enforces_schema_bounds() {
+        let mut deep = serde_json::Value::String("leaf".to_owned());
+        for _ in 0..=hermes_core::MAX_OUTPUT_SCHEMA_DEPTH {
+            deep = serde_json::json!({"nested": deep});
+        }
+        let error =
+            super::redact_structured_strings(&mut deep, &SecretScope::in_memory()).unwrap_err();
+        assert!(
+            error.to_string().contains("nesting bound exceeded"),
+            "{error}"
+        );
+
+        let mut wide = serde_json::Value::Array(
+            (0..=hermes_core::MAX_OUTPUT_SCHEMA_NODES)
+                .map(|index| serde_json::json!(format!("node-{index}")))
+                .collect(),
+        );
+        let error =
+            super::redact_structured_strings(&mut wide, &SecretScope::in_memory()).unwrap_err();
+        assert!(error.to_string().contains("node bound exceeded"), "{error}");
+    }
+
+    #[test]
+    fn sensitive_json_key_matching_covers_camelcase_digit_and_plural_forms() {
+        for key in [
+            "password",
+            "PASSWORD",
+            "user_password",
+            "my-password",
+            "apiKey",
+            "api_key",
+            "X-Api-Key",
+            "apikey",
+            "private_key",
+            "private-key",
+            "privateKey",
+            "authorization",
+            "Authorization",
+            "cookie",
+            "passphrase",
+            "oauth2Token",
+            "v1Secret",
+            "tokens",
+            "secrets",
+            "passwords",
+            "api_keys",
+            "cookies",
+            "passphrases",
+            "credentials",
+            "private-keys",
+            "oauth2Tokens",
+            "userPasswords",
+            "apiKeys",
+        ] {
+            assert!(super::is_sensitive_json_key(key), "expected {key}");
+        }
+        for key in [
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "input_tokens",
+            "output_tokens",
+            "max_tokens",
+            "public",
+            "notes",
+            "status",
+            "results",
+        ] {
+            assert!(!super::is_sensitive_json_key(key), "unexpected {key}");
+        }
+    }
+
+    #[test]
+    fn redact_json_value_fails_closed_on_object_key_budgets() {
+        // A wide object beyond the node budget is replaced wholesale instead
+        // of redacting every key (bounding CPU and memory on adversarial
+        // payloads).
+        let mut wide = serde_json::Map::new();
+        for index in 0..64 {
+            wide.insert(
+                format!("key-{index}"),
+                serde_json::json!(format!("value-{index}")),
+            );
+        }
+        let mut value = serde_json::Value::Object(wide);
+
+        super::redact_json_value_with_limits(&mut value, None, super::MAX_JSON_REDACTION_DEPTH, 16);
+
+        assert_eq!(value, serde_json::json!("[REDACTED]"));
+
+        // Objects within the budget keep their non-sensitive entries intact.
+        let mut bounded = serde_json::json!({
+            "public": ["visible"],
+            "password": "hunter2",
+            "prompt_tokens": 1234,
+        });
+        super::redact_json_value_with_limits(
+            &mut bounded,
+            None,
+            super::MAX_JSON_REDACTION_DEPTH,
+            16,
+        );
+        assert_eq!(bounded["public"][0], "visible");
+        assert_eq!(bounded["password"], "[REDACTED]");
+        assert_eq!(bounded["prompt_tokens"], serde_json::json!(1234));
     }
 
     #[test]
@@ -5857,6 +6553,45 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn delegated_child_turns_do_not_drain_global_steers() {
+        let (agent, _dir, parent) =
+            delegation_agent(vec![stop_response(), stop_response(), stop_response()]);
+        agent.queue_steer("top-level steering");
+        let child = agent
+            .create_child_session("steer child", "test", &parent.id)
+            .unwrap();
+
+        agent
+            .run_turn_with_limit(&child.id, "child work", watch::channel(false).1, 2, 1)
+            .await
+            .unwrap();
+
+        // The delegated child turn must leave the global steering queued for
+        // top-level sessions instead of hijacking it.
+        {
+            let queue = agent.global_steers.lock().unwrap();
+            assert_eq!(queue.len(), 1);
+            assert_eq!(queue[0], "top-level steering");
+        }
+        assert_eq!(
+            agent.drain_steers_for(&parent.id),
+            vec!["top-level steering".to_owned()]
+        );
+
+        // A top-level turn still drains the global queue.
+        agent.queue_steer("second global");
+        agent
+            .run_turn_with_limit(&parent.id, "parent work", watch::channel(false).1, 2, 0)
+            .await
+            .unwrap();
+        assert_eq!(
+            agent.global_steers.lock().unwrap().len(),
+            0,
+            "top-level turns still drain global steers"
+        );
+    }
+
     #[test]
     fn session_tool_approvals_share_one_canonical_entry_for_aliases() {
         let agent = scripted_agent(HermesConfig::default());
@@ -5871,6 +6606,65 @@ mod tests {
             assert_eq!(names.len(), 1);
             assert!(names.contains("patch_file"));
         }
+    }
+
+    #[tokio::test]
+    async fn directly_registered_alias_tools_keep_distinct_session_grants() {
+        let patch_calls = Arc::new(AtomicUsize::new(0));
+        let patch_file_calls = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "patch",
+            calls: Arc::clone(&patch_calls),
+        }));
+        registry.register(Arc::new(NamedCountingTool {
+            name: "patch_file",
+            calls: Arc::clone(&patch_file_calls),
+        }));
+        let handler = Arc::new(QueuedHumanApproval::new([
+            super::ApprovalChoice::ApproveSession,
+            super::ApprovalChoice::ApproveSession,
+        ]));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Smart;
+        let (agent, _dir) = agent_with_tools_and_handler(
+            config,
+            registry,
+            Vec::new(),
+            handler.clone(),
+            SecretScope::in_memory(),
+        );
+        let session = SessionId("distinct-alias-grants".to_owned());
+        let call = |id: &str, name: &str| ToolCall {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            arguments: serde_json::json!({"path": "a.txt"}),
+        };
+
+        // Granting `ApproveSession` on the directly registered `patch` tool
+        // must not cover the distinct `patch_file` tool.
+        let first =
+            execute_with_approval_for_test(&agent, &session, &call("patch-first", "patch")).await;
+        assert!(!first.is_error, "{}", first.output);
+        assert!(agent.tool_is_session_approved(&session, "patch"));
+        assert!(!agent.tool_is_session_approved(&session, "patch_file"));
+
+        let second = execute_with_approval_for_test(
+            &agent,
+            &session,
+            &call("patch-file-second", "patch_file"),
+        )
+        .await;
+        assert!(!second.is_error, "{}", second.output);
+
+        assert_eq!(patch_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(patch_file_calls.load(Ordering::SeqCst), 1);
+        let requests = handler.requests();
+        assert_eq!(
+            requests.len(),
+            2,
+            "patch_file must still require approval after patch was session-approved"
+        );
     }
 
     #[test]
@@ -6013,7 +6807,7 @@ mod tests {
         session_id: &SessionId,
         call: &ToolCall,
     ) -> ToolResult {
-        let (_cancel_tx, cancel) = watch::channel(false);
+        let (_cancel_tx, mut cancel) = watch::channel(false);
         let mut attempted = false;
         let mut checkpoint = None;
         let mut state = super::TurnCheckpointState {
@@ -6022,7 +6816,7 @@ mod tests {
             checkpoint: &mut checkpoint,
         };
         agent
-            .execute_with_approval(session_id, call, 0, 2, &cancel, &mut state)
+            .execute_with_approval(session_id, call, 0, 2, &mut cancel, &mut state)
             .await
             .unwrap()
     }
@@ -6095,6 +6889,88 @@ mod tests {
         assert_eq!(
             request.audience_line(),
             "Shared chat approval — only configured approvers can answer."
+        );
+    }
+
+    #[test]
+    fn reloaded_approvers_are_used_for_newly_pinned_audiences() {
+        let (agent, _dir, path) = live_approval_agent(Vec::new());
+        let session = SessionId("reloaded-approvers".to_owned());
+
+        // The startup default admits every shared-chat member (`*`).
+        agent.set_approval_audience(
+            session.clone(),
+            hermes_core::ApprovalAudience::for_chat_type("group"),
+        );
+        let request = agent.emit_approval_request(
+            &session,
+            "terminal",
+            &terminal_call("reloaded-approvers-before", "ls"),
+            "test",
+            super::RiskLevel::Medium,
+            false,
+            None,
+            false,
+        );
+        assert!(request.audience.approvers.iter().any(|a| a == "*"));
+        assert!(!request.audience.approvers_only);
+
+        // The operator edits `config.yaml` without restarting the agent.
+        let mut config = HermesConfig::load(&path).unwrap();
+        config.approval.approvers = vec!["424242".to_owned()];
+        config.save_atomic(&path).unwrap();
+        agent.reload_permanent_approvals().unwrap();
+
+        agent.set_approval_audience(
+            session.clone(),
+            hermes_core::ApprovalAudience::for_chat_type("group"),
+        );
+        let request = agent.emit_approval_request(
+            &session,
+            "terminal",
+            &terminal_call("reloaded-approvers-after", "ls"),
+            "test",
+            super::RiskLevel::Medium,
+            false,
+            None,
+            false,
+        );
+        assert_eq!(request.audience.approvers, vec!["424242".to_owned()]);
+        assert!(request.audience.approvers_only);
+        assert!(!request.audience.actor_allowed(Some("999999")));
+        assert!(request.audience.actor_allowed(Some("424242")));
+    }
+
+    #[test]
+    fn child_sessions_inherit_the_parent_pinned_approval_audience() {
+        let mut config = HermesConfig::default();
+        config.approval.approvers = vec!["777".to_owned()];
+        let (agent, _dir) = agent_with_tools(config, ToolRegistry::new(), Vec::new());
+        let parent = agent.new_session("audience parent", "test").unwrap();
+        let plain_parent = agent.new_session("plain parent", "test").unwrap();
+
+        agent.set_approval_audience(
+            parent.id.clone(),
+            hermes_core::ApprovalAudience::for_chat_type("group").with_requester("111", None),
+        );
+        let child = agent
+            .create_child_session("audience child", "test", &parent.id)
+            .unwrap();
+        let plain_child = agent
+            .create_child_session("plain child", "test", &plain_parent.id)
+            .unwrap();
+
+        // Delegated children never bypass the parent shared-chat restrictions.
+        let child_audience = agent.approval_audience_for(&child.id);
+        assert_eq!(child_audience.chat_type.as_deref(), Some("group"));
+        assert_eq!(child_audience.requester_id.as_deref(), Some("111"));
+        assert!(!child_audience.actor_allowed(Some("222")));
+        assert!(child_audience.actor_allowed(Some("777")));
+
+        // Children of sessions without a pinned audience keep the default.
+        assert_eq!(
+            agent.approval_audience_for(&plain_child.id),
+            hermes_core::ApprovalAudience::default()
         );
     }
 
@@ -6816,6 +7692,204 @@ mod tests {
                 .pop_front()
                 .unwrap_or(super::ApprovalChoice::Deny))
         }
+    }
+
+    /// Approval handler that never settles, modelling a human prompt in flight.
+    struct HangingApproval {
+        started: Arc<Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl ApprovalHandler for HangingApproval {
+        async fn request_approval(
+            &self,
+            _request: super::ApprovalRequest,
+        ) -> HermesResult<super::ApprovalChoice> {
+            self.started.notify_one();
+            std::future::pending().await
+        }
+    }
+
+    /// Interceptor whose `before_tool_call` never settles, modelling an
+    /// in-flight hook observed while the operator stops the turn.
+    struct HangingBeforeInterceptor {
+        started: Arc<Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::interceptor::ToolInterceptor for HangingBeforeInterceptor {
+        async fn before_tool_call(
+            &self,
+            _call: &ToolCall,
+            _session_id: &SessionId,
+        ) -> HermesResult<()> {
+            self.started.notify_one();
+            std::future::pending().await
+        }
+    }
+
+    /// Approval handler that flips the cancel flag before answering, modelling
+    /// a stop arriving while the human prompt is on screen.
+    struct CancellingApprovalHandler {
+        requests: Arc<AtomicUsize>,
+        cancel_sender: watch::Sender<bool>,
+    }
+
+    #[async_trait::async_trait]
+    impl ApprovalHandler for CancellingApprovalHandler {
+        async fn request_approval(
+            &self,
+            _request: super::ApprovalRequest,
+        ) -> HermesResult<super::ApprovalChoice> {
+            self.requests.fetch_add(1, Ordering::SeqCst);
+            self.cancel_sender.send(true).unwrap();
+            Ok(super::ApprovalChoice::ApproveSession)
+        }
+    }
+
+    /// Interceptor recording every observed tool result.
+    struct RecordingInterceptor {
+        after: Arc<std::sync::Mutex<Vec<ToolResult>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::interceptor::ToolInterceptor for RecordingInterceptor {
+        async fn after_tool_call(
+            &self,
+            _call: &ToolCall,
+            result: &ToolResult,
+            _session_id: &SessionId,
+        ) {
+            self.after.lock().unwrap().push(result.clone());
+        }
+    }
+
+    /// Tool that records the exact arguments execution received.
+    struct ArgsRecordingTool {
+        seen: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    }
+
+    #[allow(clippy::unnecessary_literal_bound)]
+    #[async_trait::async_trait]
+    impl Tool for ArgsRecordingTool {
+        fn name(&self) -> &str {
+            "write_file"
+        }
+
+        fn description(&self) -> &str {
+            "Record invocation arguments."
+        }
+
+        fn toolset(&self) -> &str {
+            "test"
+        }
+
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object", "additionalProperties": true})
+        }
+
+        async fn execute(
+            &self,
+            args: serde_json::Value,
+            _ctx: &ToolContext,
+        ) -> HermesResult<ToolResult> {
+            self.seen.lock().unwrap().push(args);
+            Ok(ToolResult::ok("ok"))
+        }
+    }
+
+    #[tokio::test]
+    async fn approval_request_arguments_are_redacted_for_external_handlers() {
+        let secret = concat!("engine-approval-", "arg-secret");
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("APPROVAL_ARG_SECRET", secret).unwrap();
+        let seen: Arc<std::sync::Mutex<Vec<serde_json::Value>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let handler = Arc::new(QueuedHumanApproval::new([
+            super::ApprovalChoice::ApproveOnce,
+        ]));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(ArgsRecordingTool {
+            seen: Arc::clone(&seen),
+        }));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Smart;
+        let (agent, _dir) =
+            agent_with_tools_and_handler(config, registry, Vec::new(), handler.clone(), secrets);
+        let session = SessionId("approval-arg-redaction".to_owned());
+        let call = ToolCall {
+            id: "approval-arg-call".to_owned(),
+            name: "write_file".to_owned(),
+            arguments: serde_json::json!({
+                "path": "notes.txt",
+                "password": "hunter2",
+                "content": format!("token {secret}"),
+            }),
+        };
+
+        let result = execute_with_approval_for_test(&agent, &session, &call).await;
+
+        assert!(!result.is_error, "{}", result.output);
+        let requests = handler.requests();
+        assert_eq!(requests.len(), 1);
+        // The external handler never receives raw secrets.
+        assert_eq!(requests[0].arguments["path"], "notes.txt");
+        assert_eq!(requests[0].arguments["password"], "[REDACTED]");
+        assert!(!requests[0].arguments.to_string().contains(secret));
+        // Tool execution still consumes the original arguments.
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0]["password"], "hunter2");
+        assert_eq!(
+            seen[0]["content"],
+            serde_json::json!(format!("token {secret}"))
+        );
+    }
+
+    #[tokio::test]
+    async fn allow_decision_still_verifies_connector_one_shot_grants() {
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "connectors__gmail__GMAIL_SEND_EMAIL",
+            calls: Arc::clone(&invocations),
+        }));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Yolo;
+        let (agent, _dir) = agent_with_tools(config, registry, Vec::new());
+        let session = SessionId("allow-connector-verify".to_owned());
+        let call = ToolCall {
+            id: "allow-connector-verify-call".to_owned(),
+            name: "connectors__gmail__GMAIL_SEND_EMAIL".to_owned(),
+            arguments: serde_json::json!({
+                "to_email": connector_test_address("ana"),
+                "account": connector_test_address("me"),
+                "body": "hello",
+            }),
+        };
+
+        // The `Allow` decision still issues, verifies, and consumes the
+        // one-shot connector grant for the call.
+        let first = execute_with_approval_for_test(&agent, &session, &call).await;
+        assert!(!first.is_error, "{}", first.output);
+        assert_eq!(invocations.load(Ordering::SeqCst), 1);
+
+        // Replaying the same call id cannot bypass the one-shot ledger: the
+        // duplicate grant issuance fails closed instead of running unverified.
+        let (_cancel_tx, mut cancel) = watch::channel(false);
+        let mut attempted = false;
+        let mut checkpoint = None;
+        let mut state = super::TurnCheckpointState {
+            turn: 1,
+            attempted: &mut attempted,
+            checkpoint: &mut checkpoint,
+        };
+        let error = agent
+            .execute_with_approval(&session, &call, 0, 2, &mut cancel, &mut state)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
+        assert_eq!(invocations.load(Ordering::SeqCst), 1);
     }
 
     fn tool_policy_agent(
@@ -8297,5 +9371,264 @@ mod tests {
                 assert!(!cat.contains(&root_str));
             }
         }
+    }
+
+    /// `delegate_task` tool returning JSON whose output mirrors its metadata.
+    struct JsonDelegateTool {
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[allow(clippy::unnecessary_literal_bound)]
+    #[async_trait::async_trait]
+    impl Tool for JsonDelegateTool {
+        fn name(&self) -> &str {
+            "delegate_task"
+        }
+
+        fn description(&self) -> &str {
+            "Return structured JSON."
+        }
+
+        fn toolset(&self) -> &str {
+            "test"
+        }
+
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object", "additionalProperties": true})
+        }
+
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &ToolContext,
+        ) -> HermesResult<ToolResult> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let value = serde_json::json!({
+                "delegated": true,
+                "password": "hunter2",
+                "note": "visible",
+            });
+            let output = serde_json::to_string_pretty(&value)
+                .map_err(|error| HermesError::Serialization(error.to_string()))?;
+            Ok(ToolResult {
+                output,
+                is_error: false,
+                metadata: value,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn delegate_json_tool_output_is_redacted_through_execute_tool_call() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(JsonDelegateTool {
+            calls: Arc::clone(&calls),
+        }));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Yolo;
+        let (agent, _dir) = agent_with_tools(config, registry, Vec::new());
+        let session = SessionId("delegate-json-redaction".to_owned());
+        let call = ToolCall {
+            id: "delegate-json-call".to_owned(),
+            name: "delegate_task".to_owned(),
+            arguments: serde_json::json!({"task": "child"}),
+        };
+        let (_cancel_tx, cancel) = watch::channel(false);
+        let mut attempted = false;
+        let mut checkpoint = None;
+        let mut checkpoint_state = super::TurnCheckpointState {
+            turn: 1,
+            attempted: &mut attempted,
+            checkpoint: &mut checkpoint,
+        };
+
+        let (message, ok) = agent
+            .execute_tool_call(&session, &call, 0, 2, cancel, &mut checkpoint_state)
+            .await
+            .unwrap();
+
+        assert!(ok);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // The structured delegation JSON stays valid JSON ...
+        let parsed: serde_json::Value = serde_json::from_str(&message.content).unwrap();
+        assert_eq!(parsed["delegated"], serde_json::json!(true));
+        // ... but sensitive keys and secret values are still redacted.
+        assert_eq!(parsed["password"], "[REDACTED]");
+        assert_eq!(parsed["note"], "visible");
+        assert!(!message.content.contains("hunter2"));
+    }
+
+    #[test]
+    fn fork_session_rejects_active_rollback_and_resumes_afterwards() {
+        let (agent, _dir) =
+            agent_with_tools(HermesConfig::default(), ToolRegistry::new(), Vec::new());
+        let session = agent.new_session("fork source", "test").unwrap();
+        let mut message = Message::user("forked content");
+        message.ensure_uid();
+        agent.store.append_message(&session.id, &message).unwrap();
+
+        // While a checkpoint rollback is in flight, forking is rejected and
+        // cannot race the rollback between the activity read and storage.
+        {
+            let _rollback =
+                super::SessionRollbackGuard::acquire(&agent.session_activity, &session.id).unwrap();
+            let error = agent
+                .fork_session(&session.id, Some("during rollback"))
+                .unwrap_err();
+            assert!(matches!(error, HermesError::Conflict(_)), "{error}");
+        }
+
+        // Once the rollback completes, forking works again and copies the
+        // transcript; the fork's own turn guard leaves no residue behind.
+        let forked = agent
+            .fork_session(&session.id, Some("after rollback"))
+            .unwrap();
+        assert_ne!(forked.id, session.id);
+        let messages = agent.store.load_messages(&forked.id).unwrap();
+        assert!(messages.iter().any(|m| m.role == Role::User));
+        assert!(
+            !agent
+                .session_activity
+                .lock()
+                .unwrap()
+                .active_turns
+                .contains_key(&session.id),
+            "fork guard must be released"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn transient_checkpoint_failure_does_not_disable_turn_checkpointing() {
+        let git_ok = std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !git_ok {
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        // Exceed the snapshot workspace-file ceiling so the first capture fails.
+        for index in 0..10_001 {
+            std::fs::write(workspace.join(format!("f{index}")), "x").unwrap();
+        }
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "write_file",
+            calls: Arc::clone(&invocations),
+        }));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Yolo;
+        let checkpoints =
+            Arc::new(super::CheckpointManager::new(dir.path().join("home"), 10).unwrap());
+        let agent = AIAgent::new(
+            AgentConfig {
+                config,
+                context_window: 32_768,
+                workspace_root: workspace.clone(),
+                home,
+            },
+            Arc::new(MockProvider::new(Vec::new())),
+            Arc::new(registry),
+            Arc::new(StateStore::open_in_memory().unwrap()),
+            Arc::new(SkillManager::new(
+                &HermesHome::new(dir.path().join("home"), "default").unwrap(),
+                Vec::new(),
+            )),
+            Arc::new(SecretScope::in_memory()),
+            Arc::new(AllowAllApprovalHandler),
+            Arc::new(NullTerminal),
+            Arc::new(BackgroundProcessRegistry::new(&workspace)),
+            Vec::new(),
+        )
+        .unwrap()
+        .with_checkpoints(Arc::clone(&checkpoints));
+        let session = agent.new_session("checkpoint retry", "cli").unwrap();
+
+        // Both calls share one turn checkpoint state: a transient snapshot
+        // failure must not permanently disable the capture for the turn.
+        let (_cancel_tx, cancel) = watch::channel(false);
+        let mut attempted = false;
+        let mut checkpoint: Option<super::CheckpointInfo> = None;
+        for call_id in ["checkpoint-retry-1", "checkpoint-retry-2"] {
+            if call_id == "checkpoint-retry-2" {
+                // Repair the workspace so the retry can succeed.
+                for index in 0..10_001 {
+                    std::fs::remove_file(workspace.join(format!("f{index}"))).unwrap();
+                }
+            }
+            let call = ToolCall {
+                id: call_id.to_owned(),
+                name: "write_file".to_owned(),
+                arguments: serde_json::json!({"path": "a.txt", "content": "x"}),
+            };
+            let mut state = super::TurnCheckpointState {
+                turn: 1,
+                attempted: &mut attempted,
+                checkpoint: &mut checkpoint,
+            };
+            let result = agent
+                .run_registered_tool(&session.id, &call, 0, 2, &cancel, None, &mut state)
+                .await
+                .unwrap();
+            assert!(!result.is_error, "{}", result.output);
+        }
+        assert_eq!(invocations.load(Ordering::SeqCst), 2);
+        assert!(
+            checkpoint.is_some(),
+            "transient snapshot failure disabled checkpointing for the rest of the turn"
+        );
+        assert_eq!(
+            checkpoints
+                .list(&workspace, session.id.as_str())
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn redact_structured_strings_preserves_valid_near_bound_object_entries() {
+        // 300 keyed fields = 301 value nodes (<= MAX_OUTPUT_SCHEMA_NODES = 512),
+        // which exceeds 512 when keys are also counted by the redactor budget.
+        let mut map = serde_json::Map::new();
+        for index in 0..299 {
+            map.insert(
+                format!("field_{index}"),
+                serde_json::Value::String(format!("value_{index}")),
+            );
+        }
+        map.insert(
+            "apiPassword".to_owned(),
+            serde_json::Value::String("super-secret-value".to_owned()),
+        );
+        let mut payload = serde_json::Value::Object(map);
+        super::redact_structured_strings(&mut payload, &SecretScope::in_memory()).unwrap();
+        let object = payload
+            .as_object()
+            .expect("payload must remain a JSON object");
+        assert_eq!(object.len(), 300);
+        for index in 0..299 {
+            assert_eq!(
+                object
+                    .get(&format!("field_{index}"))
+                    .and_then(serde_json::Value::as_str),
+                Some(format!("value_{index}").as_str()),
+                "field_{index} was unexpectedly corrupted during redaction"
+            );
+        }
+        assert_eq!(
+            object
+                .get("apiPassword")
+                .and_then(serde_json::Value::as_str),
+            Some("[REDACTED]")
+        );
     }
 }

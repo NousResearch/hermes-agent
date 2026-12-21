@@ -111,7 +111,7 @@ Every `ctx.*` API below is available inside a plugin's `register(ctx)` function.
 | Add slash commands | `ctx.register_command(name, handler, description)` — adds `/name` in CLI and gateway sessions |
 | Dispatch tools from commands | `ctx.dispatch_tool(name, args)` — invokes a registered tool with parent-agent context auto-wired |
 | Add CLI commands | `ctx.register_cli_command(name, help, setup_fn, handler_fn)` — adds `hermes <plugin> <subcommand>` |
-| Inject messages | `ctx.inject_message(content, role="user", session_key=... \| origin=...)` - see [Injecting Messages](#injecting-messages) |
+| Inject messages | `ctx.inject_message(content, role="user", session_key=... \| origin=..., display_kind="hidden")` - see [Injecting Messages](#injecting-messages) |
 | Post and edit a status message | `handle = ctx.post_message(text)`, then `handle.edit(text)` — see [Posting a live message](#posting-a-live-message) |
 | Post a card with no model turn | `ctx.post_card({"text": ..., "directive": ...}, session_key=...)` — see [Posting a card](#posting-a-card) |
 | Ship data files | `Path(__file__).parent / "data" / "file.yaml"` |
@@ -1214,7 +1214,7 @@ ctx.inject_message(
 )
 ```
 
-**Signature:** `ctx.inject_message(content: str, role: str = "user", *, session_key: str | None = None, origin: Mapping[str, Any] | None = None) -> bool`
+**Signature:** `ctx.inject_message(content: str, role: str = "user", *, session_key: str | None = None, origin: Mapping[str, Any] | None = None, display_kind: Literal["hidden"] | None = None) -> bool`
 
 Plugins run in the gateway on every local surface (classic CLI, TUI and Desktop), so an injected message never cancels work in progress:
 
@@ -1242,7 +1242,7 @@ In gateway mode with a key:
 - The route and conversation are pinned while dispatch is pending. Hermes drops the request if topic recovery changes the route or the session rotates before handling starts.
 - The request enters the platform adapter's normal message path. Active sessions use the existing busy-session queue rather than starting a competing turn.
 - Returns `True` when the live gateway accepts the request for asynchronous dispatch. This does not confirm that the agent turn or platform delivery has completed.
-- Returns `False` when both `session_key` and `origin` are given, neither is given and no chat is chosen (above), the permission is not granted, or no live host can accept the request. Unknown or unroutable session keys discovered after asynchronous acceptance are written to the gateway log.
+- Returns `False` when both `session_key` and `origin` are given, neither is given and no chat is chosen (above), `display_kind` is not `None` or `"hidden"`, the permission is not granted, or no live host can accept the request. Unknown or unroutable session keys discovered after asynchronous acceptance are written to the gateway log.
 
 Starting a session with `origin` (gateway mode only):
 
@@ -1253,7 +1253,7 @@ Starting a session with `origin` (gateway mode only):
 - Authorisation is not bypassed: the origin's user must pass the gateway's current allowlists, pairing, or allow-all configuration for that agent, the same check as the `session_key` path. Choose a `user_id` that is authorised, or the request is dropped at dispatch and logged.
 - The same text rules apply: no slash commands, approvals, or prompt resolution. The permission below is read from the plugin's own agent `config.yaml`.
 
-Ink TUI (`hermes --tui`) and the desktop / dashboard chat are a third host. They do not set the classic CLI reference and they do not register on the messaging-gateway injector — those two hosts stay separate so a live gateway cannot clobber the TUI (or the reverse). Pass the session's durable `session_key` (the `ses_…` id), not the ephemeral UI session id. Hermes queues the text on that session's prompt queue: a busy session keeps the message for the next turn, an idle session starts one. A key that is not a live TUI session is left for the messaging gateway when one is running, and is never rerouted to a different chat.
+Ink TUI (`hermes --tui`) and the desktop / dashboard chat are a third host. They do not set the classic CLI reference and they do not register on the messaging-gateway injector — those two hosts stay separate so a live gateway cannot clobber the TUI (or the reverse). Pass the session's durable `session_key` (the `ses_…` id), not the ephemeral UI session id. Hermes queues the text on that session's prompt queue: a busy session keeps the message for the next turn, an idle session starts one. A key that is not a live TUI session is left for the messaging gateway when one is running, and is never rerouted to a different chat. This host cannot keep a prompt hidden, so a `display_kind="hidden"` call for a live TUI session is refused there (see [Hiding a notice from the person](#hiding-a-notice-from-the-person)).
 
 This enables plugins like remote control viewers, messaging bridges, or webhook receivers to feed messages into the conversation from external sources.
 
@@ -1273,6 +1273,26 @@ Only grant gateway injection to plugins you trust. Hermes checks this host API p
 :::note
 This plugin API does not expose a public HTTP endpoint or CLI command for external processes. The plugin must already know the target gateway `session_key`, for example from its own trusted configuration or previously retained session state.
 :::
+
+### Hiding a notice from the person
+
+Pass `display_kind="hidden"` for a machine-to-machine notice written for the agent, not for the person: for example, a plugin telling the agent that background work it watches has stopped.
+
+```python
+ctx.inject_message(
+    "The build you were watching stopped with exit code 1.",
+    session_key="agent:main:telegram:dm:123456789",
+    display_kind="hidden",
+)
+```
+
+- An accepted notice reaches the model and is authorised exactly as it would be without the option. What differs is how it is shown and ended, and the refusals and the pending-slot rule below.
+- Its user row is stored as `hidden`, which Desktop, the Webapp, the TUI and the mobile apps do not paint. While the notice waits in the session's queue, the pending-queue list shows no text for it.
+- The turn is treated as a notification turn: like other internal notifications, it may end without a reply, and an empty reply is not an error.
+- It is presentation, not confidentiality. The text stays in the session's history, but it never names the session: a hidden notice is skipped when Hermes picks a session title.
+- Any value other than `None` or `"hidden"` returns `False` and queues nothing; the gateway log names the plugin and the value, never the text.
+- The classic CLI REPL, a live Ink TUI / dashboard-host session and a Kanban card worker's session cannot keep a row hidden, so they refuse it with `False` (the card case is logged by the gateway) instead of showing the notice.
+- On a gateway path without the session queue, a person's message that arrives while a hidden notice waits takes its place: the notice is dropped rather than merged with the person's text.
 
 ## Plugin code inside the gateway
 

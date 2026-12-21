@@ -825,6 +825,8 @@ slack:
   # Optional handoff target: respond in this channel (top-level) or thread
   # (C123:<thread_ts>) instead of the reacted-to message's thread.
   # reaction_trigger_target: C0123456789
+  # Or start no turn: the thread's next message tells the agent about them.
+  # reaction_triggers: context
 ```
 
 Environment equivalents: `SLACK_REACTION_TRIGGERS` (`true`/`all` or a
@@ -845,6 +847,13 @@ Behavior:
 - With `reaction_triggers: true`, only reactions on the bot's **own**
   messages route (approve/acknowledge flows). With an explicit emoji
   allowlist, the listed emojis route from any message.
+- With `reaction_triggers: context`, a reaction on one of the bot's own
+  messages starts no turn and costs no inference. The next message in that
+  thread carries it as background context, once. This suits people who react
+  with 👍 to mean "read it, nothing to add". A reaction taken back before that
+  message is not shown, a slash command does not use them up, and a gateway
+  restart drops the ones still waiting. To route an emoji that is itself named
+  `context`, write it as a list: `[context]`.
 - The bot's own lifecycle reactions (`:eyes:` etc.) never feed back.
 - Independent of this opt-in, every human reaction fires the
   `reaction:added`/`reaction:removed` [gateway hooks](../features/hooks.md#available-events)

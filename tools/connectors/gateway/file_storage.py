@@ -15,7 +15,7 @@ from agent.memory_provider import ctx_bound
 from agent.outbound_files import UploadFile, UploadScan, scan_outbound_directory, scan_outbound_file
 from tools.connectors.gateway import wire
 from tools.connectors.gateway.client import ConnectorClient
-from tools.connectors.gateway.errors import GatewayUnavailable, ToolGatewayError
+from tools.connectors.gateway.errors import GatewayUnavailable, ToolGatewayError, after_gateway_answer
 from tools.connectors.gateway.file_paths import check_tree_paths
 
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
@@ -61,15 +61,20 @@ def stage(client: ConnectorClient, request: wire.ConnectorFileStageRequest) -> w
     except GatewayUnavailable as exc:
         if exc.status != 404 or request.mode != "file" or len(request.files) != 1:
             raise
-        item = request.files[0]
-        old = client.stage_file(toolkit=request.toolkit, tool=request.tool, filename=item.path,
-                                mimetype=item.mimetype, size=item.size)
-        upload = wire.StageUpload(path=item.path, sha256=item.sha256, uploadUrl=old["upload_url"], headers=old["headers"])
-        return wire.ConnectorFileStageResponse(stageId="legacy", expiresAt=old["expires_at"], uploads=[upload],
-                                               present=[], descriptor=old["descriptor"], manifestSha256=digest)
+        # The stage route answered 404: however the legacy route then fails (even proven silent),
+        # the operation was answered.
+        with after_gateway_answer():
+            item = request.files[0]
+            old = client.stage_file(toolkit=request.toolkit, tool=request.tool, filename=item.path,
+                                    mimetype=item.mimetype, size=item.size)
+            upload = wire.StageUpload(path=item.path, sha256=item.sha256, uploadUrl=old["upload_url"],
+                                      headers=old["headers"])
+            return wire.ConnectorFileStageResponse(stageId="legacy", expiresAt=old["expires_at"], uploads=[upload],
+                                                   present=[], descriptor=old["descriptor"], manifestSha256=digest)
     expected = {item.sha256 for item in request.files}
-    if response.manifest_sha256 != digest or expected != set(response.present) | {u.sha256 for u in response.uploads}:
-        raise ToolGatewayError("Staging manifest does not match.", code="FILE_CHECKSUM_MISMATCH")
+    with after_gateway_answer():  # a check of the staging answer's manifest
+        if response.manifest_sha256 != digest or expected != set(response.present) | {u.sha256 for u in response.uploads}:
+            raise ToolGatewayError("Staging manifest does not match.", code="FILE_CHECKSUM_MISMATCH")
     return response
 
 

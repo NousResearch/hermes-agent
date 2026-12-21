@@ -1655,8 +1655,9 @@ run = subprocess.run(["hermes", "connectors", "call", "gmail", "GMAIL_FETCH_EMAI
                       '{"query": "is:unread", "max_results": 20}'], capture_output=True, text=True)
 if run.returncode:
     sys.exit(run.stderr)  # 3: sign-in broken, 2: refused, 1: try later; the run fails and you get one alert
-new = [m for m in json.loads(run.stdout)["response"].get("messages", []) if m["messageId"] not in seen]
-seen_file.write_text("\n".join(seen | {m["messageId"] for m in new}))
+msg_id = lambda m: str(m.get("messageId") or m.get("id"))  # check the field name in your app's response
+new = [m for m in json.loads(run.stdout)["response"].get("messages", []) if msg_id(m) not in seen]
+seen_file.write_text("\n".join(seen | {msg_id(m) for m in new}))
 print(json.dumps({"wakeAgent": bool(new), "context": {"new_mail": new}}))
 ```
 

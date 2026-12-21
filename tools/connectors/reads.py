@@ -16,7 +16,7 @@ execute_code cell's turn scope, so it always uses that profile's connector ident
 from __future__ import annotations
 
 import json
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
 
 from tools.connectors.gateway import config as gateway_config
 from tools.connectors.gateway.bridge import gateway_auth_code
@@ -130,21 +130,36 @@ def _hosted_read_slug(app: str, tool: str) -> str:
 # ---- MCP servers configured in this profile -------------------------------------------------
 
 def _mcp_read(request: ReadRequest, *, connect: bool, identity: Mapping[str, Any]) -> dict[str, Any]:
-    server = _mcp_status(request.app)
-    if server.get("disabled"):
-        raise_failure(Failure.refused, f"MCP server {request.app!r} is disabled. Enable it: hermes mcp enable {request.app}")
-    if connect and server.get("status") not in ("connected", "lazy"):
-        mcp_manager.discover_mcp_tools(allowed_mcp_names=[request.app])
-        server = _mcp_status(request.app)
-    _raise_if_sign_in_failed(request.app, server)
     name = request.grant_key
+    # The profile's configured servers have a status row; a server an editor added to this session
+    # (ACP) has none, but its registered tools are just as callable, so the registration decides.
+    server = _mcp_status_row(request.app)
+    owner = _mcp_tool_owner(name)
+    if server is None and owner is None:
+        raise_failure(Failure.refused, f"This profile has no MCP server called {request.app!r} (see hermes mcp list).")
+    if server is not None:
+        if server.get("disabled"):
+            raise_failure(Failure.refused,
+                          f"MCP server {request.app!r} is disabled. Enable it: hermes mcp enable {request.app}")
+        if connect and server.get("status") not in ("connected", "lazy"):
+            mcp_manager.discover_mcp_tools(allowed_mcp_names=[request.app])
+            server, owner = _mcp_status_row(request.app) or server, _mcp_tool_owner(name)
+        _raise_if_sign_in_failed(request.app, server)
     # A parked server's tools leave the registry; the normal call path revives them after hooks
     # (tools.calls -> try_revive_parked_tool), so a known parked tool goes to dispatch like any call.
-    if registry.get_entry(name) is None and mcp_manager.lookup_parked_mcp_tool(name) is None:
+    if owner is None:
+        server = server or {}
         if server.get("status") in ("connected", "lazy"):
             raise_failure(Failure.refused, f"MCP server {request.app!r} has no tool called {request.tool!r}.")
         reason = server.get("error") or server.get("status") or "not connected"
         raise_failure(Failure.failed, f"MCP server {request.app!r} is not connected ({reason}).")
+    if owner == "":
+        raise_failure(Failure.refused, f"{name} is not a tool of MCP server {request.app!r} in this session.")
+    if owner != request.app:
+        # Server names that normalize alike (work-mail, work_mail) share one tool name, and the first
+        # to register keeps it: calling it would read the other server, with its credentials.
+        raise_failure(Failure.refused, f"{name} belongs to MCP server {owner!r}, not {request.app!r} (their names "
+                                       f"normalize to the same tool name); rename one of the servers to read it.")
     # The MCP handler decides read-only on the live session, after hooks and the call path's connect
     # (a lazy server's cached hints may be stale either way), and refuses before the server is reached.
     with read_only_call():
@@ -152,9 +167,19 @@ def _mcp_read(request: ReadRequest, *, connect: bool, identity: Mapping[str, Any
     if "error" in value:
         if not value.get(READ_ONLY_REFUSED) and not value.get("needs_reauth"):
             # A lazy server's first connect happens inside the call: its rejection shows in the status row.
-            _raise_if_sign_in_failed(request.app, _mcp_status(request.app), fallback=str(value["error"]))
+            _raise_if_sign_in_failed(request.app, _mcp_status_row(request.app) or {}, fallback=str(value["error"]))
         raise_failure(_mcp_failure_class(value), str(value["error"]))
     return {"response": _mcp_response(value)}
+
+
+def _mcp_tool_owner(name: str) -> Optional[str]:
+    """The MCP server that owns tool ``name`` in this session: its registration's ``mcp-<server>``
+    toolset, else the server a parked copy belongs to. "" when a non-MCP tool holds the name."""
+    entry = registry.get_entry(name)
+    if entry is not None:
+        toolset = getattr(entry, "toolset", "") or ""
+        return toolset[len("mcp-"):] if toolset.startswith("mcp-") else ""
+    return mcp_manager.lookup_parked_mcp_tool(name)
 
 
 def _mcp_failure_class(value: Mapping[str, Any]) -> Failure:
@@ -194,12 +219,9 @@ def _mcp_response(value: dict[str, Any]) -> Any:
     return result
 
 
-def _mcp_status(name: str) -> dict[str, Any]:
-
-    entry = next((row for row in mcp_manager.get_mcp_status() if row.get("name") == name), None)
-    if entry is None:
-        raise_failure(Failure.refused, f"This profile has no MCP server called {name!r} (see hermes mcp list).")
-    return entry
+def _mcp_status_row(name: str) -> Optional[dict[str, Any]]:
+    """The configured server's status row, or None (not configured: unknown, or an editor's server)."""
+    return next((row for row in mcp_manager.get_mcp_status() if row.get("name") == name), None)
 
 
 def _dispatch(name: str, arguments: dict[str, Any], identity: Mapping[str, Any]) -> dict[str, Any]:

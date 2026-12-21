@@ -46,8 +46,9 @@ def test_vendor_download_metadata_round_trips_and_invalid_url_is_discarded():
     assert entry.app_download_url == "https://paint.example/download"
     assert entry.to_dict()["app_download_url"] == "https://paint.example/download"
     # A link needs the human app name it is offered under.
-    assert pc.entry_from_mapping(_entry(app_download_url="https://paint.example/download"),
-                                 "untitled").app_download_url == ""
+    for untitled in ({}, {"title": "  "}):
+        assert pc.entry_from_mapping(_entry(**untitled, app_download_url="https://paint.example/download"),
+                                     "untitled").app_download_url == ""
     for bad in ("http://paint.example/download", "https://paint.example.evil.test@evil.test/path",
                 "https://127.0.0.1/download", "https://paint.example/has space"):
         invalid = pc.entry_from_mapping(_entry(title="Paint Studio", app_download_url=bad), "untrusted")
@@ -58,7 +59,9 @@ def test_vendor_download_metadata_round_trips_and_invalid_url_is_discarded():
     ("https://www.nvidia.com/en-us/software/nvidia-app/", True),
     ("https://godotengine.org/download/macos/", True),
     ("https://xn--nvda-qoa.com/", True),
-    ("https://127.0.0.1/", False),
+    ("http://vendor.example/", False), ("https://user@vendor.example/", False),
+    ("https://user:secret@vendor.example/", False), ("https://vendor.example:443/", False),
+    ("https://vendor.example/#get", False), ("https://127.0.0.1/", False),
     # WHATWG parsers (Electron, every browser) read these as 127.0.0.1 / 10.0.0.1.
     ("https://127.1/", False), ("https://0x7f.0.0.1/", False), ("https://0177.0.0.1/", False),
     ("https://10.1/x", False), ("https://vendor.123/", False),
@@ -287,13 +290,16 @@ def test_curated_fields_the_published_doc_lacks_come_from_the_checkout(tmp_path,
     comes from the checkout; a doc that carries it (even false) decides, and a different pin never merges."""
     live = [_entry("same"), {**_entry("says-no"), "onboarding": False}, _entry("repinned", sha="b" * 40)]
     _fresh_cache(tmp_path, monkeypatch, {"generated_at": "2026-09-22T10:00:00Z", "entries": live, "removed": []})
-    tree = [pc.entry_from_mapping({**_entry(n), "onboarding": True, "title": "T"}, n) for n in ("same", "says-no", "repinned")]
+    link = "https://paint.example/download"
+    tree = [pc.entry_from_mapping({**_entry(n), "onboarding": True, "title": "T", "app_download_url": link}, n)
+            for n in ("same", "says-no", "repinned")]
     monkeypatch.setattr(pc, "load_catalog", lambda catalog_dir=None: tree)
     monkeypatch.setattr(pc, "in_tree_catalog_time", lambda: 0.0)  # checkout older than the doc
     by_name = {e.name: e for e in pc.load_catalog_live()}
-    assert (by_name["same"].onboarding, by_name["same"].title) == (True, "T")
+    assert (by_name["same"].onboarding, by_name["same"].title, by_name["same"].app_download_url) == (True, "T", link)
     assert by_name["says-no"].onboarding is False and by_name["says-no"].title == "T"
     assert by_name["repinned"].onboarding is False and by_name["repinned"].sha == "b" * 40
+    assert by_name["repinned"].app_download_url == ""
 
 
 def test_in_tree_catalog_time_does_not_lazy_fetch_on_treeless_clones(tmp_path, monkeypatch):

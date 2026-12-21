@@ -317,8 +317,8 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
         platforms=_str_list(data.get("platforms")),
         title=str(data.get("title") or "").strip(), onboarding=data.get("onboarding") is True, default=default,
         app_download_url=(str(data.get("app_download_url") or "").strip()
-                          if data.get("title") and is_safe_app_download_url(str(data.get("app_download_url") or ""))
-                          else ""),
+                          if str(data.get("title") or "").strip()
+                          and is_safe_app_download_url(str(data.get("app_download_url") or "")) else ""),
         known_issues=_str_list(data.get("known_issues")),
         reviewed_scan_findings=_reviewed_scan_findings(data.get("reviewed_scan_findings"), label),
         capabilities=CatalogCapabilities(

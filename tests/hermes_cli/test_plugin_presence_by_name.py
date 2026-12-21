@@ -44,15 +44,13 @@ def catalog(monkeypatch):
     ]
     monkeypatch.setattr(pc, "load_catalog_live", lambda: entries)
     monkeypatch.setattr(presence_mod, "_manifests", {})
-    # The three local entries prove parallel fetch; the other-OS entry fails immediately.
+    # Every fetch waits for the other two: a serial reader would break the barrier and read nothing.
     barrier = threading.Barrier(3, timeout=5)
     manifests = {"app": NEEDS_APP, "dashed": {"name": "dashed"}}
 
     def get(url, **kwargs):
-        repo = url.split("/")[4]
-        if repo == "elsewhere":
-            raise httpx.ConnectError("unreachable")
         barrier.wait()
+        repo = url.split("/")[4]
         if repo not in manifests:
             raise httpx.ConnectError("unreachable")
         return SimpleNamespace(status_code=200, content=json.dumps(manifests[repo]).encode())

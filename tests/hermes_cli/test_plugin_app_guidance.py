@@ -319,6 +319,23 @@ def test_pin_without_plugin_json_has_no_requirements_but_a_failed_read_stays_unc
     assert rows["offline"]["reason"] == "uncertain"
 
 
+def test_a_manifest_that_is_no_object_or_not_on_github_stays_uncertain(monkeypatch):
+    """Neither proves that nothing is required, and an unreadable answer is asked for again."""
+    import httpx
+
+    from hermes_cli import plugin_catalog as catalog
+
+    entries = [_catalog_entry("listed"), _catalog_entry("elsewhere", repo="https://gitlab.com/fx/elsewhere")]
+    reads = []
+    monkeypatch.setattr(catalog, "load_catalog_live", lambda: entries)
+    monkeypatch.setattr(presence, "_manifests", {})
+    monkeypatch.setattr(httpx, "get", lambda url, **_kw: reads.append(url) or SimpleNamespace(status_code=200, content=b"[]"))
+    for _ in range(2):
+        rows = presence.presence_for(["listed", "elsewhere"])
+        assert [row["reason"] for row in rows] == ["uncertain", "uncertain"]
+    assert len(reads) == 2
+
+
 def test_lone_app_requirement_keeps_the_catalog_title(monkeypatch):
     """pay-cli: hard-gated, titled "Pay CLI", no vendor link; the name needs no reviewed link."""
     from hermes_cli import plugin_catalog as catalog
@@ -384,6 +401,18 @@ def test_install_refusal_names_the_blocker_the_presence_card_named(monkeypatch, 
     assert presence.BLOCKER_RANK["missing_app"] < presence.BLOCKER_RANK["version_too_old"]
 
 
+def test_a_link_needs_the_pin_to_declare_one_app_optional_ones_included(monkeypatch):
+    """Beside a second app, even one the plugin can run without, neither the title nor the link is given."""
+    from hermes_cli import plugin_catalog as catalog
+
+    needed = NEEDS_APP["extensions"]["com.nousresearch.hermes"]["servers"]["paint"]
+    monkeypatch.setattr(catalog, "load_catalog_live", lambda: [_reviewed_entry()])
+    monkeypatch.setattr(presence, "_pinned_manifest", lambda *_: {"extensions": {"com.nousresearch.hermes": {
+        "servers": {"paint": needed, "print": {"app": needed["app"]}}}}})
+    row, = presence.presence_for(["nvidia-app"])
+    assert (row["reason"], row["app_title"], row["download_url"]) == ("missing_app", "nvidia-app", None)
+
+
 def _two_servers(monkeypatch, verdicts):
     from hermes_cli import agent_plugins
 
@@ -399,6 +428,13 @@ def test_a_server_that_could_not_be_judged_does_not_hide_a_missing_app(monkeypat
     _two_servers(monkeypatch, {"probe-failed": presence.UNKNOWN,
                                "paint": presence.Presence("missing_app", "needs paint", "missing_app")})
     assert presence.presence(_entry()).reason == "missing_app"
+
+
+def test_a_server_that_could_not_be_judged_does_not_hide_an_app_to_start(monkeypatch):
+    _two_servers(monkeypatch, {"probe-failed": presence.UNKNOWN,
+                               "paint": presence.Presence("app_not_running", "paint is not running", "app_not_running")})
+    found = presence.presence(_entry())
+    assert (found.state, found.sentence) == ("app_not_running", "paint is not running")
 
 
 def test_an_unreadable_required_version_still_outranks_a_missing_app(monkeypatch):
@@ -422,6 +458,38 @@ def test_named_presence_reads_the_live_catalog_once_per_request(monkeypatch):
     assert [row["name"] for row in rows] == ["nvidia-app", "nvidia-broadcast", "plain"]
     assert [row["download_url"] for row in rows] == [VENDOR_URL, VENDOR_URL, None]
     assert len(loads) == 1
+
+
+def test_onboarding_rows_carry_the_guidance_and_read_the_live_catalog_once(monkeypatch):
+    from hermes_cli import plugin_catalog as catalog
+
+    entries = [_reviewed_entry(name, tier="verified", onboarding=True) for name in ("nvidia-app", "nvidia-broadcast")]
+    loads = []
+    monkeypatch.setattr(catalog, "load_catalog_live", lambda: loads.append(1) or entries)
+    monkeypatch.setattr(presence, "_pinned_manifest", lambda *_: NEEDS_APP)
+    rows = presence.onboarding_entries()
+    assert [(row["app_state"], row["reason"], row["app_title"], row["download_url"]) for row in rows] == [
+        ("missing_app", "missing_app", "NVIDIA App", VENDOR_URL)] * 2
+    assert len(loads) == 1
+
+
+@pytest.mark.parametrize("fault", ["discovery", "liveness"])
+def test_a_failing_app_probe_makes_its_row_uncertain_and_leaves_the_others(monkeypatch, fault):
+    from hermes_cli import plugin_catalog as catalog
+    from hermes_platform.resolver import availability as availability_mod
+
+    def boom(*_args, **_kw):
+        raise OSError("registry unreadable")
+
+    if fault == "discovery":
+        monkeypatch.setattr(availability_mod, "availability", boom)
+    else:
+        monkeypatch.setattr(presence, "_server_presence", boom)
+    monkeypatch.setattr(catalog, "load_catalog_live", lambda: [_reviewed_entry(), _catalog_entry("plain")])
+    monkeypatch.setattr(presence, "_pinned_manifest", lambda repo, *_: None if repo.endswith("plain") else NEEDS_APP)
+    rows = presence.presence_for(["nvidia-app", "plain"])
+    assert [(row["name"], row["reason"], row["state"]) for row in rows] == [
+        ("nvidia-app", "uncertain", "unknown"), ("plain", "uncertain", "unknown")]
 
 
 def test_unreadable_installed_version_is_typed_non_looping_refusal(monkeypatch, tmp_path):

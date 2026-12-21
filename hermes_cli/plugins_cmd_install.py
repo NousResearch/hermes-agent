@@ -394,7 +394,10 @@ def _refuse_unavailable_portable_plugin(plugin_name: str, tree: Path, app_title:
     from tools.mcp.errors import availability_problem, describe
 
     try:
-        package = load_agent_plugin(tree, tree.parent / ".hermes-install-data")
+        # Loading creates the servers' data folders. This is only a check, and *tree* may be the installed
+        # one, so they go to a folder of its own and not next to the plugins.
+        with tempfile.TemporaryDirectory(prefix="hermes-app-check-") as data_root:
+            package = load_agent_plugin(tree, Path(data_root))
     except ValueError as exc:
         raise _pc().PluginOperationError(f"Plugin '{plugin_name}' is unavailable: {exc}.",
                                          failure_class="manifest_invalid") from exc

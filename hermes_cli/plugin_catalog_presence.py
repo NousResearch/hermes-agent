@@ -45,10 +45,10 @@ NO_REQUIREMENTS = Presence("unknown", reason="no_requirements")
 # The one blocker an all-of plugin names, shared with the install refusal so the presence row and the
 # refusal agree. Structural blockers first (installing an app cannot repair them), then an app
 # whose installed version cannot be read (both surfaces refuse on it), then the concrete app blockers
-# the installer names. A server that merely could not be judged comes after those: it must not hide
-# an actionable blocker behind "could not confirm" while the install is refused for that blocker.
+# the installer names, then an app that only has to be started. A server that merely could not be
+# judged comes after those: it must not hide what the user can act on behind "could not confirm".
 BLOCKER_RANK = {"unsupported_os": 0, "unsupported_gpu": 1, "unreadable_version": 2, "missing_app": 3,
-                "version_too_old": 4, "uncertain": 5, "app_not_running": 6, "available": 7}
+                "version_too_old": 4, "app_not_running": 5, "uncertain": 6, "available": 7}
 
 
 def blocker_rank(reason: str, required_version: str | None = None, found_version: str | None = None) -> int:
@@ -83,8 +83,7 @@ def _reviewed_app(entry: Any, actual_declaration: Any = None, *, catalog: list |
         from hermes_cli.agent_plugins import _server_declarations
         servers = (manifest or {}).get("extensions", {}).get("com.nousresearch.hermes", {}).get("servers", {})
         declarations = _server_declarations(manifest, {name: {} for name in servers}) if manifest and isinstance(servers, dict) else {}
-        app_servers = [name for name, candidate in declarations.items()
-                       if candidate.declaration.requires_app and candidate.declaration.app is not None]
+        app_servers = [name for name, candidate in declarations.items() if candidate.declaration.app is not None]
         if len(app_servers) != 1:
             return None
         declared = declarations[app_servers[0]].declaration

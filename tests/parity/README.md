@@ -9,7 +9,7 @@ Each fixture is a UTF-8 JSON object under `tests/parity/` consumed directly by a
 
 `storage_wal_quarantine_contract.json` also carries an integer `version` field, currently `1`.
 
-The 42 checked-in fixture families contain 1617 cases; `gateway_prompt_submit_contract.json` and `gateway_ws_rpc_contract.json` use structured contract fields rather than a `cases` array:
+The 43 checked-in fixture families contain 1673 cases; `gateway_prompt_submit_contract.json` and `gateway_ws_rpc_contract.json` use structured contract fields rather than a `cases` array:
 
 | Fixture | Golden test | Covered contract |
 |---|---|---|
@@ -31,6 +31,7 @@ The 42 checked-in fixture families contain 1617 cases; `gateway_prompt_submit_co
 | `i18n_panel_localization_contract.json` | `crates/hermes-tui/tests/parity_golden_i18n_panels.rs` | Optional `load_with_tui_overlay` panel and modal chrome localization, `zh-hant` script-subtag normalization, profile overlay precedence, missing-key fallback, and ANSI/OSC/bidi/control stripping. |
 | `i18n_runtime_hints_contract.json` | `crates/hermes-tui/tests/parity_golden_i18n_hints.rs` | Optional catalog keybinding-hint translation, missing-key fallback, and single-line control and bidirectional-text stripping. |
 | `mask_response_size_phrases.json` | `crates/hermes-providers/tests/parity_golden.rs` | Exact response-only size-phrase masking boundaries. |
+| `mcp_oauth_contract.json` | `crates/hermes-tools/tests/parity_golden_mcp_oauth.rs` | Deterministic MCP OAuth RFC 8252 loopback redirect validation, pinned loopback resolution, start preflight checks, OAuthAttempt poll normalization, and callback receiver HTTP classification across 56 cases. |
 | `media_endpoint_contract.json` | `crates/hermes-media/tests/parity_golden_media_endpoint.rs` | Fail-closed media endpoint scheme, loopback, credential, and private-literal URL validation without DNS, plus fixed audio container magic-byte sniffing. |
 | `outbound_safety_contract.json` | `crates/hermes-security/tests/parity_golden_outbound_safety.rs` | Fail-closed outbound path validation for broad roots, home credential locations, Hermes stores, invalid device forms, and benign absolute files. |
 | `platform_media_markers_contract.json` | `crates/hermes-platforms/tests/parity_golden_media_markers.rs` | Fail-closed MEDIA marker extraction with exact text stripping, first-seen deduplication, and policy filtering for remote, local, credential, traversal, and Hermes-store targets. |

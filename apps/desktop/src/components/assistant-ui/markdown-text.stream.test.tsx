@@ -13,7 +13,7 @@ vi.mock('@/lib/markdown-preprocess', async importActual => {
 })
 
 // One remark transform per Block parse: the cost a re-rendered Block pays.
-const { blockParses } = vi.hoisted(() => ({ blockParses: { count: 0 } }))
+const { blockParses } = vi.hoisted(() => ({ blockParses: { count: 0, largest: 0 } }))
 
 vi.mock('@/lib/remark-soft-breaks', async importActual => {
   const actual = await importActual<typeof RemarkSoftBreaks>()
@@ -23,7 +23,8 @@ vi.mock('@/lib/remark-soft-breaks', async importActual => {
     remarkSoftBreaks: () => {
       const transform = actual.remarkSoftBreaks()
 
-      return (tree: Parameters<typeof transform>[0]) => {
+      return (tree: Parameters<typeof transform>[0], file: { value: string }) => {
+        blockParses.largest = Math.max(blockParses.largest, file.value.length)
         blockParses.count += 1
         transform(tree)
       }
@@ -264,4 +265,54 @@ describe('MarkdownTextContent streaming render path', () => {
       expect(container.querySelector('[data-slot="aui_artifact-card"]')).toBeNull()
     }
   )
+
+  it.each([
+    ['ordered list', '', '4. **Done** ', 'ol', 'li'],
+    ['list', '', '- **Done** ', 'ul', 'li'],
+    ['table', '| Task | Status |\n| :--- | ---: |\n', '| **Done** | ', 'table', 'tbody tr']
+  ])('keeps completed %s rows out of the parser on append and settlement', async (kind, header, marker, box, row) => {
+    const before = header + (marker + 'result '.repeat(40) + '\n').repeat(120) + marker + 'pen'
+    const { container, rerender } = render(<MarkdownTextContent isRunning text={before} />)
+    await settled(container, 'pen')
+    const first = container.querySelector(row)
+    expect(first?.textContent).toContain('Done')
+    blockParses.largest = 0
+
+    const text = before + 'ding'
+    rerender(<MarkdownTextContent isRunning text={text} />)
+    await settled(container, 'pending')
+    expect(container.querySelectorAll(box)).toHaveLength(1)
+    expect(container.querySelectorAll(row)).toHaveLength(121)
+    expect(container.querySelector(row)).toBe(first)
+    expect(container.querySelectorAll('[data-streamdown="strong"]')).toHaveLength(121)
+
+    if (kind === 'ordered list') {
+      expect(container.querySelector('ol')?.start).toBe(4)
+    }
+
+    if (kind === 'table') {
+      expect(container.querySelectorAll('thead th')).toHaveLength(2)
+      expect(container.querySelector('tbody tr:last-child td:last-child')?.textContent).toBe('pending')
+    }
+
+    expect(blockParses.largest).toBeLessThan(before.length / 2)
+
+    blockParses.count = 0
+    rerender(<MarkdownTextContent isRunning={false} text={text} />)
+    await waitFor(() => expect(container.querySelector('[data-status="complete"]')).not.toBeNull())
+    expect(blockParses.count).toBe(0)
+    expect(container.querySelector(row)).toBe(first)
+  })
+
+  it('restores whole-list numbering when an append breaks a long sequence', async () => {
+    const items = Array.from({ length: 100 }, (_, i) => (i + 1) + '. ' + 'result '.repeat(15)).join('\n')
+    const { container, rerender } = render(<MarkdownTextContent isRunning text={items} />)
+    await waitFor(() => expect(container.querySelectorAll('ol > li')).toHaveLength(100))
+
+    rerender(<MarkdownTextContent isRunning text={items + '\n150. last'} />)
+    await settled(container, 'last')
+    expect(container.querySelectorAll('ol')).toHaveLength(1)
+    expect(container.querySelector('li:last-child')?.getAttribute('value')).toBe('150')
+    expect(container.querySelector('li:first-child')?.getAttribute('value')).toBe('1')
+  })
 })

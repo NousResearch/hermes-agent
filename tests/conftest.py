@@ -282,6 +282,7 @@ from tests._fixtures.live_system_guard import (
 from tests._fixtures.fake_clock import fake_clock  # fixture registers here
 from tests._fixtures.fake_llm import _module_fake_llm, fake_llm  # fixture registers here
 from tests._fixtures.hermes_home import hermes_home  # fixture registers here
+from tests._fixtures.llama_stub import llama_stub, llama_stub_factory  # fixtures register here
 from tests._fixtures.model_peer import model_peer  # fixture registers here
 from tests._fixtures.platform_gating import _platforms_gate_reason, _reject_contradictory_platform_marks
 from tests._fixtures.pooled_hooks import (

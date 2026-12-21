@@ -651,6 +651,7 @@ async def deliver_response(adapter, event, session_key, response):
     """Send a turn's reply; whether it was delivered (``_process_message_background``'s verdict:
     nothing to send, or at least one send that succeeded)."""
     from gateway.platforms.base import _thread_metadata_for_event, _mark_notify_metadata
+    from gateway.platforms.base_auto_tts import speak_reply
     from gateway.profile_scope_prefetch import prefetched_delivery_scopes
     text, ttl = adapter._unwrap_ephemeral(response)
     if not text:
@@ -662,7 +663,10 @@ async def deliver_response(adapter, event, session_key, response):
     async with prefetched_delivery_scopes(adapter, event), AsyncExitStack() as cleanup:
         extracted = await adapter._extract_response_content(text, event, session_key, is_ephemeral_response=ttl > 0, cleanup=cleanup)
         metadata = _mark_notify_metadata(_thread_metadata_for_event(event))
-        if extracted.text_content and not voice_only:
+        # The event carries its turn's run generation (``_hand_over_turn_marker``).
+        spoken = await speak_reply(adapter, event, session_key, event, extracted.text_content,
+                                   extracted.media_files, metadata, results.append)
+        if extracted.text_content and not voice_only and not spoken.caption_delivered:
             await adapter._send_final_text(event, session_key, extracted.text_content,
                                            metadata, ttl > 0, ttl, results.append)
         await adapter._deliver_attachments(event, extracted, metadata, anything_sent=bool(results) or voice_only,

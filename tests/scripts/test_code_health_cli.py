@@ -438,6 +438,43 @@ def test_ci_only_guards_run_in_scripts_check(tmp_path, job, files):
     assert proc.returncode == 1 and f"FAILED: {job}" in proc.stdout, proc.stdout + proc.stderr
 
 
+# --- the changed scope: changed files are judged, a guard's own edit re-judges the tree -------
+
+
+def test_changed_scope_judges_changed_files_and_reruns_a_guard_whose_code_changed(tmp_path):
+    repo = _engine_repo(tmp_path)
+    _commit(repo, {"agent/old.py": "import os\nos.kill(1, 0)\n"})  # debt the diff never touches
+    _write(repo, {"agent/new.py": "import os\nos.kill(1, 0)\nSAME = os is 1  # ruff F632\n"})
+    only = ("--changed", "--only", "footguns,ruff", "--base", "HEAD")
+    proc = _check(repo, *only)
+    assert proc.returncode == 1 and "FAILED: footguns, ruff" in proc.stdout, proc.stdout + proc.stderr
+    assert "agent/new.py" in proc.stdout and "agent/old.py" not in proc.stdout, proc.stdout
+
+    _write(repo, {"agent/new.py": None})
+    proc = _check(repo, *only)
+    assert proc.returncode == 0 and "2 skipped" in proc.stdout, proc.stdout + proc.stderr
+
+    # A staged file is judged even though `git diff BASE HEAD` (the guard's own diff) is empty.
+    _write(repo, {"pkg/notes.md": "write to " + "/tm" + "p/scratch\n"})
+    _git(repo, "add", "pkg/notes.md")
+    proc = _check(repo, "--staged", "--changed", "--only", "no-tmp", "--base", "HEAD")
+    assert proc.returncode == 1 and "pkg/notes.md" in proc.stdout, proc.stdout + proc.stderr
+    _git(repo, "rm", "-q", "--cached", "pkg/notes.md")
+
+    footguns = repo / "scripts/check-windows-footguns.py"
+    footguns.write_text(footguns.read_text(encoding="utf-8-sig") + "# edited\n", encoding="utf-8")
+    proc = _check(repo, *only)
+    assert proc.returncode == 1 and "agent/old.py" in proc.stdout, proc.stdout + proc.stderr
+
+    # A renamed-away scan root (batch_runner.py) is only caught by the whole-tree run.
+    from scripts.code_health import scope
+    moved = scope.full_guard_triggers(["batch_runner.py", "batch_runner_v2.py"], ["batch_runner_v2.py"],
+                                      ["batch_runner_v2.py"])
+    assert moved["config-readers"] and moved["config-writers"], moved
+    edited = scope.full_guard_triggers(["agent/new.py"], ["agent/new.py"], ["agent/new.py"])
+    assert not edited["config-readers"] and not edited["config-writers"], edited
+
+
 # --- F21: profile regex rules see executable code, not prose -----------------------------------
 
 

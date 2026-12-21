@@ -21,6 +21,7 @@ use hermes_core::paths::ensure_private_dir;
 use hermes_security::outbound_safety::{OutboundSafetyPolicy, OutboundUploadScanner};
 use hermes_security::path::PathPolicy;
 use hermes_security::redact::Redactor;
+use serde::de::{DeserializeSeed, Deserializer, Error as DeError, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -43,6 +44,10 @@ const REDACTED_ENV_VALUE: &str = "${REDACTED_SECRET}";
 /// Maximum nesting depth for TOML inline tables and arrays. Deeper input fails
 /// closed instead of risking unbounded recursion on hostile configuration.
 const MAX_TOML_INLINE_DEPTH: usize = 32;
+/// Maximum nesting depth accepted while parsing JSON/YAML MCP configuration.
+const MAX_MCP_PARSE_DEPTH: usize = 64;
+/// Maximum number of nodes accepted while parsing JSON/YAML MCP configuration.
+const MAX_MCP_PARSE_NODES: usize = 65_536;
 /// Collision-checked sentinel opener used while protecting `${VAR}`
 /// placeholders. Generated tokens contain spaces after the opener so a token
 /// can never match the contiguous non-whitespace secret assignment value
@@ -790,12 +795,16 @@ fn prepare_item(
     } else {
         (source_text.clone(), 0)
     };
-    let (protected, placeholders) = if kind == ImportArtifactKind::McpConfig {
+    let (protected, nonce, originals) = if kind == ImportArtifactKind::McpConfig {
         protect_env_placeholders(&working)
     } else {
-        (working.clone(), Vec::new())
+        (working.clone(), 0, Vec::new())
     };
-    working = restore_env_placeholders(Redactor::redact_text(&protected, secrets), &placeholders);
+    working = restore_env_placeholders(
+        &Redactor::redact_text(&protected, secrets),
+        nonce,
+        &originals,
+    );
 
     let post_scan_text = scan_safe_text(kind, &working);
     let post_scan_failed = scanner.scan_bytes(post_scan_text.as_bytes()).is_err();
@@ -1477,10 +1486,11 @@ fn is_env_placeholder(value: &str) -> bool {
         .is_some_and(is_posix_env_name)
 }
 
-/// Detect URL userinfo with at least one non-empty credential side.
+/// Detect URL userinfo carrying any credential material.
 ///
-/// Both a blank username immediately before the colon and a blank password
-/// immediately after it leak the other half of a credential.
+/// Both colon-separated sides (`user:pass`, `:pass`, `user:`) and passwordless
+/// bearer tokens (`token@host`) leak credentials. Empty parts and `${VAR}`
+/// placeholders are the only accepted userinfo components.
 fn contains_url_userinfo(value: &str) -> bool {
     let mut rest = value;
     while let Some(index) = rest.find("://") {
@@ -1491,7 +1501,12 @@ fn contains_url_userinfo(value: &str) -> bool {
         let authority = &after_scheme[..authority_end];
         if let Some(at) = authority.rfind('@') {
             let userinfo = &authority[..at];
-            if userinfo.len() > 1 && userinfo.contains(':') {
+            if !userinfo.is_empty()
+                && !userinfo
+                    .split(':')
+                    .filter(|part| !part.is_empty())
+                    .all(is_env_placeholder)
+            {
                 return true;
             }
         }
@@ -1508,9 +1523,9 @@ fn scan_safe_text(kind: ImportArtifactKind, text: &str) -> String {
     }
 }
 
-fn protect_env_placeholders(text: &str) -> (String, Vec<(String, String)>) {
+fn protect_env_placeholders(text: &str) -> (String, u64, Vec<String>) {
     let mut output = String::with_capacity(text.len());
-    let mut replacements = Vec::new();
+    let mut originals = Vec::new();
     let nonce = placeholder_nonce(text);
     let mut rest = text;
 
@@ -1530,13 +1545,13 @@ fn protect_env_placeholders(text: &str) -> (String, Vec<(String, String)>) {
         }
 
         let end_index = start + 2 + end + 1;
-        let token = placeholder_token(nonce, replacements.len());
+        let token = placeholder_token(nonce, originals.len());
         output.push_str(&token);
-        replacements.push((token, rest[start..end_index].to_owned()));
+        originals.push(rest[start..end_index].to_owned());
         rest = &rest[end_index..];
     }
     output.push_str(rest);
-    (output, replacements)
+    (output, nonce, originals)
 }
 
 fn placeholder_nonce(text: &str) -> u64 {
@@ -1550,11 +1565,42 @@ fn placeholder_nonce(text: &str) -> u64 {
     }
 }
 
-fn restore_env_placeholders(mut text: String, replacements: &[(String, String)]) -> String {
-    for (token, original) in replacements {
-        text = text.replace(token.as_str(), original.as_str());
+fn restore_env_placeholders(text: &str, nonce: u64, originals: &[String]) -> String {
+    if originals.is_empty() {
+        return text.to_owned();
     }
-    text
+    let prefix = format!("{ENV_PLACEHOLDER_PREFIX} {nonce} ");
+    let mut output = String::with_capacity(text.len());
+    let mut cursor = 0_usize;
+
+    while let Some(offset) = text[cursor..].find(&prefix) {
+        let hit = cursor + offset;
+        output.push_str(&text[cursor..hit]);
+        let index_start = hit + prefix.len();
+        let mut index_end = index_start;
+        while text
+            .as_bytes()
+            .get(index_end)
+            .is_some_and(u8::is_ascii_digit)
+        {
+            index_end += 1;
+        }
+        if index_end > index_start
+            && text[index_end..].starts_with(" >")
+            && let Some(original) = text[index_start..index_end]
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| originals.get(index))
+        {
+            output.push_str(original);
+            cursor = index_end + 2;
+        } else {
+            output.push_str(&prefix);
+            cursor = index_start;
+        }
+    }
+    output.push_str(&text[cursor..]);
+    output
 }
 
 fn placeholder_token(nonce: u64, index: usize) -> String {
@@ -1621,14 +1667,757 @@ fn scrub_json_env_values(value: &mut Value) -> usize {
     }
 }
 
+/// Byte offsets of one logical line inside a YAML document.
+#[derive(Clone, Copy)]
+struct LineSpan {
+    /// First byte of the line content.
+    start: usize,
+    /// One past the last byte of the line content, before the break.
+    end: usize,
+}
+
+/// Zero-allocation iterator over the logical lines of a string.
+struct LineSpans<'a> {
+    input: &'a str,
+    cursor: usize,
+}
+
+impl Iterator for LineSpans<'_> {
+    type Item = LineSpan;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.cursor >= self.input.len() {
+            return None;
+        }
+        let start = self.cursor;
+        for (offset, character) in self.input[start..].char_indices() {
+            if is_line_break(character) {
+                let end = start + offset;
+                let mut next = end + character.len_utf8();
+                if character == '\r' && self.input[next..].starts_with('\n') {
+                    next += 1;
+                }
+                self.cursor = next;
+                return Some(LineSpan { start, end });
+            }
+        }
+        let end = self.input.len();
+        self.cursor = end;
+        Some(LineSpan { start, end })
+    }
+}
+
+/// Returns an iterator over logical line spans in `input`.
+const fn line_spans(input: &str) -> LineSpans<'_> {
+    LineSpans { input, cursor: 0 }
+}
+
+/// Reports whether a character ends a line for YAML scanning purposes.
+const fn is_line_break(character: char) -> bool {
+    matches!(
+        character,
+        '\n' | '\r'
+            | '\u{000B}'
+            | '\u{000C}'
+            | '\u{001C}'
+            | '\u{001D}'
+            | '\u{001E}'
+            | '\u{0085}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
+}
+
+/// Active block-scalar tracking for the pre-parse alias scanner.
+struct BlockScalar {
+    /// Indentation of the line that opened the block scalar.
+    header_indent: usize,
+    /// Content indentation once discovered, or the explicit indicator value.
+    content_indent: Option<usize>,
+}
+
+/// Parsed details of a valid YAML block-scalar header.
+struct BlockScalarHeader {
+    /// Explicit indentation digit (`1`..=`9`), when supplied.
+    explicit_indent: Option<usize>,
+}
+
+/// Parses the remainder of a line after a `|` or `>` block-scalar marker.
+///
+/// A valid header consists of an optional chomping indicator (`+` or `-`) and
+/// an optional explicit indentation digit (`1`..=`9`) in either order,
+/// followed only by spaces/tabs and an optional `# comment`.
+fn block_scalar_header(rest: &[u8]) -> Option<BlockScalarHeader> {
+    let mut chomping = false;
+    let mut explicit_indent = None;
+    let mut index = 0;
+    while let Some(&byte) = rest.get(index) {
+        match byte {
+            b'+' | b'-' if !chomping => {
+                chomping = true;
+                index += 1;
+            }
+            b'1'..=b'9' if explicit_indent.is_none() => {
+                explicit_indent = Some(usize::from(byte - b'0'));
+                index += 1;
+            }
+            _ => break,
+        }
+    }
+    while rest
+        .get(index)
+        .is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
+    {
+        index += 1;
+    }
+    match rest.get(index) {
+        None | Some(b'#') => Some(BlockScalarHeader { explicit_indent }),
+        Some(_) => None,
+    }
+}
+
+/// Computes the effective indentation of a YAML node header line.
+///
+/// Compact sequence mappings such as `  - description: |` indent the mapping
+/// key at column 4, not at the column of the `-` indicator (2). Each leading
+/// `-` indicator followed by spaces, a tab, or end of line advances the
+/// effective indentation to the column where the following node begins.
+fn effective_header_indent(line: &str) -> usize {
+    let bytes = line.as_bytes();
+    let mut index = bytes.iter().take_while(|&&byte| byte == b' ').count();
+    while bytes.get(index) == Some(&b'-') {
+        let next = index + 1;
+        match bytes.get(next) {
+            None => {
+                index = next;
+                break;
+            }
+            Some(b' ' | b'\t') => {
+                let mut after = next;
+                while matches!(bytes.get(after), Some(b' ' | b'\t')) {
+                    after += 1;
+                }
+                index = after;
+            }
+            Some(_) => break,
+        }
+    }
+    index
+}
+
+/// Reports whether a `:` followed by `next` is a YAML mapping delimiter.
+fn is_mapping_colon(next: Option<&u8>) -> bool {
+    next.is_none_or(|byte| {
+        matches!(
+            *byte,
+            b' ' | b'\t' | b'\r' | b'\n' | b',' | b'[' | b']' | b'{' | b'}'
+        )
+    })
+}
+
+/// Reports whether `bytes[index]` is a whitespace-delimited block sequence
+/// indicator (`-`).
+fn is_block_sequence_indicator(bytes: &[u8], index: usize) -> bool {
+    let preceded_by_ws = index == 0
+        || bytes
+            .get(index - 1)
+            .is_some_and(|byte| matches!(*byte, b' ' | b'\t'));
+    let followed_by_ws = bytes
+        .get(index + 1)
+        .is_none_or(|byte| matches!(*byte, b' ' | b'\t'));
+    preceded_by_ws && followed_by_ws
+}
+
+/// Rejects an anchor or alias beginning at `bytes[index]`.
+fn reject_anchor_or_alias(bytes: &[u8], index: usize) -> Result<(), &'static str> {
+    let malformed = bytes
+        .get(index + 1)
+        .is_some_and(|next| !matches!(*next, b' ' | b'\t' | b'\r' | b'\n' | b',' | b']' | b'}'));
+    if malformed {
+        return Err("YAML anchors and aliases are not allowed");
+    }
+    Ok(())
+}
+
+/// Rejects a YAML merge key (`<<:`) beginning at `bytes[index]`.
+fn reject_merge_key(bytes: &[u8], index: usize) -> Result<(), &'static str> {
+    let mut probe = index + 2;
+    while bytes
+        .get(probe)
+        .is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
+    {
+        probe += 1;
+    }
+    if bytes.get(probe) == Some(&b':') {
+        return Err("YAML merge keys are not allowed");
+    }
+    Ok(())
+}
+
+/// Scalar context of the pre-parse alias scanner.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScalarMode {
+    /// Outside any scalar.
+    None,
+    /// Inside a plain scalar.
+    Plain,
+    /// Inside a single-quoted scalar.
+    Single,
+    /// Inside a double-quoted scalar.
+    Double,
+}
+
+/// Lexical boundary immediately before the current byte of the alias scanner.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Boundary {
+    /// Start of line or immediately after whitespace (allows `#` comments and delimiters).
+    Whitespace,
+    /// Immediately after a structural delimiter such as `:`, `-`, `,`, `[`, `{`, `]`, `}` (not whitespace, so `#` is plain text).
+    Delimiter,
+    /// Immediately after ordinary scalar content.
+    Content,
+}
+
+impl Boundary {
+    /// Reports whether the boundary is whitespace or a line start.
+    const fn is_ws(self) -> bool {
+        matches!(self, Self::Whitespace)
+    }
+
+    /// Reports whether the boundary permits anchors, aliases, or merge keys.
+    const fn is_delim(self) -> bool {
+        !matches!(self, Self::Content)
+    }
+}
+
+/// Mutable state of the pre-parse alias scanner.
+struct AliasScanner {
+    /// Active scalar context.
+    scalar: ScalarMode,
+    /// Whether the next byte in a double-quoted scalar is escaped.
+    escaped: bool,
+    /// Lexical boundary immediately before the current byte.
+    boundary: Boundary,
+    /// Whether a quoted scalar may start at the current byte.
+    can_start_quote: bool,
+    /// Current flow collection nesting depth.
+    flow_depth: usize,
+    /// Mapping indentation of a plain scalar that may continue on the next line.
+    plain_continuation: Option<usize>,
+    /// Active block scalar, when one has been opened.
+    block_scalar: Option<BlockScalar>,
+}
+
+impl Default for AliasScanner {
+    fn default() -> Self {
+        Self {
+            scalar: ScalarMode::None,
+            escaped: false,
+            boundary: Boundary::Whitespace,
+            can_start_quote: true,
+            flow_depth: 0,
+            plain_continuation: None,
+            block_scalar: None,
+        }
+    }
+}
+
+impl AliasScanner {
+    /// Scans every line of `input`, rejecting anchors, aliases, and merge keys.
+    fn scan(&mut self, input: &str) -> Result<(), &'static str> {
+        for span in line_spans(input) {
+            let line = &input[span.start..span.end];
+            if self.skip_block_scalar_line(line) {
+                continue;
+            }
+            self.scan_line(line)?;
+        }
+        Ok(())
+    }
+
+    /// Reports whether `line` belongs to the active block scalar body.
+    ///
+    /// The first non-blank line after a block-scalar header determines the
+    /// content indentation. When it is not indented past the header's effective
+    /// indentation, the block scalar ends immediately and the line is scanned
+    /// normally.
+    fn skip_block_scalar_line(&mut self, line: &str) -> bool {
+        let bytes = line.as_bytes();
+        let blank = bytes.iter().all(|&byte| matches!(byte, b' ' | b'\t'));
+        let line_indent = bytes.iter().take_while(|&&byte| byte == b' ').count();
+        let keep = match self.block_scalar.as_mut() {
+            None => return false,
+            Some(_) if blank => true,
+            Some(active) => match active.content_indent {
+                None => {
+                    let inside = line_indent > active.header_indent;
+                    if inside {
+                        active.content_indent = Some(line_indent);
+                    }
+                    inside
+                }
+                Some(min_indent) => line_indent >= min_indent,
+            },
+        };
+        if !keep {
+            self.block_scalar = None;
+        }
+        self.boundary = Boundary::Whitespace;
+        keep
+    }
+
+    /// Scans one logical line outside an active block scalar.
+    fn scan_line(&mut self, line: &str) -> Result<(), &'static str> {
+        let bytes = line.as_bytes();
+        if bytes.iter().all(|&byte| matches!(byte, b' ' | b'\t')) {
+            if self.scalar == ScalarMode::Double {
+                self.escaped = false;
+            } else if self.scalar == ScalarMode::None {
+                self.boundary = Boundary::Whitespace;
+            }
+            return Ok(());
+        }
+        let line_indent = bytes.iter().take_while(|&&byte| byte == b' ').count();
+        let continuation_base = self.plain_continuation.filter(|&base| line_indent > base);
+        if continuation_base.is_none() && self.scalar == ScalarMode::Plain {
+            self.scalar = ScalarMode::None;
+        }
+        self.can_start_quote = continuation_base.is_none();
+        let mut value_base_indent = continuation_base.unwrap_or(line_indent);
+        self.plain_continuation = None;
+        let header_indent = effective_header_indent(line);
+        let mut index = 0;
+        while index < bytes.len() {
+            if self.advance_quote(bytes, &mut index) {
+                continue;
+            }
+            if self.handle_unquoted(bytes, index, header_indent, &mut value_base_indent)? {
+                break;
+            }
+            index += 1;
+        }
+        if self.scalar == ScalarMode::Double {
+            self.escaped = false;
+        } else if self.scalar != ScalarMode::Single {
+            self.boundary = Boundary::Whitespace;
+        }
+        if self.scalar == ScalarMode::Plain {
+            self.plain_continuation = Some(value_base_indent);
+        }
+        Ok(())
+    }
+
+    /// Advances `index` while inside a quoted scalar.
+    ///
+    /// Returns `true` when the byte at `index` was handled inside a quote and
+    /// the caller should continue scanning at the updated `index`.
+    fn advance_quote(&mut self, bytes: &[u8], index: &mut usize) -> bool {
+        let byte = bytes[*index];
+        match self.scalar {
+            ScalarMode::Single => {
+                if byte == b'\'' {
+                    if bytes.get(*index + 1).is_some_and(|next| *next == b'\'') {
+                        *index += 2;
+                        return true;
+                    }
+                    self.scalar = ScalarMode::None;
+                    self.boundary = Boundary::Content;
+                    self.can_start_quote = false;
+                }
+                *index += 1;
+                true
+            }
+            ScalarMode::Double => {
+                if self.escaped {
+                    self.escaped = false;
+                } else if byte == b'\\' {
+                    self.escaped = true;
+                } else if byte == b'"' {
+                    self.scalar = ScalarMode::None;
+                    self.boundary = Boundary::Content;
+                    self.can_start_quote = false;
+                }
+                *index += 1;
+                true
+            }
+            ScalarMode::None | ScalarMode::Plain => false,
+        }
+    }
+
+    /// Updates flow nesting and scalar state for a flow indicator byte.
+    const fn apply_flow_indicator(&mut self, byte: u8) {
+        let structural = match byte {
+            b'[' | b'{' => {
+                let structural = self.can_start_quote || self.flow_depth > 0;
+                if structural {
+                    self.flow_depth = self.flow_depth.saturating_add(1);
+                }
+                structural
+            }
+            b']' | b'}' => {
+                let structural = self.flow_depth > 0;
+                if structural {
+                    self.flow_depth = self.flow_depth.saturating_sub(1);
+                }
+                structural
+            }
+            _ => self.flow_depth > 0,
+        };
+        self.scalar = if structural {
+            ScalarMode::None
+        } else {
+            ScalarMode::Plain
+        };
+        self.can_start_quote = structural;
+        self.boundary = Boundary::Delimiter;
+    }
+
+    /// Updates mapping colon state at `bytes[index]`.
+    fn handle_colon(
+        &mut self,
+        bytes: &[u8],
+        index: usize,
+        header_indent: usize,
+        value_base_indent: &mut usize,
+    ) {
+        self.boundary = Boundary::Delimiter;
+        let next = bytes.get(index + 1);
+        let mapping = is_mapping_colon(next)
+            || (self.flow_depth > 0
+                && self.scalar != ScalarMode::Plain
+                && matches!(next, Some(b'"' | b'\'')));
+        if mapping {
+            *value_base_indent = header_indent;
+        }
+        self.scalar = if mapping {
+            ScalarMode::None
+        } else {
+            ScalarMode::Plain
+        };
+        self.can_start_quote = mapping;
+    }
+
+    /// Updates block sequence indicator state at `bytes[index]`.
+    fn handle_dash(&mut self, bytes: &[u8], index: usize) {
+        if self.scalar == ScalarMode::Plain || !is_block_sequence_indicator(bytes, index) {
+            self.scalar = ScalarMode::Plain;
+            self.can_start_quote = false;
+        }
+        self.boundary = Boundary::Delimiter;
+    }
+
+    /// Updates explicit key indicator state at `bytes[index]`.
+    fn handle_question(&mut self, bytes: &[u8], index: usize) {
+        let followed_by_space = bytes
+            .get(index + 1)
+            .is_none_or(|byte| matches!(*byte, b' ' | b'\t'));
+        let structural =
+            self.flow_depth > 0 || (self.scalar != ScalarMode::Plain && followed_by_space);
+        if structural {
+            self.scalar = ScalarMode::None;
+            self.can_start_quote = true;
+            self.boundary = Boundary::Delimiter;
+        } else {
+            self.scalar = ScalarMode::Plain;
+            self.can_start_quote = false;
+            self.boundary = Boundary::Content;
+        }
+    }
+
+    /// Opens a block scalar at `bytes[index]` when its header is valid.
+    fn open_block_scalar(&mut self, bytes: &[u8], index: usize, header_indent: usize) -> bool {
+        let Some(header) = block_scalar_header(&bytes[index + 1..]) else {
+            return false;
+        };
+        self.scalar = ScalarMode::None;
+        self.block_scalar = Some(BlockScalar {
+            header_indent,
+            content_indent: header
+                .explicit_indent
+                .map(|digit| header_indent.saturating_add(digit)),
+        });
+        true
+    }
+
+    /// Starts or continues a plain scalar at the current byte.
+    const fn start_plain_scalar(&mut self) {
+        self.scalar = ScalarMode::Plain;
+        self.boundary = Boundary::Content;
+        self.can_start_quote = false;
+    }
+
+    /// Processes one byte outside a quoted scalar.
+    ///
+    /// `value_base_indent` tracks the indentation of the enclosing mapping key
+    /// so continuation lines of a plain scalar value cannot start quotes.
+    ///
+    /// Returns `true` when the rest of the line must be ignored, either after
+    /// a comment starts or a block scalar opens.
+    fn handle_unquoted(
+        &mut self,
+        bytes: &[u8],
+        index: usize,
+        header_indent: usize,
+        value_base_indent: &mut usize,
+    ) -> Result<bool, &'static str> {
+        let byte = bytes[index];
+        match byte {
+            b'#' if self.boundary.is_ws() => return Ok(true),
+            b'\'' if self.can_start_quote => {
+                self.scalar = ScalarMode::Single;
+                self.boundary = Boundary::Content;
+                self.can_start_quote = false;
+            }
+            b'"' if self.can_start_quote => {
+                self.scalar = ScalarMode::Double;
+                self.boundary = Boundary::Content;
+                self.can_start_quote = false;
+            }
+            b'&' | b'*' if self.boundary.is_delim() => {
+                reject_anchor_or_alias(bytes, index)?;
+                self.start_plain_scalar();
+            }
+            b'<' if self.boundary.is_delim() && bytes.get(index + 1) == Some(&b'<') => {
+                reject_merge_key(bytes, index)?;
+                self.start_plain_scalar();
+            }
+            b'|' | b'>'
+                if self.boundary.is_delim() && self.can_start_quote && self.flow_depth == 0 =>
+            {
+                if self.open_block_scalar(bytes, index, header_indent) {
+                    return Ok(true);
+                }
+                self.start_plain_scalar();
+            }
+            b':' => self.handle_colon(bytes, index, header_indent, value_base_indent),
+            b'-' => self.handle_dash(bytes, index),
+            b'?' => self.handle_question(bytes, index),
+            b'[' | b'{' | b']' | b'}' | b',' => self.apply_flow_indicator(byte),
+            b' ' | b'\t' | b'\r' | b'\n' => {
+                self.boundary = Boundary::Whitespace;
+            }
+            _ => self.start_plain_scalar(),
+        }
+        Ok(false)
+    }
+}
+
+/// Rejects YAML anchors, aliases, and merge keys before deserialization so
+/// alias expansion cannot allocate unbounded memory prior to structural checks.
+///
+/// Comments follow YAML 1.2: `#` only starts a comment at the beginning of a
+/// line or directly after whitespace, never directly after a delimiter such as
+/// `:`, so `value#tag` keeps scanning as plain scalar text and cannot hide an
+/// anchor in the remainder of the line.
+///
+/// YAML block scalars (`|` and `>`) are tracked so quote characters and
+/// comments inside raw block content cannot desynchronize the quote state and
+/// hide anchors or aliases in later lines.
+fn reject_yaml_aliases_and_merges(input: &str) -> Result<(), &'static str> {
+    AliasScanner::default().scan(input)
+}
+
+/// Map key type that accepts JSON strings and YAML scalar keys while rejecting
+/// complex keys such as sequences or mappings.
+struct StrictKey(String);
+
+impl<'de> Deserialize<'de> for StrictKey {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(StrictKeyVisitor)
+    }
+}
+
+/// Visitor converting scalar map keys into their string form.
+struct StrictKeyVisitor;
+
+impl Visitor<'_> for StrictKeyVisitor {
+    type Value = StrictKey;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a scalar map key")
+    }
+
+    fn visit_str<E: DeError>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(StrictKey(value.to_owned()))
+    }
+
+    fn visit_string<E: DeError>(self, value: String) -> Result<Self::Value, E> {
+        Ok(StrictKey(value))
+    }
+
+    fn visit_bool<E: DeError>(self, value: bool) -> Result<Self::Value, E> {
+        Ok(StrictKey(value.to_string()))
+    }
+
+    fn visit_i64<E: DeError>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(StrictKey(value.to_string()))
+    }
+
+    fn visit_u64<E: DeError>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(StrictKey(value.to_string()))
+    }
+
+    fn visit_f64<E: DeError>(self, value: f64) -> Result<Self::Value, E> {
+        Ok(StrictKey(value.to_string()))
+    }
+
+    fn visit_unit<E: DeError>(self) -> Result<Self::Value, E> {
+        Ok(StrictKey("null".to_owned()))
+    }
+}
+
+/// Deserialize seed that builds a [`Value`] while enforcing the MCP parse
+/// depth and node-count ceilings and rejecting duplicate object keys.
+struct StrictValueSeed<'a> {
+    depth: usize,
+    nodes: &'a mut usize,
+}
+
+impl<'a> StrictValueSeed<'a> {
+    /// Creates a root seed sharing the caller's node counter.
+    const fn new(nodes: &'a mut usize) -> Self {
+        Self { depth: 0, nodes }
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for StrictValueSeed<'_> {
+    type Value = Value;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        *self.nodes = self.nodes.saturating_add(1);
+        if *self.nodes > MAX_MCP_PARSE_NODES {
+            return Err(DeError::custom(
+                "MCP configuration exceeds maximum node count",
+            ));
+        }
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for StrictValueSeed<'_> {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON or YAML value")
+    }
+
+    fn visit_bool<E: DeError>(self, value: bool) -> Result<Self::Value, E> {
+        Ok(Value::Bool(value))
+    }
+
+    fn visit_i64<E: DeError>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(Value::from(value))
+    }
+
+    fn visit_u64<E: DeError>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(Value::from(value))
+    }
+
+    fn visit_f64<E: DeError>(self, value: f64) -> Result<Self::Value, E> {
+        Ok(serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number))
+    }
+
+    fn visit_str<E: DeError>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(Value::String(value.to_owned()))
+    }
+
+    fn visit_string<E: DeError>(self, value: String) -> Result<Self::Value, E> {
+        Ok(Value::String(value))
+    }
+
+    fn visit_unit<E: DeError>(self) -> Result<Self::Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_none<E: DeError>(self) -> Result<Self::Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_seq<S: SeqAccess<'de>>(self, mut sequence: S) -> Result<Self::Value, S::Error> {
+        if self.depth > MAX_MCP_PARSE_DEPTH {
+            return Err(DeError::custom(
+                "MCP configuration exceeds maximum nesting depth",
+            ));
+        }
+        let child_depth = self.depth.saturating_add(1);
+        let nodes = self.nodes;
+        let mut values = Vec::new();
+        while let Some(value) = sequence.next_element_seed(StrictValueSeed {
+            depth: child_depth,
+            nodes: &mut *nodes,
+        })? {
+            values.push(value);
+        }
+        Ok(Value::Array(values))
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        if self.depth > MAX_MCP_PARSE_DEPTH {
+            return Err(DeError::custom(
+                "MCP configuration exceeds maximum nesting depth",
+            ));
+        }
+        let child_depth = self.depth.saturating_add(1);
+        let nodes = self.nodes;
+        let mut object = serde_json::Map::new();
+        while let Some(key) = map.next_key::<StrictKey>()? {
+            let key = key.0;
+            if object.contains_key(&key) {
+                return Err(DeError::custom("duplicate key"));
+            }
+            let value = map.next_value_seed(StrictValueSeed {
+                depth: child_depth,
+                nodes: &mut *nodes,
+            })?;
+            object.insert(key, value);
+        }
+        Ok(Value::Object(object))
+    }
+}
+
+/// Parses a JSON MCP configuration with depth, node, and duplicate-key limits.
+fn parse_strict_json(text: &str) -> Result<Value, &'static str> {
+    let mut deserializer = serde_json::Deserializer::from_str(text);
+    let mut nodes = 0_usize;
+    let value = StrictValueSeed::new(&mut nodes)
+        .deserialize(&mut deserializer)
+        .map_err(|_| "invalid JSON MCP configuration")?;
+    deserializer
+        .end()
+        .map_err(|_| "trailing data in JSON MCP configuration")?;
+    Ok(value)
+}
+
+/// Parses a single-document YAML MCP configuration with alias rejection and
+/// depth, node, and duplicate-key limits.
+fn parse_strict_yaml(text: &str) -> Result<Value, &'static str> {
+    reject_yaml_aliases_and_merges(text)?;
+    let mut documents = serde_yaml_ng::Deserializer::from_str(text);
+    let Some(document) = documents.next() else {
+        return Err("YAML MCP configuration contains no document");
+    };
+    let mut nodes = 0_usize;
+    let value = StrictValueSeed::new(&mut nodes)
+        .deserialize(document)
+        .map_err(|_| "invalid YAML MCP configuration")?;
+    if documents.next().is_some() {
+        return Err("multi-document YAML MCP configuration is not allowed");
+    }
+    Ok(value)
+}
+
 fn mcp_env_secret_count(text: &str, source_rel: &str) -> usize {
     if is_yaml(source_rel) {
-        return serde_yaml_ng::from_str::<Value>(text)
-            .map_or(1, |mut value| scrub_json_env_values(&mut value));
+        return parse_strict_yaml(text).map_or(1, |mut value| scrub_json_env_values(&mut value));
     }
     if is_json(source_rel) {
-        return serde_json::from_str::<Value>(text)
-            .map_or(1, |mut value| scrub_json_env_values(&mut value));
+        return parse_strict_json(text).map_or(1, |mut value| scrub_json_env_values(&mut value));
     }
     if is_toml(source_rel) {
         return scrub_mcp_toml(text).1;
@@ -1638,7 +2427,7 @@ fn mcp_env_secret_count(text: &str, source_rel: &str) -> usize {
 
 fn scrub_mcp_env_secrets(text: &str, source_rel: &str) -> (String, usize) {
     if is_yaml(source_rel) {
-        let Ok(mut value) = serde_yaml_ng::from_str::<Value>(text) else {
+        let Ok(mut value) = parse_strict_yaml(text) else {
             return (text.to_owned(), 1);
         };
         let count = scrub_json_env_values(&mut value);
@@ -1654,7 +2443,7 @@ fn scrub_mcp_env_secrets(text: &str, source_rel: &str) -> (String, usize) {
         // Unparseable JSON (including JSONC comments or trailing data) is
         // fail-closed: never fall through to a line-based scan that could
         // report zero findings for a one-line document holding raw secrets.
-        let Ok(mut value) = serde_json::from_str::<Value>(text) else {
+        let Ok(mut value) = parse_strict_json(text) else {
             return (text.to_owned(), 1);
         };
         let count = scrub_json_env_values(&mut value);
@@ -2922,11 +3711,15 @@ mod tests {
     #[test]
     fn env_placeholder_sentinel_avoids_existing_text_collisions() {
         let text = "${A} < 0 0 > ${B}";
-        let (protected, replacements) = protect_env_placeholders(text);
-        assert_eq!(replacements[0].0, "< 1 0 >");
-        assert_eq!(replacements[1].0, "< 1 1 >");
+        let (protected, nonce, originals) = protect_env_placeholders(text);
+        assert_eq!(nonce, 1);
+        assert_eq!(originals.len(), 2);
+        assert_eq!(originals[0], "${A}");
+        assert_eq!(originals[1], "${B}");
         assert!(protected.contains("< 0 0 >"));
-        let restored = restore_env_placeholders(protected, &replacements);
+        assert!(protected.contains("< 1 0 >"));
+        assert!(protected.contains("< 1 1 >"));
+        let restored = restore_env_placeholders(&protected, nonce, &originals);
         assert_eq!(restored.as_str(), text);
     }
 
@@ -3102,16 +3895,17 @@ mod tests {
         assert!(!is_env_placeholder("${ A }"));
         assert!(!is_env_placeholder("${}"));
 
-        let (protected, replacements) = protect_env_placeholders("${DEMO_API_KEY}");
-        assert_eq!(replacements.len(), 1);
+        let (protected, nonce, originals) = protect_env_placeholders("${DEMO_API_KEY}");
+        assert_eq!(originals.len(), 1);
+        assert_eq!(originals[0], "${DEMO_API_KEY}");
         assert_eq!(
-            restore_env_placeholders(protected, &replacements),
+            restore_env_placeholders(&protected, nonce, &originals),
             "${DEMO_API_KEY}"
         );
 
         let bypass = "${unit-test-secret-value}";
-        let (unprotected, none) = protect_env_placeholders(bypass);
-        assert_eq!(none, Vec::<(String, String)>::new());
+        let (unprotected, _, empty_originals) = protect_env_placeholders(bypass);
+        assert_eq!(empty_originals.len(), 0);
         assert_eq!(unprotected, bypass);
     }
 
@@ -3464,9 +4258,21 @@ mod tests {
             "postgres",
             "://db.example/app"
         )));
-        assert!(!contains_url_userinfo(concat!(
+        assert!(contains_url_userinfo(concat!(
             "postgres",
             "://user@db.example/app"
+        )));
+        assert!(!contains_url_userinfo(concat!(
+            "postgres",
+            "://${DB_USER}@db.example/app"
+        )));
+        assert!(!contains_url_userinfo(concat!(
+            "postgres",
+            "://${DB_USER}:${DB_PASS}@db.example/app"
+        )));
+        assert!(contains_url_userinfo(concat!(
+            "postgres",
+            "://${DB_USER}:rawpass@db.example/app"
         )));
         assert!(!contains_url_userinfo("https://example.invalid"));
 
@@ -3817,5 +4623,176 @@ mod tests {
                     )
             }));
         }
+    }
+
+    #[test]
+    fn f1_restore_env_placeholders_is_linear_on_many_placeholders() {
+        let placeholder_count = 20_000_usize;
+        let text = "${VAR_A}".repeat(placeholder_count);
+        let started = std::time::Instant::now();
+        let (protected, nonce, originals) = protect_env_placeholders(&text);
+        assert_eq!(originals.len(), placeholder_count);
+        let restored = restore_env_placeholders(&protected, nonce, &originals);
+        let elapsed = started.elapsed();
+        assert_eq!(restored, text);
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "placeholder round-trip took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn f2_yaml_alias_bomb_fails_closed_in_mcp_secret_scan() {
+        let bomb = concat!(
+            "a: &a [1, 1, 1, 1, 1, 1, 1, 1, 1]\n",
+            "b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a]\n",
+            "c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b]\n",
+            "d: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c]\n",
+            "e: &e [*d, *d, *d, *d, *d, *d, *d, *d, *d]\n",
+            "f: &f [*e, *e, *e, *e, *e, *e, *e, *e, *e]\n",
+            "g: &g [*f, *f, *f, *f, *f, *f, *f, *f, *f]\n",
+            "h: &h [*g, *g, *g, *g, *g, *g, *g, *g, *g]\n",
+            "i: &i [*h, *h, *h, *h, *h, *h, *h, *h, *h]\n",
+        );
+        let started = std::time::Instant::now();
+        assert_eq!(mcp_env_secret_count(bomb, "mcp.yaml"), 1);
+        let (scrubbed, count) = scrub_mcp_env_secrets(bomb, "mcp.yaml");
+        assert_eq!(count, 1);
+        assert_eq!(scrubbed, bomb);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "alias bomb scan took {elapsed:?}"
+        );
+
+        let quote_desync = concat!(
+            "extra: [a:\"]\n",
+            "anchor: &x 1\n",
+            "alias: *x\n",
+            "z: [b:\"]\n",
+        );
+        assert_eq!(mcp_env_secret_count(quote_desync, "mcp.yaml"), 1);
+        let (desync_scrubbed, desync_count) = scrub_mcp_env_secrets(quote_desync, "mcp.yaml");
+        assert_eq!(desync_count, 1);
+        assert_eq!(desync_scrubbed, quote_desync);
+
+        let safe = concat!(
+            "mcpServers:\n",
+            "  demo:\n",
+            "    description: \"uses & and * safely\"\n",
+            "    env:\n",
+            "      API_KEY: \"${API_KEY}\"\n",
+        );
+        assert_eq!(mcp_env_secret_count(safe, "mcp.yaml"), 0);
+        let (safe_scrubbed, safe_count) = scrub_mcp_env_secrets(safe, "mcp.yaml");
+        assert_eq!(safe_count, 0);
+        assert_eq!(safe_scrubbed, safe);
+    }
+
+    #[test]
+    fn f3_duplicate_json_and_yaml_keys_fail_closed_in_mcp_secret_scan() {
+        let secret = concat!("unit", "-duplicate", "-secret");
+        let json = format!(
+            "{{\"mcpServers\":{{\"demo\":{{\"env\":{{\"API_KEY\":\"{secret}\",\"API_KEY\":\"${{API_KEY}}\"}}}}}}}}"
+        );
+        assert_eq!(mcp_env_secret_count(&json, ".mcp.json"), 1);
+        let (scrubbed, count) = scrub_mcp_env_secrets(&json, ".mcp.json");
+        assert_eq!(count, 1);
+        assert_eq!(scrubbed, json);
+
+        let yaml = format!(
+            "mcpServers:\n  demo:\n    env:\n      API_KEY: \"{secret}\"\n      API_KEY: \"${{API_KEY}}\"\n"
+        );
+        assert_eq!(mcp_env_secret_count(&yaml, "mcp.yaml"), 1);
+        let (yaml_scrubbed, yaml_count) = scrub_mcp_env_secrets(&yaml, "mcp.yaml");
+        assert_eq!(yaml_count, 1);
+        assert_eq!(yaml_scrubbed, yaml);
+
+        let duplicate_json_placeholders =
+            "{\"env\":{\"API_KEY\":\"${API_KEY}\",\"API_KEY\":\"${API_KEY}\"}}";
+        assert_eq!(
+            mcp_env_secret_count(duplicate_json_placeholders, ".mcp.json"),
+            1
+        );
+        let duplicate_yaml_placeholders =
+            "env:\n  API_KEY: \"${API_KEY}\"\n  API_KEY: \"${API_KEY}\"\n";
+        assert_eq!(
+            mcp_env_secret_count(duplicate_yaml_placeholders, "mcp.yaml"),
+            1
+        );
+
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source");
+        let target = temp.path().join("target");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        write_candidate(&source, ".mcp.json", &json);
+        let json_plan = HomeImporter::plan_with_secrets(
+            ImportSource::ClaudeCode,
+            &source,
+            &target,
+            &ImportOptions::default(),
+            None,
+        )
+        .unwrap();
+        let json_item = json_plan
+            .items
+            .iter()
+            .find(|item| item.source_rel == ".mcp.json")
+            .unwrap();
+        assert!(matches!(
+            &json_item.disposition,
+            ImportDisposition::BlockedSecret { finding_count } if *finding_count >= 1
+        ));
+        assert_eq!(json_plan.blocked_count, 1);
+
+        let yaml_temp = tempdir().unwrap();
+        let yaml_source = yaml_temp.path().join("source");
+        let yaml_target = yaml_temp.path().join("target");
+        fs::create_dir_all(&yaml_source).unwrap();
+        fs::create_dir_all(&yaml_target).unwrap();
+        write_candidate(&yaml_source, "mcp.yaml", &yaml);
+        let yaml_plan = HomeImporter::plan_with_secrets(
+            ImportSource::HermesHome,
+            &yaml_source,
+            &yaml_target,
+            &ImportOptions::default(),
+            None,
+        )
+        .unwrap();
+        let yaml_item = yaml_plan
+            .items
+            .iter()
+            .find(|item| item.source_rel == "mcp.yaml")
+            .unwrap();
+        assert!(matches!(
+            &yaml_item.disposition,
+            ImportDisposition::BlockedSecret { finding_count } if *finding_count >= 1
+        ));
+        assert_eq!(yaml_plan.blocked_count, 1);
+    }
+
+    #[test]
+    fn f4_passwordless_url_userinfo_token_is_detected_and_scrubbed() {
+        let raw_url = concat!("https://", "custom_token_val", "@", "git.invalid/repo.git");
+        let placeholder_url = concat!("https://", "${GIT_TOKEN}", "@", "git.invalid/repo.git");
+        assert!(contains_url_userinfo(raw_url));
+        assert!(!contains_url_userinfo(placeholder_url));
+
+        let json =
+            format!("{{\"mcpServers\":{{\"demo\":{{\"env\":{{\"GIT_REMOTE\":\"{raw_url}\"}}}}}}}}");
+        assert_eq!(mcp_env_secret_count(&json, ".mcp.json"), 1);
+        let (scrubbed, count) = scrub_mcp_env_secrets(&json, ".mcp.json");
+        assert_eq!(count, 1);
+        assert!(!scrubbed.contains("custom_token_val"));
+        assert!(scrubbed.contains(REDACTED_ENV_VALUE));
+
+        let safe_json = format!(
+            "{{\"mcpServers\":{{\"demo\":{{\"env\":{{\"GIT_REMOTE\":\"{placeholder_url}\"}}}}}}}}"
+        );
+        assert_eq!(mcp_env_secret_count(&safe_json, ".mcp.json"), 0);
+        let (safe_scrubbed, safe_count) = scrub_mcp_env_secrets(&safe_json, ".mcp.json");
+        assert_eq!(safe_count, 0);
+        assert_eq!(safe_scrubbed, safe_json);
     }
 }

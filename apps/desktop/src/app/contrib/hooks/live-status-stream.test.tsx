@@ -1,0 +1,515 @@
+import type { GatewayEvent } from '@hermes/shared'
+import { QueryClient } from '@tanstack/react-query'
+import { act, cleanup, render, renderHook } from '@testing-library/react'
+import { useRef } from 'react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, expect, it, vi } from 'vitest'
+
+const testOverrides = vi.hoisted(() => ({
+  requestGatewayForAgent: null as null | ((...args: unknown[]) => Promise<unknown>),
+  resolveSessionOwner: null as null | ((id: null | string) => Promise<unknown>)
+}))
+
+vi.mock('@/app/session/hooks/use-session-actions/utils', async importOriginal => {
+  const actual = await importOriginal<Record<string, (...args: unknown[]) => Promise<unknown>>>()
+
+  return {
+    ...actual,
+    resolveSessionOwner: (id: null | string) =>
+      testOverrides.resolveSessionOwner ? testOverrides.resolveSessionOwner(id) : actual.resolveSessionOwner(id)
+  }
+})
+
+vi.mock('@/store/gateway', async importOriginal => {
+  const actual = await importOriginal<Record<string, (...args: unknown[]) => Promise<unknown>>>()
+
+  return {
+    ...actual,
+    requestGatewayForAgent: (...args: unknown[]) =>
+      testOverrides.requestGatewayForAgent
+        ? testOverrides.requestGatewayForAgent(...args)
+        : actual.requestGatewayForAgent(...args)
+  }
+})
+
+import { SimplifiedSessionList } from '@/app/chat/sidebar/simplified-session-list'
+import { useMessageStream } from '@/app/session/hooks/use-message-stream'
+import { stoppedTurnState } from '@/app/session/hooks/use-prompt-actions/stop-turn'
+import { useSessionStateCache } from '@/app/session/hooks/use-session-state-cache'
+import { StableNavigateProvider } from '@/app/stable-navigate'
+import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
+import {
+  $activeSessionId,
+  $selectedStoredSessionId,
+  $sessions,
+  $unreadFinishedSessionIds,
+  setAwaitingResponse,
+  setBusy,
+  setMessages
+} from '@/store/session'
+import {
+  $sessionStates,
+  $sessionTiles,
+  clearAllSessionStates,
+  reconcileBusyStatesOnReconnect,
+  recordSessionEventScope
+} from '@/store/session-states'
+import { $sessionSeenCounts, $unreadFinishedMarkers } from '@/store/session-unread'
+import { makeSessionInfo } from '@/test/session-info'
+
+import { createSessionRpcDispatcher } from '../session-rpc-dispatcher'
+
+import { rehydrateLiveSessionStatuses, resetLiveRuntimeTracking, useBackgroundSync } from './use-background-sync'
+import { useSessionTileDelegate } from './use-session-tile-delegate'
+
+const noop = async () => undefined
+const id = 'background'
+const foreground = 'elsewhere'
+const tool = { name: 'todo_list', tool_id: 'first' }
+
+function setup() {
+  const chat = makeSessionInfo({ id, title: id, profile: 'default', source: 'local', message_count: 2 })
+  $activeSessionId.set(foreground)
+  $selectedStoredSessionId.set(foreground)
+  $sessions.set([chat])
+  const queryClient = new QueryClient()
+  const { result } = renderHook(() => {
+    const cache = useSessionStateCache({
+      activeSessionId: foreground,
+      selectedStoredSessionId: foreground,
+      busyRef: useRef(false),
+      setBusy,
+      setAwaitingResponse,
+      setMessages
+    })
+    useSessionTileDelegate({
+      ...cache,
+      archiveSession: noop,
+      branchLoadedSession: async () => false,
+      branchStoredSession: noop,
+      executeSlashCommand: async () => false,
+      removeSession: noop,
+      requestGateway: vi.fn()
+    })
+    const stream = useMessageStream({
+      ...cache,
+      queryClient,
+      hydrateFromStoredSession: noop,
+      refreshHermesConfig: noop,
+      refreshSessions: noop
+    })
+    return { cache, stream }
+  })
+  const { container } = render(
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <SimplifiedSessionList
+            activeSessionId={foreground}
+            ambiguousIds={new Set()}
+            onArchiveSession={noop}
+            onBranchSession={noop}
+            onDeleteSession={noop}
+            onResumeSession={noop}
+            onUpdate={noop}
+            pinnedIds={new Set()}
+            sessions={[chat]}
+          />
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
+  )
+  const cached = () => result.current.cache.sessionStateByRuntimeIdRef.current.get(id)
+  const event = (type: GatewayEvent['type'], payload: GatewayEvent['payload'] = {}, generation = 2) =>
+    act(() =>
+      result.current.stream.handleGatewayEvent({
+        session_id: id,
+        admission_id: 'turn',
+        authority_epoch: 1,
+        execution_generation: generation,
+        type,
+        payload
+      })
+    )
+  const start = () => {
+    result.current.cache.ensureSessionState(id, id)
+    event('message.start')
+  }
+  const poll = (
+    status: 'working' | 'waiting' | 'idle' | 'absent',
+    baseline = $sessionStates.get(),
+    connectionId: null | string = null
+  ) => {
+    const sessions = status === 'absent' ? [] : [{ id, session_key: id, status }]
+    act(() => rehydrateLiveSessionStatuses({ sessions }, Date.now(), 'default', baseline, connectionId))
+  }
+  const check = (step: string, row: 'working' | 'needs-input' | 'unread' | 'idle', cold = false) => {
+    const busy = row === 'working' || row === 'needs-input'
+    const unread = row === 'unread'
+    const actual = {
+      row: container.querySelector('.portal-row-mark')?.getAttribute('data-state'),
+      busy: $sessionStates.get()[id]?.busy,
+      cached: cached()?.busy,
+      unread: $unreadFinishedSessionIds.get().includes(id),
+      marker: $unreadFinishedMarkers.get().default?.includes(id) ?? false
+    }
+    expect.soft(actual, step).toEqual({ row, busy, cached: cold ? undefined : busy, unread, marker: unread })
+  }
+  return { cache: result.current.cache, cached, check, event, poll, start }
+}
+
+afterEach(() => {
+  cleanup()
+  testOverrides.requestGatewayForAgent = null
+  testOverrides.resolveSessionOwner = null
+  setPrimaryGateway(null)
+  setPrimaryGatewayConnectionId(null)
+  clearAllSessionStates()
+  resetLiveRuntimeTracking()
+  $sessions.set([])
+  $sessionTiles.set([])
+  $activeSessionId.set(null)
+  $selectedStoredSessionId.set(null)
+  $unreadFinishedMarkers.set({})
+  $sessionSeenCounts.set({})
+  $unreadFinishedSessionIds.set([])
+})
+
+it.each(['normal', 'reconnected', 'snapshot only', 'bound only'])('keeps Working through tool writes: %s', mode => {
+  const { cache, cached, check, event, poll, start } = setup()
+  if (mode === 'bound only') {
+    cache.ensureSessionState(id, id)
+  } else if (mode !== 'snapshot only') {
+    start()
+    check('message.start', 'working')
+  }
+  if (mode === 'reconnected') {
+    act(() => reconcileBusyStatesOnReconnect())
+    check('socket reset', 'idle')
+  }
+  poll('working')
+  check('live snapshot', 'working', mode === 'snapshot only')
+  event('tool.start', tool)
+  check('tool.start', 'working')
+  expect.soft(cached()?.storedSessionId).toBe(id)
+  poll('working')
+  event('tool.complete', { ...tool, result: 'ok' })
+  check('tool.complete', 'working')
+  expect(cached()?.messages.length).toBeGreaterThan(0)
+  const stale = $sessionStates.get()
+  event('message.complete', { text: 'Done' })
+  check('message.complete', 'unread')
+  poll('working', stale)
+  check('stale working', 'unread')
+})
+
+it('keeps an idle snapshot settled through a late tool write', () => {
+  const { check, event, poll, start } = setup()
+  start()
+  event('tool.start', tool)
+  poll('idle')
+  check('idle snapshot', 'unread')
+  event('tool.complete', { ...tool, result: 'ok' })
+  check('late completion', 'unread')
+})
+
+it('carries a cold waiting claim into the first tool event without resuming the chat', () => {
+  const { cache, check, event, poll } = setup()
+  poll('waiting')
+  check('waiting snapshot', 'needs-input', true)
+  event('tool.start', tool)
+  check('waiting tool', 'needs-input')
+  expect(cache.getRuntimeIdForStoredSession(id)).toBeNull()
+  poll('working')
+  check('resumed', 'working')
+  cache.ensureSessionState(id, id)
+  expect(cache.getRuntimeIdForStoredSession(id)).toBe(id)
+})
+
+it('keeps waiting through progress and settles a reaped turn even when a tool arrives late', () => {
+  const { check, event, poll, start } = setup()
+  start()
+  poll('waiting')
+  event('tool.start', tool)
+  check('waiting', 'needs-input')
+  poll('working')
+  check('resumed', 'working')
+  const stale = $sessionStates.get()
+  event('tool.start', { ...tool, tool_id: 'second' })
+  poll('absent', stale)
+  check('stale absence', 'working')
+  poll('absent')
+  check('reaped', 'unread')
+  event('tool.complete', { ...tool, result: 'ok' })
+  check('late tool', 'unread')
+})
+
+it('does not settle another gateway’s same-id turn from a local snapshot', () => {
+  const { check, poll, start } = setup()
+  start()
+  poll('working')
+  recordSessionEventScope({ session_id: id, connectionId: 'other', profile: 'default' })
+  poll('waiting')
+  check('different owner', 'working')
+  poll('absent')
+  check('different owner disappeared', 'working')
+  poll('waiting', $sessionStates.get(), 'other')
+  check('own snapshot', 'needs-input')
+  poll('absent')
+  check('unrelated empty snapshot', 'needs-input')
+})
+
+it('waits for the reconnecting owner’s poll even when the focused row only names a profile', async () => {
+  const { cache, check, event, poll, start } = setup()
+  const connectionId = 'homelab'
+  const request = vi.fn(async () => ({ sessions: [{ id, session_key: id, status: 'working' }] }))
+  act(() => {
+    setPrimaryGateway({ connectionState: 'open', request } as never, 'default')
+    setPrimaryGatewayConnectionId(connectionId, 'remote')
+    $sessions.set([...$sessions.get(), makeSessionInfo({ id: foreground, profile: 'default' })])
+    recordSessionEventScope({ session_id: id, connectionId, profile: 'default' })
+  })
+  start()
+  act(() => reconcileBusyStatesOnReconnect({ connectionId, primary: true }))
+  check('socket reset', 'idle')
+  poll('absent', $sessionStates.get(), 'other')
+  check('foreign poll cannot confirm completion', 'idle')
+
+  const requestGateway = createSessionRpcDispatcher({ ...cache, ambientRequest: vi.fn() })
+  renderHook(() =>
+    useBackgroundSync({
+      activeConnectionId: connectionId,
+      activeGatewayProfile: 'default',
+      activeIsMessaging: false,
+      activeSessionId: foreground,
+      activeStoredSessionId: foreground,
+      freshDraftReady: false,
+      gatewayState: 'open',
+      refreshActiveTranscript: noop,
+      refreshCronJobs: noop,
+      refreshCurrentModel: noop,
+      refreshHermesConfig: noop,
+      refreshMessagingSessions: noop,
+      refreshSessions: noop,
+      requestGateway,
+      updateSessionState: cache.updateSessionState
+    })
+  )
+  await act(async () => undefined)
+  expect(request).toHaveBeenCalledWith('session.active_list', {})
+  check('primary snapshot', 'working')
+  event('tool.start', tool)
+  check('primary stream', 'working')
+})
+
+it('does not give a recycled runtime another chat’s live status', () => {
+  const { cache, cached, poll } = setup()
+  poll('waiting')
+  const expected = { storedSessionId: 'different', busy: false, needsInput: false }
+  expect(cache.ensureSessionState(id, 'different')).toMatchObject(expected)
+  poll('working')
+  expect(cached()).toMatchObject(expected)
+  poll('absent')
+  expect($unreadFinishedSessionIds.get()).not.toContain('different')
+})
+
+it('does not seed an incoming foreign runtime from a same-id snapshot', () => {
+  const { cache, poll } = setup()
+  poll('working')
+  recordSessionEventScope({ session_id: id, connectionId: 'other', profile: 'default' })
+  expect(cache.ensureSessionState(id)).toMatchObject({ busy: false, storedSessionId: null })
+})
+
+it('keeps Stop latched until a new execution starts and ignores stale tool frames', () => {
+  const { cache, cached, event, poll, start } = setup()
+  start()
+  act(() => {
+    cache.updateSessionState(id, stoppedTurnState)
+  })
+  poll('working')
+  expect($sessionStates.get()[id]).toMatchObject({ busy: false, interrupted: true })
+  event('message.start', {}, 3)
+  expect(cached()).toMatchObject({ busy: true, interrupted: false })
+  const running = cached()
+  event('tool.start', tool, 2)
+  expect(cached()).toBe(running)
+})
+
+it('attributes active_list to the owner resolved asynchronously by the dispatcher', async () => {
+  const { cache, check, poll, start } = setup()
+  act(() => {
+    recordSessionEventScope({ session_id: id, connectionId: 'local', profile: 'default' })
+    $selectedStoredSessionId.set('hidden-remote')
+  })
+  start()
+  act(() => reconcileBusyStatesOnReconnect({ connectionId: 'local', primary: true }))
+  check('parked local turn', 'idle')
+
+  testOverrides.resolveSessionOwner = vi.fn(async () => ({ connectionId: 'remote-a', profile: 'default' }))
+  const agentRequest = vi.fn(async () => ({ sessions: [] }))
+  testOverrides.requestGatewayForAgent = agentRequest
+
+  const requestGateway = createSessionRpcDispatcher({ ...cache, ambientRequest: vi.fn() })
+  renderHook(() =>
+    useBackgroundSync({
+      activeConnectionId: 'local',
+      activeGatewayProfile: 'default',
+      activeIsMessaging: false,
+      activeSessionId: null,
+      activeStoredSessionId: null,
+      freshDraftReady: false,
+      gatewayState: 'open',
+      refreshActiveTranscript: noop,
+      refreshCronJobs: noop,
+      refreshCurrentModel: noop,
+      refreshHermesConfig: noop,
+      refreshMessagingSessions: noop,
+      refreshSessions: noop,
+      requestGateway,
+      updateSessionState: cache.updateSessionState
+    })
+  )
+  await act(async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+  expect(agentRequest).toHaveBeenCalledWith('remote-a', 'default', 'session.active_list', {})
+  check('remote empty poll does not settle local parked turn', 'idle')
+  poll('absent', $sessionStates.get(), 'local')
+  check('local empty poll confirms', 'unread')
+})
+
+it('does not reap a runtime rebound to another busy chat before an empty poll', () => {
+  const { cache, cached, poll } = setup()
+  poll('working')
+  act(() => {
+    cache.updateSessionState(
+      id,
+      state => ({ ...state, storedSessionId: 'other-chat', busy: true, needsInput: false }),
+      'other-chat'
+    )
+  })
+  poll('absent')
+  expect(cached()).toMatchObject({ storedSessionId: 'other-chat', busy: true })
+  expect($unreadFinishedSessionIds.get()).not.toContain('other-chat')
+})
+
+it('skips a conflicting snapshot instead of overwriting the mirror or rekeying a held tile', () => {
+  const { cache, cached, poll } = setup()
+  act(() => {
+    $sessionTiles.set([{ runtimeId: id, storedSessionId: 'different' }])
+    cache.updateSessionState(
+      id,
+      state => ({ ...state, storedSessionId: 'different', busy: false, needsInput: false }),
+      'different'
+    )
+  })
+  poll('working')
+  expect(cached()).toMatchObject({ storedSessionId: 'different', busy: false })
+  expect($sessionStates.get()[id]).toMatchObject({ storedSessionId: 'different', busy: false })
+  expect($sessionTiles.get()[0]?.storedSessionId).toBe('different')
+})
+
+it('keeps a snapshot-only parked completion scoped to its originating gateway', () => {
+  const { check, poll } = setup()
+  poll('working', $sessionStates.get(), 'homelab')
+  act(() => reconcileBusyStatesOnReconnect())
+  check('parked', 'idle', true)
+  poll('absent', $sessionStates.get(), 'other')
+  check('foreign empty poll cannot confirm', 'idle', true)
+  poll('absent', $sessionStates.get(), 'homelab')
+  check('owning empty poll confirms', 'unread', true)
+})
+
+it('blocks foreign working polls and parked waiting reaps while preserving owner recovery', () => {
+  const { check, event, poll } = setup()
+  poll('working', $sessionStates.get(), 'homelab')
+  act(() => reconcileBusyStatesOnReconnect())
+  poll('working', $sessionStates.get(), 'other')
+  check('foreign working poll ignored before revive', 'idle', true)
+  poll('working', $sessionStates.get(), 'homelab')
+  check('owning working poll revives', 'working', true)
+
+  act(() => reconcileBusyStatesOnReconnect())
+  poll('working', $sessionStates.get(), 'other')
+  check('foreign working poll ignored', 'idle', true)
+  act(() =>
+    rehydrateLiveSessionStatuses(
+      { sessions: [{ id: 'foreign-rt', session_key: id, status: 'working' }] },
+      Date.now(),
+      'default',
+      $sessionStates.get(),
+      'other'
+    )
+  )
+  expect($sessionStates.get()['foreign-rt']).toBeUndefined()
+  act(() =>
+    rehydrateLiveSessionStatuses(
+      { sessions: [{ id, session_key: 'foreign-stored', status: 'working' }] },
+      Date.now(),
+      'default',
+      $sessionStates.get(),
+      'other'
+    )
+  )
+  expect($sessionStates.get()[id]?.storedSessionId).toBe(id)
+  check('foreign runtime same stored id ignored', 'idle', true)
+  poll('absent', $sessionStates.get(), 'homelab')
+  check('owning empty poll still confirms', 'unread', true)
+
+  poll('working', $sessionStates.get(), 'other')
+  event('message.complete', { text: 'Done' })
+  poll('waiting', $sessionStates.get(), 'homelab')
+  act(() => reconcileBusyStatesOnReconnect())
+  poll('absent', $sessionStates.get(), 'other')
+  expect($sessionStates.get()[id]?.needsInput).toBe(true)
+  poll('absent', $sessionStates.get(), 'homelab')
+  expect($sessionStates.get()[id]?.needsInput).toBe(false)
+})
+
+it('retains a rotated stored id after an in-flight update so a later empty poll can reap it', () => {
+  const { cache, cached, event, poll } = setup()
+  const rotated = 'rotated'
+  poll('working')
+  act(() => {
+    cache.updateSessionState(
+      id,
+      state => ({ ...state, storedSessionId: rotated, busy: true, needsInput: false }),
+      rotated
+    )
+  })
+  const baseline = $sessionStates.get()
+  event('tool.start', tool)
+  const withTool = cached()
+  expect($sessionStates.get()[id]).not.toBe(baseline[id])
+  act(() =>
+    rehydrateLiveSessionStatuses(
+      { sessions: [{ id, session_key: rotated, status: 'working' }] },
+      Date.now(),
+      'default',
+      baseline
+    )
+  )
+  expect(cached()).toBe(withTool)
+  poll('absent')
+  expect(cached()).toMatchObject({ storedSessionId: rotated, busy: false })
+  expect($unreadFinishedSessionIds.get()).toContain(rotated)
+
+  act(() => {
+    cache.updateSessionState(id, state => ({ ...state, storedSessionId: id, busy: true, needsInput: false }), id)
+  })
+  poll('working')
+  const beforeRebind = $sessionStates.get()
+  act(() => {
+    cache.updateSessionState(
+      id,
+      state => ({ ...state, storedSessionId: 'rebound', busy: true, needsInput: false }),
+      'rebound'
+    )
+  })
+  poll('working', beforeRebind)
+  poll('absent')
+  expect(cached()).toMatchObject({ storedSessionId: 'rebound', busy: true })
+  expect($unreadFinishedSessionIds.get()).not.toContain('rebound')
+})

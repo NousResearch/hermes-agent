@@ -1,3 +1,4 @@
+import { backendScopeKey } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
@@ -17,11 +18,15 @@ import {
   sealOpenToolParts,
   toChatMessages
 } from '@/lib/chat-messages'
-import { createClientSessionState } from '@/lib/chat-runtime'
 import { sessionListFingerprint, sessionMessagesSignature } from '@/lib/session-signatures'
 import { latestSessionTodos } from '@/lib/todos'
 import { pendingSessionReplay } from '@/store/gateway'
-import { sharedPrimaryRoute } from '@/store/gateway-shared-route'
+import {
+  isPrimaryRider,
+  primaryConnectionForProfile,
+  primaryIdentity,
+  sharedPrimaryRoute
+} from '@/store/gateway-shared-route'
 import {
   $changeEventsAvailable,
   $cronChangeTick,
@@ -56,16 +61,18 @@ import {
   setCurrentCwd
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import { matchesLiveSnapshot, noteLiveSnapshot } from '@/store/session-live-source'
 import type { SessionOwnerRoute } from '@/store/session-request-router'
 import {
   $sessionStates,
   $sessionTiles,
   confirmReconnectSettlesExcept,
+  matchesParkedReconnect,
   noteSessionEvent,
-  publishSessionState,
   SESSION_WATCHDOG_TIMEOUT_MS,
   setLiveTurnBackend,
-  setSessionStalled
+  setSessionStalled,
+  writeSessionState
 } from '@/store/session-states'
 import { noteLiveSessionSource } from '@/store/session-unread'
 import {
@@ -78,6 +85,7 @@ import {
 import { createTranscriptTailRefresh } from '@/store/transcript-tail'
 
 import type { ClientSessionState } from '../../types'
+import { dispatchedSessionRpcOwner, sessionRpcOwner } from '../session-rpc-dispatcher'
 import type { GatewayRequester } from '../types'
 
 import { useLiveWorkRoster } from './use-live-work-roster'
@@ -863,11 +871,11 @@ interface LiveSessionStatusResponse {
   sessions?: LiveSessionStatusItem[]
 }
 
-// Runtime ids this poll has seen live, per gateway profile. A profile only
+// Runtime ids this poll has seen live, per connection and profile. A profile only
 // ever reaps what its OWN snapshot previously reported: background profiles are
 // served by different gateways and never appear in this profile's active_list,
 // so an unscoped reap would dark out every other profile's running rows.
-const liveRuntimeIdsByProfile = new Map<string, Set<string>>()
+const liveRuntimeIdsByScope = new Map<string, Map<string, string>>()
 
 // Renderer-wide keyboard warmth, tracked at module scope like the live-runtime
 // bookkeeping above: any keydown anywhere in the window marks activity, and a
@@ -915,6 +923,89 @@ function snapshotDiffers(
   return existing.storedSessionId !== storedSessionId || existing.busy !== busy || existing.needsInput !== needsInput
 }
 
+// Stream writes start from the held cache, not the sidebar mirror. A mirror-only
+// repair would be undone by the very next tool event, firing a false completion.
+function applyLiveStatus(
+  runtimeId: string,
+  storedSessionId: string,
+  working: boolean,
+  needsInput: boolean,
+  scope: string
+): boolean {
+  const existing = $sessionStates.get()[runtimeId]
+  // A recycled runtime must not inherit another chat's Stop or pending submit.
+  const sameChat = !existing?.storedSessionId || existing.storedSessionId === storedSessionId
+
+  // An unstamped poll during Stop's wind-down cannot claim a new execution.
+  if (working && sameChat && existing?.interrupted) {
+    return false
+  }
+
+  // Between submit and first payload even a fresh idle snapshot can trail the local turn.
+  const busy = working || Boolean(sameChat && existing?.awaitingResponse && !existing.sawAssistantPayload)
+
+  if (snapshotDiffers(existing, storedSessionId, busy, needsInput)) {
+    if (!writeSessionState(runtimeId, state => ({ ...state, storedSessionId, busy, needsInput }), storedSessionId)) {
+      return false
+    }
+  }
+
+  if (busy) {
+    noteLiveSnapshot($sessionStates.get()[runtimeId], scope)
+  }
+
+  return true
+}
+
+/** A runtime this profile's snapshot reported live LAST poll but not this one
+ *  has ended: the gateway reaps a session out of `_sessions` when its turn
+ *  completes and its transport goes away. Settle it through the normal publish
+ *  path so the busy→idle transition fires — that edge is what clears the
+ *  spinner AND marks the row unread ("your turn"). Only ids this profile
+ *  previously saw are eligible, so another profile's live rows are untouched. */
+function reapVanishedRuntimes(
+  previouslyLive: ReadonlyMap<string, string> | undefined,
+  seen: Map<string, string>,
+  ownsSnapshot: (runtimeId: string, storedId: string) => boolean,
+  stateAtRequest: Record<string, ClientSessionState>
+): void {
+  for (const [runtimeSessionId, expectedStoredId] of previouslyLive ?? []) {
+    if (seen.has(runtimeSessionId) || !ownsSnapshot(runtimeSessionId, expectedStoredId)) {
+      continue
+    }
+
+    const existing = $sessionStates.get()[runtimeSessionId]
+
+    if (existing?.storedSessionId !== expectedStoredId) {
+      continue
+    }
+
+    if (existing !== stateAtRequest[runtimeSessionId]) {
+      seen.set(runtimeSessionId, expectedStoredId)
+
+      continue
+    }
+
+    if (existing.busy || existing.needsInput || existing.awaitingResponse) {
+      writeSessionState(
+        runtimeSessionId,
+        state => ({
+          ...state,
+          awaitingResponse: false,
+          busy: false,
+          needsInput: false,
+          streamId: null,
+          turnStartedAt: null,
+          turnLive: false,
+          // The vanished turn may never send its last tool.complete.
+          messages: sealOpenToolParts(state.messages)
+        }),
+        expectedStoredId
+      )
+    }
+  }
+}
+
 /** Restore sidebar liveness after a renderer/backend reconnect. Stream events
  * normally own these states, but events emitted while Desktop was disconnected
  * cannot be replayed. `session.active_list` is the authoritative in-memory
@@ -930,9 +1021,15 @@ export function rehydrateLiveSessionStatuses(
   response: LiveSessionStatusResponse,
   nowMs = Date.now(),
   profileKey = 'default',
-  stateAtRequest = $sessionStates.get()
+  stateAtRequest = $sessionStates.get(),
+  connectionId: null | string = null
 ): void {
-  const seen = new Set<string>()
+  const scope = backendScopeKey(connectionId, profileKey)
+  const ownsParked = (id: string, parked?: ClientSessionState) => matchesLiveSnapshot(id, scope, parked)
+  const ownsSnapshot = (runtimeId: string, storedId: string) =>
+    matchesLiveSnapshot(runtimeId, scope) && matchesParkedReconnect(runtimeId, storedId, ownsParked)
+  const previouslyLive = liveRuntimeIdsByScope.get(scope)
+  const seen = new Map<string, string>()
   const workingStoredIds = new Set<string>()
 
   for (const session of response.sessions ?? []) {
@@ -941,46 +1038,41 @@ export function rehydrateLiveSessionStatuses(
     const needsInput = session.status === 'waiting'
     const working = session.status === 'working' || needsInput
 
-    if (!runtimeSessionId || !storedSessionId) {
+    if (!runtimeSessionId || !storedSessionId || !ownsSnapshot(runtimeSessionId, storedSessionId)) {
       continue
     }
 
-    seen.add(runtimeSessionId)
+    const prevStoredId = previouslyLive?.get(runtimeSessionId)
     noteLiveSessionSource(storedSessionId, session.source, profileKey)
 
     if (working) {
       workingStoredIds.add(storedSessionId)
     }
 
-    const existing = $sessionStates.get()[runtimeSessionId]
-
     // The active-list response is an async snapshot. Stream events can start
     // or finish this turn after the request begins but before its response is
     // applied. In that case the event state is newer: an old idle row must not
     // finish a live turn, and an old working row must not revive a terminal one.
-    if (existing !== stateAtRequest[runtimeSessionId]) {
+    const current = $sessionStates.get()[runtimeSessionId]
+
+    if (current !== stateAtRequest[runtimeSessionId]) {
+      seen.set(
+        runtimeSessionId,
+        current?.storedSessionId === storedSessionId ? storedSessionId : (prevStoredId ?? storedSessionId)
+      )
+
       continue
     }
 
-    // A turn we just submitted is not yet running as far as the backend is
-    // concerned, so the snapshot honestly reports it idle — but the local
-    // stream is already waiting on its first token, and it is the newer
-    // information. The stream path refuses to clear busy in exactly this window
-    // (`awaitingResponse && !sawAssistantPayload`); without the same refusal
-    // here a poll lands between submit and first token and darkens the row.
-    const busy = working || Boolean(existing?.awaitingResponse && !existing.sawAssistantPayload)
+    if (!applyLiveStatus(runtimeSessionId, storedSessionId, working, needsInput, scope)) {
+      if (prevStoredId) {
+        seen.set(runtimeSessionId, prevStoredId)
+      }
 
-    // Avoid re-arming the watchdog on every poll. Publish only when the
-    // authoritative live snapshot differs from the renderer mirror; normal
-    // gateway events continue to own subsequent transitions.
-    if (snapshotDiffers(existing, storedSessionId, busy, needsInput)) {
-      publishSessionState(runtimeSessionId, {
-        ...(existing ?? createClientSessionState(storedSessionId)),
-        busy,
-        needsInput,
-        storedSessionId
-      })
+      continue
     }
+
+    seen.set(runtimeSessionId, storedSessionId)
 
     if (working || session.status === 'starting') {
       // A poll that still lists the turn is an event: reset the silence
@@ -1008,54 +1100,12 @@ export function rehydrateLiveSessionStatuses(
     setSessionStalled(storedSessionId, isQuiet)
   }
 
-  // A runtime this profile's snapshot reported live LAST poll but not this one
-  // has ended: the gateway reaps a session out of `_sessions` when its turn
-  // completes and its transport goes away. Settle it through the normal publish
-  // path so the busy→idle transition fires — that edge is what clears the
-  // spinner AND marks the row unread ("your turn"). Only ids this profile
-  // previously saw are eligible, so another profile's live rows are untouched.
-  const previouslyLive = liveRuntimeIdsByProfile.get(profileKey)
+  reapVanishedRuntimes(previouslyLive, seen, ownsSnapshot, stateAtRequest)
+  liveRuntimeIdsByScope.set(scope, seen)
 
-  if (previouslyLive) {
-    for (const runtimeSessionId of previouslyLive) {
-      if (seen.has(runtimeSessionId)) {
-        continue
-      }
-
-      const existing = $sessionStates.get()[runtimeSessionId]
-
-      if (existing !== stateAtRequest[runtimeSessionId]) {
-        seen.add(runtimeSessionId)
-
-        continue
-      }
-
-      if (existing?.busy || existing?.needsInput || existing?.awaitingResponse) {
-        publishSessionState(runtimeSessionId, {
-          ...existing,
-          awaitingResponse: false,
-          busy: false,
-          needsInput: false,
-          streamId: null,
-          turnStartedAt: null,
-          turnLive: false,
-          // The turn ended without its completion events reaching us — a lost
-          // `tool.complete` would otherwise leave a spinning tool row in an
-          // idle session. Seal open tool parts the same way the settle path
-          // does, so the transcript matches the state.
-          messages: sealOpenToolParts(existing.messages)
-        })
-      }
-    }
-  }
-
-  liveRuntimeIdsByProfile.set(profileKey, seen)
-
-  // Completions the reconnect reconcile downgraded blind: this snapshot is the
-  // terminal fact it lacked. Every parked session not reported working is
-  // over, whether or not an earlier poll ever saw its runtime (a turn that
-  // started just before the drop was never polled).
-  confirmReconnectSettlesExcept(workingStoredIds)
+  // A turn that started just before the drop may never have been polled.
+  // Its own source can confirm it ended, but another gateway's absence cannot.
+  confirmReconnectSettlesExcept(workingStoredIds, ownsParked)
 }
 
 /** Params for the live-status poll. With a session open the session RPC
@@ -1094,7 +1144,7 @@ async function liveStatusParams(activeGatewayProfile: string): Promise<Record<st
  *  drops the session states these ids point at, so a carried-over set would
  *  only reap runtimes that no longer exist. */
 export function resetLiveRuntimeTracking(): void {
-  liveRuntimeIdsByProfile.clear()
+  liveRuntimeIdsByScope.clear()
 }
 
 interface BackgroundSyncParams {
@@ -1510,13 +1560,27 @@ export function useBackgroundSync({
       const stateAtRequest = $sessionStates.get()
 
       try {
-        const response = await requestGateway<LiveSessionStatusResponse>(
-          'session.active_list',
-          await liveStatusParams(activeGatewayProfile)
-        )
+        const params = await liveStatusParams(activeGatewayProfile)
+        const fallbackOwner = sessionRpcOwner($focusedStoredSessionId.get() ?? $selectedStoredSessionId.get())
+        const fallbackPrimary = typeof fallbackOwner === 'string' ? primaryIdentity(fallbackOwner) : null
+        const pending = requestGateway<LiveSessionStatusResponse>('session.active_list', params)
+        const response = await pending
 
         if (!cancelled) {
-          rehydrateLiveSessionStatuses(response, Date.now(), activeGatewayProfile, stateAtRequest)
+          // Prefer the owner captured at dispatch time; the dispatcher can probe unlisted sessions asynchronously.
+          const dispatched = dispatchedSessionRpcOwner(pending)
+          const owner = dispatched ? dispatched.owner : fallbackOwner
+          const primary = dispatched ? dispatched.primary : fallbackPrimary
+          const profile = typeof owner === 'string' ? owner : (owner?.profile ?? activeGatewayProfile)
+          const connectionId =
+            typeof owner === 'string'
+              ? dispatched
+                ? dispatched.connectionId
+                : primaryConnectionForProfile(profile)
+              : (owner?.connectionId ?? activeConnectionId)
+          // Routing a bare profile can establish that it shares the primary socket.
+          const source = primary && isPrimaryRider(profile, primary) ? primary.connectionId : connectionId
+          rehydrateLiveSessionStatuses(response, Date.now(), profile, stateAtRequest, source)
         }
       } catch {
         // Older gateways may not expose session.active_list. Live stream events

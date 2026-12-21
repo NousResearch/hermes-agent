@@ -1,5 +1,7 @@
 import { backendScopePrefix, LOCAL_CONNECTION_ID, registryBackendScopeKey } from '@hermes/shared'
 
+import type { ClientSessionState } from '@/app/types'
+
 import { $sessions, lineageAliases } from './session'
 import { isSessionOwnerRoute } from './session-request-router'
 import { $sessionStates, knownOwnerForSession, sessionEventScopeFor } from './session-states'
@@ -9,6 +11,40 @@ import { $sessionStates, knownOwnerForSession, sessionEventScopeFor } from './se
 // ledger also feeds owner routing and reconnect retirement, which this must
 // not move.
 const submitScopeByRuntimeId = new Map<string, string>()
+
+// A poll can precede the first event. Keep its provenance on that exact
+// projection, not on the reusable runtime id or in the RPC owner ledger.
+const snapshotScopes = new WeakMap<ClientSessionState, string>()
+
+const LOCAL_SCOPE_PREFIX = backendScopePrefix(LOCAL_CONNECTION_ID)
+
+function liveSource(runtimeId: string) {
+  const scope = sessionEventScopeFor(runtimeId) ?? submitScopeByRuntimeId.get(runtimeId)
+
+  // The local gateway is named with and without its id; both are one backend.
+  return scope?.startsWith(LOCAL_SCOPE_PREFIX) ? scope.slice(LOCAL_SCOPE_PREFIX.length) : scope
+}
+
+export function matchesLiveSnapshot(
+  runtimeId: string,
+  scope: string,
+  state: ClientSessionState | undefined = $sessionStates.get()[runtimeId]
+): boolean {
+  const owner = liveSource(runtimeId) ?? (state ? snapshotScopes.get(state) : undefined)
+
+  return !owner || owner === scope
+}
+
+export function noteLiveSnapshot(state: ClientSessionState, scope: string): void {
+  snapshotScopes.set(state, scope)
+}
+
+export function coldLiveSnapshot(runtimeId: string) {
+  const state = $sessionStates.get()[runtimeId]
+  const scope = state?.busy && snapshotScopes.get(state)
+
+  return scope && matchesLiveSnapshot(runtimeId, scope) ? state : undefined
+}
 
 /** Record the registry backend a submit sends `runtimeId`'s turn on, so the
  *  turn is that backend's from the moment it shows busy, not only once its
@@ -75,7 +111,7 @@ export function sessionIdsOutsideSource(connectionId: null | string | undefined)
   const ids = new Set<string>()
 
   for (const [runtimeId, state] of Object.entries($sessionStates.get())) {
-    if (!state || onActiveSource(sessionEventScopeFor(runtimeId) ?? submitScopeByRuntimeId.get(runtimeId))) {
+    if (!state || onActiveSource(liveSource(runtimeId))) {
       continue
     }
 

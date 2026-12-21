@@ -164,14 +164,17 @@ def collect_superseded_generations(project_root: Path) -> None:
 _METADATA_FLAGS = frozenset({"-h", "--help", "-V", "--version"})
 
 
+_STATE_COMPAT_FLAG = "--check-state-compat"
+
+
 def _is_read_only_state_compat_check(command: list[str]) -> bool:
-    """Whether *command* requests the read-only ``hermes update --check-state-compat`` probe."""
+    """Whether *command* requests ``hermes update --check-state-compat`` (incl. unambiguous prefixes)."""
     if command[:1] != ["update"]:
         return False
     for token in command[1:]:
         if token == "--":
             return False
-        if token == "--check-state-compat":
+        if len(token) > len("--check") and _STATE_COMPAT_FLAG.startswith(token):
             return True
     return False
 
@@ -502,7 +505,7 @@ def _may_retry_completion(root: Path, command: list[str], *, current: bool) -> b
     """Whether this launch runs the owed repair now; a suppressed one says why when it matters."""
     import sys
 
-    if not current and command[:1] == ["update"] and not _REPORT_ONLY_UPDATE_FLAGS & set(command):
+    if not current and command[:1] == ["update"] and not (_REPORT_ONLY_UPDATE_FLAGS & set(command) or _is_read_only_state_compat_check(command)):
         # `hermes update` is the remedy every backed-off launch names: it always tries the repair.
         # Its report-only forms change nothing, so they stay inside the backoff like any launch.
         return True

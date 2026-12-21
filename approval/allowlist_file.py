@@ -35,10 +35,10 @@ def allowlist_of(config: dict) -> set:
 def roll_back_allowlist(config: dict, live: dict | None, prior, written: list[str]) -> None:
     """Best-effort: put back the ``command_allowlist`` (*prior*, ``_ABSENT`` = no key) a save replaced
     with *written*, for a write whose read-back failed. Callers hold ``gate._allowlist_write_lock``."""
-    if prior is _ABSENT:
+    if prior is _ABSENT and live is None:
         config.pop("command_allowlist", None)
-    else:
-        config["command_allowlist"] = prior
+    else:  # a frozen worker's save keeps a key it is not given: an empty list takes back what was written
+        config["command_allowlist"] = [] if prior is _ABSENT else prior
     try:
         if live is None:
             _hermes_config.save_config(config)

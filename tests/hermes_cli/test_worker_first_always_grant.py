@@ -146,6 +146,19 @@ def _always_in_worker(tmp_path, monkeypatch, live_yaml, bind=True, *, safe_mode=
                 print(json.dumps({"key": approval._is_permanently_approved(key),
                                   "other": approval._is_permanently_approved(other),
                                   "revoked": approval._is_permanently_approved("old *")}))
+            elif os.environ["GRANT_ACTION"] == "rollback":
+                from approval import gate as approval
+                key, real_live, reads = os.environ["GRANT_KEY"], approval._worker_live_config, []
+                def read_back_fails():
+                    reads.append(1)
+                    if len(reads) > 1:  # the save's re-read of what it wrote
+                        raise OSError(5, "Input/output error")
+                    return real_live()
+                approval._worker_live_config = read_back_fails
+                saved = approval.save_permanent_grants([key])
+                approval._worker_live_config = real_live
+                print(json.dumps({"saved": saved, "key": approval._is_permanently_approved(key),
+                                  "other": approval._is_permanently_approved("other")}))
             elif os.environ["GRANT_ACTION"] == "transient":
                 from pathlib import Path
                 from approval import gate as approval
@@ -258,6 +271,20 @@ def test_concurrent_first_always_grants_in_frozen_workers_both_persist(tmp_path,
     assert snapshot.get("command_allowlist", []) == ([] if not removed_yaml else ["old *"])
     assert receipt == {"key": True, "other": True, "revoked": False}
     _assert_saved(on_disk, [OTHER_KEY, KEY])
+
+
+@pytest.mark.parametrize(
+    "live_yaml, expected",
+    [("model:\n  default: m\n", []), ("model:\n  default: m\ncommand_allowlist:\n- other\n", ["other"])],
+    ids=["list-absent", "list-present"],
+)
+def test_unverified_rule_save_in_frozen_worker_rolls_back(tmp_path, monkeypatch, live_yaml, expected):
+    """A rule save whose read-back fails in a frozen worker puts the live list back: an absent list
+    leaves no written key behind for the next check to honour, a present one is restored as it was."""
+    receipt, on_disk, _snapshot = _always_in_worker(tmp_path, monkeypatch, live_yaml, action="rollback")
+    assert receipt == {"saved": False, "key": False, "other": bool(expected)}
+    assert (on_disk.get("command_allowlist") or []) == expected, on_disk
+    assert on_disk.get("model") == {"default": "m"}, on_disk
 
 
 def test_malformed_live_config_preserves_grant_and_recovers_on_fix(tmp_path, monkeypatch):

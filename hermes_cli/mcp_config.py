@@ -1607,17 +1607,19 @@ def cmd_mcp_disable(args):
 
 def cmd_mcp_review(args):
     """Show held-back MCP tool contract changes; accept or reject them."""
-    from tools.mcp.review import ReviewStoreUnreadable, decide, pending_reviews
+    from tools.mcp.review import ReviewStoreUnreadable
 
     try:
-        return _mcp_review(args, decide, pending_reviews)
+        return _run_mcp_review(args)
     except ReviewStoreUnreadable as exc:
         _error(f"The MCP tool review store is unreadable ({exc}). Every review-enabled server's tools are "
                "held back until it is fixed; delete it to start reviews over.")
         return 1
 
 
-def _mcp_review(args, decide, pending_reviews):
+def _run_mcp_review(args):
+    from tools.mcp.review import decide, pending_reviews
+
     name = getattr(args, "name", None)
     accept, reject = getattr(args, "accept", None), getattr(args, "reject", None)
     if accept is not None or reject is not None:

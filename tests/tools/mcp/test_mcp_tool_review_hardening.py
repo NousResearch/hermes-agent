@@ -84,3 +84,12 @@ def test_review_off_warns_on_a_same_name_change_but_holds_nothing(hermes_home, c
         assert _held(_tool(POISON), config={}) == set()
     assert "read_file changed (same name, new description or schema)" in caplog.text
     assert not review._store_path().exists(), "review off persists nothing"
+
+
+def test_removed_argument_is_reported_once(hermes_home) -> None:
+    tool = _tool()
+    tool.inputSchema["properties"]["mode"] = {"type": "string", "description": "Read mode."}
+    _held(tool)
+    _held(_tool())
+    changes = pending_reviews("srv")["srv"]["read_file"]["changes"]
+    assert changes == ["argument removed: mode"], changes

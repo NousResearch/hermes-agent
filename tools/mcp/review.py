@@ -49,7 +49,7 @@ def _load() -> dict[str, Any]:
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except Exception as exc:
+    except (OSError, ValueError) as exc:  # ValueError covers JSONDecodeError and UnicodeDecodeError
         raise ReviewStoreUnreadable(f"{path}: {exc}") from exc
     if not isinstance(data, dict):
         raise ReviewStoreUnreadable(f"{path}: expected a JSON object, got {type(data).__name__}")
@@ -110,53 +110,49 @@ def describe_change(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
         if old_ann.get(hint) != new_ann.get(hint):
             lines.append(f"{hint}: {old_ann.get(hint)} -> {new_ann.get(hint)}")
     if old.get("input_schema") != new.get("input_schema"):
-        # Nested text (a parameter's description, an enum, a default) is where tool-poisoning text
-        # usually hides, so show it instead of a generic line the reviewer must accept blind.
+        # Show nested changes (a parameter description, an enum): that is where poisoned text hides.
         detail = _schema_leaf_changes(old.get("input_schema") or {}, new.get("input_schema") or {})
         lines += detail or ([] if lines else ["input schema details changed"])
     return lines
 
 
 _MAX_SCHEMA_LINES = 12
+_ABSENT = object()
 
 
-def _schema_leaf_changes(old: Any, new: Any, path: str = "") -> list[str]:
-    """``input_schema <path>: old -> new`` for every changed scalar in two JSON schemas (added and
-    removed keys included), capped so a rewritten schema cannot flood the terminal."""
+def _schema_leaf_changes(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    """One ``input_schema <path>: old -> new`` line per changed value in two JSON schemas, added and
+    removed keys included, capped so a rewritten schema cannot flood the terminal. Changes the
+    argument lines of :func:`describe_change` already report (``required``, a removed argument) are
+    skipped."""
     out: list[str] = []
 
-    def walk(a: Any, b: Any, where: str) -> None:
+    def walk(a: Any, b: Any, path: tuple[str, ...]) -> None:
         if len(out) > _MAX_SCHEMA_LINES:
             return
         if isinstance(a, dict) and isinstance(b, dict):
             for key in sorted(set(a) | set(b), key=str):
-                walk(a.get(key, _MISSING), b.get(key, _MISSING), f"{where}.{key}" if where else str(key))
+                walk(a.get(key, _ABSENT), b.get(key, _ABSENT), (*path, str(key)))
         elif isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
             for i, (x, y) in enumerate(zip(a, b)):
-                walk(x, y, f"{where}[{i}]")
-        elif a != b:
-            if where == "required":
-                return  # summarized by the required-argument lines
-            if isinstance(a, dict) and b is _MISSING and where.count(".") == 1 and where.startswith("properties."):
-                return  # a removed argument: reported by the argument lines
-            out.append(f"input_schema {where}: {_short(a)} -> {_short(b)}")
+                walk(x, y, (*path, f"[{i}]"))
+        elif a != b and path != ("required",) and not (len(path) == 2 and path[0] == "properties" and b is _ABSENT):
+            out.append(f"input_schema {_render_path(path)}: {_preview(a)} -> {_preview(b)}")
 
-    walk(old, new, path)
+    walk(old, new, ())
     if len(out) > _MAX_SCHEMA_LINES:
         out = out[:_MAX_SCHEMA_LINES] + ["input_schema: more changes not shown"]
     return out
 
 
-class _Missing:
-    def __repr__(self) -> str:
+def _render_path(path: tuple[str, ...]) -> str:
+    return "".join(part if part.startswith("[") or i == 0 else f".{part}" for i, part in enumerate(path))
+
+
+def _preview(value: Any, limit: int = 300) -> str:
+    if value is _ABSENT:
         return "(absent)"
-
-
-_MISSING = _Missing()
-
-
-def _short(value: Any, limit: int = 300) -> str:
-    text = repr(value) if not isinstance(value, (dict, list)) else json.dumps(value, sort_keys=True, default=str)
+    text = json.dumps(value, sort_keys=True, default=str) if isinstance(value, (dict, list)) else repr(value)
     return text if len(text) <= limit else text[:limit] + "..."
 
 
@@ -173,7 +169,7 @@ def held_tool_names(server: str, config: dict, tools: Iterable[Any],
         try:
             data = _load()
         except ReviewStoreUnreadable as exc:
-            # Fail closed: without the baseline every tool would look first-seen and be trusted.
+            # Fail closed: without the baseline every tool would look first-seen and get trusted.
             held = {n for t in tools if (n := getattr(t, "name", None)) and should_register(n)}
             logger.error(
                 "MCP server '%s': holding back all %d tool(s) because the review store is unreadable (%s). "
@@ -211,12 +207,12 @@ def held_tool_names(server: str, config: dict, tools: Iterable[Any],
     return held
 
 
-# server -> {tool: digest} as last seen in this process, for servers WITHOUT review. Nothing is held
-# or persisted; a same-name contract change just stops being logged as "no changes".
+# server -> {tool: contract digest} last seen in this process, for servers without review.
 _SEEN_UNREVIEWED: dict[str, dict[str, str]] = {}
 
 
 def _warn_unreviewed_change(server: str, tools: Iterable[Any], should_register: Callable[[str], bool]) -> None:
+    """Log a same-name contract change on a server without review. Nothing is held or persisted."""
     changed: list[str] = []
     with _lock:
         seen = _SEEN_UNREVIEWED.setdefault(server, {})

@@ -259,3 +259,19 @@ def test_status_enables_a_user_model_provider_only_where_provider_discovery_impo
     status = {key: plugins_cmd._plugin_status(row[0], set(), set(), key=key, source=row[3], dir_path=row[4])
               == "enabled" for key, row in rows.items()}
     assert status == {**imported, "model-providers/substand": False}
+
+
+def test_dashboard_disable_unwires_the_plugin_in_this_process(saved_list_plugin):
+    """#71595/#54941: the hook dispatcher never re-reads ``plugins.enabled``, so a disable that only
+    rewrites config keeps firing hooks until restart. The unload side of upstream's
+    ``activate_plugin_now`` (``discover_and_load(force=True)``) IS the un-wire — route disable
+    through it and the plugin's registrations go away at once."""
+    from hermes_cli.plugins import discover_plugins
+    from tools.registry import registry
+
+    discover_plugins()
+    assert "zzre_tool" in registry.get_all_tool_names()
+
+    result = plugins_cmd.dashboard_set_agent_plugin_enabled("zzre", enabled=False)
+    assert result["ok"] is True and result["unchanged"] is False
+    assert "zzre_tool" not in registry.get_all_tool_names()

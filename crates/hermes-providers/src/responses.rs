@@ -25,9 +25,10 @@ use crate::types::{
 };
 use crate::{
     MAX_PENDING_TOOL_CALLS, MAX_SSE_ACCUMULATED_BYTES, MAX_SSE_BUFFER_BYTES,
-    PROVIDER_STREAM_IDLE_TIMEOUT, StreamBudget, build_hardened_client,
-    build_hardened_streaming_client, exhausted_pool_error, next_chunk_with_timeout, protocol_error,
-    read_bounded_json, read_error_body, resolve_and_pin_provider_client, send_request_with_timeout,
+    MAX_SSE_LINES_PER_STREAM, PROVIDER_STREAM_IDLE_TIMEOUT, PROVIDER_STREAM_MAX_DURATION,
+    StreamBudget, build_hardened_client, build_hardened_streaming_client, charge_sse_line,
+    exhausted_pool_error, next_sse_chunk_with_limits, protocol_error, read_bounded_json,
+    read_error_body, resolve_and_pin_provider_client, send_request_with_timeout, send_stream_chunk,
     transport_error, validate_provider_base_url,
 };
 
@@ -799,7 +800,30 @@ async fn parse_stream(
     credential: Option<&str>,
     timing: &ApiAttemptTiming,
 ) -> Result<ChatResponse, ProviderError> {
+    parse_stream_with_limits(
+        default_model,
+        response,
+        stream_tx,
+        credential,
+        timing,
+        PROVIDER_STREAM_MAX_DURATION,
+        MAX_SSE_LINES_PER_STREAM,
+    )
+    .await
+}
+
+async fn parse_stream_with_limits(
+    default_model: &str,
+    response: reqwest::Response,
+    stream_tx: Option<ChunkSender>,
+    credential: Option<&str>,
+    timing: &ApiAttemptTiming,
+    max_duration: Duration,
+    max_lines: usize,
+) -> Result<ChatResponse, ProviderError> {
     let mut bytes = response.bytes_stream();
+    let stream_deadline = tokio::time::Instant::now() + max_duration;
+    let mut line_count = 0_usize;
     let mut buffer = Vec::<u8>::new();
     let mut cursor = 0_usize;
     let mut state = ResponsesStreamState::new(default_model);
@@ -810,7 +834,9 @@ async fn parse_stream(
         budget: StreamBudget::new(MAX_SSE_ACCUMULATED_BYTES, MAX_PENDING_TOOL_CALLS),
     };
     let mut declared_event = None;
-    while let Some(item) = next_chunk_with_timeout(&mut bytes, PROVIDER_STREAM_IDLE_TIMEOUT).await?
+    while let Some(item) =
+        next_sse_chunk_with_limits(&mut bytes, PROVIDER_STREAM_IDLE_TIMEOUT, stream_deadline)
+            .await?
     {
         let incoming = item.map_err(|error| {
             transport_error(
@@ -834,6 +860,7 @@ async fn parse_stream(
             let line_end = cursor + relative;
             let mut slice = &buffer[cursor..line_end];
             cursor = line_end + 1;
+            charge_sse_line(&mut line_count, max_lines)?;
             if slice.last() == Some(&b'\r') {
                 slice = &slice[..slice.len() - 1];
             }
@@ -859,6 +886,9 @@ async fn parse_stream(
         if state.terminal {
             break;
         }
+    }
+    if !state.terminal && !buffer[cursor..].is_empty() {
+        charge_sse_line(&mut line_count, max_lines)?;
     }
     let trailing = std::str::from_utf8(&buffer[cursor..]).map_err(|error| {
         protocol_error(
@@ -975,7 +1005,7 @@ async fn append_stream_text(
         StreamChunk::TextDelta(text.to_owned())
     };
     if let Some(sender) = context.sender {
-        let _ = sender.send(chunk).await;
+        send_stream_chunk(Some(sender), chunk).await?;
     }
     Ok(())
 }
@@ -1023,7 +1053,7 @@ async fn handle_tool_added(
             name: (!name.is_empty()).then(|| name.to_owned()),
             arguments_delta: arguments.to_owned(),
         };
-        let _ = sender.send(chunk).await;
+        send_stream_chunk(Some(sender), chunk).await?;
     }
     Ok(())
 }
@@ -1055,7 +1085,7 @@ async fn handle_tool_arguments(
             name: None,
             arguments_delta: fragment.to_owned(),
         };
-        let _ = sender.send(chunk).await;
+        send_stream_chunk(Some(sender), chunk).await?;
     }
     Ok(())
 }
@@ -1138,13 +1168,13 @@ async fn finish_stream(
                 "tool_calls"
             });
     }
-    if let Some(sender) = sender {
-        let _ = sender
-            .send(StreamChunk::Done {
-                finish_reason: state.finish_reason.clone(),
-            })
-            .await;
-    }
+    send_stream_chunk(
+        sender,
+        StreamChunk::Done {
+            finish_reason: state.finish_reason.clone(),
+        },
+    )
+    .await?;
     Ok(ChatResponse {
         message,
         usage: state.usage,
@@ -1679,6 +1709,129 @@ mod tests {
         assert_eq!(reasoning, "plan");
         assert_eq!(arguments, "{\"q\":\"rust\"}");
         assert!(saw_done);
+    }
+
+    fn test_response<S>(stream: S) -> reqwest::Response
+    where
+        S: futures_util::Stream<Item = Result<Vec<u8>, std::convert::Infallible>> + Send + 'static,
+    {
+        axum::http::Response::new(reqwest::Body::wrap_stream(stream)).into()
+    }
+
+    #[tokio::test]
+    async fn stream_rejects_keepalive_and_empty_line_flood() {
+        let body = ": keepalive\n\n".repeat(3).into_bytes();
+        let response = test_response(futures_util::stream::iter([Ok::<
+            Vec<u8>,
+            std::convert::Infallible,
+        >(body)]));
+        let timing = ApiAttemptTiming::new("openai-responses-test", "test-model", true);
+        let error = parse_stream_with_limits(
+            "test-model",
+            response,
+            None,
+            None,
+            &timing,
+            Duration::from_secs(5),
+            4,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&error, ProviderError::Protocol(message) if message.as_str()
+                == "provider SSE stream exceeded maximum line limit"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stream_rejects_keepalive_drips_at_total_deadline() {
+        let stream = futures_util::stream::unfold((), |()| async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            Some((
+                Ok::<Vec<u8>, std::convert::Infallible>(b": keepalive\n\n".to_vec()),
+                (),
+            ))
+        });
+        let timing = ApiAttemptTiming::new("openai-responses-test", "test-model", true);
+        let error = parse_stream_with_limits(
+            "test-model",
+            test_response(stream),
+            None,
+            None,
+            &timing,
+            Duration::from_millis(50),
+            usize::MAX,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&error, ProviderError::Http(message) if message.as_str()
+                == "provider stream exceeded maximum total duration"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn dropped_receiver_stops_upstream_consumption() {
+        let chunks = Arc::new([
+            b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"first\"}\n\n".to_vec(),
+            b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"second\"}\n\n".to_vec(),
+            b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"third\"}\n\n".to_vec(),
+        ]);
+        let release_second = Arc::new(tokio::sync::Notify::new());
+        let poll_count = Arc::new(AtomicUsize::new(0));
+        let stream = futures_util::stream::unfold(0_usize, {
+            let chunks = Arc::clone(&chunks);
+            let release_second = Arc::clone(&release_second);
+            let poll_count = Arc::clone(&poll_count);
+            move |index| {
+                let chunks = Arc::clone(&chunks);
+                let release_second = Arc::clone(&release_second);
+                let poll_count = Arc::clone(&poll_count);
+                async move {
+                    if index >= chunks.len() {
+                        return None;
+                    }
+                    if index == 1 {
+                        release_second.notified().await;
+                    }
+                    poll_count.fetch_add(1, Ordering::SeqCst);
+                    Some((
+                        Ok::<Vec<u8>, std::convert::Infallible>(chunks[index].clone()),
+                        index + 1,
+                    ))
+                }
+            }
+        });
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
+        let task = tokio::spawn(async move {
+            let timing = ApiAttemptTiming::new("openai-responses-test", "test-model", true);
+            parse_stream_with_limits(
+                "test-model",
+                test_response(stream),
+                Some(sender),
+                None,
+                &timing,
+                Duration::from_secs(5),
+                100,
+            )
+            .await
+        });
+        let first = receiver.recv().await.unwrap();
+        assert_eq!(first, StreamChunk::TextDelta("first".to_owned()));
+        drop(receiver);
+        release_second.notify_one();
+        let result = tokio::time::timeout(Duration::from_millis(90), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(&result, Err(ProviderError::Cancelled(message)) if message.as_str()
+                == "provider stream receiver closed"),
+            "{result:?}"
+        );
+        assert_eq!(poll_count.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

@@ -65,7 +65,7 @@ const PROVIDER_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// upload up to receipt of response headers.
 ///
 /// Non-streaming clients apply it to the whole exchange. Streaming clients
-/// replace the whole-request bound with `PROVIDER_STREAM_IDLE_TIMEOUT` and rely
+/// replace the whole-request bound with idle and total stream deadlines and rely
 /// on [`send_request_with_timeout`] to bound the upload/write phase.
 pub(crate) const PROVIDER_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -79,12 +79,18 @@ pub(crate) const PROVIDER_REQUEST_TIMEOUT_MESSAGE: &str =
 
 /// Maximum quiet interval tolerated between provider stream chunks.
 ///
-/// The bound resets after every received chunk, so a healthy long-lived SSE
-/// stream is never cut off by its total duration while a stalled stream fails
-/// promptly.
+/// The bound resets after every received chunk. A separate total deadline and
+/// line ceiling bound streams that continually produce comments or empty data.
 pub(crate) const PROVIDER_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const PROVIDER_STREAM_IDLE_TIMEOUT_MESSAGE: &str =
     "provider stream timed out after idle period";
+
+/// Maximum wall-clock duration of one provider SSE stream.
+pub(crate) const PROVIDER_STREAM_MAX_DURATION: Duration = Duration::from_mins(30);
+pub(crate) const PROVIDER_STREAM_MAX_DURATION_MESSAGE: &str =
+    "provider stream exceeded maximum total duration";
+/// Maximum number of lines processed from one provider SSE stream.
+pub(crate) const MAX_SSE_LINES_PER_STREAM: usize = 200_000;
 
 /// Maximum buffered bytes permitted for one newline-delimited SSE frame.
 pub(crate) const MAX_SSE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
@@ -150,8 +156,8 @@ pub(crate) fn build_hardened_client() -> HermesResult<Client> {
 ///
 /// The connect bound stays at 30 seconds, but the whole-request timeout is
 /// replaced by [`PROVIDER_STREAM_IDLE_TIMEOUT`] applied to each socket read and
-/// reset after every received chunk. Healthy SSE streams may therefore outlive
-/// the five-minute non-streaming cap while stalled streams fail promptly.
+/// reset after every received chunk. Parsers separately enforce a total stream
+/// deadline and line ceiling while stalled streams fail promptly.
 pub(crate) fn build_hardened_streaming_client() -> HermesResult<Client> {
     build_client(hardened_streaming_client_builder())
 }
@@ -496,9 +502,8 @@ pub(crate) fn protocol_error(
 
 /// Await the next item from a provider body stream with an idle deadline.
 ///
-/// The deadline resets after every received item, so a healthy long-lived
-/// stream is never cut off by its total duration while a stream that stops
-/// producing bytes fails with a sanitized [`ProviderError::Http`] timeout.
+/// The deadline resets after every received item. Callers that also need a
+/// total wall-clock bound should use [`next_sse_chunk_with_limits`].
 pub(crate) async fn next_chunk_with_timeout<S, T, E>(
     stream: &mut S,
     idle_timeout: Duration,
@@ -509,6 +514,58 @@ where
     tokio::time::timeout(idle_timeout, stream.next())
         .await
         .map_err(|_| ProviderError::Http(PROVIDER_STREAM_IDLE_TIMEOUT_MESSAGE.to_owned()))
+}
+
+pub(crate) async fn next_sse_chunk_with_limits<S, T, E>(
+    stream: &mut S,
+    idle_timeout: Duration,
+    stream_deadline: tokio::time::Instant,
+) -> Result<Option<Result<T, E>>, ProviderError>
+where
+    S: futures_util::Stream<Item = Result<T, E>> + Unpin,
+{
+    let remaining = stream_deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(ProviderError::Http(
+            PROVIDER_STREAM_MAX_DURATION_MESSAGE.to_owned(),
+        ));
+    }
+    let stream_expires_first = remaining <= idle_timeout;
+    next_chunk_with_timeout(stream, idle_timeout.min(remaining))
+        .await
+        .map_err(|error| {
+            if stream_expires_first {
+                ProviderError::Http(PROVIDER_STREAM_MAX_DURATION_MESSAGE.to_owned())
+            } else {
+                error
+            }
+        })
+}
+
+pub(crate) fn charge_sse_line(
+    line_count: &mut usize,
+    max_lines: usize,
+) -> Result<(), ProviderError> {
+    *line_count = (*line_count).saturating_add(1);
+    if *line_count > max_lines {
+        return Err(ProviderError::Protocol(
+            "provider SSE stream exceeded maximum line limit".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn send_stream_chunk(
+    sender: Option<&ChunkSender>,
+    chunk: StreamChunk,
+) -> Result<(), ProviderError> {
+    if let Some(sender) = sender {
+        sender
+            .send(chunk)
+            .await
+            .map_err(|_| ProviderError::Cancelled("provider stream receiver closed".to_owned()))?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn read_bounded_bytes(

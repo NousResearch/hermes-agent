@@ -267,18 +267,22 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
         .poll(
           () =>
             page.evaluate(() => {
-              const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
-              const turn1 = scroller.querySelector<HTMLElement>('[data-slot="aui_message-group"]')!
+              const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')
+              const turn1 = scroller?.querySelector<HTMLElement>('[data-slot="aui_message-group"]')
+              const edge = document.querySelector<HTMLElement>('[data-slot="aui_sticky-prompt-edge"]')
 
-              return [...turn1.children].some(child => child.hasAttribute('data-sticky-prompt-clip'))
+              if (!turn1 || !edge) {
+                return null
+              }
+
+              return {
+                edgeActive: edge.hasAttribute('data-sticky-prompt-edge'),
+                turn1Clipped: [...turn1.children].some(child => child.hasAttribute('data-sticky-prompt-clip'))
+              }
             }),
-          { message: 'earlier turn hidden above sticky prompt remains clipped' }
+          { message: 'earlier turn stays clipped while edge fade is OFF when nothing straddles exclusionBottom' }
         )
-        .toBe(true)
-      await expect(stickyEdge, 'edge fade stays OFF when nothing straddles exclusionBottom').not.toHaveAttribute(
-        'data-sticky-prompt-edge',
-        /.*/
-      )
+        .toEqual({ edgeActive: false, turn1Clipped: true })
 
       // 3) Compact straddling scroll (390x664): edge activates with compact 1rem (16px) fade, NOT desktop 44.8px.
       await page.setViewportSize({ height: 664, width: 390 })
@@ -297,11 +301,26 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
         scroller.dispatchEvent(new Event('scroll'))
       })
 
-      await expect(turn2Reply).toHaveAttribute('data-sticky-prompt-clip', '')
-      await expect(stickyEdge, 'edge fade suppresses when remaining unobscured space is tight').not.toHaveAttribute(
-        'data-sticky-prompt-edge',
-        /.*/
-      )
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() => {
+              const edge = document.querySelector<HTMLElement>('[data-slot="aui_sticky-prompt-edge"]')
+              const groups = document.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')
+              const reply = groups[groups.length - 1]?.querySelector<HTMLElement>('[data-slot="aui_response-group"]')
+
+              if (!edge || !reply) {
+                return null
+              }
+
+              return {
+                edgeActive: edge.hasAttribute('data-sticky-prompt-edge'),
+                replyClipped: reply.hasAttribute('data-sticky-prompt-clip')
+              }
+            }),
+          { message: 'edge fade suppresses while reply clipping stays active when remaining unobscured space is tight' }
+        )
+        .toEqual({ edgeActive: false, replyClipped: true })
 
       // 4) 639 -> 640 boundary: 639 stays compact; 640 restores exact DESIGN.md desktop contract.
       await page.setViewportSize({ height: 800, width: 639 })

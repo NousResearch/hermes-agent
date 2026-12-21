@@ -155,14 +155,15 @@ def renewed_claude_code_login(blocked: ClaudeCodeKeychainTooLarge, access: str) 
             file = _claude_oauth_record(data, "claude_code_credentials_file")
         # Rank before excluding the rejected bearer: the other store may still
         # contain an older, locally valid login even when nothing was renewed.
-        valid = (row for row in (keychain, file) if row and _usable_claude_record(row))
+        valid = (row for row in (keychain, file) if row and usable_claude_code_login(row))
         newest = max(valid, key=lambda row: (row["expiresAt"], row["accessToken"] != access), default=None)
         return newest if newest and newest["accessToken"] != access else None
     except (KeychainUnreadableError, OSError, ValueError):
         return None
 
 
-def _usable_claude_record(creds: dict[str, Any]) -> bool:
+def usable_claude_code_login(creds: dict[str, Any]) -> bool:
+    """Only adopt a replacement with a known future expiry and unspent tokens."""
     if not creds["expiresAt"] or not is_claude_code_token_valid(creds):
         return False
     values = [creds["accessToken"]]
@@ -645,9 +646,10 @@ def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
             try:
                 refreshed = refresh_anthropic_oauth_pure(refresh_token, use_json=False)
             except ClaudeCodeKeychainTooLarge as blocked:
-                # The locked read may itself have switched accounts since selection.
+                # A second rotation can replace the grant between selection and preflight.
+                # Bind to the verified login, not a particular generation of its grant.
                 selected = creds.get("accessToken", "")
-                if refresh_token == creds.get("refreshToken") and blocked.owner == creds.get("_owner"):
+                if blocked.owner and blocked.owner == creds.get("_owner"):
                     renewed = renewed_claude_code_login(blocked, current_token or selected)
                     if renewed and renewed["accessToken"] != selected:
                         return renewed["accessToken"]

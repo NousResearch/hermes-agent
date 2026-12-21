@@ -12,6 +12,8 @@ from hermes_upgrade.lib.writers import Image, Platform
 from hermes_upgrade.lib.writers.jsonfiles import build_schema_columns
 from hermes_upgrade.passes.state_open_memory import (
     State,
+    cache_pending,
+    save_cache,
 )
 
 from .ddl import DEFERRED_INDEX_SQL, SCHEMA_SQL
@@ -31,10 +33,12 @@ PLATFORM = (
 # memoize the miss recipe.
 # Copied from hermes-agent v0.23.1 hermes_state_schema.py:688-729; changes: memoize writer-based recipe.
 @cache
-def reference(platform: Platform) -> tuple[dict[str, dict[str, str]], dict[str, str], Image]:
-    image = build_schema_columns(SINCE, SCHEMA_SQL, platform=platform)
+def reference(
+    platform: Platform, schema_sql: str = SCHEMA_SQL
+) -> tuple[dict[str, dict[str, str]], dict[str, str], Image]:
+    image = build_schema_columns(SINCE, schema_sql, platform=platform)
     with closing(sqlite3.connect(":memory:")) as ref:
-        for statement in sqlitex.statements(SCHEMA_SQL):
+        for statement in sqlitex.statements(schema_sql):
             ref.execute(statement)
         ref.execute(PLATFORM)
         for statement in sqlitex.statements(DEFERRED_INDEX_SQL):
@@ -48,14 +52,14 @@ def reference(platform: Platform) -> tuple[dict[str, dict[str, str]], dict[str, 
 
 
 # Copied from hermes-agent v0.23.1 hermes_state_schema.py:688-699; changes: parse overlay bytes.
-def cached_tables(data: bytes | None) -> dict[str, dict[str, str]] | None:
+def cached_tables(data: bytes | None, schema_sql: str = SCHEMA_SQL) -> dict[str, dict[str, str]] | None:
     if data is None:
         return None
     try:
         blob = json.loads(data.decode("utf-8"))
     except ValueError, RecursionError:
         return None
-    digest = hashlib.sha256(SCHEMA_SQL.encode()).hexdigest()
+    digest = hashlib.sha256(schema_sql.encode()).hexdigest()
     if not isinstance(blob, dict) or blob.get("schema_hash") != digest:
         return None
     tables = blob.get("tables")
@@ -72,14 +76,17 @@ def cache_miss(data: bytes | None) -> bool:
 
 
 # Original: read-only eligibility probe for this slot.
-def pending(db: Connection, state: State) -> bool:
-    if state.extra.cache_miss:
+def pending(db: Connection, state: State, *, schema_sql: str = SCHEMA_SQL) -> bool:
+    schema_sql = state.extra.schema_sql or schema_sql
+    if cache_pending(state):
         return True
     tables = state.extra.schema_cache
-    base, objects, _ = reference(state.machine.platform)
+    base, objects, _ = reference(state.machine.platform, schema_sql)
+    if tables is None:
+        tables = base
     if any(not sqlitex.table_exists(db, name) for name in base):
         return True
-    if tables is not None and any(
+    if any(
         (live := sqlitex.columns(db, table))
         and any(col.casefold() not in {n.casefold() for n in live} for col in cols)
         for table, cols in tables.items()
@@ -95,8 +102,8 @@ def pending(db: Connection, state: State) -> bool:
 # Copied from hermes-agent v0.23.1 hermes_state_schema.py:915-915; changes: scoped stop
 # on fatal DDL, preserving previous autocommitted statements.
 # Copied from hermes-agent v0.23.1 hermes_state_schema.py:915-915; changes: stop on fatal DDL.
-def run_base(db: Connection, state: State) -> None:
-    for stmt in sqlitex.statements(SCHEMA_SQL):
+def run_base(db: Connection, state: State, *, schema_sql: str = SCHEMA_SQL) -> None:
+    for stmt in sqlitex.statements(state.extra.schema_sql or schema_sql):
         try:
             db.execute(stmt)
         except sqlite3.Error:
@@ -106,12 +113,11 @@ def run_base(db: Connection, state: State) -> None:
 # Copied from hermes-agent v0.23.1 hermes_state_schema.py:688-729,734-762; changes: quoted
 # identifiers, engine cache writer and diagnostics; each ADD is still one SQLite statement.
 # Copied from hermes-agent v0.23.1 hermes_state_schema.py:734-762; changes: staged cache writer, quoted names.
-def run_columns(db: Connection, state: State) -> None:
+def run_columns(db: Connection, state: State, *, schema_sql: str = SCHEMA_SQL) -> None:
     tables = state.extra.schema_cache
     if tables is None:
-        tables, _, image = reference(state.machine.platform)
-        if state.extra.save_schema_cache is not None:
-            state.extra.save_schema_cache(image)
+        tables, _, image = reference(state.machine.platform, state.extra.schema_sql or schema_sql)
+        save_cache(state, image)
     for table, cols in tables.items():
         try:
             live = {row[1] for row in db.execute(f"PRAGMA table_info({sqlitex.q(table)})")}
@@ -140,10 +146,10 @@ def run_deferred(db: Connection, state: State) -> None:
 
 
 # Copied from hermes-agent v0.23.1 hermes_state_schema.py:281-313; changes: use statement iterator.
-def _deferred(db: Connection) -> None:
+def _deferred(db: Connection, ddl: str = DEFERRED_INDEX_SQL) -> None:
     live = dict(db.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger'"))
     drop = None
-    for statement in sqlitex.statements(DEFERRED_INDEX_SQL):
+    for statement in sqlitex.statements(ddl):
         upper = statement.upper()
         if upper.startswith("DROP TRIGGER IF EXISTS "):
             drop = statement

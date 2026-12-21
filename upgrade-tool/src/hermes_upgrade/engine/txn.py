@@ -5,8 +5,8 @@ import json
 import os
 import sqlite3
 import stat
-from collections.abc import Callable, Collection, Sequence
-from contextlib import closing
+from collections.abc import Callable, Collection, Iterator, Sequence
+from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -35,7 +35,15 @@ from hermes_upgrade.engine.external import (
 )
 from hermes_upgrade.engine.home import Installation, View, reader
 from hermes_upgrade.engine.journal import Journal, canonical
-from hermes_upgrade.engine.staging import Image, ModeChange, Operation, Overlay, destination, origin
+from hermes_upgrade.engine.staging import (
+    Image,
+    ModeChange,
+    Operation,
+    Overlay,
+    destination,
+    origin,
+    revert_read_grants,
+)
 from hermes_upgrade.engine.versions import index_of
 from hermes_upgrade.lib import yamlio
 from hermes_upgrade.lib.fsx import (
@@ -55,18 +63,97 @@ if TYPE_CHECKING:
     from hermes_upgrade.engine.recovery import History
 
 
-def stamp(path: Path, known: dict[Path, Image] | None = None, *, modes: bool = True) -> Image | None:
-    """Fingerprint an entry, reusing verified final file images inside directory fingerprints."""
+class StampGrants:
+    """Journaled temporary owner access for fingerprinting an owned entry under its final mode.
+
+    A committed fingerprint is taken, replayed and validated under the mode the pair leaves, which
+    may lack owner read (a 0300 cache directory the release writes into, a file without owner
+    read). The owner may always change that mode, so the engine does, durably journaled: a
+    ``STAMP_GRANT`` record (path, identity, mode before and after) precedes the chmod adding owner
+    read (and search, for a directory), and ``STAMP_RELEASED`` follows the restore of the exact
+    mode found. Every recovery first restores a grant without its release
+    (``release_stamp_grants``), before it replays, undoes or validates anything. The recorded
+    image keeps the mode found, never the granted one. Another user's entry, a privileged process
+    and a read-only filesystem get no grant: the read fails as before.
+    """
+
+    def __init__(self, journal: Journal, txn: str) -> None:
+        self.journal = journal
+        self.txn = txn
+
+    @contextmanager
+    def __call__(self, path: Path, st: os.stat_result) -> Iterator[None]:
+        need = stat.S_IRUSR | (stat.S_IXUSR if stat.S_ISDIR(st.st_mode) else 0)
+        if (os.name == 'nt' or os.geteuid() == 0 or st.st_uid != os.geteuid()
+                or st.st_mode & need == need or not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode))
+                or os.statvfs(path).f_flag & os.ST_RDONLY):
+            yield
+            return
+        before = stat.S_IMODE(st.st_mode)
+        change = ModeChange(before=before, after=before | need, dev=st.st_dev, ino=st.st_ino,
+                            directory=stat.S_ISDIR(st.st_mode))
+        record = self.journal.append(self.txn, 'STAMP_GRANT', {'path': str(path), 'change': change})
+        try:
+            chmod_durable(path, change['after'])
+            yield
+        finally:
+            restore_stamp_grant(path, change)
+            self.journal.append(self.txn, 'STAMP_RELEASED', {'grant': record['seq']})
+
+
+def restore_stamp_grant(path: Path, change: ModeChange) -> None:
+    """Put back the mode found, only on the identified inode and only while it has the grant."""
+    try:
+        st = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    kind = stat.S_ISDIR if change['directory'] else stat.S_ISREG
+    if (kind(st.st_mode) and (st.st_dev, st.st_ino) == (change['dev'], change['ino'])
+            and stat.S_IMODE(st.st_mode) == change['after']):
+        chmod_durable(path, change['before'])
+
+
+def release_stamp_grants(journal: Journal) -> None:
+    """Restore every journaled stamp grant an interruption left without its release."""
+    open_grants: dict[int, dict] = {}
+    for r in journal.records:
+        if r['type'] == 'STAMP_GRANT':
+            open_grants[r['seq']] = r
+        elif r['type'] == 'STAMP_RELEASED':
+            open_grants.pop(r['data']['grant'], None)
+    for seq, r in sorted(open_grants.items(), reverse=True):
+        restore_stamp_grant(Path(r['data']['path']), r['data']['change'])
+        journal.append(r['txn'], 'STAMP_RELEASED', {'grant': seq})
+
+
+type Grant = Callable[[Path, os.stat_result], AbstractContextManager[None]]
+
+
+def _access(path: Path, st: os.stat_result, grant: Grant | None) -> AbstractContextManager[None]:
+    return nullcontext() if grant is None else grant(path, st)
+
+
+def stamp(path: Path, known: dict[Path, Image] | None = None, *, modes: bool = True,
+          grant: Grant | None = None) -> Image | None:
+    """Fingerprint an entry, reusing verified final file images inside directory fingerprints.
+
+    With ``grant`` (StampGrants), an owned entry without owner read is read under a journaled
+    temporary grant; the image records the mode found.
+    """
     if known is not None and path in known:
         return known[path]
     if path.is_symlink():
         data = os.fsencode(path.readlink())
         return {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'kind': 'link'}
     image: Image
-    if path.is_file():
-        image = {'size': path.stat().st_size, 'sha256': sha256_file(path)}
-    elif path.is_dir():
-        entries = [(p.name, stamp(p, known, modes=modes)) for p in sorted(path.iterdir())]
+    st = path.stat() if path.exists() else None
+    if st is not None and stat.S_ISREG(st.st_mode):
+        with _access(path, st, grant):
+            image = {'size': st.st_size, 'sha256': sha256_file(path)}
+    elif st is not None and stat.S_ISDIR(st.st_mode):
+        # Children are stamped inside the grant: without owner search they cannot be reached.
+        with _access(path, st, grant):
+            entries = [(p.name, stamp(p, known, modes=modes, grant=grant)) for p in sorted(path.iterdir())]
         if any(v is None for _, v in entries):
             raise UpgradeError(f'unsupported or vanished directory entry in {path}')
         image = {'size': sum(v['size'] for _, v in entries if v),
@@ -74,13 +161,13 @@ def stamp(path: Path, known: dict[Path, Image] | None = None, *, modes: bool = T
     else:
         return None
     if modes and os.name != 'nt':
-        image['mode'] = path.stat().st_mode & 0o7777
+        image['mode'] = st.st_mode & 0o7777
     return image
 
 
-def matches(path: Path, expected: Image | None) -> bool:
+def matches(path: Path, expected: Image | None, grant: Grant | None = None) -> bool:
     # Old directory hashes recursively omitted modes too.
-    return stamp(path, modes=expected is not None and 'mode' in expected) == expected
+    return stamp(path, modes=expected is not None and 'mode' in expected, grant=grant) == expected
 
 
 def crash_op(index: int) -> None:
@@ -120,7 +207,7 @@ def check_mode(path: Path, change: ModeChange, *, pending: bool = False) -> bool
             and (mode == change['after'] or (pending and mode == change['before'])))
 
 
-def forward(op: Operation, index: int, *, replay: bool = True) -> None:
+def forward(op: Operation, index: int, *, replay: bool = True, grant: Grant | None = None) -> None:
     """Idempotently complete a commit rename, including a REPLACE interrupted after its backup."""
     kind = op['kind']
     path, backup, stage = Path(op['path']), Path(op['backup']), Path(op['stage'])
@@ -151,7 +238,7 @@ def forward(op: Operation, index: int, *, replay: bool = True) -> None:
             replace(stage, path)
             if kind == 'CREATE':
                 crash_op(index)
-        elif not matches(path, op['image']):
+        elif not matches(path, op['image'], grant):
             raise UpgradeError(f'missing commit image: {path}')
     elif kind == 'MOVE':
         dst = destination(op)
@@ -171,7 +258,12 @@ def forward(op: Operation, index: int, *, replay: bool = True) -> None:
 
 def complete(journal: Journal, txn: str, ops: Sequence[Operation], done: Collection[int],
              watched: Collection[str] = (), *, replay: bool = True) -> None:
-    """Apply unacknowledged operations, then seal the commit with post-state fingerprints."""
+    """Apply unacknowledged operations, then seal the commit with post-state fingerprints.
+
+    Fingerprints are taken under the final modes; an owned entry they cannot read is read under a
+    journaled temporary grant (StampGrants), released before TXN_COMMITTED.
+    """
+    grant = StampGrants(journal, txn)
     images: dict[Path, Image] = {}
     external_images: dict[str, Image] = {}
     for i, op in enumerate(ops):
@@ -201,7 +293,7 @@ def complete(journal: Journal, txn: str, ops: Sequence[Operation], done: Collect
             if 'image' in op:
                 images[path] = op['image']
         if i not in done:
-            forward(op, i, replay=replay)
+            forward(op, i, replay=replay, grant=grant)
             done_data = {'index': i}
             if 'change' in op and op['change']['ino'] is None:
                 # An implicit parent first acquires its identity during commit.
@@ -217,22 +309,26 @@ def complete(journal: Journal, txn: str, ops: Sequence[Operation], done: Collect
             )):
                 raise UpgradeError(f'installed directory changed: {path}')
         else:
-            if replay and not matches(path, image):
+            if replay and not matches(path, image, grant):
                 raise UpgradeError(f'installed commit image changed: {path}')
             if os.name == 'nt' or 'mode' in image:
                 known[path] = image
     paths = {op['path'] for op in ops if op['kind'] not in ('CHMOD', 'EXTERNAL')}
     paths.update(op['dst'] for op in ops if 'dst' in op)
     for op in ops:
-        if op['kind'] == 'CHMOD' and ('change' not in op or not check_mode(Path(op['path']), op['change'])):
+        # A grant's mode is transient: its settling CHMOD (or the replacement) is checked instead.
+        if op['kind'] == 'CHMOD' and not (op.get('read_grant') or op.get('sync_grant') == 'open') and (
+            'change' not in op or not check_mode(Path(op['path']), op['change'])
+        ):
             raise UpgradeError(f'installed mode changed: {op["path"]}')
     paths.update(p for op in ops if op['kind'] != 'EXTERNAL' for p in op['parents'])
     changed = tuple(Path(q) for q in paths)
-    # Refresh content stamps for previously written entries and their ancestors only.
-    paths.update(p for p in watched if any(op['kind'] == 'CHMOD' and Path(op['path']).is_relative_to(p)
-                                          for op in ops))
+    # Refresh content stamps for previously written entries and their ancestors only. A directory
+    # sync grant ends with the mode it found, so it changes nothing to refresh.
+    paths.update(p for p in watched if any(op['kind'] == 'CHMOD' and not op.get('sync_grant')
+                                          and Path(op['path']).is_relative_to(p) for op in ops))
     paths.update(p for p in watched if any(q.is_relative_to(p) or Path(p).is_relative_to(q) for q in changed))
-    data = {'written': {p: stamp(Path(p), known) for p in sorted(paths)}}
+    data = {'written': {p: stamp(Path(p), known, grant=grant) for p in sorted(paths)}}
     if external_images:
         data['external_written'] = external_images
     journal.append(txn, 'TXN_COMMITTED', data)
@@ -493,16 +589,31 @@ def later(evidence: Evidence, home: str, datum: str, target: str) -> bool:
 
 
 def check_holds(migration: Migration, readers: Sequence[HomeView], holds: dict[str, Owed],
-                record: Callable[[Owed], None] | None = None) -> None:
-    """The first matching reason wins. Root data is shared: it cannot be withheld safely."""
-    for view in readers:
+                record: Callable[[Owed], None] | None = None,
+                writers: Sequence[View] | None = None, evidence: Evidence | None = None) -> None:
+    """The first matching reason wins. Root data is shared: it cannot be withheld safely.
+
+    With the transaction's writable views, a hold's ``repairs`` are staged as chmods first, so
+    ``applies`` judges the original as the release repairs it before opening (Overlay.grant_read);
+    a held home's repairs are undone again. Repairs belong to the hold's datum: a home whose
+    datum the evidence shows newer than the target gets none (and so no read grant either).
+    """
+    for i, view in enumerate(readers):
         if view.id in holds:
             continue
         for hold in migration.holds:
+            if writers is not None and hold.repairs is not None and not (
+                hold.datum is not None and evidence is not None
+                and later(evidence, view.id, hold.datum, migration.target)
+            ):
+                for rel, mode in hold.repairs(view).items():
+                    writers[i].chmod(rel, mode)
             message = hold.applies(view)
             if message is None:
                 continue
             reason = f'{hold.id}: {message}'
+            if writers is not None and (overlay := writers[i].overlay) is not None:
+                overlay.release_home(writers[i].home)
             if view.is_root:
                 raise UpgradeError(f'cannot upgrade root: {reason}')
             entry = Owed(f'{migration.source}__{migration.target}', view.id, 'held', reason)
@@ -544,7 +655,7 @@ def execute(installation: Installation, migration: Migration, units: Sequence[tu
         journal.append(txn, 'HELD', {'owed': asdict(entry)})
 
     try:
-        check_holds(migration, readers, holds, record)
+        check_holds(migration, readers, holds, record, views, evidence)
         held = frozenset(holds)
         owed.extend(holds.values())
         overlay.withheld = tuple(h.path for h in installation.homes if h.id in held)
@@ -603,7 +714,13 @@ def execute(installation: Installation, migration: Migration, units: Sequence[tu
             cleanup_stage(overlay.work, journal, txn)
             if externals:
                 remove_tree(external_stage.base)
-            journal.append(txn, 'TXN_ROLLED_BACK', {})
+            try:
+                revert_read_grants((p, grant) for p, (_, _, grant) in overlay.read_grants.items())
+            except OSError as error:
+                # Without TXN_ROLLED_BACK, recovery restores the grants at the next start.
+                exc.add_note(f'owner-read grant not restored yet: {error}')
+            else:
+                journal.append(txn, 'TXN_ROLLED_BACK', {})
         raise
     previous = watched.baseline_ops()
     for op in overlay.ops:

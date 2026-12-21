@@ -536,6 +536,16 @@ NOTICES = {
         '`hermes sessions optimize-storage` with the native tokenizer installed. Hermes 0.23.1 or later '
         'retires this index instead.',
     ),
+    'state-schema-umask-store-mode': (
+        'Q09', 'state-open', '0.20.1', '0.21.2', '(a)',
+        'The file-creation umask removes owner read. The new session database was created with owner read'
+        ' kept; review the umask.',
+    ),
+    'state-schema-umask-cache': (
+        'Q08', 'state-open', '0.20.1', '1.0.2', '(a)',
+        'The file-creation umask removes owner read. The session schema cache file was not written; '
+        'Hermes rebuilds it in memory. Review the umask.',
+    ),
     'other-stores-matrix-keys': (
         'O09', 'auth-open', '0.20.1', '1.0.2', '(a)',
         'Old Matrix encryption keys cannot be imported here. Back up the original store and verify the '
@@ -658,7 +668,7 @@ NOTICES = {
     ),
 }
 
-NOTICE_TRIGGERS = {'config-browser-backend-off': 'save-result'}
+NOTICE_TRIGGERS = {'state-schema-umask-cache': 'save-result', 'config-browser-backend-off': 'save-result'}
 
 _HOME_ENSURE_0_20_1 = (
     Slot('home-create-skeleton', None, '0.20.0'),

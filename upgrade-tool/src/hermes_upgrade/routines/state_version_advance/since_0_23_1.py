@@ -4,7 +4,7 @@ from sqlite3 import Connection, Error
 
 from hermes_upgrade.passes.state_open_memory import (
     State,
-    version,
+    ladder_version,
 )
 
 ROUTINE = "state-version-advance"
@@ -13,7 +13,7 @@ SINCE = "0.23.1"
 
 # Original: read-only eligibility probe for this slot.
 def pending(db: Connection, state: State) -> bool:
-    return state.extra.fts5 and 25 <= (version(db) or 0) < 33
+    return state.extra.fts5 and 25 <= ladder_version(db, state) < 33
 
 
 # Copied from hermes-agent v0.23.1 hermes_state_schema.py:1124-1125; changes: publisher veto and scoped stop.

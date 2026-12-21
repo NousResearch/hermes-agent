@@ -1,10 +1,10 @@
 """Detach stale writers before the ladder and restore the chosen layout after it."""
 
-from sqlite3 import Connection, DatabaseError, Error
+from sqlite3 import Connection, DatabaseError, Error, OperationalError
 
 from hermes_upgrade.engine.api import UpgradeError
 from hermes_upgrade.lib import sqlitex
-from hermes_upgrade.passes.state_open_memory import State, clear, cursor_value, present
+from hermes_upgrade.passes.state_open_memory import State, clear, present, retains_cjk
 
 from . import layout as f
 
@@ -13,8 +13,16 @@ SINCE = "0.21.4"
 FAMILIES = (f.WORD, f.TRI)
 
 
+CJK = "messages_fts_cjk"
+
+
 # Original: read-only eligibility probe for this slot, including orphan cleanup without trigram.
 def pending(db: Connection, state: State) -> bool:
+    stale = present(db, "fts_stale")
+    if retains_cjk(state.target) and stale and any(f.stored(db, name, "trigger") for name in f.triggers(CJK)):
+        return True
+    if retains_cjk(state.target) and state.extra.fts5 and _shadow_rows(db, CJK):
+        return True
     if not state.extra.fts5:
         return any(f.stored(db, name, "trigger") for t in FAMILIES for name in f.triggers(t))
     if not sqlitex.table_exists(db, "messages"):
@@ -27,27 +35,26 @@ def pending(db: Connection, state: State) -> bool:
     )
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_schema.py:962-971; changes: validate F04/F06 before ladder.
+# Copied from hermes-agent v0.23.0 hermes_state_schema.py:224-228; changes: staged CJK detach.
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:962-971; changes: validate F04 before ladder.
 def run_detach(db: Connection, state: State) -> None:
     if state.extra.fts5:
         try:
             for table in FAMILIES:
                 _validate(db, table)
-            if present(db, f.HIGH):
-                high = cursor_value(db, f.HIGH)
-                if high > 0 or present(db, f.PROGRESS):
-                    cursor_value(db, f.PROGRESS)
         except UpgradeError:
             state.extra.search_blocked = True
             state.hold("F04", "Unexpected search object; retained the existing index family.")
             return
-        except ValueError, TypeError:
-            state.extra.search_blocked = True
-            state.hold("F06", "Invalid search frontier; retained the recorded progress.")
-            return
+    # Alignment, stale recovery and trigger-gap bootstrap can discard the frontier without reading it.
+    # Only the later rebuild worker validates progress that survives those paths.
     if not state.extra.fts5 or present(db, "fts_stale"):
         for table in FAMILIES:
             f.detach(db, table, best_effort=True)
+    if retains_cjk(state.target) and present(db, "fts_stale"):
+        for name in f.triggers(CJK):
+            with state.suppressed(OperationalError, source="v0.23.0:hermes_state_schema.py:224-228"):
+                db.execute(f"DROP TRIGGER IF EXISTS {name}")
 
 
 # Copied from hermes-agent v0.23.1 hermes_state_fts.py:131-152; changes: return selected names only.
@@ -107,9 +114,22 @@ def prepare(db: Connection, state: State) -> None:
                 db.execute(f"DROP TABLE {sqlitex.q(name)}")
             if names:
                 repaired.append(table)
+        if retains_cjk(state.target):
+            _clean_cjk_orphans(db, state)
     except Error:
         state.stop("F04", "Orphan search-table cleanup failed; open stopped.")
     state.extra.orphan_families = tuple(repaired)
+
+
+# Copied from hermes-agent v0.23.0 hermes_state_fts.py:246-276; changes: preserve unknown F04 shadows.
+def _clean_cjk_orphans(db: Connection, state: State) -> None:
+    names = _shadow_rows(db, CJK)
+    if any(not f.recognizable_shadow(db, CJK, name.rsplit("_", 1)[1]) for name in names):
+        state.hold("F04", "Unexpected CJK orphan shadow; retained the existing family.")
+        state.extra.search_blocked = True
+        return
+    for name in names:
+        db.execute(f"DROP TABLE {sqlitex.q(name)}")
 
 
 # Copied from hermes-agent v0.23.1 hermes_state_schema.py:616-665; changes: savepoint,

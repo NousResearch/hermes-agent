@@ -47,14 +47,31 @@ DISCOVER = f"""SELECT s.id,(SELECT CASE WHEN m.display_kind='failed_turn' THEN m
  AND {marker("s.model_config", "_delegate_from")} IS NULL AND {CHAT} ORDER BY s.id LIMIT 250"""
 
 
-# Original: read-only eligibility probe for this slot.
+# Original: a completed discovery with only S01-blocked candidates has no offline work.
 def pending(db: Connection, state: State) -> bool:
-    return (
+    if not (
         has_meta(db)
         and meta(db, DONE) is None
         and sqlitex.table_exists(db, "messages")
         and sqlitex.table_exists(db, "sessions")
-    )
+    ):
+        return False
+    if meta(db, SCANNED) is None:
+        return True
+    try:
+        queue = _queue(db)
+    except ValueError:
+        return True  # Let run report the malformed persisted queue.
+    workers = state.extra.uncertain_workers
+    return not queue or workers is None or not set(queue).issubset(workers())
+
+
+# Original: reject malformed pending work without replacing the stored checkpoint.
+def _queue(db: Connection) -> list[str]:
+    queue = json.loads(meta(db, QUEUE) or "[]")
+    if not isinstance(queue, list) or not all(isinstance(s, str) for s in queue):
+        raise ValueError("bad pending list")
+    return queue
 
 
 # Original: local adapter for staged state-open work.
@@ -270,11 +287,11 @@ def _repair(db: Connection, sid: str) -> None:
     )
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_legacy_refusal.py:252-299; changes: drain per page.
+# Copied from hermes-agent v0.23.1 hermes_state_legacy_refusal.py:252-299; changes: drain per page; S01.
 def _drain(db: Connection, state: State) -> None:
-    queue = json.loads(meta(db, QUEUE) or "[]")
-    if not isinstance(queue, list) or not all(isinstance(s, str) for s in queue):
-        raise ValueError("bad pending list")
+    queue = _queue(db)
+    workers = state.extra.uncertain_workers
+    blocked = set(workers()) if workers else set()
     cursor = meta(db, CURSOR) or ""
     complete = meta(db, SCANNED) is not None
     scanned = 0
@@ -291,17 +308,25 @@ def _drain(db: Connection, state: State) -> None:
                 if page[-1][0] <= cursor:
                     raise ValueError("stalled refusal cursor")
                 cursor = page[-1][0]
+        kept = []
         for sid in dict.fromkeys(queue):
+            if sid in blocked:
+                kept.append(sid)
+                continue
             with sqlitex.savepoint(db):
                 _repair(db, sid)
         with sqlitex.savepoint(db):
-            if complete:
+            if complete and not kept:
                 put(db, DONE, "1")
                 clear(db, CURSOR, SCANNED, QUEUE)
                 return
             put(db, CURSOR, cursor)
-            put(db, QUEUE, "[]")
-        queue = []
+            if complete:
+                put(db, SCANNED, "1")
+            put(db, QUEUE, json.dumps(kept))
+        if complete:
+            return
+        queue = kept
 
 
 # Copied from hermes-agent v0.23.1 hermes_state_legacy_refusal.py:304-311; changes: scoped damage report.

@@ -36,10 +36,12 @@ def pending(db: Connection, state: State) -> bool:
     )
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_search.py:341-367; changes: parameterized sweep.
+# Copied from hermes-agent v0.23.1 hermes_state_search.py:341-367; changes: parameterized sweep; F07.
 def _index(db: Connection, state: State, low: int, high: int, *, sweep: bool = False) -> None:
     for name, sql in ((f.WORD, WORD), (f.TRI, TRI)):
-        if name == f.TRI and f.probe(db, name, state) is not True:
+        if name == f.TRI and (
+            (not sweep and state.extra.rung_30_rebuilt_trigram) or f.probe(db, name, state) is not True
+        ):
             continue
         suffix = f" AND NOT EXISTS (SELECT 1 FROM {name}_docsize d WHERE d.id=m.id)" if sweep else ""
         db.execute(sql + suffix, (low, high))

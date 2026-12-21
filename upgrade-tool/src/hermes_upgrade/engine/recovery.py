@@ -10,8 +10,24 @@ from hermes_upgrade.engine.api import Owed, UpgradeError
 from hermes_upgrade.engine.external import inverse_external, remove_external_parents, still_written
 from hermes_upgrade.engine.home import Installation
 from hermes_upgrade.engine.journal import Journal
-from hermes_upgrade.engine.staging import Image, ModeChange, Operation, destination, origin
-from hermes_upgrade.engine.txn import check_mode, cleanup_stage, complete, matches, present, stamp
+from hermes_upgrade.engine.staging import (
+    Image,
+    ModeChange,
+    Operation,
+    destination,
+    origin,
+    revert_read_grants,
+)
+from hermes_upgrade.engine.txn import (
+    StampGrants,
+    check_mode,
+    cleanup_stage,
+    complete,
+    matches,
+    present,
+    release_stamp_grants,
+    stamp,
+)
 from hermes_upgrade.lib.fsx import chmod_durable, fsync_dir, private_directory, remove_tree, replace
 
 type Outcome = Literal['rolled-back', 'completed']
@@ -51,12 +67,15 @@ class History:
         self.pending: str | None = None
         self.undo: tuple[str, Undo] | None = None
         self.pruned: set[str] = set()
+        self.read_grants: dict[str, list[tuple[Path, ModeChange]]] = {}
         for r in journal.records:
             t, d = r['txn'], r['data']
             match r['type']:
                 case 'TXN_BEGIN':
                     self.begin[t] = d
                     self.pending = t
+                case 'READ_GRANT':
+                    self.read_grants.setdefault(t, []).append((Path(d['path']), d['change']))
                 case 'COMMIT_INTENT':
                     self.intents[t] = list(d['operations'])
                     self.owed[t] = tuple(Owed(**o) for o in d['owed']) if 'owed' in d else None
@@ -143,8 +162,18 @@ def maintain(installation: Installation, journal: Journal) -> None:
                 remove_tree(base)
 
 
-def inverse(op: Operation) -> None:
-    """Idempotently undo an applied or half-applied operation; consume retained pre-images last."""
+def _nonempty(path: Path, grant: StampGrants) -> bool:
+    """List a created directory under its current mode, which may lack owner read (StampGrants)."""
+    with grant(path, path.lstat()):
+        return any(path.iterdir())
+
+
+def inverse(op: Operation, grant: StampGrants) -> None:
+    """Idempotently undo an applied or half-applied operation; consume retained pre-images last.
+
+    Fingerprints and listings work under the modes found: an owned entry without owner read is
+    read under a journaled temporary grant, released before the entry is moved.
+    """
     path, backup, stage = Path(op['path']), Path(op['backup']), Path(op['stage'])
     kind = op['kind']
     targets = [path, destination(op)] if kind == 'MOVE' else [path]
@@ -165,7 +194,8 @@ def inverse(op: Operation) -> None:
     private_directory(stage.parent)
     if kind == 'MOVE':
         dst = destination(op)
-        if present(backup) and present(dst) and not present(path) and stamp(dst) == stamp(backup):
+        if (present(backup) and present(dst) and not present(path)
+                and stamp(dst, grant=grant) == stamp(backup, grant=grant)):
             replace(dst, path)
         elif present(backup):
             # Forced undo may encounter a changed or missing MOVE destination.
@@ -181,7 +211,7 @@ def inverse(op: Operation) -> None:
             replace(path, stage)
         replace(backup, path)
     elif (kind == 'CREATE' or op.get('pruned')) and present(path) and not present(stage):
-        if op.get('image', {}).get('kind') == 'dir' and any(path.iterdir()):
+        if op.get('image', {}).get('kind') == 'dir' and _nonempty(path, grant):
             raise ChangedPathError(f'unexpected entries in created directory: {path}')
         replace(path, stage)
     for name in op['parents']:
@@ -204,6 +234,7 @@ def finish_undo(journal: Journal, h: History) -> tuple[str, ...]:
         raise UpgradeError('missing undo intent')
     uid, plan = h.undo
     skipped = [*plan.get('skipped_externals', ()), *h.skipped.get(uid, ())]
+    grant = StampGrants(journal, uid)
     for i, op in enumerate(plan['operations']):
         if i in h.done.get(uid, ()):
             continue
@@ -213,7 +244,7 @@ def finish_undo(journal: Journal, h: History) -> tuple[str, ...]:
                 skipped.append(op['path'])
                 done['skipped_external'] = op['path']
         else:
-            inverse(op)
+            inverse(op, grant)
         journal.append(uid, 'OP_DONE', done)
     remove_external_parents(plan['operations'])
     if plan['partial'] and h.pending:
@@ -264,7 +295,12 @@ def start_undo(journal: Journal, ops: Sequence[Operation], partial: str | None, 
 
 def recover_locked(installation: Installation, journal: Journal,
                    rollback: bool) -> Recovered | None:
-    """Restore the appropriate side of the commit point under the installation lock."""
+    """Restore the appropriate side of the commit point under the installation lock.
+
+    A temporary fingerprint grant an interruption left open is restored first (StampGrants), so
+    replay, undo and validation see the modes the commit recorded.
+    """
+    release_stamp_grants(journal)
     h = History(journal)
     result = None
     if h.undo:
@@ -277,11 +313,15 @@ def recover_locked(installation: Installation, journal: Journal,
         outcome: Outcome = 'rolled-back'
         if txn not in h.intents:
             cleanup_stage(installation.root / '.upgrade', journal, txn)
+            # Before the intent only a journaled owner-read grant changed a live original.
+            revert_read_grants(h.read_grants.get(txn, ()))
             journal.append(txn, 'TXN_ROLLED_BACK', {})
         elif rollback:
-            # Only the first unacknowledged operation can be half-applied.
+            # Only the first unacknowledged operation can be half-applied; every read grant
+            # was applied before the intent, so it is undone even when not yet acknowledged.
             n = len(h.done.get(txn, ()))
-            start_undo(journal, h.intents[txn][:n + 1], txn, source, target)
+            ops = [op for i, op in enumerate(h.intents[txn]) if i <= n or op.get('read_grant')]
+            start_undo(journal, ops, txn, source, target)
         else:
             complete(journal, txn, h.intents[txn], h.done.get(txn, ()), h.written)
             outcome = 'completed'
@@ -299,8 +339,11 @@ def rollback_locked(journal: Journal, force: bool) -> tuple[str, ...]:
         for path, change in mode_targets(h.baseline_ops()).items():
             if not check_mode(path, change):
                 raise ChangedPathError(f'path changed since upgrade: {path}')
+        # Validate under the committed modes, reading an owned entry without owner read under a
+        # journaled temporary grant (released before the undo starts).
+        grant = StampGrants(journal, 'baseline')
         for p, expected in h.written.items():
-            if not matches(Path(p), expected):
+            if not matches(Path(p), expected, grant):
                 raise ChangedPathError(f'path changed since upgrade: {p}')
     return start_undo(journal, h.baseline_ops(), None, h.begin[h.active[0]]['source'],
                h.begin[h.active[-1]]['target'], force=force)

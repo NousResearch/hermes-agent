@@ -35,8 +35,18 @@ def run(db: Connection, state: State) -> None:
         if db.execute("SELECT 1 FROM messages LIMIT 1").fetchone():
             _align(db, state, populated=True)
         else:
+            # The tagged executescript commits the preceding drops before starting its DDL.
             with sqlitex.savepoint(db):
-                _align(db, state, populated=False)
+                _drop_word(db)
+            with state.suppressed(Error, source="v0.23.2:hermes_state_schema.py:369-378"):
+                try:
+                    f.ensure(db, f.WORD, False, state)
+                    f.reset(db)
+                except Error:
+                    if pending(db, state):
+                        state.stop("F04", "Word-source alignment failed; open stopped.")
+                    # The next tagged open skips alignment and proceeds with ordinary ensure.
+                    raise
     except Error:
         state.stop("F04", "Word-source alignment failed; open stopped.")
 
@@ -45,10 +55,7 @@ def run(db: Connection, state: State) -> None:
 # capability probes against the staged connection and individual script statements.
 # Copied from hermes-agent v0.23.1 hermes_state_schema.py:344-366; changes: staged adaptation (see above).
 def _align(db: Connection, state: State, *, populated: bool) -> None:
-    f.detach(db, f.WORD)
-    db.execute("DROP TABLE messages_fts")
-    if f.stored(db, "messages_fts_src", "view") not in ("", f.VIEW):
-        db.execute("DROP VIEW messages_fts_src")
+    _drop_word(db)
     f.ensure(db, f.WORD, False, state)
     if populated:
         f.rebuild(db, f.WORD)
@@ -59,3 +66,11 @@ def _align(db: Connection, state: State, *, populated: bool) -> None:
             elif trigram is None:
                 f.detach(db, f.TRI)
     f.reset(db)
+
+
+# Copied from hermes-agent v0.23.2 hermes_state_schema.py:345-351; changes: shared with atomic swap.
+def _drop_word(db: Connection) -> None:
+    f.detach(db, f.WORD)
+    db.execute("DROP TABLE messages_fts")
+    if f.stored(db, "messages_fts_src", "view") not in ("", f.VIEW):
+        db.execute("DROP VIEW messages_fts_src")

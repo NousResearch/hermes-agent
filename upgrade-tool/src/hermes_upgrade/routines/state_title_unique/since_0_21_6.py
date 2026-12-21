@@ -3,8 +3,8 @@
 from sqlite3 import Connection, Error, IntegrityError, OperationalError
 
 from hermes_upgrade.lib import sqlitex
-from hermes_upgrade.passes.api import RollbackGroup
 from hermes_upgrade.passes.state_open_memory import (
+    OpenAttempt,
     State,
 )
 
@@ -25,9 +25,15 @@ def pending(db: Connection, state: State) -> bool:
     )
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_schema.py:1198-1234; changes: group rollback via framework.
+# Original: the initial CREATE is not retried on settlement rounds after a caught repair error.
+def pending_attempt(db: Connection, state: State) -> bool:
+    ended = isinstance(state.invocation, OpenAttempt) and state.invocation.title_ended
+    return not ended and pending(db, state)
+
+
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:1198-1234; changes: scoped initial CREATE.
 def run_attempt(db: Connection, state: State) -> None:
-    if pending(db, state):
+    if pending_attempt(db, state):
         try:
             with state.suppressed(OperationalError, source="v0.23.1:hermes_state_schema.py:1198-1234"):
                 db.execute(INDEX)
@@ -35,13 +41,18 @@ def run_attempt(db: Connection, state: State) -> None:
             state.extra.title_collision = True
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_schema.py:1198-1234; changes: group rollback via framework.
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:1198-1234; changes: staged title savepoint.
 def run_retry(db: Connection, state: State) -> None:
-    if state.extra.title_collision:
+    if not state.extra.title_collision:
+        return
+    state.extra.title_collision = False
+    with state.suppressed(Error, source="v0.23.1:hermes_state_schema.py:1226-1234"):
         try:
-            db.execute(INDEX)
+            with sqlitex.savepoint(db):
+                if repair := state.extra.title_repair:
+                    repair(db)
+                db.execute(INDEX)
         except Error:
-            state.hold("S11", "Title index retry failed; retained the original titles.")
-            raise RollbackGroup from None
-        finally:
-            state.extra.title_collision = False
+            if isinstance(state.invocation, OpenAttempt):
+                state.invocation.title_ended = True
+            raise

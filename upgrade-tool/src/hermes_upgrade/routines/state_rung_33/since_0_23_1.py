@@ -5,7 +5,7 @@ from sqlite3 import Connection, OperationalError
 from hermes_upgrade.lib import sqlitex
 from hermes_upgrade.passes.state_open_memory import (
     State,
-    version,
+    ladder_version,
 )
 
 ROUTINE = "state-rung-33"
@@ -24,7 +24,7 @@ WHERE = """ WHERE source='subagent' AND parent_session_id IS NOT NULL
 # Original: read-only eligibility probe for this slot.
 def pending(db: Connection, state: State) -> bool:
     return (
-        25 <= (version(db) or 0) < 33
+        25 <= ladder_version(db, state) < 33
         and {"source", "parent_session_id", "model_config", "id", "end_reason"}
         <= sqlitex.columns(db, "sessions").keys()
         and db.execute("SELECT 1 FROM sessions" + WHERE + " LIMIT 1").fetchone() is not None

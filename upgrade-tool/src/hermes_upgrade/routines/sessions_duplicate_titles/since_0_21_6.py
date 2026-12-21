@@ -1,11 +1,11 @@
 """Keep the oldest manual title and number its successors; rank automatic titles."""
 
 import re
-from sqlite3 import Connection, Error
+from sqlite3 import Connection
 
 from hermes_upgrade.lib import sqlitex
-from hermes_upgrade.passes.api import RollbackGroup
 from hermes_upgrade.passes.state_open_memory import (
+    OpenAttempt,
     State,
 )
 
@@ -19,7 +19,8 @@ GROUPS = "SELECT title FROM sessions WHERE title IS NOT NULL GROUP BY title HAVI
 # Original: read-only eligibility probe for this slot.
 def pending(db: Connection, state: State) -> bool:
     return (
-        not sqlitex.index_exists(db, "idx_sessions_title_unique")
+        not (isinstance(state.invocation, OpenAttempt) and state.invocation.title_ended)
+        and not sqlitex.index_exists(db, "idx_sessions_title_unique")
         and sqlitex.has_column(db, "sessions", "title")
         and db.execute(GROUPS + " LIMIT 1").fetchone() is not None
     )
@@ -37,16 +38,10 @@ def _next(db: Connection, title: str) -> str:
     return f"{base} #{max([1, *nums]) + 1}" if rows else base
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_schema.py:1198-1234; changes: split title retry and rollback.
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:1198-1234; changes: defer into retry savepoint.
 def run(db: Connection, state: State) -> None:
-    if not state.extra.title_collision or not pending(db, state):
-        return
-    try:
-        _repair(db)
-    except Error:
-        state.extra.title_collision = False
-        state.hold("S11", "Duplicate title repair failed; retained the original titles.")
-        raise RollbackGroup from None
+    if state.extra.title_collision and pending(db, state):
+        state.extra.title_repair = _repair
 
 
 # Copied from hermes-agent v0.23.1 hermes_state_schema.py:1204-1225; changes: fold ranks, no logging.

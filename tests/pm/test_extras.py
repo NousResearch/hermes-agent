@@ -28,7 +28,7 @@ def test_a_gate_lookup_under_another_tree_never_ungates_this_checkout(monkeypatc
     # cache {} for the whole process, so later lookups called every gated extra supported.
     import pm.paths
 
-    monkeypatch.setattr(extras, "_PLATFORM_GATES", None)
+    monkeypatch.setattr(extras, "_PLATFORM_GATES", None)  # no injected override
     win_arm = {"sys_platform": "win32", "platform_machine": "ARM64"}
     with monkeypatch.context() as patched:
         patched.setattr(pm.paths, "repo_root", lambda: tmp_path)

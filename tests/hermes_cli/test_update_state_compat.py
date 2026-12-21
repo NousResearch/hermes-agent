@@ -507,6 +507,85 @@ def test_tree_target_reader_rejects_symlinks_and_missing_ddl(tmp_path):
     assert compat.read_target_release_from_tree(sym_dir).state == "error"
 
 
+def test_unlistable_profiles_are_not_an_empty_inventory(profile_env, monkeypatch):
+    from hermes_cli import backup
+
+    root = profile_env.hermes_home / "profiles"
+    assert compat.check_state_compat_for_running_build().compatible is True
+
+    _seed_store(root / "work", markers=("future_feature",))
+    assert not compat.check_state_compat_for_running_build().compatible
+
+    iterdir = Path.iterdir
+
+    def denied(path):
+        if path == root:
+            raise PermissionError("cannot list profiles")
+        return iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", denied)
+    report = compat.check_state_compat_for_running_build()
+    assert report.compatible is False
+    assert report.status is CompatStatus.UNVERIFIED
+    assert report.stop_class == "state_compat_unverified"
+    assert report.profiles == ()
+    assert "cannot list profiles" in report.reason
+    # Best-effort default remains non-raising for snapshot callers.
+    assert backup._sibling_profile_homes(profile_env.hermes_home) == []
+
+    def _boom(_h, *, strict):
+        assert strict is True
+        raise RuntimeError("symlink loop")
+
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", _boom)
+    rt_report = compat.check_state_compat_for_running_build()
+    assert rt_report.compatible is False
+    assert rt_report.stop_class == "state_compat_unverified"
+    assert "symlink loop" in rt_report.reason
+
+
+def test_strict_profile_scan_rejects_broken_symlink_and_nondir_root(profile_env):
+    from hermes_cli import backup
+
+    root = profile_env.hermes_home / "profiles"
+    root.write_text("not a directory\n", encoding="utf-8")
+    file_report = compat.check_state_compat_for_running_build()
+    assert file_report.compatible is False
+    assert file_report.stop_class == "state_compat_unverified"
+    assert backup._sibling_profile_homes(profile_env.hermes_home) == []
+
+    root.unlink()
+    root.symlink_to(profile_env.hermes_home / "missing-profiles-target")
+    broken_root = compat.check_state_compat_for_running_build()
+    assert broken_root.compatible is False
+    assert broken_root.stop_class == "state_compat_unverified"
+    assert backup._sibling_profile_homes(profile_env.hermes_home) == []
+
+    root.unlink()
+    root.mkdir()
+    (root / "notes").write_text("stray file\n", encoding="utf-8")
+    assert compat.check_state_compat_for_running_build().compatible is True
+
+    (root / "work").symlink_to(profile_env.hermes_home / "missing-work-target")
+    broken_entry = compat.check_state_compat_for_running_build()
+    assert broken_entry.compatible is False
+    assert broken_entry.stop_class == "state_compat_unverified"
+    assert backup._sibling_profile_homes(profile_env.hermes_home) == []
+
+    (root / "work").unlink()
+    real_work = profile_env.user_home / "linked-work"
+    _seed_store(
+        real_work,
+        markers=("future_feature",),
+        writer_raw=_stamp(running_release().schema_version + 1, STATE_FEATURES | {"future_feature"}),
+    )
+    (root / "work").symlink_to(real_work)
+    linked_report = compat.check_state_compat_for_running_build()
+    assert linked_report.compatible is False
+    assert linked_report.stop_class == "incompatible_saved_state"
+    assert [p.profile for p in linked_report.profiles if not p.compatible] == ["work"]
+
+
 def test_multi_profile_aggregation_precedence_and_deduplication(profile_env, tmp_path, monkeypatch):
     target = tmp_path / "target"
     _write_compat_tree(target, schema_version=35, features=STATE_FEATURES)
@@ -522,14 +601,18 @@ def test_multi_profile_aggregation_precedence_and_deduplication(profile_env, tmp
     _seed_store(p_downgrade, markers=("new_only",), writer_raw=_stamp(36, STATE_FEATURES | {"new_only"}))
 
     # Inject duplicate sibling path to prove resolved-path deduplication preserves order.
+    strict_calls: list[bool] = []
     monkeypatch.setattr(
         "hermes_cli.backup._sibling_profile_homes",
-        lambda _h: [
-            ("dup-default", default_home),
-            ("alpha", p_unverified),
-            ("beta", p_upgrade),
-            ("beta-dup", p_upgrade),
-        ],
+        lambda _h, *, strict: (
+            strict_calls.append(strict),
+            [
+                ("dup-default", default_home),
+                ("alpha", p_unverified),
+                ("beta", p_upgrade),
+                ("beta-dup", p_upgrade),
+            ],
+        )[1],
     )
     up_report = compat.check_state_compat_for_tree(target)
     assert [p.profile for p in up_report.profiles] == ["default", "alpha", "beta"]
@@ -538,9 +621,13 @@ def test_multi_profile_aggregation_precedence_and_deduplication(profile_env, tmp
 
     monkeypatch.setattr(
         "hermes_cli.backup._sibling_profile_homes",
-        lambda _h: [("alpha", p_unverified), ("beta", p_upgrade), ("gamma", p_downgrade)],
+        lambda _h, *, strict: (
+            strict_calls.append(strict),
+            [("alpha", p_unverified), ("beta", p_upgrade), ("gamma", p_downgrade)],
+        )[1],
     )
     down_report = compat.check_state_compat_for_tree(target)
+    assert strict_calls == [True, True]
     assert down_report.status is CompatStatus.INCOMPATIBLE_DOWNGRADE
     assert down_report.stop_class == "incompatible_saved_state"
     refused = compat.state_compat_refusal(down_report, target_label="abc123")

@@ -370,7 +370,7 @@ def _iter_profile_homes(home: Path | None) -> list[tuple[str, Path]]:
     from hermes_constants import get_hermes_home
 
     invoking = Path(home) if home is not None else Path(get_hermes_home())
-    candidates = [(_named_profile(invoking), invoking), *_sibling_profile_homes(invoking)]
+    candidates = [(_named_profile(invoking), invoking), *_sibling_profile_homes(invoking, strict=True)]
     seen: set[Path] = set()
     profiles: list[tuple[str, Path]] = []
     for name, candidate in candidates:
@@ -565,9 +565,20 @@ def _evaluate_profiles(
     home: Path | None,
     timeout_s: float,
 ) -> StateCompatReport:
+    try:
+        homes = _iter_profile_homes(home)
+    except (OSError, RuntimeError) as exc:
+        return StateCompatReport(
+            compatible=False,
+            status=CompatStatus.UNVERIFIED,
+            stop_class=STATE_COMPAT_UNVERIFIED_STOP,
+            target=target_read.to_dict(),
+            profiles=(),
+            reason=f"could not enumerate profiles: {exc}",
+        )
     profiles = tuple(
         _check_profile(label, profile_home, target_read, timeout_s=timeout_s)
-        for label, profile_home in _iter_profile_homes(home)
+        for label, profile_home in homes
     )
     status = max((p.status for p in profiles), key=lambda s: _STATUS_RANK[s], default=CompatStatus.COMPATIBLE)
     if target_read.state == "error" and status is CompatStatus.COMPATIBLE:

@@ -13,14 +13,14 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from awareness.accounts import AccountGone, confirm_addressed, readable
 from awareness.consent import WatchAccount
 from awareness.filters import CATCH_UP, FILTERS, TickContext, automated_mail, caught_up
 from awareness.people_signals import sent_from_watcher
-from awareness.queue import (EVENT_SORTED_IN_CODE, Change, commit_tick, delete_state, known_item_ids, prune, read_cursor, read_state,
-                             record_event, resume_key, write_state)
+from awareness.queue import (EVENT_SORTED_IN_CODE, Change, commit_tick, delete_state, event_moves, known_item_ids, prune,
+                             read_cursor, read_state, record_event, resume_key, write_state)
 from awareness.watchers import BODY_EXCERPT_CHARS, DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
 from cron.builtin_jobs import check_run
 from hermes_time import now as _hermes_now
@@ -272,6 +272,30 @@ def body_excerpt(text: str) -> str:
     return folded[:BODY_EXCERPT_CHARS].rsplit(" ", 1)[0] + " …"
 
 
+def event_moves_in(account: str, items: Sequence[Mapping[str, Any]], now: datetime) -> dict[str, str]:
+    """Calendar items: record each event's start as last seen for ``account`` and return, by event id,
+    the earlier start of every event Hermes had seen at a different start (``queue.event_moves``)."""
+    starts: dict[str, Optional[str]] = {}
+    for item in items:
+        event_id = item.get("id")
+        if not isinstance(event_id, str) or not event_id:
+            continue
+        start = path_get(item, ("start", "dateTime")) or path_get(item, ("start", "date"))
+        if item.get("status") == "cancelled":
+            starts[event_id] = None
+        elif isinstance(start, str) and start:
+            starts[event_id] = start
+    return event_moves(account, starts, now.isoformat()) if starts else {}
+
+
+def with_move(summary: dict[str, str], item: Mapping[str, Any], moves: Mapping[str, str]) -> dict[str, str]:
+    """``summary`` plus ``moved_from`` (the start it had when Hermes last saw it) for a moved event."""
+    before = moves.get(str(item.get("id") or ""))
+    if before and item.get("status") != "cancelled":
+        summary["moved_from"] = before
+    return summary
+
+
 def summarize(definition: WatcherDefinition, item: Mapping[str, Any]) -> dict[str, str]:
     """Short string fields, plus a bounded body excerpt: a summary is for triage and the wake, never a
     copy of the item."""
@@ -456,6 +480,8 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     if cursor is None and backlog is None:
         values["catch_up"] = (started - CATCH_UP).isoformat()
     catch_up_since = datetime.fromisoformat(str(values["catch_up"])) if cursor is None and values.get("catch_up") else None
+    # Every listed event's start is noted, queued or not, so a later move can say where it was.
+    moves = event_moves_in(account.key, items, started) if definition.app == "googlecalendar" else {}
     changes: dict[str, Change] = {}
     automated = 0
     for item in items:
@@ -466,7 +492,7 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
         automated += bool(item_id and not kind and definition.app == "gmail" and automated_mail(item))
         if item_id and kind:
             changes[item_id] = Change(app=definition.app, item_id=item_id, kind=kind,
-                                      summary=summarize(definition, item))
+                                      summary=with_move(summarize(definition, item), item, moves))
     high = _highest([backlog.high if backlog else None, *(str(i.get("_stamp") or "") for i in listing.items)])
     resume: Optional[_Backlog] = None
     if start_response is not None:

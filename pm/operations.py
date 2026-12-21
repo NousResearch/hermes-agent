@@ -6,6 +6,7 @@ Only the private environment engine knows how to obtain or invoke uv.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+import contextlib
 import hashlib
 import json
 import os
@@ -138,21 +139,33 @@ def _selection(root: Path) -> dict:
         return {}
     except (OSError, ValueError) as exc:
         raise InstallError("venv", f"cannot read environment selection: {root}") from exc
+    pool = record.get("pool") if isinstance(record, dict) else None
     if (not isinstance(record, dict) or not isinstance(record.get("generation"), str)
-            or not re.fullmatch(r"gen-[0-9a-f]{32}", record["generation"])):
+            or not re.fullmatch(r"gen-[0-9a-f]{32}", record["generation"])
+            or (pool is not None and not (isinstance(pool, str) and Path(pool).is_absolute()))):
         raise InstallError("venv", f"invalid environment selection: {root}")
     return record
 
 
+def _generation_dir(root: Path, selected: dict) -> Path:
+    """Where a selection's generation lives: its own root, or the shared pool it names."""
+    return Path(selected["pool"]) if selected.get("pool") else root
+
+
 def environment_python(name: str, *, root: Path | None = None) -> Path | None:
     """Read the selected interpreter without acquiring tools or writing state."""
+    from pm.environments import INCOMPLETE_GENERATION_MARKER
+
     root = _environment_root(name, root)
     selected = _selection(root)
     if not selected:
         return None
-    environment = root / selected["generation"] / "venv"
-    if not environment.resolve().is_relative_to(root.resolve()):
+    home = _generation_dir(root, selected)
+    environment = home / selected["generation"] / "venv"
+    if not environment.resolve().is_relative_to(home.resolve()):
         raise InstallError(name, "selected environment escapes its root")
+    if (environment.parent / INCOMPLETE_GENERATION_MARKER).exists():
+        return None
     python = _python(environment)
     return python if python.is_file() and (environment / "pyvenv.cfg").is_file() else None
 
@@ -219,7 +232,7 @@ def ensure_environment(
 def ensure_project_environment(
     name: str, project: Path, *, extras: Sequence[str] = (), groups: Sequence[str] = (),
     root: Path | None = None, env: Mapping[str, str] | None = None,
-    explicit: bool = False, timeout: int = 1800,
+    explicit: bool = False, timeout: int = 1800, pool: Path | None = None,
 ) -> Path:
     """Make an isolated environment of a project's LOCKED dependencies current.
 
@@ -227,6 +240,10 @@ def ensure_project_environment(
     selected application generation: this serves side environments such as the
     test suite's. The identity covers the lock and manifest bytes, so any edit
     that can change the resolved set selects a fresh generation.
+
+    With ``pool``, generations are named by that identity and shared by every
+    project whose inputs match (``_ensure_pooled``): ``root`` then holds only
+    this project's selection.
     """
     root = _environment_root(name, root)
     project = Path(project).absolute()
@@ -244,17 +261,132 @@ def ensure_project_environment(
                                  frozen=True, explicit=explicit, timeout=timeout)
 
     return _ensure_generation(name, root, {"manifests": manifests, "extras": extras, "groups": groups},
-                              build, record={"extras": extras, "groups": groups}, explicit=explicit)
+                              build, record={"extras": extras, "groups": groups}, explicit=explicit,
+                              pool=Path(pool).absolute() if pool is not None else None)
+
+
+# A pooled generation no live selection names is reclaimed once it has been idle this long.
+POOL_IDLE_SECONDS = 86400
+_LAST_USED = ".last-used"
+_COMPLETE = ".complete"
+
+
+def _idle(path: Path, seconds: float) -> bool:
+    import time
+
+    try:
+        return time.time() - path.stat().st_mtime > seconds
+    except OSError:
+        return True
+
+
+def _ensure_pooled(pool: Path, identity: str, build: Callable[[Path, Path], Path], base_python: Path) -> Path:
+    """Return the complete shared generation for ``identity``, building it at most once.
+
+    The generation is named by its inputs, so projects with equal inputs resolve
+    the same tree and projects with different inputs never do. A per-identity
+    lock serializes creators; the winner builds at the final path (venv scripts
+    embed it, so a renamed tree would not run) behind ``.build-incomplete`` and
+    publishes it by creating ``.complete`` after the tree is flushed. Nothing
+    writes into a complete generation again: it is only selected or reclaimed.
+    """
+    from pm.environments import INCOMPLETE_GENERATION_MARKER, flush_before_selecting, mark_generation
+    from pm.filesystem import lock_fd
+
+    generation = pool / f"gen-{identity[:32]}"
+    pool.mkdir(parents=True, exist_ok=True)
+    with (pool / f"{generation.name}.lock").open("a+b") as mutex:
+        lock_fd(mutex.fileno(), wait=True)
+        complete = (generation / _COMPLETE).is_file() and not (generation / INCOMPLETE_GENERATION_MARKER).exists()
+        if complete:
+            python = _python(generation / "venv")
+            if python.is_file():
+                (generation / _LAST_USED).touch()
+                return python
+        # Only an interrupted build leaves a tree here; this lock proves nobody is finishing it.
+        shutil.rmtree(long_root(generation), ignore_errors=True)
+        generation.mkdir()
+        mark_generation(generation, complete=False)
+        try:
+            python = build(generation, base_python)
+            flush_before_selecting()
+            (generation / _COMPLETE).touch()
+            mark_generation(generation, complete=True)
+            (generation / _LAST_USED).touch()
+        except BaseException:
+            shutil.rmtree(long_root(generation), ignore_errors=True)
+            raise
+    return python
+
+
+def _pool_selections(pool: Path, name: str) -> set[str]:
+    """Pooled generations a live project selects.
+
+    Projects sharing a pool keep their selections beside it, one state folder
+    each (``<pool parent>/<key>/<name>/active.json``). A project whose recorded
+    checkout (``inputs/.project-root``) is provably deleted, as the orphan
+    sweep judges it, no longer holds its generation; the sweep later removes
+    the rest of such a state folder, and the selections of states it reclaims.
+    An unreadable record keeps everything.
+    """
+    from pm.install_states import _provably_deleted
+
+    data_root = pool.parent.resolve().parent
+    live = set()
+    for record in pool.parent.glob(f"*/{name}/active.json"):
+        try:
+            selected = _selection(record.parent)
+            checkout = record.parent.parent / "inputs" / ".project-root"
+            recorded = checkout.read_text(encoding="utf-8-sig").strip() if checkout.is_file() else ""
+            if recorded and _provably_deleted(Path(recorded), data_root):
+                continue
+        except (OSError, InstallError):
+            return {generation.name for generation in pool.glob("gen-*")}
+        if selected.get("pool") and Path(selected["pool"]) == pool:
+            live.add(selected["generation"])
+    return live
+
+
+def _collect_pool(pool: Path, root: Path, name: str, keep: str) -> None:
+    """Reclaim pooled generations no live project selects and nobody used for a day.
+
+    Also drops ``root``'s own per-project generations from before the pool. A
+    generation whose lock another process holds is being built and is skipped.
+    """
+    from pm.filesystem import lock_fd
+
+    for legacy in root.glob("gen-*"):
+        if legacy.is_dir() and _idle(legacy, POOL_IDLE_SECONDS):
+            shutil.rmtree(long_root(legacy), ignore_errors=True)
+    stale = [generation for generation in pool.glob("gen-*")
+             if generation.is_dir() and generation.name != keep and _idle(generation / _LAST_USED, POOL_IDLE_SECONDS)]
+    if not stale:
+        return
+    live = _pool_selections(pool, name)
+    for generation in stale:
+        if generation.name in live:
+            continue
+        with (pool / f"{generation.name}.lock").open("a+b") as mutex:
+            if not lock_fd(mutex.fileno(), wait=False):
+                continue
+            trash = pool / f".trash-{generation.name}-{uuid.uuid4().hex[:8]}"
+            try:
+                generation.rename(trash)
+            except OSError:
+                continue
+        # The lock file stays: unlinking it would let a waiter and a newcomer lock different inodes.
+        shutil.rmtree(long_root(trash), ignore_errors=True)
 
 
 def _ensure_generation(
     name: str, root: Path, inputs: dict, build: Callable[[Path, Path], Path], *, record: dict, explicit: bool,
-    executable: str | None = None,
+    executable: str | None = None, pool: Path | None = None,
 ) -> Path:
     """Select the generation whose inputs match, building one only when none does.
 
     Build at the final path: Windows launchers and scripts embed that path.
     The prior generation survives both successful replacement and failed builds.
+    With ``pool``, the generation is shared by identity (``_ensure_pooled``).
     """
     from pm.filesystem import lock_fd, native
     from pm._uv import _toolchain  # noqa: TID251
@@ -285,7 +417,11 @@ def _ensure_generation(
         selected = _selection(root)
         python = environment_python(name, root=root)
         if (selected.get("inputs") == identity(base_python) and python is not None
+                and selected.get("pool") == (str(pool) if pool is not None else None)
                 and (executable is None or _tool(python, executable) is not None)):
+            if pool is not None:
+                with contextlib.suppress(OSError):
+                    (pool / selected["generation"] / _LAST_USED).touch()
             return python
         return None
 
@@ -306,6 +442,13 @@ def _ensure_generation(
             if tools is None:
                 raise InstallError(name, "PM's pinned toolchain is unavailable")
             base_python = tools[1].resolve()
+        if pool is not None:
+            key = identity(base_python)
+            python = _ensure_pooled(pool, key, build, base_python)
+            _write(root / "active.json", {"generation": f"gen-{key[:32]}", "pool": str(pool),
+                                           "inputs": key, **record})
+            _collect_pool(pool, root, name, keep=f"gen-{key[:32]}")
+            return python
         generation = root / f"gen-{uuid.uuid4().hex}"
         generation.mkdir()
         try:

@@ -16,14 +16,17 @@ const FALLBACK_OLDER_PAGE_LIMIT = 4
 
 /** A history read without rows cannot replace a conversation already on screen. */
 export function shouldPaintSnapshot(current: ChatMessage[], snapshot: ChatMessage[], source: SessionMessagesResponse) {
-  return snapshot.length > 0 && !missingSourceHistory(current, source.messages) && !chatMessageArraysEquivalent(current, snapshot)
+  return (
+    snapshot.length > 0 &&
+    !missingSourceHistory(current, source.messages) &&
+    !chatMessageArraysEquivalent(current, snapshot)
+  )
 }
 
 function olderPageMatchesJournalAnchors(older: ChatMessage[], anchors: JournalFallbackAnchors): boolean {
   if (anchors.submissionIds.size > 0) {
     return older.some(
-      message =>
-        message.role === 'user' && heldSubmissionIds(message).some(id => anchors.submissionIds.has(id))
+      message => message.role === 'user' && heldSubmissionIds(message).some(id => anchors.submissionIds.has(id))
     )
   }
 

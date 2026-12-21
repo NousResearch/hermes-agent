@@ -356,7 +356,8 @@ function useSettingsNavigation(simplified: boolean, search: string) {
 
   return {
     showsHome: page === 'home',
-    onBack: page === 'detail' ? () => void navigate(SETTINGS_ROUTE, { replace: true }) : page === 'home' ? null : undefined
+    onBack:
+      page === 'detail' ? () => void navigate(SETTINGS_ROUTE, { replace: true }) : page === 'home' ? null : undefined
   }
 }
 

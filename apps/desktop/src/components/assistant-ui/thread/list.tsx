@@ -16,11 +16,7 @@ import {
   useRef,
   useState
 } from 'react'
-import {
-  type Animation,
-  type GetTargetScrollTop,
-  type ScrollToBottom
-} from 'use-stick-to-bottom'
+import { type Animation, type GetTargetScrollTop, type ScrollToBottom } from 'use-stick-to-bottom'
 
 import { useComposerSurfaceId } from '@/app/chat/composer/scope'
 import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-visibility'
@@ -918,7 +914,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     useTranscriptWindow()
 
   const { hold, reading, stick, isAtBottom, scrollToBottomUnlessSelecting } = useReaderHold(
-    isHistorical, resolveThreadScrollTarget, hasTranscriptTextSelection
+    isHistorical,
+    resolveThreadScrollTarget,
+    hasTranscriptTextSelection
   )
   const { contentRef, scrollRef, stopScroll } = stick
 
@@ -1461,7 +1459,10 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       // Input wins even at a clamped top, where no scroll event fires.
       stopScroll()
       loadSettledRef.current = true
-      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? threadScrollEndTolerance() : undefined)
+      liveScrollStateRef.current = threadScrollStateFromMetrics(
+        el,
+        hold.active ? threadScrollEndTolerance() : undefined
+      )
       restoreFromBottomRef.current = el.scrollHeight - el.scrollTop
     }
 
@@ -1881,7 +1882,17 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     visibleRowKeysRef.current = keys
 
     return spliceBranchForkMarker(rendered, branch.fork, branch.visibleIndex)
-  }, [branch.fork, branch.visibleIndex, components, prependBaselineKeys, rowKeys, structuralSignature, tailStart, visibleGroups, visibleRowKeysRef])
+  }, [
+    branch.fork,
+    branch.visibleIndex,
+    components,
+    prependBaselineKeys,
+    rowKeys,
+    structuralSignature,
+    tailStart,
+    visibleGroups,
+    visibleRowKeysRef
+  ])
   const followingBottom = isAtBottom && !isHistorical
   const promptEdgeRef = useRef<HTMLDivElement>(null)
   const wheelShieldRef = useRef<HTMLDivElement>(null)
@@ -1918,9 +1929,15 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
             onClick={showEarlier}
             visible={!renderEmpty && (hiddenCount > 0 || olderAvailable)}
           />
-          <TranscriptOpening callLines={!(hiddenCount > 0 || olderAvailable)} fork={branch.fork} renderEmpty={renderEmpty} />
+          <TranscriptOpening
+            callLines={!(hiddenCount > 0 || olderAvailable)}
+            fork={branch.fork}
+            renderEmpty={renderEmpty}
+          />
           {renderEmpty ? (
-            <div className="grid flex-1 grid-rows-[minmax(0,1fr)_auto] gap-(--conversation-turn-gap)">{emptyPlaceholder}</div>
+            <div className="grid flex-1 grid-rows-[minmax(0,1fr)_auto] gap-(--conversation-turn-gap)">
+              {emptyPlaceholder}
+            </div>
           ) : (
             <TranscriptRows ledger={rowKeyLedger}>{rows}</TranscriptRows>
           )}

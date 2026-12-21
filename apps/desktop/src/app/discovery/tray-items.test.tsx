@@ -456,9 +456,7 @@ describe('a free-tier notice in the notifications tray (Figma 666:1406)', () => 
 
     const row = noticeRow('Cloud Agent paused')
     expect(row.getAttribute('data-category')).toBe('cloud')
-    expect(
-      within(row).getByText('Your trial ended. Your chats and connected apps are kept for 14 days.')
-    ).toBeTruthy()
+    expect(within(row).getByText('Your trial ended. Your chats and connected apps are kept for 14 days.')).toBeTruthy()
     expect(within(row).queryByText('Plus active')).toBeNull()
 
     fireEvent.click(within(row).getByRole('button', { name: /Upgrade plan/ }))
@@ -500,9 +498,7 @@ describe('a free-tier notice in the notifications tray (Figma 666:1406)', () => 
     renderShell()
 
     act(() =>
-      setFreeTierNotices([
-        { id: 'no-link', placement: 'tray', title: 'Cloud Agent paused', ctaLabel: 'Upgrade plan' }
-      ])
+      setFreeTierNotices([{ id: 'no-link', placement: 'tray', title: 'Cloud Agent paused', ctaLabel: 'Upgrade plan' }])
     )
 
     fireEvent.click(bell())

@@ -4,6 +4,7 @@ that nothing answered. In-memory adapters and scripted sockets; no real network.
 
 import io
 import json
+import time
 
 import pytest
 
@@ -13,7 +14,9 @@ from tests.tools._connector_effect_fixtures import (
     _OUTLOOK_SEND,
     _approved_send,
     _chunked,
+    _client,
     _connect_timeout,
+    _plan,
     _read_timeout,
     _recorded,
     _refused_connect,
@@ -70,16 +73,13 @@ def _production_client(monkeypatch, adapter, origin=_GATEWAY):
     import requests
 
     from tools.connectors.gateway import bridge, client as client_mod, files
-    from tools.connectors.gateway.client import ConnectorClient
 
     if adapter is not None:
         monkeypatch.setattr(requests.Session, "get_adapter", lambda self, url: adapter)
     monkeypatch.setattr(client_mod, "_LEGACY_EXECUTE_ORIGINS", set())
     monkeypatch.setattr(files, "_schema", lambda client, plan: None)
     monkeypatch.setattr(bridge, "connectors_available", lambda: True)
-    monkeypatch.setattr(bridge, "_default_client_factory", lambda *a, **k: ConnectorClient(
-        endpoint_resolver=lambda: origin, header_provider=lambda url: {"Authorization": "Bearer synthetic"},
-        sleep=lambda seconds: None))
+    monkeypatch.setattr(bridge, "_default_client_factory", lambda *a, **k: _client(origin=lambda: origin))
 
 
 _JSON = {"Content-Type": "application/json"}
@@ -129,26 +129,20 @@ def test_an_answered_redirect_whose_body_stalls_is_never_proven_silence(monkeypa
     """``requests`` reads a 3xx body while resolving ``Response.next``, even with redirects off: the
     status line arrived, so a stalled body there is an answered request, never resent."""
     from tools.connectors.gateway import errors
-    from tools.connectors.gateway.client import ConnectorClient
-    from tools.connectors.gateway.merge import PlannedCall
 
     then = _refused_connect() if then == "silent" else then
     adapter = _Adapter(_stalled_redirect(redirect), then)
     _production_client(monkeypatch, adapter)
-    client = ConnectorClient(endpoint_resolver=lambda: _GATEWAY,
-                             header_provider=lambda url: {"Authorization": "Bearer synthetic"})
-    plan = PlannedCall(position=0, name=_OUTLOOK_SEND, connector="outlook", tool="OUTLOOK_SEND_EMAIL",
-                       arguments={"to_email": "ben@example.com"})
     with pytest.raises(errors.ToolGatewayError) as raised:
-        client.execute([plan])
+        _client(sleep=time.sleep).execute([_plan()])
     assert raised.value.status == redirect and not errors.proven_unanswered(raised.value)
+    assert f"response failed after HTTP {redirect}" in str(raised.value)
     assert [request.method for request in adapter.sent] == ["POST"] and len(adapter.answers) == 1
 
     adapter.answers, adapter.sent = [_stalled_redirect(redirect), then], []  # the same through dispatch
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
     card, out = _sibling_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
     assert len(adapter.sent) == 1 and set(out) == {"error"}
-    assert f"response failed after HTTP {redirect}" in str(raised.value)
     # The only transmission's answer (anything but 4xx) could not be read: its outcome is unknown.
     assert out["error"] == {"code": "OUTCOME_UNKNOWN", "hint": errors.REPLAY_STOPPED_HINT,
                             "message": errors.FINAL_SEND_UNCERTAIN_MESSAGE.format(failed=" (TRANSPORT_ERROR)")}
@@ -159,15 +153,12 @@ def test_an_answered_redirect_whose_body_stalls_is_never_proven_silence(monkeypa
 def test_a_followed_redirect_whose_body_stalls_keeps_its_status(monkeypatch, redirect):
     """A route that follows redirects (schemas) records the answer before ``resolve_redirects`` reads it."""
     from tools.connectors.gateway import errors
-    from tools.connectors.gateway.client import ConnectorClient
 
     adapter = _Adapter((redirect, {"Location": f"{_GATEWAY}/v1/connectors/schemas", **_JSON}, None),
                        (200, _JSON, json.dumps({"schemas": {}}).encode()))
     _production_client(monkeypatch, adapter)
-    client = ConnectorClient(endpoint_resolver=lambda: _GATEWAY,
-                             header_provider=lambda url: {"Authorization": "Bearer synthetic"})
     with pytest.raises(errors.ToolGatewayError) as raised:
-        client.schemas(["OUTLOOK_SEND_EMAIL"])
+        _client(sleep=time.sleep).schemas(["OUTLOOK_SEND_EMAIL"])
     assert raised.value.status == redirect and not errors.proven_unanswered(raised.value)
     assert len(adapter.sent) == 1 and len(adapter.answers) == 1
 

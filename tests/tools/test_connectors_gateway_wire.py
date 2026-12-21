@@ -122,3 +122,20 @@ def test_every_contract_execute_code_is_classified_for_its_outcome():
 ])
 def test_a_whole_failure_settles_the_call_only_with_an_outcome(code, family, status, settles):
     assert wire.failure_settles_call(code, family, status) is settles
+
+
+@pytest.mark.parametrize(("milliseconds", "seconds"), [
+    (2500, 2.5), (2500.0, 2.5), (1, 0.001),
+    (0, 1.0), (-5, 1.0), (True, 1.0), (False, 1.0), ("2500", 1.0), (None, 1.0),
+    (float("nan"), 1.0), (float("inf"), 1.0), (10 ** 400, 1.0),
+], ids=["int", "float", "one", "zero", "negative", "true", "false", "string", "absent", "nan", "inf",
+        "overflowing-int"])
+def test_a_429_without_a_retry_after_header_converts_its_milliseconds_safely(milliseconds, seconds):
+    """``retryAfterMs`` is converted as milliseconds, not read as a seconds header: only a finite,
+    positive number counts; anything else (a bool, a string, NaN, an integer too large for a float)
+    falls back to one second, and the error keeps its 429."""
+    from tools.connectors.gateway.errors import RateLimited, parse_gateway_error
+
+    body = {"code": "RATE_LIMITED"} if milliseconds is None else {"code": "RATE_LIMITED", "retryAfterMs": milliseconds}
+    error = parse_gateway_error(429, body, {})
+    assert isinstance(error, RateLimited) and error.status == 429 and error.retry_after == seconds

@@ -3,6 +3,7 @@ account the card named, and a fallback (a fresh-key request) is never sent while
 have run the call. Synthetic gateway answers through the real dispatch, bridge and client."""
 
 import json
+import time
 
 import pytest
 
@@ -25,8 +26,10 @@ from tests.tools._connector_effect_fixtures import (
     _Wire,
     _approved_send,
     _chunked,
+    _client,
     _connect_timeout,
     _legacy,
+    _plan,
     _read_timeout,
     _real_client,
     _recorded,
@@ -251,7 +254,7 @@ def test_a_failed_transmission_may_have_run_only_without_a_4xx_or_proof_it_never
 
     wire = _Wire(failure())
     attempts = client_mod._Attempts(maybe_ran=earlier)
-    client = client_mod.ConnectorClient(transport=wire, endpoint_resolver=lambda: _GATEWAY)
+    client = _client(wire, bearers=None, sleep=time.sleep)
     try:
         client._transmit("POST", f"{_GATEWAY}/v1/connectors/execute", {}, {}, timeout=1.0, retry_transport=True,
                          attempts=attempts)
@@ -402,22 +405,6 @@ def test_a_cold_schema_lookup_failure_treats_the_card_like_a_send_failure(monkey
     assert card.account_current() is card_holds
 
 
-
-
-def _client(wire):
-    from tools.connectors.gateway.client import ConnectorClient
-
-    return ConnectorClient(transport=wire, endpoint_resolver=lambda: _GATEWAY, sleep=lambda seconds: None,
-                           header_provider=lambda url: {"Authorization": "Bearer synthetic"})
-
-
-def _plan(args=None):
-    from tools.connectors.gateway.merge import PlannedCall
-
-    return PlannedCall(position=0, name=_OUTLOOK_SEND, connector="outlook", tool="OUTLOOK_SEND_EMAIL",
-                       arguments=args or {"to_email": "ben@example.com"})
-
-
 _SILENT_LEGACY = {"refused-refused": (_refused_connect, _refused_connect),
                   "connect-timeout-refused": (_connect_timeout, _refused_connect),
                   "refused-connect-timeout": (_refused_connect, _connect_timeout),
@@ -447,6 +434,132 @@ def test_a_rejected_single_call_form_then_a_failed_legacy_send_is_still_an_answe
     card, out = _sibling_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
     assert set(out) == {"error"} and not wire.outcomes
     assert card.account_current() is False and _recorded() is None
+
+
+def _origin_until_the_first_execute(wire):
+    """The gateway origin resolves until *wire* has seen one execute transmission, then stops."""
+    return lambda: None if wire.executes else _GATEWAY
+
+
+def test_a_rejected_single_call_form_then_no_origin_for_the_legacy_send_is_still_an_answered_request(monkeypatch):
+    """The 400 rejecting the single-call form is an answer; the origin then stops resolving, so Hermes
+    refuses the legacy request itself (NO_ORIGIN, no status). That refusal ends a request already
+    answered, so it carries the 400 and never keeps the open card's account. The same refusal before any
+    request keeps it (``test_a_sibling_refused_on_this_computer_before_any_request_keeps_the_open_card``)."""
+    from tools.connectors.gateway import client as client_mod, errors
+    from tools.connectors.gateway.merge import CallTrace
+
+    monkeypatch.setattr(client_mod, "_LEGACY_EXECUTE_ORIGINS", set())
+    wire = _Wire(_SINGLE_FORM_REJECTED)
+    traces = [CallTrace()]
+    with pytest.raises(errors.GatewayUnavailable) as raised:
+        _client(wire, origin=_origin_until_the_first_execute(wire)).execute([_plan()], traces=traces)
+    assert (raised.value.code, raised.value.status, len(wire.executes)) == ("NO_ORIGIN", None, 1)
+    assert errors.carries_gateway_answer(raised.value) and not errors.proven_unanswered(raised.value)
+    assert not traces[0].may_have_run  # a rejected form ran nothing: only the account evidence is kept
+
+    wire = _Wire(_SINGLE_FORM_REJECTED)  # the same through the real dispatch
+    _real_client(monkeypatch, wire, origin=_origin_until_the_first_execute(wire))
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    card, out = _sibling_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
+    assert set(out) == {"error"} and "no tool gateway origin resolves" in out["error"]["message"]
+    assert len(wire.executes) == 1 and card.account_current() is False and _recorded() is None
+
+
+# Every status-less refusal Hermes makes on this computer, with the error type its raise site uses. A code
+# added to or dropped from ``errors._LOCAL_FAILURES`` fails the first test until its provenance is checked.
+_LOCAL_REFUSALS = {
+    "NO_ORIGIN": "GatewayUnavailable", "not_set_up": "GatewayAuthError", "FILE_NOT_ALLOWED": "ToolGatewayError",
+    "FILE_TOO_LARGE": "ToolGatewayError", "TREE_TOO_LARGE": "ToolGatewayError",
+    "FILE_TYPE_NOT_ALLOWED": "ToolGatewayError", "PULL_TARGET_NOT_ALLOWED": "ToolGatewayError",
+    "PULL_TARGET_NOT_EMPTY": "ToolGatewayError",
+}
+
+
+def _local_refusal(code, status=None):
+    from tools.connectors.gateway import errors
+
+    return getattr(errors, _LOCAL_REFUSALS[code])("refused", code=code, status=status)
+
+
+def test_the_local_refusal_codes_are_exactly_the_listed_ones():
+    from tools.connectors.gateway import bridge, errors
+
+    assert errors._LOCAL_FAILURES == frozenset(_LOCAL_REFUSALS)
+    assert bridge.NOT_SET_UP is errors.NOT_SET_UP  # one spelling, imported by the bridge
+
+
+@pytest.mark.parametrize("code", list(_LOCAL_REFUSALS))
+def test_a_local_refusal_without_a_status_carries_no_answer(code):
+    from tools.connectors.gateway import errors
+
+    assert not errors.carries_gateway_answer(_local_refusal(code))
+
+
+@pytest.mark.parametrize("status", [200, 400, 404, 429, 503])
+@pytest.mark.parametrize("code", list(_LOCAL_REFUSALS))
+def test_a_local_refusal_code_with_a_status_is_an_answer(code, status):
+    from tools.connectors.gateway import errors
+
+    assert errors.carries_gateway_answer(_local_refusal(code, status))
+
+
+@pytest.mark.parametrize("code", list(_LOCAL_REFUSALS))
+def test_a_local_refusal_code_after_a_gateway_answer_is_an_answer(code):
+    from tools.connectors.gateway import errors
+
+    refusal = _local_refusal(code)
+    errors.mark_after_gateway_answer(refusal)
+    assert errors.carries_gateway_answer(refusal)
+
+
+@pytest.mark.parametrize("code", ["SOMETHING_NEW", "FILE_UPLOAD_FAILED", "FILE_CHECKSUM_MISMATCH", "INVALID_RESPONSE"])
+def test_an_unknown_code_without_a_status_is_an_answer(code):
+    from tools.connectors.gateway import errors
+
+    assert errors.carries_gateway_answer(errors.ToolGatewayError("failed", code=code))
+
+
+@pytest.mark.parametrize("after_answer", [False, True], ids=["alone", "after-an-answer"])
+def test_proof_of_silence_holds_only_for_a_request_no_part_of_whose_operation_was_answered(after_answer):
+    from tools.connectors.gateway import errors
+
+    silent = errors.GatewayNoResponse("no connection")
+    if after_answer:
+        errors.mark_after_gateway_answer(silent)
+    assert errors.proven_unanswered(silent) is not after_answer
+    assert errors.carries_gateway_answer(silent) is after_answer
+
+
+# A failure the client raises to the bridge: each local refusal code with and without a status, and codes
+# no refusal list names. Only a status-less local refusal keeps the open card.
+_RAISED = ([(code, None, True) for code in _LOCAL_REFUSALS] + [(code, 400, False) for code in _LOCAL_REFUSALS]
+           + [("SOMETHING_NEW", None, False), ("FILE_UPLOAD_FAILED", None, False)])
+
+
+@pytest.mark.parametrize(("code", "status", "card_holds"), _RAISED,
+                         ids=[f"{code}-{status or 'no-status'}" for code, status, _ in _RAISED])
+def test_a_raised_execute_failure_keeps_the_open_card_only_as_a_status_less_local_refusal(
+        monkeypatch, code, status, card_holds):
+    """The real dispatch and bridge, with the client's execute raising *code*: the bridge's account
+    decision follows the failure's status and provenance, and an unknown code counts as an answer."""
+    from tools.connectors.gateway import bridge, errors
+
+    failure = (_local_refusal(code, status) if code in _LOCAL_REFUSALS
+               else errors.ToolGatewayError("failed", code=code, status=status))
+
+    def raising(*args, **kwargs):
+        raise failure
+
+    wire = _Wire()
+    _real_client(monkeypatch, wire)
+    client = _client(wire)
+    monkeypatch.setattr(client, "execute", raising)
+    monkeypatch.setattr(bridge, "_default_client_factory", lambda *a, **k: client)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    card, out = _sibling_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
+    assert set(out) == {"error"} and wire.executes == []
+    assert card.account_current() is card_holds and _recorded() == ("a@example.com" if card_holds else None)
 
 
 @pytest.mark.parametrize("failure", [lambda: RuntimeError("transport bug"), lambda: TypeError("bad argument"),
@@ -497,11 +610,9 @@ def _no_nous_identity_yet(monkeypatch):
 
 def _no_gateway_origin(monkeypatch):
     from tools.connectors.gateway import bridge
-    from tools.connectors.gateway.client import ConnectorClient
 
-    monkeypatch.setattr(bridge, "_default_client_factory", lambda *a, **k: ConnectorClient(
-        transport=_Wire(_sent()), endpoint_resolver=lambda: None,
-        header_provider=lambda url: {"Authorization": "Bearer synthetic"}))
+    monkeypatch.setattr(bridge, "_default_client_factory", lambda *a, **k: _client(
+        _Wire(_sent()), origin=lambda: None, sleep=time.sleep))
 
 
 # name -> (what refuses the call on this computer, the code the sibling reports)

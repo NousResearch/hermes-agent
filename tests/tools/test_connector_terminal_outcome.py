@@ -5,6 +5,7 @@ bridge and client; positive controls keep ordinary recovery where nothing may ha
 
 import functools
 import json
+import time
 
 import pytest
 
@@ -19,6 +20,7 @@ from tests.tools._connector_effect_fixtures import (
     _Response,
     _Wire,
     _approved_send,
+    _client,
     _legacy,
     _read_timeout,
     _real_client,
@@ -155,8 +157,7 @@ def test_a_refused_sign_in_in_a_batch_keeps_the_uncertainty_of_its_own_call(monk
 
     wire = _Wire(_sent(), _read_timeout(), _REFUSED)
     monkeypatch.setattr(client_mod, "_LEGACY_EXECUTE_ORIGINS", set())
-    client = client_mod.ConnectorClient(transport=wire, endpoint_resolver=lambda: _GATEWAY,
-                                        header_provider=lambda url: {"Authorization": "Bearer synthetic"})
+    client = _client(wire, sleep=time.sleep)
     planned = merge.partition_calls([{"name": _OUTLOOK_SEND, "arguments": {}}] * 3).remote
     traces = [merge.CallTrace() for _ in planned]
     results = client.execute(planned, traces=traces)
@@ -541,8 +542,7 @@ def test_the_trace_keeps_the_earlier_and_the_final_evidence_apart(monkeypatch, o
 
     wire = _Wire(*(outcome() for outcome in outcomes))
     monkeypatch.setattr(client_mod, "_LEGACY_EXECUTE_ORIGINS", set())
-    client = client_mod.ConnectorClient(transport=wire, endpoint_resolver=lambda: _GATEWAY, sleep=lambda s: None,
-                                        header_provider=lambda url: {"Authorization": "Bearer synthetic"})
+    client = _client(wire)
     planned = merge.partition_calls([{"name": _OUTLOOK_SEND, "arguments": {}}]).remote
     traces = [merge.CallTrace()]
     if raises is None:

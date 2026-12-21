@@ -109,8 +109,6 @@ def test_a_device_transfer_is_closed_when_the_staged_call_is_refused(monkeypatch
     assert wire.executes == [] and out["error"]["code"] == "APPROVAL_CHANGED"
 
 
-
-
 # ── A call whose preparation fails before any execute: only a gateway answer says anything about the account ──
 
 _STAGE_REJECTED = _Response(400, {"error": {"code": "FILE_TYPE_NOT_ALLOWED", "message": "not accepted"}})
@@ -131,6 +129,7 @@ _PREPARATIONS = {
     "stage-answered": (lambda pdf: {"attachment": str(pdf)}, (_STAGE_REJECTED,), False, "FILE_TYPE_NOT_ALLOWED"),
     "stage-date": (lambda pdf: {"attachment": str(pdf)}, (_DATED,), False, "HTTP_429"),
     "schema-malformed-header": (lambda pdf: {"attachment": str(pdf)}, (), False, "HTTP_429", (_MALFORMED,)),
+    # Control for the manifest checks below: a staging answer that does not parse keeps its 200 status.
     "stage-malformed": (lambda pdf: {"attachment": str(pdf)}, (_Response(200, {}),), False, "INVALID_RESPONSE"),
     "stage-mismatched": (lambda pdf: {"attachment": str(pdf)},
                          (_Response(200, {**_STAGED, "manifestSha256": "0" * 64}),), False, "FILE_CHECKSUM_MISMATCH"),
@@ -170,3 +169,92 @@ def test_a_sibling_whose_preparation_fails_voids_the_open_card_only_on_a_gateway
         assert out["error"]["hint"] == f"Temporary failure. Retry the call once{delay}."
     assert card.account_current() is card_holds and _recorded() == ("a@example.com" if card_holds else None)
     assert (snapshot.account_refusal() is None) is card_holds
+
+
+def _schema_with(**constraints):
+    schema = json.loads(json.dumps(_ATTACHING))
+    schema["$defs"]["File"]["file_constraints"] = constraints
+    return schema
+
+
+_TWO_ATTACHMENTS = {"type": "object", "properties": {
+    "to_email": {"type": "string"}, "attachment": {"$ref": "#/$defs/File"}, "second": {"$ref": "#/$defs/File"}},
+    "$defs": _ATTACHING["$defs"]}
+_STAGE_GONE = _Response(404, {"error": {"code": "NOT_FOUND", "message": "no stage route"}})
+
+
+def _staged(**upload):
+    return _Response(200, {**_STAGED, "uploads": [{**_STAGED["uploads"][0], **upload}]})
+
+
+def _legacy_staged(**fields):
+    return _Response(200, {"uploadUrl": _UPLOAD_URL, "headers": {"Content-Type": "application/pdf"},
+                           "descriptor": _STAGED["descriptor"], "expiresAt": _STAGED["expiresAt"], **fields})
+
+
+def _storage_unreachable():
+    import httpx
+
+    def refuse(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    return httpx.MockTransport(refuse)
+
+
+def _storage_accepts():
+    import httpx
+
+    return httpx.MockTransport(lambda request: httpx.Response(200))
+
+
+def _one_attachment(pdf):
+    return {"attachment": str(pdf)}
+
+
+# name -> (schema, the call's file arguments given the local pdf, the stage route's outcomes, the legacy
+# upload route's outcomes, a storage transport factory, whether the open card holds, the reported code)
+_AROUND_STAGING = {
+    # Controls: refused on this computer before any staging request, so the card holds.
+    "local-file-too-large": (_schema_with(maxFileBytes=4), _one_attachment, (), (), None, True, "FILE_TOO_LARGE"),
+    "local-tree-too-large": (_schema_with(maxBytes=4), _one_attachment, (), (), None, True, "TREE_TOO_LARGE"),
+    # The staging answer's own manifest refused here: coded like a local refusal, but it follows the answer.
+    "manifest-storage-url": (_ATTACHING, _one_attachment, (_staged(uploadUrl="http://storage.example/upload"),), (), None,
+                             False, "FILE_NOT_ALLOWED"),
+    "manifest-storage-header": (_ATTACHING, _one_attachment, (_staged(headers={"X-Forwarded-Host": "elsewhere.test"}),), (),
+                                None, False, "FILE_NOT_ALLOWED"),
+    "storage-unreachable": (_ATTACHING, _one_attachment, (), (), _storage_unreachable, False, "FILE_UPLOAD_FAILED"),
+    # A second input's staging proven silent after the first input's staging was answered.
+    "second-stage-silent": (_TWO_ATTACHMENTS, lambda pdf: {"attachment": str(pdf), "second": str(pdf)},
+                            (_Response(200, _STAGED), _refused_connect(), _refused_connect()), (), _storage_accepts,
+                            False, "TRANSPORT_ERROR"),
+    # The stage route answered 404, so the legacy upload route's failure ends an answered operation.
+    "legacy-silent": (_ATTACHING, _one_attachment, (_STAGE_GONE,), (_refused_connect(),), None, False, "TRANSPORT_ERROR"),
+    "legacy-storage-url": (_ATTACHING, _one_attachment, (_STAGE_GONE,), (_legacy_staged(uploadUrl="http://storage.example/u"),),
+                           None, False, "FILE_NOT_ALLOWED"),
+    "legacy-malformed": (_ATTACHING, _one_attachment, (_STAGE_GONE,), (_Response(200, {"uploadUrl": 7}),), None, False,
+                         "INVALID_RESPONSE"),
+}
+
+
+@pytest.mark.parametrize("preparation", list(_AROUND_STAGING))
+def test_a_preparation_failure_after_a_staging_answer_voids_the_open_card_whatever_its_code(
+        monkeypatch, tmp_path, _local_files, preparation):
+    """Provenance, not the code, decides: a size check on this computer before any staging keeps the
+    card, while the same codes raised checking or uploading what a staging answer returned (its storage
+    address or headers), or a later request of an operation the gateway already answered (a second
+    input's staging, the legacy upload route after the stage route's 404), even one proven silent,
+    carry that answer and drop the record."""
+    from tools.connectors import dispatch
+
+    schema, extra, stage_outcomes, upload_outcomes, storage, card_holds, code = _AROUND_STAGING[preparation]
+    pdf = tmp_path / "q3.pdf"
+    pdf.write_bytes(_PDF)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    wire = _Wire(_sent(), schema=schema, stage=_STAGED, stage_outcomes=stage_outcomes, upload_outcomes=upload_outcomes)
+    _real_client(monkeypatch, wire, storage=storage() if storage else None)
+    card = effects.effect_summary(_OUTLOOK_SEND, {"to_email": "ana@example.com"})
+    out = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, {"to_email": "ben@example.com", **extra(pdf)},
+                                                      "sibling"))
+    assert wire.executes == [] and set(out) == {"error"} and out["error"]["code"] == code
+    assert not wire.stage_outcomes and not wire.upload_outcomes
+    assert card.account_current() is card_holds and _recorded() == ("a@example.com" if card_holds else None)

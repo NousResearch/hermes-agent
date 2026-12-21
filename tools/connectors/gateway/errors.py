@@ -5,8 +5,10 @@ Per-tool execute failures are result entries, not exceptions; connection links a
 
 from __future__ import annotations
 
+import math
 import re
-from typing import Any, Callable, Mapping, Optional
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator, Mapping, Optional
 
 from agent.retry_utils import parse_retry_after_seconds
 from tools.connectors.turn import CARD, LINK, SIDE
@@ -15,6 +17,7 @@ __all__ = [
     "EARLIER_SEND_UNCERTAIN_MESSAGE",
     "FALLBACK_WITHHELD_MESSAGE",
     "FINAL_SEND_UNCERTAIN_MESSAGE",
+    "NOT_SET_UP",
     "REPLAY_STOPPED_CODE",
     "REPLAY_STOPPED_HINT",
     "REPLAY_STOPPED_MESSAGE",
@@ -25,7 +28,9 @@ __all__ = [
     "IdempotencyConflict",
     "SendRefused",
     "ToolGatewayError",
+    "after_gateway_answer",
     "carries_gateway_answer",
+    "mark_after_gateway_answer",
     "parse_gateway_error",
     "proven_unanswered",
     "refuse_fresh_request",
@@ -71,27 +76,59 @@ class GatewayNoResponse(ToolGatewayError):
         super().__init__(message, code=code, retryable=retryable)
 
 
+# No Nous identity yet: the first hosted manage_connections action creates one.
+NOT_SET_UP = "not_set_up"
+
+# Set on an exception raised after the gateway answered an earlier part of the same operation.
+_AFTER_ANSWER = "_after_gateway_answer"
+
+
+def mark_after_gateway_answer(exc: BaseException) -> None:
+    """Record that *exc* ended an operation part of which the gateway already answered (a rejected
+    single-call form before the legacy request, a staging answer before its manifest is checked or
+    uploaded, a 404 before the legacy staging route): it carries that answer, whatever its own code or
+    status (:func:`carries_gateway_answer`)."""
+    setattr(exc, _AFTER_ANSWER, True)
+
+
+@contextmanager
+def after_gateway_answer(answered: bool = True) -> Iterator[None]:
+    """Mark every exception raised inside as following a gateway answer, when *answered*."""
+    try:
+        yield
+    except Exception as exc:
+        if answered:
+            mark_after_gateway_answer(exc)
+        raise
+
+
 def proven_unanswered(exc: BaseException) -> bool:
-    """True only for a request no attempt of which got an HTTP response, so it says nothing about the
-    account a call runs as. The error code alone is no proof: an answered body may carry it."""
-    return isinstance(exc, GatewayNoResponse) and exc.status is None and not isinstance(exc, GatewayAuthError)
+    """True only for a request no attempt of which got an HTTP response, and no earlier part of whose
+    operation was answered, so it says nothing about the account a call runs as. The error code alone
+    is no proof: an answered body may carry it."""
+    return (isinstance(exc, GatewayNoResponse) and exc.status is None and not isinstance(exc, GatewayAuthError)
+            and not getattr(exc, _AFTER_ANSWER, False))
 
 
-# Only known local refusals or storage-only failures can preserve a pending card without proof
-# of a failed connection. A gateway response with the same code still carries an HTTP status.
+# Refusals Hermes makes on this computer before any answer: a path, size or type check, no gateway
+# origin, no Nous identity yet. A gateway response with the same code still carries an HTTP status,
+# and a check of an answer's content (a staging manifest's storage address) is marked as following it.
 _LOCAL_FAILURES = frozenset({
-    "NO_ORIGIN", "not_set_up", "FILE_NOT_ALLOWED", "FILE_TOO_LARGE", "TREE_TOO_LARGE",
-    "FILE_TYPE_NOT_ALLOWED", "PULL_TARGET_NOT_ALLOWED", "PULL_TARGET_NOT_EMPTY", "FILE_UPLOAD_FAILED",
+    "NO_ORIGIN", NOT_SET_UP, "FILE_NOT_ALLOWED", "FILE_TOO_LARGE", "TREE_TOO_LARGE",
+    "FILE_TYPE_NOT_ALLOWED", "PULL_TARGET_NOT_ALLOWED", "PULL_TARGET_NOT_EMPTY",
 })
 
 
-def carries_gateway_answer(exc: ToolGatewayError) -> bool:
+def carries_gateway_answer(exc: BaseException) -> bool:
     """Whether a call's failure may carry what the gateway answered, which may speak for the account the
-    call runs as. Not a request proven unanswered (:func:`proven_unanswered`), nor a refusal Hermes made
-    on this computer before any answer (a path, size or type check, no gateway origin, no Nous identity
-    yet): those carry no status. Treat unknown failures conservatively, including a mismatch
-    detected after receiving a staging manifest."""
-    return not proven_unanswered(exc) and (exc.status is not None or exc.code not in _LOCAL_FAILURES)
+    call runs as. Provenance decides first: a failure after the gateway answered part of the operation
+    (:func:`mark_after_gateway_answer`) carries that answer. Otherwise not a request proven unanswered
+    (:func:`proven_unanswered`), nor a status-less local refusal (:data:`_LOCAL_FAILURES`), nor any
+    exception that is not a gateway error. Unknown gateway failures count as answered."""
+    if getattr(exc, _AFTER_ANSWER, False):
+        return True
+    return (isinstance(exc, ToolGatewayError) and not proven_unanswered(exc)
+            and (exc.status is not None or exc.code not in _LOCAL_FAILURES))
 
 
 class SendRefused(Exception):
@@ -168,6 +205,18 @@ class RateLimited(ToolGatewayError):
         self.retry_after = retry_after
 
 
+def _milliseconds_as_seconds(raw: Any) -> Optional[float]:
+    """A ``retryAfterMs`` count in seconds; None for anything but a finite, non-negative number (a bool,
+    a string, NaN, or an integer too large for a float)."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    try:
+        seconds = raw / 1000.0
+    except OverflowError:
+        return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
+
+
 def parse_gateway_error(status: int, body: Any, headers: Optional[Mapping[str, Any]] = None) -> ToolGatewayError:
     """Parse every gateway error envelope without raising on a malformed body.
 
@@ -204,9 +253,7 @@ def parse_gateway_error(status: int, body: Any, headers: Optional[Mapping[str, A
         # A bad delay must not turn an answered request into a local preparation failure.
         retry_after = parse_retry_after_seconds(headers)
         if retry_after is None:
-            raw_ms = body.get("retryAfterMs") if isinstance(body, Mapping) else None
-            milliseconds = parse_retry_after_seconds(raw_ms) if isinstance(raw_ms, (int, float)) else None
-            retry_after = (milliseconds or 1000.0) / 1000.0
+            retry_after = _milliseconds_as_seconds(body.get("retryAfterMs") if isinstance(body, Mapping) else None) or 1.0
         return RateLimited(message, retry_after=retry_after, code=code, status=status, request_id=request_id)
     return ToolGatewayError(message, retryable=status >= 500, code=code, status=status, request_id=request_id)
 

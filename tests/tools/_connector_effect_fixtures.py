@@ -128,12 +128,14 @@ class _Response:
 class _Wire:
     """The gateway's connector routes behind a real :class:`ConnectorClient`. ``schemas`` answers with
     *schema* (or raises/returns each of *schema_outcomes* in turn), ``files/stage`` with *stage* (or each
-    of *stage_outcomes*); every execute transmission takes the next of *outcomes*: a response, an
-    exception to raise, or a callable run then answered by its result."""
+    of *stage_outcomes*), the legacy ``files/upload`` with each of *upload_outcomes*; every execute
+    transmission takes the next of *outcomes*: a response, an exception to raise, or a callable run then
+    answered by its result."""
 
-    def __init__(self, *outcomes, schema=_NO_FILES, schema_outcomes=(), stage=None, stage_outcomes=()):
+    def __init__(self, *outcomes, schema=_NO_FILES, schema_outcomes=(), stage=None, stage_outcomes=(),
+                 upload_outcomes=()):
         self.outcomes, self.schema, self.schema_outcomes, self.stage = list(outcomes), schema, list(schema_outcomes), stage
-        self.stage_outcomes = list(stage_outcomes)
+        self.stage_outcomes, self.upload_outcomes = list(stage_outcomes), list(upload_outcomes)
         self.executes, self.routes, self.keys = [], [], []
 
     def request(self, method, url, *, headers=None, json=None, timeout=None):
@@ -146,6 +148,8 @@ class _Wire:
                                                       "inputSchema": self.schema} for slug in json["tools"]}})
         if route == "files/stage":
             return self._answer(self.stage_outcomes.pop(0)) if self.stage_outcomes else _Response(200, self.stage)
+        if route == "files/upload":
+            return self._answer(self.upload_outcomes.pop(0))
         self.executes.append(json)
         self.keys.append((headers or {}).get("x-idempotency-key"))
         return self._answer(self.outcomes.pop(0))
@@ -159,21 +163,45 @@ class _Wire:
         return outcome
 
 
-def _real_client(monkeypatch, wire, *, bearers=None, sleep=lambda seconds: None, storage=None, legacy=False):
-    """Route the real dispatch → run_remote → execute_with_files → ConnectorClient path to *wire*."""
+def _synthetic_bearer(url):
+    return {"Authorization": "Bearer synthetic"}
+
+
+def _no_sleep(seconds):
+    pass
+
+
+def _client(transport=None, *, origin=lambda: _GATEWAY, bearers=_synthetic_bearer, sleep=_no_sleep, storage=None):
+    """A real :class:`ConnectorClient` on *transport* (None: the real ``requests`` transport) at *origin*,
+    with *storage* (an ``httpx`` transport) for presigned uploads. ``bearers=None`` keeps the client's
+    own header provider; pass ``sleep=time.sleep`` to keep its real sleep."""
     import httpx
 
-    from tools.connectors.gateway import bridge, client as client_mod, files
     from tools.connectors.gateway.client import ConnectorClient
 
-    bearers = bearers or (lambda url: {"Authorization": "Bearer synthetic"})
+    factory = None if storage is None else (lambda: httpx.Client(transport=storage, trust_env=False))
+    return ConnectorClient(transport=transport, endpoint_resolver=origin, header_provider=bearers, sleep=sleep,
+                           storage_factory=factory)
+
+
+def _plan(args=None):
+    """The one approved send the client tests execute."""
+    from tools.connectors.gateway.merge import PlannedCall
+
+    return PlannedCall(position=0, name=_OUTLOOK_SEND, connector="outlook", tool="OUTLOOK_SEND_EMAIL",
+                       arguments=args or {"to_email": "ben@example.com"})
+
+
+def _real_client(monkeypatch, wire, *, bearers=None, sleep=_no_sleep, storage=None, legacy=False,
+                 origin=lambda: _GATEWAY):
+    """Route the real dispatch → run_remote → execute_with_files → ConnectorClient path to *wire*."""
+    from tools.connectors.gateway import bridge, client as client_mod, files
+
     monkeypatch.setattr(client_mod, "_LEGACY_EXECUTE_ORIGINS", {_GATEWAY} if legacy else set())
     monkeypatch.setattr(files, "_FILE_INPUTS", {})  # a cold schema cache: every attempt looks it up
     monkeypatch.setattr(bridge, "connectors_available", lambda: True)
-    factory = None if storage is None else (lambda: httpx.Client(transport=storage, trust_env=False))
-    monkeypatch.setattr(bridge, "_default_client_factory", lambda *a, **k: ConnectorClient(
-        transport=wire, endpoint_resolver=lambda: _GATEWAY, header_provider=bearers, sleep=sleep,
-        storage_factory=factory))
+    monkeypatch.setattr(bridge, "_default_client_factory", lambda *a, **k: _client(
+        wire, origin=origin, bearers=bearers or _synthetic_bearer, sleep=sleep, storage=storage))
 
 
 def _sent(account="a@example.com"):

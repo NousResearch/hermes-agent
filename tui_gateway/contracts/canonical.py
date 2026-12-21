@@ -314,6 +314,7 @@ canonical_method("session.stats", params=SessionStatsParams, result=SessionStats
 
 class SessionAccountUsageParams(Params):
     session_id: str
+    profile: str | None = None
 
 
 class NousUsageBar(Result):
@@ -345,12 +346,16 @@ class SessionAccountUsage(Result):
     route's provider plan limits. ``nous_lines``: the Nous balance whenever Nous is signed in on the
     profile, after them (headed as a separate account off a Nous route). ``nous_route``: the route is
     Nous inference, so the ``/topup`` CTA applies. ``nous_usage``: on a Nous route, the same account
-    read's dollar model, so the CLI draws its two bars without reading the account again."""
+    read's dollar model, so the CLI draws its two bars without reading the account again.
+    ``provider`` identifies the route and ``credit_balance_usd`` carries a normalized prepaid
+    balance when the provider reports one (OpenRouter), without parsing display lines."""
 
     lines: list[str]
     nous_lines: list[str] = []
     nous_route: bool
     nous_usage: NousUsageDollars | None = None
+    provider: str = ""
+    credit_balance_usd: float | None = None
 
 
 canonical_method("session.account_usage", params=SessionAccountUsageParams, result=SessionAccountUsage,

@@ -16,6 +16,7 @@ export type SessionRuntimeStatePatch = Partial<
     | 'modelRevision'
     | 'personality'
     | 'provider'
+    | 'authoritativeProvider'
     | 'reasoningEffort'
     | 'reasoningEffortPending'
     | 'reasoningEffortWire'
@@ -37,6 +38,7 @@ export function monotonicRevision(current: number | undefined, next: number | un
 export const STALE_REVISION_PATCH_KEYS: readonly (keyof SessionRuntimeStatePatch)[] = [
   'model',
   'provider',
+  'authoritativeProvider',
   'modelRevision',
   'revision',
   'reasoningEffort',
@@ -100,6 +102,7 @@ export function sessionInfoStatePatch(payload: GatewayEventPayload | undefined):
 
   if (typeof payload?.provider === 'string') {
     patch.provider = payload.provider || ''
+    patch.authoritativeProvider = payload.provider || ''
   }
 
   if (typeof payload?.revision === 'number') {
@@ -157,6 +160,7 @@ const SESSION_INFO_PATCH_KEYS = [
   'model',
   'personality',
   'provider',
+  'authoritativeProvider',
   'reasoningEffort',
   'reasoningEffortWire',
   'serviceTier',

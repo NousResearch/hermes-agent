@@ -3771,6 +3771,8 @@ export const ruOverrides = {
       moreProjects: 'Другие проекты',
       cacheHitRateTitle: 'Доля попаданий в кэш промпта за сеанс — кэшированные токены дешевле, чем выше, тем дешевле',
       tokensPerSecondTitle: 'Выходных токенов в секунду, среднее за последние 10 вызовов модели',
+      toggleOpenRouterCredits: 'Кредиты OpenRouter',
+      openRouterCreditsTitle: 'Остаток кредитов OpenRouter · открыть кредиты OpenRouter',
       agents: 'Агенты',
       closeAgents: 'Закрыть агентов',
       openAgents: 'Открыть агентов',

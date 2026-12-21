@@ -4490,6 +4490,8 @@ export const zhOverrides = {
       moreProjects: '更多项目',
       cacheHitRateTitle: '本会话的提示缓存命中率 — 缓存 token 更便宜，越高越省',
       tokensPerSecondTitle: '每秒输出 token 数，取最近 10 次模型调用的平均值',
+      toggleOpenRouterCredits: 'OpenRouter 额度',
+      openRouterCreditsTitle: 'OpenRouter 剩余额度 · 打开 OpenRouter 额度',
       agents: '代理',
       closeAgents: '关闭代理',
       openAgents: '打开代理',

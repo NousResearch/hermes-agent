@@ -5080,6 +5080,8 @@ export const esOverrides = {
       cacheHitRateTitle:
         'Tasa de aciertos de la caché de prompts en esta sesión: los tokens en caché cuestan menos, así que cuanto más alta, más barato',
       tokensPerSecondTitle: 'Tokens de salida por segundo, promediados en las últimas 10 llamadas al modelo',
+      toggleOpenRouterCredits: 'Créditos de OpenRouter',
+      openRouterCreditsTitle: 'Créditos restantes de OpenRouter · abrir Créditos de OpenRouter',
       agents: 'Agentes',
       closeAgents: 'Cerrar agentes',
       openAgents: 'Abrir agentes',

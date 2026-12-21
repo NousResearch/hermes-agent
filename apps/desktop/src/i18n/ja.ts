@@ -3549,6 +3549,8 @@ export const jaOverrides = {
       gatewayOffline: 'オフライン',
       gatewayRestarting: '再起動中…',
       gatewayTitle: 'ゲートウェイ',
+      toggleOpenRouterCredits: 'OpenRouter クレジット',
+      openRouterCreditsTitle: 'OpenRouter の残りクレジット · OpenRouter クレジットを開く',
       agents: 'エージェント',
       closeAgents: 'エージェントを閉じる',
       openAgents: 'エージェントを開く',

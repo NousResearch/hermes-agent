@@ -5096,6 +5096,8 @@ export const deOverrides = {
       cacheHitRateTitle:
         'Prompt-Cache-Trefferquote dieser Session — gecachte Tokens kosten weniger, also ist höher günstiger',
       tokensPerSecondTitle: 'Ausgabe-Tokens pro Sekunde, gemittelt über die letzten 10 Modell-Aufrufe',
+      toggleOpenRouterCredits: 'OpenRouter-Guthaben',
+      openRouterCreditsTitle: 'Verbleibendes OpenRouter-Guthaben · OpenRouter-Guthaben öffnen',
       agents: 'Agents',
       closeAgents: 'Agents schließen',
       openAgents: 'Agents öffnen',

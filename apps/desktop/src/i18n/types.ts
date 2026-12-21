@@ -4012,6 +4012,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       cacheHitRateTitle: string
       tokensPerSecondTitle: string
       togglePlanUsage: string
+      toggleOpenRouterCredits: string
+      openRouterCreditsTitle: string
       planUsageTitle: (used: string, resetsIn: string) => string
       agents: string
       closeAgents: string

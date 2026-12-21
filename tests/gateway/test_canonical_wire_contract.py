@@ -54,3 +54,63 @@ async def test_declared_params_gate_canonical_verbs_before_their_handlers(owner)
         assert db.sessions.get('s').title == 'Declared'
     finally:
         await connection.close()
+
+
+@pytest.mark.asyncio
+async def test_account_usage_accepts_target_profile_in_the_real_canonical_dispatch(tmp_path, monkeypatch):
+    """Desktop's targetProfile route reaches the target owner without opening the param set."""
+    from tui_gateway.contracts.registry import canonical_param_problems
+
+    root = tmp_path / 'root'
+    target_home = root / 'profiles' / 'target'
+    target_home.mkdir(parents=True)
+    monkeypatch.setenv('HERMES_HOME', str(root))
+    monkeypatch.setattr('hermes_cli.profiles._get_default_hermes_home', lambda: root)
+
+    with open_persistence(profile_scope(home=root)) as launch_db, \
+            open_persistence(profile_scope(home=target_home)) as target_db:
+        runner = SimpleNamespace(_draining=False, config=SimpleNamespace(multiplex_profiles=False))
+        launch = SessionAuthority(runner, profile_id=str(root), instance_id='launch',
+                                  epoch=launch_db.runtime.begin_epoch(instance_id='launch'), persistence=launch_db)
+        target = SessionAuthority(runner, profile_id=str(target_home), instance_id='target',
+                                  epoch=target_db.runtime.begin_epoch(instance_id='target'), persistence=target_db)
+        runner.session_authorities = [launch, target]
+        for authority, db in ((launch, launch_db), (target, target_db)):
+            seed_session(db, 's', 'test')
+            authority.sessions['s'] = LiveSession(None, 'route')
+        connection = AuthorityConnection(
+            launch, object(), {'user_id': 'owner', 'profile_scope': 'host'})
+        seen = []
+
+        def handlers(owner):
+            async def account_usage(ref, params):
+                seen.append((owner.authority, ref, params))
+                return {'lines': [], 'nous_route': False}
+
+            return {'session.account_usage': account_usage}
+
+        monkeypatch.setattr(AuthorityConnection, 'handlers', handlers)
+        params = {'session_id': 's', 'profile': 'target'}
+        try:
+            response = await connection.dispatch({
+                'id': 1, 'method': 'session.account_usage', 'params': params})
+
+            contract = CANONICAL_METHODS['session.account_usage']
+            assert canonical_param_problems(contract, params) == []
+            assert response == {'jsonrpc': '2.0', 'id': 1,
+                                'result': {'lines': [], 'nous_route': False}}, response
+            assert len(seen) == 1
+            authority, ref, handled_params = seen[0]
+            assert authority is target
+            assert (ref.profile_id, ref.session_id) == (str(target_home), 's')
+            assert handled_params == params
+
+            rejected = await connection.dispatch({
+                'id': 2, 'method': 'session.account_usage',
+                'params': {**params, 'unrelated': True}})
+            assert rejected['error']['code'] == 4001, rejected
+            assert rejected['error']['data']['reason'] == 'invalid_params'
+            assert rejected['error']['data']['fields'] == ['unrelated']
+            assert len(seen) == 1
+        finally:
+            await connection.close()

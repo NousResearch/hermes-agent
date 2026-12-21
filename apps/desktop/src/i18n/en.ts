@@ -4581,6 +4581,8 @@ export const en: Translations = {
       cacheHitRateTitle: 'Prompt cache hit rate this session — cached tokens cost less, so higher is cheaper',
       tokensPerSecondTitle: 'Output tokens per second, averaged over the last 10 model calls',
       togglePlanUsage: 'Plan usage',
+      toggleOpenRouterCredits: 'OpenRouter credits',
+      openRouterCreditsTitle: 'OpenRouter credits remaining · open OpenRouter Credits',
       planUsageTitle: (used, resetsIn) =>
         `${used} of your plan's usage used${resetsIn ? ` · resets in ${resetsIn}` : ''} · open Billing`,
       agents: 'Agents',

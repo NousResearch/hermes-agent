@@ -5104,6 +5104,8 @@ export const frOverrides = {
       cacheHitRateTitle:
         'Taux de cache des prompts pour cette session — les tokens en cache coûtent moins cher, un taux élevé est donc plus économique',
       tokensPerSecondTitle: 'Tokens de sortie par seconde, moyenne calculée sur les 10 derniers appels au modèle',
+      toggleOpenRouterCredits: 'Crédits OpenRouter',
+      openRouterCreditsTitle: 'Crédits OpenRouter restants · ouvrir les crédits OpenRouter',
       agents: 'Agents',
       closeAgents: 'Fermer les agents',
       openAgents: 'Ouvrir les agents',

@@ -549,6 +549,8 @@ export const arChrome = {
       gatewayOffline: 'البوابة غير متصلة',
       gatewayRestarting: 'جار إعادة التشغيل...',
       gatewayTitle: 'البوابة',
+      toggleOpenRouterCredits: 'رصيد OpenRouter',
+      openRouterCreditsTitle: 'الرصيد المتبقي في OpenRouter · فتح صفحة رصيد OpenRouter',
       agents: 'الوكلاء',
       closeAgents: 'إغلاق الوكلاء',
       openAgents: 'فتح الوكلاء',

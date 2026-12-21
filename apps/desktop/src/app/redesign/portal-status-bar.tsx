@@ -61,6 +61,7 @@ const CHAT_STATUS_IDS: readonly string[] = [
   'tokens-per-second',
   'session-timer',
   'plan-usage',
+  'openrouter-credits',
   'system-resources',
   'approval-mode'
 ]

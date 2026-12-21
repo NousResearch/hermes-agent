@@ -5427,13 +5427,16 @@ export interface SessionStats {
 }
 export interface SessionAccountUsageParams {
   session_id: string
+  profile?: string | null
 }
-/** ``gateway/session_usage.py::account_usage``: the account blocks of ``/usage``. ``lines``: the route's provider plan limits. ``nous_lines``: the Nous balance whenever Nous is signed in on the profile, after them (headed as a separate account off a Nous route). ``nous_route``: the route is Nous inference, so the ``/topup`` CTA applies. ``nous_usage``: on a Nous route, the same account read's dollar model, so the CLI draws its two bars without reading the account again. */
+/** ``gateway/session_usage.py::account_usage``: the account blocks of ``/usage``. ``lines``: the route's provider plan limits. ``nous_lines``: the Nous balance whenever Nous is signed in on the profile, after them (headed as a separate account off a Nous route). ``nous_route``: the route is Nous inference, so the ``/topup`` CTA applies. ``nous_usage``: on a Nous route, the same account read's dollar model, so the CLI draws its two bars without reading the account again. ``provider`` identifies the route and ``credit_balance_usd`` carries a normalized prepaid balance when the provider reports one (OpenRouter), without parsing display lines. */
 export interface SessionAccountUsage {
   lines: string[]
   nous_lines?: string[]
   nous_route: boolean
   nous_usage?: NousUsageDollars | null
+  provider?: string
+  credit_balance_usd?: number | null
 }
 /** ``agent.billing_usage.UsageModel`` in numbers: the classic CLI's two-bar Nous balance block. */
 export interface NousUsageDollars {

@@ -160,7 +160,8 @@ describe('handleSessionInfoEvent workspace ownership', () => {
       cwd: '/repo/mine',
       fast: true,
       model: 'model-1',
-      provider: 'provider-1'
+      provider: 'provider-1',
+      authoritativeProvider: 'provider-1'
     }
 
     const ctx = sessionInfoEvent({

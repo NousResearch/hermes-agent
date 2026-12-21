@@ -160,6 +160,8 @@ export interface ClientSessionState {
   cwd: string
   model: string
   provider: string
+  /** Last provider accepted from session.info/session.updated; unlike `provider`, never optimistically painted. */
+  authoritativeProvider?: string
   revision?: number
   modelRevision?: number
   reasoningEffort: string

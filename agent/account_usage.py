@@ -103,6 +103,7 @@ class AccountUsageSnapshot:
     # Each model's share of the usage so far (persistent pooled allowances): proportions of one
     # allowance, never per-model windows or caps.
     model_shares: tuple[tuple[str, float], ...] = ()
+    credit_balance_usd: Optional[float] = None
 
     @property
     def available(self) -> bool:
@@ -830,7 +831,8 @@ def _fetch_openrouter_account_usage(base_url: Optional[str], api_key: Optional[s
         details.append(" • ".join(usage_parts))
     from agent.account_usage_cache import _token_identity
 
-    return _snapshot("openrouter", "credits_api", windows, details, identity=_token_identity("openrouter", token))
+    return _snapshot("openrouter", "credits_api", windows, details, identity=_token_identity("openrouter", token),
+                     credit_balance_usd=max(0.0, balance))
 
 
 _UsageFetcher = Callable[[Optional[str], Optional[str], _UsageAttempt], Optional[AccountUsageSnapshot]]

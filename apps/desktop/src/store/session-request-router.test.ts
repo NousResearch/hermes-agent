@@ -316,6 +316,28 @@ describe('requestForSessionProfile', () => {
     expect(ambient).not.toHaveBeenCalled()
   })
 
+  it('routes account usage from a desktop profile to its distinct target profile', async () => {
+    const primary = makePrimary()
+    setPrimaryGateway(primary as never, 'default')
+    installDesktop()
+    await ensureGatewayForProfile('desktop-a')
+    const ambient = vi.fn(async () => ({ ambient: true }))
+
+    await requestForSessionProfile(
+      { connectionId: 'source-a', profile: 'desktop-a', targetProfile: 'shared' },
+      ambient as never,
+      'session.account_usage',
+      { session_id: 'rt-shared', profile: 'desktop-a' }
+    )
+
+    expect(ambient).not.toHaveBeenCalled()
+    expect(secondaryGateways).toHaveLength(2)
+    expect(secondaryGateways[1].request).toHaveBeenCalledWith('session.account_usage', {
+      session_id: 'rt-shared',
+      profile: 'shared'
+    })
+  })
+
   it('rejects an explicit route without a connection instead of using ambient state', async () => {
     const ambient = vi.fn(async () => ({ ambient: true }))
 

@@ -375,7 +375,7 @@ function applyCommittedModelUpdate(
     return {
       ...state,
       model: nextModel,
-      ...(nextProvider !== undefined ? { provider: nextProvider } : {}),
+      ...(nextProvider !== undefined ? { provider: nextProvider, authoritativeProvider: nextProvider } : {}),
       ...(nextEffort !== undefined ? { reasoningEffort: nextEffort, reasoningEffortPending: false } : {}),
       ...(sliceRouteChanged ? { reasoningEffortWire: '' } : {}),
       ...(nextRev !== undefined ? { revision: nextRev } : {}),

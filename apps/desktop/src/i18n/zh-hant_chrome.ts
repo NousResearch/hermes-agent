@@ -460,6 +460,8 @@ export const zhHantChrome = {
       gatewayOffline: '離線',
       gatewayRestarting: '重新啟動中…',
       gatewayTitle: '閘道',
+      toggleOpenRouterCredits: 'OpenRouter 額度',
+      openRouterCreditsTitle: 'OpenRouter 剩餘額度 · 開啟 OpenRouter 額度',
       agents: '代理',
       closeAgents: '關閉代理',
       openAgents: '開啟代理',

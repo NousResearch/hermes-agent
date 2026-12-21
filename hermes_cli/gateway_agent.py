@@ -706,8 +706,16 @@ class GatewayAgent:
         if not self._refresh_stats() and state.usage:
             self.apply_session_usage(state.usage)
 
+    def _detach_provider_auth_listener(self):
+        listeners = getattr(self.connection, "provider_auth_listeners", None)
+        if isinstance(listeners, list):
+            try:
+                listeners.remove(self._on_provider_auth_payload)
+            except ValueError:
+                pass
+
     def release_clients(self, *a, **k):
-        return None
+        self._detach_provider_auth_listener()
 
     def clear_interrupt(self, *a, **k):
         self._interrupt_requested = False
@@ -716,7 +724,7 @@ class GatewayAgent:
         return None
 
     def close(self, *a, **k):
-        return None
+        self._detach_provider_auth_listener()
 
     def _restore_primary_runtime(self, *a, **k):
         return None

@@ -19,7 +19,7 @@ import {
 } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import { activeGateway, gatewayRouteState } from '@/store/gateway'
+import { activeGateway, gatewayRouteState, requestGatewayForAgent } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { dismissNotification, notify } from '@/store/notifications'
 import { startManualProviderOAuth } from '@/store/onboarding'
@@ -174,9 +174,10 @@ export async function refreshProviderAuth(
     return
   }
 
-  const gw = resolveGatewayFor(connectionId, profile)
+  const hasConnection = Boolean(connectionId?.trim())
+  const gw = hasConnection ? null : activeGateway()
 
-  if (!gw) {
+  if (!hasConnection && !gw) {
     return
   }
 
@@ -195,10 +196,20 @@ export async function refreshProviderAuth(
   let errorDetail: null | string = null
 
   try {
-    const result = (await gw.request('provider.auth.refresh', {
+    const params = {
       ...(profile ? { profile } : {}),
       provider
-    })) as { health?: unknown } | undefined
+    }
+    const result = (
+      hasConnection
+        ? await requestGatewayForAgent<{ health?: unknown }>(
+            connectionId ?? null,
+            profile?.trim() || 'default',
+            'provider.auth.refresh',
+            params
+          )
+        : await gw!.request('provider.auth.refresh', params)
+    ) as { health?: unknown } | undefined
 
     if (result?.health) {
       handleProviderAuthChanged(result.health, connectionId)

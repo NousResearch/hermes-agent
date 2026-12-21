@@ -91,5 +91,16 @@ describe('provider-auth-health reducer', () => {
 
     expect(visibleStaleProviders(afterLateSnapshot)).toHaveLength(1)
     expect(visibleStaleProviders(afterLateSnapshot)[0]?.status).toBe('stale')
+
+    // A reconnect snapshot omitting Codex (even if remaining Anthropic has an older checked_at: 100)
+    // must remove Codex instead of keeping its warning forever.
+    const afterReconnectWithoutCodex = hydrateProviderAuthState(
+      afterLateSnapshot,
+      [{ ...STALE_CODEX, checked_at: 100, provider: 'anthropic', provider_label: 'Anthropic' }],
+      null,
+      'gw-a'
+    )
+
+    expect(visibleStaleProviders(afterReconnectWithoutCodex).map(e => e.provider)).toEqual(['anthropic'])
   })
 })

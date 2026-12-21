@@ -142,7 +142,7 @@ def _container_profile() -> str:
     return session or home_profile_name()
 
 
-from approval.boundary import host_cwd as boundary_host_cwd
+from approval.boundary import PinnedGuards
 from approval.context import get_current_session_key
 from gateway.session_context import get_session_env
 from utils import is_truthy_value
@@ -1774,11 +1774,11 @@ def terminal_tool(
             session_key = get_current_session_key(default="") or (task_id or "")
             cwd_key = session_cwd_key(task_id)
             _bounded_pre_exec_block(command, env=env, plan=plan, workdir=workdir, session_key=cwd_key)
-            with boundary_host_cwd(plan.host_cwd, live=env):  # floors + dangerous commands; force skips approval only
-                verdict = _run_approval_guards(command, env_type, plan.config, force=force)
+            guards = PinnedGuards(plan.host_cwd, env_type, env, lambda: _run_approval_guards(command, env_type, plan.config, force=force))  # floors + dangerous commands; force skips approval only
             if env is None:  # the stand-in had no backend to read a script the command names from; read it now
                 env = _acquire_env(plan, task_id)
                 _bounded_pre_exec_block(command, env=env, plan=plan, workdir=workdir, session_key=cwd_key)
+                guards.recheck(env)  # a consent for other mounts than this sandbox's is asked again
 
             pty_disabled = pty and _command_requires_pipe_stdin(command)
             if plan.promoted_from_foreground_timeout is not None:
@@ -1791,7 +1791,7 @@ def terminal_tool(
                     task_id=task_id, session_key=session_key, cwd_key=cwd_key, workdir=workdir, cwd=cwd,
                     mounted_host=getattr(env, "host_cwd", None) or plan.host_cwd,
                     effective_pty=pty and not pty_disabled, notify_on_complete=notify_on_complete,
-                    watch_patterns=watch_patterns, approval_note=verdict.note,
+                    watch_patterns=watch_patterns, approval_note=guards.verdict.note,
                     pty_disabled_reason=_PTY_DISABLED_REASON if pty_disabled else None,
                     completion_output_chars=_completion_output_chars,
                     heartbeat_seconds=heartbeat,
@@ -1804,7 +1804,7 @@ def terminal_tool(
             return _metered(None if _host_local else plan, _run_foreground(
                 command, env, plan,
                 task_id=task_id, session_id=session_id, session_key=session_key, cwd_key=cwd_key,
-                workdir=workdir, approval_note=verdict.note, clear_interrupt=verdict.approved_run,
+                workdir=workdir, approval_note=guards.verdict.note, clear_interrupt=guards.verdict.approved_run,
                 metered=not _host_local,
             ))
     except _Rejected as r:

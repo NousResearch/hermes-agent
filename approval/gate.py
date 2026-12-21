@@ -32,7 +32,7 @@ from hermes_cli.config_worker_save import ABSENT as _ABSENT
 from hermes_cli.config_strict_read import require_readable_strict_config
 from approval import context as approval_context
 from approval.allowlist_file import allowlist_of, roll_back_allowlist
-from approval.boundary import boundary_facts
+from approval.boundary import boundary_facts, card_config
 from approval.context import (
     _get_session_platform, _is_cron_approval_context,
     _is_gateway_approval_context, _is_interactive_cli, _is_single_query_approval_context,
@@ -1862,15 +1862,7 @@ def _boundary_for(env_type: str, has_host_access: bool) -> dict:
     and a user-device route is checked live (the dispatch's own check can be minutes old by now)."""
     if env_type == "device":
         return boundary_facts(env_type, live=_device_availability())
-    config = None
-    if env_type == "docker":
-        # health: allow PLC0415 -- tools.terminal_tool imports approval.gate at module scope
-        from tools.terminal_tool import _get_env_config
-        try:
-            config = _get_env_config()
-        except (ValueError, OSError):  # a bad config makes the listed facts unknown, never blocks the card
-            logger.debug("approval: terminal config unreadable for boundary facts", exc_info=True)
-    return boundary_facts(env_type, config, has_host_access=has_host_access)
+    return boundary_facts(env_type, card_config(env_type), has_host_access=has_host_access)
 
 
 def _device_availability() -> str:

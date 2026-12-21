@@ -15,6 +15,8 @@ from contextlib import contextmanager
 from typing import Any
 
 from approval.boundary import availability as boundary_availability
+from approval.boundary import card_config as boundary_card_config
+from approval.boundary import consented_mounts as boundary_consented_mounts
 from approval.boundary import host_cwd as boundary_host_cwd
 from approval.boundary import mounts_key as boundary_mounts_key
 from tools.context import propagate_context_to_thread
@@ -36,12 +38,19 @@ def _device_availability(task_id, config) -> str | None:
 def _boundary_pin(tt, config, task_id):
     """The cwd bind the card lists, pinned as the direct path does: a sandbox already serving the task
     binds what its captured plan says (a folder renamed since resolves to no bind while the container
-    still has it); only a cold task gets the plan a new container would. Looks up, never creates."""
-    live = None
-    if config.get("env_type") == "docker":
-        with tt._env_lock:
-            live = tt._lookup_active_env(tt._resolve_container_task_id(task_id), task_id, tt._planned_backends(task_id))
+    still has it); only a cold task gets the plan a new container would. Looks up, never creates
+    (and, unlike the run's own lookup, does not refresh the sandbox's idle clock); a hosted scope is
+    refused another agent's cached env exactly as the run would be."""
+    # health: allow PLC0415 -- terminal_backends.lifecycle imports tools.terminal_tool at call time; read only for docker
+    from terminal_backends.lifecycle import get_active_env
+    live = get_active_env(task_id) if config.get("env_type") == "docker" else None
     return boundary_host_cwd(tt._resolve_task_host_cwd(config, task_id), live=live)
+
+
+def _reusable(decision) -> bool:
+    """A prepared approval a person or the guardian gave, the only kind :func:`consume_prepared_guard`
+    may hand back: a policy approval is re-decided by the policy in force at run time."""
+    return bool(decision and decision.get("approved") and (decision.get("user_approved") or decision.get("smart_approved")))
 
 
 class _CancelledPreparation(Exception):
@@ -61,7 +70,7 @@ class _TerminalSlot:
         self.args = None
         self.decision = None
         self.guard_key = None
-        self.mounts_key = None  # the mounts the prepared card listed (approval.boundary.mounts_key)
+        self.mounts_key = None  # the mounts the prepared consent was for (approval.boundary.mounts_key)
         self.claimed = False
 
     def check_cancelled(self):
@@ -94,9 +103,13 @@ class _TerminalSlot:
                     # Consent is prepared before device_dispatch checks the route, so check it here:
                     # the card says the computer is unavailable instead of implying it will run there.
                     with boundary_availability(_device_availability(self.batch.task_id, config)), \
-                            _boundary_pin(tt, config, self.batch.task_id):
-                        self.mounts_key = boundary_mounts_key(config["env_type"], config)
+                            _boundary_pin(tt, config, self.batch.task_id), boundary_consented_mounts() as shown:
                         self.decision = tt._check_all_guards(*self.guard_key)
+                        # What the card listed; an approval given without one (the guardian) is keyed
+                        # here. A denial or policy approval never needs a key (consume_prepared_guard).
+                        if not shown and _reusable(self.decision):
+                            boundary_mounts_key(config["env_type"], config)
+                    self.mounts_key = shown[-1] if shown else None
                 finally:
                     reset_current_observability_context(tokens)
         finally:
@@ -283,20 +296,24 @@ def consume_prepared_guard(command, env_type, has_host_access):
     if (_approval_tool_call_id.get() != slot.parsed.ref(slot.batch.task_id).call_id
             or slot.guard_key != (command, env_type, has_host_access)):
         return None
-    # The card showed the mounts planned at preparation; the run pins its own (the live sandbox's
-    # captured plan, else the cold one). Different mounts are a different boundary: ask again.
-    from tools.terminal_tool import _get_env_config
-    if slot.mounts_key != boundary_mounts_key(env_type, _get_env_config() if env_type == "docker" else None):
-        slot.decision = None
-        return None
     decision, slot.decision = slot.decision, None  # single-use, even for identical calls
+    # A refusal for this very call and command stands whatever changed since (the mounts, YOLO, an
+    # allowlist, a session grant): a changed boundary withdraws permission to run, never a "no"
+    # (approval.gate's explicit-deny contract).
+    if decision is None or not decision.get("approved"):
+        return decision
     # Batching exists to publish the human asks together. An approval nobody answered (/yolo,
     # approvals.mode off, the allowlist, a clean command) is policy, and the policy in force NOW
     # governs: switching YOLO or "Approvals: off" off mid-batch must stop the later commands.
-    if decision is not None and decision.get("approved") and not decision.get("user_approved"):
+    if not decision.get("user_approved"):
         from approval.context import _get_approval_mode
         if not (decision.get("smart_approved") and _get_approval_mode() == "smart"):
             return None
+    # The consent was for the mounts prepared then; the run pins its own (the live sandbox's
+    # captured plan, else the cold one). Different mounts are a different boundary: ask again.
+    # Matching, the key is recorded for the run (consented_mounts) to check the acquired sandbox.
+    if slot.mounts_key != boundary_mounts_key(env_type, boundary_card_config(env_type)):
+        return None
     return decision
 
 

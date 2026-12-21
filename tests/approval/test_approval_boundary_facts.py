@@ -329,3 +329,17 @@ def test_gateway_card_for_a_dropped_device_route_says_unavailable(monkeypatch):
     assert result["approved"] is False
     [card] = cards
     assert card["runs_on"] == "device" and card["boundary"]["availability"] == "unavailable"
+
+
+def test_consent_identity_is_the_raw_mounts_not_their_display():
+    """A writable target literally named "/x (read-only)" renders like the read-only /x, yet they are
+    different boundaries: consent keys on (target, read-only), never the display string, and carries
+    no host source. Control: the same raw mounts give the same key."""
+    from approval.boundary import host_cwd, mounts_key
+    writable = {"docker_volumes": ["/home/u/a:/x (read-only)"], "container_persistent": False}
+    readonly = {"docker_volumes": ["/home/u/a:/x:ro"], "container_persistent": False}
+    with host_cwd(None):
+        assert _configured(boundary_facts("docker", writable)) == _configured(boundary_facts("docker", readonly))
+        assert mounts_key("docker", writable) != mounts_key("docker", readonly)
+        assert mounts_key("docker", writable) == mounts_key("docker", dict(writable))
+        assert "/home/u/a" not in repr(mounts_key("docker", writable))

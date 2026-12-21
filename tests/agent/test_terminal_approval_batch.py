@@ -108,9 +108,10 @@ def test_batch_card_lists_the_live_sandboxs_cwd_bind_after_a_rename(live, tmp_pa
     """The batch prepares consent from the live sandbox's captured plan like the direct path; a cold
     task (control) keeps the cold plan, which binds nothing for a folder that is gone."""
     from agent.terminal_approval_batch import _TerminalSlot
+    from terminal_backends import lifecycle
     from tools import terminal_tool
     _config, env, _project = _renamed_docker_task(tmp_path, monkeypatch)
-    monkeypatch.setattr(terminal_tool, "_lookup_active_env", lambda *a: env if live else None)
+    monkeypatch.setattr(lifecycle, "get_active_env", lambda task_id: env if live else None)
     batch = SimpleNamespace(cancelled=threading.Event(), task_id="ren", agent=SimpleNamespace(
         _interrupt_requested=False, session_id="ren"))
     seen = []
@@ -128,9 +129,10 @@ def test_prepared_consent_is_not_reused_for_different_mounts(same_mounts, tmp_pa
     from agent import terminal_approval_batch as tab
     from approval import boundary
     from approval.context import _approval_tool_call_id
+    from terminal_backends import lifecycle
     from tools import terminal_tool
     config, _env, project = _renamed_docker_task(tmp_path, monkeypatch)
-    monkeypatch.setattr(terminal_tool, "_lookup_active_env", lambda *a: None)
+    monkeypatch.setattr(lifecycle, "get_active_env", lambda task_id: None)
     access = terminal_tool._docker_has_host_access(config)
     batch = SimpleNamespace(cancelled=threading.Event(), task_id="ren", failure_seen=False, agent=SimpleNamespace(
         _interrupt_requested=False, session_id="ren"))
@@ -151,6 +153,167 @@ def test_prepared_consent_is_not_reused_for_different_mounts(same_mounts, tmp_pa
         tab._slot.reset(slot_token)
     assert consumed == (decision if same_mounts else None)
     assert slot.decision is None
+
+
+def _prepared_slot(tab, decision, call_id="c1", command="rm -rf ./x"):
+    """A batch slot prepared for *command* with *decision* (the guard is faked; the pin is real)."""
+    from tools import terminal_tool
+    batch = SimpleNamespace(cancelled=threading.Event(), task_id="ren", failure_seen=False, agent=SimpleNamespace(
+        _interrupt_requested=False, session_id="ren"))
+    slot = tab._TerminalSlot(batch, SimpleNamespace(ref=lambda task_id: SimpleNamespace(call_id=call_id)), 0)
+    slot.release.set()
+    with patch.object(terminal_tool, "_check_all_guards", lambda *key: dict(decision)):
+        slot.prepare(SimpleNamespace(call_id=call_id, args={"command": command}))
+    return slot
+
+
+@pytest.mark.parametrize("prepared", ["denied", "approved"])
+def test_a_prepared_denial_survives_changed_mounts_and_a_permissive_policy(prepared, tmp_path, monkeypatch):
+    """A person refused the command while the batch prepared; by run time the mounts changed (the
+    folder is back, so the run binds it at /host-cwd) and YOLO is on. The refusal still stops this
+    call: a changed boundary withdraws permission to run, not a "no". Control: a prepared approval
+    under the same changes is not reused, and the policy in force (YOLO) decides the run instead."""
+    from agent import terminal_approval_batch as tab
+    from approval import boundary
+    from approval.context import _approval_tool_call_id
+    from terminal_backends import lifecycle
+    from tools import terminal_tool
+    config, _env, project = _renamed_docker_task(tmp_path, monkeypatch)
+    monkeypatch.setattr(lifecycle, "get_active_env", lambda task_id: None)
+    denial = {"approved": False, "message": "BLOCKED: Command denied by user.", "outcome": "denied"}
+    decision = denial if prepared == "denied" else {"approved": True, "user_approved": True, "message": None}
+    slot = _prepared_slot(tab, decision)  # card: folder unbound
+    project.mkdir()
+    monkeypatch.setattr(approval, "_yolo_active", lambda: True)
+    slot_token, call_token = tab._slot.set(slot), _approval_tool_call_id.set("c1")
+    try:
+        with boundary.host_cwd(str(project)):
+            result = approval.check_all_command_guards(
+                "rm -rf ./x", "docker", has_host_access=terminal_tool._docker_has_host_access(config))
+    finally:
+        _approval_tool_call_id.reset(call_token)
+        tab._slot.reset(slot_token)
+    if prepared == "denied":
+        assert result == denial
+    else:
+        assert result["approved"] and not result.get("user_approved")  # YOLO's, not the stale consent
+    assert slot.decision is None
+
+
+def test_a_discarded_policy_approval_reads_no_mounts(tmp_path, monkeypatch):
+    """An approval nobody gave (a clean command) is never reused, so neither preparation nor the run
+    computes the mount facts for it; a person's approval (control) is keyed and checked."""
+    from agent import terminal_approval_batch as tab
+    from approval.context import _approval_tool_call_id
+    from terminal_backends import lifecycle
+    config, _env, _project = _renamed_docker_task(tmp_path, monkeypatch)
+    monkeypatch.setattr(lifecycle, "get_active_env", lambda task_id: None)
+    reads = []
+    real = tab.boundary_mounts_key
+    monkeypatch.setattr(tab, "boundary_mounts_key", lambda *a: reads.append(a[0]) or real(*a))
+    from tools import terminal_tool
+    access = terminal_tool._docker_has_host_access(config)
+    outcomes = []
+    for decision in ({"approved": True, "message": None}, {"approved": True, "user_approved": True, "message": None}):
+        slot = _prepared_slot(tab, decision, command="ls")
+        slot_token, call_token = tab._slot.set(slot), _approval_tool_call_id.set("c1")
+        try:
+            with tab.boundary_host_cwd(None):  # the run's pin: the renamed folder binds nothing
+                outcomes.append((tab.consume_prepared_guard("ls", "docker", access), list(reads)))
+        finally:
+            _approval_tool_call_id.reset(call_token)
+            tab._slot.reset(slot_token)
+    assert outcomes[0] == (None, [])
+    assert outcomes[1] == ({"approved": True, "user_approved": True, "message": None}, ["docker", "docker"])
+
+
+def _run_terminal_in_slot(slot, command, task_id):
+    from agent import terminal_approval_batch as tab
+    from approval.context import _approval_tool_call_id
+    from tools import terminal_tool
+    slot_token, call_token = tab._slot.set(slot), _approval_tool_call_id.set("c1")
+    try:
+        return json.loads(terminal_tool.terminal_tool(command, task_id=task_id))
+    finally:
+        _approval_tool_call_id.reset(call_token)
+        tab._slot.reset(slot_token)
+
+
+@pytest.mark.parametrize("acquired_binds_cwd", [True, False])
+def test_batch_consent_prepared_cold_is_asked_again_for_the_sandbox_acquired(acquired_binds_cwd, tmp_path, monkeypatch):
+    """End to end through the real gate and terminal_tool's own pin: the batch prepared a person's
+    approval while the task was cold (the card listed the cold plan, the folder unbound); the run is
+    still cold when it consumes it, but acquisition returns a sandbox another caller started with the
+    folder writable at /host-cwd. The run asks again with that card, and the refusal stops it.
+    Control: a sandbox with the approved mounts runs on the prepared consent alone."""
+    from agent import terminal_approval_batch as tab
+    from terminal_backends import docker as docker_backend
+    from terminal_backends import lifecycle
+    from terminal_backends.docker import DockerEnvironment
+    from tools import terminal_tool
+    monkeypatch.setattr(docker_backend, "host_cwd_mount_refusal", lambda d: None)
+    project = tmp_path / "project"
+    project.mkdir()
+    volumes = ["/srv:/workspace"]
+    config = dict(terminal_tool._get_env_config(), env_type="docker", docker_volumes=volumes,
+                  docker_mount_cwd_to_workspace=True, container_persistent=False, docker_extra_args=[])
+    monkeypatch.setattr(terminal_tool, "_get_env_config", lambda: config)
+    monkeypatch.setattr(terminal_tool, "_resolve_task_host_cwd", lambda c, t: None)  # not this session's folder
+    acquired = object.__new__(DockerEnvironment)
+    acquired._persistent, acquired.cwd, acquired.env_type = False, "/workspace", "docker"
+    DockerEnvironment._mount_args(acquired, volumes, str(project) if acquired_binds_cwd else None, True, "t")
+    monkeypatch.setattr(lifecycle, "get_active_env", lambda task_id: None)
+    monkeypatch.setattr(terminal_tool, "_lookup_active_env", lambda *a: None)
+    monkeypatch.setattr(terminal_tool, "_acquire_env", lambda plan, task_id: acquired)
+    monkeypatch.setattr(terminal_tool, "_run_foreground", lambda *a, **k: json.dumps({"output": "ran", "exit_code": 0}))
+    monkeypatch.setattr(approval, "_presence", lambda cb=None: (None, False, True, False))
+    cards, answers = [], [{"approved": True, "user_approved": True, "message": None},
+                          {"approved": False, "message": "BLOCKED: Command denied by user."}]
+
+    def human(spec, **ask):
+        cards.append([p for p in ask["boundary"]()["mounts"]["paths"] if not p.startswith("/root/.hermes/")])
+        return answers.pop(0)
+
+    monkeypatch.setattr(approval, "_human_decision", human)
+    batch = SimpleNamespace(cancelled=threading.Event(), task_id="acq", failure_seen=False, agent=SimpleNamespace(
+        _interrupt_requested=False, session_id="acq"))
+    slot = tab._TerminalSlot(batch, SimpleNamespace(ref=lambda task_id: SimpleNamespace(call_id="c1")), 0)
+    slot.release.set()
+    slot.prepare(SimpleNamespace(call_id="c1", args={"command": "rm -rf ./x"}))
+    result = _run_terminal_in_slot(slot, "rm -rf ./x", "acq")
+    if acquired_binds_cwd:
+        assert cards == [["/workspace"], ["/host-cwd", "/workspace"]]
+        assert "ran" not in json.dumps(result) and "denied" in result["error"]
+    else:
+        assert cards == [["/workspace"]] and result["output"] == "ran"
+
+
+def test_the_batch_pin_is_refused_another_agents_env_in_a_hosted_scope(monkeypatch):
+    """The batch looks the live sandbox up through lifecycle.get_active_env: in a hosted scope a
+    cached env that is not this agent's sandbox is refused there, as the run's own lookup refuses it
+    (parity), instead of being pinned on a card. Control: outside a hosted scope it is pinned."""
+    from agent import terminal_approval_batch as tab
+    from agent.runtime_scope import bind_state
+    from hermes_scope import Principal, Scope
+    from terminal_backends.hosted_scope import CrossAgentHandleRefused, sandbox_identity
+    from tools import terminal_tool
+    scope = Scope("acme", "agent-a", Principal("u1"), owner=Principal("u1"), can_administer=True)
+    foreign = SimpleNamespace(env_type="docker", mount_plan=object())
+    monkeypatch.setattr(terminal_tool, "_active_environments", {sandbox_identity(scope).key: foreign, "t": foreign})
+    monkeypatch.setattr(terminal_tool, "_resolve_container_task_id", lambda task_id: (
+        sandbox_identity(scope).key if task_id == "hosted" else "t"))
+    monkeypatch.setattr(terminal_tool, "_planned_backends", lambda task_id: frozenset({"docker"}))
+    monkeypatch.setattr(terminal_tool, "_resolve_task_host_cwd", lambda c, t: None)
+    config = {"env_type": "docker"}
+    with bind_state(scope):
+        key = terminal_tool._resolve_container_task_id("hosted")
+        with pytest.raises(CrossAgentHandleRefused), terminal_tool._env_lock:
+            terminal_tool._lookup_active_env(key, "hosted", frozenset({"docker"}))
+        with pytest.raises(CrossAgentHandleRefused):
+            tab._boundary_pin(terminal_tool, config, "hosted")
+    from approval import boundary
+    with tab._boundary_pin(terminal_tool, config, "plain"):
+        assert boundary._live_plan_override.get() is foreign.mount_plan
 
 
 def _agent():

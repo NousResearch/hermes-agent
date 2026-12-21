@@ -22,9 +22,12 @@ user's computer is not connected). The card then says so; nothing falls back to 
 from __future__ import annotations
 
 import contextvars
+import logging
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
+
+logger = logging.getLogger(__name__)
 
 _REMOTE_SANDBOX = frozenset({"modal", "managed_modal", "daytona", "vercel_sandbox"})
 
@@ -134,15 +137,18 @@ def _extra_args(config: dict) -> _ExtraArgs:
     return _ExtraArgs(tuple(mounts), mounts_known, network, mode is None or network is not None)
 
 
-def _docker_mounts(config: dict, extra: _ExtraArgs) -> tuple[list[str], int]:
-    """Container-side targets only (host paths are the user's; the card needs the scope), and how
-    many of them are the automatic read-only ones at the end. Explicit and writable mounts lead:
+def _docker_mounts(config: dict, extra: _ExtraArgs) -> tuple[tuple[tuple[str, bool], ...], int] | None:
+    """``(container target, read-only)`` per mount, host paths left out (they are the user's; the card
+    needs the scope), and how many of them are the automatic read-only ones at the end; None when the
+    card cannot list them (a ``docker_extra_args`` flag it cannot read). Explicit and writable mounts lead:
     the host cwd bind, ``docker_volumes``, the ``docker_extra_args`` binds and the persistent
     sandbox's ``/root`` and ``/workspace`` (``container_persistent``, on by default); then the
     credential/skills mounts (plus the cache dirs when persistent) the backend adds on its own. Where
     the cwd bind goes is the backend's own plan (:func:`terminal_backends.docker.plan_docker_mounts`),
     for the host dir the call pinned (:func:`host_cwd`). Without a pin the card cannot know that dir
     (it is the session's), so it lists the bind the flag would make rather than none."""
+    if not extra.mounts_known:
+        return None
     # health: allow PLC0415 -- credential_files pulls in hermes_cli.config and agent; read only for a docker card
     from terminal_backends.credential_files import readonly_mount_targets
     # health: allow PLC0415 -- terminal_backends.docker costs ~0.7 s to import; read only for a docker card
@@ -152,7 +158,6 @@ def _docker_mounts(config: dict, extra: _ExtraArgs) -> tuple[list[str], int]:
     if not isinstance(plan, DockerMountPlan):  # cold: the plan a new container gets for the pinned dir
         plan = plan_docker_mounts(config.get("docker_volumes"), None if pinned is _UNPINNED else pinned,
                                   bool(config.get("docker_mount_cwd_to_workspace")), assume_cwd_bind=pinned is _UNPINNED)
-    # (container target, read-only), compared by raw path: the display suffix is not part of a mount's identity.
     listed = [(plan.bind_target, False)] if plan.bind_target else []
     listed += [(container, "ro" in mode.split(","))
                for _, container, mode in filter(None, map(_volume_spec_parts, plan.volume_args[1::2]))]
@@ -162,7 +167,7 @@ def _docker_mounts(config: dict, extra: _ExtraArgs) -> tuple[list[str], int]:
         taken = {t.rstrip("/") for t, _ in listed + automatic}
         own = ["/root"] + (["/workspace"] if plan.mount_workspace else [])
         listed += [(d, False) for d in own if d not in taken]
-    return [t + (" (read-only)" if ro else "") for t, ro in listed + automatic], len(automatic)
+    return tuple(listed + automatic), len(automatic)
 
 
 def _docker_network(config: dict, extra: _ExtraArgs) -> dict:
@@ -178,33 +183,110 @@ def _docker_network(config: dict, extra: _ExtraArgs) -> dict:
 
 _UNKNOWN_MOUNTS: dict[str, Any] = {"scope": "unknown", "source": "unknown"}
 _UNKNOWN_NETWORK: dict[str, Any] = {"policy": "unknown", "source": "unknown"}
+# Consent identity of mounts the card cannot list (raw facts otherwise: see :func:`mounts_key`).
+_UNLISTED: Any = "unknown"
+_consented: contextvars.ContextVar[list | None] = contextvars.ContextVar("approval_boundary_consented", default=None)
+
+
+@contextmanager
+def consented_mounts():
+    """Collect the mount identity (:func:`mounts_key`) of every docker card computed inside, and of
+    prepared consent the batch reused: what the person consented to. Empty when no card listed
+    mounts (a policy approval), so a caller checks the acquired sandbox only after a consent."""
+    shown: list = []
+    token = _consented.set(shown)
+    try:
+        yield shown
+    finally:
+        _consented.reset(token)
+
+
+def _identity(listed: tuple | None) -> Any:
+    """Raw ``(target, read-only)`` facts, never the rendered strings: a writable target literally
+    ending in " (read-only)" must not read as another, read-only one. Recorded for :func:`consented_mounts`."""
+    key = _UNLISTED if listed is None else listed[0]
+    if (shown := _consented.get()) is not None:
+        shown.append(key)
+    return key
 
 
 def _docker_facts(config: dict | None, has_host_access: bool) -> dict:
     """Mounts and network from the docker_* keys; both unknown when the configuration could not be read."""
     mounts: dict[str, Any]
     network: dict[str, Any]
+    listed = None
     if config is None:
         mounts, network = dict(_UNKNOWN_MOUNTS), dict(_UNKNOWN_NETWORK)
     else:
         extra = _extra_args(config)
-        if extra.mounts_known:
-            paths, automatic = _docker_mounts(config, extra)
+        if (listed := _docker_mounts(config, extra)) is not None:
             # automatic_count: the trailing read-only entries the backend adds itself, the only ones
             # a card may fold behind a count; every entry before them is shown.
-            mounts = {"scope": "listed", "source": "configured", "paths": paths, "automatic_count": automatic}
+            mounts = {"scope": "listed", "source": "configured",
+                      "paths": [t + (" (read-only)" if ro else "") for t, ro in listed[0]], "automatic_count": listed[1]}
         else:
             mounts = dict(_UNKNOWN_MOUNTS)
         network = _docker_network(config, extra)
+    _identity(listed)
     if has_host_access:
         mounts["host_access"] = True
     return {"mounts": mounts, "network": network}
 
 
+def card_config(env_type: str) -> dict | None:
+    """The terminal configuration a card for *env_type* reads its facts from: only a container's
+    (docker) holds them; None otherwise, or when it is unreadable (the listed facts are then
+    unknown, which never blocks the card)."""
+    if env_type != "docker":
+        return None
+    # health: allow PLC0415 -- tools.terminal_tool imports approval.gate (and this module) at module scope
+    from tools.terminal_tool import _get_env_config
+    try:
+        return _get_env_config()
+    except (ValueError, OSError):
+        logger.debug("approval: terminal config unreadable for boundary facts", exc_info=True)
+        return None
+
+
 def mounts_key(env_type: str, config: dict | None) -> Any:
-    """The mounts a card for *env_type* lists under the current pin (:func:`host_cwd`): prepared
-    consent (the terminal batch) is reused only while the call runs against the same list."""
-    return _docker_facts(config, False)["mounts"] if env_type == "docker" else None
+    """The mounts a card for *env_type* lists under the current pin (:func:`host_cwd`), as raw
+    facts: consent given for one list is not reused for a call that runs against another."""
+    if env_type != "docker":
+        return None
+    return _identity(None if config is None else _docker_mounts(config, _extra_args(config)))
+
+
+def acquired_differs(consented: list, path: str | None, live: Any, env_type: str) -> bool:
+    """True when the person consented to mounts (*consented*, from :func:`consented_mounts`) other
+    than those of *live*, the sandbox acquired after consent (another caller may have started it,
+    or a shared container been attached, while the card was open). Reads the configuration as the
+    card does (:func:`card_config`); nothing is computed when no consent listed mounts."""
+    if not consented:
+        return False
+    with host_cwd(path, live=live):
+        return mounts_key(env_type, card_config(env_type)) != consented[-1]
+
+
+class PinnedGuards:
+    """One call's command guards (*guard*), run under its boundary pin (:func:`host_cwd`; *live* is
+    the sandbox serving the call, None while cold), with their verdict and the mounts any consent in
+    it was for (:func:`consented_mounts`)."""
+
+    def __init__(self, path: str | None, env_type: str, live: Any, guard: Callable[[], Any]):
+        self.path, self.env_type, self._guard = path, env_type, guard
+        self.consented: list = []
+        self.verdict = self._run(live)
+
+    def _run(self, live: Any) -> Any:
+        with host_cwd(self.path, live=live), consented_mounts() as self.consented:
+            return self._guard()
+
+    def recheck(self, live: Any) -> None:
+        """Run the guards again for *live*, the sandbox acquired after a cold consent, when that
+        consent was for other mounts (:func:`acquired_differs`): the card then lists the sandbox the
+        command will run in, and a refusal there stops it."""
+        if acquired_differs(self.consented, self.path, live, self.env_type):
+            self.verdict = self._run(live)
 
 
 def boundary_facts(env_type: str, config: dict | None = None, *, has_host_access: bool = False,

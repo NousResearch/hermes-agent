@@ -328,7 +328,7 @@ def _poolable(project: Path, inputs: Mapping[str, bytes], root: Path, name: str,
 
     root = root.resolve()
     if (os.name == "nt" or root.name != name or root.parent.parent != pool.parent
-            or pool.name != f"{name}s" or (project / "uv.toml").exists()):
+            or pool.name != f"{name}s" or "uv.toml" in inputs or (project / "uv.toml").exists()):
         return False
     try:
         lock, manifest = (tomllib.loads(inputs[file].decode("utf-8")) for file in ("uv.lock", "pyproject.toml"))

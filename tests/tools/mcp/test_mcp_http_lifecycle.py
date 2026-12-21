@@ -346,15 +346,44 @@ def test_connect_phase_scopes_the_rate_limit_to_the_failing_request() -> None:
             pass
         stale = server._rate_limit_failure()
         await record(httpx.Response(429, headers={"retry-after": "60"}, request=httpx.Request("POST", "http://h/mcp")))
+        # Session teardown's DELETE answers after the throttled request: its 405 is not the cause.
+        await record(httpx.Response(405, request=httpx.Request("DELETE", "http://h/mcp")))
+        cut_short = server._rate_limit_error()  # a connect timeout read it before the attempt could fail
         latched = server._rate_limit_failure()
         server._ever_connected = True
         await server._on_transport_error(OSError("network drop"), _RetryBudget(backoff=0.05))
-        return stale, latched, server._rate_limit
+        return stale, cut_short, latched, server._rate_limit
 
-    stale, latched, after_other_failure = asyncio.run(run())
+    stale, cut_short, latched, after_other_failure = asyncio.run(run())
     assert stale is None
+    assert cut_short is not None and 55 < cut_short.retry_after <= 60
     assert "rate limited (HTTP 429" in str(latched)
     assert after_other_failure is None
+
+
+def test_retry_after_wait_ends_when_config_points_the_server_elsewhere(monkeypatch) -> None:
+    """The Retry-After belongs to the endpoint that sent it: a reload after the URL changed reconnects
+    at once; a reload with the same definition keeps waiting."""
+    import asyncio
+
+    from tools.mcp import transport as mcp_config
+    from tools.mcp.connection import MCPServerTask
+
+    entry = {"url": "https://old.example/mcp"}
+    monkeypatch.setattr(mcp_config, "_load_mcp_config", lambda: {"throttled": dict(entry)})
+
+    async def waited(new_url: str) -> float:
+        server = MCPServerTask("throttled")
+        server._config = {"url": "https://old.example/mcp"}
+        server._rate_limit = {"status": 429, "retry_at": time.monotonic() + 1.5}
+        entry["url"] = new_url
+        asyncio.get_running_loop().call_later(0.2, server._reconnect_event.set)
+        started = time.monotonic()
+        assert await server._wait_out_rate_limit()
+        return time.monotonic() - started
+
+    assert asyncio.run(waited("https://new.example/mcp")) < 1.0
+    assert asyncio.run(waited("https://old.example/mcp")) >= 1.4
 
 
 def test_http_401_parks_header_auth_server_and_reports_status(hermes_home) -> None:

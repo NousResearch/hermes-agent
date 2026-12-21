@@ -213,6 +213,10 @@ def test_short_attachment_names_are_usable_and_stable_after_replay(tmp_path):
     shorten_attachment_notes([partial])
     assert partial["content"][-1]["text"] == "[screenshot]"
     assert [ref for _, _, ref in native_image_handles(partial["content"])] == [hint]
+    from gateway.session_api_media import restore_api_images
+    api = restore_api_images([{"type": "text", "text": "compare"},
+                              {"type": "text", "text": "[screenshot]"}, mixed[-1]], [])
+    assert [ref for _, _, ref in native_image_handles(api)] == ["https://example.org/remote.png"]
     assert len(alias.stem.split("-")) == 4 and first.read_bytes() == b"another attachment"
     first.unlink()  # an occupied name becoming free must not change a previously published path
     refs = capture_native_media([tmp_path / name])

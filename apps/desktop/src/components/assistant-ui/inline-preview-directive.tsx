@@ -4,10 +4,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { requestComposerSubmit } from '@/app/chat/composer/focus'
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
+import { resolveSessionOwner } from '@/app/session/hooks/use-session-actions/utils'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { useThemeEpoch } from '@/hooks/use-theme-epoch'
 import { isReadFileErrorResult, readDesktopFileText } from '@/lib/desktop-fs'
+import { inlinePreviewFileScope } from '@/lib/inline-preview-scope'
 import { localPreviewTarget } from '@/lib/local-preview'
 import { isContainedPath } from '@/lib/path-compare'
 
@@ -359,6 +361,11 @@ function InlineHtmlFrame({
 }) {
   const view = useSessionView()
   const cwd = useStore(view.$cwd)
+  // Which chat owns this widget's file: the read must go to the gateway that
+  // served THIS chat, not the window's primary connection (a local chat can be
+  // open in a window pointed at a remote gateway, and its HTML lives here).
+  const storedId = useStore(view.$storedId)
+  const runtimeId = useStore(view.$runtimeId)
   // The widget belongs to THIS transcript's chat: a tile's widget must send to
   // its own composer, never to whichever sibling chat the bus calls active.
   const composerTarget = useComposerScope().target
@@ -396,30 +403,42 @@ function InlineHtmlFrame({
 
     let alive = true
 
-    void Promise.resolve(readDesktopFileText(path))
-      .then(result => {
-        if (!alive) {
-          return
-        }
+    // Name the chat's own gateway. Without a scope, fsRoute() falls back to the
+    // window's primary connection, so a widget from a chat served by another
+    // gateway (or by this computer while the window is remote) reads a disk the
+    // file isn't on and degrades to the attachment card.
+    void (async () => {
+      const scope = await inlinePreviewFileScope(storedId, runtimeId, resolveSessionOwner)
 
-        if (!result || isReadFileErrorResult(result)) {
-          setFailed(true)
+      // Owner resolution is a registry round trip: don't issue the read for a
+      // frame that has already unmounted or been replaced.
+      if (!alive) {
+        return
+      }
 
-          return
-        }
+      const result = await readDesktopFileText(path, scope)
 
-        if (result.binary || !result.text) {
-          setFailed(true)
-        } else {
-          setDoc(result.text)
-        }
-      })
-      .catch(() => alive && setFailed(true))
+      if (!alive) {
+        return
+      }
+
+      if (!result || isReadFileErrorResult(result) || result.binary || !result.text) {
+        setFailed(true)
+
+        return
+      }
+
+      setDoc(result.text)
+    })().catch(() => {
+      if (alive) {
+        setFailed(true)
+      }
+    })
 
     return () => {
       alive = false
     }
-  }, [path, streaming])
+  }, [path, runtimeId, storedId, streaming])
 
   useEffect(() => {
     // Human-speed gate on widget intents. A closure local, not state: it's

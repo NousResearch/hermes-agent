@@ -13,7 +13,7 @@ from typing import Any, Optional
 from awareness.consent import WatchAccount
 from tools.connectors.read_request import Failure
 
-__all__ = ["AccountGone", "active_connection_ids", "resolve_for_tick"]
+__all__ = ["AccountGone", "active_connection_ids", "readable", "resolve_for_tick"]
 
 logger = logging.getLogger(__name__)
 
@@ -57,12 +57,28 @@ def addressed_connection(app: str, name: Optional[str]) -> Optional[str]:
     return str(named[0]["connectionId"]) if len(named) == 1 else None
 
 
+def _off_for_agent(app: str) -> Optional[AccountGone]:
+    from tools.connectors.gateway import config as gateway_config
+
+    if gateway_config.connector_allowed(app):
+        return None
+    return AccountGone(Failure.refused, f"The {app} app is turned off for this agent (hermes connectors enable {app}).")
+
+
 def resolve_for_tick(account: WatchAccount) -> tuple[WatchAccount, Optional[WatchAccount]]:
     """``(account to read, entry to store)``: the account keyed by its connection id and named as the
     Portal names it now. The second item is the consent entry to write when it differs (a legacy
-    name-keyed entry gaining its id, or a rename), else None. MCP accounts pass through."""
+    name-keyed entry gaining its id, or a rename), else None. MCP accounts pass through.
+
+    Every read of a watched account goes through here (:func:`readable`), so the same rules hold for
+    all of them: the app is on for this agent; a hosted account is its connection, never its name (a
+    reconnect under the same name is not it); and the name the read is addressed by (the read path
+    takes an alias) reaches exactly that connection now. A name-only entry is bound to its connection
+    only when exactly one active account carries the name; otherwise nothing is read."""
     if account.app is None:
         return account, None
+    if (off := _off_for_agent(account.app)) is not None:
+        raise off
     every = _portal_accounts(account.app, retired=True)
     rows = [r for r in every if not r.get("disabled")]
     if account.connection_id:
@@ -79,11 +95,27 @@ def resolve_for_tick(account: WatchAccount) -> tuple[WatchAccount, Optional[Watc
     else:
         named = [r for r in rows if _name(r) == account.account] if account.account else rows
         if len(named) != 1:
-            # Not resolvable yet (renamed before it had an id, or several unnamed accounts): read by name.
-            return account, None
+            raise AccountGone(Failure.refused, f"No single {account.app} account is named {account.account!r} now, so "
+                                               f"Hermes cannot tell which one you agreed to watch; turn watching on "
+                                               f"for the one you mean: hermes connectors watch {account.app}/<name> on")
         row = named[0]
     resolved = account.with_connection(str(row["connectionId"]), _name(row))
-    if resolved.account is None and len(rows) > 1:
-        raise AccountGone(Failure.refused, f"Name this {account.app} account so its watcher can address it: "
-                                           f"hermes connectors rename {account.app} <name> --to <new-name>")
+    same_name = [r for r in rows if _name(r) == resolved.account] if resolved.account is not None else rows
+    if len(same_name) != 1:
+        # The read is addressed by name: it must reach this connection and no other.
+        if resolved.account is None:
+            raise AccountGone(Failure.refused, f"Name this {account.app} account so its watcher can address it: "
+                                               f"hermes connectors rename {account.app} <name> --to <new-name>")
+        raise AccountGone(Failure.refused, f"Several {account.app} accounts are named {resolved.account!r}; rename "
+                                           f"one so Hermes reads only the one you agreed to watch.")
     return resolved, (resolved if resolved.entry != account.entry else None)
+
+
+def readable(account: WatchAccount) -> WatchAccount:
+    """The watched account as a read must address it now (:func:`resolve_for_tick`'s rules), without
+    changing what is stored: a name-only entry is bound by its watcher's own tick, never here.
+    Raises :class:`AccountGone` when it cannot be read as the account the user agreed to."""
+    if account.app is not None and not account.connection_id:
+        raise AccountGone(Failure.refused, f"{account.label} is not bound to a connection yet; its watcher binds it on "
+                                           f"its next check.")
+    return resolve_for_tick(account)[0]

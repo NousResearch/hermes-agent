@@ -38,7 +38,7 @@ _EVENT = "checkin"
 
 _PROMPT = """[Awareness check-in] The connector_read result just above lists accounts the user asked
 Hermes to keep an eye on that have no change feed, the read-only tools each offers, and when Hermes last
-checked ("since"). Look at what changed in them since then with connector_read (only those accounts and
+checked each ("since"). Look at what changed in them since then with connector_read (only those accounts and
 tools; a few reads, newest first), then do ONE of:
 - Tell the user about what needs them today, the way their own assistant would: open with "Hey," and say
   in a sentence or two what happened and what is asked of them, most urgent first, then one short offer
@@ -57,11 +57,26 @@ def _no_feed(account: WatchAccount) -> bool:
 
 
 def checkin_accounts() -> list[WatchAccount]:
-    """The watched accounts the check-in covers: no change feed, and not paused by the user."""
-    from awareness.watch_jobs import stopped_watches
+    """The watched accounts the check-in covers: no change feed, and a watcher job that exists and is
+    neither paused nor turned off (the user's switch for every background read of the account)."""
+    from awareness.watch_jobs import running_watches
 
-    stopped = stopped_watches()
-    return [a for a in watched_accounts() if a.key not in stopped and _no_feed(a)]
+    running = running_watches()
+    return [a for a in watched_accounts() if a.key in running and _no_feed(a)]
+
+
+def _readable(accounts: list[WatchAccount]) -> list[WatchAccount]:
+    """Each account as a read must address it now (``awareness.accounts.readable``); one that cannot be
+    read as the account the user agreed to is left out (its watcher job reports why)."""
+    from awareness.accounts import AccountGone, readable
+
+    out = []
+    for account in accounts:
+        try:
+            out.append(readable(account))
+        except AccountGone as exc:
+            logger.info("awareness check-in: %s left out: %s", account.key, exc)
+    return out
 
 
 def _read_tools(account: WatchAccount) -> list[str]:
@@ -77,7 +92,10 @@ def _read_tools(account: WatchAccount) -> list[str]:
     return read_only_tool_names(str(account.mcp_server))
 
 
-def _payload(accounts: list[WatchAccount], since: str, now: datetime) -> str:
+def _payload(accounts: list[WatchAccount], now: datetime) -> str:
+    """Each account with its read tools and "since": when a read of it last worked (per account,
+    ``awareness.pull.note_read``), else ``SPACING`` ago."""
+    from awareness.pull import last_read
     from awareness.triage import about_user
 
     rows = []
@@ -87,8 +105,8 @@ def _payload(accounts: list[WatchAccount], since: str, now: datetime) -> str:
             continue
         where = {"app": account.mcp_server, "mcp": True} if account.mcp_server else {"app": account.app}
         rows.append({**where, **({"account": account.account} if account.account else {}),
-                     "read_tools": tools})
-    return json.dumps({"about_you": json.loads(about_user(now)), "since": since, "accounts": rows},
+                     "since": last_read(account.key) or (now - SPACING).isoformat(), "read_tools": tools})
+    return json.dumps({"about_you": json.loads(about_user(now)), "accounts": rows},
                       ensure_ascii=False, indent=1) if rows else ""
 
 
@@ -120,9 +138,8 @@ def run_checkin(store: Any, session_id: str, *, now: datetime) -> Optional[Any]:
     accounts = checkin_accounts()
     if not accounts or _due(now) is not None:
         return None
-    last = queue.read_state(_LAST)
-    since = last[0] if last is not None else (now - SPACING).isoformat()
-    payload = _payload(accounts, since, now)
+    accounts = _readable(accounts)
+    payload = _payload(accounts, now)
     if not payload:
         return None
     check_run()

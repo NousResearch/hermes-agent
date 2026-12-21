@@ -25,7 +25,7 @@ def hosted(monkeypatch):
     monkeypatch.setattr(reads.gateway_config, "connectors_available", lambda: True)
     monkeypatch.setattr(reads.gateway_config, "guest_identity_pending", lambda: False)
     monkeypatch.setattr(reads.portal_client, "PortalConnectorClient", lambda: object())
-    monkeypatch.setattr(reads.tools_cache, "read_tools", lambda slug, client: SimpleNamespace(tools=tools))
+    monkeypatch.setattr(reads.tools_cache, "read_tools", lambda slug, client, **_: SimpleNamespace(tools=tools, stale=False))
 
     def handle(name, args, **_ids):
         dispatched.append((name, args))
@@ -43,20 +43,18 @@ def _call(args: dict) -> dict:
 
 
 @pytest.fixture(autouse=True)
-def watching_gmail():
-    from awareness.consent import WatchAccount, set_watching
-
-    set_watching(WatchAccount.parse("gmail"), True)
-    set_watching(WatchAccount.parse("mcp:mail"), True)
+def watching_gmail(watch):
+    watch("gmail/work@conn_1")
+    watch("mcp:mail")
 
 
 def test_a_write_tool_is_refused_and_a_read_returns_data(hosted):
-    refused = _call({"app": "gmail", "tool": "GMAIL_SEND_EMAIL", "arguments": {"to": "x@example.com"}})
+    refused = _call({"app": "gmail", "tool": "GMAIL_SEND_EMAIL", "account": "work", "arguments": {"to": "x@example.com"}})
     assert refused["connector_error"] == "refused" and hosted == []
 
-    read = _call({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS", "arguments": {"max_results": 1}})
+    read = _call({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS", "account": "work", "arguments": {"max_results": 1}})
     assert read == {"response": {"messages": [{"id": "m1", "subject": "Prod is down"}]}}
-    assert hosted == [("connectors__gmail__FETCH_EMAILS", {"max_results": 1})]
+    assert [name for name, _args in hosted] == ["connectors__gmail__FETCH_EMAILS"]
 
 
 def test_only_the_awareness_wake_carries_the_tool():
@@ -72,7 +70,7 @@ def test_reads_are_whole_json_and_fenced_as_untrusted(hosted, monkeypatch):
 
     big = {"response": {"messages": [{"id": f"m{i}", "subject": "x" * 100} for i in range(400)]}}
     monkeypatch.setattr(tool_calls, "handle_function_call", lambda name, args, **_: json.dumps(big))
-    raw = registry.get_entry("connector_read").handler({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS"})
+    raw = registry.get_entry("connector_read").handler({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS", "account": "work"})
     assert json.loads(raw) == big  # never cut through its JSON; the shared result path bounds it
     assert "untrusted_tool_result" in make_tool_result_message("connector_read", raw, "call_1")["content"]
 
@@ -87,8 +85,6 @@ def test_an_mcp_read_connects_its_server_first(monkeypatch):
 
 
 def test_an_injected_item_cannot_read_an_unwatched_server_app_or_account(hosted, monkeypatch):
-    from awareness.consent import WatchAccount, set_watching
-
     from tools.connectors import read_tool
 
     reached = []
@@ -98,27 +94,39 @@ def test_an_injected_item_cannot_read_an_unwatched_server_app_or_account(hosted,
                  {"app": "slack", "tool": "SLACK_SEARCH_MESSAGES"},
                  {"app": "gmail", "tool": "GMAIL_FETCH_EMAILS", "account": "personal"}):
         assert _call(args)["connector_error"] == "refused"
-    set_watching(WatchAccount.parse("gmail"), False)
-    set_watching(WatchAccount.parse("gmail/work@conn_1"), True)
     assert "Name the watched gmail account" in _call({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS"})["error"]
     assert reached == []
 
 
-def test_a_replacement_account_under_a_watched_name_is_refused(hosted, monkeypatch):
+def test_a_replacement_account_under_a_watched_name_is_refused(hosted, portal_rows):
     """The watch is the connection: after the watched account is removed and another one takes its
     name, a read by that name is refused; the watched connection itself still reads."""
-    from awareness import accounts
-    from awareness.consent import WatchAccount, set_watching
-
-    set_watching(WatchAccount.parse("gmail"), False)
-    set_watching(WatchAccount.parse("gmail/work@conn_1"), True)
-    rows = [{"connector": "gmail", "connectionId": "conn_2", "alias": "work"}]
-    monkeypatch.setattr(accounts, "_portal_accounts", lambda app: rows)
+    portal_rows[:] = [{"connector": "gmail", "connectionId": "conn_2", "alias": "work"}]
     refused = _call({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS", "account": "work"})
-    assert refused["connector_error"] == "refused" and "not the connection being watched" in refused["error"]
+    assert refused["connector_error"] == "refused" and "no longer connected" in refused["error"]
     assert hosted == []
-    rows[0]["connectionId"] = "conn_1"
+    portal_rows[0]["connectionId"] = "conn_1"
     assert "response" in _call({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS", "account": "work"})
+
+
+def test_a_read_needs_a_running_watcher_and_the_app_on_for_this_agent(hosted, monkeypatch):
+    """Pausing the watcher (or turning the app off for this agent) stops the awareness session's reads
+    of that account too, like every other background read of it."""
+    from cron.jobs import pause_job
+    from tools.connectors.gateway import config as gateway_config
+
+    from awareness.consent import WatchAccount
+    from awareness.watch_jobs import watcher_job
+
+    args = {"app": "gmail", "tool": "GMAIL_FETCH_EMAILS", "account": "work"}
+    off = {"gmail"}
+    monkeypatch.setattr(gateway_config, "connector_allowed", lambda app: app not in off)
+    assert _call(args)["connector_error"] == "refused" and hosted == []
+    off.clear()
+    assert "response" in _call(args)
+    hosted.clear()
+    pause_job(watcher_job(WatchAccount.parse("gmail/work@conn_1"))["id"])
+    assert _call(args)["connector_error"] == "refused" and hosted == []
 
 
 @pytest.mark.parametrize("platform", ["cli", "tui", "desktop"])

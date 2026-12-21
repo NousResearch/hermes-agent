@@ -168,16 +168,17 @@ def mark_awareness_chat(store: Any, chat_id: str) -> None:
     store.sessions.patch_model_config_at_tip(chat_id, {AWARENESS_DATA_KEY: True})
 
 
-def post_to_main_chat(store: Any, text: str, *, headline: str, source: str) -> Optional[str]:
+def post_to_main_chat(store: Any, text: str, *, headline: str, source: str, post_id: str = "") -> Optional[str]:
     """Post ``text`` into main Hermes's chat as its own message and index it for the Inbox; None once
-    admitted, else why not (the caller keeps it to post again)."""
+    admitted, else why not (the caller keeps it to post again). ``post_id`` (the waiting row's id) is
+    the admission's identity, so posting the same row again replays it instead of doubling it."""
     from bots.roster_probe import BOT_CHAT_TITLE
     from cron.inbox_messages import record_message
     from gateway.session_cron import post_to_bot_chat
     from hermes_constants import get_hermes_home
 
     home = get_hermes_home().resolve()
-    error, chat_id = post_to_bot_chat(home, text)
+    error, chat_id = post_to_bot_chat(home, text, request_id=f"awareness-post:{post_id}" if post_id else None)
     if error is not None:
         return error
     mark_awareness_chat(store, chat_id)

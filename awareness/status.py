@@ -126,15 +126,19 @@ def _evidence(rows: dict[str, AccountStatus], watched: dict) -> None:
     from awareness.checkin import checkin_accounts
     from awareness.push import mirrored_since
 
+    from awareness.pull import last_read
+
     checkin = {a.key for a in checkin_accounts()}
-    last = queue.read_state("checkin_last") if checkin else None
-    last_checkin = last[0] if last is not None else ""
     evidence = queue.latest_evidence()
     for key, row in rows.items():
         seen = evidence.get(key, {})
         if key in watched:
             row.coverage = "checkin" if key in checkin else "feed"
-        row.last_checked = last_checkin if key in checkin else seen.get("checked_at", "")
+        # A read of THIS account that worked (its watcher's, a check-in's, a wake's), never the time a
+        # check-in merely started; a feed account's last successful tick counts too.
+        read_ok = last_read(key)
+        tick = "" if key in checkin else seen.get("checked_at", "")
+        row.last_checked = (read_ok if _after(read_ok, tick) else tick) if read_ok and tick else (read_ok or tick)
         row.last_received = seen.get("received_at", "")
         row.last_received_via = seen.get("source", "")
         row.last_verdict, row.last_reason = seen.get("verdict", ""), seen.get("reason", "")
@@ -157,13 +161,14 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
     since = (now - timedelta(hours=24)).isoformat()
     rows: dict[str, AccountStatus] = {a.key: AccountStatus(a.key) for a in watched_accounts()}
     events = queue.events_since(since)
-    digest_cost = comeback_cost = 0.0
+    digest_cost = comeback_cost = other_cost = 0.0
     for event in events:
         kind, account = event["kind"], event["account"]
         if not account:
             cost = float(event["cost_usd"] or 0.0)
             digest_cost += cost if kind == "digest" else 0.0
             comeback_cost += cost if kind == "comeback_cost" else 0.0
+            other_cost += cost if kind not in ("digest", "comeback_cost") else 0.0  # e.g. a check-in's turn
             continue
         row = rows.setdefault(account, AccountStatus(account))
         row.cost_usd += float(event["cost_usd"] or 0.0)
@@ -185,7 +190,7 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
     return StatusReport(
         accounts=accounts, triage_calls=len(calls), wakes=len(wakes), wakes_today=wakes_today,
         digest_cost_usd=digest_cost, comeback_cost_usd=comeback_cost,
-        total_cost_usd=digest_cost + comeback_cost + sum(r.cost_usd for r in accounts),
+        total_cost_usd=digest_cost + comeback_cost + other_cost + sum(r.cost_usd for r in accounts),
         waiting=len(queue.list_in_states(queue.ChangeState.new, queue.ChangeState.drained, queue.ChangeState.wake)),
         in_digest=len(queue.list_in_states(queue.ChangeState.digest)),
         triage_model=_triage_model(),

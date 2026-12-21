@@ -46,9 +46,8 @@ def _shown(payload: str) -> dict:
     return json.loads(payload[payload.index("{"):payload.rindex("}") + 1])
 
 
-def test_an_app_without_a_feed_is_checked_in_on_read_only_and_spaced(turns, main_chat):
-    account = WatchAccount.parse("linear/work@conn_7")
-    set_watching(account, True)
+def test_an_app_without_a_feed_is_checked_in_on_read_only_and_spaced(turns, main_chat, watch):
+    account = watch("linear/work@conn_7")
     assert run_watch_job(ensure_watcher_job(account), account.key) == (True, "")  # no feed: silent, not broken
     job = _checkin_job()
 
@@ -68,7 +67,34 @@ def test_an_app_without_a_feed_is_checked_in_on_read_only_and_spaced(turns, main
     assert len(main_chat.texts()) == 1  # nothing worth saying: nothing posted
 
 
-def test_feed_accounts_alone_never_start_a_check_in(turns):
-    set_watching(WatchAccount.parse("gmail/work@conn_1"), True)
+def test_feed_accounts_alone_never_start_a_check_in(turns, watch):
+    watch("gmail/work@conn_1")
     assert checkin.checkin_accounts() == []
     assert run_checkin_job(_checkin_job(), "") == (True, "") and turns.seen == []
+
+
+def test_a_check_in_reads_only_accounts_it_can_still_address_and_records_each_read(turns, watch, portal_rows):
+    """A no-feed account is resolved like every read before the check-in shows it to the model (a
+    removed one, or a paused watcher, is left out), and its "last checked" is a read of it that
+    worked, never the moment a check-in merely started."""
+    from cron.jobs import pause_job
+
+    from awareness.pull import last_read, note_read
+    from awareness.status import status_report
+    from awareness.watch_jobs import watcher_job
+
+    watch("linear/work@conn_7")
+    notion = watch("notion/team@conn_8")
+    pause_job(watcher_job(notion)["id"])
+    portal_rows[:] = [r for r in portal_rows if r["connectionId"] != "conn_7"]  # linear removed
+    assert run_checkin_job(_checkin_job(), "") == (True, "") and turns.seen == []  # nothing readable
+
+    portal_rows.append({"connector": "linear", "connectionId": "conn_7", "alias": "work"})
+    assert run_checkin_job(_checkin_job(), "") == (True, "")
+    shown = _shown(turns.seen[0]["payload"])["accounts"]
+    assert [a["app"] for a in shown] == ["linear"] and shown[0]["since"]
+    row = next(r for r in status_report().accounts if r.account == "linear@conn_7")
+    assert row.coverage == "checkin" and row.last_checked == "" and last_read("linear@conn_7") == ""
+    note_read("linear@conn_7")  # the check-in's own connector_read of it worked
+    row = next(r for r in status_report().accounts if r.account == "linear@conn_7")
+    assert row.last_checked == last_read("linear@conn_7") != ""

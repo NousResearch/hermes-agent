@@ -266,11 +266,12 @@ def _due(now: datetime) -> bool:
 
 def rebuild(store: Any, now: datetime) -> bool:
     """The full rebuild; False when no watched account could be read (retried after ``RETRY_AFTER``)."""
-    from awareness.watch_jobs import stopped_watches
+    from awareness.watch_jobs import running_watches
 
-    # A watcher the user paused or turned off stops every background read of its account, this too.
-    stopped = stopped_watches()
-    accounts = [account for account in watched_accounts() if account.key not in stopped]
+    # A watcher the user paused or turned off (or whose job is gone) stops every background read of
+    # its account, this too.
+    running = running_watches()
+    accounts = [account for account in watched_accounts() if account.key in running]
     queue.write_state(queue.STATE_PEOPLE_TRIED, now.isoformat())
     out, failed = collect(store, now, accounts)
     if accounts and failed == len(accounts):

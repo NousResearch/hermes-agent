@@ -66,13 +66,14 @@ class _Response:
 
 
 @pytest.fixture
-def portal(monkeypatch):
+def portal(monkeypatch, portal_rows):
     fake = FakePortal()
     client = ConnectorClient(transport=fake, endpoint_resolver=lambda: "https://gateway.test",
                              header_provider=lambda _url: {"Authorization": "Bearer t"})
     monkeypatch.setattr(push, "_client", lambda: client)
-    monkeypatch.setattr(accounts, "_portal_accounts",
-                        lambda app, retired=False: [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
+    portal_rows.extend([{"connector": "gmail", "connectionId": "conn_1", "alias": "work"},
+                        {"connector": "googlecalendar", "connectionId": "conn_2", "alias": "cal"},
+                        {"connector": "slack", "connectionId": "conn_3", "alias": "team"}])
     pulled: list[str] = []
 
     def read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
@@ -163,6 +164,7 @@ def test_vendor_trigger_payloads_land_on_the_rows_the_pull_keys(portal, monkeypa
     pulled change is one row; the filters still apply (SPAM, outside the 14-day window)."""
     from datetime import timedelta
 
+    from awareness.watch_jobs import ensure_watcher_job
     from awareness.consent import set_watching
     from awareness.watchers import DEFINITIONS
     from hermes_time import now as hermes_now
@@ -170,6 +172,7 @@ def test_vendor_trigger_payloads_land_on_the_rows_the_pull_keys(portal, monkeypa
     _watch()
     for entry in ("googlecalendar/cal@conn_2", "slack/team@conn_3"):
         set_watching(WatchAccount.parse(entry), True)
+        ensure_watcher_job(WatchAccount.parse(entry))
     soon, far = (hermes_now() + timedelta(days=1)).isoformat(), (hermes_now() + timedelta(days=60)).isoformat()
     events = {"e1": {"id": "e1", "updated": "2026-12-07T10:00:01.000Z", "status": "confirmed", "start": {"dateTime": soon}},
               "e2": {"id": "e2", "updated": "2026-12-07T10:05:00.000Z", "status": "confirmed", "start": {"dateTime": soon}},
@@ -296,3 +299,46 @@ def test_status_reports_what_happened_never_what_was_only_set_up(portal):
     row = next(r for r in status_report().accounts if r.account == "gmail@conn_1")
     assert row.push == "delivering" and row.last_received_via == "push" and row.last_received
     assert (row.last_verdict, row.last_reason) == ("digest", "a routine update")
+
+
+def test_a_retry_never_drops_the_unwatch_a_concurrent_stop_owes(portal, monkeypatch):
+    """Consent removal and the unwatch it owes the Portal change under one lock that the retry reads
+    under: a retry running while a stop is saving waits for it, then finds the unwatch owed (and keeps
+    it while the Portal fails), never "still watched, nothing to do"."""
+    import threading
+
+    from awareness import consent
+
+    _watch()
+    real = portal.fake.request
+    portal.fake.request = lambda method, url, **kw: (_Response(503, {"error": "busy"}) if method == "DELETE"
+                                                     else real(method, url, **kw))
+    raced: list[threading.Thread] = []
+    set_watching = consent.set_watching
+
+    def saving(account, on):
+        changed = set_watching(account, on)
+        racer = threading.Thread(target=push.retry_withdrawals)
+        racer.start()
+        raced.append(racer)  # runs between the saved "no" and the recorded unwatch
+        return changed
+
+    monkeypatch.setattr(consent, "set_watching", saving)
+    stop_watching(WatchAccount.parse("gmail/work"))
+    raced[0].join(20)
+    assert push.pending_withdrawals() == ["conn_1"]  # still owed: the Portal never confirmed
+
+
+def test_watching_again_starts_from_a_fresh_baseline(portal):
+    """Stopping retires the account's place in its feed and its read evidence: a new watch never resumes
+    where an earlier one left off."""
+    from awareness.pull import last_read, note_read
+
+    account = WatchAccount.parse("gmail/work@conn_1")
+    _watch()
+    note_read(account.key)
+    assert read_cursor(account.key) == "10" and last_read(account.key)
+    stop_watching(account)
+    assert read_cursor(account.key) is None and last_read(account.key) == ""
+    start_watching(account)
+    assert read_cursor(account.key) is None

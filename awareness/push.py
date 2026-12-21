@@ -31,12 +31,15 @@ __all__ = [
     "EVENTS_CURSOR",
     "UNCONFIRMED",
     "WITHDRAWN",
+    "cancel_withdrawal",
     "ensure_mirrored",
     "forget_mirror",
     "ingest_events",
     "mirror_watch",
+    "owe_withdrawal",
     "pending_withdrawals",
     "retry_withdrawals",
+    "withdraw_owed",
     "withdraw_watch",
 ]
 
@@ -185,17 +188,40 @@ WITHDRAWN, CLEANUP_PENDING, UNCONFIRMED = "withdrawn", "cleanup_pending", "uncon
 _CLEANUP_PENDING_CODE = "watch_cleanup_pending"
 
 
-def withdraw_watch(account: WatchAccount) -> str:
-    """Ask the Portal to stop watching the account. ``WITHDRAWN`` (200, or 404: push off, nothing held),
-    ``CLEANUP_PENDING`` (consent stopped, the Portal clears the vendor side itself) or ``UNCONFIRMED``,
-    which is recorded and retried by :func:`retry_withdrawals`, never dropped."""
+def owe_withdrawal(account: WatchAccount) -> bool:
+    """Record that the Portal must stop watching the account (call under ``watch_change_lock``, after
+    the user's "no" is saved). False when there is nothing to ask: not a pushed app, no connection id,
+    or the Portal never took (nor could have taken) this watch."""
     if account.app not in _SHAPES or not account.connection_id:
-        return WITHDRAWN
+        return False
     if read_state(_mirrored_key(account.key)) is None:
-        return WITHDRAWN  # the Portal never took (or could have taken) this watch: nothing to remove
+        return False
     delete_state(_mirrored_key(account.key))
     write_state(_WITHDRAW + account.connection_id, account.key)
-    return _withdraw(account.connection_id)
+    return True
+
+
+def withdraw_owed(account: WatchAccount) -> str:
+    """Ask the Portal now for the unwatch :func:`owe_withdrawal` recorded: ``WITHDRAWN`` (200, or 404:
+    push off, nothing held), ``CLEANUP_PENDING`` (consent stopped, the Portal clears the vendor side
+    itself) or ``UNCONFIRMED``, which stays owed and is retried by :func:`retry_withdrawals`."""
+    return _withdraw(str(account.connection_id))
+
+
+def withdraw_watch(account: WatchAccount) -> str:
+    """:func:`owe_withdrawal` then :func:`withdraw_owed`, under the lock."""
+    from awareness.consent import watch_change_lock
+
+    with watch_change_lock():
+        owed = owe_withdrawal(account)
+    return withdraw_owed(account) if owed else WITHDRAWN
+
+
+def cancel_withdrawal(account: WatchAccount) -> None:
+    """The user watches the connection again before the Portal confirmed the stop: the newer choice
+    wins (call under ``watch_change_lock``); the watch is offered to the Portal afresh."""
+    if account.connection_id:
+        delete_state(_WITHDRAW + account.connection_id)
 
 
 def _withdraw(connection_id: str) -> str:
@@ -221,17 +247,20 @@ def pending_withdrawals() -> list[str]:
 
 
 def retry_withdrawals() -> int:
-    """Retry every unwatch the Portal has not confirmed; returns how many are still pending. A
-    connection the user watches again is not withdrawn (their newer choice wins)."""
-    from awareness.consent import watched_accounts
+    """Retry every unwatch the Portal has not confirmed; returns how many are still pending. Read under
+    ``watch_change_lock``: a pending unwatch whose connection is watched again was cancelled by that
+    watch (:func:`cancel_withdrawal`), so one still pending here is always owed, never dropped."""
+    from awareness.consent import watch_change_lock, watched_accounts
 
-    watched = {a.connection_id for a in watched_accounts() if a.connection_id}
     left = 0
     for connection_id in pending_withdrawals():
-        if connection_id in watched:
-            delete_state(_WITHDRAW + connection_id)
-        elif _withdraw(connection_id) == UNCONFIRMED:
-            left += 1
+        with watch_change_lock():
+            if connection_id not in pending_withdrawals():
+                continue  # cancelled by a new watch meanwhile
+            if any(a.connection_id == connection_id for a in watched_accounts()):
+                continue  # watched again; its watch cancels this (never dropped here)
+            if _withdraw(connection_id) == UNCONFIRMED:
+                left += 1
     return left
 
 

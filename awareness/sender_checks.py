@@ -36,13 +36,18 @@ _TARGET_ARGS = ("thread_id", "threadid", "message_id", "messageid", "in_reply_to
 
 
 def _account_for(app: str, account: Optional[str], mcp: bool) -> Optional[WatchAccount]:
+    """The watched account a read's items are labelled for. A hosted read without a name (the gateway
+    reads the app's account) is labelled for the app's one watched account: a label only adds the
+    message's own DMARC verdict, so it is never wrong for the mail it is on."""
     name = account.lower() if account is not None else None
-    for watched in watched_accounts():
-        if mcp and watched.mcp_server == app:
-            return watched
-        if not mcp and watched.app == app.lower() and watched.account == name:
-            return watched
-    return None
+    watched = watched_accounts()
+    if mcp:
+        return next((w for w in watched if w.mcp_server == app), None)
+    same_app = [w for w in watched if w.app == app.lower()]
+    named = [w for w in same_app if w.account == name]
+    if named:
+        return named[0]
+    return same_app[0] if name is None and len(same_app) == 1 else None
 
 
 def _mail_definition(watched: WatchAccount, tool: str) -> Optional[WatcherDefinition]:

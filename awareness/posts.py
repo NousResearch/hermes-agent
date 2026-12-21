@@ -94,14 +94,16 @@ def _settle(posted: Sequence[str], released: Sequence[str]) -> None:
         conn.executemany("UPDATE awareness_posts SET claimed_until = 0 WHERE post_id = ?", [(i,) for i in released])
 
 
-def flush(post: Callable[[Post], Optional[str]], posts: Sequence[Post] = ()) -> int:
-    """Add ``posts``, then post what this caller claims, in order, through ``post`` (None = admitted,
-    else the refusal), stopping at the first refusal. Returns how many still wait."""
+def flush(post: Callable[[Post, str], Optional[str]], posts: Sequence[Post] = ()) -> int:
+    """Add ``posts``, then post what this caller claims, in order, through ``post(item, post_id)``
+    (None = admitted, else the refusal), stopping at the first refusal. Returns how many still wait.
+    ``post_id`` is the row's own id, stable across retries: the delivery admits it under that identity,
+    so a retry of a post whose admission landed but was not confirmed replays it, never doubles it."""
     if posts:
         enqueue(posts)
     claimed = _claim()
     for index, (post_id, item) in enumerate(claimed):
-        error = post(item)
+        error = post(item, post_id)
         if error is not None:
             logger.info("awareness: %d message(s) wait for the chat: %s", len(claimed) - index, error)
             _settle([], [i for i, _ in claimed[index:]])

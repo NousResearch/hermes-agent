@@ -17,9 +17,9 @@ import logging
 from typing import Any, Optional
 
 from awareness.accounts import AccountGone, resolve_for_tick
-from awareness.consent import WatchAccount, watched_accounts
-from awareness.push import (ensure_mirrored, forget_mirror, ingest_events, mirror_watch, pending_withdrawals,
-                            retry_withdrawals, withdraw_watch)
+from awareness.consent import WatchAccount, watch_change_lock, watched_accounts
+from awareness.push import (WITHDRAWN, cancel_withdrawal, ensure_mirrored, forget_mirror, ingest_events, mirror_watch,
+                            owe_withdrawal, pending_withdrawals, retry_withdrawals, withdraw_owed)
 from cron.builtin_jobs import builtin_script
 
 __all__ = ["WATCH_RUNNER", "WATCH_SCHEDULE", "ensure_watcher_job", "remove_all_jobs", "run_watch_job",
@@ -109,7 +109,9 @@ def start_watching(account: WatchAccount) -> tuple[dict[str, Any], Optional[str]
         account = stored
     for replaced in _replaced_by(account):
         stop_watching(replaced)  # the user chose the new connection under this name; the gone one stops
-    set_watching(account, True)
+    with watch_change_lock():
+        set_watching(account, True)
+        cancel_withdrawal(account)  # watched again before the Portal confirmed the stop: the new choice wins
     from awareness.comeback import seed_last_seen
 
     seed_last_seen()
@@ -138,20 +140,24 @@ def _replaced_by(account: WatchAccount) -> list[WatchAccount]:
 def stop_watching(account: WatchAccount, *, report: bool = False) -> Any:
     """Withdraw consent, drop the account's pending work and its job, and the shared awareness jobs
     when it was the last watched account; True when anything changed. With ``report``:
-    ``(changed, what the Portal answered)`` (``awareness.push.withdraw_watch``)."""
+    ``(changed, what the Portal answered)`` (``awareness.push.withdraw_owed``)."""
     from cron.jobs import remove_job
 
     from awareness.consent import set_watching
     from awareness.pipeline import remove_pipeline_jobs
     from awareness.queue import retire_account
 
-    account = _stored(account) or account
-    portal = withdraw_watch(account)
+    with watch_change_lock():
+        account = _stored(account) or account
+        # The user's "no" first, then the unwatch it owes the Portal, both under the lock that
+        # retry_withdrawals reads them under: a retry can never find it watched and drop the unwatch.
+        changed = set_watching(account, False)
+        owed = owe_withdrawal(account)
+    portal = withdraw_owed(account) if owed else WITHDRAWN
     forget_mirror(account.key)
-    retire_account(account.key)
+    retire_account(account.key)  # its cursor too: watching it again starts from a fresh baseline
     job = watcher_job(account)
     removed = bool(job) and remove_job(job["id"])
-    changed = set_watching(account, False)
     if not watched_accounts() and not pending_withdrawals():
         remove_pipeline_jobs()  # else the Awareness tick keeps retrying the unwatch, then removes itself
     return (bool(changed or removed), portal) if report else bool(changed or removed)
@@ -196,10 +202,12 @@ def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
             account = stored
     else:
         account = stored  # the consent entry carries the account's name; the job's key alone does not
-    if account.app is not None and account.app not in DEFINITIONS:
-        return True, ""  # no change feed to pull: the check-in covers it (awareness.checkin)
     try:
+        # Resolved like every read (on for this agent, its own connection, a name that reaches only it),
+        # also for an account with no feed: a removed or replaced one is reported, never covered silently.
         account = _resolved(job, account)
+        if account.app is not None and account.app not in DEFINITIONS:
+            return True, ""  # no change feed to pull: the check-in covers it (awareness.checkin)
         retry_withdrawals()  # an unwatch the Portal has not confirmed yet
         ensure_mirrored(account)  # event push switched on since, or a watch the Portal never took
         ingest_events(running_watches())  # pushed changes first (a long-poll), then the pull catches anything else

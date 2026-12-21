@@ -69,11 +69,11 @@ class Accounts:
 
 
 @pytest.fixture
-def accounts(monkeypatch):
+def accounts(monkeypatch, watch):
     world = Accounts(NIGHT)
     monkeypatch.setattr(pull, "connector_read", world)
-    for key in ("gmail", "googlecalendar", "slack"):
-        set_watching(WatchAccount.parse(key), True)
+    for app in ("gmail", "googlecalendar", "slack"):
+        watch(f"{app}@c_{app}")  # one account each, its connection listed active, its watcher running
     return world
 
 
@@ -180,13 +180,10 @@ def test_the_score_comes_from_the_accounts_and_reads_as_a_reason(accounts):
 def test_a_paused_watcher_stops_the_daily_rebuild_reading_its_account(accounts):
     from awareness.people_signals import rebuild
     from awareness.session import open_store
-    from awareness.watch_jobs import WATCH_RUNNER
-    from cron.builtin_jobs import builtin_script
-    from cron.jobs import create_job, pause_job
+    from awareness.watch_jobs import watcher_job
+    from cron.jobs import pause_job
 
-    job = create_job(prompt="", schedule="every 5m", name="Watch gmail", script=builtin_script(WATCH_RUNNER, "gmail"),
-                     no_agent=True, deliver="local")
-    pause_job(job["id"])
+    pause_job(watcher_job(WatchAccount.parse("gmail@c_gmail"))["id"])
     store = open_store()
     try:
         rebuild(store, NIGHT)

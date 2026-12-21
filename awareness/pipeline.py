@@ -162,13 +162,20 @@ def _triage_all(store: Any, session_id: str, now: datetime) -> None:
             limited = True
             break
         batch = queue.take_for_triage(limit=_BATCH)
+        if not batch:
+            break  # what waits is held by another run's triage (its lease), never taken twice
         budget -= 1
-        check_run()
+        try:
+            check_run()
+        except BaseException:
+            queue.release_for_triage(batch)  # stopped before the call: the next run takes them at once
+            raise
         ref = uuid.uuid4().hex[:12]
         # Reserved before the call: a call that is cut off still counts against the tick's and the
         # day's limit, so a stopped run can never buy the same batch again for free. The day's limit
         # is checked in the same transaction, never from a number read at the start of the tick.
         if not _reserve_call("triage", batch, ref, now):
+            queue.release_for_triage(batch)  # not sorted: held for the digest below like the rest
             limited = True
             break
         with _measured(store, session_id) as measured:
@@ -296,7 +303,8 @@ def flush_posts(store: Any, posts: Sequence[Post] = ()) -> None:
     refuses (the rest keep their order, durably, for the next tick or the gateway's drain)."""
     from awareness.session import post_to_main_chat
 
-    flush_waiting(lambda post: post_to_main_chat(store, post.text, headline=post.headline, source=post.source),
+    flush_waiting(lambda post, post_id: post_to_main_chat(store, post.text, headline=post.headline, source=post.source,
+                                                          post_id=post_id),
                   posts)
 
 

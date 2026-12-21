@@ -30,6 +30,7 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
 from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
+from agent.context_engine.boundaries import _reset_read_dedup_caches, reset_after_context_boundary
 from agent.context_engine.host import (
     PENDING_CONTEXT_ENGINE_NOTIFICATION, CompactionLifecycle, DeferredEngineNotice, start_engine_attempt,
 )
@@ -1594,6 +1595,8 @@ def _adopt_live_compression_child(
             agent._memory_manager.on_session_switch(
                 child_session_id, parent_session_id=parent_session_id, reset=False, reason="compression"
             )
+    # The adopted child already carries the rewritten transcript.
+    reset_after_context_boundary(agent)
     return recovered
 
 
@@ -3208,22 +3211,10 @@ def _warn_summary_or_aux_fallback(agent: Any) -> None:
             )
 
 
-def _reset_read_dedup_caches(task_id: str, *, session_id: str = "") -> None:
-    """Advance the file-read and skill_view repeat-read dedup to a fresh generation after a boundary.
-    The mtime map is kept: the first read of each unchanged key returns full content compaction may have
-    omitted; later reads return stubs, and stub-hit counters restart at the same boundary (#84857).
-    The computer_use screenshot dedup is session-keyed and forgets its last frame for the same reason.
-    """
-    with contextlib.suppress(Exception):
-        from tools.builtin.files.tracking import reset_file_dedup
-        reset_file_dedup(task_id)
-    if session_id:
-        with contextlib.suppress(Exception):
-            from tools.computer_use.tool import reset_screenshot_dedup
-            reset_screenshot_dedup(session_id)
-    with contextlib.suppress(Exception):
-        from tools.skills_tool import reset_skill_view_dedup
-        reset_skill_view_dedup(task_id)
+def note_context_boundary(agent: Any, task_id: str) -> None:
+    """Forget repeated reads and loop evidence together when a rewrite survives (#146217)."""
+    _reset_read_dedup_caches(task_id, session_id=getattr(agent, "session_id", None) or "")
+    reset_after_context_boundary(agent)
 
 
 def _finish_compaction_boundary(
@@ -4097,7 +4088,7 @@ def compress_context(
         rewritten = commit.compacted_in_place or compressed is not messages
         lifecycle.history_kept = bool(rewritten or lifecycle.commit_status == "committed")
         if lifecycle.history_kept:
-            _reset_read_dedup_caches(task_id, session_id=agent.session_id or "")
+            note_context_boundary(agent, task_id)
             _record_committed_attempt_effect(agent, effect_messages_before, compressed, verbatim_tail, split_status)
         _emit_compression_attempt_telemetry(
             agent, started_at=attempt.started_at, commit_status=lifecycle.commit_status, split_status=split_status,

@@ -118,17 +118,36 @@ def test_micro_compaction_splice_rearms_read_dedup(served, splice, monkeypatch):
     assert _dedup_state() == ((False, False) if splice else (True, True))
 
 
-def test_native_checkpoint_rearms_read_dedup(served, monkeypatch):
+def test_rearming_reads_does_not_renew_a_successful_mutation():
+    from agent.tool_guardrails import ToolCallGuardrailController
+
+    guard = ToolCallGuardrailController()
+    args = {"task_id": "t1", "body": "approved"}
+    for i in range(guard.config.no_progress_block_after):
+        assert guard.before_call("kanban_comment", args).allows_execution
+        guard.after_call("kanban_comment", args, json.dumps({"ok": True, "comment_id": i}), failed=False)
+    guard.reset_after_context_boundary()
+    assert guard.before_call("kanban_comment", args).code == "repeated_successful_call_steer"
+
+
+@pytest.mark.parametrize("repeats", [0, 6])
+def test_native_checkpoint_rearms_read_dedup(served, monkeypatch, repeats):
     """The response carrying a server checkpoint re-views the skill: the next request starts at the
     checkpoint, so that re-view must deliver the body, not a stub for a result the wire dropped."""
     from run_agent import AIAgent
     monkeypatch.setattr("agent.model_metadata._fetch_codex_oauth_context_lengths_with_source", lambda _t, **_kw: ({}, False))
     agent = AIAgent(model="gpt-5.6", base_url="https://chatgpt.com/backend-api/codex", api_key="codex-token",
-                    quiet_mode=True, skip_context_files=True, skip_memory=True, max_iterations=4)
+                    quiet_mode=True, skip_context_files=True, skip_memory=True, max_iterations=10)
     agent.codex_responses_native_compaction = True
     agent.runtime_capabilities = {"native_compaction": True}
     usage = SimpleNamespace(input_tokens=9, output_tokens=1, total_tokens=10)
-    responses = [
+    # The previous skill body is still on the wire up to the checkpoint. Repeating its
+    # unchanged stub enough times also arms the controller's pre-dispatch refusal.
+    responses = [SimpleNamespace(output=[
+        SimpleNamespace(type="function_call", id=f"fc_{i}", call_id=f"call_{i}", name="skill_view",
+                        arguments=json.dumps({"name": "demo-skill"}))],
+        usage=usage, status="completed", model="gpt-5.6") for i in range(repeats)]
+    responses += [
         SimpleNamespace(output=[
             SimpleNamespace(type="compaction", encrypted_content="opaque-checkpoint"),
             SimpleNamespace(type="function_call", id="fc_view", call_id="call_view", name="skill_view",
@@ -142,5 +161,8 @@ def test_native_checkpoint_rearms_read_dedup(served, monkeypatch):
     result = _run(agent, served, monkeypatch)
 
     re_view = [m for m in result["messages"] if m.get("role") == "tool" and m.get("tool_call_id") == "call_view"]
+    if repeats:
+        blocked = next(m for m in result["messages"] if m.get("tool_call_id") == "call_5")
+        assert "idempotent_no_progress_steer" in blocked["content"]
     assert re_view and "Do the demo steps." in re_view[-1]["content"]
     assert _dedup_state()[1] is False  # the file read served before the checkpoint is off the wire too

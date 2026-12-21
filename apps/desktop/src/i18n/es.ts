@@ -1048,7 +1048,7 @@ export const esOverrides = {
         lockedDesc:
           'Detectado. El agente te pedirá desbloquearlo cuando necesite un inicio de sesión, o puedes desbloquearlo ahora.',
         unlockedDesc:
-          'Desbloqueado para esta sesión. Se bloquea automáticamente tras 30 minutos de inactividad o al cerrar Hermes.',
+          'Permanece desbloqueado hasta que selecciones Bloquear o Hermes deje de ejecutarse. Así, las tareas programadas y los chats conservan el acceso. Las sesiones interactivas de 1Password pueden caducar antes.',
         statusLocked: 'Bloqueado',
         statusNotDetected: 'No detectado',
         statusOff: 'Desactivado',
@@ -1347,6 +1347,7 @@ export const esOverrides = {
         autoTts: 'Leer respuestas en voz alta',
         voiceChatMode: 'Tipo de llamada',
         gptLive: {
+          model: 'Modelo de GPT-Live',
           voice: 'Voz de GPT-Live',
           instructions: 'Personalidad de GPT-Live'
         },
@@ -1551,8 +1552,10 @@ export const esOverrides = {
         conciseResponses: 'Pide unas pocas frases breves y fáciles de decir (sin tablas ni bloques de código) cuando la respuesta se va a leer en voz alta. Desactívalo para tratar el dictado como texto escrito.',
         autoTts: 'Lee automáticamente en voz alta las respuestas del asistente.',
         voiceChatMode:
-          'chained: voz a texto → Hermes → texto a voz con los proveedores de abajo. gpt-live: un modelo de voz full-duplex de OpenAI (gpt-live-1.1) escucha y habla, y pasa cada solicitud real a Hermes; el modelo que hayas seleccionado responde con todas las herramientas. Usa tu sesión de ChatGPT o una clave API de OpenAI (con la clave, la capa de voz cuesta 0,05 US$ por minuto); las cuentas de abajo eligen cuál. En Auto, gpt-live usa primero la sesión, luego la clave y por último tus créditos de Nous (cuenta de Nous con acceso de pago, se cobra por segundo), también cuando las otras no pueden atender la llamada.',
+          'chained: voz a texto → Hermes → texto a voz con los proveedores de abajo. gpt-live: un modelo de voz full-duplex de OpenAI escucha y habla, y pasa cada solicitud real a Hermes; el modelo que hayas seleccionado responde con todas las herramientas. Usa tu sesión de ChatGPT o una clave API de OpenAI (con la clave, la capa de voz cuesta 0,05 US$ por minuto); las cuentas de abajo eligen cuál. En Auto, gpt-live usa primero la sesión, luego la clave y por último tus créditos de Nous (cuenta de Nous con acceso de pago, se cobra por segundo), también cuando las otras no pueden atender la llamada.',
         gptLive: {
+          model:
+            'Modelo de voz en vivo de OpenAI. Déjalo vacío para usar gpt-live-1.2 con créditos de Nous y gpt-live-1.1 con una clave de API de OpenAI; un inicio de sesión de ChatGPT siempre usa su propio modelo. gpt-live-1 está obsoleto.',
           voice: 'Voz del modo GPT-Live. Se aceptan ID de voz personalizados.',
           instructions:
             'Frases adicionales para la personalidad de voz en vivo (tono, ritmo, idioma). Hermes mantiene su propio prompt de sistema.'
@@ -2034,6 +2037,7 @@ export const esOverrides = {
         'Hermes no está instalado en el host remoto. Instálalo allí (curl -fsSL https://hermes-agent.nousresearch.com/install.sh | sh) o indica la ruta de Hermes.',
       sshErrPlatform:
         'Plataforma remota no compatible. El modo SSH de Hermes Desktop admite hosts remotos Linux, macOS y Windows.',
+      sshRetryPaused: (seconds: number) => `Reintento en pausa durante ${seconds} s.`,
       sshErrTimeout: 'La conexión SSH agotó el tiempo de espera. Es posible que el host no responda o esté en reposo.',
       sshErrUpdateRequired: 'Actualiza Hermes en el host remoto antes de conectarte con Desktop SSH.',
       sshErrInteractiveAuth:
@@ -4319,6 +4323,15 @@ export const esOverrides = {
     queueResume: 'Reanudar',
     queueResumeTip: 'La cola se pausó al detener; reanuda el envío de los turnos en cola',
     queueLostNote: 'Turno perdido durante el reinicio',
+    workerChecking: 'Comprobando la ejecución anterior',
+    workerPaused: 'Chat en pausa. Es posible que la ejecución anterior siga en curso.',
+    workerStillPaused: 'Sigue en pausa. Es posible que la ejecución anterior siga en curso.',
+    workerCheckAgain: 'Volver a comprobar',
+    workerInspect: 'Ver progreso',
+    workerLeavePaused: 'Mantener en pausa',
+    workerCheckFailed: 'No se pudo comprobar la ejecución anterior. Este chat sigue en pausa.',
+    workerNoProgress: 'Aún no hay progreso guardado.',
+    workerReadFailed: 'No se pudo leer el progreso guardado.',
     restoreImageDraft: 'Restaurar borrador con imagen',
     queueCancelFailed: 'No se pudo quitar el turno en cola',
     queueLostDiscard: 'Descartar',
@@ -4398,6 +4411,9 @@ export const esOverrides = {
       goalDoneTurns: (turns: number) => `${turns} ${turns === 1 ? 'turno' : 'turnos'}`,
       goalTurn: (turn: number) => `Turno ${turn}`,
       goalActions: 'Acciones del objetivo',
+      copyGoal: 'Copiar objetivo',
+      editGoal: 'Editar objetivo',
+      stopGoal: 'Detener objetivo',
       viewDetails: 'Ver detalles',
       addCriterion: 'Añadir criterio',
       addCriterionDialogTitle: 'Añadir criterio',
@@ -5283,6 +5299,7 @@ export const esOverrides = {
     zoneMenuLabel: title => `Opciones de zona para ${title}`,
     lastTabKeptTitle: 'La última pestaña permanece',
     resizePanes: 'Cambiar tamaño de los paneles',
+    closePane: 'Cerrar panel y conservar pestañas',
     lastTabKeptBody:
       'Esta zona necesita al menos una pestaña visible. Muestra otra pestaña primero, o colapsa toda la barra lateral.',
     toggleStripTab: title => `Alternar pestaña ${title}`,
@@ -5972,6 +5989,10 @@ export const esOverrides = {
       'Ningún backend conectado reclama todavía este chat antiguo, así que se abrió como transcripción de solo lectura. Su historial está intacto; el envío está desactivado hasta que un backend lo reclame.',
     readOnlyTranscriptSendBlocked:
       'Este chat está abierto como transcripción de solo lectura: el envío está desactivado.',
+    machineUnreachable: machine =>
+      machine ? `No se puede conectar con ${machine}` : 'No se puede conectar con la máquina',
+    chatUpdatesPaused: 'Actualizaciones y envío en pausa',
+    sessionReconnectFailed: 'No se pudo reconectar esta sesión',
     resumeStrandedTitle: 'No se pudo cargar esta sesión',
     resumeStrandedBody:
       'No se pudo conectar con esta sesión y se agotaron los reintentos automáticos. Comprueba que el gateway esté en ejecución y vuelve a intentarlo.',

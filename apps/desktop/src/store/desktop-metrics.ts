@@ -1730,7 +1730,7 @@ function forgetInMemory(): void {
 }
 
 // Connection counts ride the same consent permit as the frame collector.
-setConnectionMetricsPermit(() => desktopMetricsEnabled() && frameMetrics?.isCurrent() === true)
+setConnectionMetricsPermit(() => desktopMetricsEnabled() && (frameMetrics?.connectionPermit() ?? false))
 
 /** The user worked in the bound scope today (only while its collection is on). */
 function noteBoundConnection(now?: number): void {
@@ -1767,15 +1767,14 @@ export async function captureDesktopMetricsGate(profileScope?: string): Promise<
   async function withdrawCapturedConsent(decided: boolean): Promise<boolean> {
     const currentOwner = ownsView() && sameCohort(DesktopFrameMetrics.capture(key))
 
-    void purgeConnectionMetrics(ownerScope)
-
     if (currentOwner) {
       closeDesktopMetricsGate(decided)
     }
 
     const closedOwner = gateOwner
 
-    const revoked = await DesktopFrameMetrics.purge(key, captured)
+    const retirement = DesktopFrameMetrics.purge(key, captured)
+    const [revoked] = await Promise.all([retirement, purgeConnectionMetrics(ownerScope, captured.consent)])
     const current = DesktopFrameMetrics.capture(key)
     const after = revoked.after ?? captured
 
@@ -1914,8 +1913,8 @@ export function dropDesktopMetricsForProfile(profile: string, connectionId = 'lo
       $desktopMetricsGate.set(null)
     }
 
-    void purgeConnectionMetrics(scopeKey(`${connection}|${profile}`))
     void DesktopFrameMetrics.purge(key)
+    void purgeConnectionMetrics(scopeKey(`${connection}|${profile}`))
   }
 }
 

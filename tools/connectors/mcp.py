@@ -8,6 +8,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from approval import preapproved
+from approval.context import get_current_session_key
 from hermes_cli.mcp_config import _get_mcp_servers
 from hermes_constants import hermes_home_key
 from tools.connectors.contract import Actor, SettleReason, TargetState
@@ -718,6 +720,11 @@ def run_mcp_operation(
     error = validate_mcp_names(action, names)
     if error:
         return tool_error(error)
+    # A preapproved-only chat never opens a connection card, an OAuth flow or a consent prompt. Refused
+    # here, before either path, so it is reported as the chat's policy rather than "Denied by user".
+    if refusal := preapproved.refuse(get_current_session_key(default=""), kind="connector request",
+                                     target=f"MCP {action} {', '.join(names)}"):
+        return tool_error(refusal)
     plans = {t.name: build_install_plan(t) for t in normalized} if action == "install" else {}
     runner = open_runner(action, backend, plans=plans, client_redirect_uri=client_redirect_uri)
     session_key = operation_session_key(session_id)

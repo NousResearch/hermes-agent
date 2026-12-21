@@ -7,7 +7,7 @@
 # Schema version of this file. The installers copy it to seed config.yaml, and
 # `hermes update` uses it to know which one-time migrations the file already
 # has. Hermes manages it: do not copy it into another config.
-_config_version: 59
+_config_version: 61
 
 # =============================================================================
 # Database Configuration
@@ -613,7 +613,8 @@ terminal:
 # LSP Diagnostics (post-write lint for write_file / patch)
 # =============================================================================
 # lsp:
-#   enabled: true
+#   enabled: false
+#   install_strategy: manual
 #   # Language servers only load code a project ships (its .venv interpreter,
 #   # node_modules TypeScript, svelte.config.js, cargo/Gradle/mix build files)
 #   # in the git worktree of the directory you launched Hermes in or opened
@@ -1278,6 +1279,8 @@ agent:
   #                                         # compress_context (0 = disable)
   #   context_total_ceiling_seconds: 600    # absolute cap on the pre-commit
   #                                         # wait even while tokens stream
+  #   context_hard_ceiling_seconds: 0       # opt-in limit prompt reading can't
+  #                                         # extend (0 = off)
 
   # Graceful drain timeout for gateway stop/restart (seconds).
   # Default 0 = no drain: a restart interrupts in-flight agents immediately,
@@ -2278,6 +2281,14 @@ display:
 #     - command: "~/.hermes/agent-hooks/inject-cwd-context.sh"
 #   subagent_stop:
 #     - command: "~/.hermes/agent-hooks/log-orchestration.sh"
+#   post_llm_call:
+#     # async_rewake: run in the background; exit 2 wakes the idle session
+#     # with the hook's stderr (default timeout 3600, capped at 86400). After
+#     # max_consecutive_wakes (default 20) wakes with no message from you, the
+#     # model summarizes and asks you to confirm before the hook runs again.
+#     - command: "~/.hermes/agent-hooks/wait-for-inbox.sh"
+#       async_rewake: true
+#       timeout: 43200
 #
 # hooks_auto_accept: false
 

@@ -490,7 +490,8 @@ own. To turn it off, run `hermes plugins auto-update off` (or use the
 `hermes plugins update`. A value you set explicitly is kept. The next chat
 you open, in any app, starts with a one-time notice naming each plugin that
 was updated (old → new commit), and each one that needs your review with the
-command to run. Both routes
+command to run. In Desktop, expand **Details** to see why the update paused and copy the command,
+or choose **Open the Plugins tab** to view that agent’s plugins. Neither action installs the update. Both routes
 use the update security scan, and an unattended update never accepts a widened
 catalog pin or Git update (new tools, hooks, capabilities), new capabilities or a caution scan verdict on a Git update: those
 wait for you to run the update yourself. (A catalog re-pin accepts a caution

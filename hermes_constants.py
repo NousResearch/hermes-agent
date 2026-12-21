@@ -6,12 +6,13 @@ Import-safe, stdlib-only — importable from anywhere without circular-import ri
 import contextlib
 import contextvars
 import errno
+import itertools
 import os
 import re
 import shutil
 import stat
 import sys
-from collections.abc import Callable, Mapping, MutableMapping
+from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from pathlib import Path
 from typing import Any
 
@@ -340,11 +341,14 @@ def get_routing_process_hermes_home() -> Path:
     return _expand_hermes_home(pinned) if pinned else get_process_hermes_home()
 
 
+# The emergency disk reserve at the Hermes root (``storage_space``): random bytes, not profile data.
+DISK_RESERVE_NAME = ".disk_reserve"
+
 # Hermes-managed runtime downloads at the root of a home (GGUF models, llama.cpp runtimes,
-# managed Node): re-downloadable on demand and routinely tens to hundreds of GB. Shared by
-# ``hermes backup`` (excludes them) and ``profile create --clone-all`` (skips them from the
-# default profile) so the two lists cannot drift apart.
-LOCAL_RUNTIME_ROOT_DIRS: frozenset[str] = frozenset({"models", "runtimes", "node"})
+# managed Node): re-downloadable on demand and routinely tens to hundreds of GB, plus the disk
+# reserve. Shared by ``hermes backup`` (excludes them) and ``profile create --clone-all`` (skips
+# them from the default profile) so the two lists cannot drift apart.
+LOCAL_RUNTIME_ROOT_DIRS: frozenset[str] = frozenset({"models", "runtimes", "node", DISK_RESERVE_NAME})
 
 # Where connector tool results save the files they return, under each profile's home.
 CONNECTOR_DOWNLOADS_SUBDIR = Path("downloads", "connectors")
@@ -385,9 +389,10 @@ def _is_hermes_profiles_root(profiles_dir: Path) -> bool:
     if root.name == ".hermes":
         return True
     try:
-        if (profiles_dir / _DELETED_PROFILES_DIR).is_dir() or any(
-            (root / marker).exists() for marker in _HERMES_HOME_MARKERS
-        ):
+        # Markers first: a real root carries config.yaml, so the usual answer costs one stat.
+        if any((root / marker).exists() for marker in _HERMES_HOME_MARKERS) or (
+            profiles_dir / _DELETED_PROFILES_DIR
+        ).is_dir():
             return True
     except OSError:
         pass
@@ -406,13 +411,26 @@ def named_profile_home(path: str | Path) -> Path | None:
     current = path if isinstance(path, Path) else Path(path)  # the caller's own: mkdir reads its parts next
     if os.pardir in current.parts and "\0" not in str(current):  # x/../w is w: the walk reads parents as text
         current = Path(_apply_pardir(str(current)))
-    for candidate in (current, *current.parents):
+    for candidate in itertools.chain((current,), current.parents):  # lazily: the first one usually answers
         if (candidate.parent.name == "profiles" and not candidate.name.startswith(".")
                 and _is_hermes_profiles_root(candidate.parent)):
             return candidate
         if candidate.name == ".hermes":  # default home: a coincidental profiles/ ancestor is not a root
             return None
     return None
+
+
+def _given_then_resolved(path: Path) -> Iterator[Path]:
+    yield path
+    yield path.resolve(strict=False)
+
+
+def _may_be_one_dir(left: Path, right: Path) -> bool:
+    """False only when both paths exist and lead to different directories now (two stats)."""
+    try:
+        return os.path.samestat(os.stat(left), os.stat(right))
+    except (OSError, ValueError):
+        return True
 
 
 def profile_name_for_home(path: str | Path | None) -> str | None:
@@ -428,8 +446,12 @@ def profile_name_for_home(path: str | Path | None) -> str | None:
         if os.pardir in current.parts:  # x/../w is w, never x: the walk below reads parents lexically
             current = Path(_apply_pardir(str(current)))
         default_root = get_default_hermes_root()
-        for candidate in (current, current.resolve(strict=False)):
-            if candidate == default_root or candidate == default_root.resolve(strict=False):
+        # The resolved spelling is only needed when the given one names nothing, and the root's
+        # only when both lead to one directory: each resolve is an lstat per path component.
+        for candidate in _given_then_resolved(current):
+            if candidate == default_root or (
+                    _may_be_one_dir(candidate, default_root)
+                    and candidate == default_root.resolve(strict=False)):
                 return "default"
             named = named_profile_home(candidate)
             if named is not None:
@@ -462,7 +484,9 @@ def named_profile_is_deleted(profile_home: str | Path) -> bool:
 # listed, served, ticked, or seeded with the default install's credentials.
 _PROFILE_IDENTITY_MARKERS = ("config.yaml", ".env", "SOUL.md", "profile.yaml", "auth.json", "state.db")
 # Canonical named-profile id grammar; every profile-directory gate imports this one object.
-PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+# ``\Z``, not ``$``: ``$`` also matches before a trailing newline, and the id reaches shell
+# command lines (the dashboard's open-terminal) and wrapper/unit names.
+PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
 
 
 def named_profile_has_identity(profile_home: str | Path) -> bool:
@@ -1117,7 +1141,7 @@ _IGNORED_MANAGED_VALUES = frozenset({"brew", "homebrew"})
 _MANAGED_FALSE_VALUES = frozenset({"false", "0", "no", "off"})
 
 
-def get_managed_system(home: str | Path | None = None) -> str | None:
+def get_managed_system(home: str | Path | None = None, *, use_process_env: bool = True) -> str | None:
     """Return the package manager owning this install, if any.
     Signals: HERMES_MANAGED env var (systemd service) or a ``.managed`` marker file in
     HERMES_HOME (NixOS activation script — interactive shells don't see the service env).
@@ -1125,8 +1149,9 @@ def get_managed_system(home: str | Path | None = None) -> str | None:
 
     ``home`` names the home whose marker file is read, for callers that already resolved it
     (:func:`get_scratch_dir` at boot, before ``--profile`` re-homes the process).
-    Defaults to the effective home."""
-    marker = os.getenv("HERMES_MANAGED", "").strip().lower() or None
+    Defaults to the effective home. Pass ``use_process_env=False`` for another
+    profile's file policy: only that home's marker describes its manager."""
+    marker = (os.getenv("HERMES_MANAGED", "").strip().lower() or None) if use_process_env else None
     managed_marker = (Path(home) if home is not None else get_hermes_home()) / ".managed"
     if marker is None and managed_marker.exists():
         try:
@@ -1405,7 +1430,7 @@ def export_scratch_tmp_env() -> bool:
     return changed
 
 
-VALID_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+VALID_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 
 
 def parse_reasoning_effort(effort) -> dict | None:

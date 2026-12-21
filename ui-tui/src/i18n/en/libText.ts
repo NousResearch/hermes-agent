@@ -6,10 +6,7 @@ import { gatewayTextEn } from '@hermes/shared/gateway-text'
 
 export const libTextEn = {
   libText: {
-    // @hermes/shared/gateway-client (given Ink's `t`) — transport-drop reasons that reject in-flight RPCs and
-    // therefore surface in the transcript. `gateway not connected` /
-    // `gateway not running` are deliberately NOT here: app/userMessages.ts
-    // parses them (NOT_CONNECTED_RE) and rewrites them into plain words.
+    // @hermes/shared/gateway-client (given Ink's `t`) — transport-drop reasons that reject in-flight RPCs.
     gateway: {
       ...gatewayTextEn.libText.gateway,
       /** {0} = child process error message */
@@ -142,7 +139,11 @@ export const libTextEn = {
     // domain/attachments.ts — the composer token an attached image renders as.
     attachments: {
       /** {0} = 1-based image index; must stay inside `[[ … ]]` (PASTE_SNIPPET_RE) */
-      imageToken: (index: string) => `[[ Image ${index} ]]`
+      imageToken: (index: string) => `[[ Image ${index} ]]`,
+      /** {0} = the audio file's name; must stay inside `[[ … ]]` (PASTE_SNIPPET_RE) */
+      audioToken: (name: string) => `[[ Audio: ${name} ]]`,
+      /** {0} = the video's file name; must stay inside `[[ … ]]` (PASTE_SNIPPET_RE) */
+      videoToken: (name: string) => `[[ Video: ${name} ]]`
     },
 
     // hooks/useCompletion.ts — the placeholder row when the completer RPC fails.

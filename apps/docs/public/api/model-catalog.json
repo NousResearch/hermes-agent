@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-11T07:43:36Z",
+  "updated_at": "2026-12-18T18:03:27Z",
   "metadata": {
     "source": "hermes-agent repo",
     "docs": "https://hermes-agent.nousresearch.com/docs/reference/model-catalog"
@@ -26,6 +26,10 @@
         },
         {
           "id": "anthropic/claude-haiku-5.5",
+          "description": ""
+        },
+        {
+          "id": "openai/gpt-6.3-astra",
           "description": ""
         },
         {
@@ -73,6 +77,10 @@
           "description": ""
         },
         {
+          "id": "google/gemini-helium",
+          "description": ""
+        },
+        {
           "id": "google/gemini-4-hydrogen",
           "description": ""
         },
@@ -103,6 +111,10 @@
         {
           "id": "deepseek/deepseek-v4.1-flash",
           "description": ""
+        },
+        {
+          "id": "deepseek/deepseek-v4.1-flash-1214",
+          "description": "dated snapshot of v4.1-flash"
         },
         {
           "id": "deepseek/deepseek-v4.1-flash-1017",
@@ -214,6 +226,9 @@
           "id": "anthropic/claude-haiku-5.5"
         },
         {
+          "id": "openai/gpt-6.3-astra"
+        },
+        {
           "id": "openai/gpt-6.2-astra"
         },
         {
@@ -247,6 +262,9 @@
           "id": "google/gemini-4-neon"
         },
         {
+          "id": "google/gemini-helium"
+        },
+        {
           "id": "google/gemini-4-hydrogen"
         },
         {
@@ -269,6 +287,9 @@
         },
         {
           "id": "deepseek/deepseek-v4.1-flash"
+        },
+        {
+          "id": "deepseek/deepseek-v4.1-flash-1214"
         },
         {
           "id": "deepseek/deepseek-v4.1-flash-1017"

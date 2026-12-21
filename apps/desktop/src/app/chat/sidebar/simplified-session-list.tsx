@@ -5,6 +5,7 @@ import {
   Fragment,
   type HTMLAttributes,
   type KeyboardEvent,
+  memo,
   type MouseEvent,
   type PointerEvent,
   useCallback,
@@ -44,7 +45,7 @@ import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
-import { $activeSessionId, $freshDraftReady, $messages, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
+import { $activeSessionId, $freshDraftReady, $messages, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
 import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
 import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
@@ -52,6 +53,7 @@ import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
+import { $unreadWriteGuard, guardedUnread } from '@/store/session-unread-remote'
 import { recordMessagingSourceTooltipShown } from '@/store/sidebar-messaging'
 
 import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../session-drag'
@@ -87,6 +89,7 @@ import { PortalTypeLabel } from './portal/portal-type-label'
 import { deleteProvisionalChat, NEW_SESSION_DRAFT_ID } from './provisional-chats'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
+import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
 import { sessionRowKey } from './simplified-session-identity'
 import { WINDOW_ROWS_AT, WindowedRows } from './windowed-rows'
@@ -183,11 +186,15 @@ function SessionFoldBar({
   onCollapse: () => void
 }) {
   const { t } = useI18n()
+  // An expanded list whose older chats are still behind the fold pages and steps together:
+  // Load more must not wait for Show more to reveal every loaded chat first (HADESK-837).
+  const paged = fold.isExpanded && fold.hiddenCount > 0 && cap.loadMore
 
   return (
     <div
       className="portal-session-more-row"
       data-expanded={fold.isExpanded ? 'true' : undefined}
+      data-paged={paged ? 'true' : undefined}
       data-slot="portal-session-more-row"
     >
       {fold.hiddenCount > 0 ? (
@@ -196,7 +203,9 @@ function SessionFoldBar({
           className="portal-session-more"
           onClick={cap.onShowMore ?? cap.onToggle}
         >
-          {t.simplifiedAgents.showMoreChats}
+          {/* A floor when the backend still holds older chats: the count says how many the list
+              already folds, not how many exist, and the plus keeps that honest. */}
+          {`${t.simplifiedAgents.showMoreChats} (${fold.hiddenCount}${cap.loadMore ? '+' : ''})`}
         </RowButton>
       ) : (
         cap.loadMore && (
@@ -210,6 +219,17 @@ function SessionFoldBar({
             {cap.loadMore.loading ? t.sidebar.loading : t.sidebar.loadMore}
           </RowButton>
         )
+      )}
+      {fold.isExpanded && fold.hiddenCount > 0 && cap.loadMore && (
+        <RowButton
+          aria-busy={cap.loadMore.loading || undefined}
+          className="portal-session-more portal-session-load"
+          data-load-more=""
+          disabled={cap.loadMore.loading}
+          onClick={cap.loadMore.onLoad}
+        >
+          {cap.loadMore.loading ? t.sidebar.loading : t.sidebar.loadMore}
+        </RowButton>
       )}
       {fold.collapsible && (
         <RowButton
@@ -234,11 +254,16 @@ interface SimplifiedSessionListProps {
   branchTags?: PortalWorktreeTags
   cap?: SessionListCap
   searching?: boolean
+  /** Outside the Archived view, an archived chat a search found is tagged and stepped back
+   *  (HADESK-792). The Archived view leaves it unset: every row there is archived. */
+  markArchived?: boolean
   /** Full non-archived session list used to recover parent context when only a branch matches search. */
   contextSessions?: readonly SessionInfo[]
   showAgent?: boolean
   /** With `showAgent`: a row's profile label with its machine, when the agents span several. */
   agentLabel?: (row: SessionInfo) => null | string
+  /** With `showAgent`: false leaves only the age, giving the title the rest of the row. */
+  agentDetails?: boolean
   sessions: SessionInfo[]
   activeSessionId: string | null
   pinnedIds: ReadonlySet<string>
@@ -267,16 +292,47 @@ const PIN_METRIC = {
   agent: 'ia.pin.agent_request'
 } as const
 
-/** Resolve a row press without re-deriving any of it inside the row component:
- *  provisional drafts only front their own tab; every stored chat keeps the
- *  modifier semantics (new tab / new window) and owner gate it always had. */
+function storedRowPinActions(
+  pending: boolean | undefined,
+  toggle: (via: 'click' | 'menu') => void
+): { click?: () => void; menu?: () => void } {
+  return pending ? {} : { click: () => toggle('click'), menu: () => toggle('menu') }
+}
+
+function storedRowClickMutations(
+  ambiguous: boolean,
+  onArchive: () => void,
+  onPin: (() => void) | undefined
+): { onArchive?: () => void; onPin?: () => void } {
+  return ambiguous ? {} : { onArchive, onPin }
+}
+
+/** Provisional drafts only front their own tab; stored chats keep the classic shortcuts. */
 function activateSessionRow(input: {
   event: MouseEvent<HTMLElement>
   navigate: OpenSessionNavigate
+  onArchive?: () => void
+  onPin?: () => void
   onResumeSession: (id: string, row?: SessionInfo) => void
   row: SessionInfo
   surface: ListSurface
 }): void {
+  // The window intent already falls back to a tab without a standalone window bridge.
+  const action = input.row.provisional ? 'resume' : resolveSessionRowClick(input.event, { canOpenWindow: true })
+
+  if (action === 'pin' || action === 'archive') {
+    input.event.preventDefault()
+    input.event.stopPropagation()
+
+    if (action === 'pin') {
+      input.onPin?.()
+    } else {
+      input.onArchive?.()
+    }
+
+    return
+  }
+
   recordIaAction(OPEN_METRIC[input.surface])
 
   if (input.surface === 'search') {
@@ -289,8 +345,8 @@ function activateSessionRow(input: {
     return
   }
 
-  if (input.event.metaKey || input.event.ctrlKey) {
-    openSession(input.row.id, input.navigate, input.event.shiftKey ? 'window' : 'tab', {
+  if (action === 'newTab' || action === 'newWindow') {
+    openSession(input.row.id, input.navigate, action === 'newWindow' ? 'window' : 'tab', {
       workspaceMode: 'sessions',
       ownerRoute: sessionOwnerRouteFromRow(input.row)
     })
@@ -371,6 +427,31 @@ function sessionRowAccessibleName(
     .join(', ')
 }
 
+/** An archived chat a search found outside the Archived view (HADESK-792): its spoken and
+ *  visible "Archived", and the row attribute that steps its title back. */
+function archivedRowMark(row: SessionInfo, mark: boolean | undefined, t: Translations) {
+  const label = mark && row.archived ? t.sidebar.filter.archived : undefined
+
+  return {
+    attr: label ? ('true' as const) : undefined,
+    label,
+    spoken: (name: string) => (label ? `${name}, ${label}` : name)
+  }
+}
+
+/** Visual twin of the accessible name's "Archived", worn like the worktree branch chip. */
+function ArchivedRowTag({ label }: { label?: string }) {
+  if (!label) {
+    return null
+  }
+
+  return (
+    <span aria-hidden="true" className="portal-session-branch" data-slot="session-archived-tag">
+      {label}
+    </span>
+  )
+}
+
 /** The faint corner arrow before a nested branch's title (HADESK-585). Decorative: the row's
  *  accessible name already says "branch of <parent>", and a non-branch row renders nothing. */
 function BranchArrow({ branchParent }: { branchParent?: SessionInfo | null }) {
@@ -404,6 +485,7 @@ interface SessionRowTrailingMetaProps {
   row: SessionInfo
   showAgent?: boolean
   agentLabel?: (row: SessionInfo) => null | string
+  agentDetails?: boolean
 }
 
 function SessionSourceBadge({ source }: { source: string }) {
@@ -435,6 +517,7 @@ function SessionSourceBadge({ source }: { source: string }) {
 
 function SessionRowTrailingMeta({
   activeSubagents,
+  agentDetails = true,
   agentLabel,
   dotState,
   mode,
@@ -448,7 +531,8 @@ function SessionRowTrailingMeta({
   const { absolute, age, iso } = formatRowAge(row, now, t)
   const live = hasLiveTurn(dotState)
   const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
-  const profile = showAgent && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
+  const profile =
+    showAgent && agentDetails && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
   const messagingSource = messagingSessionSource(row.source)
   const label = (
     <PortalTypeLabel
@@ -497,14 +581,21 @@ interface SessionRowProps extends Omit<
   now: number
   /** Drag bindings and the keyboard move, when the list can be reordered. */
   sortable?: ReturnType<typeof useSortableBindings>
-  onMove?: (step: -1 | 1) => void
+  onMove?: (row: SessionInfo, step: -1 | 1) => void
   /** Set when rendered as an indented branch row beneath its parent chat. */
   branchParent?: SessionInfo | null
+  /** How deep a branch row sits: 1 under the top-level chat, 2 under one of its branches, … */
+  branchDepth?: number
   /** True when this parent row was pulled in solely as context for a search-matched branch. */
   searchContextParent?: boolean
 }
 
 const MOVE_STEP: Record<string, -1 | 1> = { ArrowUp: -1, ArrowDown: 1 }
+
+/** Deeper branches stop indenting here so their titles stay readable (portal-sidebar.css). */
+const MAX_BRANCH_INDENT_DEPTH = 4
+
+const branchDepthAttr = (depth?: number) => (depth ? Math.min(depth, MAX_BRANCH_INDENT_DEPTH) : undefined)
 
 /** Room a chat's … menu needs beside its button: English's ~224px menu, longer locales' labels,
  *  the 6px offset and the viewport's edge, as the machine row's dropdown budgets it. */
@@ -545,9 +636,9 @@ function useRowMenuPlacement() {
 }
 
 /** A row of a list the user can arrange: dragged by the row itself, or moved with Alt+Up/Down. */
-function SortableSessionRow(props: SessionRowProps) {
+const SortableSessionRow = memo(function SortableSessionRow(props: SessionRowProps) {
   return <SessionRow {...props} sortable={useSortableBindings(sessionRowKey(props.row))} />
-}
+})
 
 /**
  * Esc, for a row that is the handle of two drags at once (HADESK-167).
@@ -599,6 +690,7 @@ function StoredSessionRow({
   sortable,
   onMove,
   branchParent,
+  branchDepth,
   searchContextParent,
   ...props
 }: SessionRowProps) {
@@ -612,7 +704,9 @@ function StoredSessionRow({
   const title = branchParent
     ? branchDisplayTitle(liveBranchMessage ? { ...row, first_branch_message: liveBranchMessage } : row, branchParent)
     : sessionTitle(row)
-  const dotState = useStoreSelector($sessionDotStateById, states => states[row.id] ?? 'idle')
+  // Search and project rows may not be in the loaded slices that feed the global dots.
+  const unread = useStoreSelector($unreadWriteGuard, guard => guardedUnread(row, guard.get(row.id)))
+  const dotState = useStoreSelector($sessionDotStateById, states => states[row.id] ?? (unread ? 'unread' : 'idle'))
   const activeSubagents = useStoreSelector($sessionSubagentSummaryById, map => map[row.id]?.activeCount ?? 0)
   const mode = useStore($interfaceMode)
   const popoverOpenHere = useStoreSelector($subagentPopoverTarget, target => target?.sessionId === row.id)
@@ -624,7 +718,9 @@ function StoredSessionRow({
     rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
   const branchTag = props.branchTags?.get(row.id)
   const [branchTipOpen, setBranchTipOpen] = useState(false)
-  const rowAccessibleName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
+  const archived = archivedRowMark(row, props.markArchived, t)
+  const spokenName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
+  const rowAccessibleName = archived.spoken(spokenName)
 
   // The row element can be replaced while this row stays mounted (a twin drops its context-menu
   // wrapper), so the release follows the element, not the component.
@@ -650,27 +746,27 @@ function StoredSessionRow({
   const carryable = !ambiguous && Boolean(row.id)
   const menu = useRowMenuPlacement()
 
+  const pin = storedRowPinActions(props.pinPending?.(row), via => {
+    recordIaAction(PIN_METRIC[surface], via)
+    props.onUpdate(row, 'pinned', !pinned)
+  })
+
   const actions = {
     archived: Boolean(row.archived),
     onArchive: () => props.onArchiveSession(row.id, row),
     onBranch: () => props.onBranchSession(row.id, row.profile, row),
     onDelete: () => props.onDeleteSession(row.id, row),
-    onPin: props.pinPending?.(row)
-      ? undefined
-      : () => {
-          recordIaAction(PIN_METRIC[surface], 'menu')
-          props.onUpdate(row, 'pinned', !pinned)
-        },
-    onToggleUnread: () => props.onUpdate(row, 'unread', row.unread !== true),
+    onPin: pin.menu,
+    onToggleUnread: () => props.onUpdate(row, 'unread', !unread),
     ownerRoute: sessionOwnerRouteFromRow(row),
     pinned,
     profile: row.profile,
     sessionId: row.id,
     title,
-    unread: row.unread === true
+    unread
   }
 
-  // The row is the click target (a modified click opens a tab or window), its title the one
+  // The row is the click target for the classic sidebar shortcuts, its title the one
   // focusable button, as in the classic sidebar: plugin decorations (`sessionRow.*`) sit in the row
   // beside that button, never inside it, so an interactive one stays a control of its own.
   // Both wear aria-current: the row for the selection rule, the button so Tab announces the page.
@@ -689,9 +785,17 @@ function StoredSessionRow({
     <div
       aria-current={selected ? 'page' : undefined}
       className="portal-session-row"
+      data-archived={archived.attr}
       data-working={liveTurn ? 'true' : undefined}
       onClick={event =>
-        activateSessionRow({ event, navigate, onResumeSession: props.onResumeSession, row, surface })
+        activateSessionRow({
+          event,
+          navigate,
+          ...storedRowClickMutations(ambiguous, actions.onArchive, pin.click),
+          onResumeSession: props.onResumeSession,
+          row,
+          surface
+        })
       }
       // Alt+Up/Down moves the row a place, the keyboard's way to the order a drag makes.
       onKeyDown={
@@ -702,7 +806,7 @@ function StoredSessionRow({
           if (step && event.altKey) {
             event.preventDefault()
             event.stopPropagation()
-            onMove(step)
+            onMove(row, step)
           }
         })
       }
@@ -795,11 +899,13 @@ function StoredSessionRow({
           </span>
         </Tip>
       )}
+      <ArchivedRowTag label={archived.label} />
       <span className="contents" data-slot="session-row-trailing">
         <SessionRowSlot area={SESSION_ROW_AREAS.trailing} sessionId={sessionPinId(row)} />
       </span>
       <SessionRowTrailingMeta
         activeSubagents={activeSubagents}
+        agentDetails={props.agentDetails}
         agentLabel={props.agentLabel}
         dotState={dotState}
         mode={mode}
@@ -816,6 +922,7 @@ function StoredSessionRow({
     <div
       className="portal-session-item"
       data-actions={ambiguous ? undefined : ''}
+      data-branch-depth={branchDepthAttr(branchDepth)}
       data-branch-row={branchParent ? 'true' : undefined}
       data-dragging={sortable?.dragging || undefined}
       data-search-context-parent={searchContextParent ? 'true' : undefined}
@@ -936,8 +1043,9 @@ function ProvisionalSessionRow({
 }
 
 /** Every list row: an ordinary stored chat gets the full row, while a draft's
- *  provisional row stays a light, history-free placeholder. */
-function SessionRow(props: SessionRowProps) {
+ *  provisional row stays a light, history-free placeholder. Memoised: a row reads its own live
+ *  status, so a list re-rendering for one chat leaves the others alone. */
+const SessionRow = memo(function SessionRow(props: SessionRowProps) {
   return props.row.provisional ? (
     <ProvisionalSessionRow
       onDeleteSession={props.onDeleteSession}
@@ -948,28 +1056,61 @@ function SessionRow(props: SessionRowProps) {
   ) : (
     <StoredSessionRow {...props} />
   )
-}
+})
 
-function useFocusedOwner(activeSessionId: string | null) {
-  const activeScope = useStore($apiRequestScope)
-  const activeProfile = useStore($activeGatewayProfile)
-  const focusedIsTile = useStore($focusedSessionIsTile)
-  const tiles = useStore($sessionTiles)
-  const activeRuntime = useStore($activeSessionId)
-  const focusedTile = focusedIsTile ? tiles.find(tile => tile.storedSessionId === activeSessionId) : undefined
+/** Who owns the focused chat: the profile and connection a row must match to read as selected. */
+function focusedOwner(activeSessionId: string | null) {
+  const scopeConnection = $apiRequestScope.get().connectionId
+  const focusedIsTile = $focusedSessionIsTile.get()
+  const focusedTile = focusedIsTile
+    ? $sessionTiles.get().find(tile => tile.storedSessionId === activeSessionId)
+    : undefined
 
   const owner =
     focusedTile?.ownerRoute ??
-    runtimeSessionOwner(focusedIsTile ? focusedTile?.runtimeId : activeRuntime) ??
+    runtimeSessionOwner(focusedIsTile ? focusedTile?.runtimeId : $activeSessionId.get()) ??
     knownSessionOwner(ownerLookupSessionRows(), activeSessionId)
 
-  const profile = (typeof owner === 'string' ? owner : owner?.profile) || activeProfile
-  const connection = owner && typeof owner === 'object' ? owner.connectionId : activeScope.connectionId
+  const profile = (typeof owner === 'string' ? owner : owner?.profile) || $activeGatewayProfile.get()
+  const connection = owner && typeof owner === 'object' ? owner.connectionId : scopeConnection
+
+  return { connection, profile, scopeConnection }
+}
+
+const UNSET = '\u0001'
+const NULL = '\u0002'
+const encodeOwnerPart = (value: null | string | undefined) =>
+  value === undefined ? UNSET : value === null ? NULL : value
+const decodeOwnerPart = (part: string) => (part === UNSET ? undefined : part === NULL ? null : part)
+
+/** Stands for "a chat outside this list is focused": no row's id, and not the draft's null. */
+export const FOCUSED_ELSEWHERE = '\u0000focused-elsewhere'
+
+function useFocusedOwner(activeSessionId: string | null) {
+  // Read as one key: these stores move on every chat switch, but a list re-renders only when the
+  // owner its rows are matched against does.
+  const ownerKey = useStoresSelector(
+    [$apiRequestScope, $activeGatewayProfile, $focusedSessionIsTile, $sessionTiles, $activeSessionId],
+    () => {
+      // No row here can be the focused chat, so its owner is irrelevant: keep the key still, or a
+      // resume binding another agent's runtime would re-render every list in the sidebar.
+      if (activeSessionId === null || activeSessionId === FOCUSED_ELSEWHERE) {
+        return ''
+      }
+
+      const { connection, profile, scopeConnection } = focusedOwner(activeSessionId)
+
+      return [profile, connection, scopeConnection].map(encodeOwnerPart).join('\u0000')
+    }
+  )
+
+  const [profile, connection, scopeConnection] = ownerKey.split('\u0000').map(decodeOwnerPart)
 
   return (row: SessionInfo) =>
-    row.id === activeSessionId &&
+    activeSessionId !== null &&
+    sessionMatchesStoredId(row, activeSessionId) &&
     (row.profile || 'default') === profile &&
-    (row.connection_id || activeScope.connectionId) === connection
+    (row.connection_id || scopeConnection) === connection
 }
 
 /** Live age labels refresh each minute while the list shows them. */
@@ -989,6 +1130,10 @@ function useMinuteClock(enabled: boolean) {
   return now
 }
 
+// One object for the list's life: dnd-kit rebuilds its sensors, and with them the context every
+// sortable row reads, whenever the options are a new one.
+const ROW_DRAG_SENSOR = { activationConstraint: { distance: 6 } }
+
 /** A flat v2 list: owner-qualified keys, live status marks and the desktop's row menu. */
 export function SimplifiedSessionList({
   cap,
@@ -999,14 +1144,17 @@ export function SimplifiedSessionList({
 }: SimplifiedSessionListProps) {
   const { t } = useI18n()
   const branchCopy = usePortalBranchCopy()
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
+  const sensors = useSensors(useSensor(PointerSensor, ROW_DRAG_SENSOR))
   const isSelected = useFocusedOwner(activeSessionId)
-  const freshDraftReady = useStore($freshDraftReady)
-  const focusedPaneId = useStore($focusedTreePaneId)
   // The sessionless main draft has no stored id to match: it is selected while
   // the fresh draft is the chat on screen (main workspace focused, no session).
-  const mainDraftSelected =
-    freshDraftReady && activeSessionId === null && (focusedPaneId === 'workspace' || focusedPaneId == null)
+  const mainDraftSelected = useStoresSelector([$freshDraftReady, $focusedTreePaneId], () => {
+    const focusedPaneId = $focusedTreePaneId.get()
+
+    return (
+      $freshDraftReady.get() && activeSessionId === null && (focusedPaneId === 'workspace' || focusedPaneId == null)
+    )
+  })
   const isRowSelected = (row: SessionInfo) => {
     if (!row.provisional) {
       return isSelected(row)
@@ -1014,7 +1162,16 @@ export function SimplifiedSessionList({
 
     return row.id === NEW_SESSION_DRAFT_ID ? mainDraftSelected : row.id === activeSessionId
   }
-  const dots = useStore($sessionDotStateById)
+  // Rows paint their own dot; the list reads live status for its fold alone, as one letter per
+  // session, so it re-renders when a chat's fold standing changes and not on every other flip.
+  const foldStatus = useStoreSelector($sessionDotStateById, states =>
+    cap && !props.searching
+      ? sessions
+          .map(row => (hasLiveTurn(states[row.id] ?? 'idle') ? 'l' : states[row.id] === 'unread' ? 'u' : '-'))
+          .join('')
+      : ''
+  )
+  const foldStatusOf = new Map(sessions.map((row, index) => [row.id, foldStatus[index]]))
   const now = useMinuteClock(true)
   const surface: ListSurface = props.searching ? 'search' : props.showAgent ? 'pinned' : 'agent'
   const isPinned = (row: SessionInfo) => props.pinnedIds.has(sessionRowKey(row))
@@ -1072,14 +1229,17 @@ export function SimplifiedSessionList({
   }
 
   const keep = (row: SessionInfo) =>
-    row.provisional || isRowSelected(row) || hasLiveTurn(dots[row.id] ?? 'idle') || visited.keys.includes(sessionRowKey(row))
+    row.provisional ||
+    isRowSelected(row) ||
+    foldStatusOf.get(row.id) === 'l' ||
+    visited.keys.includes(sessionRowKey(row))
 
   const fold = resolveSessionFold(
     orderedClusters,
     cap,
     Boolean(props.searching),
     keep,
-    row => (dots[row.id] ?? 'idle') === 'unread',
+    row => foldStatusOf.get(row.id) === 'u',
     now
   )
   const { shown } = fold
@@ -1117,6 +1277,20 @@ export function SimplifiedSessionList({
     requestAnimationFrame(() => target.focus())
   }
 
+  // One mover for every row, so a memoised row is not handed a new one per render: it finds the
+  // row's partition and place when the key is pressed.
+  const sortableParts: string[][] = []
+  const moveRowRef = useRef<(row: SessionInfo, step: -1 | 1) => void>(() => {})
+  moveRowRef.current = (row, step) => {
+    const key = sessionRowKey(row)
+    const keys = sortableParts.find(part => part.includes(key))
+
+    if (keys) {
+      move(keys, keys.indexOf(key), step, document.activeElement as HTMLElement)
+    }
+  }
+  const moveRow = useCallback((row: SessionInfo, step: -1 | 1) => moveRowRef.current(row, step), [])
+
   // A row the list's own drag can carry out of its list: one with a menu to pin · unpin by hand —
   // a row that is ambiguous, or mid-write, keeps its place.
   const droppable = (key: string) => {
@@ -1147,7 +1321,6 @@ export function SimplifiedSessionList({
     // Draft rows are selectable but never arrangeable: they have no persisted
     // chat identity, so keyboard moves and drags may not name them.
     const sortableKeys = keys.filter(key => !byKey.get(key)?.provisional)
-    const sortableIndex = new Map(sortableKeys.map((key, index) => [key, index]))
     // The unpinned chats of an agent's list can also be carried onto Pinned, even a lone one; and
     // a pinned chat can be carried back out of Pinned, so a lone pinned one is draggable too.
     const pinnable = reorder && !props.showAgent && part === 1
@@ -1156,22 +1329,21 @@ export function SimplifiedSessionList({
     // Which way this list carries a chat out of it — onto Pinned, or out of it: one or the other.
     const outside = unpinnable ? unpinDrop : pinnable ? pinDrop : undefined
 
+    if (sortable) {
+      sortableParts.push(sortableKeys)
+    }
+
     const renderCluster = (index: number) => {
       const cluster = clusters[index]
       const parentKey = keys[index]
       const rowSortable = sortable && !cluster.parent.provisional
       const Row = rowSortable ? SortableSessionRow : SessionRow
-      const moveIndex = sortableIndex.get(parentKey)
       const parentRow = (
         <Row
           {...props}
           key={parentKey}
           now={now}
-          onMove={
-            rowSortable && moveIndex !== undefined
-              ? step => move(sortableKeys, moveIndex, step, document.activeElement as HTMLElement)
-              : undefined
-          }
+          onMove={rowSortable ? moveRow : undefined}
           row={cluster.parent}
           searchContextParent={cluster.searchContextParent}
           selected={isRowSelected(cluster.parent)}
@@ -1184,7 +1356,12 @@ export function SimplifiedSessionList({
       }
 
       const branchesExpanded = Boolean(props.searching || expandedBranchParents[parentKey])
-      const { hiddenCount, visible } = visibleBranchesForCluster(cluster.branches, branchesExpanded, isSelected)
+      const { hiddenCount, visible } = visibleBranchesForCluster(
+        cluster.branches,
+        branchesExpanded,
+        isSelected,
+        cluster.nesting
+      )
 
       return (
         <div className="portal-session-cluster" data-slot="portal-session-cluster" key={parentKey}>
@@ -1193,7 +1370,8 @@ export function SimplifiedSessionList({
             {visible.map(branch => (
               <SessionRow
                 {...props}
-                branchParent={cluster.parent}
+                branchDepth={cluster.nesting.get(branch.id)?.depth}
+                branchParent={cluster.nesting.get(branch.id)?.parent ?? cluster.parent}
                 key={sessionRowKey(branch)}
                 now={now}
                 row={branch}

@@ -339,6 +339,15 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
     def local_session_ids(self) -> list[SessionId]:
         return [SessionId(key[len(RECEIPT_PREFIX):]) for key in self._committed()[0] if isinstance(key, str) and key.startswith(RECEIPT_PREFIX)]
 
+    def acp_session_ids(self) -> list[SessionId]:
+        meta, sessions = self._committed()[0], self._committed()[1]
+
+        def legacy(sid: str, row: dict) -> bool:  # an open pre-created_source local row holding a receipt
+            return row.get("created_source") is None and row.get("ended_at") is None and _RECEIPT_PREFIX + sid in meta
+        return [SessionId(sid) for sid, row in sessions.items()
+                if row.get("source") == "acp" or (row.get("source") == "local" and (
+                    row.get("created_source") == "acp" or legacy(sid, row)))]
+
     def list_lineages(self) -> list[LocalLineage]:
         found: list[LocalLineage] = []
         for key, raw in self._committed()[0].items():

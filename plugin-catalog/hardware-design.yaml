@@ -1,0 +1,21 @@
+name: hardware-design
+title: Hardware Design (KiCad verification and release gates)
+repo: https://github.com/DeveshwarH1996/hermes-hardware-design
+sha: 01ca69af1160e41e129e866ad91bd616bb2c5e97
+description: "Requirements-first electronics design skills, a kicad_verify tool (ERC, DRC with schematic parity, pcbnew geometry checks, fabrication-package audit), and a release gate that escalates Gerber/drill/position exports for human approval when the board changed since its last clean DRC pass. Disclosure — Runs installed KiCad and Python with the inherited process environment. Reads local design files and fabrication archives, writes project reports and local check records. Recognized terminal exports without a fresh board check prompt for approval. Any nonempty KICAD_SKIP_RELEASE_GATE disables the check."
+maintainer: DeveshwarH1996
+tier: community
+category: tools
+requires_hermes: ">=1.0.2"
+version: "0.1.1"
+docs_url: https://github.com/DeveshwarH1996/hermes-hardware-design/blob/01ca69af1160e41e129e866ad91bd616bb2c5e97/README.md
+platforms: []
+screenshots: []
+capabilities:
+  provides_tools:
+    - kicad_verify
+  provides_hooks:
+    - pre_tool_call
+    - post_tool_call
+  provides_middleware: []
+  requires_env: []

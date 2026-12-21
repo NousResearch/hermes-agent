@@ -50,6 +50,7 @@ import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
 import { cachedDeclaredEffortLevels } from '@/lib/model-options'
 import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
+import { $archiveUndoPending } from '@/store/archive-undo'
 import { openWorktreeDialog } from '@/store/coding-status'
 import { $commandPaletteOpen, openCommandPalettePage, toggleCommandPalette } from '@/store/command-palette'
 import { $activeConnectionId } from '@/store/connections'
@@ -89,7 +90,7 @@ import {
 } from '@/store/profile'
 import { toggleProfileRailVisible } from '@/store/profile-rail-prefs'
 import { openFolderAsProject } from '@/store/projects'
-import { toggleReview } from '@/store/review'
+import { toggleFocusedReview } from '@/store/review'
 import {
   $activeSessionId,
   $currentModel,
@@ -186,6 +187,8 @@ export interface KeybindRuntimeDeps {
   toggleSelectedPin: () => void
   /** Archive the active session. */
   archiveSelectedSession: () => void
+  /** Restore the most recently archived session (⌘Z outside text fields). */
+  undoArchivedSession?: () => void
 }
 
 /** A handler returns `false` to decline the chord (see `passthrough`); any other
@@ -423,7 +426,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'nav.artifacts': () => navigateToWorkspacePage(navigate, ARTIFACTS_ROUTE),
     'nav.cron': () => navigate(CRON_ROUTE),
     'nav.agents': () => navigate(AGENTS_ROUTE),
-    'nav.back': () => goBack(navigate),
+    'nav.back': () => goBack(navigate, location),
     'nav.forward': historyForward,
 
     'session.new': () => {
@@ -449,6 +452,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'session.focusSearch': requestSessionSearchFocus,
     'session.togglePin': deps.toggleSelectedPin,
     'session.archive': deps.archiveSelectedSession,
+    'session.undoArchive': () => deps.undoArchivedSession?.(),
     'conversation.scrollPageUp': () => requestThreadPageScroll(-1, $focusedStoredSessionId.get()),
     'conversation.scrollPageDown': () => requestThreadPageScroll(1, $focusedStoredSessionId.get()),
     // openWorktreeDialog resolves the target. There is no test for a repo
@@ -485,7 +489,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         toggleTerminalPane()
       }
     },
-    'view.toggleReview': toggleReview,
+    'view.toggleReview': toggleFocusedReview,
     'view.toggleStatusbar': () =>
       $portalShell.get()
         ? $showsAdvancedChrome.get() && togglePortalStatusBarOpen()
@@ -640,6 +644,66 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
 
     return () => stopF12Shortcut?.()
   }, [])
+
+  // macOS's Edit menu no longer binds ⌘Z to a role; main asks this window
+  // whether its archive undo should claim the chord. Only a pending restore
+  // outside a text field does — everything else keeps native text undo.
+  useEffect(() => {
+    const publish = () => {
+      window.hermesDesktop?.setArchiveUndoShortcutActive?.(
+        $archiveUndoPending.get() && !isEditableTarget(document.activeElement)
+      )
+    }
+
+    const stopPending = $archiveUndoPending.subscribe(publish)
+    document.addEventListener('focusin', publish)
+    document.addEventListener('focusout', publish)
+    window.addEventListener('blur', publish)
+    window.addEventListener('focus', publish)
+    publish()
+
+    return () => {
+      stopPending()
+      document.removeEventListener('focusin', publish)
+      document.removeEventListener('focusout', publish)
+      window.removeEventListener('blur', publish)
+      window.removeEventListener('focus', publish)
+      window.hermesDesktop?.setArchiveUndoShortcutActive?.(false)
+    }
+  }, [])
+
+  useEffect(
+    () =>
+      window.hermesDesktop?.onUndoShortcut?.(source => {
+        // Edit → Undo names the archive restore, not whatever owns ⌘Z now: a
+        // reassigned archive chord or cleared undo binding must not decide what
+        // the menu item does. Text focus and an active capture still keep it.
+        if (source === 'menu') {
+          if (!$capture.get() && !isEditableTarget(document.activeElement)) {
+            handlersRef.current['session.undoArchive']?.()
+          }
+
+          return
+        }
+
+        // Main forwards the physical ⌘Z after this window claimed it. Replay it
+        // through the same keydown dispatcher as the page path (as the F12
+        // bridge above does), so a cleared/rebound chord and an active capture
+        // are respected instead of firing the action unconditionally.
+        const target = document.activeElement ?? document.body ?? document.documentElement
+        target.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            bubbles: true,
+            cancelable: true,
+            code: 'KeyZ',
+            ctrlKey: !IS_MAC,
+            key: 'z',
+            metaKey: IS_MAC
+          })
+        )
+      }),
+    []
+  )
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

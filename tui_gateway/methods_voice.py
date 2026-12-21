@@ -5,6 +5,8 @@ per process). Bodies are rebound onto server.py's globals (method_ctx.bind_modul
 from __future__ import annotations
 
 import contextlib
+import json
+import os
 import threading
 
 from .method_ctx import HandlerRegistry, bind_module
@@ -199,20 +201,26 @@ def _tts_stream_begin() -> Optional[queue.Queue]:
 
 
 def _tts_stream_stop(user_barge: bool = True) -> None:
-    """Cut in-flight streaming TTS. *user_barge* latches the interruption for the next turn's
-    model note; ``False`` for mode changes (/voice off)."""
+    """Cut in-flight streaming TTS and every ``voice.tts`` reply being read (a shared-gateway TUI
+    speaks through that RPC). *user_barge* latches the interruption for the next turn's model note;
+    ``False`` for mode changes (/voice off)."""
     global _tts_stream_state
     with _tts_stream_lock:
         state, _tts_stream_state = _tts_stream_state, None
-    if state is None:
+    with _fd_listener_lock:  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        reading = [stop for stop, done in _fd_speak_pipelines if not done.is_set()]  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    if state is None and not reading:
         return
-    if user_barge and not state["done"].is_set():
+    for stop in reading:
+        stop.set()
+    if user_barge and (reading or not state["done"].is_set()):
         import traceback
         from speech.synthesis.streaming import mark_speech_interrupted
         logger.debug("TTS CUT: _tts_stream_stop(user_barge=True) — new turn or "
                      "interrupt cutting in-flight TTS\n%s", "".join(traceback.format_stack()))
         mark_speech_interrupted()
-    state["stop"].set()
+    if state is not None:
+        state["stop"].set()
     with contextlib.suppress(Exception):
         from speech.voice.mode import stop_playback
         stop_playback()
@@ -319,14 +327,56 @@ def _wake_resume_if_owner(owner: Transport, *, retry_seconds: float = 15.0,
     return False
 
 
-def _persist_wake_enabled(enabled: bool) -> bool:
-    """Write ``wake_word.enabled``; only for explicit gestures (ear toggle, /wake on|off)."""
+def _persist_wake_enabled(enabled: bool) -> str:
+    """Write ``wake_word.enabled``; only for explicit gestures (ear toggle, /wake on|off).
+    ``""`` on success, else why the write failed (the caller reports it to the user)."""
     try:
-        from cli import save_config_value
-        return bool(save_config_value("wake_word.enabled", enabled))
+        from hermes_cli.config_backend import finish_interactive_config_save, write_config_key
+        from hermes_constants import get_hermes_home, mkdir_under_hermes_home
+        path = get_hermes_home() / "config.yaml"
+        mkdir_under_hermes_home(path.parent)
+        write_config_key(path, "wake_word.enabled", enabled)
+        finish_interactive_config_save(path)
+        return ""
     except Exception as e:
         logger.warning("wake: failed to persist wake_word.enabled=%s: %s", enabled, e)
-        return False
+        return str(e) or type(e).__name__
+
+
+def _saved_wake_enabled() -> object:
+    """``wake_word.enabled`` as this profile's own config file has it right now (``None``: unset)."""
+    from hermes_cli.config import read_user_config_raw
+    from hermes_constants import get_hermes_home
+    section = (read_user_config_raw(get_hermes_home() / "config.yaml") or {}).get("wake_word")
+    return section.get("enabled") if isinstance(section, dict) else None
+
+
+def _saved_wake_token(value: object) -> str:
+    """A saved ``wake_word.enabled`` as an opaque token (``"null"`` when unset): a client that
+    could not get its enable saved echoes it back as ``persist_if`` so a retry only writes over
+    the same state, never over a later choice made elsewhere."""
+    return json.dumps(value, default=str)
+
+
+def _settle_enabling_gesture(transport, saved: object) -> dict | None:
+    """After a ``persist: true`` start: write ``enabled: true`` only if the file still holds what
+    it held when the gesture began (compare-and-set). If another surface wrote meanwhile, its
+    choice is the latest intent: on stays on (nothing to write); off stops this listener and
+    returns ``None``. Otherwise the reply fields; when the write (or the re-read) fails, the
+    listener keeps running for the session and ``persist_error`` / ``persist_if`` say so."""
+    from speech.wake_word.phrases import wake_on
+    unsaved = {"enabled_persisted": False, "persist_if": _saved_wake_token(saved)}
+    try:
+        now = _saved_wake_enabled()
+    except Exception as e:  # health: allow BLE001 -- the listener already runs; an unreadable config must not orphan it, the caller reports it
+        return {**unsaved, "persist_error": str(e) or type(e).__name__}
+    if now != saved:
+        if wake_on(now):
+            return {"enabled_persisted": False}
+        _release_wake_for_transport(transport)
+        return None
+    error = _persist_wake_enabled(True)
+    return {**unsaved, "persist_error": error} if error else {"enabled_persisted": True}
 
 
 def _owner_result(rid, field: str, ok, **extra) -> dict:
@@ -413,10 +463,12 @@ def _(rid, params: dict) -> dict:
 
 
 @method("wake.start")
+@_profile_scoped
 def _(rid, params: dict) -> dict:
     """Arm the wake-word listener for the calling surface ("tui" | "gui"); ``{started: False,
-    reason}`` when disabled/owned/not ready. ``persist: true`` (explicit gesture) also flips
-    ``wake_word.enabled`` on; auto-arm callers omit it."""
+    reason}`` when disabled/owned/not ready. ``persist: true`` (explicit gesture) arms with
+    ``enabled`` on in memory and writes ``wake_word.enabled: true`` only once the listener has
+    started, so a refusal or failure leaves the config file untouched; auto-arm callers omit it."""
     global _wake_owner_transport, _wake_owner_surface
     surface = str(params.get("surface") or "auto").strip().lower()
     transport = _caller_transport()
@@ -426,7 +478,8 @@ def _(rid, params: dict) -> dict:
     try:
         from speech.wake_word.listener import (
             WakeWordInUse, detector_frame_info, load_wake_word_config, owns_listener,
-            start_listening, wake_phrase, wake_surface_enabled)
+            start_listening, unheard_phrases, wake_phrase, wake_surface_enabled)
+        from speech.wake_word.phrases import NoHearablePhrase
     except Exception as e:
         return _err(rid, 5026, f"wake module unavailable: {e}")
     cfg = load_wake_word_config()
@@ -436,8 +489,13 @@ def _(rid, params: dict) -> dict:
     if not reqs["available"]:
         logger.warning("wake.start(%s): not available — %s", surface, reqs.get("hint"))
         return refused("unavailable", hint=reqs.get("hint") or "", capture=capture_mode)
-    enabled_persisted = bool(params.get("persist")) and not cfg.get("enabled") and _persist_wake_enabled(True)
-    if enabled_persisted:
+    enable_on_start = bool(params.get("persist")) and not cfg.get("enabled")
+    saved_enabled = _saved_wake_enabled() if enable_on_start else None
+    # A retry of an enable that could not be saved: only over the state it was refused on.
+    if enable_on_start and params.get("persist_if") is not None \
+            and params["persist_if"] != _saved_wake_token(saved_enabled):
+        return refused("disabled_elsewhere")
+    if enable_on_start:
         cfg = {**cfg, "enabled": True}
     if not wake_surface_enabled(surface, cfg):
         # "disabled" (persist:true can turn it on) vs "disabled_for_surface" (explicit
@@ -459,21 +517,27 @@ def _(rid, params: dict) -> dict:
                         external_audio=capture_mode == "client")
     except WakeWordInUse:
         return refused("owned", owner_surface=existing_surface or None)
+    except NoHearablePhrase as e:  # the engine logged each phrase it dropped
+        return refused("unheard", unheard=[entry.wire() for entry in e.unheard])
     except Exception as e:
         logger.warning("wake.start(%s): failed to start listener: %s", surface, e)
         return _err(rid, 5026, str(e))
     with _wake_lock:
         _wake_owner_transport, _wake_owner_surface = transport, surface
+    settled = _settle_enabling_gesture(transport, saved_enabled) if enable_on_start else {"enabled_persisted": False}
+    if settled is None:  # another surface turned wake off while this gesture armed
+        return refused("disabled_elsewhere")
     frame = detector_frame_info()
     logger.info("wake.start(%s): listening for %r (%s) capture=%s frame=%s",
                 surface, reqs["phrase"], reqs["provider"], capture_mode, frame.get("frame_length"))
     return _ok(rid, {
         "started": True, "phrase": reqs["phrase"], "provider": reqs["provider"],
-        "owner_surface": surface, "enabled_persisted": enabled_persisted, "capture": capture_mode,
-        **_frame_fields(frame)})
+        "owner_surface": surface, "capture": capture_mode, **settled,
+        "unheard": unheard_phrases(), **_frame_fields(frame)})
 
 
 @method("wake.stop")
+@_profile_scoped
 def _(rid, params: dict) -> dict:
     """Stop this surface's listener; ``persist: true`` also writes ``wake_word.enabled: false``."""
     stopped = _release_wake_for_transport(_caller_transport())
@@ -484,11 +548,12 @@ def _(rid, params: dict) -> dict:
             currently_enabled = bool(load_wake_word_config().get("enabled"))
         except Exception:
             currently_enabled = True
-        disabled_persisted = currently_enabled and _persist_wake_enabled(False)
+        disabled_persisted = currently_enabled and not _persist_wake_enabled(False)
     return _owner_result(rid, "stopped", stopped, disabled_persisted=disabled_persisted)
 
 
 @method("wake.pause")
+@_profile_scoped
 def _(rid, params: dict) -> dict:
     """Release the mic (e.g. while the desktop's browser captures audio)."""
     try:
@@ -502,6 +567,7 @@ def _(rid, params: dict) -> dict:
 
 
 @method("wake.resume")
+@_profile_scoped
 def _(rid, params: dict) -> dict:
     """Reclaim the mic after a pause; no-op if the listener isn't armed."""
     resumed = _wake_resume_if_owner(_caller_transport())
@@ -510,11 +576,12 @@ def _(rid, params: dict) -> dict:
 
 
 @method("wake.status")
+@_profile_scoped
 def _(rid, params: dict) -> dict:
     try:
         from speech.wake_word.listener import (
-            audio_is_silent, detector_frame_info, get_input_device_status, is_listening,
-            load_wake_word_config, owns_listener, silent_audio_hint)
+            audio_is_silent, detector_frame_info, engine_error, get_input_device_status, is_listening,
+            load_wake_word_config, owns_listener, silent_audio_hint, unheard_phrases)
         cfg = load_wake_word_config()
         probe_capture, reqs = _wake_probe(cfg, params, str(params.get("surface") or "").strip().lower())
         owner, owner_surface = _wake_owner_snapshot()
@@ -527,6 +594,9 @@ def _(rid, params: dict) -> dict:
             hint = f"Wake-word input device could not be resolved: {input_device['error']}"
         if silent and not hint:
             hint = silent_audio_hint(input_device)
+        failing = engine_error() if listening else ""
+        if failing and not hint:
+            hint = f"The wake engine fails on every frame, so the phrase cannot be detected: {failing}"
         # Effective capture: prefer the *armed* detector over config/auto, else with capture:auto
         # a bare status probe reports "local" and the desktop never reattaches the PCM feeder.
         frame = detector_frame_info()
@@ -542,13 +612,16 @@ def _(rid, params: dict) -> dict:
             "phrase": reqs["phrase"], "provider": reqs["provider"],
             "configured_surface": str(cfg.get("surface") or "auto"),
             "input_device": input_device, "available": reqs["available"], "hint": hint,
-            "enabled": bool(cfg.get("enabled")), "audio_silent": silent, "capture": capture,
-            "local_input_available": bool(reqs.get("local_input_available")), **_frame_fields(frame)})
+            "enabled": bool(cfg.get("enabled")), "audio_silent": silent, "engine_error": failing,
+            "capture": capture,
+            "local_input_available": bool(reqs.get("local_input_available")),
+            "unheard": unheard_phrases() if owned_by_caller else [], **_frame_fields(frame)})
     except Exception as e:
         return _err(rid, 5026, str(e))
 
 
 @method("wake.feed")
+@_profile_scoped
 def _(rid, params: dict) -> dict:
     """Push client-captured PCM (``pcm``/``pcm_b64``: base64 int16 mono LE, 16 kHz only) into the
     armed detector (``capture: "client"``) — mic-less remote backends can run openWakeWord."""
@@ -581,7 +654,7 @@ def _voice_toggle_status(rid, params: dict) -> dict:
     payload = _voice_status_payload()
     try:
         from speech.voice.mode import check_voice_requirements
-        reqs = check_voice_requirements()
+        reqs = check_voice_requirements(list_devices=True)
         payload.update({k: bool(reqs.get(k)) for k in ("available", "audio_available", "stt_available")},
                        details=reqs.get("details") or "")
     except Exception as e:
@@ -602,6 +675,9 @@ def _voice_toggle_mode(rid, params: dict) -> dict:
         # Speech output already on → warm the engine now, not on the first reply.
         if _voice_tts_enabled():
             _tts_lease_async("tui:voice-tts", True)
+        # CLI parity (_enable_voice_mode): voice.auto_tts turns speech output on with the mode.
+        elif is_truthy_value(_voice_cfg_dict().get("auto_tts"), default=False):  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            _set_voice_tts(True)
     else:
         # The continuous loop holds the microphone; tear it down with the mode.
         try:
@@ -673,6 +749,7 @@ def _vr_on_status(state):
 
 
 @method("voice.record")
+@_profile_scoped
 def _(rid, params: dict) -> dict:
     """VAD-bounded push-to-talk. ``start`` emits ``voice.transcript`` when silence stops the
     capture; ``stop`` forces transcription. Three silent captures emit ``no_speech_limit``."""
@@ -751,6 +828,9 @@ def _(rid, params: dict) -> dict:
 @method("voice.tts")
 @_profile_scoped
 def _(rid, params: dict) -> dict:
+    if params.get("stop"):  # the client turned its read-aloud off: the reply being read stops too
+        _tts_stream_stop(user_barge=False)
+        return _ok(rid, {"status": "stopped"})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     text = params.get("text", "")
     if not text:
         return _err(rid, 4020, "text required")

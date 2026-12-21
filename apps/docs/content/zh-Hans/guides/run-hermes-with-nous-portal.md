@@ -33,7 +33,7 @@ hermes setup --portal
 1. 打开浏览器跳转至 portal.nousresearch.com 进行 OAuth 登录
 2. 将 refresh token 存储至 `~/.hermes/auth.json`
 3. 在 `~/.hermes/config.yaml` 中设置 `model.provider: nous`
-4. 选择一个默认的 agentic 模型（`anthropic/claude-sonnet-4.6` 或类似模型）
+4. 选择一个默认的 agentic 模型（`anthropic/claude-sonnet-5.5` 或类似模型）
 5. 为网页搜索、图像生成、TTS 和浏览器自动化开启 Tool Gateway
 
 命令执行完毕后，你将回到终端，可以直接开始对话。
@@ -98,11 +98,11 @@ Hey, search the web for "Hermes Agent release notes" and summarize the top 3 hit
 `hermes setup --portal` 会在设置过程中让你选择模型，但订阅的意义在于可以访问完整的模型目录——随时可在会话中使用 `/model` 切换：
 
 ```bash
-/model anthropic/claude-sonnet-4.6     # 最佳通用 agentic 模型
-/model openai/gpt-5.4                  # 强推理 + 工具调用
-/model google/gemini-2.5-pro           # 超大上下文窗口
+/model anthropic/claude-sonnet-5.5     # 最佳通用 agentic 模型
+/model openai/gpt-6.2-sol              # 强推理 + 工具调用
+/model google/gemini-3.8-flash         # 超大上下文窗口
 /model deepseek/deepseek-v3.2          # 高性价比编程模型
-/model anthropic/claude-opus-4.6       # 处理复杂问题的重量级模型
+/model anthropic/claude-opus-5.5       # 处理复杂问题的重量级模型
 ```
 
 或者打开选择器浏览：
@@ -115,7 +115,7 @@ Hey, search the web for "Hermes Agent release notes" and summarize the top 3 hit
 
 ```bash
 # 在终端中，在任何会话之外执行
-hermes config set model.default anthropic/claude-sonnet-4.6
+hermes config set model.default anthropic/claude-sonnet-5.5
 ```
 
 ### 不要在 agent 任务中使用 Hermes-4
@@ -228,7 +228,7 @@ hermes auth add nous
 Portal 目录基于 OpenRouter 的模型列表（300+ 个），并补充了通过专有或备用提供商提供的模型。如果某个模型缺失，尝试直接输入 OpenRouter 风格的 slug：
 
 ```bash
-/model anthropic/claude-opus-4.6
+/model anthropic/claude-opus-5.5
 /model openai/o1-2025-12-17
 ```
 

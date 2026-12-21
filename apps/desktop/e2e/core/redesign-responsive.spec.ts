@@ -1,8 +1,8 @@
 import { appendFileSync } from 'node:fs'
 
-import { chromium, expect, type Locator, type Page, test } from '@playwright/test'
+import { expect, type Locator, type Page, test } from '@playwright/test'
 
-import { composer, createCoreSandbox, freePort, send, webappLaunchLink, writeProviderHome } from './harness'
+import { composer, createCoreSandbox, freePort, launchCoreChromium, send, webappLaunchLink, writeProviderHome } from './harness'
 import { startScriptedProvider } from './provider'
 
 test('redesigned web app stays usable on touch screens and restores the classic interface', async () => {
@@ -12,7 +12,7 @@ test('redesigned web app stays usable on touch screens and restores the classic 
   const sandbox = createCoreSandbox('redesign-responsive')
   writeProviderHome(sandbox.hermesHome, provider.url)
   appendFileSync(sandbox.hermesHome + '/config.yaml', `\nwebapp:\n  enabled: true\n  port: ${await freePort()}\n`)
-  const browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM })
+  const browser = await launchCoreChromium()
 
   try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
@@ -43,22 +43,29 @@ test('redesigned web app stays usable on touch screens and restores the classic 
       await expect(composer(page)).toBeVisible()
       await expect(page.locator('html')).toHaveAttribute('data-shell', 'portal')
       const nav = page.locator('[data-slot="global-nav"]')
-      const ensureNavVisible = async () => {
-        if (!(await nav.isVisible())) {
-          await page
-            .locator('[data-slot="portal-compact-nav-toggle"], [data-slot="page-nav-toggle"]')
-            .filter({ visible: true })
-            .first()
-            .tap()
-          await expect(nav).toBeVisible()
-        }
+      const compact = viewport.width < 640
+
+      if (compact) {
+        await page.locator('[data-slot="portal-compact-nav-toggle"]').tap()
       }
 
-      await ensureNavVisible()
+      await expect(nav).toBeVisible()
       await nav.getByRole('button', { name: 'Hermes Market', exact: true }).tap()
       await expect(page).toHaveURL(/#\/capabilities/)
-      await expect(page.getByRole('heading', { name: 'Hermes Market', exact: true }).first()).toBeVisible()
-      await ensureNavVisible()
+
+      if (compact) {
+        // Picking Market closes the chat sheet. The loading frame has a workspace menu
+        // until Market's sticky bar takes over, and both frames say “Hermes Market”.
+        await expect(nav).toBeHidden()
+        await page
+          .locator('[data-slot="portal-workspace-page-nav-toggle"], [data-slot="page-nav-toggle"]')
+          .filter({ visible: true })
+          .tap()
+      }
+
+      await expect(nav).toBeVisible()
+      const market = page.locator('[data-capabilities-v2]')
+      await expect(market.getByRole('heading', { name: 'Hermes Market', exact: true })).toBeVisible()
       await nav.getByRole('button', { name: 'Chats', exact: true }).tap()
       await expect(composer(page)).toBeVisible()
       const sidebar = page.locator('.portal-sidebar')

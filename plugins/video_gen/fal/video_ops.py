@@ -41,7 +41,7 @@ class VideoOpError(ValueError):
 
 
 def _enum(*values: Any) -> dict[str, Any]:
-    return {"enum": list(values)}
+    return {"type": "string", "enum": list(values)}
 
 
 def _num(lo: float, hi: float) -> dict[str, Any]:
@@ -139,8 +139,18 @@ _LTX_22B_COMMON: dict[str, dict[str, Any]] = {
     "video_stg_scale": _num(0, 20), "video_strength": _num(0, 1), "video_write_mode": _enum("fast", "balanced", "small"),
 }
 
+def _motion(tier: str) -> dict[str, VideoOp]:
+    return {"motion": VideoOp("motion", f"fal-ai/kling-video/{tier}/motion-control", (
+        "transfer movement from video_url to one reference_image_urls subject. Set character_orientation to image "
+        "(up to 10s) or video (up to 30s)."), references={"image": ("image_url", 1)},
+        options={"character_orientation": _enum("image", "video"), "keep_original_sound": _BOOL})}
+
+
 # family id -> operation -> spec. Families sharing one fal endpoint each list it (the picker selects a family, not an endpoint).
 VIDEO_OPS: dict[str, dict[str, VideoOp]] = {
+    "kling-v3": _motion("v3/standard"),
+    "kling-v3-pro": _motion("v3/pro"),
+    "kling-v2.6-pro": _motion("v2.6/pro"),
     "grok-imagine-1.5": {"edit": _GROK_EDIT, "extend": _GROK_EXTEND},
     "grok-imagine": {"edit": _GROK_EDIT, "extend": _GROK_EXTEND},  # fal's edit/extend endpoints are unversioned
     "minimax-h3-max": {"extend": _h3_extend("minimax/h3-max/extend-video")},
@@ -182,17 +192,6 @@ VIDEO_OPS: dict[str, dict[str, VideoOp]] = {
             seed=True, negative=True, audio_key="generate_audio",
             options={**_LTX_22B_COMMON, "extend_direction": _enum("forward", "backward"), "num_context_frames": _int(0, 121)}),
     },
-    # fal-ai/ltx-2.3 (the host of LTX 2.3 Fast's endpoints) runs edit/extend on its Pro tier.
-    "ltx-2.3-fast": {
-        "edit": VideoOp("edit", "fal-ai/ltx-2.3/retake-video", (
-            "retake (LTX 2.3 Pro): re-generates `duration` seconds (2-20, default 5) of `video_url` from start_time; "
-            "retake_mode picks audio, video or both"), durations=(2, 20),
-            options={"start_time": _num(0, 20), "retake_mode": _enum("replace_audio", "replace_video", "replace_audio_and_video")}),
-        "extend": VideoOp("extend", "fal-ai/ltx-2.3/extend-video", (
-            "extend (LTX 2.3 Pro): adds `duration` seconds (2-20, default 5) at the end (or mode 'start'); context = "
-            "seconds of source used (1-20)"), durations=(2, 20),
-            options={"mode": _enum("start", "end"), "context": _num(1, 20)}),
-    },
     "pixverse-v6": {"extend": VideoOp("extend", "fal-ai/pixverse/v6/extend", (
         "extend a clip: continues from the end of `video_url` for `duration` seconds (1-15, default 5)"),
         resolutions=("360p", "540p", "720p", "1080p"), default_resolution="720p", durations=(1, 15), seed=True, negative=True,
@@ -219,7 +218,7 @@ def operations(family_id: str) -> tuple[str, ...]:
 def spec_summary(op: VideoOp) -> dict[str, Any]:
     """The ``capabilities()["video_input"]`` view of one operation (the shape ``check_media_request`` judges), plus the
     reference counts it takes beside the clip."""
-    out: dict[str, Any] = {"operation": op.operation, "params": list(op.params), "resolutions": list(op.resolutions), "note": op.note}
+    out: dict[str, Any] = {"operation": op.operation, "accepts_model_options": True, "params": list(op.params), "resolutions": list(op.resolutions), "note": op.note}
     if op.default_resolution:
         out["default_resolution"] = op.default_resolution
     if op.durations:
@@ -247,7 +246,7 @@ def model_options_schema(family_id: str) -> dict[str, dict[str, Any]]:
             entry["operations"].append(name)
     for key, entry in schema.items():
         if key != "operation":
-            entry["description"] = f"fal `{key}` (with video_url, operation {'/'.join(entry['operations'])})."
+            entry["description"] = f"With video_url ({'/'.join(entry.pop('operations'))})."
     return schema
 
 
@@ -349,6 +348,8 @@ def check_options(op: VideoOp, model_options: Optional[dict[str, Any]]) -> dict[
                                             f"{schema.get('type', 'value')} {schema.get('minimum', '')}..{schema.get('maximum', '')}")
             raise VideoOpError(f"model_options.{key} must be {allowed}, not {value!r}.", "invalid_model_options")
         out[key] = value
+    if op.operation == "motion" and "character_orientation" not in out:
+        raise VideoOpError("Motion transfer needs model_options.character_orientation: image or video.")
     for a, b in op.excludes:
         if out.get(a) and out.get(b) is not None:
             raise VideoOpError(f"model_options.{a} cannot be combined with {b} on {op.endpoint}.", "invalid_model_options")
@@ -403,6 +404,8 @@ def check_request(op: VideoOp, raw: dict[str, Any]) -> dict[str, Any]:
     if raw.get("audio") is not None and op.audio_key:
         out["audio"] = bool(raw["audio"])
     refs = _check_references(op, raw)
+    if op.operation == "motion" and not refs.get("image"):
+        raise VideoOpError("Motion transfer requires one subject in reference_image_urls.")
     if refs:
         out["references"] = refs
     return out

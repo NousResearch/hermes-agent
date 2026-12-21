@@ -290,29 +290,8 @@ def plan(family_id: str, options: Optional[dict[str, Any]], *, prompt: str, imag
         return None, (f"model_options {', '.join(missing)} are not taken by {family_id}'s {modality}-to-video endpoint; they work on "
                       f"{' / '.join(_where(family_id, m) for m in missing)}.", "model_option_unsupported")
     result = Plan(family_id, modality)
-    shot_type = given.get("shot_type")
-    if shot_type is not None and shot_type not in SHOT_TYPES:
-        return None, (f"model_options.shot_type must be one of {', '.join(SHOT_TYPES)}.", "invalid_model_option")
-    if "multi_prompt" in given:
-        shots, total, error = _check_multi_prompt(given["multi_prompt"])
-        if error:
-            return None, error
-        if prompt:
-            return None, ("prompt and model_options.multi_prompt are mutually exclusive: put the scene in the shots and "
-                          "pass prompt as an empty string.", "conflicting_inputs")
-        if end_image_url:
-            return None, ("end_image_url cannot be combined with model_options.multi_prompt (a storyboard ends on its last shot).", "conflicting_inputs")
-        if shot_type == "intelligent":
-            return None, ("shot_type 'intelligent' plans shots from a single prompt; use 'customize' (or omit it) with multi_prompt.", "conflicting_inputs")
-        if duration is not None and duration != total:
-            return None, (f"duration {duration} does not match the storyboard: its shots add up to {total} s. Omit duration "
-                          "or set it to the sum.", "conflicting_inputs")
-        result.options["multi_prompt"] = shots
-        if "shot_type" in supported(family_id, modality):
-            result.options["shot_type"] = "customize"
-        result.duration = total
-    elif shot_type is not None:
-        result.options["shot_type"] = shot_type
+    if problem := _storyboard(result, given, prompt, end_image_url, duration):
+        return None, problem
     if "elements" in given:
         elements, error = _check_elements(given["elements"], images=len(images), videos=len(videos), managed=managed)
         if error:
@@ -333,6 +312,33 @@ def plan(family_id: str, options: Optional[dict[str, Any]], *, prompt: str, imag
     return result, None
 
 
+def _storyboard(result: Plan, given: dict[str, Any], prompt: str, end_image_url: Optional[str], duration: Optional[int]) -> Optional[Refusal]:
+    shot_type = given.get("shot_type")
+    if shot_type is not None and shot_type not in SHOT_TYPES:
+        return (f"model_options.shot_type must be one of {', '.join(SHOT_TYPES)}.", "invalid_model_option")
+    if "multi_prompt" in given:
+        shots, total, error = _check_multi_prompt(given["multi_prompt"])
+        if error:
+            return error
+        if prompt:
+            return ("prompt and model_options.multi_prompt are mutually exclusive: put the scene in the shots and "
+                          "pass prompt as an empty string.", "conflicting_inputs")
+        if end_image_url:
+            return ("end_image_url cannot be combined with model_options.multi_prompt (a storyboard ends on its last shot).", "conflicting_inputs")
+        if shot_type == "intelligent":
+            return ("shot_type 'intelligent' plans shots from a single prompt; use 'customize' (or omit it) with multi_prompt.", "conflicting_inputs")
+        if duration is not None and duration != total:
+            return (f"duration {duration} does not match the storyboard: its shots add up to {total} s. Omit duration "
+                          "or set it to the sum.", "conflicting_inputs")
+        result.options["multi_prompt"] = shots
+        if "shot_type" in supported(result.family_id, result.modality):
+            result.options["shot_type"] = "customize"
+        result.duration = total
+    elif shot_type is not None:
+        result.options["shot_type"] = shot_type
+    return None
+
+
 def _image_problem(data: bytes) -> Optional[str]:
     if len(data) > IMAGE_MAX_BYTES:
         return f"is {len(data)} bytes, over the 50 MB element image limit"
@@ -340,8 +346,8 @@ def _image_problem(data: bytes) -> Optional[str]:
         from PIL import Image
         with Image.open(io.BytesIO(data)) as img:
             width, height = img.size
-    except Exception:
-        return None  # the content sniff already passed; let fal judge an exotic format
+    except (ImportError, OSError, ValueError, SyntaxError):
+        return None  # let fal judge an exotic format after the content check
     if min(width, height) < IMAGE_MIN_SIDE:
         return f"is {width}x{height}; element images need at least {IMAGE_MIN_SIDE} px on each side"
     if not IMAGE_ASPECT[0] <= width / height <= IMAGE_ASPECT[1]:

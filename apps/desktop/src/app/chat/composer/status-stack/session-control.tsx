@@ -9,6 +9,7 @@ import type { SessionControlEntry } from '@/store/session-control'
 import { SessionControlGoalSection } from './session-control-goal'
 import { SessionControlHeartbeatSection } from './session-control-heartbeat'
 import { SessionControlLoopSection } from './session-control-loop'
+import { controlRefusalMessage } from './session-control-utils'
 
 export interface SessionControlSectionsProps {
   entry: SessionControlEntry
@@ -38,7 +39,9 @@ export const SessionControlSections = memo(function SessionControlSections({
 
   // Action failures arrive through onFeedback (which wins below); a store
   // error with no feedback is a read/hydration failure, not a failed action.
-  const storeError = entry.error ? ctrl.controlUnavailable(entry.error) : null
+  const storeError = entry.error
+    ? (controlRefusalMessage(ctrl, entry.refusal) ?? ctrl.controlUnavailable(entry.error))
+    : null
   const displayError = feedbackError ?? (entry.error === dismissedStoreError ? null : storeError)
 
   const handleDismissError = useCallback(() => {

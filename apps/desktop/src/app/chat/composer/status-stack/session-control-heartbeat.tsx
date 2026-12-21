@@ -29,6 +29,7 @@ import {
 
 import {
   type ConfirmState,
+  controlFailureMessage,
   formatCountdown,
   formatHeartbeatInterval,
   useCountdownClock
@@ -66,13 +67,12 @@ export const SessionControlHeartbeatSection = memo(function SessionControlHeartb
 
         return true
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        onFeedback(ctrl.actionFailed(msg), null)
+        onFeedback(controlFailureMessage(t, err), null)
 
         return false
       }
     },
-    [sessionId, onFeedback, ctrl]
+    [sessionId, onFeedback, ctrl, t]
   )
 
   const stateLabel = heartbeat.status === 'paused' ? ctrl.heartbeatPaused : ctrl.heartbeatActive

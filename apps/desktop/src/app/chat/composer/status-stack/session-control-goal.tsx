@@ -46,7 +46,7 @@ import {
   goalIsDismissable
 } from './goal-display-state'
 import { GoalDetailsDialog } from './session-control-goal-details'
-import type { ConfirmState } from './session-control-utils'
+import { controlFailureMessage, type ConfirmState } from './session-control-utils'
 
 interface GoalSectionProps {
   goal: SessionControlGoal
@@ -213,15 +213,14 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
 
         return true
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        const failure = ctrl.actionFailed(msg)
+        const failure = controlFailureMessage(t, err)
         onFeedback(failure, null)
         onFailure?.(failure)
 
         return false
       }
     },
-    [sessionId, onSubmit, onFeedback, ctrl]
+    [sessionId, onSubmit, onFeedback, ctrl, t]
   )
 
   const copyCriterionText = useCallback(

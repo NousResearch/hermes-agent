@@ -189,7 +189,32 @@ describe('session-control store', () => {
     expect(entry.snapshot!.revision).toBe(FULL_SNAPSHOT.revision)
     expect(entry.capability).toBe('supported')
     expect(entry.error).toHaveLength(240)
+    expect(entry.refusal).toBeNull()
     expect(entry.loading).toBe(false)
+  })
+
+  it.each<[string, Record<string, unknown>, unknown]>([
+    [
+      'a non-local source',
+      { detail: 'telegram', field: 'source', reason: 'permission_denied' },
+      { kind: 'source', platform: 'telegram' }
+    ],
+    [
+      'a missing capability',
+      { detail: 'session:control', field: 'capability', reason: 'permission_denied' },
+      { kind: 'capability', platform: null }
+    ],
+    ['an unnamed refusal', { reason: 'permission_denied' }, null]
+  ])('keeps %s structured for the card', async (_name, data, expected) => {
+    useGateway(
+      vi.fn(async () => {
+        throw new JsonRpcGatewayError('permission_denied', { code: 4001, data })
+      })
+    )
+
+    await refreshSessionControl('s1')
+
+    expect($sessionControlBySession.get().s1?.refusal).toEqual(expected)
   })
 
   it('downgrades a current action method-not-found once, preserves its snapshot, and still rejects', async () => {

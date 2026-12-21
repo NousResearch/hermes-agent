@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import type { Translations } from '@/i18n'
+import { sessionSourceLabel } from '@/lib/session-source'
+import { type SessionControlRefusal, sessionControlRefusal } from '@/store/session-control'
 
 interface SessionSliceStore<T> {
   get(): Record<string, T | undefined>
@@ -86,4 +88,32 @@ export function formatHeartbeatInterval(seconds: number, t: Translations): strin
   }
 
   return t.statusStack.control.heartbeatEverySeconds(seconds)
+}
+
+/** The sentence for a structured refusal, or null when it is not one the card knows. */
+export function controlRefusalMessage(
+  ctrl: Translations['statusStack']['control'],
+  refusal: SessionControlRefusal | null
+): string | null {
+  if (refusal?.kind === 'source') {
+    const platform = sessionSourceLabel(refusal.platform)
+
+    return platform ? ctrl.mustUsePlatform(platform) : ctrl.mustUseOwningChat
+  }
+
+  if (refusal?.kind === 'capability') {
+    return ctrl.cannotControl
+  }
+
+  return null
+}
+
+/** A failed control action as the card shows it: a refusal's own sentence, else the generic failure. */
+export function controlFailureMessage(t: Translations, error: unknown): string {
+  const ctrl = t.statusStack.control
+
+  return (
+    controlRefusalMessage(ctrl, sessionControlRefusal(error)) ??
+    ctrl.actionFailed(error instanceof Error ? error.message : String(error))
+  )
 }

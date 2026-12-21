@@ -4517,6 +4517,9 @@ export const frOverrides = {
       continuationBusy:
         "Objectif repris — session occupée, arrêtez d'abord la réponse en cours (bouton Stop ou Échap) pour poursuivre",
       controlUnavailable: msg => `Commandes de session indisponibles : ${msg}`,
+      mustUsePlatform: (platform: string) => `Cette action doit être effectuée depuis ${platform}`,
+      mustUseOwningChat: 'Cette action doit être effectuée depuis la discussion qui possède cette session',
+      cannotControl: 'Cette session ne peut pas contrôler cette discussion',
       dismissError: "Masquer l'erreur",
       add: 'Ajouter'
     },

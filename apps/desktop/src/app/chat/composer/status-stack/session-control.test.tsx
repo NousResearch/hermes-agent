@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -122,6 +123,7 @@ const mockEntry = (overrides?: Partial<SessionControlEntry>): SessionControlEntr
   error: null,
   loading: false,
   pendingAction: null,
+  refusal: null,
   snapshot: sampleSnapshot(),
   ...overrides
 })
@@ -162,7 +164,7 @@ describe('ComposerStatusStack session-control UI', () => {
       [SID]: { status: 'active', title: 'Legacy Goal Title', updatedAt: Date.now() }
     })
     $sessionControlBySession.set({
-      [SID]: { capability: 'unknown', error: null, loading: false, pendingAction: null, snapshot: null }
+      [SID]: { capability: 'unknown', error: null, loading: false, pendingAction: null, refusal: null, snapshot: null }
     })
 
     renderStack()
@@ -308,6 +310,44 @@ describe('ComposerStatusStack session-control UI', () => {
 
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('Gateway rejected mutation')
+  })
+
+  it.each([
+    ['a named platform', { kind: 'source', platform: 'telegram' }, 'This action must be done from Telegram'],
+    [
+      'an unknown platform',
+      { kind: 'source', platform: null },
+      'This action must be done from the chat that owns this session'
+    ],
+    ['a missing capability', { kind: 'capability', platform: null }, "This session can't control that chat"]
+  ] as const)('says where a refused chat control can be done for %s', (_name, refusal, sentence) => {
+    $sessionControlBySession.set({
+      [SID]: mockEntry({ error: 'permission_denied', refusal, snapshot: null })
+    })
+
+    renderStack()
+
+    expect(screen.getByRole('alert').textContent).toContain(sentence)
+  })
+
+  it('shows the same sentence when an action is refused for a non-local source', async () => {
+    mockRunSessionControlAction.mockRejectedValue(
+      Object.assign(new Error('permission_denied'), {
+        cause: new JsonRpcGatewayError('permission_denied', {
+          code: 4001,
+          data: { detail: 'telegram', field: 'source', reason: 'permission_denied' }
+        })
+      })
+    )
+    $sessionControlBySession.set({ [SID]: mockEntry() })
+
+    renderStack()
+
+    fireEvent.click(screen.getByRole('button', { name: /goal actions/i }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /pause goal/i }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('This action must be done from Telegram')
   })
 
   // 14. send dispatch submits exact hidden continuation via ChatBar callback and never calls a text slash path

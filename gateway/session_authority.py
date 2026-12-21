@@ -297,7 +297,7 @@ class SessionAuthority:
         if actor.profile_id != self.profile_id or ref.profile_id != self.profile_id:
             raise AuthorityRefusal('profile_mismatch')
         if capability not in actor.capabilities:
-            raise AuthorityRefusal('permission_denied')
+            raise AuthorityRefusal('permission_denied', field='capability', detail=capability)
         if ref.session_id not in self.sessions:
             store = authority_persistence(self)
             row = store.sessions.get(ref.session_id)

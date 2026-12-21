@@ -1336,7 +1336,9 @@ async def send_reply_as_file(adapter: Any, chat_id: str, text: str, *, reply_to:
             if route_markers is not None and isinstance(raw, dict):
                 if raw.get("thread_fallback"):
                     route_markers["thread_fallback"] = True
-                    route_markers.setdefault("requested_thread_id", raw.get("requested_thread_id"))
+                    rid = raw.get("requested_thread_id")
+                    if rid is not None and route_markers.get("requested_thread_id") is None:
+                        route_markers["requested_thread_id"] = rid
                 if raw.get("anchor_dropped"):
                     route_markers["anchor_dropped"] = True
             if not getattr(result, "success", False) or (isinstance(raw, dict) and raw.get("ambiguous")):

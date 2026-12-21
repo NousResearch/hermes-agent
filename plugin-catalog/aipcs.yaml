@@ -1,13 +1,13 @@
 name: aipcs
 repo: https://github.com/randallcmark/aipcs-mcp
-sha: 047a4c370497b01ad1d8c38550ee5fc8689760d4
+sha: 7aca691ef5b8012fa152da1ebe5b5f4b11555fbd
 subdir: integrations/hermes
 description: Record, revise, and recall structured project decisions with exact fields and revision history.
 maintainer: randallcmark
 tier: community
 category: memory
 requires_hermes: ">=1.0.5"
-version: "0.2.6"
+version: "0.2.7"
 docs_url: https://github.com/randallcmark/aipcs-mcp/blob/main/docs/first-memory.md
 capabilities:
   provides_tools: []

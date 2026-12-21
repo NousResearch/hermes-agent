@@ -50,10 +50,8 @@ from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effe
 from agent.redaction.exact_stream import redact_exact_values
 import hermes_constants
 from hermes_constants import hermes_home_key
-from session_rules.media import (
-    _ARCHIVE_NAME_RES, PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text, spillover_names_in_text,
-)
-from session_rules.tool_result_pairing import calls_for_rows
+from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text, spillover_names_in_text
+from utils.files import atomic_write_bytes
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
 
 logger = logging.getLogger(__name__)
@@ -340,7 +338,11 @@ def _expand_archive_manifests(home, refs: set) -> set | None:
             path = Path(home) / ref
             if not path.is_file() or path.stat().st_size > _ARCHIVE_MANIFEST_MAX_BYTES:
                 return None
-            for line in path.read_text(encoding="utf-8").splitlines():
+            payload = path.read_text(encoding="utf-8")
+            # A contended replace can fall back to an in-place write. Never trust a partial index.
+            if path.name != _manifest_name(payload.encode("utf-8")):
+                return None
+            for line in payload.splitlines():
                 expanded.update(archive_refs_in_text(line))
         except (OSError, UnicodeDecodeError):
             return None
@@ -912,16 +914,26 @@ def _sandbox_archive_paths(home: Any, refs: list[str]) -> list[str]:
     return paths
 
 
+def _manifest_name(data: bytes) -> str:
+    return f"manifest-{hashlib.sha256(data).hexdigest()[:16]}.txt"
+
+
 def _write_archive_manifest(refs: list[str]) -> str | None:
     """Write the archive refs behind a capped list and return their ``cache/pruned`` manifest ref."""
     payload = "\n".join(refs) + "\n"
     data = payload.encode("utf-8")
     if len(data) > _ARCHIVE_MANIFEST_MAX_BYTES:
         return None
-    name = f"manifest-{hashlib.sha256(data).hexdigest()[:16]}.txt"
-    if _write_to_spillover(payload, name, PRUNED_SUBDIR) is None:
+    ref = f"{PRUNED_SUBDIR}/{_manifest_name(data)}"
+    path = hermes_constants.get_hermes_home() / ref
+    try:
+        atomic_write_bytes(path, data)
+        if path.stat().st_size != len(data) or path.read_bytes() != data:
+            return None
+    except OSError as exc:
+        logger.warning("Cannot publish archive manifest %s: %s", ref, exc)
         return None
-    return f"{PRUNED_SUBDIR}/{name}"
+    return ref
 
 
 def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]], *, cap: bool = True) -> str:
@@ -932,7 +944,6 @@ def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]], *, cap
     lists the newest entries and points at a manifest holding every reference, so the summary stays bounded
     without letting the retention sweep delete the older files. ``cap=False`` preserves a list carried
     forward from an unstored handoff, which has no state.db row to retain the manifest reference."""
-    from hermes_constants import get_hermes_home
 
     ordered = sorted(named) if isinstance(named, (set, frozenset)) else list(dict.fromkeys(named))
     present = pruned_archive_refs(kept)

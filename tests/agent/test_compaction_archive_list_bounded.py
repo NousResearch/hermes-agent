@@ -66,7 +66,9 @@ def test_short_archive_list_keeps_the_existing_format(home):
     assert "manifest-" not in block
 
 
-def test_manifest_keeps_older_archives_through_cleanup(home):
+def test_manifest_keeps_older_archives_through_cleanup(home, monkeypatch):
+    import builtins
+    from pathlib import Path
     import os
     import time
 
@@ -94,3 +96,29 @@ def test_manifest_keeps_older_archives_through_cleanup(home):
         os.utime(path, (old, old))
     assert cleanup_spillover_cache(max_age_hours=1) == 0
     assert all((home / ref).is_file() for ref in refs)
+
+    # Run a sweep at the publication boundary, without relying on thread scheduling.
+    manifest = home / match.group(0)
+    real_open, real_replace = builtins.open, os.replace
+    removed = []
+
+    def opening(path, mode="r", *args, **kwargs):
+        stream = real_open(path, mode, *args, **kwargs)
+        if mode == "wb" and path == manifest:
+            removed.append(cleanup_spillover_cache(max_age_hours=1))
+        return stream
+
+    def replacing(src, dst, **kwargs):
+        if Path(dst) == manifest:
+            removed.append(cleanup_spillover_cache(max_age_hours=1))
+        return real_replace(src, dst, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", opening)
+    monkeypatch.setattr(os, "replace", replacing)
+    assert archive_list_for_summary(refs, []) == block
+    assert removed == [0]
+    assert sum((home / ref).is_file() for ref in refs) == len(refs)
+
+    # A fallback in-place rewrite may expose a short but valid UTF-8 prefix.
+    manifest.write_bytes(manifest.read_bytes().splitlines(keepends=True)[0])
+    assert cleanup_spillover_cache(max_age_hours=1) == 0

@@ -249,6 +249,8 @@ For Seedance 2.5 `draft` omit resolution or specify 480p. Omit duration for edit
 }
 ```
 
+Direct FAL uploads original character views to fal storage when the batch exceeds the inline limit, rather than shrinking them below the required dimensions. On plans without uploads, use smaller files or HTTPS links.
+
 Indices start at zero in the input lists; prompt tags start at one. Unused O3 images become the style list, so `@Image1` above means `harbour.png`. Each character takes a front view plus 1–3 additional views or a video index (`{"video": 0}`); only one video element is allowed. Voice IDs are tied to the direct FAL account. Kling 3.0 Standard, Pro and 4K require `image_url` for elements and do not accept leftover style images. Turbo models take storyboards but not elements. Kling 4.5 Preview takes start and end frames, not elements or shot lists.
 
 #### Time keyframes (FLUX 3)

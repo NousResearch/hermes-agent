@@ -234,3 +234,18 @@ def test_credential_files_are_refused_by_the_guarded_reader(uploads, tmp_path, m
     with pytest.raises(ValueError):
         kling.prepare(plan, refs=refs, image_url=None, managed=True)
     assert uploads == []
+
+
+def test_large_character_views_bypass_inline_resize():
+    from tools.fal_media_inputs import _exact_uploads, _inline_staged, stage_media_batch
+    import random
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.frombytes("RGBA", (600, 300), random.Random(7).randbytes(600 * 300 * 4)).save(buf, format="PNG")
+    source = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    with stage_media_batch([(source, "image")] * 8) as batch:
+        slots = _exact_uploads(batch, set(range(8)))
+        assert slots == set(range(8))
+        assert _inline_staged(batch, skip=slots) == [source] * 8
+        assert batch.staged[0].read() == buf.getvalue()

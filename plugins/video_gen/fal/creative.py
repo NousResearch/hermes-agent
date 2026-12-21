@@ -105,7 +105,7 @@ for _family, _modes, _key, _spec in (
 
 
 def visual_options(family_id, supplied, modality, duration, resolution, end_image):
-    fields = validate(family_id, {k: v for k, v in supplied.items() if k in owns(family_id)}, modality)
+    fields = validate(family_id, supplied, modality)
     if family_id == "luma-ray-3.2":
         if fields.get("loop") and (fields.get("hdr") or end_image or (modality == "text" and duration not in (None, 5))):
             raise ValueError("Luma loop needs standard dynamic range, no end frame and 5 seconds for text generation.")
@@ -147,13 +147,13 @@ def properties(family_id: str, modality: str | None = None) -> dict[str, dict[st
     return out
 
 
-def _check(key: str, schema: dict[str, Any], value: Any) -> Any:
+def check_scalar(key: str, schema: dict[str, Any], value: Any) -> Any:
     kind = schema["type"]
     if kind == "boolean":
         if not isinstance(value, bool):
             raise ValueError(f"model_options.{key} must be a boolean.")
     elif kind in ("integer", "number"):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or (isinstance(value, float) and not math.isfinite(value)):
             raise ValueError(f"model_options.{key} must be a {kind}.")
         if kind == "integer":
             if value != int(value):
@@ -192,7 +192,7 @@ def validate(family_id: str, options: Any, modality: str) -> dict[str, Any]:
                              f"Available: {', '.join(sorted(allowed)) or 'none'}.")
         if value is None:
             continue
-        out[key] = _check(key, allowed[key], value)
+        out[key] = check_scalar(key, allowed[key], value)
     return out
 
 

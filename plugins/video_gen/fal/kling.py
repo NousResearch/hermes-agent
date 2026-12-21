@@ -381,7 +381,7 @@ def prepare(job: Plan, *, refs: dict[str, list[str]], image_url: Optional[str], 
             elif (problem := _image_problem(item.read())):
                 raise ValueError(f"{labels[item.index]} {problem}.")
 
-    urls = prepare_media_batch(items, managed=managed, task_id=task_id, check=check) if items else []
+    urls = prepare_media_batch(items, managed=managed, task_id=task_id, check=check, exact_images=element_slots) if items else []
     start = urls[0] if image_url else None
     end = urls[first_ref - 1] if end_image_url else None
     image_urls, video_urls = urls[first_ref:first_ref + len(images)], urls[first_ref + len(images):]

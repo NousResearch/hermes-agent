@@ -18,13 +18,12 @@ under the endpoint's own key; one batch uploads the clip and every reference aft
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from agent.video_gen_provider import SEED_RANGE, media_audio, prepare_media_batch
 
-from . import media_ops
+from . import creative, media_ops
 
 OPERATIONS = ("edit", "extend")
 REFERENCE_ARGS = {"image": "reference_image_urls", "video": "reference_video_urls", "audio": "reference_audio_urls"}
@@ -125,18 +124,12 @@ def _happy_wan(prefix: str, *, prime: bool) -> dict[str, VideoOp]:
 
 
 _LTX_22B_COMMON: dict[str, dict[str, Any]] = {
-    "acceleration": _enum("none", "regular", "high", "full"), "audio_cfg_scale": _num(1, 20), "audio_modality_scale": _num(0, 10),
-    "audio_rescaling_scale": _num(0, 1), "audio_stg_scale": _num(0, 20), "audio_strength": _num(0, 1),
-    "camera_lora": _enum("dolly_in", "dolly_out", "dolly_left", "dolly_right", "jib_up", "jib_down", "static", "none"),
-    "camera_lora_scale": _num(0, 1), "distill_lora_first_pass_scale": _num(0, 1), "distill_lora_second_pass_scale": _num(0, 1),
-    "enable_prompt_expansion": _BOOL, "fps": _num(1, 60), "gradient_estimation_gamma": _num(0, 10), "match_input_fps": _BOOL,
-    "num_frames": _int(9, 481), "num_inference_steps": _int(8, 50), "scheduler": _enum("ltx2", "linear_quadratic", "beta"),
-    "use_multiscale": _BOOL, "use_restart_sampling": _BOOL, "video_cfg_scale": _num(1, 20), "video_modality_scale": _num(0, 10),
+    **creative.properties("ltx-2.3", "text"),
+    "audio_strength": _num(0, 1), "match_input_fps": _BOOL, "num_frames": _int(9, 481),
     "video_output_type": _enum("X264 (.mp4)", "VP9 (.webm)", "PRORES4444 (.mov)", "GIF (.gif)"),
-    "video_quality": _enum("low", "medium", "high", "maximum"), "video_rescaling_scale": _num(0, 1),
     "video_size": {"anyOf": [_enum("auto", "square_hd", "square", "portrait_4_3", "portrait_16_9", "landscape_4_3", "landscape_16_9"),
                              {"type": "object", "properties": {"width": _int(1, 14142), "height": _int(1, 14142)}}]},
-    "video_stg_scale": _num(0, 20), "video_strength": _num(0, 1), "video_write_mode": _enum("fast", "balanced", "small"),
+    "video_strength": _num(0, 1),
 }
 
 def _signal(**params):
@@ -322,23 +315,17 @@ def resolve_operation(family_id: str, model_options: Optional[dict[str, Any]], *
 def _type_ok(schema: dict[str, Any], value: Any) -> bool:
     if "anyOf" in schema:
         return any(_type_ok(s, value) for s in schema["anyOf"])
-    if "enum" in schema:  # same type too: True must not pass as 1
-        return any(value == e and type(value) is type(e) for e in schema["enum"])
     kind = schema.get("type")
-    if kind == "boolean":
-        return isinstance(value, bool)
-    if kind in ("integer", "number"):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or (isinstance(value, float) and not math.isfinite(value)):
-            return False
-        if kind == "integer" and not float(value).is_integer():
-            return False
-        return schema.get("minimum", -math.inf) <= value <= schema.get("maximum", math.inf)
     if kind == "object":
         if not isinstance(value, dict):
             return False
         props = schema.get("properties")
         return props is None or all(k in props and _type_ok(props[k], v) for k, v in value.items())
-    return kind is None
+    try:
+        creative.check_scalar("value", schema, value)
+    except ValueError:
+        return False
+    return True
 
 
 def check_options(op: VideoOp, model_options: Optional[dict[str, Any]]) -> dict[str, Any]:

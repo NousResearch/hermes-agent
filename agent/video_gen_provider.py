@@ -241,7 +241,7 @@ def save_url_video(
 
 
 def prepare_media_batch(items: list[tuple[str, str]], *, managed: bool, task_id: Optional[str] = None,
-                        check: Optional[Callable[[list[Any]], None]] = None) -> list[str]:
+                        check: Optional[Callable[[list[Any]], None]] = None, exact_images: Optional[set[int]] = None) -> list[str]:
     """Media inputs of one job, any mix of kinds (``[(value, "image" | "video" | "audio"), ...]``), as URLs FAL can
     fetch, in input order. Local paths and ``data:`` URLs go through Hermes' guarded resolver, are staged, and are
     published (managed CDN or direct fal storage) only after EVERY item validates; ``http(s)`` URLs pass through.
@@ -254,7 +254,7 @@ def prepare_media_batch(items: list[tuple[str, str]], *, managed: bool, task_id:
     with stage_media_batch(items, task_id=task_id) as batch:
         if check is not None:
             check(sorted(batch.staged.values(), key=lambda item: item.index))
-        return deliver_staged_media(batch, managed=managed)
+        return deliver_staged_media(batch, managed=managed, exact_images=exact_images)
 
 
 class MediaArgumentError(ValueError):

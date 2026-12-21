@@ -357,7 +357,7 @@ def _inline_fal_sources(sources: list, task_id: Optional[str] = None) -> list:
         return _inline_staged(batch)
 
 
-def _inline_staged(batch: StagedMediaBatch, out: Optional[list] = None) -> list:
+def _inline_staged(batch: StagedMediaBatch, out: Optional[list] = None, *, skip: frozenset[int] = frozenset()) -> list:
     """Inline the batch's staged IMAGES (into ``out``, default the sources) within the AGGREGATE
     budget, one input in memory at a time.
 
@@ -366,7 +366,7 @@ def _inline_staged(batch: StagedMediaBatch, out: Optional[list] = None) -> list:
     over, the shrunk results are squeezed further toward 32 px. An image that cannot come under the
     whole budget on its own (an unreadable raster) fails at once instead of being held."""
     out = list(batch.sources) if out is None else out
-    staged = {i: item for i, item in batch.staged.items() if item.kind == "image"}
+    staged = {i: item for i, item in batch.staged.items() if item.kind == "image" and i not in skip}
     if not staged:
         return out
     sizes = {i: _data_url_chars(item) for i, item in staged.items()}
@@ -473,7 +473,17 @@ def prepare_media_batch(items: list[tuple[str, str]], *, managed: bool, task_id:
         return deliver_staged_media(batch, managed=managed)
 
 
-def deliver_staged_media(batch: StagedMediaBatch, *, managed: bool) -> list[str]:
+def _exact_uploads(batch: StagedMediaBatch, exact_images: Optional[set[int]]) -> frozenset[int]:
+    """Keep validated dimensions. Only use direct storage when the inline path would recompress images."""
+    if not exact_images:
+        return frozenset()
+    images = {i: item for i, item in batch.staged.items() if item.kind == "image"}
+    if sum(_data_url_chars(item) for item in images.values()) <= _FAL_INLINE_BUDGET:
+        return frozenset()
+    return frozenset(images.keys() & exact_images)
+
+
+def deliver_staged_media(batch: StagedMediaBatch, *, managed: bool, exact_images: Optional[set[int]] = None) -> list[str]:
     """Send a validated batch from :func:`stage_media_batch` to FAL (upload or inline per route), one
     input in memory at a time; returns the fetchable URLs in input order. On direct FAL the images are
     inlined first, so an inline-budget failure happens before any video/audio is uploaded."""
@@ -481,22 +491,25 @@ def deliver_staged_media(batch: StagedMediaBatch, *, managed: bool) -> list[str]
     if not batch.staged:
         return out
     if not managed:
-        out = _inline_staged(batch, out)
+        uploads = _exact_uploads(batch, exact_images)
+        out = _inline_staged(batch, out, skip=uploads)
         for i, item in batch.staged.items():
-            if item.kind != "image":
+            if item.kind != "image" or i in uploads:
                 out[i] = _upload_direct(item.read(), item.mime, item.kind)
         return out
     token = _managed_token()
     try:
         for i, item in batch.staged.items():
             data, mime = item.read(), item.mime
-            if item.kind == "image":
+            if item.kind == "image" and not (exact_images and i in exact_images):
                 data, mime = _fit_managed_image(data, mime)
             out[i] = _upload_managed(data, mime, item.kind, token)
             del data
     except UploadRefused as exc:
         if exc.code != _FREE_TIER_CODE or any(item.kind != "image" for item in batch.staged.values()):
             raise
+        if _exact_uploads(batch, exact_images):
+            raise ValueError("Character views exceed the inline limit; use smaller files or HTTPS URLs to preserve dimensions.") from exc
         logger.info("Managed media uploads are paid-only; inlining %d source image(s) instead", len(batch.staged))
         return _inline_staged(batch)
     return out

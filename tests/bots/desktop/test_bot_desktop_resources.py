@@ -10,6 +10,7 @@ from bots.desktop import resources, runtime
 
 def test_start_refuses_and_status_explains_when_memory_is_short(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "state_dir", lambda: tmp_path / "bd")
+    monkeypatch.setattr(runtime, "_HOST_PLATFORM", "linux")  # the Xvnc launcher path this gate guards
     monkeypatch.setattr(runtime, "missing_binaries", list)
     monkeypatch.setattr(runtime, "_launcher_pid", lambda: None)
     monkeypatch.setattr(resources, "min_free_mb", lambda: 1536)
@@ -38,6 +39,7 @@ def test_running_screen_is_not_reported_blocked_by_later_pressure(tmp_path, monk
     """The gate guards the allocation; once the desktop is up, memory pressure is the browser's problem,
     not a reason to tell the pane its running screen is blocked."""
     monkeypatch.setattr(runtime, "state_dir", lambda: tmp_path / "bd")
+    monkeypatch.setattr(runtime, "_HOST_PLATFORM", "linux")  # an X DISPLAY screen, not the macOS mirror
     monkeypatch.setattr(runtime, "missing_binaries", list)
     monkeypatch.setattr(runtime, "_launcher_pid", lambda: 4242)
     monkeypatch.setattr(runtime, "published_env", lambda: {"DISPLAY": ":20"})

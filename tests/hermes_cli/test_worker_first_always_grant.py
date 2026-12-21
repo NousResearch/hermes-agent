@@ -146,19 +146,28 @@ def _always_in_worker(tmp_path, monkeypatch, live_yaml, bind=True, *, safe_mode=
                 print(json.dumps({"key": approval._is_permanently_approved(key),
                                   "other": approval._is_permanently_approved(other),
                                   "revoked": approval._is_permanently_approved("old *")}))
-            elif os.environ["GRANT_ACTION"] == "rollback":
+            elif os.environ["GRANT_ACTION"] in ("rollback", "rollback_concurrent"):
+                from pathlib import Path
+                import hermes_yaml
                 from approval import gate as approval
                 key, real_live, reads = os.environ["GRANT_KEY"], approval._worker_live_config, []
+                cfg_path = Path(os.environ["HERMES_HOME"]) / "config.yaml"
                 def read_back_fails():
                     reads.append(1)
                     if len(reads) > 1:  # the save's re-read of what it wrote
+                        if os.environ["GRANT_ACTION"] == "rollback_concurrent" and len(reads) == 2:
+                            # Another process grants an unrelated key between the write and the rollback.
+                            doc = hermes_yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+                            doc["command_allowlist"] = doc["command_allowlist"] + [os.environ["GRANT_OTHER_KEY"]]
+                            cfg_path.write_text(hermes_yaml.safe_dump(doc), encoding="utf-8")
                         raise OSError(5, "Input/output error")
                     return real_live()
                 approval._worker_live_config = read_back_fails
                 saved = approval.save_permanent_grants([key])
                 approval._worker_live_config = real_live
                 print(json.dumps({"saved": saved, "key": approval._is_permanently_approved(key),
-                                  "other": approval._is_permanently_approved("other")}))
+                                  "other": approval._is_permanently_approved("other"),
+                                  "concurrent": approval._is_permanently_approved(os.environ["GRANT_OTHER_KEY"])}))
             elif os.environ["GRANT_ACTION"] == "transient":
                 from pathlib import Path
                 from approval import gate as approval
@@ -282,7 +291,22 @@ def test_unverified_rule_save_in_frozen_worker_rolls_back(tmp_path, monkeypatch,
     """A rule save whose read-back fails in a frozen worker puts the live list back: an absent list
     leaves no written key behind for the next check to honour, a present one is restored as it was."""
     receipt, on_disk, _snapshot = _always_in_worker(tmp_path, monkeypatch, live_yaml, action="rollback")
-    assert receipt == {"saved": False, "key": False, "other": bool(expected)}
+    assert receipt == {"saved": False, "key": False, "other": bool(expected), "concurrent": False}
+    assert (on_disk.get("command_allowlist") or []) == expected, on_disk
+    assert on_disk.get("model") == {"default": "m"}, on_disk
+
+
+@pytest.mark.parametrize(
+    "live_yaml, expected",
+    [("model:\n  default: m\n", [OTHER_KEY]),
+     ("model:\n  default: m\ncommand_allowlist:\n- other\n", ["other", OTHER_KEY])],
+    ids=["list-absent", "list-present"],
+)
+def test_frozen_worker_rollback_keeps_a_concurrent_unrelated_grant(tmp_path, monkeypatch, live_yaml, expected):
+    """Another process adds an unrelated grant between the unverified write and its rollback: the
+    rollback takes back only the key it wrote, and the concurrent grant stays on disk and governs."""
+    receipt, on_disk, _snapshot = _always_in_worker(tmp_path, monkeypatch, live_yaml, action="rollback_concurrent")
+    assert receipt == {"saved": False, "key": False, "other": "other" in expected, "concurrent": True}
     assert (on_disk.get("command_allowlist") or []) == expected, on_disk
     assert on_disk.get("model") == {"default": "m"}, on_disk
 

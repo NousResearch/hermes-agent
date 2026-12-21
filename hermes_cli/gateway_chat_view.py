@@ -6,7 +6,7 @@ import sys
 import uuid
 
 from agent.turn_lineage import launched_by_hermes_turn
-from hermes_cli.gateway_client import GatewayClientError
+from hermes_cli.gateway_client import GatewayClientError, cli_reply_surface
 
 logger = logging.getLogger(__name__)
 
@@ -276,6 +276,8 @@ class GatewayChatView:
             handler(admission, payload)
 
     def _session_info(self, admission, payload):
+        if payload.get("model"):
+            self.model = str(payload["model"]).split("/")[-1]
         self.pending = payload.get("pending", self.pending)
         self.generation = payload.get("execution_generation", self.generation)
 
@@ -367,7 +369,7 @@ class GatewayChatView:
         sid, gaps = self.session_id, self.gaps
         receipt = await self.client.rpc("prompt.submit", session_id=self.session_id,
                                         input_id=uuid.uuid4().hex, text=text,
-                                        **({"finite": True} if self.finite else {}),
+                                        **({"finite": True} if self.finite else cli_reply_surface(self.client)),
                                         **({"unattended": True} if self.finite and self.unattended else {}),
                                         **({"hermes_launched": True} if self.finite and launched_by_hermes_turn() else {}))
         if (receipt or {}).get("voice_stopped") is True:

@@ -86,10 +86,20 @@ describe('remote HTML previews', () => {
     })
   })
 
-  it('rejects malformed base64', () => {
+  it('rejects malformed or non-canonical base64', () => {
+    expect(validatedRemoteHtmlDataUrl('data:text/html;base64,')).toBe('data:text/html;base64,')
     expect(validatedRemoteHtmlDataUrl('data:text/html;base64,SGVsbG8=')).toBe('data:text/html;base64,SGVsbG8=')
+    expect(validatedRemoteHtmlDataUrl('data:text/html;base64,SGVsbG9=')).toBeNull()
     expect(validatedRemoteHtmlDataUrl('data:text/html;base64,SGVsbG8')).toBeNull()
     expect(validatedRemoteHtmlDataUrl('data:text/html;base64,SGVsbG8%3D')).toBeNull()
+  })
+
+  it('validates multi-megabyte remote HTML base64 without regex stack overflow (HADESK-884)', () => {
+    // 9 MiB raw payload -> 12 MiB base64 (would overflow V8 regex stack under `(?:...)*`).
+    const largePayload = 'QUFB'.repeat(3 * 1024 * 1024)
+    const dataUrl = `data:text/html;base64,${largePayload}`
+
+    expect(validatedRemoteHtmlDataUrl(dataUrl)).toBe(dataUrl)
   })
 
   it('wraps remote HTML in a deny-by-default content policy', () => {

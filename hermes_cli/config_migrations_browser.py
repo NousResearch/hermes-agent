@@ -107,7 +107,10 @@ def _backend_removed_note(backend: Any) -> str:
     return f"removed browser.backend: {value} — {reason}"
 
 
-def move_agent_browser_env(home, browser: dict, *, env_values: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
+def move_agent_browser_env(
+    home, browser: dict, *, env_values: dict[str, str] | None = None,
+    preserve_keys: set[tuple[str, ...]] | None = None,
+) -> tuple[list[str], list[str]]:
     """Move *home*'s AGENT_BROWSER_* settings into *browser* (its raw ``browser:`` section), never over a
     value that already won over them (:func:`_config_decided`). Returns the ``NAME → browser.key`` moves and
     the notes for a relative profile pinned to an absolute directory, which the user must read."""
@@ -115,7 +118,8 @@ def move_agent_browser_env(home, browser: dict, *, env_values: dict[str, str] | 
     source = _agent_browser_env(home) if env_values is None else _normalize_agent_browser_env(env_values)
     for name, value in source.items():
         key = dict(_AGENT_BROWSER_ENV_KEYS)[name]
-        if _config_decided(key, browser.get(key)):
+        # A fresh pick wins even at the default; old materialised defaults still defer to the env.
+        if (preserve_keys and ("browser", key) in preserve_keys) or _config_decided(key, browser.get(key)):
             continue
         new = _browser_value_from_env(key, value)
         if new is None:
@@ -141,12 +145,15 @@ def agent_browser_env_pending() -> bool:
     return bool(move_agent_browser_env(Path(get_hermes_home()), dict(browser))[0])
 
 
-def adopt_agent_browser_env(home, config: dict, *, pinned_out: list[str] | None = None) -> list[str]:
+def adopt_agent_browser_env(
+    home, config: dict, *, pinned_out: list[str] | None = None,
+    preserve_keys: set[tuple[str, ...]] | None = None,
+) -> list[str]:
     """*config* is about to give *home* its first ``_config_version`` outside a config step, so the v52 step
     will never move this home's AGENT_BROWSER_* settings: move them into *config* now. Once only, because
     every later write carries the stamp. Returns the moves; a pinned profile becomes a startup notice."""
     browser = config.get("browser") if isinstance(config.get("browser"), dict) else {}
-    moved, pinned = move_agent_browser_env(home, browser)
+    moved, pinned = move_agent_browser_env(home, browser, preserve_keys=preserve_keys)
     if moved:
         config["browser"] = browser
     if pinned:

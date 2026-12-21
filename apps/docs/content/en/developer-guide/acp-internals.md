@@ -52,7 +52,7 @@ session-wide cancellation flag.
 Responsibilities:
 
 - initialize / authenticate
-- new/load/resume/fork/list/cancel session methods
+- new/load/resume/fork/list/cancel/close session methods
 - prompt execution
 - session model switching
 - wiring sync AIAgent callbacks into ACP async notifications
@@ -159,6 +159,19 @@ repair is session rotation, not another row.
 - sets the session cancel event
 - calls `agent.interrupt()` when available
 - causes the prompt response to return `stop_reason="cancelled"`
+
+### Closing
+
+`session/close` (advertised as `sessionCapabilities.close`) lets the editor close one thread while it
+keeps running:
+
+- **Gateway-backed (`GatewayACPAgent`)**: cancels this editor's work in the thread, detaches its
+  subscription, and cleans local state; the gateway releases the editor's MCP servers and ends the
+  session row once its queue is idle (`end_reason: acp_disconnect`). The transcript stays, and a
+  later `session/load` attaches again.
+- **In-process (`HermesACPAgent`)**: drops the session from memory, interrupts any active turn,
+  waits for active turns or mutating commands to release it, and commits memory providers via
+  `shutdown_memory_provider`.
 
 ### Forking
 

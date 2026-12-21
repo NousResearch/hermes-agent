@@ -77,7 +77,15 @@ async def test_an_admission_ending_early_leaves_no_trace_in_the_drain_task(monke
         return "noted"
 
     monkeypatch.setattr(session_completion_notes, "note_if_unviewed", noted)
-    park_turn_trace("adm-early", TurnTrace(session_id="sid").mark("admitted"))
+    parked = TurnTrace(session_id="sid").mark("admitted")
+    park_turn_trace("adm-early", parked)
     row = {"admission_id": "adm-early"}
-    assert await session_ingress.execute_admission(MagicMock(), SimpleNamespace(session_id="sid"), row) == "noted"
-    assert TURN_TRACE.get() is None
+    # The drain task's own trace before the row: an explicit one, so the check is restoration
+    # (not "nothing was ever set"), and a trace an earlier test left on this context can't decide it.
+    outer = TurnTrace(session_id="drain")
+    token = TURN_TRACE.set(outer)
+    try:
+        assert await session_ingress.execute_admission(MagicMock(), SimpleNamespace(session_id="sid"), row) == "noted"
+        assert TURN_TRACE.get() is outer
+    finally:
+        TURN_TRACE.reset(token)

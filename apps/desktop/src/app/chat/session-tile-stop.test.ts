@@ -3,6 +3,7 @@ import { renderHook } from '@testing-library/react'
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { USER_STOP } from '@/api/pending-stops'
 import type { ClientSessionState } from '@/app/types'
 import { textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -83,13 +84,27 @@ describe('session tile Stop', () => {
       await result.current.cancelRun()
     })
 
-    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME })
+    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME, [USER_STOP]: true })
     expect(state).toMatchObject({ busy: false, interrupted: true })
     expect(gatewayCalls).not.toContain('process.kill')
     expect(($backgroundStatusBySession.get()[RUNTIME] ?? []).map(row => [row.id, row.state])).toEqual([
       [procId, 'running']
     ])
     expect(($subagentsBySession.get()[RUNTIME] ?? []).map(row => row.id)).toEqual(['bg-review'])
+  })
+
+  it("sends Send now's interrupt unmarked, so a reconnect never replays it as the person's Stop", async () => {
+    requestGateway.mockResolvedValue({})
+    const { result } = renderTile()
+
+    await act(async () => {
+      await result.current.cancelRun('advance')
+    })
+
+    const params = requestGateway.mock.calls.find(([method]) => method === 'session.interrupt')?.[1] as object
+
+    expect(params).toEqual({ session_id: RUNTIME })
+    expect(USER_STOP in params).toBe(false)
   })
 
   it('reads running again with a Retry when the gateway refuses the Stop', async () => {

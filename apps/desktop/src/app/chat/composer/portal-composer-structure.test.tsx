@@ -164,7 +164,7 @@ function DictatingComposer({
   draft?: string
   onDictate?: () => void
   partial?: string
-  status?: 'recording' | 'transcribing'
+  status?: 'idle' | 'recording' | 'transcribing'
 }) {
   const runtime = useRuntime()
 
@@ -269,6 +269,29 @@ describe('portal composer while dictating: one on/off switch', () => {
 })
 
 describe('portal composer live dictation transcript (HADESK-621)', () => {
+  it('shows pending transcription after recording stops, even without partial words', () => {
+    const view = render(<DictatingComposer />)
+    const pending = () => view.container.querySelector<HTMLElement>("[data-slot='portal-dictation-pending']")
+    expect(pending()?.textContent ?? '').toBe('')
+    expect(view.container.querySelector("[data-slot='portal-mic-waveform']")).toBeTruthy()
+
+    view.rerender(<DictatingComposer status="transcribing" />)
+    expect(pending()?.getAttribute('role')).toBe('status')
+    expect(pending()?.textContent).toBe('Transcribing')
+    expect(pending()?.querySelector('svg.animate-spin')).toBeTruthy()
+    expect(view.container.querySelector("[data-slot='portal-mic-waveform']")).toBeNull()
+    expect(screen.getByRole('button', { name: 'Dictate' }).hasAttribute('disabled')).toBe(true)
+
+    view.rerender(<DictatingComposer partial="three" status="transcribing" />)
+    expect(screen.getByText('three')).toBeTruthy()
+    expect(pending()?.textContent).toBe('Transcribing')
+
+    view.rerender(<DictatingComposer draft="three" status="idle" />)
+    expect(pending()?.textContent ?? '').toBe('')
+    expect(view.container.querySelector("[data-slot='portal-dictation-transcript']")).toBeNull()
+    expect(screen.getByRole('button', { name: 'Dictate' }).hasAttribute('disabled')).toBe(false)
+  })
+
   it('shows no words pane while the engine streams nothing', () => {
     const { container } = render(<DictatingComposer />)
 

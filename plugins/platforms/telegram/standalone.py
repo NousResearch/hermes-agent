@@ -386,6 +386,25 @@ def _rich_send_result(rich, chat_id, outcome) -> dict:
     return outcome.failure(_error(f"Telegram send failed: {rich.error}"), never_sent=never_sent)
 
 
+def _apply_album_outcome(result, thread_fallback, warnings, outcome, last_msg):
+    """Fold a standalone album result into the send state: route markers, warnings, outcome and
+    the refused photos left for the per-file path."""
+    detail = result.raw_response or {}
+    if detail.get("thread_fallback"):
+        _record_thread_fallback(thread_fallback, detail.get("requested_thread_id"))
+    warnings += [_sanitize_error_text(f"Failed to send Telegram photo {path}: {err}")
+                 for path, err in detail.get("failed", ())]
+    if detail.get("ambiguous"):
+        outcome.ambiguous()
+        warnings.append("Telegram never confirmed a photo album; it may already be in the chat, so it was not resent")
+    if not result.success and not detail.get("failed") and not detail.get("refused"):
+        warnings.append(_sanitize_error_text(f"Failed to send Telegram photo album: {result.error}"))
+    refused = [(path, False) for path in detail.get("refused", ())]
+    if not last_msg and result.success:
+        last_msg = SimpleNamespace(message_id=None)
+    return refused, last_msg
+
+
 async def _send_telegram(token, chat_id, message, media_files=None, thread_id=None, disable_link_previews=False,
                          force_document=False, extra=None, notify=None):
     """One-shot Telegram Bot API send over the platform's ``extra`` (base_url, proxy, fallback IPs,
@@ -447,19 +466,8 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
             outcome.landed(getattr(last_msg, "message_id", None))
         if album := _telegram_album_paths(media_files, force_document, _tg_caption):
             result = await send_album_standalone(bot, extra or {}, chat_id, album, thread_id=thread_id, notify=notify)
-            detail = result.raw_response or {}
-            if detail.get("thread_fallback"):
-                _record_thread_fallback(thread_fallback, detail.get("requested_thread_id"))
-            warnings += [_sanitize_error_text(f"Failed to send Telegram photo {path}: {err}")
-                         for path, err in detail.get("failed", ())]
-            if detail.get("ambiguous"):
-                outcome.ambiguous()
-                warnings.append("Telegram never confirmed a photo album; it may already be in the chat, so it was not resent")
-            if not result.success and not detail.get("failed") and not detail.get("refused"):
-                warnings.append(_sanitize_error_text(f"Failed to send Telegram photo album: {result.error}"))
             # A refused album goes photo by photo below (topic fallback, a warning per failure).
-            media_files = [(path, False) for path in detail.get("refused", ())]
-            last_msg = last_msg or (SimpleNamespace(message_id=None) if result.success else None)
+            media_files, last_msg = _apply_album_outcome(result, thread_fallback, warnings, outcome, last_msg)
         for media_path, is_voice in media_files:
             if not os.path.exists(media_path):
                 warnings.append(f"Media file not found, skipping: {media_path}")

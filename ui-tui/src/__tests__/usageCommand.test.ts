@@ -49,7 +49,8 @@ const printed = (sys: ReturnType<typeof vi.fn>) => sys.mock.calls.map(c => c[0])
 
 const balancePanel = (panel: ReturnType<typeof vi.fn>) => {
   const sections = panel.mock.calls.find(c => c[0] === t('slashCmd.session.usage.balanceTitle'))?.[1] as
-    { text?: string }[] | undefined
+    | { text?: string }[]
+    | undefined
 
   return (sections ?? []).map(s => s.text ?? '').join('\n')
 }

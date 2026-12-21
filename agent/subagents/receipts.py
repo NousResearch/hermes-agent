@@ -50,7 +50,7 @@ _BAD = re.compile(r"\b[1-9]\d* (failed|errors?|failing)\b|\bFAIL(ED)?\b|\b[Ee]rr
                   r"|Traceback \(most recent call last\)")
 NOTE = ("Recorded by Hermes from the subagent's own tool results (not from its summary). A check marked passed and "
         "current already ran on the files as the subagent left them: rely on it instead of running it again. Run a "
-        "check yourself only when it is missing, failed, unverified or stale, or after you change files.")
+        "check yourself only when it is missing, failed, unverified or stale, or after you or another subagent change files.")
 
 
 def _json(content: Any) -> dict[str, Any] | None:
@@ -249,7 +249,7 @@ def build_receipts(messages: Any, since: int = 0) -> dict[str, Any] | None:
                 key = f"{args.get('workdir') or ''}\0{' '.join(raw.split())}"
                 runs.pop(key, None)  # keep the latest run of a repeated command, in order
                 runs[key] = (record["at"], row)
-    if not runs and not files:
+    if not runs and not files and last_edit < 0:
         return None
     every = [{**row, "current": at > last_edit and at >= since} for at, row in runs.values()]
     # Runs from before the last edit judged a tree that no longer exists: only the newest one is kept, and only when
@@ -262,26 +262,36 @@ def build_receipts(messages: Any, since: int = 0) -> dict[str, Any] | None:
             out.update(root=root[-_MAX_PATH:], files_changed=[os.path.relpath(f, root)[-_MAX_PATH:] for f in files[:_MAX_FILES]])
     if len(files) > _MAX_FILES:
         out["files_changed_total"] = len(files)
+    if last_edit >= 0:
+        out["edited"] = True  # may have changed files, including through calls whose writes are not listed
     if kept:
         out["note"] = NOTE
     return out
 
 
-def mark_shared_workspace(results: list[dict[str, Any]]) -> None:
-    """Children of one batch share the parent's workspace unless each got its own worktree. When another child of
-    the batch changed files there, no child's check is known to have judged the combined files: none stays current."""
-    def changed(entry: dict[str, Any]) -> bool:
-        checks = entry.get("checks")
-        return isinstance(checks, dict) and bool(checks.get("files_changed")) and not entry.get("worktree")
+def mark_shared_workspace(results: Any) -> None:
+    """Children of one unit share the parent's workspace unless each got its own worktree. When another child of
+    the unit may have changed files there (it edited, or it did not finish cleanly, so nobody knows), no child's
+    check is known to have judged the combined files: none stays current. Never raises."""
+    entries = [e for e in results if isinstance(e, dict)] if isinstance(results, list) else []
 
-    editors = [i for i, entry in enumerate(results) if isinstance(entry, dict) and changed(entry)]
-    for i, entry in enumerate(results):
-        checks = entry.get("checks") if isinstance(entry, dict) else None
-        if not isinstance(checks, dict) or entry.get("worktree") or not any(j != i for j in editors):
+    def may_have_edited(entry: dict[str, Any]) -> bool:
+        checks = entry.get("checks")
+        if entry.get("worktree"):
+            return False
+        if isinstance(checks, dict):
+            return bool(checks.get("edited") or checks.get("files_changed"))
+        return entry.get("status") not in ("completed", "success")
+
+    editors = [id(entry) for entry in entries if may_have_edited(entry)]
+    for entry in entries:
+        checks = entry.get("checks")
+        if not isinstance(checks, dict) or entry.get("worktree") or not any(e != id(entry) for e in editors):
             continue
         checks["sibling_edits"] = True
-        for run in checks.get("runs") or []:
-            run["current"] = False
+        for run in checks.get("runs") if isinstance(checks.get("runs"), list) else []:
+            if isinstance(run, dict):
+                run["current"] = False
 
 
 def receipt_lines(entry: dict[str, Any]) -> list[str]:

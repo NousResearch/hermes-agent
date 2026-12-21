@@ -136,20 +136,23 @@ def authorization_scope(profile_home: Path, *, hydrate_secrets: bool = True, sna
     outside a body that prepared *profile_home*, while its secret-source pull is still needed: bind the
     newest loaded snapshot for it and refresh it off the loop. ``snapshot=False`` (or no snapshot): bind
     as main did, a pending home pulled inline (waiting for a pull already in flight); see
-    :func:`authorize_under` for when each is the answer. Every bind of loaded policy records it, unless a
-    failure invalidated the home meanwhile (its epoch moved)."""
+    :func:`authorize_under` for when each is the answer. An attempted-but-unloaded home never pulls inline
+    here: its warning-only command-helper retry runs off the loop (#170910). Every bind of loaded policy
+    records it, unless a failure invalidated the home meanwhile (its epoch moved)."""
     from gateway.run import _profile_runtime_scope
     from hermes_scope import current_state
     home = Path(profile_home)
     key = hermes_home_key(home)
     with _LAST_LOCK:
         epoch = _LAST_EPOCH.get(key, 0)
-    ready = authorization_scope_ready(home)
+    ready, retry_pending = _authorization_scope_state(home)
     last = None if ready or not snapshot else _last_prepared(home)
     if last is not None:
         _refresh_off_loop(home)
     secrets, terminal = last if last is not None else (None, None)
-    pull = hydrate_secrets or not (ready or snapshot)
+    # An attempted-but-unloaded home's helper retry runs off the loop only (#170910): never pull it
+    # inline here, on the deny fallback or a snapshot-less bind; its loaded values/.env still bind.
+    pull = (hydrate_secrets or not (ready or snapshot)) and not retry_pending
     with _profile_runtime_scope(home, secrets, hydrate_secrets=pull, prepared_terminal_scope=terminal):
         if last is None and (ready or pull) and _on_loop() and (bound := current_state()).secrets is not None:
             with _LAST_LOCK:  # the newest loaded policy, e.g. after a reload a worker finished
@@ -187,19 +190,26 @@ def authorize_under(profile_home: Path, check: Any, *, hydrate_secrets: bool = T
         return check()
 
 
+def _authorization_scope_state(profile_home: Path) -> tuple[bool, bool]:
+    """``(ready, retry_pending)`` for *profile_home* as one decision: no home, off the loop or prepared
+    by the enclosing body is ready; on the loop the loader's atomic state decides (one locked read,
+    #170910 F11). An attempted-but-unloaded home is not ready and reports *retry_pending* so a bind
+    never hydrates its warning-only command helper inline on the event loop."""
+    if not _on_loop() or prepared_for(profile_home) is not None:
+        return True, False
+    from hermes_cli.env_loader import secret_sources_scope_state
+    return secret_sources_scope_state(profile_home)
+
+
 def authorization_scope_ready(profile_home: Any) -> bool:
     """Whether a synchronous bind of *profile_home* pulls no source: no home, off the loop, prepared by the
     enclosing body, or loaded (or needing no pull) in the loader. An attempted-but-unloaded home (a
     warning-only command helper kept retryable in-process, #166299) still runs its helper on hydrate, so
     it is NOT settled here: the async entries prepare it off the loop first and the sync authorize path
     binds that prepared snapshot instead of hydrating inline on the event loop (#170910)."""
-    if profile_home is None or not _on_loop():
+    if profile_home is None:
         return True
-    from hermes_cli.env_loader import secret_sources_ready, secret_sources_retry_pending
-    home = Path(profile_home)
-    return prepared_for(home) is not None or (
-        secret_sources_ready(home) and not secret_sources_retry_pending(home)
-    )
+    return _authorization_scope_state(Path(profile_home))[0]
 
 
 def _on_loop() -> bool:

@@ -496,6 +496,35 @@ def test_disabled_config_discards_attempted_home(tmp_path, pass_path):
     assert env_loader.secret_sources_ready(home) is False
 
 
+def test_scope_state_reads_ready_and_retry_pending_atomically(tmp_path):
+    """F11: secret_sources_scope_state is the one-lock composition of ready and retry-pending:
+    attempted-but-unloaded is not ready and still retry-pending, loaded is ready, and a home with
+    no secrets section is ready."""
+    home = tmp_path / "scope_state"
+    home.mkdir()
+    (home / "config.yaml").write_text(
+        "secrets:\n  command:\n    enabled: true\n    command: \"true\"\n"
+    )
+    key = hermes_home_key(home)
+    assert env_loader.secret_sources_scope_state(home) == (False, False)
+
+    with env_loader._SECRET_SOURCE_RECORD_LOCK:
+        env_loader._ATTEMPTED_HOMES.add(key)
+    assert env_loader.secret_sources_ready(home) is True
+    assert env_loader.secret_sources_retry_pending(home) is True
+    assert env_loader.secret_sources_scope_state(home) == (False, True)
+
+    with env_loader._SECRET_SOURCE_RECORD_LOCK:
+        env_loader._ATTEMPTED_HOMES.discard(key)
+        env_loader._APPLIED_HOMES.add(key)
+    assert env_loader.secret_sources_scope_state(home) == (True, False)
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "config.yaml").write_text("model:\n  provider: openrouter\n")
+    assert env_loader.secret_sources_scope_state(plain) == (True, False)
+
+
 @pytest.mark.parametrize("pass_path", ["apply", "hydrate"])
 def test_removed_secrets_config_discards_attempted_home(tmp_path, pass_path):
     """F8: an early return for an empty/removed secrets config must discard a stale

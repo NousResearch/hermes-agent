@@ -236,8 +236,7 @@ async def prepare_requested_profile_secrets(profile: Optional[str]) -> None:
     from hermes_cli.config_backend import ConfigBackendUnavailable
     from hermes_cli.env_loader import (
         hydrate_profile_secret_sources,
-        secret_sources_ready,
-        secret_sources_retry_pending,
+        secret_sources_scope_state,
     )
     if _is_current_profile(profile):
         return
@@ -245,9 +244,8 @@ async def prepare_requested_profile_secrets(profile: Optional[str]) -> None:
         profile_dir = _resolve_profile_dir(str(profile).strip())
         # An attempted-but-unloaded home (warning-only command helper, #166299) reports ready but
         # still runs its helper on hydrate: retry it off the loop, not inline in the request scope.
-        if profile_dir.resolve() == get_process_hermes_home().resolve() or (
-            secret_sources_ready(profile_dir) and not secret_sources_retry_pending(profile_dir)
-        ):
+        # One atomic state read decides both markers (#170910 F11).
+        if profile_dir.resolve() == get_process_hermes_home().resolve() or secret_sources_scope_state(profile_dir)[0]:
             return
         await asyncio.to_thread(hydrate_profile_secret_sources, profile_dir)
         _PULLED_FOR_REQUEST.set(hermes_home_key(profile_dir))  # a failed source is not re-pulled on the loop

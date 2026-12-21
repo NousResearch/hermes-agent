@@ -337,6 +337,35 @@ def secret_sources_retry_pending(hermes_home: str | os.PathLike) -> bool:
         return home_key in _ATTEMPTED_HOMES and home_key not in _APPLIED_HOMES
 
 
+def secret_sources_scope_state(hermes_home: str | os.PathLike) -> tuple[bool, bool]:
+    """Atomic ``(ready, retry_pending)`` for a loop-side scope decision (#170910 F11).
+
+    *ready* is True when a bind pulls no source: the home is loaded (``_APPLIED_HOMES``), or its
+    current config has no ``secrets:`` section and it is not an attempted-but-unloaded home.
+    *retry_pending* is True for an attempted-but-unloaded home (a warning-only command helper kept
+    retryable in-process, #166299): it is NOT ready because a hydrate still runs that helper.
+
+    Both marker reads happen under one acquisition of the record lock, so a concurrent hydrate
+    clearing ``_ATTEMPTED_HOMES`` between two separate calls can never make an attempted home look
+    settled (``secret_sources_ready`` True, ``secret_sources_retry_pending`` False) while its
+    retry is in flight."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    home = Path(hermes_home)
+    home_key = hermes_home_key(home)
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if home_key in _APPLIED_HOMES:
+            return True, False
+        attempted = home_key in _ATTEMPTED_HOMES
+    if attempted:
+        return False, True
+    try:
+        cfg = _load_secrets_config(home)
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- unreadable: a hydrate would retry it
+        return False, False
+    return not cfg, False
+
+
 def _loaded_snapshot(home_key: str) -> dict[str, str] | None:
     """The home's values when it is marked loaded, read together with the marker (None when not loaded)."""
     with _SECRET_SOURCE_RECORD_LOCK:

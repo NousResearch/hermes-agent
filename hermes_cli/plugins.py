@@ -510,7 +510,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                 self.unload()  # the ledger owns teardown of process-global registries
             if env_var_enabled("HERMES_SAFE_MODE"):
                 logger.info("HERMES_SAFE_MODE=1 — plugin discovery skipped")
-                self._discovered = True
+                self._discovered = self._sweep_finished = True
                 return
             # Flag set up front as a re-entrancy guard (register() can trigger discovery again) but
             # reset on failure so a failed scan is NOT cached as "discovered with an empty registry"
@@ -1144,23 +1144,33 @@ def get_plugin_toolset_default_platforms_nowait() -> dict[str, frozenset[str]]:
 
 
 _delivery_join_abandoned = False
+# Below the default per-plugin load deadline (10 s): a register() that joins a helper thread which fires a hook
+# gets its answer late, not a timed-out plugin. A first sweep normally takes well under a second.
+_DELIVERY_SWEEP_WAIT_SECONDS = 5.0
+_delivery_sweep_wait_abandoned = False
 
 
 def _delivery_manager() -> PluginManager:
     """Active manager, lazily discovering if it never ran — delivery must not depend on WHICH
     surface imported us (dashboards/TUI/cron never import model_tools: #50776, #64178).
     ``getattr`` default ``True`` leaves test doubles untouched."""
-    global _delivery_join_abandoned
+    global _delivery_join_abandoned, _delivery_sweep_wait_abandoned
     manager = get_plugin_manager()
     # ``_discovered`` flips when a scan STARTS (re-entrancy guard), so an in-flight background scan
     # must be joined first or a hook fired during startup sees a half-loaded registry. A scan still
     # running after one full join is hung (a plugin's register() blocked): later hooks stop waiting.
     if not _delivery_join_abandoned:
         _delivery_join_abandoned = _join_background_discovery()
-    # Until a first sweep finishes, discover_and_load waits out one another thread's hook started
-    # (its lock), instead of reading the half-loaded registry and dropping this delivery.
-    if not getattr(manager, "_discovered", True) or not getattr(manager, "_sweep_finished", True):
+    if not getattr(manager, "_discovered", True):
         manager.discover_and_load()
+    elif not (getattr(manager, "_sweep_finished", True) or _delivery_sweep_wait_abandoned or in_plugin_load_worker()):
+        # A sweep another thread's hook started is still in flight: wait for its lock instead of reading the
+        # half-loaded registry and dropping this delivery. Bounded, and given up for good after one miss, like
+        # the background join: a register() that never returns costs one wait, not every later hook.
+        if manager._discovery_lock.acquire(timeout=_DELIVERY_SWEEP_WAIT_SECONDS):
+            manager._discovery_lock.release()
+        else:
+            _delivery_sweep_wait_abandoned = True
     return manager
 
 

@@ -113,15 +113,19 @@ class TestLogicalLineStreaming:
         assert (cli._spinner_text, paints) == ("… Hello", [0.0])
         cli._stream_delta(" world")
         assert (cli._spinner_text, paints) == ("… Hello world", [0.0, 0.25])
-        # A printed line's preview is cleared, and stays cleared while a table buffers.
+        # A printed line's preview is cleared at once, and stays cleared while a table buffers.
         cli._stream_delta("\n| a | b |\n|---|---|\n")
-        assert cli._spinner_text == ""
-        # A new segment (after a tool boundary) paints its first preview at once again.
+        assert (cli._spinner_text, paints[-1]) == ("", 0.0)
+        # A new segment (after a tool boundary) paints its first preview at once again, even
+        # while the previous segment's preview is still on the spinner.
         cli._stream_delta(None)
+        cli._spinner_text = "… earlier segment"
         del paints[:]
         cli._stream_delta("Next")
         assert (cli._spinner_text, paints) == ("… Next", [0.0])
-        # A word starting right at the 60-char window edge is whole and kept.
-        cli._stream_delta(None)
-        cli._stream_delta("a " + "Hello " + "x" * 54)
-        assert cli._spinner_text == "… Hello " + "x" * 54
+        # A word starting right at the 60-char window edge is whole and kept, whatever the
+        # whitespace before it (space, tab, ideographic space).
+        for before, gap, xs in ((" ", " ", 54), ("\t", " ", 53), ("\u3000", " ", 53)):
+            cli._stream_delta(None)
+            cli._stream_delta("a" + before + "Hello" + gap + "x" * xs)
+            assert cli._spinner_text == "… Hello " + "x" * xs, repr(before)

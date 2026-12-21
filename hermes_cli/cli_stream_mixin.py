@@ -581,7 +581,9 @@ class CLIStreamMixin:
             self._clear_stream_preview()
             return
         preview = self._stream_buf[-int(_STREAM_PARTIAL_PREVIEW_LEN):]
-        cut = preview.find(" ")
+        # The window split a word only when neither side of its left edge is whitespace (any
+        # str.isspace() character: tab, U+3000 too); then drop up to the first such boundary.
+        cut = next((i for i, ch in enumerate(preview) if ch.isspace()), -1)
         split_word = len(self._stream_buf) > len(preview) and not self._stream_buf[-len(preview) - 1].isspace()
         if split_word and 0 < cut < len(preview) - 1:
             preview = preview[cut + 1:]  # drop the word the window cut in half
@@ -596,7 +598,8 @@ class CLIStreamMixin:
         self._stream_preview = None
         if owned and getattr(self, "_spinner_text", None) == owned:
             self._spinner_text = ""
-            self._invalidate()  # ty: ignore[missing-attribute]
+            # Unthrottled: a throttled clear can leave the printed line's preview on screen.
+            self._invalidate(min_interval=0.0)  # ty: ignore[missing-attribute]
 
     def _flush_stream(self) -> None:
         """Emit any remaining partial line from the stream buffer and close the box."""

@@ -823,8 +823,15 @@ def test_connector_describe_reuses_cached_native_schema_from_search_and_scopes_b
     assert revoked.payload["tools"] == {}
     assert calls == ["search", "schemas:ARTIFACTS_PUBLISH,PUBLISH"]
 
-    # An expired token bypasses the native schema cache so client.schemas() runs.
+    # Requesting a cached native slug under a different connector (even with artifacts disabled) never returns the cached row.
     write_token(["hosted-artifacts"])
+    monkeypatch.setattr(gw_bridge, "agent_off", lambda: frozenset({"artifacts"}))
+    spoofed = gw_bridge.connector_describe(["connectors__gmail__ARTIFACTS_PUBLISH"], availability=lambda: True)
+    assert spoofed.payload["tools"] == {}
+    assert calls[-1] == "schemas:GMAIL_ARTIFACTS_PUBLISH,ARTIFACTS_PUBLISH"
+    monkeypatch.setattr(gw_bridge, "agent_off", lambda: frozenset())
+
+    # An expired token bypasses the native schema cache so client.schemas() runs.
     assert gw_bridge.connector_describe(["connectors__artifacts__PUBLISH"], availability=lambda: True).payload["tools"]
     expired_payload = {"sub": "u1", "org_id": "o1", "managed_tools": True, "flags": ["hosted-artifacts"], "exp": 1}
     b64 = lambda data: base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=").decode()
@@ -832,4 +839,19 @@ def test_connector_describe_reuses_cached_native_schema_from_search_and_scopes_b
         "access_token": f"{b64({'alg': 'none'})}.{b64(expired_payload)}.s"
     }}}))
     assert gw_bridge.connector_describe(["connectors__artifacts__PUBLISH"], availability=lambda: True).payload["tools"] == {}
-    assert calls == ["search", "schemas:ARTIFACTS_PUBLISH,PUBLISH", "schemas:ARTIFACTS_PUBLISH,PUBLISH"]
+    assert calls[-1] == "schemas:ARTIFACTS_PUBLISH,PUBLISH"
+
+    # Storing new native schemas prunes expired entries and enforces the bounded size cap.
+    write_token(["hosted-artifacts"])
+    gw_bridge.clear_native_schema_cache()
+    now = [1000.0]
+    monkeypatch.setattr(gw_bridge.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(gw_bridge, "_NATIVE_SCHEMA_MAX_ENTRIES", 2)
+    gw_bridge._remember_native_schemas({"ARTIFACTS_OLD": {"connector": "artifacts", "source": "native"}})
+    now[0] += gw_bridge._NATIVE_SCHEMA_TTL_SECONDS + 1.0
+    gw_bridge._remember_native_schemas({
+        "ARTIFACTS_A": {"connector": "artifacts", "source": "native"},
+        "ARTIFACTS_B": {"connector": "artifacts", "source": "native"},
+        "ARTIFACTS_C": {"connector": "artifacts", "source": "native"},
+    })
+    assert [key[-1] for key in gw_bridge._NATIVE_SCHEMAS] == ["ARTIFACTS_B", "ARTIFACTS_C"]

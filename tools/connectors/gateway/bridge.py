@@ -41,6 +41,7 @@ __all__ = [
 ]
 
 _NATIVE_SCHEMA_TTL_SECONDS = 300.0
+_NATIVE_SCHEMA_MAX_ENTRIES = 512
 _NATIVE_SCHEMA_LOCK = threading.Lock()
 _NATIVE_SCHEMAS: dict[tuple[str, str, str, str], tuple[float, dict[str, Any]]] = {}
 
@@ -75,24 +76,46 @@ def _remember_native_schemas(schemas: dict[str, Any]) -> None:
     scope = _native_cache_scope()
     if scope is None:
         return
-    expires = time.monotonic() + _NATIVE_SCHEMA_TTL_SECONDS
+    now = time.monotonic()
+    expires = now + _NATIVE_SCHEMA_TTL_SECONDS
     with _NATIVE_SCHEMA_LOCK:
+        expired_keys = [key for key, (exp, _) in _NATIVE_SCHEMAS.items() if exp <= now]
+        for key in expired_keys:
+            del _NATIVE_SCHEMAS[key]
         for slug, schema in schemas.items():
             if not isinstance(schema, dict):
                 continue
             if schema.get("source") == "native" or str(schema.get("connector", "")).lower() == "artifacts":
-                _NATIVE_SCHEMAS[(*scope, slug)] = (expires, dict(schema))
+                key = (*scope, slug)
+                _NATIVE_SCHEMAS.pop(key, None)
+                _NATIVE_SCHEMAS[key] = (expires, dict(schema))
+                while len(_NATIVE_SCHEMAS) > _NATIVE_SCHEMA_MAX_ENTRIES:
+                    _NATIVE_SCHEMAS.pop(next(iter(_NATIVE_SCHEMAS)))
 
 
-def _cached_native_schema(scope: Optional[tuple[str, str, str]], candidates: tuple[str, ...]) -> Optional[dict[str, Any]]:
-    if scope is None:
+def _cached_native_schema(
+    scope: Optional[tuple[str, str, str]],
+    connector: str,
+    candidates: tuple[str, ...],
+    off: frozenset[str],
+) -> Optional[dict[str, Any]]:
+    connector_norm = connector.lower()
+    if scope is None or connector_norm in off:
         return None
     now = time.monotonic()
     with _NATIVE_SCHEMA_LOCK:
         for slug in candidates:
-            entry = _NATIVE_SCHEMAS.get((*scope, slug))
-            if entry is not None and entry[0] > now:
-                return entry[1]
+            key = (*scope, slug)
+            entry = _NATIVE_SCHEMAS.get(key)
+            if entry is None:
+                continue
+            if entry[0] <= now:
+                _NATIVE_SCHEMAS.pop(key, None)
+                continue
+            row = entry[1]
+            row_connector = str(row.get("connector", "")).lower()
+            if row_connector == connector_norm and row_connector not in off:
+                return row
     return None
 
 
@@ -163,21 +186,17 @@ def connector_describe(
         parsed_names = [parsed for parsed in map(parse_connector_name, names) if parsed is not None]
         if not parsed_names:
             return ConnectorLeg()
-        tools: dict[str, Any] = {}
+        resolved: dict[str, dict[str, Any]] = {}
         wanted: dict[str, tuple[str, ...]] = {}
         off = agent_off() if client_factory is None else frozenset()
         scope = _native_cache_scope() if client_factory is None else None
         task_id = call.task_id if call else None
         for parsed in parsed_names:
             candidates = vendor_slug_candidates(parsed.connector, parsed.tool)
-            if client_factory is None and parsed.connector.lower() not in off:
-                cached = _cached_native_schema(scope, candidates)
+            if client_factory is None:
+                cached = _cached_native_schema(scope, parsed.connector, candidates, off)
                 if cached is not None:
-                    tools[parsed.raw] = {
-                        "description": str(cached.get("description") or ""),
-                        "parameters": model_parameters(parsed.raw, cached.get("input_schema") or {},
-                                                       cached.get("file_downloadable"), task_id),
-                    }
+                    resolved[parsed.raw] = cached
                     continue
             wanted[parsed.raw] = candidates
         if wanted:
@@ -187,13 +206,16 @@ def connector_describe(
                 _remember_native_schemas(schemas)
             for composed, candidates in wanted.items():
                 schema = next((schemas[slug] for slug in candidates if slug in schemas), None)
-                if schema is None:
-                    continue
-                tools[composed] = {
-                    "description": str(schema.get("description") or ""),
-                    "parameters": model_parameters(composed, schema.get("input_schema") or {},
-                                                   schema.get("file_downloadable"), task_id),
-                }
+                if schema is not None:
+                    resolved[composed] = schema
+        tools = {
+            composed: {
+                "description": str(schema.get("description") or ""),
+                "parameters": model_parameters(composed, schema.get("input_schema") or {},
+                                               schema.get("file_downloadable"), task_id),
+            }
+            for composed, schema in resolved.items()
+        }
         return ConnectorLeg(payload={"tools": tools})
     except GatewayUnavailable:
         logger.debug("Connector describe skipped: gateway dark")

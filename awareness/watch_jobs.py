@@ -218,12 +218,20 @@ def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
         retry_withdrawals()  # an unwatch the Portal has not confirmed yet
         ensure_mirrored(account)  # event push switched on since, or a watch the Portal never took
         ingest_events(running_watches())  # pushed changes first (a long-poll), then the pull catches anything else
+        from awareness.pull import current_watch
+        from awareness.queue import watch_generation
+
+        generation = watch_generation(account.key)  # before the feed is looked up: a stop meanwhile keeps nothing
         try:
             run_watch_tick(account)
         except NoFeed:
-            write_state(NO_FEED + account.key, _hermes_now().isoformat())  # the check-in covers it
+            with current_watch(account.key, generation) as current:
+                if current:
+                    write_state(NO_FEED + account.key, _hermes_now().isoformat())  # the check-in covers it
             return True, ""
-        delete_state(NO_FEED + account.key)
+        with current_watch(account.key, generation) as current:
+            if current:
+                delete_state(NO_FEED + account.key)
     except (WatcherBroken, AccountGone) as exc:
         return False, _BROKEN[exc.failure.value].format(key=account.label, detail=str(exc)).strip()
     return True, ""

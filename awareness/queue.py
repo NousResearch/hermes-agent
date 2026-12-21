@@ -845,6 +845,14 @@ def events_since(since_iso: str) -> list[dict]:
 _WATCH_SINCE = "evidence_since:"  # awareness_state: a retired watch's evidence ends here (``retire_account``)
 
 
+def watch_generation(account: str) -> Optional[str]:
+    """Which watch of ``account`` this is: its retirement mark (None before any stop). Every stop's
+    cleanup (``retire_account``) moves it, so a run that captured it before reading and finds it
+    unchanged at its end ran inside one watch (``awareness.pull.current_watch``)."""
+    held = read_state(_WATCH_SINCE + account)
+    return held[0] if held is not None else None
+
+
 def latest_evidence() -> dict[str, dict]:
     """Per account, what actually happened last (never what was only set up): the newest change
     received (``received_at``, ``source`` push/pull, triage ``verdict``/``reason``), and the newest

@@ -191,6 +191,39 @@ def test_a_pull_stopped_before_it_commits_keeps_nothing_and_its_retry_says_where
     assert _moved()[f"e1:{revision['updated']}"] == cal.at(0)
 
 
+@pytest.mark.parametrize("watched_again", [False, True], ids=["stopped", "watched-again"])
+@pytest.mark.parametrize("stop_during", ["window", "slice"])
+def test_a_tick_stopped_while_it_reads_keeps_nothing_for_the_account(cal, monkeypatch, stop_during, watched_again):
+    """A stop landing while a tick reads (before the side listing's first pin, or after it) ends that
+    watch: the late tick writes back none of its state, so a stopped account keeps nothing and a new
+    watch starts from a fresh baseline, never from the stopped watch's reads."""
+    account = WatchAccount.parse("googlecalendar/cal@conn_2")
+    cal.set("e1", 0)
+    _tick()
+    cal.set("e1", 1)
+    real = cal.read
+
+    def read(request, **kwargs):
+        response = real(request, **kwargs)
+        listed = request.arguments.get("singleEvents") is not False and not request.arguments.get("showDeleted")
+        if request.tool == "GOOGLECALENDAR_EVENTS_LIST" and (stop_during == "slice") == listed:
+            monkeypatch.setattr(pull, "connector_read", real)  # once
+            stop_watching(account)
+            if watched_again:
+                start_watching(account)
+        return response
+
+    monkeypatch.setattr(pull, "connector_read", read)
+    _tick()
+    with queue.transaction() as conn:
+        kept = sorted(row[0] for row in conn.execute("SELECT key FROM awareness_state WHERE key LIKE ?", (f"%{KEY}%",))
+                      if not row[0].startswith("portal_watch:"))  # the new watch's own Portal mirror
+        cursors = conn.execute("SELECT COUNT(*) FROM awareness_cursors WHERE account=?", (KEY,)).fetchone()[0]
+    assert kept == [f"evidence_since:{KEY}"] and cursors == 0
+    assert [c for c in list_changes(None, limit=5000) if c.account == KEY and c.state.value == "new"] == []
+    assert "checked_at" not in queue.latest_evidence().get(KEY, {})
+
+
 def test_a_push_that_fails_to_commit_leaves_the_move_for_the_pull(cal, portal, monkeypatch):
     cal.set("e1", 0)
     _tick()

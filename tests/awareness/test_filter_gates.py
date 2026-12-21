@@ -6,12 +6,21 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
+
 from awareness import pull, queue
-from awareness.consent import WatchAccount
+from awareness.consent import WatchAccount, set_watching
 from awareness.filters import CATCH_UP
 from awareness.queue import list_changes, read_cursor
 from hermes_time import now as hermes_now
 from tools.connectors.read_request import ReadRequest
+
+
+@pytest.fixture(autouse=True)
+def _watched():
+    """The ticks here read accounts the user watches: a tick keeps what it read only for a watched one."""
+    for entry in ("gmail",):
+        set_watching(WatchAccount.parse(entry), True)
 
 
 def _ms(delta: timedelta) -> str:

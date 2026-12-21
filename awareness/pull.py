@@ -12,25 +12,27 @@ import json
 import logging
 import re
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from awareness.accounts import AccountGone, confirm_addressed, readable
 from awareness.calendar_listings import SideRead, frozen_horizon, moved_out_changes, read_side_listings
-from awareness.consent import WatchAccount
+from awareness.consent import WatchAccount, watch_change_lock, watched_accounts
 from awareness.filters import CATCH_UP, FILTERS, TickContext, automated_mail, calendar_moved_out, caught_up
 from awareness.people_signals import sent_from_watcher
 from awareness.queue import (EVENT_SORTED_IN_CODE, Change, EventRevision, commit_tick, delete_state, known_item_ids,
-                             prune, read_cursor, read_state, record_event, resume_key, write_state)
+                             prune, read_cursor, read_state, record_event, resume_key, watch_generation,
+                             write_state)
 from awareness.watchers import BODY_EXCERPT_CHARS, DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
 from cron.builtin_jobs import check_run
 from hermes_time import now as _hermes_now
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
 from tools.connectors.reads import connector_read
 
-__all__ = ["READ_OK", "NoFeed", "TickResult", "WatcherBroken", "account_reader", "definition_for", "detail_arguments",
-           "event_revision", "last_read", "note_read", "run_watch_tick", "settled"]
+__all__ = ["READ_OK", "NoFeed", "TickResult", "WatcherBroken", "account_reader", "current_watch", "definition_for",
+           "detail_arguments", "event_revision", "last_read", "note_read", "run_watch_tick", "settled"]
 
 logger = logging.getLogger(__name__)
 
@@ -49,9 +51,29 @@ class WatcherBroken(Exception):
 READ_OK = "read_ok:"  # awareness_state: when a read of the account (key) last worked
 
 
-def note_read(key: str) -> None:
-    """Record that a read of watched account ``key`` just worked (per-account evidence for status)."""
-    write_state(READ_OK + key, _hermes_now().isoformat())
+@contextmanager
+def current_watch(key: str, generation: Optional[str]) -> Iterator[bool]:
+    """Whether the watch of ``key`` a run began in (``generation``: ``queue.watch_generation`` read
+    before its first read) is still the current one: consent still held and no stop's cleanup since.
+    Held under ``watch_change_lock`` (the lock every stop and watch changes under), so a run writes
+    what it read for an account only inside the block and only when this is True: a stop, or a stop
+    and a new watch, landing while it read from the network is never written over. Local only."""
+    with watch_change_lock():
+        yield any(a.key == key for a in watched_accounts()) and watch_generation(key) == generation
+
+
+_NOW: Any = object()  # ``note_read``'s generation when the caller captured none: the watch as it is now
+
+
+def note_read(key: str, generation: Optional[str] = _NOW) -> None:
+    """Record that a read of watched account ``key`` just worked (per-account evidence for status),
+    unless the watch the read began in (``generation``, read before it) has ended since
+    (:func:`current_watch`). A read that captured none is kept only while the account is watched."""
+    if generation is _NOW:
+        generation = watch_generation(key)
+    with current_watch(key, generation) as current:
+        if current:
+            write_state(READ_OK + key, _hermes_now().isoformat())
 
 
 def last_read(key: str) -> str:
@@ -81,6 +103,7 @@ class TickResult:
 class _Reader:
     account: WatchAccount
     app: str
+    generation: Optional[str]  # the watch the reads belong to (``queue.watch_generation``), read first
 
     def read(self, call: Call, values: Mapping[str, Optional[str]], extra: Optional[Mapping[str, Any]] = None) -> Any:
         check_run()
@@ -95,7 +118,7 @@ class _Reader:
             confirm_addressed(self.account)
         except (ConnectorReadError, AccountGone) as exc:
             raise WatcherBroken(exc.failure, str(exc)) from exc
-        note_read(self.account.key)
+        note_read(self.account.key, self.generation)
         return _mcp_feed_payload(response) if mcp else response
 
 
@@ -124,7 +147,7 @@ def account_reader(account: WatchAccount) -> tuple[str, Callable[[str, Mapping[s
     except AccountGone as exc:
         raise WatcherBroken(exc.failure, str(exc)) from exc
     definition = definition_for(account)
-    reader = _Reader(account=account, app=definition.app)
+    reader = _Reader(account=account, app=definition.app, generation=watch_generation(account.key))
     return definition.app, lambda tool, arguments: reader.read(Call(tool, dict(arguments)), {})
 
 
@@ -493,9 +516,16 @@ def _side_reader(reader: _Reader, definition: WatcherDefinition, account: str) -
 
 
 def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> TickResult:
-    """Read the account's changes since its cursor, filter them, queue them, advance the cursor."""
+    """Read the account's changes since its cursor, filter them, queue them, advance the cursor.
+
+    Everything it keeps for the account (the side listings' first pin, read evidence, the rows,
+    cursor and event starts, the backlog, the side listings' state, the tick event) is written only
+    inside the watch it began in (:func:`current_watch`, its generation read before anything else):
+    a stop landing meanwhile, or a stop and a new watch, gets none of it, so a stopped account keeps
+    nothing and a new watch starts from a fresh baseline."""
+    generation = watch_generation(account.key)
     definition = definition_for(account)
-    reader = _Reader(account=account, app=definition.app)
+    reader = _Reader(account=account, app=definition.app, generation=generation)
     started = now or _hermes_now()
     tick_start = started.isoformat(timespec="seconds")
     cursor = read_cursor(account.key)
@@ -517,7 +547,7 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
                          page=first_page)
     items, handled = _with_details(reader, definition, account.key, listing.items, values)
     side = read_side_listings(definition, _side_reader(reader, definition, account.key), account.key, cursor,
-                              started, values)
+                              started, values, lambda: current_watch(account.key, generation))
     window_keys = {key for key in (item_key(definition, item) for item in items) if key}
     beyond = dataclasses.replace(side.moved_out, items=[
         item for item in side.moved_out.items if item_key(definition, item) not in window_keys])
@@ -585,20 +615,25 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
         new_cursor = _partial_cursor(definition, listing.items, handled, cursor)
     check_run()
     dropped: set[str] = set()
-    queued = commit_tick(account.key, list(changes.values()), new_cursor, event_revisions=revisions, dropped=dropped)
-    # Filtered: everything the window and moved-out listings read that is no change, or a change the
-    # commit judged stale or never upcoming (the slice's notes are not changes and are not counted).
     seen = len(items) + len(beyond.items)
-    filtered = seen - (len(changes) - len(dropped))
-    # Saved only after the items are committed: a crash in between re-reads them, never skips them.
-    if resume is not None:
-        resume.save(account.key)
-    elif backlog is not None:
-        delete_state(resume_key(account.key))
-    side.save(account.key)
-    record_event("tick", account=account.key, items=seen, filtered=filtered)
-    if automated:  # clear machine mail sorted without a model call: counts among the items sorted
-        record_event(EVENT_SORTED_IN_CODE, account=account.key, items=automated)
+    with current_watch(account.key, generation) as current:
+        if not current:
+            logger.info("Watcher %s: stopped while it read; keeping nothing of this tick", account.key)
+            return TickResult(app=definition.app, seen=seen, queued=0, filtered=0, cursor=cursor)
+        queued = commit_tick(account.key, list(changes.values()), new_cursor, event_revisions=revisions,
+                             dropped=dropped)
+        # Filtered: everything the window and moved-out listings read that is no change, or a change the
+        # commit judged stale or never upcoming (the slice's notes are not changes and are not counted).
+        filtered = seen - (len(changes) - len(dropped))
+        # Saved only after the items are committed: a crash in between re-reads them, never skips them.
+        if resume is not None:
+            resume.save(account.key)
+        elif backlog is not None:
+            delete_state(resume_key(account.key))
+        side.save(account.key)
+        record_event("tick", account=account.key, items=seen, filtered=filtered)
+        if automated:  # clear machine mail sorted without a model call: counts among the items sorted
+            record_event(EVENT_SORTED_IN_CODE, account=account.key, items=automated)
     prune(tick_start)
     logger.info("Watcher %s: %d seen, %d new, %d filtered, cursor %s%s", account.key, seen, queued,
                 filtered, new_cursor, f", resumes at page {resume.page}" if resume else "")

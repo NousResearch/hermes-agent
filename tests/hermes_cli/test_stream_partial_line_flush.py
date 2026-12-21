@@ -113,9 +113,9 @@ class TestLogicalLineStreaming:
         assert (cli._spinner_text, paints) == ("… Hello", [0.0])
         cli._stream_delta(" world")
         assert (cli._spinner_text, paints) == ("… Hello world", [0.0, 0.25])
-        # A printed line's preview is cleared at once, and stays cleared while a table buffers.
+        # A printed line's preview is cleared (its print repaints), and stays cleared while a table buffers.
         cli._stream_delta("\n| a | b |\n|---|---|\n")
-        assert (cli._spinner_text, paints[-1]) == ("", 0.0)
+        assert cli._spinner_text == ""
         # A new segment (after a tool boundary) paints its first preview at once again, even
         # while the previous segment's preview is still on the spinner.
         cli._stream_delta(None)
@@ -136,3 +136,14 @@ class TestLogicalLineStreaming:
             cli._stream_delta("x")
             cli._stream_delta("\n")
         assert paints.count(0.0) <= 2 and cli._spinner_text == "", paints.count(0.0)
+        # ...a table start with no preview showing repaints nothing, and a previewed row that
+        # turns out to start a table repaints once (nothing prints while it buffers).
+        cli._stream_delta(None)
+        del paints[:]
+        cli._stream_delta("|a|b|\n\n" * 100)
+        assert paints.count(0.0) == 0, paints.count(0.0)
+        cli._stream_delta(None)
+        cli._stream_delta("a | b")
+        del paints[:]
+        cli._stream_delta(" |\n")
+        assert (cli._spinner_text, paints) == ("", [0.0])

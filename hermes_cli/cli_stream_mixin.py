@@ -554,7 +554,7 @@ class CLIStreamMixin:
             line, self._stream_buf = self._stream_buf.split("\n", 1)
             # The preview mirrored this line; drop it before anything prints (printing above the
             # prompt repaints the spinner, so no separate invalidate).
-            self._drop_stream_preview()
+            blanked = self._drop_stream_preview()
             # Table rows are held and re-padded as a block once it ends (already-printed rows
             # can't be re-aligned), so a table appears in one batch when the block closes.
             if self._in_stream_table:
@@ -565,8 +565,9 @@ class CLIStreamMixin:
             elif looks_like_table_row(line):
                 self._stream_table_buf.append(line)
                 self._in_stream_table = True
-                # Nothing prints while a table buffers: repaint once so the dropped preview goes.
-                self._invalidate(min_interval=0.0)  # ty: ignore[missing-attribute]
+                # Nothing prints while a table buffers: repaint once if a preview was just blanked.
+                if blanked:
+                    self._invalidate(min_interval=0.0)  # ty: ignore[missing-attribute]
                 continue
             source = line
             if self.final_response_markdown == "strip":
@@ -595,13 +596,15 @@ class CLIStreamMixin:
         self._stream_preview_painted = True
         self._invalidate(min_interval=0.0 if first else 0.25)  # ty: ignore[missing-attribute]
 
-    def _drop_stream_preview(self) -> None:
+    def _drop_stream_preview(self) -> bool:
         """Forget the partial-line preview, and blank the spinner only if it still shows that text.
-        No repaint: callers drop it right before printing, which repaints."""
+        No repaint: callers drop it right before printing, which repaints. True if it blanked."""
         owned = getattr(self, "_stream_preview", None)
         self._stream_preview = None
         if owned and getattr(self, "_spinner_text", None) == owned:
             self._spinner_text = ""
+            return True
+        return False
 
     def _flush_stream(self) -> None:
         """Emit any remaining partial line from the stream buffer and close the box."""

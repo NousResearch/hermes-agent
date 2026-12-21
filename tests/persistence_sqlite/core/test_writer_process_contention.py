@@ -83,8 +83,8 @@ def test_begin_keeps_nowait_and_rollback_journal_policy(wal, timeout):
         conn.rollback()
 
 
-@pytest.mark.parametrize("busy", [False, True])
-def test_failed_restore_preserves_begin_error_and_discards_writer(tmp_path, busy, monkeypatch):
+@pytest.mark.parametrize("busy,denials", [(True, 0), (False, 0), (False, 1), (False, 2)])
+def test_failed_restore_preserves_begin_error_and_discards_writer(tmp_path, busy, denials, monkeypatch):
     with closing(StoreHolder(tmp_path / "state.db")) as db, closing(sqlite3.connect(db.db_path)) as other:
         if not db._wal_active:
             pytest.skip("needs WAL")
@@ -92,7 +92,13 @@ def test_failed_restore_preserves_begin_error_and_discards_writer(tmp_path, busy
         assert conn is not None
         original = conn.execute("PRAGMA busy_timeout").fetchone()[0]
 
+        rollback_attempts = []
+
         def deny_restore(action, key, value, *_):
+            if action == sqlite3.SQLITE_TRANSACTION and key == "ROLLBACK":
+                rollback_attempts.append(key)
+                if len(rollback_attempts) <= denials:
+                    return sqlite3.SQLITE_DENY
             if action == sqlite3.SQLITE_PRAGMA and key == "busy_timeout" and value == str(original):
                 return sqlite3.SQLITE_DENY
             return sqlite3.SQLITE_OK
@@ -107,14 +113,22 @@ def test_failed_restore_preserves_begin_error_and_discards_writer(tmp_path, busy
                 m.setattr(StoreHolder, "_quarantine_reason", lambda self: "test quarantine")
                 m.setattr("persistence.sqlite._holder._close_time_checkpoint_configurable", lambda: False)
                 m.setattr(db, "_retire_connection", pinned.append)
-            with pytest.raises(sqlite3.DatabaseError, match="locked" if busy else "not authorized"):
+            error = RuntimeError if denials == 2 else sqlite3.DatabaseError
+            message = "retry close" if denials == 2 else ("locked" if busy else "not authorized")
+            with pytest.raises(error, match=message):
                 db._execute_write(lambda _: pytest.fail("must not run"), patience_s=0)
+            if denials == 2:
+                assert db._conn is conn
+                db.close()
             if not busy:
                 assert pinned == [conn]
+                assert len(rollback_attempts) == denials + 1
                 assert not conn.in_transaction
                 other.execute("BEGIN IMMEDIATE")
             other.rollback()
         assert db._conn is None
+        if denials == 2:
+            return  # explicitly closed above
         db.set_meta("reuse", "fresh")
         assert db.get_meta("reuse") == "fresh"
         assert db._conn is not conn

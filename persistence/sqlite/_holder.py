@@ -1601,9 +1601,18 @@ class StoreHolder:
                         self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
                 except Exception as exc:  # health: allow BLE001 -- a failed checkpoint at close is logged and the close goes on
                     logger.debug("WAL checkpoint (PASSIVE) at close failed: %s", exc)
-            _lockguard.release(self._wal_lock_guard)  # before the close: see release()
             if retire_without_close:
                 self._pin_connection(self._conn)
+                # A pinned writer never gets SQLite's implicit rollback on close.
+                # Retry a failed rollback before detaching; keep the handle and
+                # guard for a close retry if SQLite still refuses to release it.
+                if self._conn.in_transaction:
+                    try:
+                        self._conn.rollback()
+                    except sqlite3.Error as exc:
+                        raise RuntimeError("Cannot retire active state.db writer; retry close()") from exc
+            _lockguard.release(self._wal_lock_guard)  # before the close: see release()
+            if retire_without_close:
                 self._conn = None
             else:
                 conn, self._conn = self._conn, None

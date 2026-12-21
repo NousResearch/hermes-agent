@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from functools import partialmethod
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 try:
     import fcntl
@@ -49,6 +49,9 @@ _CONFIGURED_CLIENT_MARK = "hermes_configured"
 # The authorization server a saved metadata document was fetched for (the PRM-advertised server). Its
 # ``issuer`` cannot stand in: path-scoped servers on one host may all name that host as their issuer.
 _METADATA_SERVER_KEY = "hermes_server"
+# The MCP server URL a token file was granted for. The file is keyed by the server's name, which
+# survives a ``url`` edit, so without this a grant made at one URL would be sent to the next one.
+_RESOURCE_KEY = "hermes_resource"
 _BINDING_LOCK_TIMEOUT_SECONDS = 30.0
 _binding_lock_holders: dict[str, threading.local] = {}
 _binding_lock_holders_guard = threading.Lock()
@@ -246,6 +249,26 @@ def _remaining_seconds(absolute_expiry: Any) -> int:
     return int(remaining) if math.isfinite(remaining) and remaining > 0 else 0
 
 
+def _resource_key(url: Any) -> str | None:
+    """Normalize HTTP origins and path-ending slashes, not path case or query values."""
+    if not isinstance(url, str) or not (raw := url.strip()):
+        return None
+    try:
+        parsed = urlsplit(raw)
+        host, port = parsed.hostname, parsed.port
+    except ValueError:
+        return raw  # A malformed record is not an unbound legacy grant.
+    if not host or parsed.scheme not in {"http", "https"}:
+        return raw
+    # urlsplit lowercases the scheme and hostname. Keep user info and IPv6 brackets.
+    userinfo, at, authority = parsed.netloc.rpartition("@")
+    if authority.startswith("["):
+        host = f"[{host}]"
+    if port is not None and port != {"http": 80, "https": 443}[parsed.scheme]:
+        host = f"{host}:{port}"
+    return parsed._replace(netloc=userinfo + at + host, path=parsed.path.rstrip("/")).geturl()
+
+
 def _model_json(model: Any) -> dict:
     """The on-disk JSON shape of an SDK pydantic model."""
     return model.model_dump(mode="json", exclude_none=True)
@@ -254,11 +277,14 @@ def _model_json(model: Any) -> dict:
 class HermesTokenStorage:
     """Persist OAuth state as ``HERMES_HOME/mcp-tokens/<server_name>`` + ``.json`` (tokens),
     ``.client.json`` (client info), ``.meta.json`` (server metadata), ``.cimd-off`` (CIMD refused),
-    ``.client-binding.json`` (the authorization server a configured ``oauth.client_id`` is bound to)."""
+    ``.client-binding.json`` (the authorization server a configured ``oauth.client_id`` is bound to).
+    With *server_url*, tokens are stamped with it and tokens stamped with another URL read as absent."""
 
-    def __init__(self, server_name: str, *, hermes_home: str | Path | None = None):
+    def __init__(self, server_name: str, *, hermes_home: str | Path | None = None, server_url: str | None = None):
         self._server_name = _safe_filename(server_name)
         self._hermes_home = Path(hermes_home) if hermes_home is not None else None
+        self._resource = _resource_key(server_url)
+        self._loaded_resource: str | None = None
         self.loaded_issuer: str | None = None
         # Whether the client record ``get_client_info`` last returned is the configured client
         # (``write_configured_client_info``), read in the same load: never a registration of its own.
@@ -281,7 +307,7 @@ class HermesTokenStorage:
 
     @contextmanager
     def _binding_lock(self):
-        """Cross-process lock over ``.client-binding.json``: every write to it re-reads it under this lock,
+        """Serialize token adoption, saves and removal with client binding updates. Re-read the binding
         so a provider build recording evidence never replaces a binding another process's sign-in just
         completed, and two first sign-ins cannot both bind."""
         from hermes_cli.auth import _file_lock  # health: allow PLC0415 -- hermes_cli.auth is heavy; only binding writes need it
@@ -342,21 +368,58 @@ class HermesTokenStorage:
     def _fixup_loaded_tokens(self, data: dict) -> None:
         # ``hermes_issuer`` is Hermes bookkeeping, not an SDK OAuthToken field: pop before validation.
         self.loaded_issuer = data.pop("hermes_issuer", None)
+        self._loaded_resource = _resource_key(data.pop(_RESOURCE_KEY, None))
         self._rebase_expires_in(data)
 
-    async def get_tokens(self) -> OAuthToken | None:
-        self.loaded_issuer = None
+    def _read_tokens(self) -> OAuthToken | None:
+        self.loaded_issuer = self._loaded_resource = None
         return self._load_model(self._tokens_path(), "OAuthToken", "tokens", self._fixup_loaded_tokens)
 
+    async def get_tokens(self) -> OAuthToken | None:
+        tokens = self._read_tokens()
+        if tokens is None or self._resource is None:
+            return tokens
+        if self._loaded_resource is None:
+            # A peer may have replaced or adopted the legacy file since the first read.
+            try:
+                with self._binding_lock():
+                    tokens = self._read_tokens()
+                    if tokens is not None and self._loaded_resource is None:
+                        self._stamp_resource()
+            except OSError:
+                tokens = self._read_tokens()
+        if self._loaded_resource not in (None, self._resource):
+            logger.warning("MCP OAuth '%s': stored tokens were granted for a different server URL; not using them",
+                           self._server_name)
+            self.loaded_issuer = None
+            return None
+        return tokens
+
+    def _stamp_resource(self) -> None:
+        try:
+            path = self._tokens_path()
+            data = _read_json(path)
+            if isinstance(data, dict) and not data.get(_RESOURCE_KEY):
+                if data.get("expires_at") is None and data.get("expires_in") is not None:
+                    # This write moves the mtime an ``expires_in`` without ``expires_at`` is dated from.
+                    with contextlib.suppress(TypeError, ValueError, OverflowError):
+                        data["expires_at"] = path.stat().st_mtime + int(data["expires_in"])
+                _write_json(path, {**data, _RESOURCE_KEY: self._resource})
+        except OSError as exc:
+            logger.debug("Could not stamp the server URL on tokens for %s: %s", self._server_name, exc)
+
     async def set_tokens(self, tokens: OAuthToken) -> None:
-        payload = _model_json(tokens)
-        if payload.get("expires_in") is not None:
+        record = _model_json(tokens)
+        if record.get("expires_in") is not None:
             with contextlib.suppress(TypeError, ValueError, OverflowError):
-                payload["expires_at"] = time.time() + int(payload["expires_in"])
+                record["expires_at"] = time.time() + int(record["expires_in"])
         if self._bound_issuer:
-            payload["hermes_issuer"] = self._bound_issuer
+            record["hermes_issuer"] = self._bound_issuer
             self.loaded_issuer = self._bound_issuer
-        _write_json(self._tokens_path(), payload)
+        if self._resource:
+            record[_RESOURCE_KEY] = self._resource
+        with self._binding_lock():
+            _write_json(self._tokens_path(), record)
         logger.debug("OAuth tokens saved for %s", self._server_name)
 
     def bind_issuer(self, issuer: str | None) -> None:
@@ -535,8 +598,16 @@ class HermesTokenStorage:
         server's metadata document cannot be re-fetched (#115329)."""
         # The ``.refresh.lock`` sidecar is deliberately kept: flock is inode-bound, so unlinking it
         # while a peer holds the fence would let the next acquirer lock a fresh inode (two holders).
-        self.record_configured_client_evidence()
-        for p in (self._tokens_path(), self._client_info_path(), self._cimd_rejected_path(),
+        path = self._tokens_path()
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            with self._binding_lock():
+                self.record_configured_client_evidence()
+                path.unlink(missing_ok=True)
+        for p in (self._client_info_path(), self._cimd_rejected_path(),
                   *(() if keep_metadata else (self._meta_path(),))):
             p.unlink(missing_ok=True)
 
@@ -598,7 +669,11 @@ class HermesTokenStorage:
             self._tokens_path().stat()
         except (FileNotFoundError, NotADirectoryError):
             return False
-        return True
+        if self._resource is None:
+            return True
+        data = _read_json(self._tokens_path())
+        stored = _resource_key(data.get(_RESOURCE_KEY)) if isinstance(data, dict) else None
+        return stored in (None, self._resource)
 
     def credential_stamp(self) -> tuple:
         """``stat()`` of the token and client files: what any re-authorization rewrites. No bytes read."""

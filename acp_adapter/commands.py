@@ -102,10 +102,13 @@ class SlashCommandsMixin:
         mutating = cmd in _MID_TURN_BLOCKED_COMMANDS
         if mutating:
             with state.runtime_lock:
+                if state.closed:
+                    return "Session is closed."
                 if state.is_running or state.command_op:
                     return (f"⏳ Session is busy; /{cmd} only works while the session is "
                             "idle. Wait for the current response or cancel first.")
                 state.command_op = True
+                state.turn_idle.clear()
         handler = getattr(self, f"_cmd_{cmd}")
 
         # Handlers run outside the per-turn cwd-pinning context. ``/compress``
@@ -128,7 +131,17 @@ class SlashCommandsMixin:
         finally:
             if mutating:
                 with state.runtime_lock:
-                    state.command_op = False
+                    run_deferred = state.release(clear_command=True)
+                if run_deferred:
+                    try:
+                        state.shutdown_memory()
+                    except Exception:
+                        logger.warning(
+                            "Deferred memory shutdown failed after /%s on ACP session %s",
+                            cmd,
+                            state.session_id,
+                            exc_info=True,
+                        )
 
     def _cmd_help(self, args: str, state: SessionState) -> str:
         lines = ["Available commands:", ""]

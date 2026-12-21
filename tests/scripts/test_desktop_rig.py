@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import socket
 import subprocess
 import sys
@@ -100,3 +101,30 @@ def test_allocated_ports_are_bindable_and_never_busy_or_taken(monkeypatch):
     finally:
         for sock in listeners:
             sock.close()
+
+
+def test_gc_drops_a_stamp_whose_tree_is_gone_and_still_reaps_the_rest(tmp_path: Path, monkeypatch):
+    """A tree deleted by hand leaves its `.used` stamp behind; gc must not abort on it."""
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                    "--allow-empty", "-m", "init"], check=True)
+    real_git = trees.git
+    monkeypatch.setattr(trees, "git", lambda *args, cwd=repo: real_git(*args, cwd=cwd))
+    root = paths.trees_root()
+    root.mkdir(parents=True)
+    gone = root / "leg-gone"
+    (root / "leg-gone.used").write_text("x", encoding="utf-8")
+    stale = root / "leg-stale"
+    trees.git("worktree", "add", "--quiet", "--detach", "--no-checkout", str(stale), "HEAD")
+    (root / "leg-stale.used").write_text("x", encoding="utf-8")
+    old = 1_000_000_000
+    for stamp in root.glob("*.used"):
+        os.utime(stamp, (old, old))
+
+    result = rig.gc(3)
+
+    assert sorted(result["removed_trees"]) == [str(gone), str(stale)]
+    assert result["failed"] == []
+    assert not stale.exists()
+    assert not list(root.glob("*.used"))

@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional
 from agent.image_token_cost import calibrate_from_usage
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
-from agent.usage_pricing import estimate_usage_cost, normalize_usage, with_served_service_tier
+from agent.usage_pricing import CostResult, estimate_usage_cost, normalize_usage, with_served_service_tier
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -139,6 +139,15 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
         return usage
     from dataclasses import replace
     return replace(usage, cache_write_by_ttl=(("1h", usage.cache_write_tokens),))
+
+
+def usage_cost_or_unknown(model: str, usage: Any, **route: Any) -> CostResult:
+    """Pricing is optional: a failed lookup books the call at unknown cost, never drops it."""
+    try:
+        return estimate_usage_cost(model, usage, **route)
+    except Exception:
+        logger.warning("Cost estimation failed for %s; recording unknown cost", model, exc_info=True)
+        return CostResult(amount_usd=None, status="unknown", source="none", label="n/a")
 
 
 def record_response_usage(
@@ -304,7 +313,7 @@ def record_response_usage(
     _cache_event = fold_reply(agent, lambda: record_cache_response(
         agent, aggregator_usage, model=agent.model, provider=agent.provider, base_url=agent.base_url,
         api_mode=agent.api_mode, upstream=response_upstream(response)))
-    cost_result = estimate_usage_cost(
+    cost_result = usage_cost_or_unknown(
         _agg_cost_model, _with_declared_write_tier(aggregator_usage, _cache_event), provider=_agg_cost_provider,
         base_url=_agg_cost_base_url, api_key=getattr(agent, "api_key", ""),
     )

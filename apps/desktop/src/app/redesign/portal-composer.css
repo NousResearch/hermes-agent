@@ -853,6 +853,19 @@
   content: none !important;
 }
 
+/* …except for a next-prompt suggestion: it is the newest turn's, not a rotating starter, and
+   painting it in the editor keeps it on the caret's line in the typed text's own face. */
+:root[data-shell='portal']
+  [data-portal-composer]
+  .portal-composer-body
+  [data-slot='composer-rich-input'][data-prompt-suggestion]:is(:empty, [data-empty])::before {
+  content: attr(data-placeholder) !important;
+}
+
+:root[data-shell='portal'] .portal-composer-field:has([data-prompt-suggestion]) [data-slot='portal-composer-placeholder'] {
+  display: none;
+}
+
 /* Open state for EVERY menu trigger in the row: a 10% fill and full ink, not a glyph change. */
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-body [aria-expanded='true'] {
   background: var(--portal-nav-fill-selected);

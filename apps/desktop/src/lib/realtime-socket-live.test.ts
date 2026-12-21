@@ -300,6 +300,18 @@ it.each(['grok-live', 'elevenlabs-live', 'fish-live'] as const)(
 )
 
 describe('RealtimeSocketLiveSession (Grok Voice)', () => {
+  it('ignores inherited and non-string event names before handling a valid event', async () => {
+    installApi()
+    const { session, socket } = await connect()
+
+    socket.receive({ type: '__proto__' })
+    socket.receive({ type: ['session.updated'] })
+    expect(forced(socket)).toEqual([])
+    socket.receive({ type: 'session.updated' })
+    expect(forced(socket)).toEqual(['Hey, what can I do?'])
+    session.close()
+  })
+
   it('dials with the minted token and sends the server-built session.update first', async () => {
     const api = installApi()
     const { session, socket } = await connect()

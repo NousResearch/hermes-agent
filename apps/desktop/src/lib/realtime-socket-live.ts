@@ -292,7 +292,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
       socket.onmessage = message => {
         const event = serverEvent(message.data)
 
-        if (!event?.type) {
+        if (typeof event?.type !== 'string' || !Object.hasOwn(this.eventHandlers, event.type)) {
           return
         }
 

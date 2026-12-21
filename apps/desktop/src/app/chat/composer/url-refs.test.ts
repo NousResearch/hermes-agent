@@ -249,6 +249,14 @@ describe('markdownLinkFor', () => {
     expect(markdownLinkFor('the docs', 'https://example.dev')).toBe('[the docs](https://example.dev)')
   })
 
+  it('keeps a trailing backslash from escaping the closing bracket', () => {
+    expect(markdownLinkFor('docs\\', 'https://example.dev')).toBe(String.raw`[docs\\](https://example.dev)`)
+  })
+
+  it('preserves a literal backslash before a bracket in the label', () => {
+    expect(markdownLinkFor('a\\]b', 'https://example.dev')).toBe(String.raw`[a\\\]b](https://example.dev)`)
+  })
+
   it('escapes square brackets in the label', () => {
     expect(markdownLinkFor('a [b] c', 'https://example.dev')).toBe('[a \\[b\\] c](https://example.dev)')
   })

@@ -336,9 +336,13 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({ actions }: { 
       {routeContributions.map(route => (
         <Route
           element={page(
-            <ContribBoundary id={route.key}>
-              <ContribRender render={route.render} />
-            </ContribBoundary>
+            <div className="flex h-full min-h-0 w-full flex-col" data-plugin-page="">
+              <div className="relative flex min-h-0 w-full flex-1 flex-col">
+                <ContribBoundary id={route.key}>
+                  <ContribRender render={route.render} />
+                </ContribBoundary>
+              </div>
+            </div>
           )}
           key={route.key}
           path={route.path.slice(1)}

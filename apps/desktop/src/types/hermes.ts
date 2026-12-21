@@ -1,4 +1,4 @@
-import type { ConnectionRequestPayload, FreeTierChallengePayload, ToolLabel } from '@hermes/shared'
+import type { ConnectionRequestPayload, FreeTierChallengePayload, FreeTierNotice, ToolLabel } from '@hermes/shared'
 
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
 import type { ApprovalKindFields } from '@/types/hermes-approval'
@@ -264,6 +264,8 @@ export interface FreeTierStatus {
   nudge_due_in?: number | null
   /** The same for the connector offer: no trial, and apps connected on the free tier. */
   connector_nudge_due_in?: number | null
+  /** Optional backend-authored notices (`store/free-tier-notices.ts` renders and validates them). */
+  notices?: FreeTierNotice[] | null
 }
 
 export interface MemoryProviderOAuthStatus {
@@ -796,6 +798,9 @@ export type TimelineDisplayMetadata =
       display_text?: string
     }
   | { display_text: string }
+  // The prompt this user turn replies to (HADESK-838); optional, older
+  // backends/clients simply carry no quote.
+  | { reply_to: { author: 'assistant' | 'user'; excerpt: string; message_id?: string; row_id?: number } }
   | { reactions: MessageReaction[] }
   | { tool_result_metadata: ToolResultMetadata }
   | { error?: string; error_surface?: unknown }
@@ -956,6 +961,7 @@ export interface SessionResumeResult {
     description?: string
     request_id?: string
     smart_denied?: boolean
+    why?: string
   }
   // Server→client requests still unanswered for this session (clarify, sudo,
   // vault prompts, …). The shared channel re-delivers them to the request
@@ -1195,6 +1201,8 @@ export interface ProfileCreatePayload {
 export interface ProfileInfo {
   /** Presentation-only label override (profile.yaml display_name). */
   display_name?: string
+  /** True when `display_name` was synthesized from the host's machine name rather than written in profile.yaml. */
+  display_name_from_machine?: boolean
   /** Bot Mode title (profile.yaml ui_meta['hermes-bots'].title) — the name the
    *  Bots roster shows for this profile. Presentation-only. */
   bot_title?: string
@@ -1253,6 +1261,7 @@ export interface ProjectInfo {
   archived: boolean
   created_at: number
   folders: ProjectFolder[]
+  agents?: null | string[]
 }
 
 export interface ProjectsPayload {

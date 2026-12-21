@@ -822,6 +822,9 @@ _MUTABLE_WIN_ALIAS_KEYS = frozenset({
     for arch in ("x64", "arm64")
 })
 
+# The docs catalog feeds (scripts/releases/catalog_feeds.py FEEDS) mirrored outside releases/.
+CATALOG_PREFIX = "api/"
+
 
 def cache_control_for(key: str) -> str | None:
     """APT indexes are mutable; by-hash indexes and versioned packages are not."""

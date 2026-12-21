@@ -6,10 +6,38 @@ import {
   changesBackend,
   transitionProfileKey
 } from '@/store/backend-transition'
+import { notify } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 
 import { shouldDisableComposerInput } from '../composer-utils'
+import { enterLocked } from '../paused-reply'
+
+/** A typed draft hides the placeholder. Explain a blocked Enter without clearing it. */
+export function composerEnterGuard({ disabled, replyPaused, sessionLoading, notice, placeholder, loading, title, blockPendingPaste }: {
+  disabled: boolean
+  replyPaused: boolean
+  sessionLoading: boolean
+  notice?: null | string
+  placeholder: string
+  loading: string
+  title: string
+  blockPendingPaste: () => boolean
+}) {
+  return (hasLivePayload: boolean) => {
+    const locked = enterLocked(disabled, replyPaused)
+
+    if (!locked && !sessionLoading) {
+      return blockPendingPaste()
+    }
+
+    if (hasLivePayload) {
+      notify({ id: 'composer-send-blocked', title, message: notice ?? (locked ? placeholder : loading) })
+    }
+
+    return true
+  }
+}
 
 /**
  * The composer's view of its connection. `gatewayDisabled` is the chat's own
@@ -25,16 +53,25 @@ import { shouldDisableComposerInput } from '../composer-utils'
  *   stays usable with the connection down and the message waits in the chat's
  *   local queue (use-composer-submit, use-composer-queue).
  */
-export function useComposerConnection(gatewayDisabled: boolean, profile: null | string | undefined) {
+export function useComposerConnection(
+  gatewayDisabled: boolean,
+  profile: null | string | undefined,
+  /** This chat's own machine cannot take a send (offline or still dialing).
+   *  Send and its controls are held, but the draft stays editable. */
+  connectionUnusable = false
+) {
   const gatewayState = useStore($gatewayState)
   const activeProfile = useStore($activeGatewayProfile)
   const backendTransition = useStore($backendTransitions)[transitionProfileKey(profile || activeProfile)]?.kind ?? null
 
   return {
     backendTransition,
-    disabled: gatewayDisabled && backendTransition !== 'restarting',
-    inputDisabled: shouldDisableComposerInput(gatewayDisabled, gatewayState),
-    reconnecting: gatewayState !== 'open'
+    disabled: (connectionUnusable || gatewayDisabled) && backendTransition !== 'restarting',
+    // A dead or dialing machine must not blur the editor: the draft is the one
+    // thing a retry cannot restore. Only an `open`-vs-disabled disagreement
+    // (the connection atoms still converging) fails closed.
+    inputDisabled: connectionUnusable ? false : shouldDisableComposerInput(gatewayDisabled, gatewayState),
+    reconnecting: gatewayState !== 'open' || connectionUnusable
   }
 }
 

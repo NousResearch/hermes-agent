@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -485,6 +486,29 @@ def test_long_frame_rows_name_the_windows_os_not_the_backends(marks, monkeypatch
     assert [(r["period_start"], r["dimensions"].get("desktop_os"), r["resource"]["os_family"]) for r in rows] == [
         ("2026-09-25", "windows", "linux"), ("2026-09-26", None, "linux")]
     assert all(contract.counter_dimensions_are_valid(r["metric_name"], r["dimensions"]) for r in rows)
+
+
+def test_layout_is_a_separate_closed_snapshot_under_the_connections_day_latch(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    layout = {"sidebar_style": "slim", "portal_density": "compact",
+              "session_list_density": "detailed", "shell": "redesign"}
+    today = date.fromisoformat(desktop._utc_day())
+    days = [(today - timedelta(days=i)).isoformat() for i in range(1, 5)]
+    method = "shared_metrics.desktop_connections"
+    assert _rpc(method, day=days[0], inventory=layout)["result"] == {"recorded": False}
+    assert not (tmp_path / "telemetry").exists()
+    (tmp_path / "config.yaml").write_text("telemetry:\n  shared_metrics:\n    enabled: true\n", encoding="utf-8")
+    for day, inventory in [(days[0], layout), (days[0], {**layout, "shell": "classic"}),
+                           (days[1], {}), (days[1], layout), (days[2], {"sidebar_style": "cards"})]:
+        assert _rpc(method, day=day, inventory=inventory)["result"] == {"recorded": True}
+    # Bypass the wire model: invalid layout must not lose the rest of the day's report.
+    assert desktop.record_desktop_connections(
+        day=days[3], inventory=dict(layout, sidebar_style="private.example"),
+        used_kinds=[], used_count=0, switches=[])
+    assert _stored("hermes.desktop.layout") == [(days[0], layout, 1)]
+    assert [(day, n) for day, _, n in _stored(desktop.DESKTOP_CONNECTIONS_METRIC)] == [
+        (day, 1) for day in sorted(days)]
+    assert "private.example" not in json.dumps(SharedMetricsStore().counter_snapshot())
 
 
 def test_connection_day_lands_once_as_bucketed_counts_and_closed_outcomes(marks):

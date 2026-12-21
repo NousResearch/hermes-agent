@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import type * as ChildProcess from 'node:child_process'
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -7,6 +8,37 @@ import { promisify } from 'node:util'
 
 import { afterEach, test, vi } from 'vitest'
 
+const aclExec = vi.hoisted(() => ({
+  calls: [] as { args: readonly string[]; file: string }[],
+  onStage: undefined as ((target: string) => void) | undefined,
+  sid: 'S-1-5-21-200-300-400-500'
+}))
+
+// hardening.ts resolves the user SID and writes the DACL through
+// execFileSync; keep the real execFile for the Python interop tests.
+vi.mock('node:child_process', async importActual => {
+  const actual = await importActual<typeof ChildProcess>()
+  const execFileSync = ((file: string, args: readonly string[]) => {
+    if (file !== 'icacls' && file !== 'whoami' && !file.endsWith('whoami.exe')) {
+      throw new Error(`unexpected execFileSync in the gateway store test: ${file}`)
+    }
+
+    aclExec.calls.push({ args, file })
+
+    if (file === 'icacls') {
+      if (String(args[0]).endsWith('.tmp')) {
+        aclExec.onStage?.(String(args[0]))
+      }
+
+      return ''
+    }
+
+    return `"CORP\\me","${aclExec.sid}"\r\n`
+  }) as typeof actual.execFileSync
+
+  return { ...actual, default: { ...actual, execFileSync }, execFileSync }
+})
+
 import { applyConnectionConfigAtomically } from './connection-config-apply'
 import { mergeConnectionInput, normalizeConnectionInput, normalizeRegistry } from './connection-registry'
 import {
@@ -14,7 +46,8 @@ import {
   GATEWAY_CONNECTION_TOKENS_FILE,
   GATEWAY_CONNECTIONS_FILE,
   readLegacyUserDataRegistry,
-  registryChanges
+  registryChanges,
+  withStoreLockSync
 } from './gateway-connections-store'
 import { createNativeAccessTokenCoordinator, NativeAuthChangedError } from './native-access-token'
 import { createNativeTokenCache, loadNativeTokenSet, persistNativeTokenSet } from './native-token-store'
@@ -411,6 +444,94 @@ test('a v1-only user (connection.json, no connections.json) migrates with the to
   assert.equal(registry.connections.length, 3)
   assert.equal(fs.statSync(path.join(root, GATEWAY_CONNECTIONS_FILE)).mode & 0o777, 0o600)
   assert.equal(fs.existsSync(path.join(userData, 'connections.json')), false, 'userData is never written')
+})
+
+test('a win32 write gives the registry and token temp files the owner-only DACL', () => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const registry = store.read()
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  aclExec.calls.length = 0
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+
+  try {
+    store.write({
+      ...registry,
+      connections: [...registry.connections, { id: 'desk', kind: 'ssh', label: 'Desk', host: 'd' }]
+    })
+    store.nativeTokenIo().writeStoreText(
+      JSON.stringify({ 'https://hand.example': { encoding: 'plain', value: JSON.stringify(tokenSet('win')) } })
+    )
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+
+  const acls = aclExec.calls.filter(call => call.file === 'icacls')
+  const targets = acls.map(call => String(call.args[0]))
+
+  assert.ok(
+    targets.some(target => target.includes(GATEWAY_CONNECTIONS_FILE) && target.endsWith('.tmp')),
+    'the registry is tightened while still staged'
+  )
+  assert.ok(
+    targets.some(target => target.includes(GATEWAY_CONNECTION_TOKENS_FILE) && target.endsWith('.tmp')),
+    'the token store is tightened while still staged'
+  )
+
+  for (const call of acls) {
+    assert.ok(call.args.includes('/inheritance:r'))
+    assert.ok(call.args.includes('*S-1-5-21-200-300-400-500:F'))
+    assert.ok(call.args.includes('*S-1-5-18:F'))
+    assert.ok(call.args.includes('*S-1-5-32-544:F'))
+  }
+})
+
+test('a lock reclaimed during the win32 ACL call keeps the newer save', () => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const file = path.join(root, GATEWAY_CONNECTIONS_FILE)
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  let stageError: unknown
+  let otherSaved = false
+
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+  aclExec.onStage = () => {
+    try {
+      // The DACL call is slow enough that this writer's lock now looks stale.
+      fs.utimesSync(`${file}.lock`, 0, 0)
+      withStoreLockSync(file, () => {
+        writeJson(file, {
+          version: 3,
+          revision: 9,
+          connections: [{ id: 'other', kind: 'ssh', label: 'Other', host: 'o' }]
+        })
+        otherSaved = true
+      })
+    } catch (error) {
+      stageError = error
+    }
+  }
+
+  try {
+    const seen = store.read()
+    assert.throws(
+      () =>
+        store.write({
+          ...seen,
+          connections: [...seen.connections, { id: 'ours', kind: 'ssh', label: 'Ours', host: 'h' }]
+        }),
+      /gateway connections store is busy/,
+      'the writer that lost the lock must not rename over the newer save'
+    )
+  } finally {
+    aclExec.onStage = undefined
+    Object.defineProperty(process, 'platform', platform)
+  }
+
+  assert.equal(stageError, undefined)
+  assert.equal(otherSaved, true, 'the other writer committed while the ACL call was in flight')
+  assert.deepEqual(readJson(file).connections.map((row: { id: string }) => row.id), ['other'])
+  assert.deepEqual(fs.readdirSync(root).filter(name => name.endsWith('.tmp')), [], 'the staging file is dropped')
 })
 
 test('a v2 user keeps every connection, field, secret, quarantined entry and sign-in', () => {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
+import { type ChatMessage, chatMessageText, toChatMessages } from '@/lib/chat-messages'
 import { coalesceToolOnlyAssistants, createToolMergeCache } from '@/lib/chat-runtime'
 import { $transcriptTailBySessionId, recordTranscriptTail, transcriptTailState } from '@/store/transcript-tail'
 
@@ -28,6 +28,13 @@ const chat = (id: string, rowId?: number): ChatMessage => ({
   parts: [{ type: 'text', text: id }],
   ...(rowId !== undefined ? { rowId } : {})
 })
+
+const text = (value: string) => ({ type: 'text' as const, text: value })
+
+const toolCall = (toolCallId: string) => ({ type: 'tool-call' as const, toolCallId, toolName: 'terminal' })
+
+const countText = (messages: ChatMessage[], needle: string) =>
+  messages.filter(message => chatMessageText(message).includes(needle)).length
 
 // A stored SessionMessage row: distinct timestamps keep toChatMessages ids
 // unique and the row id survives as ChatMessage.rowId.
@@ -373,6 +380,102 @@ describe('graftRefreshedTailOntoBackfill', () => {
     const refreshed = [chat('a', 1), chat('b', 2)]
 
     expect(graftRefreshedTailOntoBackfill(refreshed, previous)).toBe(refreshed)
+  })
+
+  it.each([
+    // The page covers the durable window, so the graft takes the page as is.
+    [
+      'the page replaces the window',
+      [chat('tail-a', 700), chat('tail-b', 701), chat('tail-c', 746), chat('kcsie', 662)],
+      [chat('kcsie', 662), chat('tail-a', 700), chat('tail-b', 701)],
+      746
+    ],
+    // A row glued on late (row 10 before row 2) sends the graft down the
+    // stored-id merge instead of the replace branch.
+    ['the stored-id merge runs', [chat('old-glued', 10), chat('tail-b', 2), chat('tail-c', 3)], [chat('tail-b', 2), chat('tail-c', 3)], 4]
+  ])('draws a pure-text streaming copy once when %s (#162028)', (_label, window, pageHead, replyRowId) => {
+    // The live bubble carries no tool calls, so only its text matches the
+    // newest assistant row the page hydrated under a stored id.
+    const previous: ChatMessage[] = [
+      ...window,
+      { id: 'assistant-stream-1', role: 'assistant', pending: true, parts: [{ type: 'text', text: 'reply' }] }
+    ]
+
+    const refreshed: ChatMessage[] = [
+      ...pageHead,
+      { id: `hydrated-${replyRowId}`, role: 'assistant', rowId: replyRowId, parts: [{ type: 'text', text: 'reply' }] }
+    ]
+
+    expect(countText(graftRefreshedTailOntoBackfill(refreshed, previous), 'reply')).toBe(1)
+  })
+
+  it.each([
+    // The stored fold has the call but not the final answer streamed after it.
+    ['a final answer the page has not stored', [text('reading'), toolCall('bg-1'), text('final answer')], 'final answer'],
+    // A call with no id cannot be matched to a stored one.
+    ['a call with no id', [text('reading'), toolCall('bg-1'), toolCall('')], 'reading']
+  ])('keeps a live tool bubble with %s (#162028)', (_label, parts, needle) => {
+    const previous: ChatMessage[] = [
+      chat('old-glued', 10),
+      chat('tail-b', 2),
+      chat('tail-c', 3),
+      { id: 'assistant-stream-1', role: 'assistant', pending: true, parts }
+    ]
+
+    const refreshed: ChatMessage[] = [
+      chat('tail-b', 2),
+      chat('tail-c', 3),
+      { id: 'hydrated-4', role: 'assistant', rowId: 4, parts: [text('reading'), toolCall('bg-1')] }
+    ]
+
+    const merged = graftRefreshedTailOntoBackfill(refreshed, previous)
+
+    expect(merged.some(message => message.id === 'assistant-stream-1')).toBe(true)
+    expect(countText(merged, needle)).toBe(needle === 'reading' ? 2 : 1)
+  })
+
+  it('keeps a standalone interim row when the page reaches back before the window (#162028)', () => {
+    // No reconciler restores an `assistant-interim-*` row, so it must not
+    // let the page replace the window it is part of.
+    const previous: ChatMessage[] = [
+      chat('tail-a', 700),
+      chat('tail-b', 701),
+      { id: 'assistant-interim-9', role: 'assistant', pending: false, interim: true, parts: [text('checking...')] }
+    ]
+
+    const refreshed: ChatMessage[] = [chat('older', 699), chat('tail-a', 700), chat('tail-b', 701)]
+
+    expect(countText(graftRefreshedTailOntoBackfill(refreshed, previous), 'checking...')).toBe(1)
+  })
+
+  it('keeps a parked clarify row at the tail when the page covers the durable rows (#162028)', () => {
+    // A parked server request is an ordinary assistant row with no stored
+    // id and no display kind. It is the newest live thing, so it stays at
+    // the end of the merged window instead of sliding up the conversation.
+    const previous: ChatMessage[] = [
+      chat('tail-a', 700),
+      chat('tail-b', 701),
+      chat('tail-c', 746),
+      chat('kcsie', 662),
+      {
+        id: 'clarify-1',
+        role: 'assistant',
+        parts: [{ type: 'text', text: 'Which file should I edit?' }]
+      }
+    ]
+
+    const refreshed: ChatMessage[] = [
+      chat('kcsie', 662),
+      chat('tail-a', 700),
+      chat('tail-b', 701),
+      chat('tail-c', 746),
+      chat('next', 747)
+    ]
+
+    const merged = graftRefreshedTailOntoBackfill(refreshed, previous)
+
+    expect(merged.at(-1)?.id).toBe('clarify-1')
+    expect(countText(merged, 'Which file should I edit?')).toBe(1)
   })
 })
 

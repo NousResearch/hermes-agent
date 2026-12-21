@@ -20,6 +20,14 @@ on:
         type: boolean
         required: false
         default: true
+      affected:
+        description: >-
+          Pull requests: run only the test files scripts/ci/test_impact.py selects for the PR's
+          diff (the whole suite when it touches the harness, dependencies or CI). Pushes to main
+          and the nightly schedule leave it off and run everything.
+        type: boolean
+        required: false
+        default: false
       strict_acceptance:
         description: >-
           Acceptance runs only: known_failure owners whose gaps FAIL this run instead of xfailing ('upd-txn', a comma list, or '1' for every gap). Sets HERMES_E2E_STRICT_ACCEPTANCE for the E2E suites (tests/e2e/core/_pending_fixes.py).
@@ -106,6 +114,28 @@ jobs:
           restore-keys: |
             test-durations-
 
+      - name: Select affected test files
+        # Pull requests only (inputs.affected): the checkout is GitHub's merge commit, so its first
+        # parent is the base it merged onto and HEAD^1..HEAD is exactly the PR's change. Anything
+        # unexpected (not a merge commit, fetch or selector failure) runs the whole suite.
+        id: affected
+        if: inputs.affected
+        run: |
+          set -uo pipefail
+          mode=full
+          if git fetch --no-tags --quiet --depth=2 origin "$(git rev-parse HEAD)" \
+              && [ "$(git rev-list --parents -n 1 HEAD | wc -w)" = 3 ]; then
+            status="$("$HERMES_PYTHON" scripts/ci/test_impact.py --base HEAD^1 --head HEAD \
+              --output "$RUNNER_TEMP/affected-tests.txt")" || status="FULL selector failed"
+            echo "$status"
+            case "$status" in
+              "SELECTED 0 "*) mode=none ;;
+              SELECTED*) mode=selected ;;
+            esac
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "Test selection: ${status:-FULL no merge commit to diff}" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Run tests
         # Per-file isolation via scripts/run_tests.sh: each test file runs
         # in its own freshly-spawned `python -m pytest <file>` subprocess
@@ -114,7 +144,15 @@ jobs:
         #
         # No --files: the runner discovers the suite itself. The discovered
         # set is identical to the list the removed matrix job used to pass in.
-        run: just test-all
+        # A pull request runs its selection instead: each slice takes its
+        # share of the selected files (a slice may get none).
+        if: steps.affected.outputs.mode != 'none'
+        run: |
+          if [ "${{ steps.affected.outputs.mode }}" = selected ]; then
+            scripts/run_tests.sh --files-from "$RUNNER_TEMP/affected-tests.txt"
+          else
+            just test-all
+          fi
         env:
           HERMES_TEST_SLICE: ${{ matrix.slice }}/6
           HERMES_TEST_FORKSERVER: "1"

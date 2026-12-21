@@ -386,6 +386,33 @@ echo "▶ pre-compiling bytecode cache"
 git ls-files -z '*.py' | "$PYTHON" scripts/run_tests/precompile.py \
   || echo "⚠ pre-compiling failed (exit $?); each test process compiles on import instead" >&2
 
+# ── --affected: only the test files this change can reach ───────────────────
+# `--affected [--base REF]` runs the test files scripts/ci/test_impact.py
+# selects for the working tree against its merge-base with REF (default
+# origin/main), untracked files included, or the whole suite when the change
+# touches what every test depends on. Other arguments still apply.
+if [[ " $* " == *" --affected "* ]]; then
+  _args=() _base=origin/main
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --affected) ;;
+      --base) _base="${2:?--base needs a ref}"; shift ;;
+      --base=*) _base="${1#--base=}" ;;
+      *) _args+=("$1") ;;
+    esac
+    shift
+  done
+  _list="$(mktemp)"
+  _status="$("$PYTHON" scripts/ci/test_impact.py --base "$_base" --output "$_list")"
+  echo "▶ --affected (vs $_base): $_status"
+  case "$_status" in
+    "SELECTED 0 "*) rm -f "$_list"; echo "  no test file can reach this change"; exit 0 ;;
+    SELECTED*) exec 0<"$_list"; _args+=(--files-from -) ;;
+  esac
+  rm -f "$_list"
+  set -- ${_args[@]+"${_args[@]}"}
+fi
+
 echo "▶ launching test runner"
 exec env -i \
   PATH="$PATH" \

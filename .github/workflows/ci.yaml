@@ -41,6 +41,10 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Nightly full run of main. Pull requests run only the test files their diff can reach
+  # (scripts/ci/test_impact.py); every push to main and this schedule run the whole suite.
+  schedule:
+    - cron: '23 9 * * *'
 
 permissions:
   contents: read
@@ -57,7 +61,7 @@ permissions:
 # cancelled: its group is github.run_id. PRs collapse per-PR; pushes use the
 # ref as before.
 concurrency:
-  group: ci-${{ inputs.release == true && github.run_id || (github.event_name == 'pull_request' && github.event.pull_request.number || github.ref) }}
+  group: ci-${{ (inputs.release == true || github.event_name == 'schedule') && github.run_id || (github.event_name == 'pull_request' && github.event.pull_request.number || github.ref) }}
   cancel-in-progress: ${{ inputs.release != true && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main')) }}
 
 jobs:
@@ -163,6 +167,7 @@ jobs:
       commit: ${{ inputs.commit }}
       e2e: ${{ needs.detect.outputs.e2e == 'true' }}
       e2e_upgrade: ${{ needs.detect.outputs.e2e_upgrade == 'true' }}
+      affected: ${{ github.event_name == 'pull_request' }}
       strict_acceptance: ${{ inputs.strict_acceptance || '' }}
 
   # macOS + Windows lanes. The main `tests` lane above is Linux-only, and

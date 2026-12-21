@@ -191,6 +191,28 @@ def test_a_judgement_racing_manual_compresses_lands_on_the_continuation(tmp_path
     assert live_loop.status == 'done' and not live_loop.awaiting_response and not live_loop.queued_turn
 
 
+@pytest.mark.parametrize('bad', ['{broken', '[]', 'null'])
+def test_rotation_preserves_unreadable_rows_without_blocking_other_families(tmp_path, monkeypatch, bad):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    from hermes_state import SessionDB
+
+    with closing(SessionDB(tmp_path / 'state.db')) as db:
+        db.create_session('parent', source='cli')
+        db.append_message('parent', role='user', content='hello')
+        seeded = _automation_rows()
+        db.set_meta('goal:parent', bad)
+        db.set_meta('heartbeat:parent', seeded['heartbeat'])
+        db.set_meta('heartbeat:child', bad)
+        db.set_meta('loop:parent', seeded['loop'])
+        _rotate('parent', 'child')
+        assert db.get_session('child')['parent_session_id'] == 'parent'
+        assert db.get_meta('goal:parent') == bad and db.get_meta('goal:child') is None
+        assert db.get_meta('heartbeat:child') == bad
+        assert db.get_meta('heartbeat:parent') == seeded['heartbeat']
+        assert db.get_meta('loop:child') == seeded['loop']
+        assert json.loads(db.get_meta('loop:parent'))['status'] == 'cleared'
+
+
 def test_rotation_carry_rolls_back_with_its_publication(tmp_path, monkeypatch):
     """The carry rides the publication's transaction: a receipt write that fails after it leaves
     the rows on the parent, never on a child that does not exist."""

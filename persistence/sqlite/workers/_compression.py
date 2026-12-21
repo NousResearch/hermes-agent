@@ -303,9 +303,14 @@ def worker_archive(holder, conn, sid, payload):
 
 
 def _automation_status(raw):
-    data = json.loads(raw)
+    # Unreadable is neither movable nor cleared. Leave the original bytes in place
+    # without blocking publication or overwriting an unreadable destination.
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        data = None
     if not isinstance(data, dict):
-        raise ValueError('automation row is not an object')
+        return None, None
     return data, data.get('status') or 'active'  # the state models' own default
 
 
@@ -320,7 +325,7 @@ def _migrate_rotation_automation(holder, conn, parent, child):
         if row is None:
             continue
         data, status = _automation_status(row[0])
-        if status == 'cleared':
+        if data is None or status == 'cleared':
             continue
         prior = conn.execute('SELECT value FROM state_meta WHERE key=?', (new_key,)).fetchone()
         if prior is not None and (family != 'heartbeat' or _automation_status(prior[0])[1] != 'cleared'):

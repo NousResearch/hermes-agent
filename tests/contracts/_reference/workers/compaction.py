@@ -140,10 +140,13 @@ def _check_publication(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
     return config
 
 
-def _automation_status(raw: str) -> tuple[dict[str, Any], str]:
-    data = json.loads(raw)
+def _automation_status(raw: str) -> tuple[dict[str, Any] | None, str | None]:
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        return None, None
     if not isinstance(data, dict):
-        raise ValueError("automation row is not an object")
+        return None, None
     return data, data.get("status") or "active"
 
 
@@ -154,7 +157,7 @@ def _move_automation(meta: dict[str, str], parent: str, child: str) -> None:
         if old_key not in meta:
             continue
         data, status = _automation_status(meta[old_key])
-        if status == "cleared":
+        if data is None or status == "cleared":
             continue
         if new_key in meta and (family != "heartbeat" or _automation_status(meta[new_key])[1] != "cleared"):
             continue

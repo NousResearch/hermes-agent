@@ -631,6 +631,24 @@ def test_dotenv_published_dashboard_session_token_still_reloads(tmp_path, monkey
 # ---------------------------------------------------------------------------
 
 
+def test_profile_env_preserves_default_managed_settings(tmp_path, monkeypatch):
+    from hermes_cli import managed_scope
+
+    admin = tmp_path / "admin"
+    admin.mkdir()
+    monkeypatch.setattr(managed_scope, "_DEFAULT_MANAGED_DIR", admin)
+    monkeypatch.delenv("HERMES_MANAGED_DIR", raising=False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("EXAMPLE_REGION", raising=False)
+    (admin / ".env").write_text("EXAMPLE_REGION=central\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("PYTEST_CURRENT_TEST=example\nEXAMPLE_REGION=local\n", encoding="utf-8")
+
+    load_hermes_dotenv(hermes_home=tmp_path)
+
+    assert os.environ["EXAMPLE_REGION"] == "central"
+    assert managed_scope.get_managed_dir() == admin
+
+
 def test_user_env_cannot_repoint_managed_dir_with_launch_value(tmp_path, monkeypatch):
     """A user ``.env`` naming another directory must not override the launch value.
 

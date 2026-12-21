@@ -1346,7 +1346,7 @@ class SessionAuthority:
             row = admission_row(await authority_persistence(self).aio.admissions.get(admission_id=requested))
         return self._receipt(row)
 
-    async def interrupt(self, actor, ref, generation):
+    async def interrupt(self, actor, ref, generation, *, on_stopped=None):
         self.authorize(actor, ref, 'session:control')
         handle = self._handle(ref)
         if handle.execution_generation != generation:
@@ -1354,9 +1354,10 @@ class SessionAuthority:
         live, agent = self.sessions[ref.session_id], None
         if handle.execution_state == 'running' and live.handed_off_generation == generation:
             raise AuthorityRefusal('runtime_draining')
+        if on_stopped is not None:
+            on_stopped()  # same loop step as Stop acceptance, strictly before any await yield
         if handle.execution_state == 'running':
-            # Latches are written under the lock adopt_agent takes on the executor thread, BEFORE the
-            # agent is called: an adoption racing the call consumes them. The agent is called outside it.
+            # Latches are written under event_stream.lock BEFORE calling the agent so adoption consumes them.
             with live.event_stream.lock:
                 adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
                 if adopted_generation != generation:

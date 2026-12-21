@@ -1038,3 +1038,38 @@ async def test_new_input_behind_an_unknown_turn_keeps_an_unstored_stop_until_res
         assert 'error' not in resumed, resumed
         await _settled(authority)
     assert turn.ran == ['running', 'follow-up', 'fresh']
+
+
+@pytest.mark.asyncio
+async def test_hold_queue_arms_before_wait_for_hold_stop_yield(monkeypatch, tmp_path):
+    """Stop with ``hold_queue=True`` must arm the queue hold in the same loop step Stop is accepted,
+    strictly before ``wait_for_hold_stop`` yields, so a finishing turn's drain cannot claim the next
+    queued row during that await."""
+    import gateway.session_managed_worker as managed_worker
+
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn, conn = StoppableTurn(monkeypatch), _connection(authority)
+    await _submit(authority, 'running')
+    await asyncio.wait_for(turn.claimed.wait(), 30)
+    await _submit(authority, 'follow-up')
+    yield_hit = asyncio.Event()
+
+    async def slow_wait_for_hold_stop(auth, sid, gen):
+        yield_hit.set()
+        turn.release.set()
+        await _settled(auth)
+
+    monkeypatch.setattr(managed_worker, 'wait_for_hold_stop', slow_wait_for_hold_stop)
+    with db:
+        stopped = await _call(conn, 'session.interrupt', hold_queue=True,
+                              execution_generation=authority._handle(REF).execution_generation)
+        assert 'error' not in stopped, stopped
+        assert yield_hit.is_set()
+        await _settled(authority)
+        assert turn.ran == ['running'], f'drain claimed held row during wait_for_hold_stop yield: {turn.ran}'
+        assert authority.sessions['s'].held_requests == {'follow-up'}
+        resumed = await _call(conn, 'prompt.resume_queue')
+        assert 'error' not in resumed, resumed
+        await _settled(authority)
+    assert turn.ran == ['running', 'follow-up']

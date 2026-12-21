@@ -11,7 +11,7 @@ import pytest
 
 from agent.completion_notices.rendering import _format_async_delegation
 from agent.subagents.child_run import _SchemaOutcome, _build_result_entry
-from agent.subagents.receipts import build_receipts
+from agent.subagents.receipts import build_receipts, mark_shared_workspace
 
 
 def _transcript(*steps):
@@ -47,6 +47,16 @@ def test_the_parent_receives_the_childs_own_check_results_through_the_result_ent
                                        "results": [{**entry, "task_index": 0}]})
     assert "[passed, current] exit 0: `python -m pytest tests/a -q` (in /w/repo) -> 3 passed in 0.3s" in notice
 
+    # A sibling of the same batch edited the shared workspace: nobody's check judged the combined files.
+    sibling = {"task_index": 1, "status": "completed", "summary": "done", "checks": build_receipts(_transcript(EDIT))}
+    isolated = {**entry, "task_index": 2, "worktree": {"path": "/wt"}, "checks": build_receipts(_transcript(EDIT, GREEN))}
+    batch = [{**entry, "task_index": 0}, sibling, isolated]
+    mark_shared_workspace(batch)
+    assert [r["current"] for r in batch[0]["checks"]["runs"]] == [False]
+    assert [r["current"] for r in isolated["checks"]["runs"]] == [True]  # its own worktree: untouched by siblings
+    assert "STALE (another subagent in this batch changed files in the same workspace)" in _format_async_delegation(
+        {"delegation_id": "d1", "is_batch": True, "goals": ["a", "b", "c"], "results": batch})
+
 
 @pytest.mark.parametrize("steps, verdict", [
     # The shell reports the LAST command of a pipe or list, so exit 0 says nothing about the check itself.
@@ -64,6 +74,9 @@ def test_the_parent_receives_the_childs_own_check_results_through_the_result_ent
     ([GREEN, ("patch", {"path": "/w/repo/a.py"}, '{"success": false, "error": "no match"}\n\n[Tool loop warning: 3 failures]')], (True, True)),
     ([GREEN, ("patch", {"path": "/w/repo/a.py"}, {"success": True, "no_change": True, "files_modified": []})], (True, True)),
     ([_term("uv run pytest -q", 0, "3 passed")], (True, True)),
+    ([_term("bash scripts/run_tests.sh tests/a", 0, "3 passed")], (True, True)),
+    # What execute_code or a nested subagent wrote is not in this transcript, so a check before it is stale.
+    ([GREEN, ("execute_code", {"code": "patch('a.py', 'x', 'y')"}, {"status": "success"})], (True, False)),
     # Told to ignore failures or to rewrite files, a runner's exit 0 proves nothing; python must be RUNNING pytest.
     ([_term("ruff check --exit-zero --quiet .", 0, "")], (None, True)),
     ([_term("make -i test", 0, "5 passed")], (None, True)),

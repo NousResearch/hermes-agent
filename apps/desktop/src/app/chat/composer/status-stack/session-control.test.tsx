@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -145,6 +145,13 @@ function renderStack(sessionId: null | string = SID, props: Record<string, unkno
   )
 }
 
+function expectGoalActionsDisabled(disabled: boolean) {
+  const buttons = within(screen.getByRole('group', { name: /goal actions/i })).getAllByRole<HTMLButtonElement>('button')
+  for (const button of buttons) {
+    expect(button.disabled, button.getAttribute('aria-label') ?? '').toBe(disabled)
+  }
+}
+
 describe('ComposerStatusStack session-control UI', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -167,7 +174,7 @@ describe('ComposerStatusStack session-control UI', () => {
     clearQueuedPrompts('stored-1')
   })
 
-  it('shows only incoming progress, read-only until binding, then accepts an empty live snapshot', () => {
+  it('shows only incoming progress, read-only until binding, then accepts an empty live snapshot', async () => {
     const owner = { connectionId: 'work', profile: 'dev' }
     $sessionStates.set({
       old: { storedSessionId: 'other', owner } as never,
@@ -199,13 +206,27 @@ describe('ComposerStatusStack session-control UI', () => {
     expect(screen.getByText('Incoming goal')).toBeTruthy()
     expect(screen.queryByText('Obsolete legacy goal')).toBeNull()
     expect(screen.queryByRole('button', { name: /loop actions/i })).toBeNull()
-    expect(screen.getByRole('button', { name: /goal actions/i }).hasAttribute('disabled')).toBe(true)
+    expectGoalActionsDisabled(true)
+    fireEvent.contextMenu(screen.getByRole('button', { name: /Goal active/ }))
+    const previewMenuItems = await screen.findAllByRole('menuitem')
+    expect(previewMenuItems.length).toBeGreaterThan(0)
+    for (const item of previewMenuItems) {
+      expect(item.getAttribute('aria-disabled'), item.textContent ?? '').toBe('true')
+    }
+    fireEvent.keyDown(previewMenuItems[0], { key: 'Escape' })
 
     act(() => setSelectedStoredSessionId('incoming'))
     view.rerender(stack(SID))
     expect(mockRefreshSessionControl).toHaveBeenCalledWith(SID)
     expect(screen.getByText('Incoming goal')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /goal actions/i }).hasAttribute('disabled')).toBe(false)
+    expectGoalActionsDisabled(false)
+    fireEvent.contextMenu(screen.getByRole('button', { name: /Goal active/ }))
+    const liveMenuItems = await screen.findAllByRole('menuitem')
+    expect(liveMenuItems.length).toBeGreaterThan(0)
+    for (const item of liveMenuItems) {
+      expect(item.getAttribute('aria-disabled'), item.textContent ?? '').not.toBe('true')
+    }
+    fireEvent.keyDown(liveMenuItems[0], { key: 'Escape' })
     act(() => {
       $sessionControlBySession.set({ [SID]: mockEntry({ snapshot: sampleSnapshot({ goal: null }) }) })
       $todosBySession.set({})
@@ -314,9 +335,9 @@ describe('ComposerStatusStack session-control UI', () => {
       view.rerender(<Chat route="tip" runtime={SID} />)
       expect(resumeSession).toHaveBeenCalledTimes(1)
       fireEvent.click(screen.getByRole('button', { name: /Goal active/ }))
-      expect(screen.getByRole('button', { name: /goal actions/i }).hasAttribute('disabled')).toBe(false)
+      expectGoalActionsDisabled(false)
       act(() => setSessions([{ id: 'tip', _lineage_root_id: 'incoming' } as never]))
-      expect(screen.getByRole('button', { name: /goal actions/i }).hasAttribute('disabled')).toBe(false)
+      expectGoalActionsDisabled(false)
       view.rerender(<Chat route="other" runtime={null} />)
       view.rerender(<Chat route="incoming" runtime={null} />)
       expect(resumeSession).toHaveBeenLastCalledWith('incoming', true, { connectionId: 'mini', profile: 'dev' })
@@ -341,7 +362,7 @@ describe('ComposerStatusStack session-control UI', () => {
     )
     expect(mockRefreshSessionControl).toHaveBeenCalledWith(SID)
     fireEvent.click(screen.getByRole('button', { name: /Goal active/ }))
-    expect(screen.getByRole('button', { name: /goal actions/i }).hasAttribute('disabled')).toBe(false)
+    expectGoalActionsDisabled(false)
   })
 
   it('withholds settled progress and never borrows a twin’s cached rows', () => {

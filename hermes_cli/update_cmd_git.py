@@ -367,6 +367,54 @@ def _offer_upstream_remote(git_cmd: list[str], cwd: Path, *, assume_yes: bool, i
     return True
 
 
+def _local_landing_refusal(git_cmd, root, local, pinned):
+    """Refuse switching to *local* when it contains *pinned* and fails saved-state verification."""
+    # A local branch containing the selected tip survives merge --ff-only unchanged.
+    if not local or not pinned or local == pinned:
+        return None
+    from hermes_cli.update_state_compat import STATE_COMPAT_UNVERIFIED_STOP, state_compat_refusal_for_git_ref
+    try:
+        ancestry = _git_run(git_cmd, ["merge-base", "--is-ancestor", pinned, local], root)
+    except (subprocess.SubprocessError, OSError) as exc:
+        return subprocess.CompletedProcess(
+            [STATE_COMPAT_UNVERIFIED_STOP], 1, "",
+            f"✗ Refusing branch switch: could not verify ancestry of {local[:12]} against {pinned[:12]}: {exc}")
+    if ancestry.returncode == 1:
+        return None
+    if ancestry.returncode != 0:
+        detail = (ancestry.stderr or ancestry.stdout or "").strip()
+        suffix = f": {detail.splitlines()[0]}" if detail else f" (exit {ancestry.returncode})"
+        return subprocess.CompletedProcess(
+            [STATE_COMPAT_UNVERIFIED_STOP], 1, "",
+            f"✗ Refusing branch switch: could not verify ancestry of {local[:12]} against {pinned[:12]}{suffix}")
+    try:
+        refused = state_compat_refusal_for_git_ref(git_cmd, root, local)
+    except (subprocess.SubprocessError, OSError) as exc:
+        return subprocess.CompletedProcess(
+            [STATE_COMPAT_UNVERIFIED_STOP], 1, "",
+            f"✗ Refusing branch switch: could not verify saved-state compatibility of {local[:12]}: {exc}")
+    if refused:
+        stop, reason = refused
+        return subprocess.CompletedProcess([stop], 1, "", reason)
+    return None
+
+
+def _exit_compat_branch_switch(
+    git_cmd, stop: str, detail: str, auto_stash_ref, gw_input_fn, _windows_gateway_resume,
+) -> NoReturn:
+    from hermes_cli.update_cmd import _m, _moves_for, _record_stop as _cmd_record_stop
+    print(detail)
+    try:
+        if auto_stash_ref is not None:
+            _m()._restore_stashed_changes(
+                git_cmd, _m().PROJECT_ROOT, auto_stash_ref, prompt_user=False,
+                input_fn=gw_input_fn, checkout_move=_moves_for(_windows_gateway_resume))
+    finally:
+        # record_stop_reason is last-write-wins: preserve the compatibility stop if stash restore exits/fails.
+        _cmd_record_stop(stop)
+    sys.exit(1)
+
+
 class UpstreamTargetBroken(Exception):
     """The fork sync's upstream target failed a pre-move check: refused before its move."""
 

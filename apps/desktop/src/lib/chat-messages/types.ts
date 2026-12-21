@@ -80,7 +80,8 @@ export type ChatMessage = {
   scheduledReport?: ScheduledReportContent
   /** Result body only; the system text remains the compact completion label. */
   asyncResult?: string
-  asyncResultKind?: 'process'
+  /** How the result renders: verbatim, as a process (`process`, with the terminal glyph) or not (`log`). */
+  asyncResultKind?: 'log' | 'process'
   /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
   pluginCard?: PluginCard
   timestamp?: number

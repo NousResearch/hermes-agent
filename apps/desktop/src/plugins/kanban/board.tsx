@@ -192,7 +192,15 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
           </span>
         </Tip>
       ) : task.assignee ? (
-        <Avatar name={task.assignee} size="1.125rem" />
+        // Running/stale: the worker is on the card — say WHO, not just the
+        // initials (queued already names the agent; done/blocked keep the
+        // compact avatar). The name truncates so the clock keeps its room.
+        <span className="inline-flex min-w-0 items-center gap-1 font-medium">
+          <Avatar name={task.assignee} size="1.125rem" />
+          {(arc === 'running' || arc === 'stale') && (
+            <span className="truncate">{task.assignee}</span>
+          )}
+        </span>
       ) : null}
       {arc === 'running' && (
         <Tip label={k.arcRunning}>

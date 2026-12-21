@@ -94,3 +94,23 @@ async def test_file_over_the_media_cap_is_skipped_before_download_and_named(
         "stream_cap": f"{name} was not downloaded: it is over the 1.0 KB attachment limit",
     }.get(outcome)
     assert (expected in text) if expected else "not downloaded" not in text
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_files_notice_never_hides_a_command_caption(adapter, monkeypatch):
+    """A ``/goal …`` caption stays the command: the event is built from the command text, so the
+    attachment notice is left out (the skip is still logged) rather than shifting the ``/``."""
+    monkeypatch.setattr(_slack_mod, "get_inbound_media_max_bytes", lambda: 1024)
+    event = {
+        "text": "/goal summarize this", "user": "U_USER", "channel": "D123", "channel_type": "im",
+        "ts": "1234567890.000004", "blocks": [], "attachments": [],
+        "files": [{"mimetype": "application/pdf", "name": "big.pdf", "size": 4096,
+                   "url_private_download": "https://files.slack.com/big.pdf"}],
+    }
+    with patch.object(adapter, "_download_slack_file_bytes", new_callable=AsyncMock) as dl:
+        await adapter._handle_slack_message(event)
+
+    dl.assert_not_called()
+    msg_event = adapter.handle_message.call_args[0][0]
+    assert msg_event.get_command() == "goal"
+    assert "not downloaded" not in msg_event.text

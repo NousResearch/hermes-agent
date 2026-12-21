@@ -5,7 +5,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { I18nProvider } from '@/i18n'
-import { resetTtsLeasesForTests } from '@/lib/tts-lease'
+import type * as ttsLease from '@/lib/tts-lease'
+import { resetTtsLeasesForTests, syncTtsLease } from '@/lib/tts-lease'
 import { $voiceLiveStatus } from '@/store/voice-live'
 import { $voiceLiveOwnerStatuses, voiceLiveOwnerKey } from '@/store/voice-live-owners'
 
@@ -25,6 +26,13 @@ vi.mock('@/store/notifications', async importOriginal => ({
   notify: vi.fn(),
   notifyError: vi.fn()
 }))
+// The real lease queue, with every intent recorded: a browser can flush an acquire to the wire
+// before the same-tick end coalesces it, so asking for one at all is the bug.
+vi.mock('@/lib/tts-lease', async importOriginal => {
+  const actual = await importOriginal<typeof ttsLease>()
+
+  return { ...actual, syncTtsLease: vi.fn(actual.syncTtsLease) }
+})
 vi.mock('@/lib/voice-live', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   fetchVoiceLiveStatus: () => new Promise(() => undefined)
@@ -91,13 +99,16 @@ it("keeps a chained call's warm-up, startup and TTS lease on the agent the call 
   ])
 
   // The composer leaves Bot in the same tick its next call starts: that call ends before any of
-  // it (config read, acknowledgement warm-up) reaches the agent the composer shows now.
+  // it (config read, acknowledgement warm-up, TTS lease) reaches either agent.
   api.mockClear()
+  vi.mocked(syncTtsLease).mockClear()
   await act(async () => {
     pane.result.current.startConversation()
     owner = { ...A }
     pane.rerender()
   })
   expect(pane.result.current.voiceConversationActive).toBe(false)
-  expect(api.mock.calls.filter(([request]) => request.profile === 'alpha' && !request.path.includes('tts-lease'))).toEqual([])
+  // Not even a warm-up lease (to either agent) for a call that never got going.
+  expect(api.mock.calls.filter(([request]) => request.profile === 'alpha' || request.path.includes('tts-lease'))).toEqual([])
+  expect(vi.mocked(syncTtsLease).mock.calls.filter(([, active]) => active)).toEqual([])
 })

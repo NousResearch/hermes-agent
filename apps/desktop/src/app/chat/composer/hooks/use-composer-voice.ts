@@ -847,18 +847,18 @@ export function useComposerVoice({
 
   useEffect(() => resumeWakeIfPaused, [resumeWakeIfPaused])
 
-  // Speech-output toggles are TTS warm-up / release signals. Entering a voice
-  // conversation acquires this window's lease (pre-loads the engine so the
-  // first spoken reply doesn't start with dead air); ending it releases the
-  // lease, and the backend unloads resident local models once no surface holds
-  // one. Fire-and-forget — the toggle never waits on or fails from this.
+  // Speech-output toggles are TTS warm-up / release signals. A voice conversation holds this
+  // window's lease on its call's agent (pre-loads the engine so the first spoken reply doesn't
+  // start with dead air), only while the composer still shows that agent; ending it releases the
+  // lease. Fire-and-forget — the toggle never waits on or fails from this.
   useEffect(() => {
-    const wanted = voiceConversationActive && !liveEngineActive
+    const pin = callOwnerRef.current
+    const wanted = voiceConversationActive && !liveEngineActive && (!pin || voiceOwnerPinHeld(voiceActionHost, pin))
 
     if (wanted || !conversationElsewhere(voiceToken, true)) {
-      void syncTtsLease(CONVERSATION_LEASE, wanted, callOwnerRef.current?.resolved) // the call's agent
+      void syncTtsLease(CONVERSATION_LEASE, wanted, pin?.resolved)
     }
-  }, [liveEngineActive, voiceConversationActive, voiceToken])
+  }, [liveEngineActive, voiceActionHost, voiceConversationActive, voiceToken])
 
   useEffect(
     () => () => {

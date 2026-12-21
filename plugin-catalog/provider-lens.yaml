@@ -1,7 +1,7 @@
 name: provider-lens
 title: Provider Lens
 repo: https://github.com/ChrisDOE7/hermes-provider-lens
-sha: e84efd575e38b8d04b671f0bfcca07c7b99f64cb
+sha: 9e410df1bd92d5832dc4e48a4cfe3aa91c8e6846
 version: "0.1.2"
 description: >-
   A Hermes Desktop status-bar chip that names the provider actually serving
@@ -17,8 +17,8 @@ description: >-
   plugin SDK surface); reads the focused chat's gateway events and makes
   read-only gateway calls to that chat's own profile (session.info, and
   model.options for the selected provider, catalog names and the usage Hermes
-  already caches, re-read after each turn and every 3 minutes); stores its
-  display settings in Desktop plugin storage; posts in-app notices and, only
+  already caches, read with and without the chat, after each turn and every
+  3 minutes); stores its display settings in Desktop plugin storage; posts in-app notices and, only
   when enabled, OS notifications. Provider logos are embedded Lobe Icons
   paths (MIT). No network calls, file access, shell commands, credentials,
   agent tools, hooks, middleware or telemetry.
@@ -27,11 +27,12 @@ tier: community
 category: desktop
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/ChrisDOE7/hermes-provider-lens#readme
-image: https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/e84efd575e38b8d04b671f0bfcca07c7b99f64cb/docs/cover.png
+image: https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/9e410df1bd92d5832dc4e48a4cfe3aa91c8e6846/docs/cover.jpg
 screenshots:
-  - https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/e84efd575e38b8d04b671f0bfcca07c7b99f64cb/docs/settings.png
-  - https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/e84efd575e38b8d04b671f0bfcca07c7b99f64cb/docs/fallback-popup.png
-  - https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/e84efd575e38b8d04b671f0bfcca07c7b99f64cb/docs/tooltip.png
+  - https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/9e410df1bd92d5832dc4e48a4cfe3aa91c8e6846/docs/settings.png
+  - https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/9e410df1bd92d5832dc4e48a4cfe3aa91c8e6846/docs/chip-styles.jpg
+  - https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/9e410df1bd92d5832dc4e48a4cfe3aa91c8e6846/docs/fallback-alerts.png
+  - https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/9e410df1bd92d5832dc4e48a4cfe3aa91c8e6846/docs/provider-changes.jpg
 platforms: []
 capabilities:
   provides_tools: []

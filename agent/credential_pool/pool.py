@@ -7,6 +7,7 @@ import logging
 import os
 import threading
 import time
+import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -568,8 +569,26 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     # ``invalid_grant``. These helpers adopt the fresher pair from wherever the provider's token authority lives,
     # clearing stale exhaustion state.
 
-    def _sync_anthropic_entry_from_credentials_file(self, entry: PooledCredential, creds=None) -> Optional[PooledCredential]:
-        """Follow rotations of the selected login only. None stops a bound refresh on an owner change."""
+    def _adopt_claude_login(self, entry: PooledCredential, creds: dict[str, Any]) -> Optional[PooledCredential]:
+        """Take a complete login, never a mixture of the new bearer and the dead grant."""
+        from agent.anthropic_credentials import usable_claude_code_login
+        if (not creds.get("_owner") or creds.get("accessToken") == entry.access_token
+                or auth_mod.is_source_suppressed("anthropic", "claude_code") or not usable_claude_code_login(creds)):
+            return None
+        # On an owner change the caller retires the old id and persists both changes
+        # together. Requests for the old id must never follow the new account.
+        changed_owner = entry.claude_owner != creds["_owner"]
+        return self._adopt(
+            entry, persist=not changed_owner, id=uuid.uuid4().hex[:6] if changed_owner else entry.id,
+            claude_owner=creds["_owner"],
+            access_token=creds["accessToken"], refresh_token=creds.get("refreshToken") or None,
+            expires_at_ms=creds["expiresAt"], model_cooldowns=None, model_cooldown_kinds=None, **_CLEAR_STATUS,
+        )
+
+    def _sync_anthropic_entry_from_credentials_file(
+        self, entry: PooledCredential, creds=None, *, new_selection: bool = False,
+    ) -> Optional[PooledCredential]:
+        """Follow rotations of the selected login. None stops a bound refresh on an owner change."""
         if self.provider != "anthropic" or entry.source != "claude_code":
             return entry
         try:
@@ -578,8 +597,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             if not creds:
                 return entry
             if entry.claude_owner != creds.get("_owner"):
-                return None
+                return self._adopt_claude_login(entry, creds) if new_selection else None
             file_refresh = creds.get("refreshToken", "")
+            if entry.last_status == STATUS_DEAD and not file_refresh:
+                return self._adopt_claude_login(entry, creds)
             file_access = creds.get("accessToken", "")
             # Access tokens can be re-issued without a new refresh token, so checking only refresh_token leaves a stale
             # access_token in the pool -> 401 on every request until the exhausted TTL expires.
@@ -1339,7 +1360,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             return None
         return {"status_cleared_at": cleared, **{f: row.get(f) or None for f in ("model_cooldowns", "model_cooldown_kinds")}}
 
-    def _resync_stale_entry(self, entry: PooledCredential) -> PooledCredential:
+    def _resync_stale_entry(self, entry: PooledCredential, *, new_selection: bool = False) -> PooledCredential:
         """Re-read an exhausted/DEAD singleton-seeded entry from its token authority.
 
         The user may have re-authed (``hermes model`` / ``hermes auth``, the
@@ -1356,13 +1377,14 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         if entry.source != _RESYNC_SOURCE.get(self.provider):
             return entry
         if self.provider == "anthropic":
-            return self._sync_anthropic_entry_from_credentials_file(entry) or entry
+            return self._sync_anthropic_entry_from_credentials_file(entry, new_selection=new_selection) or entry
         if self.provider == "nous":
             return self._sync_nous_entry_from_auth_store(entry)
         return self._sync_entry_from_auth_store(entry)
 
     def _available_entries(
         self, *, clear_expired: bool = False, refresh: bool = False, model: Optional[str] = None,
+        new_selection: bool = False,
     ) -> tuple[list[PooledCredential], list[PooledCredential]]:
         """Return (available, pending_refresh) for entries not in cooldown.
 
@@ -1385,8 +1407,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             # unhydrated duplicate as an empty key.
             if (entry.auth_type == AUTH_TYPE_API_KEY and not entry.runtime_api_key) or claude_code_row_off(self.provider, entry):
                 continue
-            synced = self._resync_stale_entry(entry)
+            synced = self._resync_stale_entry(entry, new_selection=new_selection)
             if synced is not entry:
+                if synced.id != entry.id:
+                    entries_to_prune.append(entry.id)
                 entry = synced
                 cleared_any = True
             if entry.last_status == STATUS_DEAD:
@@ -1641,6 +1665,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             if entry is None:
                 if api_key_hint:
                     entry = self._find(lambda e: e.runtime_api_key == api_key_hint)
+                elif credential_id and self.provider == "anthropic":
+                    return None  # A new Claude Code login may have retired the requested row.
                 else:
                     entry = self._current_unlocked() or self._select_unlocked(refresh=False, count=False)[0]
             if entry is None:

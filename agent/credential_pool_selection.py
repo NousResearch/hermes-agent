@@ -448,7 +448,10 @@ class CredentialPoolSelectionMixin:
         ``count=False`` skips the ``request_count`` bump for selections that are
         not going to serve a request (a forced-refresh target lookup).
         """
-        available, pending_refresh = self._available_entries(clear_expired=True, refresh=refresh, model=model)
+        # Only a fresh pick can take a different Claude Code login, never a bound lookup
+        # (refresh=False), a reclaim, or the pre-pass before store reconciliation.
+        available, pending_refresh = self._available_entries(
+            clear_expired=True, refresh=refresh, model=model, new_selection=refresh)
         available = _serving(available, endpoint_url)
         if not available:
             self._current_id = None

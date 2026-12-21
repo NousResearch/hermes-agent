@@ -398,6 +398,117 @@ def test_rotating_only_the_grant_does_not_replay_a_failed_bearer(monkeypatch, cl
     mirror.assert_not_called()
 
 
+def _dead_claude_login(monkeypatch, claude_dir, *, known=True):
+    from agent.credential_pool import load_pool
+
+    _configure_anthropic(monkeypatch, claude_dir)
+    old = {"accessToken": "A0", "refreshToken": "R0", "expiresAt": 1,
+           "accountUuid": "acct-A", "organizationUuid": "team-A"}
+    if not known:
+        del old["accountUuid"]
+    item = ("example", {"claudeAiOauth": old})
+    mirror = _keychain(monkeypatch, item)
+    post = MagicMock(side_effect=ac.AnthropicOAuthError(400, "invalid_grant", "old grant rejected", what="refresh"))
+    monkeypatch.setattr(ac, "_post_oauth_token", post)
+    pool = load_pool("anthropic")
+    ident = pool.entry_id_for_api_key("A0")
+    assert ident and pool.try_refresh_matching(credential_id=ident, api_key_hint="A0") is None
+    assert pool.entries()[0].last_status == "dead"
+    return pool, ident, item, post, mirror
+
+
+@pytest.mark.allow_macos_keychain
+@pytest.mark.parametrize("replacement", ["fresh", "expired", "spent"])
+def test_same_owner_bearer_cannot_inherit_a_dead_grant(monkeypatch, claude_dir, replacement):
+    pool, ident, item, post, mirror = _dead_claude_login(monkeypatch, claude_dir)
+    login = item[1]["claudeAiOauth"]
+    del login["refreshToken"]
+    login["accessToken"] = "A1"
+    if replacement != "expired":
+        login["expiresAt"] = int(time.time() * 1000) + 3600000
+    if replacement == "spent":
+        monkeypatch.setattr(ac, "is_rotation_consumed_uncommitted", lambda token, **kw: token == "A1")
+    selected = pool.select()
+    if replacement == "fresh":
+        assert selected and selected.access_token == "A1" and selected.id == ident
+        assert selected.refresh_token is None
+    else:
+        assert selected is None and pool.entries()[0].last_status == "dead"
+    post.assert_called_once()
+    mirror.assert_not_called()
+    assert not (claude_dir / ".credentials.json").exists()
+
+
+@pytest.mark.allow_macos_keychain
+@pytest.mark.parametrize("login", ["account", "organization", "metadata", "bearer_only", "expired", "unknown",
+                                    "same_bearer", "spent"])
+def test_only_new_selection_can_replace_a_dead_claude_login(monkeypatch, claude_dir, login):
+    from agent.credential_pool import load_pool
+    from agent.credential_pool_bound_refresh import refresh_bound_entry
+
+    pool, ident, item, post, mirror = _dead_claude_login(monkeypatch, claude_dir, known=login != "metadata")
+    new = {"accessToken": "A1", "refreshToken": "R1", "expiresAt": int(time.time() * 1000) + 3600000,
+           "accountUuid": "acct-B", "organizationUuid": "team-A"}
+    new.update({"organization": {"accountUuid": "acct-A", "organizationUuid": "team-B"},
+                "expired": {"expiresAt": 1}, "unknown": {"accountUuid": None},
+                "same_bearer": {"accessToken": "A0"}}.get(login, {}))
+    if login == "bearer_only":
+        del new["refreshToken"]
+    if login == "spent":
+        monkeypatch.setattr(ac, "is_rotation_consumed_uncommitted", lambda token, **kw: token == "R1")
+    item[1]["claudeAiOauth"] = new
+    assert pool.try_refresh_matching(credential_id=ident, api_key_hint="A0") is None
+    assert refresh_bound_entry(pool, ident) is None
+    assert pool.reclaim(ident) is None
+    selected = pool.select()
+    if login in ("expired", "unknown", "same_bearer", "spent"):
+        assert selected is None
+        assert pool.entry_id_for_api_key("A0") == ident
+    else:
+        assert selected and selected.access_token == "A1" and selected.id != ident
+        assert selected.claude_owner == (new["accountUuid"], new["organizationUuid"])
+        assert selected.refresh_token == new.get("refreshToken")
+        assert "claude_owner" not in selected.to_dict()
+        assert refresh_bound_entry(pool, ident) is None
+        assert pool.try_refresh_matching(credential_id=ident, api_key_hint="A0") is None
+        assert pool.try_refresh_matching(credential_id=ident) is None
+        reloaded = load_pool("anthropic")
+        again = reloaded.select()
+        assert len(reloaded.entries()) == 1 and again and again.id == selected.id
+    post.assert_called_once()
+    mirror.assert_not_called()
+    assert not (claude_dir / ".credentials.json").exists()
+
+
+@pytest.mark.allow_macos_keychain
+@pytest.mark.parametrize("renewal", ["same", "account", "organization", "original"])
+def test_direct_renewal_after_two_grant_changes(monkeypatch, claude_dir, token_endpoint, renewal):
+    """The locked read sees an intermediate pair; preflight races the final renewal."""
+    initial = {"accessToken": "A0", "refreshToken": "R0", "expiresAt": 1,
+               "accountUuid": "acct-A", "organizationUuid": "team-A"}
+    item = ("example", {"claudeAiOauth": initial, "mcpOAuth": {"padding": "x" * 4096}})
+    mirror = _keychain(monkeypatch, item)
+    selected = ac.read_claude_code_credentials()
+    item[1]["claudeAiOauth"] = {**initial, "accessToken": "A1", "refreshToken": "R1"}
+    final = {**initial, "accessToken": "A2", "refreshToken": "R2", "expiresAt": int(time.time() * 1000) + 3600000}
+    final.update({"same": {}, "account": {"accountUuid": "acct-B"}, "organization": {"organizationUuid": "team-B"},
+                  "original": {"accessToken": "A0"}}[renewal])
+
+    def rotate():
+        snapshot = (item[0], item[1].copy())
+        item[1]["claudeAiOauth"] = final
+        return snapshot
+
+    monkeypatch.setattr(ac, "_find_claude_code_keychain_item", rotate)
+    with ac.capture_claude_code_refusal() as refused:
+        token = ac._resolve_claude_code_token_from_credentials(selected)
+        assert token == ("A2" if renewal == "same" else None)
+        assert refused() == (renewal != "same")
+    assert token_endpoint["posts"] == 0
+    mirror.assert_not_called()
+    assert not (claude_dir / ".credentials.json").exists()
+
+
 @pytest.mark.allow_macos_keychain
 def test_oversize_preflight_does_not_follow_a_login_switch_under_lock(monkeypatch, claude_dir, token_endpoint):
     """The selected grant, not just the two later Keychain reads, must match."""

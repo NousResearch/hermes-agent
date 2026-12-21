@@ -490,13 +490,14 @@ def _within(seconds: float, work: Callable[[threading.Event], str]) -> Optional[
 
 def run_tick_job(job: dict, _argument: str) -> tuple[bool, str]:
     from awareness.consent import watched_accounts
-    from awareness.push import outstanding, retry_withdrawals
+    from awareness.push import _retire_if_settled, outstanding, retry_withdrawals
 
     if outstanding():
         retry_withdrawals()
         if not watched_accounts():
-            if not outstanding():  # kept only to settle a watch request or an unwatch: done now
-                remove_pipeline_jobs()
+            # Kept only to settle a watch request or an unwatch: retired once both settled, the check
+            # and the removal one step under the consent lock (a watch turned on meanwhile keeps them).
+            _retire_if_settled()
             return True, ""
     sync_digest_schedule()
     return True, run_awareness_tick(job=job)

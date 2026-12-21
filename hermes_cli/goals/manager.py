@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
+from hermes_cli.goals import rotation
 from hermes_cli.goals.progress import PROGRESS_RULES, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
 from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
@@ -1230,7 +1231,8 @@ class GoalManager:
             self._judged = None
 
     def refresh(self) -> None:
-        """Re-read state from the DB (another writer, e.g. a tool, moved it)."""
+        """Re-read state from the DB (another writer, e.g. a tool, moved it; a compression moved it on)."""
+        self.session_id = rotation.live_goal_session(_get_session_db(), self.session_id)
         self._state = load_goal(self.session_id)
 
     # --- introspection ------------------------------------------------
@@ -1301,16 +1303,11 @@ class GoalManager:
         state = self._state
         assert state is not None
         if self._judged is not None:
-            # One compare-and-set over the row as read: a replacement committed after this read wins.
-            from hermes_cli.goals.rotation import judged_row  # follows a compression that rotated mid-judge
-            db = _get_session_db()
-            self.session_id, key, raw, current = judged_row(db, self.session_id, self._judged)
-            if db is None or current is None or _identity(current) != self._judged:
-                self.superseded = True
-                return state
-            self.superseded = not _write_goal(db, key, state, new_blocker, expected=raw)
-            if not self.superseded:
-                self._judged = _identity(state)  # a barrier may clear before the verdict is saved
+            # CAS over the row as read, followed through mid-judge compressions; a later replacement wins.
+            landed = rotation.save_judged_goal(_get_session_db(), self.session_id, state, self._judged, new_blocker)
+            self.superseded = landed is None
+            if landed:
+                self.session_id, self._judged = landed, _identity(state)  # a barrier may clear before the verdict is saved
             return state
         save_goal(self.session_id, state, new_blocker=new_blocker)
         return state
@@ -1365,6 +1362,7 @@ class GoalManager:
 
     def continue_after_edit(self, decision: dict[str, Any]) -> Optional[dict[str, Any]]:
         """Discard a late verdict about the old objective, but still account for the turn."""
+        self.session_id = rotation.live_goal_session(_get_session_db(), self.session_id)  # edited after a compression
         previous, current = self._judged, load_goal(self.session_id)
         if not self._state or not previous or not current or not objective_changed_only(previous, _identity(current)):
             return None  # another change (including pause/resume or a replacement) wins
@@ -1803,11 +1801,13 @@ class GoalManager:
             f"Evaluate ONLY this prerequisite: {criterion}: {blocker}\n"
             "Return done if the prerequisite alone is satisfied, even if the underlying work is unfinished. "
             "Otherwise return needs_user. Do not assess the whole project.", evidence)
-        current = load_goal(self.session_id)
-        if current is None or _identity(current) != snapshot:
-            self._state, self.superseded = current, True
-            return _decision(current.status if current else None, False, None, "superseded",
+        found = rotation.locate_goal(_get_session_db(), self.session_id, snapshot)  # moved by a compression meanwhile?
+        if found is None:
+            self.refresh()
+            self.superseded = True
+            return _decision(self._state.status if self._state else None, False, None, "superseded",
                              "the goal changed while its blocker was checked", "")
+        self.session_id = found
         with self.unless_replaced():
             return self._apply_blocker_verdict(state, blocker, verdict, reason, verify=verify, count_miss=count_miss)
 

@@ -375,7 +375,10 @@ class LoopManager:
         return self._state
 
     def refresh(self) -> None:
-        """Re-read state from the DB (cross-process safety for the gateway)."""
+        """Re-read state from the DB (cross-process safety for the gateway); a loop a compression moved
+        on is re-read where it now lives, never as the archived parent's ``cleared`` copy."""
+        from hermes_cli.goals.rotation import live_session
+        self.session_id = live_session(_get_session_db(), self.session_id, _meta_key)
         self._state, self._raw = _load_raw(self.session_id)
 
     def is_active(self) -> bool:
@@ -399,15 +402,15 @@ class LoopManager:
         new = self._state.to_json()
         if db is None or self._raw is None:
             return False
-        if _db_op("replace_meta", lambda: db.state_meta.replace(_meta_key(self.session_id), self._raw, new), False):
-            self._raw = new
-            return True
-        # A manual compress rotated the conversation while this tick was judged: the identical claimed row
-        # now lives on the continuation, so the decision lands there exactly once (or not at all if it changed).
-        from hermes_cli.goals.rotation import moved_by_compression
-        moved = moved_by_compression(db, self.session_id)
-        if moved and _db_op("replace_meta", lambda: db.state_meta.replace(_meta_key(moved), self._raw, new), False):
-            self.session_id, self._raw = moved, new
+        # A manual compress may rotate the conversation while this tick is judged, even between the lookup and
+        # the write: the identical claimed row is followed to the continuation, so the decision lands there
+        # exactly once (or not at all if the row changed).
+        from hermes_cli.goals.rotation import claimed_write
+        expected = self._raw
+        landed = claimed_write(db, self.session_id, _meta_key, lambda raw: raw == expected, lambda sid, raw: _db_op(
+            "replace_meta", lambda: db.state_meta.replace(_meta_key(sid), raw, new), False))
+        if landed:
+            self.session_id, self._raw = landed, new
             return True
         self.refresh()
         return False

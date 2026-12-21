@@ -513,6 +513,35 @@ def test_cold_installed_list_loads_consented_provider_first(client, monkeypatch)
         manager.unload()
 
 
+def test_batch_snapshot_does_not_block_unrelated_skill_edit(monkeypatch):
+    from tools import skill_manager_batch as batch
+    from tools.skill_manager_tool import skill_manage
+    assert create('alpha')['success'] and create('beta')['success']
+    paused, release = threading.Event(), threading.Event()
+    original = batch._snapshot_skills
+    def snapshot(*args):
+        paused.set()
+        release.wait(10)
+        return original(*args)
+    monkeypatch.setattr(batch, '_snapshot_skills', snapshot)
+    results = {}
+    worker = threading.Thread(target=lambda: results.update(batch=json.loads(skill_manage(
+        action='', name='', operations=[dict(action='patch', name='alpha', old_string='---\nLocal',
+                                             new_string='---\nChanged')]))))
+    worker.start()
+    try:
+        assert paused.wait(5)
+        edit = threading.Thread(target=lambda: results.update(beta=json.loads(skill_manage(action='edit',
+            name='beta', content='---\nname: beta\ndescription: Local\n---\nEdited'))))
+        edit.start()
+        edit.join(3)
+        assert 'beta' in results and results['beta']['success'], results
+    finally:
+        release.set()
+        worker.join(10)
+    assert results['batch']['success'], results
+
+
 def test_concurrent_lookup_after_install_does_not_force_unload_twice(catalog, monkeypatch):
     import threading
     from hermes_cli import plugins

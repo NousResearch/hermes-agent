@@ -46,7 +46,7 @@ test('redesigned web app stays usable on touch screens and restores the classic 
       const compact = viewport.width < 640
 
       if (compact) {
-        await page.locator('[data-slot="portal-compact-nav-toggle"]').tap()
+        await page.locator('[data-slot="compact-nav-toggle"]').tap()
       }
 
       await expect(nav).toBeVisible()
@@ -57,10 +57,7 @@ test('redesigned web app stays usable on touch screens and restores the classic 
         // Picking Market closes the chat sheet. The loading frame has a workspace menu
         // until Market's sticky bar takes over, and both frames say “Hermes Market”.
         await expect(nav).toBeHidden()
-        await page
-          .locator('[data-slot="portal-workspace-page-nav-toggle"], [data-slot="page-nav-toggle"]')
-          .filter({ visible: true })
-          .tap()
+        await page.locator('[data-slot="compact-nav-toggle"]').filter({ visible: true }).tap()
       }
 
       await expect(nav).toBeVisible()
@@ -73,7 +70,7 @@ test('redesigned web app stays usable on touch screens and restores the classic 
       if (!(await sidebar.isVisible())) {
         await page
           .locator(
-            '[data-slot="portal-compact-nav-toggle"], [data-slot="portal-chats-toggle"], [data-slot="portal-simple-chats-toggle"]'
+            '[data-slot="compact-nav-toggle"], [data-slot="portal-chats-toggle"], [data-slot="portal-simple-chats-toggle"]'
           )
           .filter({ visible: true })
           .first()
@@ -110,7 +107,7 @@ test('redesigned web app stays usable on touch screens and restores the classic 
       if (!(await sidebar.isVisible())) {
         await page
           .locator(
-            '[data-slot="portal-compact-nav-toggle"], [data-slot="portal-chats-toggle"], [data-slot="portal-simple-chats-toggle"]'
+            '[data-slot="compact-nav-toggle"], [data-slot="portal-chats-toggle"], [data-slot="portal-simple-chats-toggle"]'
           )
           .filter({ visible: true })
           .first()

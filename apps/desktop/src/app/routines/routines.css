@@ -22,6 +22,13 @@
   padding-block: var(--portal-page-top) var(--portal-page-end-space);
 }
 
+/* Compact Routines opens under the overlay's 48px navigation row: the row owns the top band. */
+@media (max-width: 639.98px) {
+  .routines-stage {
+    padding-block-start: 0;
+  }
+}
+
 /* A routine's detail opens with its breadcrumb, which sits inside the page top band: the stage
    gives that band back so the H1 lands at the same y as the list's (HADESK-387). */
 .routines-stage:has(.routines-detail > .portal-page-header[data-breadcrumb]) {

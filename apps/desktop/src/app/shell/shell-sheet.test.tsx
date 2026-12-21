@@ -179,3 +179,56 @@ describe('sheet behaviour', () => {
     expect($shellSheet.get()).toBeNull()
   })
 })
+
+describe('Esc returns focus to the compact drawer opener (HADESK-999)', () => {
+  it('restores the opener even when a persisted rail/sessions sheet still holds activeElement', async () => {
+    render(<Shell />)
+    const menu = screen.getByRole('button', { name: 'menu' })
+    menu.focus()
+    act(() => openShellSheet('page'))
+    await flushFrame()
+    const panel = screen.getByRole('button', { name: 'default' }).parentElement!
+
+    // The persisted panel is hidden, not unmounted: the browser keeps activeElement on its row.
+    panel.style.display = 'none'
+    expect(globalThis.document.activeElement).not.toBe(globalThis.document.body)
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect($shellSheet.get()).toBeNull()
+    expect(globalThis.document.activeElement).toBe(menu)
+  })
+
+  it('returns focus for the chat combined sessions drawer, whose pane tree owns the Esc close', async () => {
+    const overlay = globalThis.document.createElement('div')
+    overlay.dataset.narrowOverlay = 'sessions'
+    const selected = globalThis.document.createElement('button')
+    selected.setAttribute('aria-current', 'page')
+    selected.textContent = 'Release checklist'
+    overlay.append(selected)
+    globalThis.document.body.append(overlay)
+
+    const closePane = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        $narrowOverlayPaneIds.set(new Set())
+      }
+    }
+
+    try {
+      render(<Shell />)
+      const menu = screen.getByRole('button', { name: 'menu' })
+      menu.focus()
+      act(() => $narrowOverlayPaneIds.set(new Set(['sessions'])))
+      await flushFrame()
+      expect(globalThis.document.activeElement).toBe(selected)
+
+      window.addEventListener('keydown', closePane)
+      fireEvent.keyDown(window, { key: 'Escape' })
+      window.removeEventListener('keydown', closePane)
+
+      expect($narrowOverlayPaneIds.get().size).toBe(0)
+      expect(globalThis.document.activeElement).toBe(menu)
+    } finally {
+      overlay.remove()
+    }
+  })
+})

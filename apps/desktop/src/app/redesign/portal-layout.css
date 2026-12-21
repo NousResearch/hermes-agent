@@ -19,17 +19,39 @@
   padding-block-start: var(--portal-page-top-breadcrumb);
 }
 
-/* On compact windows the rail toggle joins Back. Give them a row above the entire Settings
-   header, including the breadcrumb, instead of floating over its first words. Tiles have no chrome. */
+/* On compact windows the page's one navigation row (overlay-view.tsx) sits above the entire
+   Settings header, including the breadcrumb, instead of floating over its first words. The row
+   owns the top band and its 8px gap, so the column drops the pad it reserved for floating chrome.
+   A compact Settings column is one 16px gutter, matching every other page's text edge. */
 @media (max-width: 639.98px) {
-  :root[data-shell='portal'] [data-page-surface]:has([data-slot='overlay-main']) [data-slot='overlay-chrome-start'] {
-    --portal-row-chrome: var(--portal-touch-target);
-    inset-inline-start: var(--portal-frame-inset);
-    gap: var(--portal-space-tight);
+  /* One 16px gutter on a phone: the gutter's max() can only widen the column, and the page's text
+     edge is the same one the navigation row uses. */
+  :root[data-shell='portal']
+    [data-page-surface]
+    [data-slot='overlay-main']
+    > :not([data-slot='settings-content']),
+  :root[data-shell='portal']
+    [data-page-surface]
+    [data-slot='overlay-main']
+    > [data-slot='settings-content']
+    > div {
+    padding-inline: var(--portal-settings-inset);
+  }
+
+  :root[data-shell='portal']
+    [data-page-surface]
+    [data-slot='overlay-main']
+    > :not([data-slot='settings-content']) {
+    padding-inline-end: calc(var(--portal-settings-inset) + var(--portal-page-scrollbar-gutter));
   }
 
   :root[data-shell='portal'] [data-page-surface]:not([data-in-tile]) [data-slot='overlay-split'] > [data-slot='overlay-main'] {
-    padding-block-start: calc(var(--portal-touch-target) + 2 * var(--portal-space-tight));
+    padding-block-start: 0;
+  }
+
+  /* Panel-backed page overlays (Agents, Routines, an agent's page) start at the row too. */
+  :root[data-shell='portal'] [data-overlay-surface][data-page-surface] .management-panel {
+    padding-block-start: 0;
   }
 }
 

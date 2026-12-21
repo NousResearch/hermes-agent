@@ -483,6 +483,36 @@ def test_installed_join_preserves_load_name_and_rejects_foreign_claim(catalog, m
     assert output['managed_state'] == 'unavailable'
 
 
+def test_cold_installed_list_loads_consented_provider_first(client, monkeypatch):
+    """A fresh process listing installed skills (no hub route first) reports a consented
+    provider's skill from that provider, not as unavailable."""
+    from hermes_cli import plugins
+    home = get_hermes_home()
+    directory = make_plugin(home, isolation='in_process')
+    with (directory / '__init__.py').open('a') as module:
+        module.write(
+            "def _installed(self, request):\n"
+            "    return {'ok': True, 'data': {'next_cursor': None, 'items': [dict(identifier=PLAN['identifier'],\n"
+            "        name='managed', target_relative_path='managed', managed_state='installed', installed_version='1',\n"
+            "        latest_version='1', installation_revision='revision-1', actions=['uninstall'])]}}\n"
+            "Catalog.installed = _installed\n")
+    target = home / 'skills/managed'
+    target.mkdir(parents=True)
+    (target / 'SKILL.md').write_text('---\nname: managed\ndescription: Managed\n---\nManaged')
+    (target / '.hermes-catalog.json').write_text(json.dumps(dict(schema_version=1,
+        plugin_id='fixture-catalog', source=source_id('fixture-catalog', 'team'), identifier=plan()['identifier'])))
+    manager = PluginManager(scope_key=str(home))
+    monkeypatch.setattr(plugins, 'get_plugin_manager', lambda: manager)
+    try:
+        response = client.get('/api/skills')
+        assert response.status_code == 200, response.text
+        row, = [r for r in response.json() if r.get('provenance') == 'provider']
+        assert row['managed_state'] == 'installed', row
+        assert row['provider']['actions'] == ['uninstall']
+    finally:
+        manager.unload()
+
+
 def test_concurrent_lookup_after_install_does_not_force_unload_twice(catalog, monkeypatch):
     import threading
     from hermes_cli import plugins

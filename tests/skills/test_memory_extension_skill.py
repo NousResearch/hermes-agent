@@ -264,7 +264,7 @@ class TestContradictionLLMScript:
             text=True,
             timeout=60,
         )
-        assert r.returncode != 0
+        assert r.returncode == 2, "errors must return 2; 1 means 'contradictions found'"
         assert "no memory" in (r.stdout + r.stderr).lower()
 
     def test_parse_api_response_accepts_json(self):
@@ -314,3 +314,96 @@ class TestContradictionLLMScript:
         assert mod.extract_json_array("```json\n[]\n```") == []
         assert mod.extract_json_array("no json here") is None
 
+
+
+def _load_llm_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("mem_llm_env", SCRIPT_LLM)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class TestContradictionLLMEndpointGuard:
+    """A provider's token must only ever be sent to that provider's endpoint."""
+
+    def _home(self, tmp_path, config, auth):
+        home = tmp_path / "h"
+        home.mkdir()
+        (home / "config.yaml").write_text(config, encoding="utf-8")
+        (home / "auth.json").write_text(json.dumps(auth), encoding="utf-8")
+        return home
+
+    def test_provider_without_base_url_is_refused(self, tmp_path):
+        mod = _load_llm_module()
+        home = self._home(
+            tmp_path,
+            "model:\n  provider: deepseek\n  model: deepseek-chat\n",
+            {"providers": {"deepseek": {"api_key": "sk-test"}}, "active_provider": "nous"},
+        )
+        with pytest.raises(KeyError):
+            mod.load_config(home)
+
+    def test_provider_uses_its_own_stored_endpoint(self, tmp_path):
+        mod = _load_llm_module()
+        home = self._home(
+            tmp_path,
+            "model:\n  provider: deepseek\n  model: deepseek-chat\n",
+            {
+                "providers": {
+                    "deepseek": {
+                        "api_key": "sk-test",
+                        "inference_base_url": "https://api.deepseek.com/v1",
+                    }
+                },
+                "active_provider": "nous",
+            },
+        )
+        cfg = mod.load_config(home)
+        assert cfg["base_url"] == "https://api.deepseek.com/v1"
+        assert cfg["provider"] == "deepseek"
+
+    def test_explicit_base_url_is_kept(self, tmp_path):
+        mod = _load_llm_module()
+        home = self._home(
+            tmp_path,
+            "model:\n  provider: deepseek\n  base_url: https://proxy.example/v1\n  model: deepseek-chat\n",
+            {"providers": {"deepseek": {"api_key": "sk-test"}}, "active_provider": "nous"},
+        )
+        cfg = mod.load_config(home)
+        assert cfg["base_url"] == "https://proxy.example/v1"
+
+
+class TestContradictionLLMReportWrite:
+    def test_write_report_leaves_only_the_report(self, tmp_path):
+        mod = _load_llm_module()
+        out = tmp_path / "memories" / "contradictions-report.md"
+        mod.write_report(out, "hello\n")
+        assert out.read_text(encoding="utf-8") == "hello\n"
+        assert [p.name for p in out.parent.iterdir()] == ["contradictions-report.md"]
+
+    def test_write_report_does_not_follow_a_preplaced_symlink(self, tmp_path):
+        mod = _load_llm_module()
+        out_dir = tmp_path / "memories"
+        out_dir.mkdir()
+        out = out_dir / "contradictions-report.md"
+        target = tmp_path / "victim.txt"
+        target.write_text("original\n", encoding="utf-8")
+        try:
+            (out_dir / "contradictions-report.md.tmp").symlink_to(target)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks not permitted on this platform")
+        mod.write_report(out, "new\n")
+        assert target.read_text(encoding="utf-8") == "original\n"
+
+    def test_missing_memory_returns_exit_two(self, tmp_path):
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        r = subprocess.run(
+            [sys.executable, str(SCRIPT_LLM), str(empty), "--dry-run"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert r.returncode == 2, r.stdout + r.stderr

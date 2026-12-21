@@ -13,9 +13,11 @@ The report is a DETECTION aid: resolution is always human. The script never
 edits memory files.
 """
 import argparse
+import http.client
 import json
 import os
 import sys
+import tempfile
 import time
 import urllib.request
 import urllib.error
@@ -82,6 +84,19 @@ def load_config(hermes_home: Path) -> dict:
         auth = json.loads(auth_path.read_text(encoding="utf-8"))
         prov = auth.get("providers", {}).get(provider, {})
         token = prov.get("access_token") or prov.get("api_key")
+        if token and not base_url_from_config and provider != "nous":
+            # base_url is still the built-in Nous endpoint: never pair another
+            # provider's token with it. Use that provider's own stored endpoint,
+            # or refuse instead of sending its credential to a foreign host.
+            provider_url = prov.get("inference_base_url") or prov.get("base_url")
+            if not provider_url:
+                raise KeyError(
+                    f"config.yaml sets model.provider='{provider}' without model.base_url, "
+                    f"and auth.json stores no endpoint for it — refusing to send "
+                    f"'{provider}' credentials to the default base_url ({base_url}). "
+                    f"Set model.base_url."
+                )
+            base_url = provider_url
         if not token:
             # fall back to active_provider
             active = auth.get("active_provider")
@@ -102,7 +117,7 @@ def load_config(hermes_home: Path) -> dict:
                             f"model.provider/model.base_url at '{active}'."
                         )
                     base_url = active_url
-                    if model_prefixed:
+                    if "/" in model and (model_prefixed or model.split("/", 1)[0] == provider):
                         model = f"{active}/{model.split('/', 1)[1]}"
                     provider = active
                 elif token:
@@ -248,16 +263,20 @@ def call_llm_once(cfg: dict, prompt: str) -> list:
             print("    excerpt:", repr(content[:200]), file=sys.stderr)
             time.sleep(RETRY_BASE_DELAY * attempt)
         except urllib.error.HTTPError as e:
-            last_err = f"HTTP {e.code}: {e.read().decode()[:200]}"
+            try:
+                detail = e.read().decode("utf-8", errors="replace")[:200]
+            except (OSError, http.client.HTTPException):
+                detail = ""
+            last_err = f"HTTP {e.code}: {detail}"
             if e.code == 429 or e.code >= 500:  # 500/502/503/504/520/524 + rate-limit
                 print(f"  [retry {attempt}/{MAX_RETRIES}] {e.code} (server latency) — waiting {RETRY_BASE_DELAY * attempt}s...")
                 time.sleep(RETRY_BASE_DELAY * attempt)
                 continue
             print(f"ERROR API {last_err}", file=sys.stderr)
             sys.exit(2)
-        except (TimeoutError, urllib.error.URLError) as e:
-            last_err = str(e)
-            print(f"  [retry {attempt}/{MAX_RETRIES}] timeout — waiting {RETRY_BASE_DELAY * attempt}s...")
+        except (TimeoutError, urllib.error.URLError, http.client.HTTPException, OSError) as e:
+            last_err = f"{type(e).__name__}: {e}"
+            print(f"  [retry {attempt}/{MAX_RETRIES}] transport error ({type(e).__name__}) — waiting {RETRY_BASE_DELAY * attempt}s...")
             time.sleep(RETRY_BASE_DELAY * attempt)
     print(f"ERROR: failed after {MAX_RETRIES} attempts ({last_err})", file=sys.stderr)
     sys.exit(2)
@@ -287,7 +306,37 @@ def call_llm(cfg: dict, memory: str, dry_run: bool = False) -> list:
     return dedup
 
 
+def write_report(out_path: Path, text: str) -> None:
+    """Write the report through a unique, O_EXCL temp file in the same directory.
+
+    mkstemp never follows a pre-existing symlink at the temp path, and the temp
+    file is removed if the write or the rename fails.
+    """
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=out_path.name + ".", suffix=".tmp", dir=str(out_path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp_name, out_path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def main() -> int:
+    """Exit 0 = no contradiction, 1 = contradictions found, 2 = any error."""
+    try:
+        return _run()
+    except Exception as e:
+        # Unexpected errors must never exit 1: that code means "contradictions found".
+        print(f"ERROR: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+
+
+def _run() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("hermes_home", nargs="?", default=os.environ.get("HERMES_HOME", ""))
     ap.add_argument("--out", default="")
@@ -308,7 +357,6 @@ def main() -> int:
             return 2
     contradictions = call_llm(cfg, memory, args.dry_run)
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
     if contradictions:
         lines = [
             "# Memory contradiction report",
@@ -328,20 +376,16 @@ def main() -> int:
                 f"  - Source: {c.get('source_b', '?')}",
                 "",
             ]
-        tmp = out_path.with_name(out_path.name + ".tmp")
-        tmp.write_text("\n".join(lines), encoding="utf-8")
-        os.replace(tmp, out_path)
+        write_report(out_path, "\n".join(lines))
         print(f"FOUND: {len(contradictions)} contradiction(s) -> {out_path}")
         return 1
     else:
-        tmp = out_path.with_name(out_path.name + ".tmp")
-        tmp.write_text(
+        write_report(
+            out_path,
             "# Memory contradiction report\n\n"
             f"_Generated {__import__('datetime').datetime.now().strftime('%Y-%m-%d %H:%M')} — model {cfg['model']}_\n\n"
             "OK: no contradiction detected.\n",
-            encoding="utf-8",
         )
-        os.replace(tmp, out_path)
         print(f"OK: no contradiction -> {out_path}")
         return 0
 

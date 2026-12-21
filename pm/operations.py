@@ -290,7 +290,7 @@ def _ensure_pooled(pool: Path, identity: str, build: Callable[[Path, Path], Path
     publishes it by creating ``.complete`` after the tree is flushed. Nothing
     writes into a complete generation again: it is only selected or reclaimed.
     """
-    from pm.environments import INCOMPLETE_GENERATION_MARKER, flush_before_selecting, mark_generation
+    from pm.environments import INCOMPLETE_GENERATION_MARKER, flush_before_selecting
     from pm.filesystem import lock_fd
 
     generation = pool / f"gen-{identity[:32]}"
@@ -306,12 +306,12 @@ def _ensure_pooled(pool: Path, identity: str, build: Callable[[Path, Path], Path
         # Only an interrupted build leaves a tree here; this lock proves nobody is finishing it.
         shutil.rmtree(long_root(generation), ignore_errors=True)
         generation.mkdir()
-        mark_generation(generation, complete=False)
+        (generation / INCOMPLETE_GENERATION_MARKER).touch()
         try:
             python = build(generation, base_python)
             flush_before_selecting()
+            (generation / INCOMPLETE_GENERATION_MARKER).unlink()
             (generation / _COMPLETE).touch()
-            mark_generation(generation, complete=True)
             (generation / _LAST_USED).touch()
         except BaseException:
             shutil.rmtree(long_root(generation), ignore_errors=True)

@@ -875,6 +875,95 @@
         "auth_kind": "api_key",
         "api_key_env": "OPENROUTER_API_KEY"
       }
+    },
+    {
+      "name": "auth_err_codex_rate_limited",
+      "kind": "auth_error",
+      "auth_error": {
+        "code": "codex_rate_limited",
+        "provider": "openai-codex",
+        "relogin_required": false,
+        "retry_after": 30.0,
+        "message": "429"
+      },
+      "now_unix_secs": 1700000000.0,
+      "provider": "",
+      "model": "gpt-5",
+      "expected": {
+        "layer": "provider",
+        "code": "rate_limit",
+        "retryable": true,
+        "provider": "openai-codex",
+        "provider_label": "OpenAI Codex",
+        "model": "gpt-5",
+        "resets_at": 1700000030.0
+      }
+    },
+    {
+      "name": "auth_err_model_rate_limited",
+      "kind": "auth_error",
+      "auth_error": {
+        "code": "model_rate_limited",
+        "provider": "anthropic",
+        "relogin_required": false,
+        "message": "seat benched"
+      },
+      "provider": "",
+      "model": "claude-sonnet",
+      "expected": {
+        "layer": "provider",
+        "code": "rate_limit",
+        "retryable": true,
+        "provider": "anthropic",
+        "provider_label": "Anthropic",
+        "model": "claude-sonnet"
+      }
+    },
+    {
+      "name": "auth_err_codex_rate_limited_relogin_required",
+      "kind": "auth_error",
+      "auth_error": {
+        "code": "codex_rate_limited",
+        "provider": "openai-codex",
+        "relogin_required": true,
+        "retry_after": 30.0,
+        "message": "expired"
+      },
+      "now_unix_secs": 1700000000.0,
+      "provider": "",
+      "model": "gpt-5",
+      "expected": {
+        "layer": "auth",
+        "code": "auth_permanent",
+        "retryable": false,
+        "provider": "openai-codex",
+        "provider_label": "OpenAI Codex",
+        "auth_kind": "oauth",
+        "model": "gpt-5"
+      }
+    },
+    {
+      "name": "auth_err_status_429_non_rate_limit_code",
+      "kind": "auth_error",
+      "auth_error": {
+        "code": "rate_limited",
+        "status_code": 429,
+        "provider": "openrouter",
+        "relogin_required": false,
+        "message": "429"
+      },
+      "provider": "",
+      "model": "m1",
+      "expected": {
+        "layer": "auth",
+        "code": "auth_permanent",
+        "retryable": false,
+        "provider": "openrouter",
+        "provider_label": "OpenRouter",
+        "auth_kind": "api_key",
+        "api_key_env": "OPENROUTER_API_KEY",
+        "model": "m1"
+      }
     }
   ]
 }

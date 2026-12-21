@@ -39,6 +39,10 @@ struct ContractCase {
     #[serde(default)]
     model: String,
     #[serde(default)]
+    now_unix_secs: Option<f64>,
+    #[serde(default)]
+    status_code: Option<u16>,
+    #[serde(default)]
     auth_error: Option<AuthErrorInput>,
     expected: Option<Value>,
 }
@@ -54,11 +58,15 @@ fn evaluate(case: &ContractCase) -> Result<Option<Value>, Box<dyn Error>> {
             let error = case.auth_error.as_ref().ok_or_else(|| {
                 format!("{}: auth_error case without an auth_error input", case.name)
             })?;
+            let mut owned_error = error.clone();
+            if owned_error.status_code.is_none() {
+                owned_error.status_code = case.status_code;
+            }
             Ok(Some(build_auth_error_surface(
-                error,
+                &owned_error,
                 &case.provider,
                 &case.model,
-                None,
+                case.now_unix_secs,
             )))
         }
         other => Err(format!("{}: unknown case kind {other}", case.name).into()),
@@ -74,7 +82,7 @@ fn error_surface_contract_matches_every_golden_case_twice() -> Result<(), Box<dy
     assert_eq!(fixture.upstream_sha, UPSTREAM_SHA);
     assert_eq!(fixture.family, "error_surface_contract");
     assert_ne!(fixture.description.trim(), "");
-    assert_eq!(fixture.cases.len(), 46);
+    assert_eq!(fixture.cases.len(), 50);
 
     let unique_names: BTreeSet<&str> = fixture
         .cases

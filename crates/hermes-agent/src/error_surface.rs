@@ -99,6 +99,7 @@ pub fn provider_meta(provider: &str) -> ProviderMeta {
     let (label, auth_kind, api_key_env) = match provider {
         "nous" => ("Nous Portal", "oauth", None),
         "copilot" => ("GitHub Copilot", "oauth", None),
+        "openai-codex" => ("OpenAI Codex", "oauth", None),
         "openrouter" => ("OpenRouter", "api_key", Some("OPENROUTER_API_KEY")),
         "anthropic" => ("Anthropic", "api_key", Some("ANTHROPIC_API_KEY")),
         "openai" => ("OpenAI", "api_key", Some("OPENAI_API_KEY")),
@@ -241,7 +242,7 @@ pub fn build_auth_error_surface(
     }
     let resolved = resolve_auth_provider(err, provider);
     if is_rate_limited_auth(err) {
-        let mut surface = base_map(LAYER_PROVIDER, "rate_limit", true, resolved, model);
+        let mut surface = base_map(LAYER_PROVIDER, "rate_limit", true, &resolved, model);
         if let Some(resets_at) = auth_resets_at(err, now_unix_secs) {
             surface.insert("resets_at".to_owned(), resets_at);
         }
@@ -251,13 +252,13 @@ pub fn build_auth_error_surface(
         || (err.retryable == Some(true) && !err.relogin_required)
     {
         let code = transient_auth_code(auth_code);
-        return Value::Object(base_map(LAYER_PROVIDER, code, true, resolved, model));
+        return Value::Object(base_map(LAYER_PROVIDER, code, true, &resolved, model));
     }
     Value::Object(base_map(
         LAYER_AUTH,
         "auth_permanent",
         false,
-        resolved,
+        &resolved,
         model,
     ))
 }
@@ -266,29 +267,32 @@ pub fn build_auth_error_surface(
 ///
 /// An explicitly reported provider wins unless it is empty or the `auto`
 /// sentinel, in which case the ambient `provider` argument is used; the
-/// ambient sentinel itself resolves to an empty (omitted) provider.
-fn resolve_auth_provider<'a>(err: &'a AuthErrorInput, provider: &'a str) -> &'a str {
-    if err.code == "no_provider_configured" {
-        return "";
+/// ambient sentinel itself resolves to an empty (omitted) provider. The
+/// resolved slug is trimmed and lowercased, and `no_provider_configured`
+/// always resolves to an empty provider.
+fn resolve_auth_provider(err: &AuthErrorInput, provider: &str) -> String {
+    if err.code.trim() == "no_provider_configured" {
+        return String::new();
     }
     let reported = err.provider.trim().to_lowercase();
     if reported.is_empty() || reported == "auto" {
-        if provider.trim().to_lowercase() == "auto" {
-            ""
+        let ambient = provider.trim().to_lowercase();
+        if ambient == "auto" {
+            String::new()
         } else {
-            provider
+            ambient
         }
     } else {
-        err.provider.as_str()
+        reported
     }
 }
 
 /// Return whether the auth error reports a rate limit.
+///
+/// Only the upstream `codex_rate_limited` and `model_rate_limited` codes count,
+/// and only when the error does not require an explicit re-login.
 fn is_rate_limited_auth(err: &AuthErrorInput) -> bool {
-    matches!(
-        err.code.as_str(),
-        "rate_limited" | "rate_limit" | "too_many_requests"
-    ) || err.status_code == Some(429)
+    !err.relogin_required && matches!(err.code.trim(), "codex_rate_limited" | "model_rate_limited")
 }
 
 /// Compute the `resets_at` value for a rate-limited auth surface.
@@ -387,7 +391,10 @@ fn billing_surface(
         return base_map(LAYER_BILLING, code, false, provider, model);
     };
     let mut surface = base_map(LAYER_BILLING, "usage_window", true, provider, model);
-    surface.insert("message".to_owned(), Value::String(message.to_owned()));
+    surface.insert(
+        "message".to_owned(),
+        Value::String(capped_text(message.to_owned())),
+    );
     if let Some(limit) = result
         .get("usage_limit")
         .filter(|limit| is_valid_usage_limit(limit))
@@ -422,7 +429,10 @@ fn free_tier_surface(
         .and_then(Value::as_str)
         .filter(|message| !message.is_empty())
     {
-        surface.insert("message".to_owned(), Value::String(message.to_owned()));
+        surface.insert(
+            "message".to_owned(),
+            Value::String(capped_text(message.to_owned())),
+        );
     }
     Some(surface)
 }
@@ -501,10 +511,12 @@ fn with_limit_details(result: &Map<String, Value>, surface: &mut Map<String, Val
             "code".to_owned(),
             Value::String("free_plan_limit".to_owned()),
         );
-        surface.insert(
-            "org_id".to_owned(),
-            plan.get("org_id").cloned().unwrap_or(Value::Null),
-        );
+        let org_id = match plan.get("org_id") {
+            Some(Value::String(text)) => Value::String(capped_text(text.clone())),
+            Some(other) => other.clone(),
+            None => Value::Null,
+        };
+        surface.insert("org_id".to_owned(), org_id);
         if let Some(Value::String(url)) = plan.get("billing_url")
             && is_safe_https_url(url)
         {
@@ -543,12 +555,19 @@ fn base_map(
 ) -> Map<String, Value> {
     let mut surface = Map::new();
     surface.insert("layer".to_owned(), Value::String(layer.to_owned()));
-    surface.insert("code".to_owned(), Value::String(code.to_owned()));
+    surface.insert(
+        "code".to_owned(),
+        Value::String(capped_text(code.to_owned())),
+    );
     surface.insert("retryable".to_owned(), Value::Bool(retryable));
     if !provider.is_empty() {
-        let meta = provider_meta(provider);
-        surface.insert("provider".to_owned(), Value::String(provider.to_owned()));
-        surface.insert("provider_label".to_owned(), Value::String(meta.label));
+        let capped_provider = capped_text(provider.to_owned());
+        let meta = provider_meta(&capped_provider);
+        surface.insert("provider".to_owned(), Value::String(capped_provider));
+        surface.insert(
+            "provider_label".to_owned(),
+            Value::String(capped_text(meta.label)),
+        );
         if layer == LAYER_AUTH {
             surface.insert(
                 "auth_kind".to_owned(),
@@ -563,7 +582,10 @@ fn base_map(
         }
     }
     if !model.is_empty() {
-        surface.insert("model".to_owned(), Value::String(model.to_owned()));
+        surface.insert(
+            "model".to_owned(),
+            Value::String(capped_text(model.to_owned())),
+        );
     }
     surface
 }
@@ -725,6 +747,9 @@ mod tests {
         );
         assert_eq!(provider_label("anthropic"), "Anthropic");
         assert_eq!(provider_label("copilot"), "GitHub Copilot");
+        assert_eq!(provider_label("openai-codex"), "OpenAI Codex");
+        assert_eq!(auth_kind("openai-codex"), "oauth");
+        assert_eq!(provider_meta("openai-codex").api_key_env, None);
         assert_eq!(provider_label("mistral"), "Mistral");
         assert_eq!(provider_label("groq"), "Groq");
         assert_eq!(provider_label("together"), "Together");
@@ -755,6 +780,11 @@ mod tests {
         assert!(is_safe_https_url(
             "https://billing.example.test/upgrade?plan=pro&seat=2#fragment"
         ));
+        let oversized_url = format!(
+            "https://billing.example.test/{}",
+            "a".repeat(MAX_SURFACE_TEXT_BYTES)
+        );
+        assert!(!is_safe_https_url(&oversized_url));
     }
 
     #[test]
@@ -996,6 +1026,84 @@ mod tests {
     }
 
     #[test]
+    fn surfaced_text_fields_are_capped_to_the_budget() {
+        let oversized = "x".repeat(20 * 1024);
+        let capped = "x".repeat(MAX_SURFACE_TEXT_BYTES);
+        assert!(oversized.len() > MAX_SURFACE_TEXT_BYTES);
+
+        let billing = json!({
+            "failure_reason": "billing",
+            "error": "cap",
+            "usage_window_message": oversized.as_str()
+        });
+        assert_eq!(
+            build_error_surface_from_result(&billing, "nous", "m1"),
+            Some(json!({
+                "layer": "billing",
+                "code": "usage_window",
+                "retryable": true,
+                "provider": "nous",
+                "model": "m1",
+                "provider_label": "Nous Portal",
+                "message": capped.as_str()
+            }))
+        );
+
+        let free_tier = json!({
+            "error": "busy",
+            "free_tier": {
+                "kind": "outage",
+                "message": oversized.as_str()
+            }
+        });
+        assert_eq!(
+            build_error_surface_from_result(&free_tier, "nous", "m1"),
+            Some(json!({
+                "layer": "provider",
+                "code": "free_tier_outage",
+                "retryable": true,
+                "provider": "nous",
+                "model": "m1",
+                "provider_label": "Nous Portal",
+                "message": capped.as_str()
+            }))
+        );
+
+        let generic = json!({ "error": "boom" });
+        assert_eq!(
+            build_error_surface_from_result(&generic, &oversized, &oversized),
+            Some(json!({
+                "layer": "provider",
+                "code": "unknown",
+                "retryable": true,
+                "provider": capped.as_str(),
+                "provider_label": capped.as_str(),
+                "model": capped.as_str()
+            }))
+        );
+
+        let plan_limit = json!({
+            "failure_reason": "rate_limit",
+            "error": "429",
+            "free_plan_limit": {
+                "org_id": oversized.as_str()
+            }
+        });
+        assert_eq!(
+            build_error_surface_from_result(&plan_limit, "nous", "m1"),
+            Some(json!({
+                "layer": "provider",
+                "code": "free_plan_limit",
+                "retryable": true,
+                "provider": "nous",
+                "model": "m1",
+                "provider_label": "Nous Portal",
+                "org_id": capped.as_str()
+            }))
+        );
+    }
+
+    #[test]
     fn failure_resets_at_requires_a_finite_number() {
         for resets_at in [json!(true), json!(false), json!("soon"), json!(null)] {
             let result = json!({
@@ -1038,7 +1146,7 @@ mod tests {
     #[test]
     fn auth_resets_ignore_invalid_retry_after_and_missing_now() {
         let rate_limited = AuthErrorInput {
-            code: "rate_limited".to_owned(),
+            code: "codex_rate_limited".to_owned(),
             provider: "nous".to_owned(),
             retry_after: Some(30.0),
             ..AuthErrorInput::default()
@@ -1106,6 +1214,19 @@ mod tests {
             })
         );
         assert_eq!(
+            build_auth_error_surface(&auto_reported, "  OpenRouter  ", "m1", None),
+            json!({
+                "layer": "auth",
+                "code": "auth_permanent",
+                "retryable": false,
+                "provider": "openrouter",
+                "model": "m1",
+                "provider_label": "OpenRouter",
+                "auth_kind": "api_key",
+                "api_key_env": "OPENROUTER_API_KEY"
+            })
+        );
+        assert_eq!(
             build_auth_error_surface(&auto_reported, "auto", "m1", None),
             json!({
                 "layer": "auth",
@@ -1114,8 +1235,25 @@ mod tests {
                 "model": "m1"
             })
         );
+        let explicit_provider = AuthErrorInput {
+            code: "token_revoked".to_owned(),
+            provider: " OpenAI-CODEX ".to_owned(),
+            ..AuthErrorInput::default()
+        };
+        assert_eq!(
+            build_auth_error_surface(&explicit_provider, "openrouter", "m1", None),
+            json!({
+                "layer": "auth",
+                "code": "auth_permanent",
+                "retryable": false,
+                "provider": "openai-codex",
+                "model": "m1",
+                "provider_label": "OpenAI Codex",
+                "auth_kind": "oauth"
+            })
+        );
         let unconfigured = AuthErrorInput {
-            code: "no_provider_configured".to_owned(),
+            code: " no_provider_configured ".to_owned(),
             provider: "nous".to_owned(),
             message: "No provider".to_owned(),
             ..AuthErrorInput::default()
@@ -1126,6 +1264,80 @@ mod tests {
                 "layer": "auth",
                 "code": "auth_permanent",
                 "retryable": false,
+                "model": "m1"
+            })
+        );
+    }
+
+    #[test]
+    fn auth_rate_limit_codes_match_upstream_and_require_relogin_false() {
+        let codex_rate_limited = AuthErrorInput {
+            code: "codex_rate_limited".to_owned(),
+            provider: "openai-codex".to_owned(),
+            ..AuthErrorInput::default()
+        };
+        assert_eq!(
+            build_auth_error_surface(&codex_rate_limited, "", "gpt-5", None),
+            json!({
+                "layer": "provider",
+                "code": "rate_limit",
+                "retryable": true,
+                "provider": "openai-codex",
+                "provider_label": "OpenAI Codex",
+                "model": "gpt-5"
+            })
+        );
+        let model_rate_limited = AuthErrorInput {
+            code: "model_rate_limited".to_owned(),
+            provider: "anthropic".to_owned(),
+            ..AuthErrorInput::default()
+        };
+        assert_eq!(
+            build_auth_error_surface(&model_rate_limited, "", "claude-sonnet", None),
+            json!({
+                "layer": "provider",
+                "code": "rate_limit",
+                "retryable": true,
+                "provider": "anthropic",
+                "provider_label": "Anthropic",
+                "model": "claude-sonnet"
+            })
+        );
+        let relogin_required = AuthErrorInput {
+            code: "codex_rate_limited".to_owned(),
+            provider: "openai-codex".to_owned(),
+            relogin_required: true,
+            retry_after: Some(30.0),
+            ..AuthErrorInput::default()
+        };
+        assert_eq!(
+            build_auth_error_surface(&relogin_required, "", "gpt-5", Some(1_700_000_000.0)),
+            json!({
+                "layer": "auth",
+                "code": "auth_permanent",
+                "retryable": false,
+                "provider": "openai-codex",
+                "provider_label": "OpenAI Codex",
+                "auth_kind": "oauth",
+                "model": "gpt-5"
+            })
+        );
+        let status_429_non_rate_limit_code = AuthErrorInput {
+            code: "rate_limited".to_owned(),
+            provider: "openrouter".to_owned(),
+            status_code: Some(429),
+            ..AuthErrorInput::default()
+        };
+        assert_eq!(
+            build_auth_error_surface(&status_429_non_rate_limit_code, "", "m1", None),
+            json!({
+                "layer": "auth",
+                "code": "auth_permanent",
+                "retryable": false,
+                "provider": "openrouter",
+                "provider_label": "OpenRouter",
+                "auth_kind": "api_key",
+                "api_key_env": "OPENROUTER_API_KEY",
                 "model": "m1"
             })
         );

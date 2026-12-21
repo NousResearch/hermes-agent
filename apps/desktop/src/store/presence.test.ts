@@ -62,7 +62,8 @@ function fakeSystem(initial: Pick<PresenceSnapshot, 'idleSeconds' | 'locked' | '
       snapshot = { ...snapshot, sampledAt: Date.now(), seq: ++seq, ...next }
       listeners.forEach(listener => listener(snapshot))
     },
-    set: (next: Partial<PresenceSnapshot>) => void (snapshot = { ...snapshot, sampledAt: Date.now(), seq: ++seq, ...next })
+    set: (next: Partial<PresenceSnapshot>) =>
+      void (snapshot = { ...snapshot, sampledAt: Date.now(), seq: ++seq, ...next })
   }
 }
 
@@ -144,7 +145,11 @@ describe('presenceEvidence', () => {
     expect(presenceEvidence(page())).toEqual({ active: true, basis: 'page', idleSeconds: 10 })
     expect(presenceEvidence(page({ lastPageInputAt: NOW - 61_000 })).active).toBe(false)
     // Focus and visibility are never evidence: no input means nothing to report.
-    expect(presenceEvidence(page({ lastPageInputAt: null }))).toEqual({ active: false, basis: 'page', idleSeconds: null })
+    expect(presenceEvidence(page({ lastPageInputAt: null }))).toEqual({
+      active: false,
+      basis: 'page',
+      idleSeconds: null
+    })
     expect(presenceEvidence(page({ visible: false })).active).toBe(false)
   })
 })
@@ -271,7 +276,9 @@ describe('createPresenceReporter', () => {
         expect.objectContaining({ can_alert: false, sessions: [] })
       ])
       expect(channel.calls).toHaveLength(afterLeave)
-      expect(channel.calls.filter(call => call.can_alert === true && (call.sessions as string[]).length === 0)).toEqual([])
+      expect(channel.calls.filter(call => call.can_alert === true && (call.sessions as string[]).length === 0)).toEqual(
+        []
+      )
     })
 
     it('never sends an empty claim on a shared-primary unroutable view', async () => {
@@ -475,7 +482,15 @@ describe('createPresenceReporter', () => {
 
         return new Promise<PresenceSnapshot>(resolve =>
           setTimeout(
-            () => resolve({ idleSeconds, locked: false, sampledAt: Date.now(), seq: ++seqNum, suspended: false, system: true }),
+            () =>
+              resolve({
+                idleSeconds,
+                locked: false,
+                sampledAt: Date.now(),
+                seq: ++seqNum,
+                suspended: false,
+                system: true
+              }),
             delay
           )
         )
@@ -603,7 +618,14 @@ describe('createPresenceReporter', () => {
       visible: () => true
     })
 
-    resolveGet({ idleSeconds: 120, locked: false, sampledAt: Date.now(), seq: ++seqNum, suspended: false, system: true })
+    resolveGet({
+      idleSeconds: 120,
+      locked: false,
+      sampledAt: Date.now(),
+      seq: ++seqNum,
+      suspended: false,
+      system: true
+    })
     await Promise.resolve()
     expect(channel.calls).toEqual([])
 
@@ -651,7 +673,10 @@ describe('createPresenceReporter', () => {
     for (const code of [4000, 4001, -32601]) {
       const permanent = fakeChannel()
       permanent.request.mockRejectedValue(Object.assign(new Error('bad request'), { code }))
-      const perm = harness({ channel: permanent, system: fakeSystem({ system: true, idleSeconds: 1, locked: false, suspended: false }) })
+      const perm = harness({
+        channel: permanent,
+        system: fakeSystem({ system: true, idleSeconds: 1, locked: false, suspended: false })
+      })
       await perm.settle(14_999)
       expect(permanent.request).toHaveBeenCalledTimes(1)
       perm.reporter.stop()
@@ -724,7 +749,12 @@ describe('createPresenceReporter', () => {
 
     system.push({ idleSeconds: 1, locked: false, suspended: false })
     system.push({ suspended: true })
-    expect(channel.calls).toEqual([expect.objectContaining({ sessions: ['s1'] }), away, expect.objectContaining({ sessions: ['s1'] }), away])
+    expect(channel.calls).toEqual([
+      expect.objectContaining({ sessions: ['s1'] }),
+      away,
+      expect.objectContaining({ sessions: ['s1'] }),
+      away
+    ])
   })
 
   it('reports at once when the session in view changes or can_alert flips', async () => {
@@ -870,7 +900,7 @@ describe('a report counts as told only once the connection accepted it', () => {
   })
 })
 
-describe('main\'s answer about OS notifications', () => {
+describe("main's answer about OS notifications", () => {
   afterEach(() => {
     delete (window as { hermesDesktop?: unknown }).hermesDesktop
     window.location.hash = ''
@@ -961,37 +991,40 @@ describe('can_alert from this window', () => {
     __resetTrackedDesktopChatSessionsForTests()
   })
 
-  it.each(cases)('%s, focused %s, turn-done %s, permission %s -> %s', async (host, focused, turnDone, permission, expected) => {
-    if (host === 'webapp') {
-      document.documentElement.dataset.hermesDesktopHost = 'browser'
-      // The live permission the browser bridge checks, not only the cached store.
-      vi.stubGlobal('isSecureContext', true)
-      vi.stubGlobal('Notification', { permission })
+  it.each(cases)(
+    '%s, focused %s, turn-done %s, permission %s -> %s',
+    async (host, focused, turnDone, permission, expected) => {
+      if (host === 'webapp') {
+        document.documentElement.dataset.hermesDesktopHost = 'browser'
+        // The live permission the browser bridge checks, not only the cached store.
+        vi.stubGlobal('isSecureContext', true)
+        vi.stubGlobal('Notification', { permission })
+      }
+
+      vi.spyOn(document, 'hasFocus').mockReturnValue(focused)
+      setNativeNotifyKind('turnDone', turnDone)
+      $browserNotificationPermission.set(permission)
+      expect($nativeNotifyPrefs.get().kinds.turnDone).toBe(turnDone)
+
+      const channel = fakeChannel()
+      $gateway.set(channel as never)
+      window.location.hash = '#/stored-1'
+      $selectedStoredSessionId.set('stored-1')
+      $activeSessionId.set('s1')
+      $sessionStates.set({ s1: createClientSessionState('stored-1') })
+      // The host can show notifications (Desktop: main says so; a browser asks its permission).
+      const supported = Promise.resolve(true)
+      window.hermesDesktop = { notify: vi.fn(async () => true), notifySupported: () => supported } as never
+      const stop = startPresenceReporter()
+      await supported
+
+      document.dispatchEvent(new Event('pointerdown'))
+      await vi.advanceTimersByTimeAsync(0)
+      stop()
+
+      expect(channel.calls).toEqual([{ basis: 'page', can_alert: expected, idle_seconds: 0, sessions: ['s1'] }])
     }
-
-    vi.spyOn(document, 'hasFocus').mockReturnValue(focused)
-    setNativeNotifyKind('turnDone', turnDone)
-    $browserNotificationPermission.set(permission)
-    expect($nativeNotifyPrefs.get().kinds.turnDone).toBe(turnDone)
-
-    const channel = fakeChannel()
-    $gateway.set(channel as never)
-    window.location.hash = '#/stored-1'
-    $selectedStoredSessionId.set('stored-1')
-    $activeSessionId.set('s1')
-    $sessionStates.set({ s1: createClientSessionState('stored-1') })
-    // The host can show notifications (Desktop: main says so; a browser asks its permission).
-    const supported = Promise.resolve(true)
-    window.hermesDesktop = { notify: vi.fn(async () => true), notifySupported: () => supported } as never
-    const stop = startPresenceReporter()
-    await supported
-
-    document.dispatchEvent(new Event('pointerdown'))
-    await vi.advanceTimersByTimeAsync(0)
-    stop()
-
-    expect(channel.calls).toEqual([{ basis: 'page', can_alert: expected, idle_seconds: 0, sessions: ['s1'] }])
-  })
+  )
 
   it.each(cases)(
     'non-chat view (Settings): %s, focused %s, turn-done %s, permission %s -> %s',

@@ -153,7 +153,9 @@ export function watchTurnStarts(sessionId: string, starts: TurnStart[]): () => v
 
 /** Send under a fresh `submission_id` and resolve the owner admission it got (the receipt names the
  *  submission it was sent under); `false` when the send was refused. */
-export async function sendForAdmission(send: (submissionId: string) => Promise<boolean | void>): Promise<LiveAdmission> {
+export async function sendForAdmission(
+  send: (submissionId: string) => Promise<boolean | void>
+): Promise<LiveAdmission> {
   const submissionId = randomUuid()
   let admissionId: null | string = null
 
@@ -254,9 +256,14 @@ export function voiceReplyReaders(
   const pendingTurnResponse = (turn?: TurnWindow) => {
     const all = messages()
 
-    return collectUnspokenTurnSpeech(inTurnWindow(all, turn), resolveSpokenReply(sessionId, all)?.id ?? null, continuesTurn, {
-      turnRunning: turnRunning()
-    })
+    return collectUnspokenTurnSpeech(
+      inTurnWindow(all, turn),
+      resolveSpokenReply(sessionId, all)?.id ?? null,
+      continuesTurn,
+      {
+        turnRunning: turnRunning()
+      }
+    )
   }
 
   const consumePendingResponse = (turn?: TurnWindow) => {

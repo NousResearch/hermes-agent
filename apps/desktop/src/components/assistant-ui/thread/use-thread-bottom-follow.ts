@@ -269,10 +269,7 @@ export function useThreadBottomFollow({
   // Floating jump button (outside this subtree) → return to the bottom. Both
   // the armed-restore path and the plain path use the same spring; reduced
   // motion still jumps instantly.
-  useEffect(
-    () => onScrollToBottomRequest(requestToLatest, scrollSessionId),
-    [requestToLatest, scrollSessionId]
-  )
+  useEffect(() => onScrollToBottomRequest(requestToLatest, scrollSessionId), [requestToLatest, scrollSessionId])
 
   // Waking from display: hidden (HUD mode hides the main window; OS hide does
   // the same to any window): rAF and ResizeObserver may have been frozen, so

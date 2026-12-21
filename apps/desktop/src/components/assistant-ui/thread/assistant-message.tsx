@@ -308,7 +308,9 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   // a message is not a reply target and offers no Reply action.
   const readOnly = isWatchWindow()
   const canReply =
-    !readOnly && Boolean(scope.sessionKey) && Boolean(replyExcerpt(messageContentText(messageRuntime.getState().content)))
+    !readOnly &&
+    Boolean(scope.sessionKey) &&
+    Boolean(replyExcerpt(messageContentText(messageRuntime.getState().content)))
 
   const getFullResponseText = useCallback(
     () =>

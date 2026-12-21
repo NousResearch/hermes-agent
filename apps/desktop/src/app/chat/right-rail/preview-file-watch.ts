@@ -4,7 +4,13 @@ import { type RefObject, useCallback, useEffect, useMemo, useState } from 'react
 
 import { sessionFileOwnerScope } from '@/api/client'
 import type { Translations } from '@/i18n'
-import { desktopFsCacheKey, isDesktopFsRemoteMode, isReadFileErrorResult, readDesktopFileDataUrl, readDesktopFileText } from '@/lib/desktop-fs'
+import {
+  desktopFsCacheKey,
+  isDesktopFsRemoteMode,
+  isReadFileErrorResult,
+  readDesktopFileDataUrl,
+  readDesktopFileText
+} from '@/lib/desktop-fs'
 import { hostHas } from '@/lib/host-capabilities'
 import { composeRemotePreview, decodeRemoteHtml, validatedRemoteHtmlDataUrl } from '@/lib/local-preview'
 import type { PreviewTarget } from '@/store/preview'
@@ -227,13 +233,32 @@ export function useRemoteHtmlPreviewData(
     return () => {
       active = false
     }
-  }, [isRemoteHtml, key, reloadState.forKey, reloadState.seq, sessionId, target.dataUrl, target.path, target.source, target.url])
+  }, [
+    isRemoteHtml,
+    key,
+    reloadState.forKey,
+    reloadState.seq,
+    sessionId,
+    target.dataUrl,
+    target.path,
+    target.source,
+    target.url
+  ])
 
   const dataUrl = refreshed?.forKey === key ? refreshed.dataUrl : target.dataUrl
-  const inline = useMemo(() => (isRemoteHtml && dataUrl ? composeRemotePreview(decodeRemoteHtml(dataUrl)) : null), [dataUrl, isRemoteHtml])
+  const inline = useMemo(
+    () => (isRemoteHtml && dataUrl ? composeRemotePreview(decodeRemoteHtml(dataUrl)) : null),
+    [dataUrl, isRemoteHtml]
+  )
   const preview = full?.preview ?? inline
 
-  return { dataUrl, document: preview?.document ?? null, scripts: preview?.scripts ?? false, fullRead: Boolean(full), reload }
+  return {
+    dataUrl,
+    document: preview?.document ?? null,
+    scripts: preview?.scripts ?? false,
+    fullRead: Boolean(full),
+    reload
+  }
 }
 
 /** Handles watch-driven background refreshes for `LocalFilePreview`: while the
@@ -342,7 +367,16 @@ export function usePreviewReloads(
         // ahead, so there is nothing stale to reload.
       }
     },
-    [isRemoteHtml, isRemoteHtmlTarget, isWebPreview, navigationRef, reloadRemoteHtml, setLoadError, targetUrl, webviewRef]
+    [
+      isRemoteHtml,
+      isRemoteHtmlTarget,
+      isWebPreview,
+      navigationRef,
+      reloadRemoteHtml,
+      setLoadError,
+      targetUrl,
+      webviewRef
+    ]
   )
 
   const reloadPreview = useCallback(() => trigger(false), [trigger])

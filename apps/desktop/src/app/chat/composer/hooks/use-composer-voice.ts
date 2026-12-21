@@ -63,7 +63,12 @@ import { onComposerDictationRequest, onComposerVoiceToggleRequest } from '../foc
 import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
 
-import { type LiveAdmission, sendForAdmission, useLiveVoiceAdmissions, voiceReplyReaders } from './live-voice-admissions'
+import {
+  type LiveAdmission,
+  sendForAdmission,
+  useLiveVoiceAdmissions,
+  voiceReplyReaders
+} from './live-voice-admissions'
 import { useAutoSpeakReplies } from './use-auto-speak-replies'
 import { useVoiceConversation } from './use-voice-conversation'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
@@ -381,7 +386,9 @@ export function useComposerVoice({
             ...(signIn && {
               action: {
                 label: t.composer.voiceEngineSignIn(signIn.account),
-                onClick: retainVoiceAction(voiceActionHost, held => signInForLiveEngine(signIn.provider, held ?? undefined))
+                onClick: retainVoiceAction(voiceActionHost, held =>
+                  signInForLiveEngine(signIn.provider, held ?? undefined)
+                )
               }
             })
           })
@@ -618,8 +625,7 @@ export function useComposerVoice({
     // (voice_turn_route.VOICE_LIVE_ASIDE_NOTE: the voice already replied).
     onAside: onSteerHidden
       ? onCall(
-          (text: string) =>
-            sendSpokenAside(() => onSteerHidden(text.replace(/\s+/g, ' ').trim(), spokenAside('live'))),
+          (text: string) => sendSpokenAside(() => onSteerHidden(text.replace(/\s+/g, ' ').trim(), spokenAside('live'))),
           DROPPED_ASIDE
         )
       : undefined,
@@ -633,7 +639,11 @@ export function useComposerVoice({
     // A live voice's steer_hermes, marked spoken: its correction row continues the voice turn (and is
     // where the redirected answer starts: live-voice-corrections.ts).
     onSteer: onSteer
-      ? onCall((text: string, steerMode: 'interrupt' | 'steer' = 'interrupt') => onSteer(text, steerMode, spokenAside('live')), false)
+      ? onCall(
+          (text: string, steerMode: 'interrupt' | 'steer' = 'interrupt') =>
+            onSteer(text, steerMode, spokenAside('live')),
+          false
+        )
       : undefined,
     beginSpokenLine,
     // Dispatched only while the composer still resolves to the call's agent: a dropped submit was

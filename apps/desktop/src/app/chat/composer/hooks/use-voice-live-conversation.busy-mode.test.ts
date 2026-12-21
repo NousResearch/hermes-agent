@@ -108,19 +108,22 @@ describe('Live voice: busy_input_mode keeps a running turn for a newer request',
     ['steer', true, undefined, 1, 1],
     ['steer', false, 'ask', 1, 2],
     ['queue', true, 'ask', 0, 2]
-  ] as const)('busy_input_mode %s (steer accepted: %s, action %s) never interrupts the running turn', async (mode, accepted, action, steers, submits) => {
-    const { handOff, onInterrupt, onSteer, onSubmit } = await runningCall(mode, accepted)
-    await handOff('del-2', action)
+  ] as const)(
+    'busy_input_mode %s (steer accepted: %s, action %s) never interrupts the running turn',
+    async (mode, accepted, action, steers, submits) => {
+      const { handOff, onInterrupt, onSteer, onSubmit } = await runningCall(mode, accepted)
+      await handOff('del-2', action)
 
-    expect(onInterrupt).not.toHaveBeenCalled()
-    expect(onSteer).toHaveBeenCalledTimes(steers)
+      expect(onInterrupt).not.toHaveBeenCalled()
+      expect(onSteer).toHaveBeenCalledTimes(steers)
 
-    if (steers) {
-      expect(onSteer).toHaveBeenCalledWith('And also run the linter', 'steer')
+      if (steers) {
+        expect(onSteer).toHaveBeenCalledWith('And also run the linter', 'steer')
+      }
+
+      expect(onSubmit).toHaveBeenCalledTimes(submits)
     }
-
-    expect(onSubmit).toHaveBeenCalledTimes(submits)
-  })
+  )
 
   // Gemini can hand one request off twice: the steered follow-up is the running request then, and
   // a refusal landing after the repeat still submits it once.
@@ -141,10 +144,11 @@ describe('Live voice: busy_input_mode keeps a running turn for a newer request',
     expect(onInterrupt).not.toHaveBeenCalled()
   })
 
-
   // An ambiguous steer failure (a timeout: it may have landed) is never sent again as a request.
   it('a steer that fails ambiguously is not resent', async () => {
-    const { handOff, onInterrupt, onSteer, onSubmit } = await runningCall('steer', () => Promise.reject(new Error('timeout')))
+    const { handOff, onInterrupt, onSteer, onSubmit } = await runningCall('steer', () =>
+      Promise.reject(new Error('timeout'))
+    )
     await handOff('del-2', 'ask')
     await act(async () => {
       await Promise.resolve()
@@ -218,14 +222,16 @@ describe('Live voice: each queued request is its own owner admission', () => {
           busyInputMode,
           cancelAdmission: cancels.current,
           consumePendingResponse: turn => {
-            chat.spoken = inTurnWindow(chat.messages, turn).findLast(message => message.role === 'assistant')?.id ?? chat.spoken
+            chat.spoken =
+              inTurnWindow(chat.messages, turn).findLast(message => message.role === 'assistant')?.id ?? chat.spoken
           },
           enabled: true,
           mode: 'gemini-live',
           onInterrupt,
           onSteer,
           onSubmit,
-          pendingResponse: turn => collectUnspokenTurnSpeech(inTurnWindow(chat.messages, turn), chat.spoken, continuesTurn),
+          pendingResponse: turn =>
+            collectUnspokenTurnSpeech(inTurnWindow(chat.messages, turn), chat.spoken, continuesTurn),
           seedHistory: () => [],
           turnProgress: () => ({ commentary: commentary(chat.messages.at(-1)), stepsDone: 0, tool: null }),
           turnStarts: () => chat.starts
@@ -258,7 +264,11 @@ describe('Live voice: each queued request is its own owner admission', () => {
     }
 
     const idle = () => hook.rerender({ busy: false })
-    const said = (id: string) => transport.speak.filter(([to]) => to === id).map(([, text]) => text).join(' ')
+    const said = (id: string) =>
+      transport.speak
+        .filter(([to]) => to === id)
+        .map(([, text]) => text)
+        .join(' ')
     const speaking = (on: boolean) => act(() => handlersNow().onSpeakingChange?.(on))
 
     const ack = (name: string) =>
@@ -268,7 +278,25 @@ describe('Live voice: each queued request is its own owner admission', () => {
         await Promise.resolve()
       })
 
-    return { ack, cancelAdmission, cancels, chat, handlersNow, hook, idle, receiptGate, receipts, onInterrupt, onSubmit, push, said, say, speaking, start, wait }
+    return {
+      ack,
+      cancelAdmission,
+      cancels,
+      chat,
+      handlersNow,
+      hook,
+      idle,
+      receiptGate,
+      receipts,
+      onInterrupt,
+      onSubmit,
+      push,
+      said,
+      say,
+      speaking,
+      start,
+      wait
+    }
   }
 
   /** Voice A (`Run the slow build`) handed off and running. */
@@ -758,7 +786,7 @@ describe('Live voice: each queued request is its own owner admission', () => {
 
   // A finished typed reply is never the next voice request's "not heard yet" context, and a typed
   // turn's commentary never reaches the voice as a note while a voice answer holds the call.
-  it('a finished typed reply is never the next voice request\'s context', async () => {
+  it("a finished typed reply is never the next voice request's context", async () => {
     const typed = await admissionChat()
     typed.start('adm-typed', 'u-t', 'Summarise the log')
     typed.push('t-1', 'assistant', 'The typed reply.')
@@ -769,7 +797,7 @@ describe('Live voice: each queued request is its own owner admission', () => {
     expect(typed.onSubmit.mock.calls[0][1]).not.toContain('The typed reply.')
   })
 
-  it('a typed turn\'s commentary never reaches the voice while a voice answer holds the call', async () => {
+  it("a typed turn's commentary never reaches the voice while a voice answer holds the call", async () => {
     const { push, speaking, start, wait } = await runningA()
     speaking(true)
     push('a-1', 'assistant', 'The build passed.')

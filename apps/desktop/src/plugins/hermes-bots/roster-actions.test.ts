@@ -193,25 +193,28 @@ describe('new activity after the seed', () => {
     expect(markUnreadMock.mock.calls).toEqual([['side', 'research']])
   })
 
-  it.each(['background', 'focused', 'prompt', 'both'])('keeps a pending reply across gateway activation (%s)', async via => {
-    const { trackInboundActivity } = await loadActions()
-    trackInboundActivity([bot(2, true)])
-    trackInboundActivity([{ ...bot(3, true), remoteTurn: 'working' }])
-    if (via === 'focused') {
-      hostMock.setFocused('chat', { connectionId: 'studio', profile: 'research' })
-    } else if (via === 'prompt') {
-      trackInboundActivity([bot(3, false)])
-      expect(markUnreadMock).not.toHaveBeenCalled()
+  it.each(['background', 'focused', 'prompt', 'both'])(
+    'keeps a pending reply across gateway activation (%s)',
+    async via => {
+      const { trackInboundActivity } = await loadActions()
+      trackInboundActivity([bot(2, true)])
+      trackInboundActivity([{ ...bot(3, true), remoteTurn: 'working' }])
+      if (via === 'focused') {
+        hostMock.setFocused('chat', { connectionId: 'studio', profile: 'research' })
+      } else if (via === 'prompt') {
+        trackInboundActivity([bot(3, false)])
+        expect(markUnreadMock).not.toHaveBeenCalled()
+      }
+      trackInboundActivity([bot(4, false, via === 'both' ? 300 : 200)])
+      hostMock.setFocused('')
+      trackInboundActivity([bot(4, true)])
+      const expected = via === 'focused' ? [] : [['chat', 'research', 'studio']]
+      if (via === 'both') {
+        expected.unshift(['side', 'research'])
+      }
+      expect(markUnreadMock.mock.calls).toEqual(expected)
     }
-    trackInboundActivity([bot(4, false, via === 'both' ? 300 : 200)])
-    hostMock.setFocused('')
-    trackInboundActivity([bot(4, true)])
-    const expected = via === 'focused' ? [] : [['chat', 'research', 'studio']]
-    if (via === 'both') {
-      expected.unshift(['side', 'research'])
-    }
-    expect(markUnreadMock.mock.calls).toEqual(expected)
-  })
+  )
 
   it('uses the observed turn edge on peers without a message count', async () => {
     const { trackInboundActivity } = await loadActions()

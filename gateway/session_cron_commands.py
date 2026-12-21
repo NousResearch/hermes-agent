@@ -30,15 +30,15 @@ def cron_bulk_pause(tokens) -> bool:
 
 def _viewer_bulk_lines(arg):
     """Resolve the bare alias only in the owning profile, never on the gateway loop."""
-    from cron.jobs import _jobs_lock
     from hermes_cli.cli_cron_lines import _parse_cron_flags, _wants_all, pause_all_lines, resume_all_lines
     from persistence.core.errors import AuthorityRefusal
 
     tokens = shlex.split(arg)
-    with _jobs_lock():
-        if not cron_bulk_pause(tokens) or not _wants_all(tokens[0].lower(), _parse_cron_flags(tokens[1:])):
-            raise AuthorityRefusal('unsupported_command', detail='Use /cron pause --all or /cron resume --all.')
-        return pause_all_lines() if tokens[0].lower() == 'pause' else resume_all_lines()
+    # Dispatch only the resolved bulk action, never a one-job fallback. The bulk operation
+    # owns its lock so the scheduler provider is notified after that lock is released.
+    if not cron_bulk_pause(tokens) or not _wants_all(tokens[0].lower(), _parse_cron_flags(tokens[1:])):
+        raise AuthorityRefusal('unsupported_command', detail='Use /cron pause --all or /cron resume --all.')
+    return pause_all_lines() if tokens[0].lower() == 'pause' else resume_all_lines()
 
 
 async def run_cron(authority, arg, *, bulk_only=False) -> dict:

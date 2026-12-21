@@ -465,8 +465,8 @@ def _block_and_pause_job(
     forever; ``paused_at``/``paused_reason`` give an auditable record."""
     from cron.pause_all import pause_unless_paused
     logger.error("Job '%s': %s", job_id, reason)
-    try:  # an existing pause (pause all, the user's) keeps its reason so its owner can lift it
-        pause_unless_paused(job_id, f"Auto-paused by scheduler: {reason}")
+    try:
+        pause_unless_paused(job_id, f"Auto-paused by scheduler: {reason}", permanent=True)
     except Exception:
         logger.exception("Job '%s': failed to auto-pause unrunnable job", job_id)
 

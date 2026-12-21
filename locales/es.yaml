@@ -3048,8 +3048,8 @@ cli:
       resumed_all_other: "(^_^)b Se reanudaron {count} tareas que /cron pause all había pausado."
       resumed_all_none: "(._.) /cron pause all no pausó ninguna tarea."
       resumed_all_failed_only: "(x_x) No se reanudó ninguna tarea."
-      kept_paused_one: "1 tarea que pausaste tú sigue en pausa (/cron resume <job_id> la reanuda)."
-      kept_paused_other: "{count} tareas que pausaste tú siguen en pausa (/cron resume <job_id> reanuda una)."
+      kept_paused_one: "1 tarea más sigue en pausa (/cron resume <job_id> la reanuda)."
+      kept_paused_other: "{count} tareas más siguen en pausa (/cron resume <job_id> reanuda una)."
       resume_all_failed: "(x_x) Sigue en pausa: {name} ({job_id}): {error}"
     suggestions:
       failed: "El comando de sugerencias falló: {error}"

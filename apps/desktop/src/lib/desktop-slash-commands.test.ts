@@ -151,7 +151,11 @@ describe('desktop slash command curation', () => {
       }
     })
 
-    for (const arg of ['pause all', 'resume all', 'list']) {
+    for (const arg of ['pause', 'resume', 'pause digest', 'resume ALL', 'pause --all digest', 'list wrong']) {
+      expect(desktopSubcommandUnavailableMessage('/cron', arg)).not.toBeNull()
+    }
+
+    for (const arg of ['pause all', 'resume all', 'pause --all', 'resume --all', 'list', 'list -a', 'list --all']) {
       expect(isDesktopSlashCommand('/cron', arg)).toBe(true)
       expect(desktopSubcommandUnavailableMessage('/cron', arg)).toBeNull()
     }

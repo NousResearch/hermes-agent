@@ -1011,7 +1011,7 @@ def cron_resume_all() -> int:
             else "No jobs were resumed" if result.failed
             else "No jobs were paused by 'hermes cron pause --all'")
     if kept:
-        head += f"; {kept} you paused yourself {'stays' if kept == 1 else 'stay'} paused"
+        head += f"; {kept} other {'job stays' if kept == 1 else 'jobs stay'} paused"
     print(color(head + ".", Colors.GREEN if count else Colors.YELLOW))
     for job in result.resumed:
         print(f"  {job.get('name', job['id'])} ({job['id']})  next run: {job.get('next_run_at')}")

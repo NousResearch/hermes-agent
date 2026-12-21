@@ -384,7 +384,7 @@ scheduler auto-pause) stays paused:
 
 ```
 (^_^)b Resumed 3 jobs that /cron pause all paused.
-  1 job you paused yourself stays paused (/cron resume <job_id> resumes it).
+  1 other job stays paused (/cron resume <job_id> resumes it).
 ```
 
 A job that is running when you pause it finishes that run; pausing only stops future fires. A

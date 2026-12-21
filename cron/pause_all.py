@@ -53,7 +53,7 @@ def _finished(job: dict[str, Any]) -> bool:
     return is_terminal_job(job) and not _is_recoverable_error_job(job)
 
 
-def pause_unless_paused(job_id: str, reason: str) -> dict[str, Any] | None:
+def pause_unless_paused(job_id: str, reason: str, *, permanent: bool = False) -> dict[str, Any] | None:
     """Pause for ``reason`` unless a pause already holds the job; return the pause this call made.
 
     A fire in flight when ``pause all`` (or the user) paused its job must not restamp that pause
@@ -62,7 +62,10 @@ def pause_unless_paused(job_id: str, reason: str) -> dict[str, Any] | None:
     """
     with _jobs_lock():
         job = resolve_job_ref(job_id)
-        if job is None or _has_pause_marker(job):
+        if job is None:
+            return None
+        # A permanent block has no receipt. Bulk resume must not re-enable a broken job.
+        if _has_pause_marker(job) and not (permanent and job.get("paused_reason") == PAUSE_ALL_REASON):
             return None
         return pause_job(job["id"], reason=reason)
 
@@ -76,6 +79,9 @@ def pause_all() -> PauseAllResult:
             if is_job_runnable(job) and not _finished(job) and (
                     updated := pause_job(job["id"], reason=PAUSE_ALL_REASON)) is not None:
                 paused.append(updated)
+    if paused:
+        from cron.scheduler import _notify_provider_jobs_changed
+        _notify_provider_jobs_changed()
     return PauseAllResult(paused=paused)
 
 
@@ -96,4 +102,7 @@ def resume_all() -> ResumeAllResult:
                 continue
             if updated is not None:
                 resumed.append(updated)
+    if resumed:
+        from cron.scheduler import _notify_provider_jobs_changed
+        _notify_provider_jobs_changed()
     return ResumeAllResult(resumed=resumed, kept_paused=kept, failed=failed)

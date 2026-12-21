@@ -34,7 +34,7 @@ def test_resume_all_leaves_the_users_own_pause_paused(three_jobs):
 
     with jobs.use_cron_store(three_jobs):
         resumed = cron_command_lines("resume all")
-    assert "2" in resumed[0] and "1 job you paused yourself stays paused" in resumed[1], resumed
+    assert "2" in resumed[0] and "1 other job stays paused" in resumed[1], resumed
     assert _states(three_jobs) == {"digest": (True, None), "backup": (True, None),
                                    "mine": (False, "paused from /cron")}
 
@@ -76,7 +76,7 @@ def test_hermes_cron_pause_all_then_resume_all(three_jobs, capsys):
         assert cron_command(Namespace(cron_command="resume", job_id=None, all_jobs=True,
                                       run_at=None, run_now=False)) == 0
         out = capsys.readouterr().out
-    assert "Resumed 2 jobs; 1 you paused yourself stays paused." in out, out
+    assert "Resumed 2 jobs; 1 other job stays paused." in out, out
     assert _states(three_jobs)["mine"] == (False, "paused from /cron")
 
 
@@ -86,9 +86,22 @@ def test_a_viewer_may_send_pause_all_and_resume_all_but_no_one_job_write():
     viewer, ref = SimpleNamespace(subscriptions={"s"}), SimpleNamespace(session_id="s")
     for arg in ("pause all", "resume all", "pause --all"):
         _refuse_unsupported(viewer, ref, "control", "cron", arg, None)
-    for arg in ("pause abc123", "resume abc123", "run abc123"):
+    for arg in ("pause abc123", "resume abc123", "run abc123", "pause ALL", "resume --ALL"):
         with pytest.raises(AuthorityRefusal):
             _refuse_unsupported(viewer, ref, "control", "cron", arg, None)
+
+
+def test_permanent_block_survives_bulk_resume(three_jobs):
+    from cron.pause_all import pause_all, resume_all
+    from cron.scheduler_prompt import _block_and_pause_job
+
+    with jobs.use_cron_store(three_jobs):
+        pause_all()
+        for name in ("digest", "mine"):
+            _block_and_pause_job(jobs.resolve_job_ref(name)["id"], name, "blocked config")
+        assert [job["name"] for job in resume_all().resumed] == ["backup"]
+    assert _states(three_jobs)["digest"] == (False, "Auto-paused by scheduler: blocked config")
+    assert _states(three_jobs)["mine"] == (False, "paused from /cron")
 
 
 def test_a_fire_in_flight_during_pause_all_cannot_lift_it(tmp_path, monkeypatch):

@@ -153,6 +153,8 @@ pub(crate) enum Command {
     /// Inspect and serve the React 19 web dashboard.
     #[command(subcommand)]
     Web(WebCommand),
+    /// Import instructions, memory, skills, and MCP configuration from another agent home.
+    Import(ImportArguments),
     /// Check the health of the active profile without exposing secrets.
     Doctor,
     /// Show a concise, secret-free summary of the active profile.
@@ -183,6 +185,71 @@ pub(crate) struct ChatArguments {
     /// Headless one-shot query alias for the global `--prompt` option.
     #[arg(short = 'q', long, value_name = "TEXT", conflicts_with = "prompt")]
     pub(crate) query: Option<String>,
+}
+
+/// Arguments for the `import` command.
+///
+/// Every flag defaults to the safe choice: the command plans a dry run, blocks
+/// secret-bearing files, and never replaces existing targets unless asked.
+#[derive(Debug, clap::Args)]
+#[allow(clippy::struct_excessive_bools)]
+pub(crate) struct ImportArguments {
+    /// External agent home format to read.
+    #[arg(long, value_enum, value_name = "SOURCE")]
+    pub(crate) from: ImportSourceArg,
+
+    /// Path to the source agent home directory.
+    #[arg(value_name = "SOURCE_DIR")]
+    pub(crate) source_dir: PathBuf,
+
+    /// Write the import; without this flag the command only prints the plan.
+    #[arg(long)]
+    pub(crate) apply: bool,
+
+    /// Scrub detected secrets and import scrubbed copies instead of blocking their files.
+    #[arg(long)]
+    pub(crate) redact_secrets: bool,
+
+    /// Replace target files that already exist.
+    #[arg(long)]
+    pub(crate) overwrite: bool,
+
+    /// Emit a structured JSON summary.
+    ///
+    /// The root `--json` flag is global and therefore already selects JSON output
+    /// for this subcommand; this field mirrors it for direct construction.
+    #[arg(skip)]
+    pub(crate) json: bool,
+}
+
+/// External agent home formats accepted by `hermes import --from`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ImportSourceArg {
+    /// A Hermes profile home.
+    Hermes,
+    /// A Claude Code home or project directory.
+    #[value(name = "claude-code")]
+    ClaudeCode,
+    /// An OpenAI Codex home or project directory.
+    Codex,
+    /// A Cursor home or project directory.
+    Cursor,
+    /// An OpenClaw home.
+    #[value(name = "openclaw")]
+    OpenClaw,
+}
+
+impl ImportSourceArg {
+    /// Convert into the ecosystem import source.
+    pub(crate) const fn as_ecosystem(self) -> hermes_ecosystem::ImportSource {
+        match self {
+            Self::Hermes => hermes_ecosystem::ImportSource::HermesHome,
+            Self::ClaudeCode => hermes_ecosystem::ImportSource::ClaudeCode,
+            Self::Codex => hermes_ecosystem::ImportSource::Codex,
+            Self::Cursor => hermes_ecosystem::ImportSource::Cursor,
+            Self::OpenClaw => hermes_ecosystem::ImportSource::OpenClaw,
+        }
+    }
 }
 
 /// Model inspection and selection commands.

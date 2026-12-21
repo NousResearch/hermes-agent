@@ -10,7 +10,8 @@ use crate::commands::format_time;
 use hermes_core::{HermesError, HermesResult, SecretScope};
 use hermes_ecosystem::skills_hub::MAX_SKILL_SCAN_FILE_BYTES;
 use hermes_ecosystem::{
-    BatchRunner, EvalRunner, KanbanColumn, KanbanPriority, KanbanStore, OAuthClient, OAuthConfig,
+    BatchRunner, EvalRunner, HomeImporter, ImportApplyReport, ImportDisposition, ImportItem,
+    ImportOptions, KanbanColumn, KanbanPriority, KanbanStore, OAuthClient, OAuthConfig,
     PluginGuard, PluginManager, ReleaseManifest, SemVer, SignatureStatus, SkillAuditVerdict,
     SkillSecurityScanner, SkillsHubClient, UpdateChecker, UpdateDecision, WorktreeManager,
     clear_tokens, load_tokens, parse_ed25519_public_key_hex,
@@ -32,8 +33,9 @@ use crate::app::{Environment, canonical_workspace, resolve_home, resolve_web_dis
 use crate::commands::serve_gateway;
 use crate::output::{Printer, redact_display_text, redact_value};
 use crate::{
-    AuthCommand, Cli, EvalCommand, KanbanCommand, PluginsCommand, SkillHubSourceArgument,
-    SkillsHubCommand, UpdateCommand, VoiceCommand, WebCommand, WorktreeCommand,
+    AuthCommand, Cli, EvalCommand, ImportArguments, KanbanCommand, PluginsCommand,
+    SkillHubSourceArgument, SkillsHubCommand, UpdateCommand, VoiceCommand, WebCommand,
+    WorktreeCommand,
 };
 
 /// Maximum permitted size for a local release manifest JSON file (1 MiB).
@@ -379,6 +381,209 @@ pub(crate) fn run_kanban(
             }
         }
     }
+}
+
+/// Dispatch `hermes import`.
+///
+/// Planning is strictly read-only, so a dry run (the default) never creates,
+/// truncates, or replaces anything below the target home. Applying is
+/// fail-closed: files whose content carries secret material are never written
+/// unless the operator explicitly asks for scrubbed copies with
+/// `--redact-secrets`. Existing targets are preserved unless `--overwrite` is set.
+pub(crate) fn handle_import(
+    cli: &Cli,
+    arguments: &ImportArguments,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let home = resolve_home(cli)?;
+    let options = ImportOptions {
+        dry_run: !arguments.apply,
+        redact_secrets: arguments.redact_secrets,
+        overwrite: arguments.overwrite,
+        ..Default::default()
+    };
+    let target_home = home.root();
+    let report = HomeImporter::apply(
+        arguments.from.as_ecosystem(),
+        &arguments.source_dir,
+        target_home,
+        &options,
+    )?;
+    let blocked_secrets = import_blocked_secret_count(&report.items);
+
+    if cli.json || arguments.json {
+        let value = import_report_value(arguments, target_home, &report, blocked_secrets);
+        printer.value(&value)?;
+    } else {
+        print_import_report(arguments, target_home, &report, blocked_secrets, printer)?;
+    }
+
+    if arguments.apply && !arguments.redact_secrets && blocked_secrets > 0 {
+        return Err(HermesError::Security(format!(
+            "import blocked {blocked_secrets} secret-bearing item(s); nothing was written for them (re-run with --redact-secrets to import scrubbed copies)"
+        )));
+    }
+    Ok(())
+}
+
+/// Render the human-readable import summary.
+fn print_import_report(
+    arguments: &ImportArguments,
+    target_home: &Path,
+    report: &ImportApplyReport,
+    blocked_secrets: usize,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let mode = if report.dry_run { "DRY-RUN" } else { "APPLIED" };
+    printer.line(&format!("Import {mode}: {}", report.source.as_str()))?;
+    printer.line(&format!(
+        "Source dir: {}",
+        import_fragment(&arguments.source_dir.display().to_string())
+    ))?;
+    printer.line(&format!(
+        "Target home: {}",
+        import_fragment(&target_home.display().to_string())
+    ))?;
+    if report.dry_run {
+        printer.line("No files were written; pass --apply to perform the import.")?;
+    }
+    printer.line(&format!(
+        "Secrets: {}",
+        if arguments.redact_secrets {
+            "scrub detected secrets (--redact-secrets)"
+        } else {
+            "block secret-bearing files (fail closed)"
+        }
+    ))?;
+    printer.line(&format!(
+        "Items: {} total, {} planned, {} written, {} skipped, {} blocked ({blocked_secrets} secret-bearing)",
+        report.items.len(),
+        import_planned_count(&report.items),
+        report.written_count,
+        report.skipped_count,
+        report.blocked_count
+    ))?;
+
+    if report.items.is_empty() {
+        return printer.line("No importable artifacts were found in the source directory.");
+    }
+
+    for item in &report.items {
+        printer.line(&format!(
+            "  {:<13} {} -> {}{} [{}]",
+            item.kind.as_str(),
+            import_fragment(&item.source_rel),
+            import_fragment(&item.target_rel),
+            if item.redacted { " (scrubbed)" } else { "" },
+            import_disposition_text(&item.disposition)
+        ))?;
+    }
+    if report.dry_run && blocked_secrets > 0 {
+        printer.line(
+            "Blocked items were not written; pass --redact-secrets to import scrubbed copies.",
+        )?;
+    }
+    Ok(())
+}
+
+/// Build the structured import summary without any source content.
+fn import_report_value(
+    arguments: &ImportArguments,
+    target_home: &Path,
+    report: &ImportApplyReport,
+    blocked_secrets: usize,
+) -> Value {
+    let items = report
+        .items
+        .iter()
+        .map(import_item_value)
+        .collect::<Vec<_>>();
+    json!({
+        "source": report.source.as_str(),
+        "source_dir": import_fragment(&arguments.source_dir.display().to_string()),
+        "target_home": import_fragment(&target_home.display().to_string()),
+        "dry_run": report.dry_run,
+        "applied": !report.dry_run,
+        "redact_secrets": arguments.redact_secrets,
+        "overwrite": arguments.overwrite,
+        "counts": {
+            "total": report.items.len(),
+            "planned": import_planned_count(&report.items),
+            "written": report.written_count,
+            "skipped": report.skipped_count,
+            "blocked": report.blocked_count,
+            "blocked_secrets": blocked_secrets,
+        },
+        "items": items,
+    })
+}
+
+/// Describe one planned artifact without exposing its bytes.
+fn import_item_value(item: &ImportItem) -> Value {
+    json!({
+        "kind": item.kind.as_str(),
+        "source": import_fragment(&item.source_rel),
+        "target": import_fragment(&item.target_rel),
+        "bytes": item.bytes,
+        "sha256": item.sha256,
+        "redacted": item.redacted,
+        "disposition": import_disposition_label(&item.disposition),
+        "detail": import_disposition_detail(&item.disposition),
+    })
+}
+
+fn import_planned_count(items: &[ImportItem]) -> usize {
+    items
+        .iter()
+        .filter(|item| matches!(&item.disposition, ImportDisposition::Planned))
+        .count()
+}
+
+fn import_blocked_secret_count(items: &[ImportItem]) -> usize {
+    items
+        .iter()
+        .filter(|item| matches!(&item.disposition, ImportDisposition::BlockedSecret { .. }))
+        .count()
+}
+
+fn import_disposition_label(disposition: &ImportDisposition) -> &'static str {
+    match disposition {
+        ImportDisposition::Planned => "planned",
+        ImportDisposition::Written => "written",
+        ImportDisposition::SkippedExists => "skipped-exists",
+        ImportDisposition::BlockedSecret { .. } => "blocked-secret",
+        ImportDisposition::BlockedUnsafePath { .. } => "blocked-unsafe-path",
+        ImportDisposition::BlockedOversized { .. } => "blocked-oversized",
+    }
+}
+
+fn import_disposition_detail(disposition: &ImportDisposition) -> Option<String> {
+    match disposition {
+        ImportDisposition::Planned | ImportDisposition::Written => None,
+        other => Some(import_disposition_text(other)),
+    }
+}
+
+fn import_disposition_text(disposition: &ImportDisposition) -> String {
+    match disposition {
+        ImportDisposition::Planned => "planned".to_owned(),
+        ImportDisposition::Written => "written".to_owned(),
+        ImportDisposition::SkippedExists => "skipped: target exists (pass --overwrite)".to_owned(),
+        ImportDisposition::BlockedSecret { finding_count } => format!(
+            "blocked: secret material detected ({finding_count} finding(s); pass --redact-secrets)"
+        ),
+        ImportDisposition::BlockedUnsafePath { reason } => {
+            format!("blocked: unsafe path ({})", import_fragment(reason))
+        }
+        ImportDisposition::BlockedOversized { bytes } => {
+            format!("blocked: oversized source file ({bytes} bytes)")
+        }
+    }
+}
+
+/// Redact secret-shaped text and escape terminal control characters for display.
+fn import_fragment(text: &str) -> String {
+    audit_one_line(&redact_display_text(text, &SecretScope::in_memory()))
 }
 
 /// Dispatch `hermes worktree` subcommands.

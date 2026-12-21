@@ -12,7 +12,8 @@ mod cli_tests {
     use time::OffsetDateTime;
 
     use crate::{
-        Cli, Command, CronCommand, SkillsCommand, SkillsHubCommand, UpdateCommand, commands,
+        Cli, Command, CronCommand, ImportSourceArg, SkillsCommand, SkillsHubCommand, UpdateCommand,
+        commands,
     };
 
     async fn invoke_result(home: &TempDir, args: &[&str]) -> hermes_core::HermesResult<String> {
@@ -1750,6 +1751,319 @@ mod cli_tests {
         assert!(
             matches!(&error, hermes_core::HermesError::Security(_)),
             "{error}"
+        );
+    }
+
+    /// Safe instruction fixture imported by the CLI tests.
+    const IMPORT_INSTRUCTIONS: &str = "# Imported guidance\nPrefer small diffs.\n";
+    /// Safe memory fixture imported by the CLI tests.
+    const IMPORT_MEMORY: &str = "Prefer small diffs.\n";
+    /// Safe skill fixture imported by the CLI tests.
+    const IMPORT_SKILL: &str = "# Demo skill\n\nRun `cargo fmt` before committing.\n";
+    /// Safe MCP configuration fixture imported by the CLI tests.
+    const IMPORT_MCP_CONFIG: &str = concat!(
+        "{\n",
+        "  \"mcpServers\": {\n",
+        "    \"local\": {\n",
+        "      \"command\": \"node\",\n",
+        "      \"args\": [\"server.js\"],\n",
+        "      \"env\": { \"LOG_LEVEL\": \"info\" }\n",
+        "    }\n",
+        "  }\n",
+        "}\n",
+    );
+    /// Distinctive value proving secret material never reaches output or disk.
+    const IMPORT_SECRET_SENTINEL: &str = "sentinel-import-secret-4f8a1c";
+
+    fn seed_import_source(root: &Path) {
+        std::fs::create_dir_all(root.join("memories")).unwrap();
+        std::fs::create_dir_all(root.join("skills/demo")).unwrap();
+        std::fs::write(root.join("CLAUDE.md"), IMPORT_INSTRUCTIONS).unwrap();
+        std::fs::write(root.join("memories/notes.md"), IMPORT_MEMORY).unwrap();
+        std::fs::write(root.join("skills/demo/SKILL.md"), IMPORT_SKILL).unwrap();
+        std::fs::write(root.join(".mcp.json"), IMPORT_MCP_CONFIG).unwrap();
+    }
+
+    fn seed_secret_import_source(root: &Path) {
+        seed_import_source(root);
+        std::fs::write(
+            root.join(".mcp.json"),
+            format!(
+                "{{\"mcpServers\":{{\"local\":{{\"command\":\"node\",\"env\":{{\"SERVICE_TOKEN\":\"{IMPORT_SECRET_SENTINEL}\"}}}}}}}}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    fn import_target_files(root: &Path) -> Vec<std::path::PathBuf> {
+        let mut files = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(directory) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(&directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
+        files
+    }
+
+    fn import_source_path(source: &TempDir) -> &str {
+        source.path().to_str().unwrap()
+    }
+
+    #[test]
+    fn parses_import_sources_and_safe_defaults() {
+        for (raw, expected) in [
+            ("hermes", hermes_ecosystem::ImportSource::HermesHome),
+            ("claude-code", hermes_ecosystem::ImportSource::ClaudeCode),
+            ("codex", hermes_ecosystem::ImportSource::Codex),
+            ("cursor", hermes_ecosystem::ImportSource::Cursor),
+            ("openclaw", hermes_ecosystem::ImportSource::OpenClaw),
+        ] {
+            let cli = Cli::try_parse_from(["hermes", "import", "--from", raw, "/tmp/source-home"])
+                .unwrap();
+            assert!(!cli.json);
+            let Some(Command::Import(arguments)) = cli.command else {
+                panic!("expected the import subcommand for --from {raw}");
+            };
+            assert_eq!(arguments.from.as_ecosystem(), expected);
+            assert_eq!(
+                arguments.source_dir,
+                std::path::PathBuf::from("/tmp/source-home")
+            );
+            assert!(!arguments.apply, "{raw} must default to a dry run");
+            assert!(
+                !arguments.redact_secrets,
+                "{raw} must block secrets by default"
+            );
+            assert!(!arguments.overwrite, "{raw} must not overwrite by default");
+            assert!(!arguments.json);
+        }
+
+        for raw in ["hermes-home", "claudecode", "open-claw"] {
+            assert!(
+                Cli::try_parse_from(["hermes", "import", "--from", raw, "/tmp/source"]).is_err(),
+                "{raw} must not be accepted by --from"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_import_apply_redact_overwrite_and_json_flags() {
+        let cli = Cli::try_parse_from([
+            "hermes",
+            "import",
+            "--from",
+            "codex",
+            "--apply",
+            "--redact-secrets",
+            "--overwrite",
+            "--json",
+            "/tmp/codex-home",
+        ])
+        .unwrap();
+        assert!(cli.json);
+        let Some(Command::Import(arguments)) = cli.command else {
+            panic!("expected the import subcommand");
+        };
+        assert_eq!(arguments.from, ImportSourceArg::Codex);
+        assert!(arguments.apply);
+        assert!(arguments.redact_secrets);
+        assert!(arguments.overwrite);
+        assert_eq!(
+            arguments.source_dir,
+            std::path::PathBuf::from("/tmp/codex-home")
+        );
+    }
+
+    #[tokio::test]
+    async fn import_dry_run_plans_without_writing_target_files() {
+        let source = tempdir().unwrap();
+        seed_import_source(source.path());
+        let target = tempdir().unwrap();
+        let source_path = import_source_path(&source);
+
+        let output = invoke(&target, &["import", "--from", "claude-code", source_path]).await;
+        let value = decoded(&output);
+        assert_eq!(value["source"], "claude-code");
+        assert_eq!(value["dry_run"], true);
+        assert_eq!(value["applied"], false);
+        assert_eq!(value["counts"]["total"].as_u64(), Some(4));
+        assert_eq!(value["counts"]["planned"].as_u64(), Some(4));
+        assert_eq!(value["counts"]["written"].as_u64(), Some(0));
+        assert_eq!(value["counts"]["skipped"].as_u64(), Some(0));
+        assert_eq!(value["counts"]["blocked"].as_u64(), Some(0));
+        assert_eq!(value["items"].as_array().unwrap().len(), 4);
+        assert!(import_target_files(target.path()).is_empty());
+
+        let human = invoke_human(&target, &["import", "--from", "claude-code", source_path]).await;
+        assert!(human.contains("DRY-RUN"), "{human}");
+        assert!(human.contains("No files were written"), "{human}");
+        assert!(human.contains("4 planned"), "{human}");
+        assert!(import_target_files(target.path()).is_empty());
+        assert!(std::fs::read_dir(target.path()).unwrap().next().is_none());
+    }
+
+    #[tokio::test]
+    async fn import_apply_writes_private_instruction_memory_skill_and_mcp_files() {
+        let source = tempdir().unwrap();
+        seed_import_source(source.path());
+        let target = tempdir().unwrap();
+        let source_path = import_source_path(&source);
+
+        let output = invoke(
+            &target,
+            &["import", "--from", "claude-code", "--apply", source_path],
+        )
+        .await;
+        let value = decoded(&output);
+        assert_eq!(value["applied"], true);
+        assert_eq!(value["dry_run"], false);
+        assert_eq!(value["counts"]["written"].as_u64(), Some(4));
+        assert_eq!(value["counts"]["skipped"].as_u64(), Some(0));
+        assert_eq!(value["counts"]["blocked"].as_u64(), Some(0));
+        assert_eq!(value["counts"]["blocked_secrets"].as_u64(), Some(0));
+
+        for (relative, expected) in [
+            ("CLAUDE.md", IMPORT_INSTRUCTIONS),
+            ("memories/notes.md", IMPORT_MEMORY),
+            ("skills/demo/SKILL.md", IMPORT_SKILL),
+            ("mcp/.mcp.json", IMPORT_MCP_CONFIG),
+        ] {
+            let path = target.path().join(relative);
+            assert!(path.is_file(), "{relative} was not imported");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "{relative} must be owner-only");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn import_apply_blocks_secret_mcp_config_unless_redacted() {
+        let source = tempdir().unwrap();
+        seed_secret_import_source(source.path());
+        let source_path = import_source_path(&source);
+
+        let blocked_home = tempdir().unwrap();
+        let cli = Cli::try_parse_from([
+            "hermes",
+            "--home",
+            blocked_home.path().to_str().unwrap(),
+            "--json",
+            "import",
+            "--from",
+            "claude-code",
+            "--apply",
+            source_path,
+        ])
+        .unwrap();
+        let mut output = Vec::new();
+        let error = commands::execute(&cli, &mut output).await.unwrap_err();
+        let stdout = String::from_utf8(output).unwrap();
+        assert!(!stdout.contains(IMPORT_SECRET_SENTINEL), "{stdout}");
+        assert!(
+            !error.to_string().contains(IMPORT_SECRET_SENTINEL),
+            "{error}"
+        );
+        assert!(
+            matches!(&error, hermes_core::HermesError::Security(_)),
+            "{error}"
+        );
+        assert!(error.to_string().contains("--redact-secrets"), "{error}");
+        let value = decoded(&stdout);
+        assert_eq!(value["applied"], true);
+        assert_eq!(value["counts"]["blocked"].as_u64(), Some(1));
+        assert_eq!(value["counts"]["blocked_secrets"].as_u64(), Some(1));
+        assert!(!blocked_home.path().join("mcp/.mcp.json").exists());
+        assert!(blocked_home.path().join("CLAUDE.md").is_file());
+
+        let dry_home = tempdir().unwrap();
+        let dry = invoke_human(&dry_home, &["import", "--from", "claude-code", source_path]).await;
+        assert!(dry.contains("DRY-RUN"), "{dry}");
+        assert!(dry.contains("blocked: secret material detected"), "{dry}");
+        assert!(dry.contains("--redact-secrets"), "{dry}");
+        assert!(!dry.contains(IMPORT_SECRET_SENTINEL), "{dry}");
+        assert!(import_target_files(dry_home.path()).is_empty());
+
+        let redacted_home = tempdir().unwrap();
+        let redacted = invoke_human(
+            &redacted_home,
+            &[
+                "import",
+                "--from",
+                "claude-code",
+                "--apply",
+                "--redact-secrets",
+                source_path,
+            ],
+        )
+        .await;
+        assert!(redacted.contains("APPLIED"), "{redacted}");
+        assert!(!redacted.contains(IMPORT_SECRET_SENTINEL), "{redacted}");
+        let written_path = redacted_home.path().join("mcp/.mcp.json");
+        let written = std::fs::read_to_string(&written_path).unwrap();
+        assert!(!written.contains(IMPORT_SECRET_SENTINEL));
+        assert!(written.contains("${REDACTED_SECRET}"), "{written}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&written_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    #[tokio::test]
+    async fn import_apply_preserves_existing_targets_without_overwrite() {
+        let source = tempdir().unwrap();
+        std::fs::write(source.path().join("CLAUDE.md"), IMPORT_INSTRUCTIONS).unwrap();
+        let target = tempdir().unwrap();
+        let target_file = target.path().join("CLAUDE.md");
+        std::fs::write(&target_file, "# Original guidance\n").unwrap();
+        let source_path = import_source_path(&source);
+
+        let skipped = invoke_human(
+            &target,
+            &["import", "--from", "claude-code", "--apply", source_path],
+        )
+        .await;
+        assert!(skipped.contains("1 skipped"), "{skipped}");
+        assert!(skipped.contains("skipped: target exists"), "{skipped}");
+        assert_eq!(
+            std::fs::read_to_string(&target_file).unwrap(),
+            "# Original guidance\n"
+        );
+
+        let replaced = invoke_human(
+            &target,
+            &[
+                "import",
+                "--from",
+                "claude-code",
+                "--apply",
+                "--overwrite",
+                source_path,
+            ],
+        )
+        .await;
+        assert!(replaced.contains("1 written"), "{replaced}");
+        assert_eq!(
+            std::fs::read_to_string(&target_file).unwrap(),
+            IMPORT_INSTRUCTIONS
         );
     }
 }

@@ -143,6 +143,9 @@ pub(crate) async fn execute(cli: &Cli, output: &mut dyn Write) -> HermesResult<(
         }
         Some(Command::Voice(command)) => commands_extra::run_voice(cli, command, &mut printer),
         Some(Command::Web(command)) => commands_extra::run_web(cli, command, &mut printer).await,
+        Some(Command::Import(arguments)) => {
+            commands_extra::handle_import(cli, arguments, &mut printer)
+        }
         Some(Command::Doctor) => doctor::execute(cli, &mut printer),
         Some(Command::Status) => run_status(cli, &mut printer),
         Some(Command::Backup(command)) => run_backup(cli, command, &mut printer),

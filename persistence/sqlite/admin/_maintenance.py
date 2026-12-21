@@ -61,21 +61,9 @@ def _stage_fts_rebuild(holder: StoreHolder, optimizer: _FtsStorageOptimizer, res
             return "done"
         return "resume"
     holder.set_meta(FTS_SELF_REPAIR_KEY, str(int(time.time())), cursor=conn)
-    _drop_fts_triggers(conn)
-    conn.execute("DROP VIEW IF EXISTS messages_fts_trigram_src")
-    conn.execute("DROP VIEW IF EXISTS messages_fts_src")
-    conn.execute("PRAGMA writable_schema=ON")
-    conn.execute("DELETE FROM sqlite_master WHERE type = 'table' AND name IN ('messages_fts', 'messages_fts_trigram') "
-                 "AND sql LIKE 'CREATE VIRTUAL TABLE%'")
-    conn.execute("PRAGMA writable_schema=RESET")
-    tag = f"{_FTS_TRASH_PREFIX}{int(time.time() * 1000)}_"  # unique, so trash left by an earlier run never collides
-    shadows = [f"{table}_{suffix}" for table in ("messages_fts", "messages_fts_trigram")
-               for suffix in _FTS5_SHADOW_SUFFIXES]
-    for name in shadows:
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone():
-            conn.execute(f"ALTER TABLE {name} RENAME TO {tag}{name}")
+    # A restart can still have trash from its previous attempt.
+    optimizer._demote_fts_tables(conn, f"{_FTS_TRASH_PREFIX}{time.time_ns()}_")
     _execute_ddl_script_transactional(conn.cursor(), FTS_SQL + (FTS_TRIGRAM_SQL if holder._trigram_available else ""))
-    optimizer._seed_fts_rebuild_markers(conn, force=True)
     return "start"
 
 
@@ -442,36 +430,30 @@ class _FtsStorageOptimizer:
                 or _fts_external_index_empty_with_messages(holder, conn)
             )
 
+    def _demote_fts_tables(self, conn: sqlite3.Connection, tag: str) -> int:
+        """Detach only the indexes' own tables and claim their backfill in the caller's transaction."""
+        _drop_fts_triggers(conn.cursor())
+        conn.execute("DROP VIEW IF EXISTS messages_fts_trigram_src")
+        conn.execute("DROP VIEW IF EXISTS messages_fts_src")
+        conn.execute("PRAGMA writable_schema=ON")
+        try:
+            conn.execute("DELETE FROM sqlite_master WHERE type = 'table' "
+                         "AND name IN ('messages_fts', 'messages_fts_trigram') AND sql LIKE 'CREATE VIRTUAL TABLE%'")
+        finally:
+            conn.execute("PRAGMA writable_schema=RESET")
+        for table in ("messages_fts", "messages_fts_trigram"):
+            for suffix in _FTS5_SHADOW_SUFFIXES:
+                name = f"{table}_{suffix}"
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone():
+                    conn.execute(f"ALTER TABLE {name} RENAME TO {tag}{name}")
+        return self._seed_fts_rebuild_markers(conn, force=True)
+
     def _demote_legacy_fts_to_trash(self) -> int:
-        """Demote upgrade-eligible FTS vtables and stage their shadow tables for chunked
-        teardown; returns MAX(messages.id) as the rebuild high water. O(1) schema surgery:
-        the heavy delete is deferred. Markers land in the same BEGIN IMMEDIATE, BEFORE
-        the empty v23 schema is created (``executescript`` implicitly COMMITs), closing
-        the crash window where trash + empty v23 tables exist with no backfill claim."""
+        """Commit the backfill markers before the optimizer recreates the schema with executescript."""
         holder = self._holder
 
         def _stage(conn):
-            _drop_fts_triggers(conn)
-            conn.execute("DROP VIEW IF EXISTS messages_fts_trigram_src")
-            if conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN ('messages_fts', 'messages_fts_trigram') "
-                "AND sql LIKE 'CREATE VIRTUAL TABLE%' LIMIT 1"
-            ).fetchone():
-                conn.execute("PRAGMA writable_schema=ON")
-                conn.execute(
-                    "DELETE FROM sqlite_master WHERE type = 'table' "
-                    "AND name IN ('messages_fts', 'messages_fts_trigram') AND sql LIKE 'CREATE VIRTUAL TABLE%'"
-                )
-                conn.execute("PRAGMA writable_schema=RESET")
-                for row in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' "
-                    "AND (name LIKE 'messages_fts_%' ESCAPE '\\' "
-                    "OR name LIKE 'messages_fts_trigram_%' ESCAPE '\\')"
-                ).fetchall():
-                    conn.execute(f"ALTER TABLE {row[0]} RENAME TO fts_v22_trash_{row[0]}")
-            # Claim the backfill BEFORE the empty v23 tables exist so a crash before
-            # schema ensure resumes instead of stamping an empty index.
-            hw = self._seed_fts_rebuild_markers(conn, force=True)
+            hw = self._demote_fts_tables(conn, _FTS_TRASH_PREFIX)
             _delete_meta(conn, "fts_optimize_available")
             return hw
 

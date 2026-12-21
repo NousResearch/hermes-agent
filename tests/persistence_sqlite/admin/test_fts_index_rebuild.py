@@ -281,18 +281,35 @@ def test_a_connection_open_across_the_rebuild_searches_and_writes_after_it(tmp_p
     assert quick_check(path) == ["ok"]
 
 
-def test_only_the_search_indexes_own_tables_are_moved_aside(tmp_path):
+@pytest.mark.parametrize("repair", [True, False])
+def test_only_the_search_indexes_own_tables_are_moved_aside(tmp_path, repair):
     path = legacy_store(tmp_path / "state.db")
     damage_legacy_trigram(path)
     with connect(path) as conn:
         conn.execute("CREATE TABLE messages_fts_backup (note TEXT)")
         conn.execute("INSERT INTO messages_fts_backup VALUES ('kept')")
 
-    assert SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes()["ok"] is True
+    admin = SQLiteStoreAdmin(path, read_only=False)
+    result = admin.rebuild_fts_indexes() if repair else admin.optimize_fts_storage(vacuum=False)
+    assert result["ok"] is True
 
     with connect(path) as conn:
         assert conn.execute("SELECT note FROM messages_fts_backup").fetchall() == [("kept",)]
     assert quick_check(path) == ["ok"]
+
+
+def test_repair_rolls_back_the_demotion_if_the_new_index_cannot_be_created(tmp_path, monkeypatch):
+    path = legacy_store(tmp_path / "state.db")
+    damage_legacy_trigram(path)
+    original = table_sql(path, "messages_fts")
+    monkeypatch.setattr(maintenance, "FTS_TRIGRAM_SQL", "CREATE TABLE broken(;")
+
+    with pytest.raises(PersistenceError):
+        SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes()
+
+    assert table_sql(path, "messages_fts") == original
+    assert hits(path, "zebra") == (30, 29)
+    assert leftovers(path) == []
 
 
 def _stale_store(path):

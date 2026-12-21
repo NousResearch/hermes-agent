@@ -131,7 +131,12 @@ def native_image_handles(content: list) -> list[tuple[int, int, str]]:
             if hint := _HINT_RE.match(line):
                 hints.append((index, offset, hint['ref']))
             offset += len(line) + 1
-    return [hint for hint, present in zip(hints[-len(slots):], slots) if present]
+    # _split_rebuilt_row only emits replay slots for an exact one-to-one match.
+    # Otherwise a standalone [screenshot] can only be authored text on a live turn.
+    if len(hints) != len(slots):
+        live = sum(slots)
+        return hints[-live:] if live else []
+    return [hint for hint, present in zip(hints, slots) if present]
 
 
 def shorten_attachment_notes(messages: list[dict[str, Any]]) -> None:

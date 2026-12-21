@@ -18,6 +18,7 @@ import re
 from typing import Any
 
 from agent.voice_turn_route import voice_instructions
+from session_rules.turns import SPOKEN_CONVERSATION_OPEN
 from utils.env import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -102,8 +103,6 @@ VOICE_LIVE_TURN_NOTE = (
     "before it actually did.]"
 )
 
-_SPOKEN_OPEN = f"{VOICE_LIVE_TURN_NOTE}\n[Recent spoken conversation, newest last:\n"
-
 
 def voice_live_turn_note(context: str = "") -> str:
     """The per-turn note plus, when the client sent one, the recent spoken exchange the delegation
@@ -111,15 +110,7 @@ def voice_live_turn_note(context: str = "") -> str:
     context = context.strip()
     if not context:
         return VOICE_LIVE_TURN_NOTE
-    return f"{_SPOKEN_OPEN}{context}]"
-
-
-def voice_live_transcript(api_content: Any) -> str:
-    """The spoken exchange a delegation's ``api_content`` note carries (``""`` without one): the
-    inverse of ``voice_live_turn_note``. Another note may follow it after a blank line."""
-    _, found, rest = api_content.partition(_SPOKEN_OPEN) if isinstance(api_content, str) else ("", "", "")
-    body, end, _ = f"{rest}\n\n".partition("]\n\n")
-    return body.strip() if found and end else ""
+    return f"{VOICE_LIVE_TURN_NOTE}{SPOKEN_CONVERSATION_OPEN}{context}]"
 
 
 # The hand-off tools, vendor-neutral: (name, description, {argument: description}).

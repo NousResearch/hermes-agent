@@ -972,7 +972,8 @@ class SQLiteSessionRepository:
             return None
         return SessionListRow(
             session_id=SessionId(row["id"]), source=row["source"] or "", title=row["title"],
-            started_at=float(row["started_at"] or 0.0), ended_at=row["ended_at"],
+            started_at=float(row["started_at"] or 0.0), ended_at=row["ended_at"], end_reason=row["end_reason"],
+            parent_session_id=SessionId(row["parent_session_id"]) if row["parent_session_id"] else None,
             message_count=row["message_count"], model=row["model"], hidden=bool(row["hidden"]),
             archived=bool(row["archived"]),
         )

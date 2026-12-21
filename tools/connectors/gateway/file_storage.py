@@ -78,11 +78,12 @@ def stage(client: ConnectorClient, request: wire.ConnectorFileStageRequest) -> w
     return response
 
 
-def _put(client: ConnectorClient, source: UploadFile, upload: wire.StageUpload) -> None:
+def _put(client: ConnectorClient, source: UploadFile, upload: wire.StageUpload, storage_client=None) -> None:
     for attempt in range(4):
         try:
             with source.open() as stream:
-                client.put_file(upload.upload_url, upload.headers, stream if source.size else b"")
+                client.put_file(upload.upload_url, upload.headers, stream if source.size else b"",
+                                storage_client=storage_client)
             return
         except ToolGatewayError as exc:
             transient = exc.code == "TRANSPORT_ERROR" or exc.status == 429 or (exc.status or 0) >= 500
@@ -103,11 +104,17 @@ def upload_files(client: ConnectorClient, source: UploadScan, uploads: list[wire
                 raise ToolGatewayError("Invalid storage header.", code="FILE_NOT_ALLOWED")
             if key.lower() == "content-length" and value != str(item.size):
                 raise ToolGatewayError("Upload length does not match.", code="FILE_CHECKSUM_MISMATCH")
-    with ThreadPoolExecutor(max_workers=8, thread_name_prefix="connector-upload") as pool:
-        pending = [pool.submit(ctx_bound(_put), client, by_path[u.path], u) for u in uploads]
-        try:
-            for future in pending:
-                future.result()
-        finally:
-            for future in pending:
-                future.cancel()
+    if not uploads:
+        return
+    with client.storage_session() as storage_client:
+        if len(uploads) == 1:
+            _put(client, by_path[uploads[0].path], uploads[0], storage_client)
+            return
+        with ThreadPoolExecutor(max_workers=min(8, len(uploads)), thread_name_prefix="connector-upload") as pool:
+            pending = [pool.submit(ctx_bound(_put), client, by_path[u.path], u, storage_client) for u in uploads]
+            try:
+                for future in pending:
+                    future.result()
+            finally:
+                for future in pending:
+                    future.cancel()

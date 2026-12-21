@@ -1,9 +1,10 @@
 """Generic ACP (Agent Client Protocol) stdio client behind a minimal OpenAI-client facade.
 
 The public base for ``external_process`` model providers: a provider profile's
-``create_client`` returns an :class:`ACPClient` (or a subclass). Each request starts a
-short-lived ACP session with the agent CLI, sends the formatted conversation as one prompt,
-collects text chunks, and returns the minimal OpenAI-client shape.
+``create_client`` returns an :class:`ACPClient` (or a subclass). A client keeps one idle ACP
+process/session alive (bounded, reaped after an idle TTL) and reuses it on the next prompt;
+it starts a fresh session when none is idle, the child died, or concurrency needs another.
+Prompts are sent as one formatted transcript, collected or streamed live as OpenAI deltas.
 
 Subclasses customise the launch defaults and vendor quirks through class attributes
 (``default_command``, ``default_args``, ``command_env_vars``, ``args_env_var``,
@@ -44,6 +45,9 @@ from agent.runtime_cwd import resolve_agent_cwd
 
 logger = logging.getLogger(__name__)
 _DEFAULT_TIMEOUT_SECONDS = 900.0
+# Reuse one live ACP session across prompts on the same client; reap idle children after this.
+_ACP_SESSION_IDLE_TTL_SECONDS = 300.0
+_ACP_MAX_IDLE_SESSIONS = 2
 # ACP JSON-RPC error code meaning "authentication required" (the agent CLI is not signed in).
 _ACP_AUTH_REQUIRED = -32000
 _ROLE_LABELS = {"system": "System", "user": "User", "assistant": "Assistant", "tool": "Tool", "context": "Context"}
@@ -377,6 +381,93 @@ def _usage_from_prompt_result(result: Any) -> Any:
     )
 
 
+class _ToolCallTextFilter:
+    """Filter complete or split ``<tool_call>`` blocks out of incrementally streamed text."""
+
+    START = "<tool_call>"
+    END = "</tool_call>"
+
+    def __init__(self) -> None:
+        self.buffer = ""
+        self.in_block = False
+
+    @staticmethod
+    def _partial_suffix(text: str, marker: str) -> int:
+        for size in range(min(len(text), len(marker) - 1), 0, -1):
+            if text.endswith(marker[:size]):
+                return size
+        return 0
+
+    def feed(self, text: str) -> str:
+        if not text:
+            return ""
+        self.buffer += text
+        visible: list[str] = []
+        while self.buffer:
+            if self.in_block:
+                end = self.buffer.find(self.END)
+                if end < 0:
+                    keep = self._partial_suffix(self.buffer, self.END)
+                    self.buffer = self.buffer[-keep:] if keep else ""
+                    break
+                self.buffer = self.buffer[end + len(self.END):]
+                self.in_block = False
+                continue
+            start = self.buffer.find(self.START)
+            if start >= 0:
+                visible.append(self.buffer[:start])
+                self.buffer = self.buffer[start + len(self.START):]
+                self.in_block = True
+                continue
+            keep = self._partial_suffix(self.buffer, self.START)
+            if keep:
+                visible.append(self.buffer[:-keep])
+                self.buffer = self.buffer[-keep:]
+            else:
+                visible.append(self.buffer)
+                self.buffer = ""
+            break
+        return "".join(visible)
+
+    def finish(self) -> str:
+        tail, self.buffer = self.buffer, ""
+        return "" if self.in_block else tail
+
+
+class _StreamingSink(list):
+    """List the ACP message handler appends to; forwards each append to the stream queue."""
+
+    def __init__(self, events: queue.Queue, kind: str) -> None:
+        super().__init__()
+        self._events = events
+        self._kind = kind
+
+    def append(self, item: Any) -> None:
+        super().append(item)
+        self._events.put((self._kind, str(item)))
+
+
+def _stream_delta_chunk(*, model: str, content: str | None = None, reasoning: str | None = None,
+                        tool_calls: list[Any] | None = None, finish_reason: str | None = None) -> Any:
+    delta = SimpleNamespace(role="assistant", content=content, reasoning=reasoning,
+                            reasoning_content=reasoning, tool_calls=tool_calls)
+    return SimpleNamespace(
+        choices=[SimpleNamespace(index=0, delta=delta, finish_reason=finish_reason)],
+        model=model, usage=None,
+    )
+
+
+def _stream_usage_chunk(model: str, usage: Any) -> Any:
+    return SimpleNamespace(choices=[], model=model, usage=usage)
+
+
+def _tool_call_deltas(tool_calls: list[Any]) -> list[Any]:
+    return [SimpleNamespace(
+        index=index, id=call.id, type="function",
+        function=SimpleNamespace(name=call.function.name, arguments=call.function.arguments or "{}"),
+    ) for index, call in enumerate(tool_calls)]
+
+
 def _render_message_content(content: Any) -> str:
     if content is None:
         return ""
@@ -440,6 +531,104 @@ def _fs_write_text_file(params: dict[str, Any], cwd: str) -> Any:
 
 
 _FS_HANDLERS = {"fs/read_text_file": _fs_read_text_file, "fs/write_text_file": _fs_write_text_file}
+
+
+class _ACPSession:
+    """One ACP child process with its initialized JSON-RPC session."""
+
+    def __init__(self, client: ACPClient, timeout_seconds: float, *, allow_file_requests: bool = True) -> None:
+        self.client = client
+        self.allow_file_requests = allow_file_requests
+        self._closed = False
+        self.idle_timer: threading.Timer | None = None
+        self.session: dict[str, Any] = {}
+        proc = client._spawn()
+        self.proc = proc
+        self._stdin = cast(IO[str], proc.stdin)  # _spawn refuses a process without pipes
+        self._inbox: queue.Queue[dict[str, Any]] = queue.Queue()
+        self._stderr_tail: deque[str] = deque(maxlen=40)
+
+        def _pump(stream, sink) -> None:
+            for line in stream or ():
+                sink(line)
+
+        self._stdout_pump = threading.Thread(
+            target=_pump, args=(proc.stdout, lambda line: self._inbox.put(self._decode(line))), daemon=True)
+        self._stdout_pump.start()
+        self._stderr_pump = threading.Thread(
+            target=_pump, args=(proc.stderr, lambda line: self._stderr_tail.append(line.rstrip("\n"))), daemon=True)
+        self._stderr_pump.start()
+        self._request_ids = iter(range(1, 1 << 62))
+        # One budget for the WHOLE first session (initialize + session/new + first prompt):
+        # a hung CLI must not get 2x the caller's timeout on the foreground /model path.
+        self.deadline = time.monotonic() + timeout_seconds
+        try:
+            self.request("initialize", _INITIALIZE_PARAMS)
+            session = self.request("session/new", {"cwd": client._acp_cwd, "mcpServers": []}) or {}
+            if not str(session.get("sessionId") or "").strip():
+                raise RuntimeError(f"{client.label} did not return a sessionId.")
+            self.session = session
+        except BaseException:
+            self.close()
+            raise
+
+    @staticmethod
+    def _decode(line: str) -> dict[str, Any]:
+        try:
+            return json.loads(line)
+        except json.JSONDecodeError:
+            return {"raw": line.rstrip("\n")}
+
+    def alive(self) -> bool:
+        return not self._closed and self.proc.poll() is None
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        timer, self.idle_timer = self.idle_timer, None
+        if timer is not None:
+            timer.cancel()
+        self.client._release_process(self.proc)
+
+    def request(self, method: str, params: dict[str, Any], *, text_parts: list[str] | None = None,
+                reasoning_parts: list[str] | None = None) -> Any:
+        client = self.client
+        proc = self.proc
+        request_id = next(self._request_ids)
+        _send_line(proc, self._stdin, {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+        deadline = self.deadline
+        exit_deadline = None
+        while time.monotonic() < min(deadline, exit_deadline or deadline):
+            if exit_deadline is None and proc.poll() is not None:
+                # A CLI that replies and exits can be seen dead before the pump queues its
+                # last lines; keep reading what it wrote before calling it an early exit.
+                exit_deadline = time.monotonic() + 1.0
+            try:
+                msg = self._inbox.get(timeout=0.1)
+            except queue.Empty:
+                # Check the queue only after seeing the pump finish: its last put can land
+                # between this get's timeout and is_alive(), so a dead pump alone is not EOF.
+                if exit_deadline is not None and not self._stdout_pump.is_alive() and self._inbox.empty():
+                    break
+                continue
+            if client._handle_server_message(
+                msg, process=proc, cwd=client._acp_cwd, text_parts=text_parts,
+                reasoning_parts=reasoning_parts, allow_file_requests=self.allow_file_requests,
+            ) or msg.get("id") != request_id:
+                continue
+            if "error" in msg:
+                raise RuntimeError(client._request_error(method, msg.get("error") or {}))
+            return msg.get("result")
+        if proc.poll() is not None:
+            # The pump can still hold the crash text when poll() first sees the exit; reading
+            # it too early turned a dead CLI into a TimeoutError, which retries differently.
+            self._stderr_pump.join(timeout=1.0)
+            stderr_text = "\n".join(self._stderr_tail).strip()
+            if (vendor_error := client.early_exit_error(stderr_text)) is not None:
+                raise RuntimeError(vendor_error)
+            raise RuntimeError(f"{client.label} process exited early: {stderr_text or f'exit code {proc.returncode}'}")
+        raise TimeoutError(f"Timed out waiting for {client.label} response to {method}.")
 
 
 class ACPClient:
@@ -562,6 +751,8 @@ class ACPClient:
         # while its own leaked.
         self._active_processes: set[subprocess.Popen[str]] = set()
         self._active_process_lock = threading.Lock()
+        self._idle_sessions: list[_ACPSession] = []
+        self._idle_sessions_lock = threading.Lock()
         # Per-thread turn usage from the last ``session/prompt`` result (shared clients run concurrently).
         self._turn_usage = threading.local()
 
@@ -585,11 +776,19 @@ class ACPClient:
         self._terminate_process(proc)
 
     def close(self) -> None:
+        with self._idle_sessions_lock:
+            idle, self._idle_sessions = tuple(self._idle_sessions), []
+        for sess in idle:
+            sess.close()
         with self._active_process_lock:
             procs, self._active_processes = tuple(self._active_processes), set()
         self.is_closed = True
         for proc in procs:
             self._terminate_process(proc)
+
+    def __del__(self) -> None:
+        with contextlib.suppress(Exception):
+            self.close()
 
     def _create_chat_completion(
         self, *, model: str | None = None, messages: list[dict[str, Any]] | None = None, timeout: float | None = None,
@@ -599,6 +798,9 @@ class ACPClient:
         seconds = _effective_timeout(timeout)
         if self._timeout_cap is not None:
             seconds = min(seconds, self._timeout_cap)
+        if stream and self._can_stream_prompt():
+            return self._stream_chat_completion(
+                prompt_text=prompt_text, model=model, timeout_seconds=seconds)
         self._turn_usage.value = None
         response_text, reasoning = self._run_prompt(
             prompt_text, timeout_seconds=seconds, model=model)
@@ -652,109 +854,156 @@ class ACPClient:
     def _session(
         self, timeout_seconds: float, *, allow_file_requests: bool = True
     ) -> Iterator[tuple[dict[str, Any], Callable[..., Any]]]:
-        """Start one ACP process and yield its ``session/new`` result plus request callable."""
-        proc = self._spawn()
-        stdin = cast(IO[str], proc.stdin)  # _spawn refuses a process without pipes
-        inbox: queue.Queue[dict[str, Any]] = queue.Queue()
-        stderr_tail: deque[str] = deque(maxlen=40)
-
-        def _decode(line: str) -> dict[str, Any]:
-            try:
-                return json.loads(line)
-            except Exception:
-                return {"raw": line.rstrip("\n")}
-
-        def _pump(stream, sink) -> None:
-            for line in stream or ():
-                sink(line)
-
-        stdout_pump = threading.Thread(
-            target=_pump, args=(proc.stdout, lambda line: inbox.put(_decode(line))), daemon=True)
-        stdout_pump.start()
-        stderr_pump = threading.Thread(
-            target=_pump, args=(proc.stderr, lambda line: stderr_tail.append(line.rstrip("\n"))), daemon=True)
-        stderr_pump.start()
-        request_ids = iter(range(1, 1 << 62))
-        # One budget for the WHOLE session (initialize + session/new + any prompt), not per
-        # request: a hung CLI must not get 2x the caller's timeout on the foreground /model path.
-        session_deadline = time.monotonic() + timeout_seconds
-
-        def _request(method: str, params: dict[str, Any], *, text_parts: list[str] | None = None,
-                     reasoning_parts: list[str] | None = None) -> Any:
-            request_id = next(request_ids)
-            _send_line(proc, stdin, {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
-            deadline = session_deadline
-            exit_deadline = None
-            while time.monotonic() < min(deadline, exit_deadline or deadline):
-                if exit_deadline is None and proc.poll() is not None:
-                    # A CLI that replies and exits can be seen dead before the pump queues its
-                    # last lines; keep reading what it wrote before calling it an early exit.
-                    exit_deadline = time.monotonic() + 1.0
-                try:
-                    msg = inbox.get(timeout=0.1)
-                except queue.Empty:
-                    # Check the queue only after seeing the pump finish: its last put can land
-                    # between this get's timeout and is_alive(), so a dead pump alone is not EOF.
-                    if exit_deadline is not None and not stdout_pump.is_alive() and inbox.empty():
-                        break
-                    continue
-                if self._handle_server_message(
-                    msg, process=proc, cwd=self._acp_cwd, text_parts=text_parts,
-                    reasoning_parts=reasoning_parts, allow_file_requests=allow_file_requests,
-                ) or msg.get("id") != request_id:
-                    continue
-                if "error" in msg:
-                    raise RuntimeError(self._request_error(method, msg.get("error") or {}))
-                return msg.get("result")
-            if proc.poll() is not None:
-                # The pump can still hold the crash text when poll() first sees the exit; reading
-                # it too early turned a dead CLI into a TimeoutError, which retries differently.
-                stderr_pump.join(timeout=1.0)
-                stderr_text = "\n".join(stderr_tail).strip()
-                if (vendor_error := self.early_exit_error(stderr_text)) is not None:
-                    raise RuntimeError(vendor_error)
-                raise RuntimeError(f"{self.label} process exited early: {stderr_text or f'exit code {proc.returncode}'}")
-            raise TimeoutError(f"Timed out waiting for {self.label} response to {method}.")
-
+        """Start one short-lived ACP process and yield its ``session/new`` result plus request callable."""
+        sess = _ACPSession(self, timeout_seconds, allow_file_requests=allow_file_requests)
         try:
-            _request("initialize", _INITIALIZE_PARAMS)
-            session = _request("session/new", {"cwd": self._acp_cwd, "mcpServers": []}) or {}
-            if not str(session.get("sessionId") or "").strip():
-                raise RuntimeError(f"{self.label} did not return a sessionId.")
-            yield session, _request
+            yield sess.session, sess.request
         finally:
-            self._release_process(proc)
+            sess.close()
+
+    def _acquire_prompt_session(self, timeout_seconds: float) -> _ACPSession:
+        """Reuse an idle live session for the same client or start a fresh one."""
+        while True:
+            with self._idle_sessions_lock:
+                sess = self._idle_sessions.pop() if self._idle_sessions else None
+            if sess is None:
+                return _ACPSession(self, timeout_seconds)
+            timer, sess.idle_timer = sess.idle_timer, None
+            if timer is not None:
+                timer.cancel()
+            if sess.alive():
+                sess.deadline = time.monotonic() + timeout_seconds
+                return sess
+            sess.close()
+
+    def _release_prompt_session(self, sess: _ACPSession, *, reusable: bool) -> None:
+        """Keep a healthy idle session (bounded, TTL-reaped); close it otherwise."""
+        if reusable and sess.alive() and not self.is_closed:
+            with self._idle_sessions_lock:
+                if len(self._idle_sessions) < _ACP_MAX_IDLE_SESSIONS:
+                    self._idle_sessions.append(sess)
+                    timer = threading.Timer(
+                        _ACP_SESSION_IDLE_TTL_SECONDS, self._expire_idle_session, args=(sess,))
+                    timer.daemon = True
+                    sess.idle_timer = timer
+                    timer.start()
+                    return
+        sess.close()
+
+    def _expire_idle_session(self, sess: _ACPSession) -> None:
+        with self._idle_sessions_lock:
+            if sess not in self._idle_sessions:
+                return
+            self._idle_sessions.remove(sess)
+            sess.idle_timer = None
+        sess.close()
+
+    @contextlib.contextmanager
+    def _prompt_session(self, timeout_seconds: float) -> Iterator[tuple[dict[str, Any], Callable[..., Any]]]:
+        sess = self._acquire_prompt_session(timeout_seconds)
+        reusable = False
+        try:
+            yield sess.session, sess.request
+            reusable = True
+        finally:
+            self._release_prompt_session(sess, reusable=reusable)
 
     def list_models(self, *, timeout_seconds: float = 15.0) -> list[str]:
         """Return the enabled models advertised by a short-lived authenticated ACP session."""
         with self._session(timeout_seconds, allow_file_requests=False) as (session, _):
             return _session_model_ids(session, self.model_entry_disabled)
 
+    def _can_stream_prompt(self) -> bool:
+        """True when the stock prompt loop can stream live ACP updates without breaking overrides."""
+        return (
+            "_run_prompt" not in self.__dict__
+            and type(self)._run_prompt is ACPClient._run_prompt
+            and type(self)._handle_server_message is ACPClient._handle_server_message
+        )
+
+    def _stream_chat_completion(self, *, prompt_text: str, model: str | None, timeout_seconds: float) -> Iterator[Any]:
+        """Stream live ``session/update`` chunks as OpenAI deltas; parse tool calls at turn end."""
+        model_name = model or self.placeholder_model
+        events: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self._turn_usage.value = None
+        with self._prompt_session(timeout_seconds) as (session, request):
+            session_id = str(session.get("sessionId") or "").strip()
+            self._apply_model_selection(session, request, model)
+            self._apply_session_mode(session, request)
+            text_parts = _StreamingSink(events, "text")
+            reasoning_parts = _StreamingSink(events, "reasoning")
+            prompt = {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt_text}]}
+            outcome: dict[str, Any] = {}
+
+            def _worker() -> None:
+                try:
+                    outcome["result"] = request(
+                        "session/prompt", prompt, text_parts=text_parts, reasoning_parts=reasoning_parts)
+                except Exception as exc:  # health: allow BLE001 -- stored and re-raised on the generator thread
+                    outcome["error"] = exc
+                finally:
+                    events.put(("done", None))
+
+            worker = threading.Thread(target=_worker, daemon=True)
+            worker.start()
+            text_filter = _ToolCallTextFilter()
+            while True:
+                kind, payload = events.get()
+                if kind == "text":
+                    visible = text_filter.feed(payload)
+                    if visible:
+                        yield _stream_delta_chunk(model=model_name, content=visible)
+                elif kind == "reasoning":
+                    if payload:
+                        yield _stream_delta_chunk(model=model_name, reasoning=payload)
+                else:
+                    break
+            worker.join()
+            if "error" in outcome:
+                raise outcome["error"]
+            usage = _usage_from_prompt_result(outcome.get("result"))
+            self._turn_usage.value = usage
+            tail = text_filter.finish()
+            if tail:
+                yield _stream_delta_chunk(model=model_name, content=tail)
+            tool_calls, _cleaned = _extract_tool_calls_from_text("".join(text_parts))
+            if tool_calls:
+                yield _stream_delta_chunk(
+                    model=model_name, tool_calls=_tool_call_deltas(tool_calls), finish_reason="tool_calls")
+            else:
+                yield _stream_delta_chunk(model=model_name, finish_reason="stop")
+            yield _stream_usage_chunk(model_name, usage)
+
+    def _apply_model_selection(self, session: dict[str, Any], request: Callable[..., Any], model: str | None) -> None:
+        """Apply the requested model over ACP; any failure keeps the session default."""
+        requested_model = str(model or "").strip()
+        if not requested_model or requested_model == self.placeholder_model:
+            return
+        try:
+            selection = _model_selection_request(
+                session, requested_model, placeholder=self.placeholder_model, disabled=self.model_entry_disabled)
+            if selection is not None:
+                request(*selection)
+            else:
+                logger.warning("%s does not offer model %r; using the session default.", self.label, requested_model)
+        # _request raises RuntimeError/TimeoutError/OSError (broken pipe); vendor ``session/new`` payload
+        # drift (e.g. a non-list ``configOptions``) raises TypeError/AttributeError in the parsers.
+        # Either way model choice degrades to the session default instead of failing the turn.
+        except (RuntimeError, TimeoutError, OSError, TypeError, AttributeError) as exc:
+            logger.warning("%s model selection for %r failed; continuing with the session default: %s",
+                           self.label, requested_model, exc)
+
     def _run_prompt(self, prompt_text: str, *, timeout_seconds: float, model: str | None = None) -> tuple[str, str]:
         # No `--model` spawn flag: agent CLIs may validate it (an unknown id aborts the spawn) yet ignore it
         # for the session, so the model is applied over ACP after session/new instead.
-        requested_model = str(model or "").strip()
-        with self._session(timeout_seconds) as (session, _request):
+        with self._prompt_session(timeout_seconds) as (session, request):
             session_id = str(session.get("sessionId") or "").strip()
-            if self._select_model and requested_model and requested_model != self.placeholder_model:
-                try:
-                    selection = _model_selection_request(
-                        session, requested_model, placeholder=self.placeholder_model, disabled=self.model_entry_disabled)
-                    if selection is not None:
-                        _request(*selection)
-                    else:
-                        logger.warning("%s does not offer model %r; using the session default.", self.label, requested_model)
-                # _request raises RuntimeError/TimeoutError/OSError (broken pipe); vendor ``session/new`` payload
-                # drift (e.g. a non-list ``configOptions``) raises TypeError/AttributeError in the parsers.
-                # Either way model choice degrades to the session default instead of failing the turn.
-                except (RuntimeError, TimeoutError, OSError, TypeError, AttributeError) as exc:
-                    logger.warning("%s model selection for %r failed; continuing with the session default: %s",
-                                   self.label, requested_model, exc)
-            self._apply_session_mode(session, _request)
+            self._apply_model_selection(session, request, model)
+            self._apply_session_mode(session, request)
             text_parts: list[str] = []
             reasoning_parts: list[str] = []
             prompt = {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt_text}]}
-            result = _request("session/prompt", prompt, text_parts=text_parts, reasoning_parts=reasoning_parts)
+            result = request("session/prompt", prompt, text_parts=text_parts, reasoning_parts=reasoning_parts)
             self._turn_usage.value = _usage_from_prompt_result(result)
             return "".join(text_parts), "".join(reasoning_parts)
 
@@ -801,7 +1050,7 @@ class ACPClient:
             try:
                 outcome = self.permission_response(params if isinstance(params, dict) else {})
             except Exception as exc:
-                logger.warning("%s permission_response failed; cancelling permission request: %s", self.label, exc)
+                logger.exception("%s permission_response failed; cancelling permission request: %s", self.label, exc)
             valid = (
                 isinstance(outcome, dict)
                 and outcome.get("outcome") in ("selected", "cancelled")

@@ -349,14 +349,22 @@ def test_close_terminates_every_live_session_process(tmp_path):
                 proc.kill()
 
 
-def test_completed_prompt_leaves_no_agent_process(tmp_path):
+def test_completed_prompt_keeps_an_idle_session_for_reuse_until_close(tmp_path):
     spawned = []
     client = _recording_client(tmp_path, spawned)
 
-    completion = client.chat.completions.create(model="acme-acp", messages=[{"role": "user", "content": "hi"}])
+    first = client.chat.completions.create(model="acme-acp", messages=[{"role": "user", "content": "hi"}])
+    assert first.choices[0].message.content == "done"
+    assert len(spawned) == 1 and spawned[0].poll() is None
+    assert client.is_closed is False
 
-    assert completion.choices[0].message.content == "done"
-    assert len(spawned) == 1 and spawned[0].poll() is not None
+    second = client.chat.completions.create(model="acme-acp", messages=[{"role": "user", "content": "again"}])
+    assert second.choices[0].message.content == "done"
+    assert len(spawned) == 1, "the second prompt must reuse the idle ACP session, not spawn a new child"
+    assert spawned[0].poll() is None
+
+    client.close()
+    assert spawned[0].poll() is not None
     assert client.is_closed is True
 
 
@@ -514,9 +522,9 @@ def _list_models_reading_the_final_reply_late(tmp_path, monkeypatch, *, timeouts
             if len(held_back) < timeouts and "sessionId" in str(msg.get("result")):
                 with self.mutex:
                     self.queue.appendleft(msg)
-                wait_until(lambda: all(p.poll() is not None for p in client._active_processes)
-                           and not any(t.name.endswith("(_pump)") for t in threading.enumerate()),
-                           what="the ACP CLI to exit and its pumps to reach EOF")
+                # Idle sessions from other tests are expected to stay live; wait only for this client's child.
+                wait_until(lambda: all(p.poll() is not None for p in tuple(client._active_processes)),
+                           what="the ACP CLI to exit")
                 held_back.append(True)
                 raise queue_module.Empty
             return msg

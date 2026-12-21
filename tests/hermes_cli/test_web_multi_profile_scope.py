@@ -145,3 +145,73 @@ def test_concurrent_launch_and_secondary_native_requests_keep_their_own_secrets(
         t.join(10)
     assert seen["a"] == {"a_ref": A_VAL, "b_ref": "${B_ONLY_TOKEN}"}
     assert seen["b"] == {"a_ref": "${A_ONLY_TOKEN}", "b_ref": B_VAL}
+
+
+def test_attempted_command_helper_profile_hydrates_off_loop_on_request(two_homes, monkeypatch):
+    """F7: a secondary profile whose only blocker is a warning-only ``secrets.command`` helper
+    reports ready via ``secret_sources_ready`` without a loaded snapshot (#166299). A dashboard
+    request must still retry it off the event loop and set ``_PULLED_FOR_REQUEST``, or the request
+    scope hydrates (reruns the helper) inline on the loop on every ``?profile=`` request."""
+    import asyncio
+    import threading
+
+    from agent.secret_sources import registry
+    from hermes_cli import env_loader
+    from hermes_constants import hermes_home_key
+
+    root, b = two_homes
+    payload = root / "f7-command-helper.txt"
+    payload.write_text("F7_TOKEN is not a KEY=VALUE map yet\n")
+    helper = root / "f7-command-helper.sh"
+    helper.write_text(f"#!/bin/sh\ncat {payload}\n")
+    helper.chmod(0o755)
+    (b / "config.yaml").write_text(
+        "secrets:\n"
+        "  command:\n"
+        "    enabled: true\n"
+        f"    command: {helper}\n"
+    )
+    registry._reset_registry_for_tests()
+    env_loader.reset_secret_source_cache()
+    try:
+        env_loader.hydrate_profile_secret_sources(b)  # first pass: attempted, not applied
+        key = hermes_home_key(b)
+        assert key not in env_loader._APPLIED_HOMES
+        assert key in env_loader._ATTEMPTED_HOMES
+        assert env_loader.secret_sources_ready(b) is True
+        assert env_loader._loaded_snapshot(key) is None
+
+        calls: list[int] = []
+        loop_thread: dict[str, int] = {}
+        real_hydrate = env_loader.hydrate_profile_secret_sources
+
+        def spy(home):
+            calls.append(threading.get_ident())
+            return real_hydrate(home)
+
+        monkeypatch.setattr(env_loader, "hydrate_profile_secret_sources", spy)
+
+        async def request():
+            loop_thread["id"] = threading.get_ident()
+            from hermes_cli.web_server_profiles import (
+                _PULLED_FOR_REQUEST,
+                _config_profile_scope,
+                prepare_requested_profile_secrets,
+            )
+            token = _PULLED_FOR_REQUEST.set(None)
+            try:
+                await prepare_requested_profile_secrets("b")
+                pulled = _PULLED_FOR_REQUEST.get()
+                with _config_profile_scope("b") as scoped:
+                    assert scoped.resolve() == b.resolve()
+                return pulled
+            finally:
+                _PULLED_FOR_REQUEST.reset(token)
+
+        pulled = asyncio.run(request())
+        assert pulled == key
+        assert len(calls) == 1, "request pulled the profile more than once"
+        assert all(tid != loop_thread["id"] for tid in calls), "hydrate ran on the event loop"
+    finally:
+        env_loader.reset_secret_source_cache()
+        registry._reset_registry_for_tests()

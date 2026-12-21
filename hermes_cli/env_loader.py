@@ -327,6 +327,16 @@ def secret_sources_ready(hermes_home: str | os.PathLike) -> bool:
     return not cfg
 
 
+def secret_sources_retry_pending(hermes_home: str | os.PathLike) -> bool:
+    """Whether *hermes_home* is settled in ``secret_sources_ready`` only by the #166299 retry
+    exemption: its last pass was all ok but stayed unloaded for a warning-only command helper, so a
+    hydrate still runs that helper. Async callers must retry such a home off the loop instead of
+    treating it as settled and letting a loop-side scope hydrate it inline (#170910)."""
+    home_key = hermes_home_key(Path(hermes_home))
+    with _SECRET_SOURCE_RECORD_LOCK:
+        return home_key in _ATTEMPTED_HOMES and home_key not in _APPLIED_HOMES
+
+
 def _loaded_snapshot(home_key: str) -> dict[str, str] | None:
     """The home's values when it is marked loaded, read together with the marker (None when not loaded)."""
     with _SECRET_SOURCE_RECORD_LOCK:
@@ -352,6 +362,10 @@ def _hydrate_profile_secret_sources(home: Path, home_key: str):
     with _SECRET_SOURCE_RECORD_LOCK:
         _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
         _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
+        # A new pass supersedes any earlier #166299 retry marker: the latch below re-adds it only when
+        # THIS report was all ok and only the command helper's empty map blocked latching, so early
+        # returns and failing reports cannot leave secret_sources_ready() true from a stale marker.
+        _ATTEMPTED_HOMES.discard(home_key)
         generation = _generation(home_key)
 
     try:
@@ -441,6 +455,8 @@ def _record_hydrated_sources(home: Path, home_key: str, report, local_env: dict,
             _ATTEMPTED_HOMES.discard(home_key)
         elif all_ok:
             _ATTEMPTED_HOMES.add(home_key)
+        else:
+            _ATTEMPTED_HOMES.discard(home_key)
     from agent.redact_secret_sources import publish_secret_source_values
 
     publish_secret_source_values(home, values)
@@ -1412,6 +1428,12 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     if home_key in _APPLIED_HOMES:
         return
 
+    # A new pass supersedes any earlier #166299 retry marker: the latch below re-adds it only when
+    # THIS report was all ok and only the command helper's empty map blocked latching, so early
+    # returns and failing reports cannot leave secret_sources_ready() true from a stale marker.
+    with _SECRET_SOURCE_RECORD_LOCK:
+        _ATTEMPTED_HOMES.discard(home_key)
+
     # Neither early return marks the home applied: a malformed config.yaml would otherwise permanently
     # disable secret loading for this process, and an unmarked home picks up a config change on the next
     # load (the signature-cached read is cheap).
@@ -1484,11 +1506,14 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     # keeps the earlier failure paths retryable. When every source was ok and only the command helper's
     # empty map blocked latching, record the home as settled for loop-side callers without putting it
     # in the retry cache, so secret_sources_ready() is True while the next in-process apply retries.
-    if _should_latch(report):
-        _APPLIED_HOMES.add(home_key)
-        _ATTEMPTED_HOMES.discard(home_key)
-    elif all(src.result.ok for src in report.sources):
-        _ATTEMPTED_HOMES.add(home_key)
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if _should_latch(report):
+            _APPLIED_HOMES.add(home_key)
+            _ATTEMPTED_HOMES.discard(home_key)
+        elif all(src.result.ok for src in report.sources):
+            _ATTEMPTED_HOMES.add(home_key)
+        else:
+            _ATTEMPTED_HOMES.discard(home_key)
 
     if report.applied_any:
         _sanitize_loaded_credentials()  # vault values carry the same copy-paste corruption risk as .env

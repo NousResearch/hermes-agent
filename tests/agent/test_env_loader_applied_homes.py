@@ -420,3 +420,97 @@ def test_hydration_no_map_command_helper_is_ready_but_still_retryable(tmp_path):
     secret_file.write_text("F6_HYDRATE_TOKEN=fixed-value\n")
     assert env_loader.hydrate_profile_secret_sources(home) == {"F6_HYDRATE_TOKEN": "fixed-value"}
     assert key in env_loader._APPLIED_HOMES
+
+
+def _script_home(tmp_path: Path):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    secret_file = tmp_path / "f8-secret.env"
+    secret_file.write_text("F8_TOKEN is not a KEY=VALUE map yet\n")
+    helper = tmp_path / "f8-helper.sh"
+    helper.write_text(f"#!/bin/sh\ncat {secret_file}\n")
+    helper.chmod(0o755)
+    return home, helper
+
+
+def _command_config(helper: Path, extra: str = "") -> str:
+    return (
+        "secrets:\n"
+        "  command:\n"
+        "    enabled: true\n"
+        f"    command: {helper}\n"
+        + extra
+    )
+
+
+def _run_secret_pass(pass_path: str, home: Path) -> None:
+    if pass_path == "apply":
+        env_loader._apply_external_secret_sources(home)
+    else:
+        env_loader.hydrate_profile_secret_sources(home)
+
+
+@pytest.mark.parametrize("pass_path", ["apply", "hydrate"])
+def test_failing_mixed_report_discards_attempted_home(tmp_path, monkeypatch, pass_path):
+    """F8: once a home is in _ATTEMPTED_HOMES, a later report with the warning-only command
+    helper plus a failing source (Bitwarden enabled without its token) must discard the marker,
+    not leave secret_sources_ready() true for a home whose last pass failed."""
+    home, helper = _script_home(tmp_path)
+    (home / "config.yaml").write_text(_command_config(helper))
+    monkeypatch.delenv("BWS_ACCESS_TOKEN", raising=False)
+
+    from agent.secret_sources import registry
+    registry._reset_registry_for_tests()
+
+    _run_secret_pass(pass_path, home)
+    key = hermes_home_key(home)
+    assert key in env_loader._ATTEMPTED_HOMES
+
+    (home / "config.yaml").write_text(_command_config(
+        helper, "  bitwarden:\n    enabled: true\n    project_id: proj\n"))
+    _run_secret_pass(pass_path, home)
+    assert key not in env_loader._ATTEMPTED_HOMES
+    assert key not in env_loader._APPLIED_HOMES
+    assert env_loader.secret_sources_ready(home) is False
+
+
+@pytest.mark.parametrize("pass_path", ["apply", "hydrate"])
+def test_disabled_config_discards_attempted_home(tmp_path, pass_path):
+    """F8: an early return for a disabled source config must discard a stale _ATTEMPTED_HOMES
+    entry, so secret_sources_ready() cannot stay true from the previous pass."""
+    home, helper = _script_home(tmp_path)
+    (home / "config.yaml").write_text(_command_config(helper))
+
+    from agent.secret_sources import registry
+    registry._reset_registry_for_tests()
+
+    _run_secret_pass(pass_path, home)
+    key = hermes_home_key(home)
+    assert key in env_loader._ATTEMPTED_HOMES
+
+    (home / "config.yaml").write_text(
+        "secrets:\n  bitwarden:\n    enabled: false\n    project_id: proj\n"
+    )
+    _run_secret_pass(pass_path, home)
+    assert key not in env_loader._ATTEMPTED_HOMES
+    assert env_loader.secret_sources_ready(home) is False
+
+
+@pytest.mark.parametrize("pass_path", ["apply", "hydrate"])
+def test_removed_secrets_config_discards_attempted_home(tmp_path, pass_path):
+    """F8: an early return for an empty/removed secrets config must discard a stale
+    _ATTEMPTED_HOMES entry; readiness then comes from the absent section, not the old pass."""
+    home, helper = _script_home(tmp_path)
+    (home / "config.yaml").write_text(_command_config(helper))
+
+    from agent.secret_sources import registry
+    registry._reset_registry_for_tests()
+
+    _run_secret_pass(pass_path, home)
+    key = hermes_home_key(home)
+    assert key in env_loader._ATTEMPTED_HOMES
+
+    (home / "config.yaml").write_text("model:\n  provider: openrouter\n")
+    _run_secret_pass(pass_path, home)
+    assert key not in env_loader._ATTEMPTED_HOMES
+    assert env_loader.secret_sources_ready(home) is True

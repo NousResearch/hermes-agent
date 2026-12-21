@@ -47,7 +47,11 @@ function machineUnusable(state: string, restarting: boolean, resumeFailed: boole
   return !restarting && (state === 'closed' || state === 'error' || state === 'connecting' || resumeFailed)
 }
 
-function isWindowMachine(connectionId: null | string, activeConnectionId: null | string, primary: null | string): boolean {
+function isWindowMachine(
+  connectionId: null | string,
+  activeConnectionId: null | string,
+  primary: null | string
+): boolean {
   return !connectionId || connectionId === 'local' || connectionId === (activeConnectionId ?? primary)
 }
 
@@ -148,7 +152,13 @@ export function useChatConnectionStatus({
   // still keeps its draft editable. A restart queues instead.
   const connectionUnusable = machineUnusable(state, restarting, resumeFailed || pending)
   const failure = connectionNotice({
-    connectionLost, connectionName, hasPaintedTranscript, restarting, resumeError, resumeExhausted, t
+    connectionLost,
+    connectionName,
+    hasPaintedTranscript,
+    restarting,
+    resumeError,
+    resumeExhausted,
+    t
   })
   const waiting = !restarting && pending && !resumeFailed && !connectionLost
   const notice = waiting ? t.desktop.chatUpdatesPaused : failure

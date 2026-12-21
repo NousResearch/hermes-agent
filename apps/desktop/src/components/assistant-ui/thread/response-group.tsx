@@ -353,7 +353,13 @@ const NO_FOLDS: readonly StretchWorkFold[] = []
 function useOpenDisclosures(ids: readonly string[]): string {
   const key = ids.join('\n')
   const $open = useMemo(
-    () => computed($toolDisclosureStates, states => key.split('\n').map(id => (states[id] ? '1' : '0')).join('')),
+    () =>
+      computed($toolDisclosureStates, states =>
+        key
+          .split('\n')
+          .map(id => (states[id] ? '1' : '0'))
+          .join('')
+      ),
     [key]
   )
 

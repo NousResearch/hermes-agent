@@ -862,7 +862,7 @@ export interface SharedMetricsDesktopConnectionsParams {
   used_count?: number
   switches?: SharedMetricsDesktopConnectionSwitch[]
 }
-/** Counts read from the saved-connection registry when the day is reported; no label, host, URL or id. */
+/** Saved connection counts and optional layout at report time; no label, host, URL or id. */
 export interface SharedMetricsDesktopConnectionInventory {
   saved_ssh?: number
   saved_remote?: number
@@ -875,6 +875,10 @@ export interface SharedMetricsDesktopConnectionInventory {
   cloud_synced?: number
   cloud_manual?: number
   access_headers?: number
+  sidebar_style?: 'cards' | 'slim' | 'rows' | null
+  portal_density?: 'comfortable' | 'compact' | null
+  session_list_density?: 'compact' | 'comfortable' | 'detailed' | null
+  shell?: 'redesign' | 'classic' | null
 }
 export interface SharedMetricsDesktopConnectionSwitch {
   kind: 'cloud' | 'local' | 'remote' | 'ssh'
@@ -1118,14 +1122,16 @@ export interface SessionControlParams {
   action: string
   args?: SessionControlArgs | null
 }
-/** ``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``. */
+/** Goal edits compare the original title before applying text; subgoal indices are 1-based. */
 export interface SessionControlArgs {
+  expected_title?: string | null
   text?: string | null
   index?: number | null
 }
 export interface SessionControlResult {
   control: SessionControlSnapshot
   dispatch: SessionControlDispatch
+  goal_resume?: string | null
 }
 /** ``_dispatch_envelope`` — the command result's user-visible envelope, every key always present. */
 export interface SessionControlDispatch {
@@ -3108,6 +3114,7 @@ export interface PromptSubmitParams {
   session_id: string
   profile?: string | null
   text?: unknown
+  goal_resume?: string | null
   display_kind?: string | null
   interrupted?: boolean | null
   queued?: boolean | null
@@ -3141,7 +3148,7 @@ export interface PromptSubmitResult {
   admission_id?: string | null
   forwarded?: boolean | null
 }
-export type PromptSubmitStatus = 'streaming' | 'queued' | 'steered' | 'redirected'
+export type PromptSubmitStatus = 'streaming' | 'queued' | 'steered' | 'redirected' | 'cancelled'
 export interface ClipboardPasteParams {
   session_id: string
   profile?: string | null
@@ -3339,7 +3346,38 @@ export interface PendingApproval {
   smart_denied?: boolean | null
   choices?: string[] | null
   tool_name?: string | null
+  runs_on?: string | null
+  boundary?: ApprovalBoundary | null
+  why?: string | null
+  rule_proposal?: RuleProposal | null
   [key: string]: unknown
+}
+/** ``approval/boundary.py::boundary_facts``: where a command runs and how Hermes knows it. */
+export interface ApprovalBoundary {
+  host: 'tool_host' | 'device'
+  availability: 'verified' | 'configured' | 'unavailable' | 'unknown'
+  mounts: ApprovalBoundaryMounts
+  network: ApprovalBoundaryNetwork
+  [key: string]: unknown
+}
+/** What the command's backend can see on disk: ``host``/``device`` (everything there), ``listed`` (``paths``: container-side targets only) or ``unknown``. */
+export interface ApprovalBoundaryMounts {
+  scope: 'host' | 'device' | 'listed' | 'unknown'
+  source: 'verified' | 'configured' | 'unknown'
+  paths?: string[] | null
+  host_access?: boolean | null
+  [key: string]: unknown
+}
+export interface ApprovalBoundaryNetwork {
+  policy: 'unrestricted' | 'on' | 'off' | 'unknown'
+  source: 'verified' | 'configured' | 'unknown'
+  [key: string]: unknown
+}
+/** The narrow rule an ``always`` answer would save (``approval/expired_rules.py::rule_proposal``): this profile's ``command_allowlist`` entries for these detector keys. Present only when saving one is safe, so a client offers "save a rule for next time" on an expired card only then. */
+export interface RuleProposal {
+  kind: 'command_patterns'
+  scope: 'profile'
+  pattern_keys: string[]
 }
 export interface ApprovalReceivedParams {
   session_id: string
@@ -3361,6 +3399,16 @@ export interface ApprovalRespondParams {
 export interface ApprovalRespondResult {
   resolved: number
 }
+export interface ApprovalSaveRuleParams {
+  session_id: string
+  profile?: string | null
+  request_id: string
+}
+export interface ApprovalSaveRuleResult {
+  status: ApprovalSaveRuleStatus
+  pattern_keys?: string[] | null
+}
+export type ApprovalSaveRuleStatus = 'saved' | 'already_covered' | 'already_saved' | 'pending' | 'unknown' | 'not_allowed' | 'profile_gone' | 'not_saved'
 export interface VoiceToggleParams {
   action?: VoiceToggleAction
   profile?: string | null
@@ -4292,6 +4340,7 @@ export interface CommandDispatchResult {
   target?: string | null
   message?: string | null
   notice?: string | null
+  goal_resume?: string | null
   display?: string | null
   name?: string | null
   status?: string | null
@@ -4313,6 +4362,7 @@ export interface SlashExecResult {
   target?: string | null
   message?: string | null
   notice?: string | null
+  goal_resume?: string | null
   display?: string | null
   name?: string | null
   status?: string | null
@@ -5719,6 +5769,8 @@ export interface CanonicalPendingPrompt {
   deadline_at?: number | null
   remaining_s?: number | null
   restored?: boolean | null
+  why?: string | null
+  effect?: Record<string, unknown> | null
 }
 export interface CanonicalSnapshotInfo {
   provider?: string | null
@@ -5904,8 +5956,10 @@ export interface CanonicalSubmitParams {
   reply_to?: Record<string, unknown> | null
   turn_author?: CanonicalTurnAuthor | null
   api_text?: string | null
+  goal_resume?: string | null
   model_override?: CanonicalModelOverride | null
   clarify_batch?: boolean
+  observe_computer?: boolean
 }
 export interface CanonicalTurnAuthor {
   id?: string | null
@@ -6246,10 +6300,24 @@ export interface ApprovalRequestParams {
   host?: string | null
   label?: string | null
   risk?: string | null
+  runs_on?: string | null
+  boundary?: ApprovalBoundary | null
+  why?: string | null
+  rule_proposal?: RuleProposal | null
+  effect?: ApprovalEffect | null
   [key: string]: unknown
 }
 export type ApprovalKind = 'command' | 'access' | 'network'
 export type ApprovalAccessLevel = 'read' | 'read_write'
+/** What a connector call will do, read from its own arguments (``tools/connectors/effects.py``): who receives it, the signed-in account that acts (null until a call on that connector has reported one), whether it can be undone (null when unknown), and what the card did not read. */
+export interface ApprovalEffect {
+  action: ApprovalEffectAction
+  recipients?: string[]
+  account?: string | null
+  reversible?: boolean | null
+  unreadable?: string[]
+}
+export type ApprovalEffectAction = 'send' | 'draft' | 'delete'
 /** ``reason``: why the user denied an ``access`` or ``network`` card; command approvals ignore it. */
 export interface ApprovalResult {
   choice: ApprovalChoice
@@ -6498,6 +6566,7 @@ export interface GatewayReadyPayload {
   heartbeat?: boolean | null
   session_authority?: boolean | null
   reply_surface?: boolean | null
+  observe_computer?: boolean | null
   skin_etag?: string
   skin_profile?: string | null
   profile_skins?: Record<string, SkinPayload> | null
@@ -7003,6 +7072,8 @@ export interface RpcMethods {
   'approval.received': { params: ApprovalReceivedParams; result: ApprovalReceivedResult }
   /** Deliver the user's decision on a dangerous command (falls back to durable identity on a stale sid). */
   'approval.respond': { params: ApprovalRespondParams; result: ApprovalRespondResult }
+  /** Save an expired approval's proposed rule for next time; never runs the expired action. */
+  'approval.save_rule': { params: ApprovalSaveRuleParams; result: ApprovalSaveRuleResult }
   /** Enable/disable auto top-up with its threshold and reload amount (billing:manage). */
   'billing.auto_reload': { params: BillingAutoReloadParams; result: BillingMutationResult }
   /** Start a one-off top-up charge (billing:manage, idempotent). */
@@ -7546,6 +7617,7 @@ export const RPC_METHODS = [
   'approval.pending',
   'approval.received',
   'approval.respond',
+  'approval.save_rule',
   'billing.auto_reload',
   'billing.charge',
   'billing.charge_status',

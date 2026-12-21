@@ -766,13 +766,14 @@ class CLIModalMixin:
     @staticmethod
     def _connection_opening_phase(target) -> str:
         """The phase a target opens in. A pending install or enable waits for the user's Connect
-        even with no fields to fill; a pending authorize is the backend still minting the link."""
+        even with no fields to fill; a pending OAuth authorize is the backend still minting the link,
+        while one that replaces saved credentials asks for them."""
         target_state = target.get("state")
         if target_state == "initiated" and target.get("connect_url"):
             return "url"
         if target_state == "failed":
             return "failed"
-        if target_state == "pending" and target.get("action") != "authorize":
+        if target_state == "pending" and (target.get("action") != "authorize" or target.get("required_env")):
             return "form"
         return "waiting"
 
@@ -1214,8 +1215,11 @@ class CLIModalMixin:
     def _approval_callback(self, command: str, description: str,
                            *, allow_permanent: bool = True,
                            allow_session: bool = True,
-                           smart_denied: bool = False) -> str:
+                           smart_denied: bool = False, why: str | None = None) -> str:
         """Dangerous-command approval through the prompt_toolkit UI (agent thread).
+
+        ``why`` (which policy asked, what saved choices already cover) is shown under the
+        description, the panel's truncatable tail, so it never pushes the command or choices off.
 
         Choices: once / session / always / deny (see ``_approval_choices``), plus 'view' for long
         commands. ``_approval_lock`` serializes concurrent requests (parallel delegation subtasks)
@@ -1228,7 +1232,7 @@ class CLIModalMixin:
             response_queue = queue.Queue()
             self._approval_state = {
                 "command": command,
-                "description": description,
+                "description": f"{description}\n{why}" if why else description,
                 "choices": self._approval_choices(
                     command,
                     allow_permanent=allow_permanent,

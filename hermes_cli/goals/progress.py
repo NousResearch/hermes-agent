@@ -10,6 +10,12 @@ if TYPE_CHECKING:
     from .manager import GoalState
 
 
+def objective_changed_only(previous: dict, current: dict) -> bool:
+    """Only a rewording (including edit then revert) can inherit the old turn's progress."""
+    edited = dict(previous, goal=current["goal"], edited_round_key=current["edited_round_key"])
+    return current["status"] == "active" and edited != previous and edited == current
+
+
 PROGRESS_RULES = """
 For this evaluation, 'response' means the accumulated evidence plus the latest report.
 Keep earlier results unless contradicted; new failures reopen them. Do not require a recap.

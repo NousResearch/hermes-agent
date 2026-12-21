@@ -6,7 +6,8 @@ from typing import Any, Optional
 
 from persistence.sqlite.conversation._store.compaction_display import legacy_copy_filter
 from persistence.sqlite.conversation._store.messages_sql import _DISPLAY_ACTIVE_CLAUSE
-from persistence.sqlite.conversation._store.sql_common import _placeholders
+from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
+from persistence.sqlite.conversation._store.uid_projection import is_occurrence, resolve_uid_rows, uid_admit_sql
 from persistence.sqlite.conversation._store.tool_preview import build_tool_preview_select
 
 
@@ -41,15 +42,22 @@ def legacy_display_page_with_cursor(
             ).fetchone() is not None
             index_hint = "INDEXED BY idx_messages_session_id" if has_session_index else "NOT INDEXED"
             copies = legacy_copy_filter(conn) if active_clause == _DISPLAY_ACTIVE_CLAUSE else ""
+            # A pre-slot DB can still have durable uids. Apply admission before slicing,
+            # then fetch the chosen live bodies only for this page.
+            extra = ""
+            if copies:
+                extra = "message_uid, compacted, _compressed_summary, "
+                copies += uid_admit_sql(conn, "messages", indexed=False)
             rows = conn.execute(
                 "SELECT id, role, content, timestamp, tool_call_id, tool_calls, tool_name, active, api_content, "
-                f"display_kind, display_metadata FROM messages {index_hint} "
+                f"{extra}display_kind, display_metadata FROM messages {index_hint} "
                 f"WHERE session_id = ?{active_clause}{copies} ORDER BY id ASC",
                 (session_id,))
             for row in rows:
                 if _is_model_only_row(holder, row):
                     continue
-                identity = _display_identity(_display_dedupe_key(holder, row))
+                identity = _display_identity(("slot", row["id"]) if extra and (not row["message_uid"] or is_occurrence(row))
+                                             else _display_dedupe_key(holder, row))
                 first_seen.setdefault(identity, int(row["id"]))
                 current = representatives.get(identity)
                 candidate = (row["active"], int(row["id"]))
@@ -78,22 +86,24 @@ def legacy_display_page_with_cursor(
                 has_more = limit is not None and (offset + limit) < len(ordered)
 
             selected_ids = [rep_id for _fid, rep_id in page_entries]
-            selected = {}
             if tool_preview_chars is not None:
                 cols_sql, preview_params = build_tool_preview_select(
                     conn, "messages", limit=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
             else:
                 cols_sql, preview_params = "*", []
-            for start_idx in range(0, len(selected_ids), 900):
-                chunk = selected_ids[start_idx:start_idx + 900]
-                selected.update({row["id"]: row for row in conn.execute(
+
+            def fetch(ids):
+                return {row["id"]: row for chunk in _id_chunks(ids) for row in conn.execute(
                     f"SELECT {cols_sql} FROM messages WHERE session_id = ?{active_clause} "
                     f"AND id IN ({_placeholders(chunk)})",
-                    [*preview_params, session_id, *chunk])})
+                    [*preview_params, session_id, *chunk])}
+
+            selected = fetch(selected_ids)
             result_rows = [selected[row_id] for row_id in selected_ids if row_id in selected]
+            if extra:
+                result_rows = resolve_uid_rows(conn, session_id, result_rows, fetch, indexed=False)
             cursor_key = (page_entries[0][0], page_entries[0][0]) if (latest and has_more and page_entries) else None
             return result_rows, has_more, cursor_key
         finally:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
-

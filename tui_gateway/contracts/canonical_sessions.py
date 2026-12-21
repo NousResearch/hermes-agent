@@ -145,6 +145,11 @@ class CanonicalPendingPrompt(Result):
     # A clarify question an earlier owner asked before a restart: answering it queues the answer as the
     # person's next input. Absent from an owner that predates it.
     restored: bool | None = None
+    # Approvals: which policy asked and what the chat's and profile's saved choices already cover.
+    why: str | None = None
+    # A connector approval's effect summary (tools/connectors/effects.py::redact_effect), so a resumed
+    # viewer redraws the same card. Absent for every other prompt and from an owner that predates it.
+    effect: dict[str, JsonValue] | None = None
 
 
 class CanonicalSnapshotInfo(SessionInventoryFields):
@@ -310,10 +315,13 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     # (voice prefix, model-switch / skills-reload notes) and a one-turn ``/model --once`` override.
     turn_author: CanonicalTurnAuthor | None = None
     api_text: str | None = None
+    goal_resume: str | None = None
     model_override: CanonicalModelOverride | None = None
     # The submitter answers the clarify tool's whole batch in one ``clarify`` server request (main's
     # batch panel); without it the turn's viewers get one ``clarify.request`` card per question.
     clarify_batch: bool = False
+    # Interactive CLI with explicitly selected computer_use only; never a grant of input permission.
+    observe_computer: bool = False
 
 
 class CanonicalVoiceStopped(Result):

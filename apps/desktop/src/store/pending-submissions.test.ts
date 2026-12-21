@@ -6,6 +6,7 @@ import { handleSessionInfoEvent } from '@/app/session/hooks/use-message-stream/g
 import type { GatewayEventContext } from '@/app/session/hooks/use-message-stream/gateway-event/types'
 import { applyRuntimeInfo } from '@/app/session/hooks/use-session-actions/utils'
 import { isSteerableEntry } from '@/store/composer-queue'
+import { pageStorage } from '@/test/page-storage'
 import type { SessionInfo } from '@/types/hermes'
 
 import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts, migrateQueuedPrompts } from './composer-queue'
@@ -316,4 +317,35 @@ it('tracking a submission reads its own record without enumerating other session
     old: { text: 'legacy', displayText: '/old', status: 'unknown' }
   })
   expect(readPendingSubmissions('late-root').next).toMatchObject({ status: 'queued' })
+})
+
+it('projects the owner queue even when its receipt cannot be persisted', () => {
+  const write = vi.spyOn(pageStorage(), 'setItem').mockImplementation(() => {
+    throw new DOMException('Storage full', 'QuotaExceededError')
+  })
+
+  const listed = [{ admission_id: 'served', status: 'queued', user: 'hello' }]
+  const snapshot = (sequence: number) => ({ epoch: 'quota', sequence })
+
+  try {
+    trackPendingSubmission('quota-tip', { id: 'served', text: 'hello', displayText: '/cmd' })
+    reconcilePendingSubmissions('quota-tip', listed, snapshot(10))
+    $sessions.set([{ id: 'quota-tip', _lineage_root_id: 'quota-chat' } as SessionInfo])
+    migrateQueuedPrompts('quota-tip', 'quota-chat')
+    reconcilePendingSubmissions('quota-tip', [], snapshot(9))
+    expect(getQueuedPrompts('quota-chat')).toMatchObject([{ id: 'served', displayText: '/cmd', serverStatus: 'queued' }])
+
+    reconcilePendingSubmissions('quota-chat', [], snapshot(11))
+    reconcilePendingSubmissions('quota-chat', listed, snapshot(10))
+    expect(getQueuedPrompts('quota-chat')).toEqual([])
+
+    write.mockRestore()
+    reconcilePendingSubmissions('quota-tip', listed, snapshot(10))
+  } finally {
+    write.mockRestore()
+    $sessions.set([])
+  }
+
+  const key = 'hermes.desktop.pendingSubmissions.v2:' + JSON.stringify(['quota-chat', 'served'])
+  expect(JSON.parse(window.localStorage.getItem(key) ?? '{}').status).toBe('retired')
 })

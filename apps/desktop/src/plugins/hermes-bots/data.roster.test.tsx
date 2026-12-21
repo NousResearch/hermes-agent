@@ -37,6 +37,7 @@ import {
   ROSTER_KEY,
   useRoster
 } from './data'
+import { readPolledChat } from './remote-roster'
 import type { RosterRow } from './types'
 
 const { hostMock } = vi.hoisted(() => ({
@@ -65,8 +66,6 @@ vi.mock('@hermes/plugin-sdk', async () => {
     useValue: (store: { get: () => unknown }) => store.get()
   }
 })
-
-vi.mock('./shared', () => ({ getPluginCtx: () => null, ID: 'hermes-bots' }))
 
 interface UnionAgent {
   connectionId: string
@@ -157,6 +156,38 @@ describe('no union roster', () => {
 })
 
 describe('the active source annotates; other sources append', () => {
+  it.each([
+    ['working', 'working'], ['waiting', 'needs-input'], ['idle', undefined]
+  ])('tracks the logical Bot Chat owner after reset: %s', async (status, expected) => {
+    const canonical_session = { id: 'root', resolved_id: 'successor', message_count: 2 }
+    hostMock.requestProfile.mockImplementation(async (_route, method) => method === 'profiles.list'
+      ? { profiles: [{ name: 'lab', canonical_session }] }
+      : { sessions: [{ session_key: 'root', status }] })
+    const rows = await mergedRoster(
+      { profiles: [{ name: 'local' }] },
+      {
+        agents: [{ connectionId: 'peer', connectionKind: 'remote', profile: 'lab', handle: 'lab' }],
+        sources: [{ connectionId: 'peer', kind: 'remote', reachable: true }]
+      }
+    )
+    const row = rows.find(bot => bot.name === 'lab')
+    expect(row?.canonical_session).toEqual(canonical_session)
+    expect(row?.remoteTurn).toBe(expected)
+  })
+
+  it.each([['working', 'working'], ['waiting', 'needs-input']])(
+    'does not reconcile an idle root while its successor is %s', async (status, expected) => {
+      const route = { connectionId: 'peer', mode: 'remote' as const, profile: 'lab', targetProfile: 'lab' }
+      const chat = { id: 'root', resolved_id: 'successor', message_count: 2 }
+      hostMock.requestProfile.mockResolvedValueOnce({ sessions: [
+        { session_key: 'root', status: 'idle' }, { session_key: 'successor', status }
+      ] })
+      const result = await readPolledChat({ name: 'lab', route }, route, chat, true)
+      expect(result).toEqual({ canonical_session: chat, remoteTurn: expected })
+      expect(hostMock.requestProfile).toHaveBeenCalledTimes(1)
+    }
+  )
+
   it('reads one roster per ready gateway and matches Bot Chats by owner and backend profile', async () => {
     const peer = { connectionId: 'studio', connectionKind: 'ssh', profile: 'research', handle: 'studio-research' }
     const canonical = { id: 'root', resolved_id: 'tip', last_active: 10 }

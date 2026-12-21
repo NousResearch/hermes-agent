@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -30,9 +30,18 @@ vi.mock('@/store/goals', async importOriginal => {
   }
 })
 
+import { useRouteResume } from '@/app/session/hooks/use-route-resume'
 import { I18nProvider } from '@/i18n'
 import { clearQueuedPrompts, getQueuedPrompts } from '@/store/composer-queue'
 import { $goalsBySession } from '@/store/goals'
+import { setLiveWorkRosterRoutes } from '@/store/live-work-roster'
+import {
+  $sessionResumeRequest,
+  forgetSessionOwnerHintsForSession,
+  requestSessionResume,
+  setSelectedStoredSessionId,
+  setSessions
+} from '@/store/session'
 import {
   $sessionControlBySession,
   type SessionControlEntry,
@@ -41,6 +50,7 @@ import {
   type SessionControlLoop,
   type SessionControlSnapshot
 } from '@/store/session-control'
+import { $resumeVisit } from '@/store/session-resume-visit'
 import { $sessionStates } from '@/store/session-states'
 import { $todosBySession } from '@/store/todos'
 
@@ -136,6 +146,13 @@ function renderStack(sessionId: null | string = SID, props: Record<string, unkno
   )
 }
 
+function expectGoalActionsDisabled(disabled: boolean) {
+  const buttons = within(screen.getByRole('group', { name: /goal actions/i })).getAllByRole<HTMLButtonElement>('button')
+  for (const button of buttons) {
+    expect(button.disabled, button.getAttribute('aria-label') ?? '').toBe(disabled)
+  }
+}
+
 describe('ComposerStatusStack session-control UI', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -152,7 +169,277 @@ describe('ComposerStatusStack session-control UI', () => {
     $sessionControlBySession.set({})
     $todosBySession.set({})
     $sessionStates.set({})
+    setSelectedStoredSessionId(null)
+    setSessions([])
+    setLiveWorkRosterRoutes({})
     clearQueuedPrompts('stored-1')
+  })
+
+  it('shows only incoming progress, read-only until binding, then accepts an empty live snapshot', async () => {
+    const owner = { connectionId: 'work', profile: 'dev' }
+    $sessionStates.set({
+      old: { storedSessionId: 'other', owner } as never,
+      [SID]: { storedSessionId: 'incoming', owner } as never
+    })
+    $sessionControlBySession.set({
+      old: mockEntry({ error: 'Outgoing error' }),
+      [SID]: mockEntry({
+        snapshot: sampleSnapshot({ goal: sampleGoal({ title: 'Incoming goal' }), loop: sampleLoop() })
+      })
+    })
+    $goalsBySession.set({ [SID]: { status: 'active', title: 'Obsolete legacy goal', updatedAt: 1 } })
+    $todosBySession.set({
+      [SID]: [
+        { content: 'Checked', id: 'a', status: 'completed' },
+        { content: 'Still to check', id: 'b', status: 'pending' }
+      ]
+    })
+    const stack = (id: string | null) => (
+      <MemoryRouter initialEntries={['/incoming?connection=work&profile=dev']}>
+        <ComposerStatusStack queue={null} sessionId={id} />
+      </MemoryRouter>
+    )
+    const view = render(stack('old'))
+    expect(screen.queryByText(/Outgoing error/)).toBeNull()
+    expect(mockRefreshSessionControl).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: /Tasks 1\/2/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Goal active/ }))
+    expect(screen.getByText('Incoming goal')).toBeTruthy()
+    expect(screen.queryByText('Obsolete legacy goal')).toBeNull()
+    expect(screen.queryByRole('button', { name: /loop actions/i })).toBeNull()
+    expectGoalActionsDisabled(true)
+    fireEvent.contextMenu(screen.getByRole('button', { name: /Goal active/ }))
+    const previewMenuItems = await screen.findAllByRole('menuitem')
+    expect(previewMenuItems.length).toBeGreaterThan(0)
+    for (const item of previewMenuItems) {
+      expect(item.getAttribute('aria-disabled'), item.textContent ?? '').toBe('true')
+    }
+    fireEvent.keyDown(previewMenuItems[0], { key: 'Escape' })
+
+    act(() => setSelectedStoredSessionId('incoming'))
+    view.rerender(stack(SID))
+    expect(mockRefreshSessionControl).toHaveBeenCalledWith(SID)
+    expect(screen.getByText('Incoming goal')).toBeTruthy()
+    expectGoalActionsDisabled(false)
+    fireEvent.contextMenu(screen.getByRole('button', { name: /Goal active/ }))
+    const liveMenuItems = await screen.findAllByRole('menuitem')
+    expect(liveMenuItems.length).toBeGreaterThan(0)
+    for (const item of liveMenuItems) {
+      expect(item.getAttribute('aria-disabled'), item.textContent ?? '').not.toBe('true')
+    }
+    fireEvent.keyDown(liveMenuItems[0], { key: 'Escape' })
+    act(() => {
+      $sessionControlBySession.set({ [SID]: mockEntry({ snapshot: sampleSnapshot({ goal: null }) }) })
+      $todosBySession.set({})
+    })
+    expect(screen.queryByRole('button', { name: /Goal active|Tasks/ })).toBeNull()
+  })
+
+  it('honors the pop-out owner over a cached twin and a conflicting hash', () => {
+    const previous = window.location.href
+    const state = { storedSessionId: 'incoming', owner: { connectionId: 'work', profile: 'dev' } }
+    try {
+      window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=dev')
+      setSessions([{ id: 'incoming', connection_id: 'work', profile: 'dev' } as never])
+      $sessionStates.set({ [SID]: state as never })
+      $sessionControlBySession.set({ [SID]: mockEntry() })
+      const view = render(
+        <MemoryRouter initialEntries={['/incoming']}>
+          <ComposerStatusStack queue={null} sessionId={null} />
+        </MemoryRouter>
+      )
+      expect(screen.queryByRole('button', { name: /Goal active/ })).toBeNull()
+      expect(mockRefreshSessionControl).not.toHaveBeenCalled()
+      view.unmount()
+
+      setSelectedStoredSessionId('incoming')
+      $sessionStates.set({ mini: { ...state, owner: { connectionId: 'mini', profile: 'dev' } } as never })
+      $sessionControlBySession.set({ mini: mockEntry() })
+      render(
+        <MemoryRouter initialEntries={['/incoming?connection=work&profile=dev']}>
+          <ComposerStatusStack queue={null} sessionId="mini" />
+        </MemoryRouter>
+      )
+      expect(mockRefreshSessionControl).toHaveBeenCalledWith('mini')
+      expect(screen.getByRole('button', { name: /Goal active/ })).toBeTruthy()
+    } finally {
+      window.history.replaceState(null, '', previous)
+    }
+  })
+
+  it('shows the explicitly selected pop-out profile only for that visit', () => {
+    const previous = window.location.href
+    const owner = { connectionId: 'mini', profile: 'research' }
+    const resumeSession = vi.fn(async () => undefined)
+    const search = '?connection=mini&profile=research'
+    function Chat({ cached, offline, route, runtime }: {
+      cached?: string
+      offline?: boolean
+      route: string
+      runtime: null | string
+    }) {
+      const settings = route === 'settings'
+      const selected = settings ? 'incoming' : route
+      useRouteResume({
+        activeSessionId: runtime,
+        activeSessionIdRef: { current: runtime },
+        creatingSessionRef: { current: false },
+        currentView: settings ? 'settings' : 'chat',
+        freshDraftReady: false,
+        gatewayState: offline ? 'closed' : 'open',
+        locationPathname: `/${route}`,
+        locationSearch: settings ? '' : search,
+        resumeExhaustedSessionId: null,
+        resumeFailedSessionId: null,
+        resumeSession,
+        routedSessionId: settings ? null : route,
+        runtimeIdByStoredSessionIdRef: { current: new Map([[cached ?? selected, route === 'other' ? 'other-rt' : SID]]) },
+        selectedStoredSessionId: selected,
+        selectedStoredSessionIdRef: { current: selected },
+        sessionResumeRequest: $sessionResumeRequest.get(),
+        startFreshSessionDraft: vi.fn()
+      })
+
+      return settings ? null : (
+        <MemoryRouter initialEntries={[`/${route}${search}`]} key={route}>
+          <ComposerStatusStack queue={null} sessionId={runtime} />
+        </MemoryRouter>
+      )
+    }
+
+    try {
+      window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=dev')
+      $sessionStates.set({ [SID]: { storedSessionId: 'incoming', owner } as never })
+      $sessionControlBySession.set({ [SID]: mockEntry() })
+      requestSessionResume('incoming', owner)
+      const view = render(<Chat route="incoming" runtime={null} />)
+      expect(resumeSession).toHaveBeenCalledWith('incoming', true, owner)
+      expect(screen.getByRole('button', { name: /Goal active/ })).toBeTruthy()
+      expect(mockRefreshSessionControl).not.toHaveBeenCalled()
+      act(() => {
+        setSelectedStoredSessionId('incoming')
+        $todosBySession.set({ [SID]: [{ id: 'contrast', content: 'Check contrast', status: 'in_progress' }] })
+      })
+      view.rerender(<Chat route="incoming" runtime={SID} />)
+      expect(mockRefreshSessionControl).toHaveBeenCalledWith(SID)
+      expect(screen.getByRole('button', { name: /Tasks 0\/1/ })).toBeTruthy()
+
+      // The picker queues a resume even when it just fronts an existing tile.
+      act(() => requestSessionResume('other-tile'))
+      view.rerender(<Chat route="incoming" runtime={SID} />)
+      expect(screen.getByRole('button', { name: /Goal active/ })).toBeTruthy()
+      expect(screen.getByRole('button', { name: /Tasks 0\/1/ })).toBeTruthy()
+      view.rerender(<Chat route="settings" runtime={SID} />)
+      view.rerender(<Chat route="incoming" runtime={SID} />)
+      expect(resumeSession).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('button', { name: /Goal active/ })).toBeTruthy()
+      expect(mockRefreshSessionControl).toHaveBeenCalledTimes(2)
+      act(() => {
+        // Another tile holds focus during compression: route and selection stay on A before the sidebar row arrives.
+        $sessionStates.set({ [SID]: { storedSessionId: 'tip', owner } as never })
+      })
+      view.rerender(<Chat cached="tip" route="incoming" runtime={SID} />)
+      expect(resumeSession).toHaveBeenCalledTimes(1)
+      expect(mockRefreshSessionControl).toHaveBeenCalledTimes(2)
+      expect(screen.getByRole('button', { name: /Goal active/ })).toBeTruthy()
+      expect(screen.getByRole('button', { name: /Tasks 0\/1/ })).toBeTruthy()
+      expectGoalActionsDisabled(false)
+      act(() => {
+        $sessionStates.set({
+          [SID]: { storedSessionId: 'tip', owner: { ...owner, profile: 'dev' } } as never,
+          'other-rt': { storedSessionId: 'tip', owner } as never
+        })
+        $sessionControlBySession.set({ [SID]: mockEntry(), 'other-rt': mockEntry() })
+      })
+      expect(screen.queryByRole('button', { name: /Goal active|Tasks/ })).toBeNull()
+      view.rerender(<Chat cached="tip" route="incoming" runtime="other-rt" />)
+      expect(screen.queryByRole('button', { name: /Goal active|Tasks/ })).toBeNull()
+      act(() => {
+        // Once the main pane follows compression, URL and selection advance before the new sidebar row arrives.
+        $sessionStates.set({ [SID]: { storedSessionId: 'tip', owner } as never })
+        $sessionControlBySession.set({ [SID]: mockEntry() })
+        setSelectedStoredSessionId('tip')
+      })
+      view.rerender(<Chat route="tip" runtime={SID} />)
+      expect(resumeSession).toHaveBeenCalledTimes(1)
+      fireEvent.click(screen.getByRole('button', { name: /Goal active/ }))
+      expectGoalActionsDisabled(false)
+      // Lose the runtime before any sidebar row links the successor to its root.
+      view.rerender(<Chat offline route="tip" runtime={null} />)
+      view.rerender(<Chat route="tip" runtime={null} />)
+      expect(resumeSession).toHaveBeenLastCalledWith('tip', true, owner)
+      view.rerender(<Chat route="tip" runtime={SID} />)
+      act(() => setSessions([{ id: 'tip', _lineage_root_id: 'incoming' } as never]))
+      expectGoalActionsDisabled(false)
+      // A warm selection can skip dispatch. It must still end the old visit.
+      act(() => {
+        $sessionStates.set({ 'other-rt': { storedSessionId: 'other', owner } as never })
+        setSelectedStoredSessionId('other')
+      })
+      view.rerender(<Chat route="other" runtime="other-rt" />)
+      view.rerender(<Chat offline route="other" runtime={null} />)
+      view.rerender(<Chat route="other" runtime={null} />)
+      expect(resumeSession).toHaveBeenLastCalledWith('other', true, { connectionId: 'mini', profile: 'dev' })
+      act(() => {
+        $sessionStates.set({ [SID]: { storedSessionId: 'tip', owner } as never })
+        setSelectedStoredSessionId('tip')
+      })
+      view.rerender(<Chat route="tip" runtime={SID} />)
+      view.rerender(<Chat offline route="tip" runtime={null} />)
+      view.rerender(<Chat route="tip" runtime={null} />)
+      expect(resumeSession).toHaveBeenLastCalledWith('tip', true, { connectionId: 'mini', profile: 'dev' })
+      view.rerender(<Chat route="incoming" runtime={null} />)
+      expect(resumeSession).toHaveBeenLastCalledWith('incoming', true, { connectionId: 'mini', profile: 'dev' })
+      expect(screen.queryByRole('button', { name: /Goal active/ })).toBeNull()
+    } finally {
+      cleanup()
+      $resumeVisit.set({ expiredSequence: 0 })
+      $sessionResumeRequest.set(null)
+      forgetSessionOwnerHintsForSession('incoming')
+      window.history.replaceState(null, '', previous)
+    }
+  })
+
+  it('keeps goal controls live when selection and runtime advance past the root URL', () => {
+    setSessions([{ id: 'tip', _lineage_root_id: 'root-id' } as never])
+    setSelectedStoredSessionId('tip')
+    $sessionStates.set({ [SID]: { storedSessionId: 'tip' } as never })
+    $sessionControlBySession.set({ [SID]: mockEntry() })
+    render(
+      <MemoryRouter initialEntries={['/root-id']}>
+        <ComposerStatusStack queue={null} sessionId={SID} />
+      </MemoryRouter>
+    )
+    expect(mockRefreshSessionControl).toHaveBeenCalledWith(SID)
+    fireEvent.click(screen.getByRole('button', { name: /Goal active/ }))
+    expectGoalActionsDisabled(false)
+  })
+
+  it('withholds settled progress and never borrows a twin’s cached rows', () => {
+    const state = { storedSessionId: 'incoming', owner: { connectionId: 'work', profile: 'dev' } }
+    $sessionStates.set({ [SID]: state as never })
+    $goalsBySession.set({ [SID]: { status: 'waiting', title: 'Waiting for input', updatedAt: 1 } })
+    $todosBySession.set({ [SID]: [{ content: 'Finished', id: 'a', status: 'completed' }] })
+    const stack = (connection: string, id: null | string = null) => (
+      <MemoryRouter initialEntries={[`/incoming?connection=${connection}&profile=dev`]} key={connection}>
+        <ComposerStatusStack queue={null} sessionId={id} />
+      </MemoryRouter>
+    )
+    const view = render(stack('elsewhere'))
+    expect(screen.queryByRole('button', { name: /Goal|Tasks/ })).toBeNull()
+    act(() => setSelectedStoredSessionId('incoming'))
+    view.rerender(stack('elsewhere', SID))
+    expect(screen.queryByRole('button', { name: /Goal|Tasks/ })).toBeNull()
+    expect(mockRefreshSessionControl).not.toHaveBeenCalled()
+    view.rerender(stack('work'))
+    expect(screen.getByRole('button', { name: /Goal waiting/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Tasks/ })).toBeNull()
+    act(() => $sessionStates.set({ [SID]: { ...state, owner: { ...state.owner, profile: 'other' } } as never }))
+    expect(screen.queryByRole('button', { name: /Goal/ })).toBeNull()
+    act(() => $sessionStates.set({ [SID]: state as never }))
+    expect(screen.getByRole('button', { name: /Goal waiting/ })).toBeTruthy()
+    act(() => setLiveWorkRosterRoutes({ work: ['incoming'], elsewhere: ['incoming'] }))
+    expect(screen.queryByRole('button', { name: /Goal/ })).toBeNull()
   })
 
   // 1. initial structured hydration on mount; old-gateway/legacy goal remains until supported
@@ -304,11 +591,7 @@ describe('ComposerStatusStack session-control UI', () => {
 
     renderStack()
 
-    const menuTrigger = screen.getByRole('button', { name: /goal actions/i })
-    fireEvent.click(menuTrigger)
-
-    const pauseItem = await screen.findByRole('menuitem', { name: /pause goal/i })
-    fireEvent.click(pauseItem)
+    fireEvent.click(screen.getByRole('button', { name: /pause goal/i }))
 
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('Gateway rejected mutation')
@@ -336,11 +619,7 @@ describe('ComposerStatusStack session-control UI', () => {
 
     renderStack(SID, { onSubmit })
 
-    const menuTrigger = screen.getByRole('button', { name: /goal actions/i })
-    fireEvent.click(menuTrigger)
-
-    const resumeItem = await screen.findByRole('menuitem', { name: /resume goal/i })
-    fireEvent.click(resumeItem)
+    fireEvent.click(screen.getByRole('button', { name: /resume goal/i }))
 
     await waitFor(() => {
       expect(onSubmit).toHaveBeenCalledWith('Continue toward goal: verify tests', {
@@ -348,6 +627,48 @@ describe('ComposerStatusStack session-control UI', () => {
         sessionId: SID
       })
     })
+  })
+
+  it.each(['active', 'paused'] as const)(
+    'edits the full %s goal without replacing a concurrent change',
+    async status => {
+      const title = 'Ship the release\n  Check each platform'
+      const show = (value: string) =>
+        $sessionControlBySession.set({
+          [SID]: mockEntry({ snapshot: sampleSnapshot({ goal: sampleGoal({ status, title: value }) }) })
+        })
+      show(title)
+      renderStack()
+      fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+      const editor = screen.getByRole<HTMLTextAreaElement>('textbox')
+      expect(editor.value).toBe(title)
+      fireEvent.change(editor, { target: { value: '  ' } })
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true)
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+      const text = 'Review the release\nThen publish'
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: text } })
+      act(() => show('Changed elsewhere'))
+      mockRunSessionControlAction.mockRejectedValueOnce(new Error('Goal changed'))
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, 'goal.edit', { expected_title: title, text })
+      expect(await screen.findByText(/Goal changed/i, { selector: '[role="alert"]' })).toBeTruthy()
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe(text)
+    }
+  )
+
+  it('offers copy on expansion and asks before stopping a live goal', async () => {
+    $sessionControlBySession.set({ [SID]: mockEntry() })
+    renderStack()
+    fireEvent.click(screen.getByRole('button', { name: /goal active/i }))
+    expect(screen.getByRole('button', { name: 'Copy goal' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Stop goal' }))
+    expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+    mockRunSessionControlAction.mockResolvedValueOnce({ type: 'exec' })
+    fireEvent.click(screen.getByRole('button', { name: 'Clear goal' }))
+    await waitFor(() => expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, 'goal.clear', undefined))
   })
 
   it('offers a goal that ran out of turns another round from the card, not only a generic resume', async () => {
@@ -364,7 +685,12 @@ describe('ComposerStatusStack session-control UI', () => {
     $sessionControlBySession.set({
       [SID]: mockEntry({
         snapshot: sampleSnapshot({
-          goal: sampleGoal({ max_turns: 50, paused_reason: 'turn budget exhausted (50/50)', status: 'paused', turns_used: 50 })
+          goal: sampleGoal({
+            max_turns: 50,
+            paused_reason: 'turn budget exhausted (50/50)',
+            status: 'paused',
+            turns_used: 50
+          })
         })
       })
     })
@@ -378,7 +704,7 @@ describe('ComposerStatusStack session-control UI', () => {
       expect(onSubmit).toHaveBeenCalledWith('Continue toward goal: ship it', { displayKind: 'hidden', sessionId: SID })
     })
 
-    fireEvent.click(screen.getByRole('button', { name: /goal actions/i }))
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Continue for 50 more turns' }))
     expect(await screen.findByRole('menuitem', { name: 'Continue for 50 more turns' })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: /resume goal/i })).toBeNull()
   })
@@ -403,11 +729,7 @@ describe('ComposerStatusStack session-control UI', () => {
 
     renderStack(SID, { onSubmit })
 
-    const menuTrigger = screen.getByRole('button', { name: /goal actions/i })
-    fireEvent.click(menuTrigger)
-
-    const resumeItem = await screen.findByRole('menuitem', { name: /resume goal/i })
-    fireEvent.click(resumeItem)
+    fireEvent.click(screen.getByRole('button', { name: /resume goal/i }))
 
     await waitFor(() => {
       const alert = screen.getByRole('alert')
@@ -417,10 +739,12 @@ describe('ComposerStatusStack session-control UI', () => {
 
   it('queues the resume continuation instead of failing when the target session is busy', async () => {
     const onSubmit = vi.fn().mockResolvedValue(false)
+    setSelectedStoredSessionId('stored-1')
     $sessionStates.set({ [SID]: { busy: true, storedSessionId: 'stored-1' } as never })
 
     mockRunSessionControlAction.mockResolvedValue({
       display: '/goal resume',
+      goalResume: 'resume-token',
       message: 'Continue toward goal: verify tests',
       notice: null,
       output: null,
@@ -431,12 +755,11 @@ describe('ComposerStatusStack session-control UI', () => {
     })
 
     renderStack(SID, { onSubmit })
-    fireEvent.click(screen.getByRole('button', { name: /goal actions/i }))
-    fireEvent.click(await screen.findByRole('menuitem', { name: /resume goal/i }))
+    fireEvent.click(screen.getByRole('button', { name: /resume goal/i }))
 
     await waitFor(() => {
       expect(getQueuedPrompts('stored-1')).toMatchObject([
-        { displayText: '/goal resume', text: 'Continue toward goal: verify tests' }
+        { displayText: '/goal resume', text: 'Continue toward goal: verify tests', goalResume: 'resume-token' }
       ])
     })
     expect(onSubmit).not.toHaveBeenCalled()

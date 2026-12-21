@@ -98,7 +98,7 @@ describe('Keyboard Shortcuts page search', () => {
   })
 })
 
-describe('Keyboard Shortcuts search and the folded disclosures', () => {
+describe('Keyboard Shortcuts search and the folded gesture list', () => {
   afterEach(() => vi.unstubAllGlobals())
 
   function installBridge() {
@@ -118,14 +118,14 @@ describe('Keyboard Shortcuts search and the folded disclosures', () => {
     vi.stubGlobal('hermesDesktop', { hudModifier: hud, screenshot })
   }
 
-  it('opens the folded All shortcuts list when a binding inside it matches', () => {
+  it('keeps the full shortcut list on the page instead of behind a fold', () => {
     const { container } = renderPage()
     const field = screen.getByPlaceholderText('Search shortcuts…')
 
     fireEvent.change(field, { target: { value: 'settings' } })
 
     expect(screen.getByText('Open settings')).toBeTruthy()
-    expect(detailsWithSummary(container, 'All shortcuts')?.open).toBe(true)
+    expect(detailsWithSummary(container, 'All shortcuts')).toBeUndefined()
   })
 
   it('finds the HUD gesture inside the folded Advanced list and opens it', () => {
@@ -141,7 +141,7 @@ describe('Keyboard Shortcuts search and the folded disclosures', () => {
     expect(screen.getByText('Tap to summon HUD')).toBeTruthy()
   })
 
-  it('finds the screenshot gesture and keyword matches inside the folded Advanced list', () => {
+  it('shows the screenshot control on the page and keeps it out of the folded gesture list', () => {
     installBridge()
     const { container } = renderPage()
     const field = screen.getByPlaceholderText('Search shortcuts…')
@@ -155,7 +155,8 @@ describe('Keyboard Shortcuts search and the folded disclosures', () => {
 
     fireEvent.change(field, { target: { value: 'screenshot' } })
 
-    expect(screen.getAllByText('Screenshot shortcut').length).toBeGreaterThan(0)
+    const toggle = screen.getByRole('switch', { name: 'Screenshot shortcut' })
+    expect(toggle.closest('details')).toBeNull()
   })
 
   it('folds the lists back closed when the query is cleared', () => {
@@ -169,7 +170,6 @@ describe('Keyboard Shortcuts search and the folded disclosures', () => {
     fireEvent.change(field, { target: { value: '' } })
 
     expect(detailsWithSummary(container, 'Advanced')?.open).toBe(false)
-    expect(detailsWithSummary(container, 'All shortcuts')?.open).toBe(false)
   })
 })
 

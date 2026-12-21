@@ -1,24 +1,26 @@
 name: agent-quota
 title: Agent Quota
 repo: https://github.com/kooleelee/agent-quota
-sha: "fd538ec2361a4f11a697829656d70b5fecfd4ac8"
-version: "2.0.0"
+sha: "b0453871707e3ca30baf7d36582459c0e479c1a3"
+version: "3.0.0"
+requires_hermes: ">=0.21.6"
 description: >-
   Check remaining Codex, Claude Code and Antigravity (Gemini) quotas and reset times with /acc in
-  chat. On macOS 14+, compiles the included Swift source locally with Swift 6 and runs signed-in
-  vendor CLIs on demand. These CLIs contact their providers. In a messaging gateway, authorized
-  users see the host's quotas, not their own. Disclosure — runs your signed-in codex, claude and agy
-  CLIs on demand to read your own quotas (those CLIs contact their vendors with your existing
-  logins); compiles the bundled Swift source with your local Swift 6 toolchain on first use and
-  caches the binary under your Hermes home; in a messaging gateway every authorized user sees the
-  host's quotas.
+  chat. On macOS 14+, runs the included Python program (standard library only, nothing compiled or
+  downloaded) and signed-in vendor CLIs on demand. These CLIs contact their providers. In a
+  messaging gateway, authorized users see the host's quotas, not their own. Disclosure — runs your
+  signed-in codex, claude and agy CLIs on demand to read your own quotas (those CLIs contact their
+  vendors with your existing logins); runs the bundled Python program with Hermes's own Python in a
+  subprocess, caches its bytecode under your Hermes home and removes Swift builds that versions
+  before 3.0 left there; in a messaging gateway every authorized user sees the host's quotas.
 maintainer: kooleelee
 tier: community
 category: tools
 platforms: [macos]
-docs_url: https://github.com/kooleelee/agent-quota/blob/fd538ec2361a4f11a697829656d70b5fecfd4ac8/README.en.md
+docs_url: https://github.com/kooleelee/agent-quota/blob/b0453871707e3ca30baf7d36582459c0e479c1a3/README.en.md
 capabilities:
   provides_tools: []
   provides_hooks: []
   provides_middleware: []
   requires_env: []
+

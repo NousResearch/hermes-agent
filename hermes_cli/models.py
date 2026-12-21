@@ -1979,8 +1979,8 @@ def cached_provider_model_ids(
     """Disk-cached :func:`provider_model_ids`: fresh cache hit, else live fetch persisting a non-empty
     result. Always returns a list.
 
-    ``non_blocking`` never waits for a provider probe (#114215). Only fresh verified rows can
-    advertise account-gated models; stale rows may be served while a daemon refreshes them."""
+    ``non_blocking`` never waits for a provider probe (#114215). A non-fallback row keeps
+    advertising account-discovered models while stale: the SWR refresh revalidates it."""
     normalized = _normalized_cache_slug(provider)
     if not normalized:
         return []
@@ -1996,7 +1996,7 @@ def cached_provider_model_ids(
         if tier is not None and entry is not None:
             if tier == "stale":
                 _spawn_swr_refresh(normalized)
-            verified = tier == "fresh" and not entry.get("fallback")
+            verified = not entry.get("fallback")  # same-fp real catalog: verified, SWR revalidates it
             return _chat_catalog_rows([m for m in entry["models"] if verified or not _model_requires_account_discovery(normalized, m)])
 
     if non_blocking and not force_refresh:

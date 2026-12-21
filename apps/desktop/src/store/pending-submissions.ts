@@ -11,6 +11,7 @@ import {
   writeSessionQueue
 } from './composer-queue'
 import { $sessions, resolveComposerSessionKey } from './session'
+import { submissionJournal } from './submission-journal'
 
 // One localStorage key per (session, admission). Every Desktop window of the origin shares this
 // storage with last-writer-wins per KEY, so a single journal blob let one window's
@@ -51,14 +52,12 @@ const parse = <T>(raw: null | string, fallback: T): T => {
 
 /** Every tracked/observed pending submission of one session, keyed by id. */
 export function readPendingSubmissions(session: string): Record<string, PendingSubmission> {
-  const entries: Record<string, PendingSubmission> = { ...parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)[session] }
+  const entries: Record<string, PendingSubmission> = { ...parse(submissionJournal.read(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)[session] }
 
-  for (let index = 0; index < window.localStorage.length; index += 1) {
-    const key = window.localStorage.key(index)
-
+  for (const key of submissionJournal.keys()) {
     if (!key?.startsWith(ENTRY_PREFIX)) { continue }
     const [owner, id] = parse(key.slice(ENTRY_PREFIX.length), [] as unknown[])
-    const entry = parse<null | PendingSubmission>(window.localStorage.getItem(key), null)
+    const entry = parse<null | PendingSubmission>(submissionJournal.read(key), null)
 
     if (owner === session && typeof id === 'string' && entry) { entries[id] = entry }
   }
@@ -72,17 +71,15 @@ export function journaledPendingSessions(): string[] {
   const sessions = new Set<string>()
   const unsettled = (entry: null | PendingSubmission | undefined) => Boolean(entry?.status && entry.status !== 'retired')
 
-  for (const [session, entries] of Object.entries(parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>))) {
+  for (const [session, entries] of Object.entries(parse(submissionJournal.read(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>))) {
     if (Object.values(entries ?? {}).some(unsettled)) { sessions.add(session) }
   }
 
-  for (let index = 0; index < window.localStorage.length; index += 1) {
-    const key = window.localStorage.key(index)
-
+  for (const key of submissionJournal.keys()) {
     if (!key?.startsWith(ENTRY_PREFIX)) { continue }
     const [owner] = parse(key.slice(ENTRY_PREFIX.length), [] as unknown[])
 
-    if (typeof owner === 'string' && unsettled(parse<null | PendingSubmission>(window.localStorage.getItem(key), null))) { sessions.add(owner) }
+    if (typeof owner === 'string' && unsettled(parse<null | PendingSubmission>(submissionJournal.read(key), null))) { sessions.add(owner) }
   }
 
   return [...sessions]
@@ -90,29 +87,30 @@ export function journaledPendingSessions(): string[] {
 
 /** One admission's record without enumerating the journal: its v2 key, else the legacy blob. */
 function readPendingSubmission(session: string, id: string): PendingSubmission | undefined {
-  return parse<null | PendingSubmission>(window.localStorage.getItem(entryKey(session, id)), null) ??
-    parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)[session]?.[id]
+  return parse<null | PendingSubmission>(submissionJournal.read(entryKey(session, id)), null) ??
+    parse(submissionJournal.read(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)[session]?.[id]
 }
 
-function writeEntries(session: string, before: Record<string, PendingSubmission>, after: Record<string, PendingSubmission>): void {
+// Commit every entry even when a previous mirror write failed. A migration
+// may drain the old durable copy only once the new one is complete.
+function persistEntries(session: string, before: Record<string, PendingSubmission>, after: Record<string, PendingSubmission>): boolean {
+  const legacy = parse(submissionJournal.read(LEGACY_KEY), {} as Record<string, unknown>)
+  let saved = true
   for (const id of Object.keys(before)) {
-    if (!(id in after)) { window.localStorage.removeItem(entryKey(session, id)) }
+    if (!(id in after)) { saved = submissionJournal.write(entryKey(session, id), null) && saved }
   }
-
   for (const [id, entry] of Object.entries(after)) {
-    if (JSON.stringify(before[id]) !== JSON.stringify(entry)) { window.localStorage.setItem(entryKey(session, id), JSON.stringify(entry)) }
+    const key = entryKey(session, id)
+    const value = JSON.stringify(entry)
+    if (session in legacy || submissionJournal.needsMirror(key) || JSON.stringify(before[id]) !== value) {
+      saved = submissionJournal.write(key, value) && saved
+    }
   }
-
-  // Upgrade: once this session's entries live in v2 keys, drop its slice of the legacy blob.
-  const legacy = parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, unknown>)
-
-  if (session in legacy) {
-    for (const [id, entry] of Object.entries(after)) { window.localStorage.setItem(entryKey(session, id), JSON.stringify(entry)) }
+  if (saved && session in legacy) {
     delete legacy[session]
-
-    if (Object.keys(legacy).length) { window.localStorage.setItem(LEGACY_KEY, JSON.stringify(legacy)) }
-    else { window.localStorage.removeItem(LEGACY_KEY) }
+    return submissionJournal.write(LEGACY_KEY, Object.keys(legacy).length ? JSON.stringify(legacy) : null)
   }
+  return saved
 }
 
 // An admission only moves forward: queued -> started -> (unknown after an owner restart) ->
@@ -125,8 +123,6 @@ const STATUS_RANK: Record<string, number> = { queued: 0, started: 1, unknown: 2,
 // compression that is the lineage root, not the tip a submit targets or the runtime reports.
 const journalKey = (storedId: string) => resolveComposerSessionKey(storedId, $sessions.get()) ?? storedId
 
-const rank = (entry: PendingSubmission) => STATUS_RANK[entry.status ?? ''] ?? -1
-
 // Within one numbering the later sequence; across epochs they cannot be compared, keep the first.
 const laterFence = (a?: PendingSnapshotFence, b?: PendingSnapshotFence) =>
   a && b && a.epoch === b.epoch && b.sequence > a.sequence ? b : (a ?? b)
@@ -138,7 +134,9 @@ function mergeReceipt(held: PendingSubmission | undefined, next: PendingSubmissi
     return next
   }
 
-  const [strong, weak] = rank(next) >= rank(held) ? [next, held] : [held, next]
+  // An undrained tip and the root use the same ordering as incoming snapshots.
+  const stale = staleStatus(held, next.status, Boolean(next.detachedHold), next.seen)
+  const [strong, weak] = stale ? [held, next] : [next, held]
 
   if (strong.status === 'retired') {
     return strong
@@ -149,6 +147,7 @@ function mergeReceipt(held: PendingSubmission | undefined, next: PendingSubmissi
   return {
     ...weak,
     ...strong,
+    detachedHold: strong.detachedHold,
     text: strong.text || weak.text,
     displayText: strong.displayText ?? weak.displayText,
     ...(seen ? { seen } : {})
@@ -157,11 +156,11 @@ function mergeReceipt(held: PendingSubmission | undefined, next: PendingSubmissi
 
 /** Fold a journal kept under `from` into `to` once `from` resolves there (a tip journaled before
  *  its lineage row loaded), so its status, display text and fences keep guarding the card. */
-function adoptJournal(from: string, to: string): void {
+function adoptJournal(from: string, to: string): boolean {
   const stray = from === to ? {} : readPendingSubmissions(from)
 
   if (!Object.keys(stray).length) {
-    return
+    return true
   }
 
   const before = readPendingSubmissions(to)
@@ -171,8 +170,8 @@ function adoptJournal(from: string, to: string): void {
     merged[id] = mergeReceipt(merged[id], entry)
   }
 
-  writeEntries(to, before, merged)
-  writeEntries(from, stray, {})
+  // A failed copy still guards the root in memory. Only drain the source after a durable copy.
+  return persistEntries(to, before, merged) && persistEntries(from, stray, {})
 }
 
 // Tip->root lineages whose tip journal tracking already folded. Adoption enumerates the journal,
@@ -185,13 +184,12 @@ export function trackPendingSubmission(storedId: string, entry: PendingSubmissio
   const key = journalKey(storedId)
   const lineage = JSON.stringify([storedId, key])
 
-  if (storedId !== key && !adoptedLineages.has(lineage)) {
-    adoptJournal(storedId, key)
+  if (storedId !== key && !adoptedLineages.has(lineage) && adoptJournal(storedId, key)) {
     adoptedLineages.add(lineage)
   }
 
-  const held = readPendingSubmission(key, entry.id)
-  window.localStorage.setItem(entryKey(key, entry.id), JSON.stringify(mergeReceipt(held, entry)))
+  const merged = mergeReceipt(readPendingSubmission(key, entry.id), entry)
+  submissionJournal.write(entryKey(key, entry.id), JSON.stringify(merged))
 }
 
 // Array.isArray narrows `unknown` to `any[]`; the helpers keep that wire shape.
@@ -202,16 +200,18 @@ const RETIRED_MEMORY = 200
 
 function isStale(raw: { admission_id: string; status: string; detached_hold?: CanonicalDetachedHold },
   known: Record<string, PendingSubmission>, fence?: PendingSnapshotFence) {
-  const previous = known[raw.admission_id]
+  return staleStatus(known[raw.admission_id], raw.status, Boolean(raw.detached_hold), fence)
+}
 
+function staleStatus(previous: PendingSubmission | undefined, status: string | undefined, held: boolean, fence?: PendingSnapshotFence) {
   // A verified worker is the one unknown -> started transition. A late snapshot must
   // neither lose a held card's protection nor resurrect it after reattachment.
-  if (previous?.detachedHold || raw.detached_hold) {
+  if (previous?.detachedHold || held) {
     if (predates(fence, previous?.seen)) { return true }
-    if (previous?.detachedHold && raw.status === 'started' && fence) { return false }
+    if (previous?.detachedHold && status === 'started' && fence) { return false }
   }
 
-  return (STATUS_RANK[raw.status] ?? 0) < (STATUS_RANK[previous?.status ?? ''] ?? -1)
+  return (STATUS_RANK[status ?? ''] ?? -1) < (STATUS_RANK[previous?.status ?? ''] ?? -1)
 }
 
 function checkWindow(hold: CanonicalDetachedHold | null | undefined, previous?: PendingSubmission) {
@@ -392,7 +392,7 @@ export function reconcilePendingSubmissions(
   const next = projectQueue(current, receipts, admissionByInput, stillPending)
 
   updateKnownReceipts(known, value, fence)
-  writeEntries(key, before, known)
+  persistEntries(key, before, known)
 
   if (JSON.stringify(current) !== JSON.stringify(next)) {
     writeSessionQueue(key, next)

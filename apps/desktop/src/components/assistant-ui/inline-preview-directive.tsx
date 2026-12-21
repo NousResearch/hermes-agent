@@ -11,6 +11,8 @@ import { isReadFileErrorResult, readDesktopFileText } from '@/lib/desktop-fs'
 import { localPreviewTarget } from '@/lib/local-preview'
 import { isContainedPath } from '@/lib/path-compare'
 
+import { FrameShield, useFrameShield } from './inline-frame-shield'
+
 /**
  * `::preview{file="…"}` — a workspace HTML file rendered LIVE inside the
  * assistant message. A sandboxed iframe with an opaque origin
@@ -375,6 +377,11 @@ function InlineHtmlFrame({
   const [measured, setMeasured] = useState<number | null>(null)
 
   const frame = useRef<HTMLIFrameElement>(null)
+  const box = useRef<HTMLSpanElement>(null)
+  // At rest the frame lies under a host-owned shield, so a wheel over it reaches the
+  // transcript as a real wheel event. The reader turns the frame on with one explicit act.
+  const shield = useFrameShield(frame, box)
+  const { release: releaseShield } = shield
 
   // One token per mount: the message listener only trusts reports from the
   // document THIS mount injected, so two previews in one transcript (or a
@@ -460,6 +467,11 @@ function InlineHtmlFrame({
           source.postMessage(intentAckMessage(token, decision.id, ack), '*')
         }
 
+        // The decision is made: the transcript takes the wheel back over this box.
+        if (decision.kind === 'accept') {
+          releaseShield()
+        }
+
         return
       }
 
@@ -481,7 +493,7 @@ function InlineHtmlFrame({
     window.addEventListener('message', onMessage)
 
     return () => window.removeEventListener('message', onMessage)
-  }, [composerTarget, initialHeight, token])
+  }, [composerTarget, initialHeight, releaseShield, token])
 
   const { vars, font, colorScheme } = bridge
 
@@ -510,7 +522,13 @@ function InlineHtmlFrame({
           style={{ height }}
         />
       ) : (
-        <span className="relative block w-full transition-[height] duration-200" style={{ height }}>
+        <span
+          className="relative block w-full transition-[height] duration-200 data-[box-interactive=true]:outline-2 data-[box-interactive=true]:outline-offset-[-2px] data-[box-interactive=true]:outline-[var(--ui-accent,currentColor)]"
+          data-box-interactive={shield.interactive ? 'true' : 'false'}
+          ref={box}
+          style={{ height }}
+        >
+          <FrameShield name={file.split(/[\\/]/).pop() ?? file} onActivate={shield.activate} shield={shield} />
           <PreviewDocumentFrame
             className="absolute inset-0 size-full border-0 bg-transparent"
             frameRef={frame}
@@ -518,6 +536,7 @@ function InlineHtmlFrame({
             sandbox="allow-scripts"
             srcDoc={framedDoc}
             style={{ colorScheme }}
+            tabIndex={shield.interactive ? undefined : -1}
             title={file}
           />
         </span>

@@ -77,7 +77,7 @@ def _redact(text: str, secret: str | None) -> str:
     return text.replace(secret, "[redacted]") if secret else text
 
 
-def _remove_container(cidfile: Path, client_env: dict[str, str]) -> str | None:
+def _remove_container(cidfile: Path, client_env: dict[str, str], secret: str | None) -> str | None:
     """Killing ``docker run`` alone leaves the paid worker running; the cidfile is outside its mount.
 
     Never raises: a hung or failed ``docker rm -f``, or no client at all, comes back as a diagnostic
@@ -85,7 +85,7 @@ def _remove_container(cidfile: Path, client_env: dict[str, str]) -> str | None:
     try:
         cid = cidfile.read_text(encoding="ascii").strip()
     except FileNotFoundError:
-        return None  # docker never created the container
+        return "container cleanup unconfirmed: Docker did not record a container id before timeout"
     except (OSError, ValueError) as exc:
         return f"container cleanup skipped: cidfile unreadable ({type(exc).__name__})"
     if not (len(cid) == 64 and all(c in "0123456789abcdef" for c in cid)):
@@ -101,7 +101,7 @@ def _remove_container(cidfile: Path, client_env: dict[str, str]) -> str | None:
     except OSError as exc:
         return f"docker rm -f failed: {type(exc).__name__}; container {cid} may still be running"
     if proc.returncode != 0:
-        detail = " ".join((proc.stderr or "").split())[-300:]
+        detail = " ".join(_redact(proc.stderr or "", secret).split())[-300:]
         return f"docker rm -f exited {proc.returncode} for container {cid}: {detail}"
     return None
 
@@ -184,7 +184,7 @@ def run_one(case: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
                               cwd=args.tree, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                               errors="replace", timeout=args.timeout, check=False)
     except subprocess.TimeoutExpired:
-        cleanup = [_remove_container(cidfile, client_env), _discard(cidfile)] if image else []
+        cleanup = [_remove_container(cidfile, client_env, secret), _discard(cidfile)] if image else []
         # The worker rewrites its usage each second; a killed case still bills what it spent.
         usage, usage_problem = _read_usage(home / "usage.json")
         return failed(f"worker timed out after {args.timeout}s", *cleanup, usage_problem, usage=usage)
@@ -194,7 +194,7 @@ def run_one(case: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     except OSError as exc:
         return failed(f"could not start the worker: {type(exc).__name__}", _discard(cidfile))
     discarded = _discard(cidfile)  # the container exited and ``--rm`` removed it
-    (home / "worker.log").write_text(proc.stdout + proc.stderr, encoding="utf-8")
+    (home / "worker.log").write_text(_redact(proc.stdout + proc.stderr, secret), encoding="utf-8")
     if not out_file.exists():
         # Redact before cutting, so the cut cannot leave a fragment of the key behind.
         return failed(f"worker exited {proc.returncode}: {_redact(proc.stderr, secret)[-2000:]}", discarded)

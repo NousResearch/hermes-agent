@@ -100,3 +100,31 @@ it('over every page of every transcript, a card retires on its own route only wh
     }
   }
 })
+
+it('turns a card a later reply got past into a resolved history line, and keeps any card after the newest reply live', () => {
+  const route = { model: 'gpt-astra', provider: 'openai-codex' }
+  const busy: ErrorSurface = { code: 'rate_limit', layer: 'provider', provider: 'openai-codex', retryable: true }
+  // The same turn recovered (or a hidden wake answered) after the limit: no later visible prompt.
+  const recovered = [user('u1', 1), failed('a1', busy), reply('a2')]
+  const painted = retireSupersededErrorCards(recovered, route)
+
+  expect(cards(painted)).toEqual([])
+  expect(painted.map(message => message.id)).toEqual(['u1', 'a1', 'a2'])
+  expect(painted[1].resolvedError).toEqual({ error: 'HTTP 401', surface: busy })
+  // View-only: the stored row keeps its error.
+  expect(recovered[1].error).toBe('HTTP 401')
+
+  // A failure after the newest reply is the live one; a streaming reply proves nothing yet.
+  const active = [user('u1', 1), reply('a0'), failed('a1', busy)]
+  expect(retireSupersededErrorCards(active, route)).toBe(active)
+  for (const partial of [
+    { pending: true },
+    { interim: true },
+    { interrupted: true },
+    { recovered: true },
+    { durableComplete: false }
+  ]) {
+    const unfinished = [user('u1', 1), failed('a1', busy), { ...reply('a2'), pending: false, ...partial }]
+    expect(retireSupersededErrorCards(unfinished, route)).toBe(unfinished)
+  }
+})

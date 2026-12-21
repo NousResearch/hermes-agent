@@ -622,10 +622,10 @@ def _sessions_sig():
 def _seed_sessions_fingerprints(sigs: dict) -> None:
     """Populate initial row fingerprints once at watcher seed so the first post-boot write
     attributes exact changed ``session_id``s without scanning on idle or heartbeat ticks."""
-    from tui_gateway.change_notice_log import read_session_fingerprints
+    from tui_gateway.change_notice_log import seed_session_baseline
 
     for entry in sigs.values():
-        entry.fingerprints = {} if entry.sig is None else read_session_fingerprints(entry.db_path)
+        seed_session_baseline(entry)
 
 
 def _sessions_changed_payload(before: dict, after: dict) -> dict | None:
@@ -641,7 +641,7 @@ def _sessions_changed_payload(before: dict, after: dict) -> dict | None:
         curr = after.get(profile)
         if prev == curr:
             if prev is not None and curr is not None:
-                curr.fingerprints = prev.fingerprints
+                curr.inherit_baseline(prev)
             continue
         if prev is None and curr is not None and curr.sig is None:
             curr.fingerprints = {}
@@ -662,24 +662,39 @@ def _sessions_changed_payload(before: dict, after: dict) -> dict | None:
 
 
 def _projects_sig():
-    """Per-profile stat signature of projects.db (+ WAL) for the watcher home and every served
-    sibling profile. The CLI and other windows write projects.db directly — nothing in
-    their process touches this gateway's transports — so the file is the only shared
-    signal, exactly like state.db (#53046, #56757).
+    """Per-profile signature of every projects store the watcher cares about.
+
+    Profiles on one host share ``<host_root>/projects.db`` (the CLI and other windows write it
+    directly), so a change there names every profile of that host. Each sibling profile's legacy
+    pre-shared ``projects.db`` is still watched when present, so an old writer keeps refreshing
+    the one profile it belongs to until its data is migrated.
 
     An empty WAL is skipped: every WAL-mode reader creates one and the last close deletes it, so
     counting it turned each projects.tree read into a projects.changed that triggered more reads.
     A commit still moves the signature, as WAL frames and then as the checkpointed DB file."""
-    sigs: dict[str, tuple] = {}
-    for profile, root in _watched_profile_homes().items():
+    from hermes_constants import profile_layout_root
+
+    homes = _watched_profile_homes()
+    shared: dict[Path, list[str]] = {}
+    for profile, home in homes.items():
+        shared.setdefault(profile_layout_root(home), []).append(profile)
+
+    def _store_sig(root: Path) -> tuple:
         paths = [root / "projects.db"]
         wal = root / "projects.db-wal"
         with contextlib.suppress(OSError):
             if wal.stat().st_size:
                 paths.append(wal)
-        fsig = _files_sig(paths)
-        if fsig:
-            sigs[profile] = fsig
+        return _files_sig(paths)
+
+    shared_sigs = {root: _store_sig(root) for root in shared}
+    sigs: dict[str, tuple] = {}
+    for profile, home in homes.items():
+        root = profile_layout_root(home)
+        legacy_sig = _store_sig(home) if home != root else ()
+        combined = (shared_sigs[root], legacy_sig)
+        if any(combined):
+            sigs[profile] = combined
     return sigs
 
 

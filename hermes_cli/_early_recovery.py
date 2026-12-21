@@ -100,7 +100,7 @@ def _read_marker_attempts(marker_path: Path) -> int:
         if type(attempts) is not int:  # only our writers' ints count: Infinity/NaN/true never reach int()
             raise TypeError(attempts)
         return max(0, attempts)
-    except (ValueError, AttributeError, TypeError):
+    except (ValueError, AttributeError, TypeError, RecursionError):  # RecursionError: a deeply nested marker
         for line in reversed(raw.splitlines()):
             key, separator, value = line.partition("=")
             if separator and key.strip() == "attempts":
@@ -183,7 +183,7 @@ def _pid_is_running(pid: int) -> bool:
         return False
     except PermissionError:
         return True
-    except OSError:
+    except (OSError, OverflowError):  # unprobeable, or outside the native PID range (a hand-edited marker)
         return False
     state = _process_state(pid)
     if state is not None and state.upper().startswith("Z"):
@@ -1377,6 +1377,45 @@ def _missing_environment(root: Path) -> bool:
         return True  # PM validates the recorded state before rebuilding.
 
 
+def _unadopted_payload_selection(root: Path) -> bool:
+    """True for a desktop bundle whose fresh install key never committed an environment.
+
+    A new bundle (in-app update) is a new PM install key: ``installs/<key>`` holds no ``facts.json``,
+    so the payload's baked, plugin-free venv stamp is the only record. Once a plugin declares
+    ``python_dependencies`` that stamp can never match, and nothing else builds the generation the
+    plugin needs (#168385). Only a bundle that ships a baked venv fact is judged; any failure to
+    judge reads as "nothing owed" so startup never depends on this probe.
+    """
+    from pm.package import InstallError
+
+    try:
+        from hermes_cli.steward import STEWARD_DESKTOP, sealed_steward
+        from pm import paths
+        from pm.environments import payload_root, runtime_facts_path
+
+        # PM mutates only its own install (repair_dependencies refuses any other root), and the baked
+        # fact below is this install's store: judging another bundle would write markers and burn
+        # retries for a repair that can never run.
+        if root.resolve() != paths.repo_root().resolve():
+            return False
+        if payload_root(root) is None or runtime_facts_path(root).is_file():
+            return False
+        if sealed_steward(root) != STEWARD_DESKTOP:
+            return False
+        # This runs on the bare store interpreter, before activation. The baked fact is read with
+        # stdlib-only ``pm.lock``. Currency is the launch's own check: answered in-process from the
+        # payload's environment (a PM worker only when it cannot be), and a current verdict is kept
+        # for check_runtime, so a plugin-free bundle pays nothing extra on each launch.
+        from hermes_cli.venv_sync import _launch_venv_is_current
+        from pm.lock import Facts
+
+        if Facts(paths.facts_path()).get("venv") is None:
+            return False
+        return not _launch_venv_is_current(root.resolve())
+    except (OSError, RuntimeError, ValueError, ImportError, InstallError):  # startup never depends on this probe
+        return False
+
+
 def _count_failed_attempt(marker: Path) -> None:
     """Bump ``marker``'s attempt count in its own format so the retry limit can trip."""
     import json
@@ -1418,7 +1457,8 @@ def recover_if_needed(project_root: Path | None = None, argv: list[str] | None =
     marker_paths = (root / ".update-incomplete", root / ".lazy-refresh-incomplete", missing_marker)
     markers = [path for path in marker_paths if path.is_file()]
 
-    if not (root / "pyproject.toml").is_file() or not (explicit or markers or _missing_environment(root)):
+    if not (root / "pyproject.toml").is_file() or not (
+            explicit or markers or _missing_environment(root) or _unadopted_payload_selection(root)):
         return False
     lock = _claim_recovery_lock(root)
     if lock is None:
@@ -1427,7 +1467,7 @@ def recover_if_needed(project_root: Path | None = None, argv: list[str] | None =
         # Recheck after locking: another launch can finish between discovery and claim.
         markers = [path for path in marker_paths if path.is_file()]
         if not markers:
-            if not explicit and not _missing_environment(root):
+            if not explicit and not (_missing_environment(root) or _unadopted_payload_selection(root)):
                 return False
             missing_marker.write_text('{"attempts": 0}', encoding="utf-8")
             markers = [missing_marker]
@@ -1439,7 +1479,11 @@ def recover_if_needed(project_root: Path | None = None, argv: list[str] | None =
         from pm.recovery import repair_dependencies
 
         print("hermes: repairing the recorded dependency environment...", file=sys.stderr)
-        repair_dependencies(root)
+        # Only an explicit repair (`hermes pm repair`) may bypass security.allow_lazy_installs=false.
+        if explicit:
+            repair_dependencies(root, explicit=True)
+        else:
+            repair_dependencies(root)
         for marker in markers:
             marker.unlink(missing_ok=True)
         _UPDATE_RETRY_RECOVERED = args[:1] == ["update"]

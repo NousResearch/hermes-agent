@@ -72,7 +72,7 @@ METADATA_FIELDS: Mapping[str, type] = {"title": str, "archived": bool, "hidden":
 COMPACTED_TARGET_DETAIL = "compacted: target user message was summarized when the session was compressed"
 
 # The values of ``hermes_constants.VALID_REASONING_EFFORTS``.
-_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 _COMPRESS_FIELDS: Mapping[str, type] = {"focus": str, "preview": bool, "partial": bool, "keep_last": int}
 # Operations whose mutation requires ``expected_generation``.
 _GENERATION_REQUIRED = frozenset({"delete", "rewind", "reset", "branch", "model", "compress"})
@@ -613,7 +613,7 @@ class SessionRuntimeRepository(Protocol):
     # Writes
 
     def begin_epoch(self, *, instance_id: str) -> int:
-        """Advance the store's authority epoch (1 on first acquisition), record ``instance_id`` as holder, return it. The bump is a takeover and an owner captures the epoch once at boot, so the caller must own the profile: while another process holds the profile's gateway ownership the bump raises ``AuthorityRefusal('ownership_conflict', field='runtime_epoch')`` and the epoch is unchanged; a reservation this process holds is granted. A store with no profile directory (the reference backend) has no owner to fence out and never refuses."""
+        """Advance the store's authority epoch (1 on first acquisition), record ``instance_id`` as holder, return it. The bump is a takeover and an owner captures the epoch once at boot, so the caller must own the profile: while another process holds the profile's gateway ownership the bump raises ``AuthorityRefusal('ownership_conflict', field='runtime_epoch')`` and the epoch is unchanged; a reservation this process holds is granted. A store with no profile directory (the reference backend) has no owner to fence out and never refuses on ownership. Saved state this build cannot read refuses ``IncompatibleSavedState`` (reason ``incompatible_saved_state``) before the bump, with the epoch and the store unchanged: a feature marker naming a feature outside ``session_rules.state_compat.STATE_FEATURES`` on every backend, and on SQLite (which checks inside the takeover's own transaction and stamps the writer) an unreadable writer stamp."""
         ...
 
     def prepare_mutation(self, epoch: int, *, principal_id: str, session_id: str, request_id: str, expected_revision: int, command: MutationCommand, expected_generation: int | None = None, live_guard: GateRefusal | None = None) -> LocalSnapshot | MutationOutcome:

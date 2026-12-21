@@ -2,8 +2,6 @@ import type { TranslationOverrides } from './define-locale'
 
 export const zhHantDiagnostics = {
   notifications: {
-    sharedProfileWarning:
-      '另一個 Hermes 安裝實例正在使用此設定檔。兩個實例共用此設定檔的設定和資料，因此變更可能發生衝突。你可以繼續使用，也可以在變更前關閉另一個實例。',
     region: '通知',
     hide: '隱藏',
     show: '顯示',
@@ -51,7 +49,13 @@ export const zhHantDiagnostics = {
         status === null ? '伺服器傳回了錯誤。請再試一次。' : `伺服器傳回了錯誤 (${status})。請再試一次。`,
       openaiRejectedApiKey: 'OpenAI 拒絕了該 API 金鑰。',
       openaiTtsNeedsKey: 'OpenAI TTS 需要 VOICE_TOOLS_OPENAI_KEY 或 OPENAI_API_KEY。',
-      codeSkewRestartRequired: '更新後此後端仍在執行舊程式碼。請重新啟動以載入新程式碼。'
+      codeSkewRestartRequired: '更新後此後端仍在執行舊程式碼。請重新啟動以載入新程式碼。',
+      gatewayNoReply: 'Hermes 回應時間過長，可能正忙。請稍後再試。',
+      gatewayDisconnected: '與 Hermes 的連線已中斷。它會自動重新連線；請稍後再試。',
+      gatewayConnectionChanged: '處理過程中 Hermes 重新連線了。請再試一次。',
+      gatewayNotConnected: 'Hermes 尚未連線。請稍後再試。',
+      gatewayUnreachable: '無法連線到 Hermes。請確認它正在執行，然後再試一次。',
+      gatewayRestarting: 'Hermes 正在重新啟動。請稍後再試。'
     },
     voice: {
       configureSpeechToText: '設定語音轉文字後即可使用語音模式。',
@@ -59,6 +63,7 @@ export const zhHantDiagnostics = {
       autoFallback: (engine, vendor, next) => `${engine} 無法使用你的 ${vendor} 帳戶啟動，因此這次通話自動改用${next}。`,
       authFallbackQuota: (engine, account, vendor) => `你的 ${account} 語音額度已用完，因此這次 ${engine} 通話使用你的 ${vendor} API 金鑰（按分鐘計費）。`,
       authFallbackRefused: (engine, account, vendor) => `你的 ${account} 方案拒絕了 ${engine}，因此這次通話使用你的 ${vendor} API 金鑰（按分鐘計費）。`,
+      authFallbackToNous: (engine, account, vendor, fromKey) => (fromKey ? `你的 ${vendor} API 金鑰無法接通這次 ${engine} 通話，因此改用你的 Nous 額度（按秒計費）。` : `你的 ${account} 方案無法接通這次 ${engine} 通話，因此改用你的 Nous 額度（按秒計費）。`),
       subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} 無法使用你的 ${account} 方案啟動：語音額度已用完或方案不含語音。將 ${engine} 切換到你的 ${vendor} API 金鑰即可繼續。` : `${engine} 無法使用你的 ${account} 方案啟動：語音額度已用完或方案不含語音。新增 ${vendor} API 金鑰即可繼續。`,
       useApiKey: vendor => `使用 ${vendor} API 金鑰`,
       microphoneAccessDenied: '麥克風存取被拒絕。',

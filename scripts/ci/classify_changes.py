@@ -368,6 +368,7 @@ _UPDATE_PIPELINE = (
     "gateway/code_skew.py",
     "gateway/host_rendezvous.py",
     "gateway/shutdown_forensics.py",
+    "gateway/shutdown_watchdog.py",  # Windows pause waits for gateway teardown after Force
     "gateway/restart.py",
     "gateway/host_topology.py",  # update --force: the served homes of a host multiplexer
     "gateway/systemd_scope.py",  # update --force: stops the scopes of a killed gateway's children
@@ -439,6 +440,7 @@ _UPDATE_DEPENDENCIES = (
     "gateway/runtime_ownership.py",  # the guard holds the maintenance reservation across copy + restore
     original_path("sqlite_support.py"),  # the guard opens the restored state.db read-only to check its tables
     "hermes_cli/config_backend.py",  # update_channel writes the channel key through the seam
+    "hermes_cli/config_backend_selection.py",  # venv_sync's launch check names the config backend
     "hermes_cli/env_loader.py",  # update_proxy_env keeps proxy keys a .env load wrote
     "agent/proxy_bypass.py",  # update_proxy_env reads NO_PROXY entries with it
     "hermes_cli/relay_plugin_migrate.py",
@@ -541,6 +543,7 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "persistence/sqlite/_schema_ddl.py",
         "hermes_cli/_old_updater",
         "hermes_cli/post_update",
+        "hermes_cli/plugin_deps_rebuild.py",  # post_update's Store plugin-package rebuild step
         "hermes_cli/config_migrations",
         "hermes_cli/subcommands/update",
         "hermes_cli/install_",
@@ -578,6 +581,10 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "apps/desktop/src/app/chat/sidebar/fleet-",
         # reconnect-turn-state.spec.ts: the lost-turn card and Discard live in the queue panel.
         "apps/desktop/src/app/chat/composer/queue-",
+        # A painted chat holds Send while its runtime binds, without flashing Retry.
+        "apps/desktop/src/app/chat/composer/index.tsx",
+        "apps/desktop/src/app/chat/connection-status.ts",
+        "apps/desktop/src/components/assistant-ui/thread/use-delayed-loading.ts",
     ),
     "e2e_desktop_update": (
         *_DESKTOP_E2E_SHARED,

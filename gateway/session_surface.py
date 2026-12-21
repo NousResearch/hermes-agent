@@ -1,4 +1,4 @@
-"""Per-turn client surface (floating HUD, live voice) carried through canonical admission.
+"""Per-turn reply format, floating HUD and live voice carried through canonical admission.
 
 A surface is a fact about ONE turn, never about the session: the same session alternates
 between the app window, the HUD and a spoken delegation. It is committed with the admission
@@ -9,13 +9,15 @@ persisted user row stays the words the user typed and the frozen system prefix i
 the owner, never sent on ``prompt.submit``. It is attribution only: no note, route or permission
 reads it, so a client-only commit reaches the model exactly as no surface does.
 """
+import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 
 from gateway.session_client import client_problem, normalized_client
+from persistence.authority.vocabulary import REPLY_SURFACES
 from persistence.core.errors import AuthorityRefusal
 
-SURFACES = frozenset({'hud', 'voice-live'})
+SURFACES = REPLY_SURFACES | {'hud', 'voice-live'}
 _VOICE_CONTEXT_LIMIT = 6000
 _SUBMIT_FIELDS = ('surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside')
 _surface_turn = ContextVar('surface_turn', default=None)
@@ -99,6 +101,22 @@ def surface_note(committed, valid_tool_names=None):
     return '\n\n'.join(note for note in notes if note)
 
 
+async def execution_surface_row(authority, ref, row):
+    """Bot Chat keeps its own launch format, even for a terminal viewer. Project the row
+    once before the in-process/worker split, without changing the admission or its client."""
+    surface = row['payload'].get('surface_v1') or {}
+    if surface.get('surface') not in REPLY_SURFACES:
+        return row
+    from gateway.session_policy import policy_for_source
+    policy = policy_for_source(authority.runner, authority.sessions[ref.session_id].source)
+    if policy is None or policy.platform not in REPLY_SURFACES or policy.platform == surface['surface']:
+        return row
+    from gateway.session_local_migration import canonical_bot_chat
+    if not await asyncio.to_thread(canonical_bot_chat, authority.persistence, ref.session_id):
+        return row
+    return dict(row, payload=dict(row['payload'], surface_v1=dict(surface, surface=policy.platform)))
+
+
 @contextmanager
 def surface_turn_scope(committed):
     token = _surface_turn.set(committed)
@@ -114,7 +132,12 @@ def surface_voice_turn():
 
 
 def surface_turn_client():
-    """A copy of the client label the executing admission was stamped with, or ``None``."""
+    """A copy of the client label the executing admission was stamped with, or a steer/redirect's
+    client override on the running turn event, or ``None``."""
+    from gateway.session_context import bound_turn_client
+    override = bound_turn_client()
+    if override is not None:
+        return dict(override)
     client = (_surface_turn.get() or {}).get('client')
     return dict(client) if client is not None else None
 
@@ -133,9 +156,18 @@ def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):
     (agent/voice_turn_route.py::voice_turn_note) and the must-deliver notes
     that ride the current user message (never the system prompt). Assigned unconditionally so a
     reused agent never replays a stale note or route."""
+    # An attached viewer can change how a local reply is rendered, not the session's
+    # platform, tools or delivery policy. A legacy submit returns to the launch format.
+    surface = (_surface_turn.get() or {}).get('surface')
+    launch = getattr(agent, 'platform', None)
+    agent._reply_surface = None
+    if launch in REPLY_SURFACES:
+        # An explicit special turn already supplies its own note. Suppress even a
+        # cold restore's automatic return to the launch interface for that turn.
+        agent._reply_surface = '' if surface in _SURFACE_NOTES else surface or launch
     agent._voice_turn_pending = bool(voice_turn) or surface_voice_turn()
     # A live-voice delegation keeps the session's model but takes the voice reasoning.
-    agent._voice_reasoning_only_pending = (_surface_turn.get() or {}).get('surface') == 'voice-live'
+    agent._voice_reasoning_only_pending = surface == 'voice-live'
     # A client voice conversation (Desktop / TUI / CLI) speaks every reply it marks as a voice turn.
     agent._spoken_reply_pending = bool(spoken_reply) or surface_voice_turn()
     agent._voice_aside_pending = ((_surface_turn.get() or {}).get('voice_aside') or {}).get('mode')

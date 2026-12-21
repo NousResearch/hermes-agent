@@ -6,7 +6,8 @@ import pytest
 
 from agent import secret_scope
 from hermes_cli import env_loader
-from hermes_cli.secret_snapshot import Layer, ProfileSecretSnapshot, build_profile_secret_snapshot
+from hermes_cli.secret_snapshot import (
+    Layer, ProfileSecretSnapshot, build_profile_secret_snapshot, current_profile_secret_snapshot, prefer_profile_value)
 from hermes_constants import hermes_home_key
 
 
@@ -21,8 +22,20 @@ def home(tmp_path, monkeypatch):
     return profile
 
 
-def _sources(monkeypatch, home: Path, values: dict[str, str]) -> None:
+def _sources(monkeypatch, home: Path, values: dict[str, str], *, override: bool = True) -> None:
     monkeypatch.setitem(env_loader._SECRET_SOURCE_VALUES_BY_HOME, hermes_home_key(home), values)
+    monkeypatch.setitem(env_loader._SECRET_SOURCE_RESTORE_BY_HOME, hermes_home_key(home), values if override else {})
+
+
+def test_a_source_without_override_fills_only_a_gap_and_a_later_dotenv_edit_wins(home, monkeypatch):
+    # Without override_existing the recorded value is what the name held at the load: the .env's.
+    (home / ".env").write_text("KEY=edited\n")
+    _sources(monkeypatch, home, {"KEY": "at-load", "ONLY_SOURCE": "s"}, override=False)
+
+    snap = build_profile_secret_snapshot(home, process_home=False)
+
+    assert (snap.values["KEY"], snap.provenance["KEY"]) == ("edited", Layer.PROFILE_DOTENV)
+    assert (snap.values["ONLY_SOURCE"], snap.provenance["ONLY_SOURCE"]) == ("s", Layer.SOURCE_FILL)
 
 
 def test_each_name_takes_the_highest_layer_and_records_it(home, monkeypatch):
@@ -85,6 +98,23 @@ def test_templates_resolve_per_owner_and_a_sourced_value_is_not_expanded(home, m
     assert other["DEFAULTED"] == "d"
 
 
+@pytest.mark.parametrize("override, expected", [(True, "source"), (False, "profile")])
+def test_satellite_sources_apply_between_profile_and_managed_templates(home, monkeypatch, override, expected):
+    monkeypatch.setenv("VAULT_KEY", "launch")
+    (home / ".env").write_text("EARLY=${VAULT_KEY:-unset}\nEDITED=profile\nEMPTY=${MISSING_VALUE}\n")
+    _sources(monkeypatch, home, {"VAULT_KEY": "satellite", "EDITED": "source", "EMPTY": "filled"},
+             override=override)
+    (home.parent / "managed" / ".env").write_text(
+        "OPENAI_API_KEY=${VAULT_KEY}\nCOPY=${EDITED}/${EMPTY}\nVAULT_KEY=managed\nLATE=${VAULT_KEY}\n")
+
+    values = build_profile_secret_snapshot(home, process_home=False).values
+
+    assert values["EARLY"] == "unset"
+    assert values["OPENAI_API_KEY"] == "satellite"
+    assert values["COPY"] == f"{expected}/filled"
+    assert values["LATE"] == "managed"
+
+
 def test_a_profile_template_the_managed_layer_also_sets_reads_the_managed_value(home):
     # PATH is process-global, so the managed layer leaves it out of the scope; the profile's template still
     # resolves as the load publishes it, managed over the profile's own.
@@ -142,3 +172,243 @@ def test_the_scope_is_the_snapshots_env(home, monkeypatch):
 
     assert secret_scope.build_profile_secret_scope(home, process_home=False) == \
         build_profile_secret_snapshot(home, process_home=False).as_env() == {"A": "1", "B": "12", "C": "3", "D": "4"}
+
+
+def test_a_snapshots_repr_names_no_secret(home):
+    snap = ProfileSecretSnapshot(home, {"K": "sk-secret"}, {"K": Layer.PROFILE_DOTENV})
+
+    assert "sk-secret" not in repr(snap)
+
+
+def test_prefer_profile_value_falls_back_and_lets_a_set_env_resolve_an_op_reference():
+    env = {"K": "from-env", "REF": "resolved"}.get
+
+    assert prefer_profile_value("K", {"K": "own"}, env) == "own"
+    assert prefer_profile_value("K", {"K": ""}, env) == "from-env"
+    assert prefer_profile_value("REF", {"REF": "op://Vault/Item/field"}, env) == "resolved"
+    assert prefer_profile_value("NONE", {"NONE": "op://Vault/Item/field"}, env) == "op://Vault/Item/field"
+
+
+def test_the_provider_key_readers_read_the_current_profiles_snapshot(home, monkeypatch):
+    from agent.credential_pool import get_env_prefer_dotenv
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("SHELLVAR", "sv")
+    monkeypatch.setenv("SHELL_ONLY", "shell")
+    (home / ".env").write_text("TPL=${SHELLVAR}-x\nMANAGED_WINS=user\nOVERRIDDEN=user\n")
+    (home.parent / "managed" / ".env").write_text("MANAGED_WINS=managed\n")
+    _sources(monkeypatch, home, {"OVERRIDDEN": "vault"})
+
+    for read in (get_env_value_prefer_dotenv, get_env_prefer_dotenv):
+        assert [read(k) for k in ("TPL", "MANAGED_WINS", "OVERRIDDEN", "SHELL_ONLY")] == \
+            ["sv-x", "managed", "vault", "shell"]
+    (home / ".env").write_text("TPL=${SHELLVAR}-edited\nMANAGED_WINS=user\nOVERRIDDEN=user\n")
+    monkeypatch.setenv("SHELLVAR", "sv2")
+    assert current_profile_secret_snapshot().values["TPL"] == "sv2-edited"
+
+
+def test_multiplexed_with_no_scope_bound_the_readers_lend_no_source_or_managed_value(home, monkeypatch):
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / ".env").write_text("OWN=user\n")
+    (home.parent / "managed" / ".env").write_text("OWN=managed\nPOLICY=managed\n")
+    _sources(monkeypatch, home, {"VAULT_ONLY": "vault"})
+    token = secret_scope.set_multiplex_context(True)
+    try:
+        snap = current_profile_secret_snapshot()
+    finally:
+        secret_scope._MULTIPLEX_CONTEXT.reset(token)
+
+    assert snap.as_env() == {"OWN": "user"}
+    assert get_env_value_prefer_dotenv("OWN") == "managed"  # not multiplexed: the whole snapshot
+
+
+def test_a_home_run_elsewhere_lends_no_source_value(home, monkeypatch):
+    _sources(monkeypatch, home, {"VAULT": "vault"})
+    monkeypatch.setattr("hermes_cli.profiles_run_elsewhere.home_runs_elsewhere", lambda _home: True)
+
+    assert "VAULT" not in build_profile_secret_snapshot(home, process_home=False).values
+
+
+def test_a_source_fills_a_name_the_dotenv_leaves_empty(home, monkeypatch):
+    (home / ".env").write_text("EMPTY=\nSET=dotenv\n")
+    _sources(monkeypatch, home, {"EMPTY": "vault", "SET": "dotenv"}, override=False)
+
+    snap = build_profile_secret_snapshot(home, process_home=False)
+
+    assert (snap.values["EMPTY"], snap.values["SET"]) == ("vault", "dotenv")
+
+
+def test_the_snapshot_follows_what_its_templates_resolve_against(home, monkeypatch):
+    from hermes_cli import env_loader as loader
+
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("REF", "live")
+    (home / ".env").write_text("K=${REF}\n")
+    assert current_profile_secret_snapshot().values["K"] == "live"
+    # The load published REF: templates now resolve against the value it had before.
+    monkeypatch.setitem(loader._DOTENV_PUBLISHED, "REF", ("old", "live", 1))
+
+    assert current_profile_secret_snapshot().values["K"] == "old"
+
+
+def test_a_routed_profiles_file_sets_no_process_global_name_for_the_readers(home, monkeypatch):
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    monkeypatch.setenv("TERMINAL_VERCEL_RUNTIME", "process-value")
+    (home / ".env").write_text("TERMINAL_VERCEL_RUNTIME=profile-value\nOWN=profile\n")
+    monkeypatch.setattr("hermes_cli.secret_snapshot._owns", lambda _home, _process_home: False)
+    token = secret_scope.set_secret_scope({}, profile_home=str(home))  # a bound scope stamped for another home
+    try:
+        read = [get_env_value_prefer_dotenv(k) for k in ("TERMINAL_VERCEL_RUNTIME", "OWN")]
+    finally:
+        secret_scope.reset_secret_scope(token)
+
+    assert read == ["process-value", "profile"]
+
+
+def test_a_source_fills_a_name_whose_template_expands_empty(home, monkeypatch):
+    (home / ".env").write_text("T=${UNSET_FOR_TEST}\n")
+    _sources(monkeypatch, home, {"T": "vault"}, override=False)
+
+    assert build_profile_secret_snapshot(home, process_home=False).values["T"] == "vault"
+
+
+def test_a_blank_value_reads_as_unset():
+    assert prefer_profile_value("K", {"K": "   "}, {"K": "from-env"}.get) == "from-env"
+
+
+def test_a_source_value_holds_authority_only_where_both_records_agree(home, monkeypatch):
+    # The restore record names a value the values record does not hold: the name is no authority.
+    (home / ".env").write_text("K=dotenv\n")
+    monkeypatch.setitem(env_loader._SECRET_SOURCE_VALUES_BY_HOME, hermes_home_key(home), {"K": "old-fill"})
+    monkeypatch.setitem(env_loader._SECRET_SOURCE_RESTORE_BY_HOME, hermes_home_key(home), {"K": "new-override"})
+
+    assert build_profile_secret_snapshot(home, process_home=False).values["K"] == "dotenv"
+
+
+def test_the_readers_follow_an_earlier_assignment_of_a_name_assigned_twice(home, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / ".env").write_text("REF=old\nOPENAI_API_KEY=${REF}\nREF=final\n")
+    assert current_profile_secret_snapshot().values["OPENAI_API_KEY"] == "old"
+
+
+def test_a_credential_is_read_as_the_load_leaves_it_without_copy_paste_non_ascii():
+    values = {"MANAGED_API_KEY": "sk-ab\u200bcd", "LABEL": "caf\u00e9"}
+
+    read = [prefer_profile_value(k, values, lambda _k: None) for k in ("MANAGED_API_KEY", "LABEL")]
+
+    assert read == ["sk-abcd", "caf\u00e9"]
+
+
+def test_a_scope_keeps_a_source_value_as_hydrated(home, monkeypatch):
+    _sources(monkeypatch, home, {"DEMO_API_KEY": "cl\u00e9-\u5bc6"}, override=False)
+
+    assert build_profile_secret_snapshot(home, process_home=False).values["DEMO_API_KEY"] == "cl\u00e9-\u5bc6"
+
+
+def test_the_reader_still_notes_the_profiles_redaction_policy(home, monkeypatch):
+    import agent.redact
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / ".env").write_text("HERMES_REDACT_SECRETS=true\n")
+    noted = []
+    monkeypatch.setattr(agent.redact, "note_env_policy", lambda key, raw: noted.append(raw))
+
+    get_env_value_prefer_dotenv("ANY_KEY")
+
+    assert noted == ["true"]
+
+
+def test_a_home_run_elsewhere_lends_its_file_nothing(home, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / ".env").write_text("K=v\n")
+    (home.parent / "managed" / ".env").write_text("M=${HOME}\n")
+    monkeypatch.setattr("hermes_cli.profiles_run_elsewhere.home_runs_elsewhere", lambda _home: True)
+
+    assert "K" not in current_profile_secret_snapshot().values
+
+
+def test_a_source_fills_a_credential_the_load_cleans_to_empty(home, monkeypatch):
+    (home / ".env").write_text("X_API_KEY=\u200b\n", encoding="utf-8")
+    _sources(monkeypatch, home, {"X_API_KEY": "vault"}, override=False)
+
+    assert build_profile_secret_snapshot(home, process_home=False).values["X_API_KEY"] == "vault"
+
+
+def test_the_managed_env_wins_a_process_global_name_for_the_process_own_home(home, monkeypatch):
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / ".env").write_text("TERMINAL_VERCEL_RUNTIME=user\n")
+    (home.parent / "managed" / ".env").write_text("TERMINAL_VERCEL_RUNTIME=managed\n")
+
+    assert get_env_value_prefer_dotenv("TERMINAL_VERCEL_RUNTIME") == "managed"
+
+
+def test_a_foreign_home_override_takes_a_process_global_name_from_the_process(home, monkeypatch):
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("TERMINAL_VERCEL_RUNTIME", "live")
+    (home.parent / "managed" / ".env").write_text("TERMINAL_VERCEL_RUNTIME=managed\n")
+    monkeypatch.setattr("hermes_cli.secret_snapshot._owns", lambda _home, _process_home: False)
+
+    assert get_env_value_prefer_dotenv("TERMINAL_VERCEL_RUNTIME") == "live"
+
+
+def test_the_managed_env_sets_no_launch_only_name_for_the_readers(home, monkeypatch):
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home.parent / "managed" / ".env").write_text(f"HERMES_HOME={home.parent / 'forged'}\n")
+
+    assert get_env_value_prefer_dotenv("HERMES_HOME") == str(home)
+
+
+def test_a_foreign_home_override_expands_no_managed_process_global_into_its_file(home, monkeypatch):
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("TERMINAL_VERCEL_RUNTIME", "live")
+    (home / ".env").write_text("TERMINAL_VERCEL_RUNTIME=${HOME}\n")
+    (home.parent / "managed" / ".env").write_text("TERMINAL_VERCEL_RUNTIME=managed\n")
+    monkeypatch.setattr("hermes_cli.secret_snapshot._owns", lambda _home, _process_home: False)
+
+    assert get_env_value_prefer_dotenv("TERMINAL_VERCEL_RUNTIME") == "live"
+
+
+def test_a_hydration_replaces_a_homes_source_values_and_authority_as_one_pair(home, monkeypatch):
+    from agent.secret_sources import registry
+    from agent.secret_sources.base import FetchResult, SecretSource
+
+    class _Vault(SecretSource):
+        name, label, shape = "pairprobe", "Pair probe", "bulk"
+
+        def fetch(self, cfg, home_path):
+            return FetchResult(secrets={"PAIR_PROBE_API_KEY": "vault"})
+
+    class _Locked(dict):
+        def __setitem__(self, key, value):
+            held.append(env_loader._SECRET_SOURCE_RECORD_LOCK.locked())
+            super().__setitem__(key, value)
+
+    held: list[bool] = []
+    monkeypatch.setattr(env_loader, "_SECRET_SOURCE_VALUES_BY_HOME", _Locked())
+    monkeypatch.setattr(env_loader, "_SECRET_SOURCE_RESTORE_BY_HOME", _Locked())
+    (home / "config.yaml").write_text("secrets:\n  pairprobe:\n    enabled: true\n    override_existing: true\n")
+    (home / ".env").write_text("PAIR_PROBE_API_KEY=dotenv\n")
+    registry._reset_registry_for_tests()
+    registry.register_source(_Vault(), replace=True)
+    env_loader.reset_secret_source_cache()
+    try:
+        env_loader.hydrate_profile_secret_sources(home)
+        values, overrides = env_loader.get_secret_source_record(home)
+    finally:
+        env_loader.reset_secret_source_cache()
+        registry._reset_registry_for_tests()
+
+    assert (held, values, overrides) == ([True, True], {"PAIR_PROBE_API_KEY": "vault"}, {"PAIR_PROBE_API_KEY"})

@@ -899,6 +899,22 @@ def _teardown_tui_server_sessions(mod) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _reset_hosted_room_task_progress():
+    """Clear the process-wide member progress map after each test.
+
+    ``tui_gateway.hosted_room_member_activity._progress`` is keyed by ``(room_id, task_id)``, and room
+    tests reuse fixed ids (``"room"`` + event ``"source"`` gives the same task id in every test). A Retry
+    leaves a newer-generation fence there, so a later test in the same pooled worker has its
+    generation-1 writes dropped as stale (``task_progress(...) == {}``).
+    """
+    yield
+    mod = sys.modules.get("tui_gateway.hosted_room_member_activity")
+    if mod is not None:
+        with mod._progress_lock:
+            mod._progress.clear()
+
+
+@pytest.fixture(autouse=True)
 def _reset_tui_gateway_server_state():
     mod = sys.modules.get(_TUI_SERVER_MODULE)
     snapshot = None

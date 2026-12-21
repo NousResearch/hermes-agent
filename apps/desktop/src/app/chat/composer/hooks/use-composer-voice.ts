@@ -22,7 +22,7 @@ import {
   type LiveAuthFallback,
   type LiveEngineMode
 } from '@/lib/voice-live'
-import { engineShortName } from '@/lib/voice-live-copy'
+import { authFallbackNotice, engineShortName } from '@/lib/voice-live-copy'
 import { type VoiceToolActivity, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
 import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
@@ -36,11 +36,13 @@ import {
   autoFallbackMode,
   configuredVoiceChatMode,
   engineStatusFor,
+  liveEngineToStart,
   refreshVoiceLiveStatus,
   selectedVoiceChatMode,
   setLiveEngineAuth,
   signInForLiveEngine
 } from '@/store/voice-live'
+import { $voiceOwner, claimVoice, conversationElsewhere, mintVoiceToken, releaseVoice } from '@/store/voice-owner'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { answerVoicePrompt, pendingVoicePrompt, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
@@ -95,6 +97,7 @@ interface UseComposerVoiceArgs {
  * consumes the draft/submit primitives passed in but nothing depends back on it,
  * so it lifts cleanly out of ChatBar.
  */
+// health: allow FUNC_LINES -- #170929: voice ownership is part of this lifecycle; splitting the existing wake/TTS/session-switch wiring is separate work
 export function useComposerVoice({
   busy,
   clearDraft,
@@ -167,15 +170,26 @@ export function useComposerVoice({
     previousSessionIdRef.current = sessionId
   }, [sessionId])
 
+  const [voiceToken] = useState(mintVoiceToken)
   const {
-    cancel: cancelDictation,
+    cancel: discardTake,
     dictate,
     finishDictation,
+    hasDictation,
     stopAndSend,
     voiceActivityState,
     voiceStatus
   } = useVoiceRecorder({
     focusInput,
+    // Claim on the click, not when permission resolves. A later click cancels
+    // this pending mic generation through the same listener as a call.
+    onDictationChange: active => {
+      if (active) {
+        claimVoice(voiceToken, false)
+      } else {
+        releaseVoice(voiceToken)
+      }
+    },
     onTranscript: insertText,
     onTranscriptAndSend,
     onTranscribeAudio
@@ -183,6 +197,18 @@ export function useComposerVoice({
 
   const surfaceId = useComposerSurfaceId()
   const capturing = voiceConversationActive || voiceStatus !== 'idle'
+
+  // Voice input belongs to one composer at a time; while another chat's conversation is live, the
+  // wake word (and, in this window, warm voice) are that conversation's to release.
+  useLayoutEffect(() => {
+    if (voiceConversationActive) {
+      claimVoice(voiceToken, true)
+    } else if (!hasDictation()) {
+      releaseVoice(voiceToken)
+    }
+  }, [hasDictation, voiceConversationActive, voiceToken])
+
+  useLayoutEffect(() => () => releaseVoice(voiceToken), [voiceToken])
 
   useLayoutEffect(() => {
     if (surfaceId && capturing) {
@@ -281,7 +307,10 @@ export function useComposerVoice({
     const running = last?.parts.findLast(part => part.type === 'tool-call' && part.result === undefined)
 
     return running && running.type === 'tool-call'
-      ? { args: running.args as Record<string, unknown> | undefined, name: running.toolName }
+      ? {
+          args: running.args as Record<string, unknown> | undefined,
+          name: running.toolName
+        }
       : null
   }
 
@@ -342,15 +371,13 @@ export function useComposerVoice({
   const activateConversation = useCallback(() => {
     const status = $voiceLiveStatus.get()
     const mode = selectedVoiceChatMode(status)
-    let liveMode: null | LiveEngineMode = null
+    const liveMode = liveEngineToStart(status)
 
     if (isLiveEngineMode(mode)) {
       const provider = engineStatusFor(status, mode)
       const signIn = LIVE_ENGINE_SIGN_IN[mode]
 
-      if (provider?.available) {
-        liveMode = mode
-      } else {
+      if (!liveMode) {
         notify({
           id: 'voice-live-unavailable',
           kind: 'warning',
@@ -423,7 +450,10 @@ export function useComposerVoice({
     autoRefusedRef.current = [...autoRefusedRef.current, refused]
     const next = autoFallbackMode(status, autoRefusedRef.current)
     notify({
-      action: { label: t.notifications.actions.openKeys, onClick: () => requestRoute(engineKeyRoute(refused)) },
+      action: {
+        label: t.notifications.actions.openKeys,
+        onClick: () => requestRoute(engineKeyRoute(refused))
+      },
       detail: error instanceof Error ? error.message : undefined,
       id: 'voice-auto-fallback',
       kind: 'warning',
@@ -445,11 +475,12 @@ export function useComposerVoice({
     const engine = engineStatusFor($voiceLiveStatus.get(), refused)
     const signIn = LIVE_ENGINE_SIGN_IN[refused]
 
-    // auto with a key: the key was tried after the plan, so the failure is the key's (the hook's
-    // own toast carries the vendor detail); only a call that ended on the plan is the plan's.
+    // auto with a key or Nous credits: those were tried after the plan, so the failure is theirs (the
+    // hook's own toast carries the reason); only a call that ended on the plan is the plan's.
     const endedOnPlan =
       engine?.credentials?.subscription &&
-      (engine.auth === 'subscription' || (engine.auth === 'auto' && !engine.credentials.apiKey))
+      (engine.auth === 'subscription' ||
+        (engine.auth === 'auto' && !engine.credentials.apiKey && !engine.credentials.nous))
 
     if (!signIn || !endedOnPlan) {
       return false
@@ -465,7 +496,10 @@ export function useComposerVoice({
                 notifyError(err, t.composer.voiceEngineChangeFailed)
               )
           }
-        : { label: t.notifications.actions.openKeys, onClick: () => requestRoute(engineKeyRoute(refused)) },
+        : {
+            label: t.notifications.actions.openKeys,
+            onClick: () => requestRoute(engineKeyRoute(refused))
+          },
       detail: error instanceof Error ? error.message : undefined,
       id: 'voice-subscription-refused',
       kind: 'warning',
@@ -481,22 +515,14 @@ export function useComposerVoice({
     return true
   }
 
-  /** The call is up, but on the API key: the plan refused it or its allowance ran out. Say so once. */
+  /** The call is up, but not on the credential Auto tried first: the plan or the API key could
+   *  not take it, so it runs on the API key or the Nous credits. Say so once. */
   const noteAuthFallback = (fallback: LiveAuthFallback, mode: LiveEngineMode) => {
-    const signIn = LIVE_ENGINE_SIGN_IN[mode]
+    const message = authFallbackNotice(t, fallback, mode)
 
-    if (!signIn) {
-      return
+    if (message) {
+      notify({ detail: fallback.detail || undefined, id: 'voice-auth-fallback', kind: 'warning', message })
     }
-
-    const copy =
-      fallback.reason === 'quota' ? t.notifications.voice.authFallbackQuota : t.notifications.voice.authFallbackRefused
-    notify({
-      detail: fallback.detail || undefined,
-      id: 'voice-auth-fallback',
-      kind: 'warning',
-      message: copy(engineShortName(t.composer, mode), signIn.plan, LIVE_ENGINE_VENDOR[mode])
-    })
   }
 
   const liveConversation = useVoiceLiveConversation({
@@ -571,34 +597,49 @@ export function useComposerVoice({
   // Talk while dictating: dictation turns off first (the mic is released and its words land in the
   // draft), then the call starts on a free mic. One hand-off at a time; a call the user ended or a
   // composer disabled meanwhile is not started.
-  const handingOffRef = useRef(false)
-  const dictatingRef = useRef(false)
-  dictatingRef.current = voiceStatus !== 'idle'
+  const handoffRef = useRef<symbol | null>(null)
+  const cancelDictation = () => {
+    handoffRef.current = null
+    discardTake()
+  }
+
+  useLayoutEffect(
+    () => () => {
+      handoffRef.current = null
+    },
+    []
+  )
+
   const finishDictationRef = useRef(finishDictation)
   finishDictationRef.current = finishDictation
 
   const startCall = useCallback(() => {
-    if (!dictatingRef.current) {
+    if (!hasDictation()) {
       keepDraftRef.current = false
       activateConversation()
 
       return
     }
 
-    if (handingOffRef.current) {
+    if (handoffRef.current) {
       return
     }
 
-    handingOffRef.current = true
+    const token = Symbol()
+    handoffRef.current = token
     void finishDictationRef.current().then(() => {
-      handingOffRef.current = false
+      if (handoffRef.current !== token) {
+        return
+      }
+
+      handoffRef.current = null
 
       if (!callAgainBlockedRef.current) {
         keepDraftRef.current = true
         activateConversation()
       }
     })
-  }, [activateConversation])
+  }, [activateConversation, hasDictation])
 
   const toggleVoiceConversation = useCallback(() => {
     if (voiceConversationActive) {
@@ -621,11 +662,14 @@ export function useComposerVoice({
   )
 
   // The bindable `composer.dictate` action shares the mic button's callback,
-  // including its recording/transcribing state machine. Ignore disabled
-  // composers so an unavailable draft cannot acquire the microphone.
+  // including its recording/transcribing state machine. A disabled composer
+  // can stop an active recording, but cannot start one.
   useEffect(
-    () => onComposerDictationRequest(requested => requested === target && !disabled && dictate()),
-    [dictate, disabled, target]
+    () =>
+      onComposerDictationRequest(
+        requested => requested === target && (!disabled || voiceStatus === 'recording') && dictate()
+      ),
+    [dictate, disabled, target, voiceStatus]
   )
 
   useEffect(() => {
@@ -644,8 +688,10 @@ export function useComposerVoice({
     // Reconcile, don't just resume: the wake word is a persistent setting, so
     // ending a voice chat must re-arm the listener whenever config says
     // enabled — including when the raw resume loses the mic-release race.
-    void resumeWakeAfterVoice()
-  }, [])
+    if (!conversationElsewhere(voiceToken)) {
+      void resumeWakeAfterVoice()
+    }
+  }, [voiceToken])
 
   // The ref is a request token (did WE issue wake.pause?), not an atom mirror —
   // it guards resumeWakeIfPaused from resuming a detector another surface owns.
@@ -701,10 +747,21 @@ export function useComposerVoice({
   // lease, and the backend unloads resident local models once no surface holds
   // one. Fire-and-forget — the toggle never waits on or fails from this.
   useEffect(() => {
-    void syncTtsLease(CONVERSATION_LEASE, voiceConversationActive && !liveEngineActive)
-  }, [liveEngineActive, voiceConversationActive])
+    const wanted = voiceConversationActive && !liveEngineActive
 
-  useEffect(() => () => void syncTtsLease(CONVERSATION_LEASE, false), [])
+    if (wanted || !conversationElsewhere(voiceToken, true)) {
+      void syncTtsLease(CONVERSATION_LEASE, wanted)
+    }
+  }, [liveEngineActive, voiceConversationActive, voiceToken])
+
+  useEffect(
+    () => () => {
+      if (!conversationElsewhere(voiceToken, true)) {
+        void syncTtsLease(CONVERSATION_LEASE, false)
+      }
+    },
+    [voiceToken]
+  )
 
   // "Read replies aloud" is the same signal, held for as long as the toggle is
   // on (it mirrors voice.auto_tts, so this also warms at startup when the
@@ -720,6 +777,7 @@ export function useComposerVoice({
   const startConversation = startCall
 
   const endConversation = useCallback(() => {
+    handoffRef.current = null
     setVoiceConversationActive(false)
     void conversation.end()
   }, [conversation])
@@ -737,8 +795,7 @@ export function useComposerVoice({
   const voiceActiveRef = useRef(voiceConversationActive)
   voiceActiveRef.current = voiceConversationActive
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- previous-scope token for one-shot switch teardown, not an atom mirror
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previous = previousSessionKeyRef.current
     previousSessionKeyRef.current = sessionKey
 
@@ -757,6 +814,25 @@ export function useComposerVoice({
       void conversationEndRef.current()
     }
   }, [sessionHandoff, sessionKey])
+
+  // Another chat started voice input: this one lets go of the mic. Dictated words stay in its draft.
+  useEffect(
+    () =>
+      $voiceOwner.listen(owner => {
+        if (!owner || owner.token === voiceToken) {
+          return
+        }
+
+        handoffRef.current = null
+        void finishDictationRef.current(true)
+
+        if (voiceActiveRef.current) {
+          setVoiceConversationActive(false)
+          void conversationEndRef.current()
+        }
+      }),
+    [voiceToken]
+  )
 
   const handleToggleAutoSpeak = useCallback(() => {
     void setAutoSpeakReplies(!$autoSpeakReplies.get()).catch(error =>

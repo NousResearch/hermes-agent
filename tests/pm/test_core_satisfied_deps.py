@@ -1244,3 +1244,54 @@ def test_unreadable_core_extras_keep_optional_dependencies_conservative(tmp_path
     assessment = assess_workspace_membership(decl, project_root=core)
     assert assessment.needs_member is True
     assert any("[project.optional-dependencies]" in reason for reason in assessment.reasons)
+
+
+def _full_lock_minus_artifacts(text):
+    import tomllib
+
+    full = tomllib.loads(text)
+    stripped = 0
+    for package in full["package"]:
+        for key in ("sdist", "wheels"):
+            stripped += package.pop(key, None) is not None
+    return full, stripped
+
+
+def test_the_lock_graph_is_the_full_lock_without_its_artifact_entries():
+    """The launch's closure walk parses uv.lock without its sdist/wheel entries, the bulk of its bytes:
+    everything else must read exactly as a full parse does."""
+    from pm.plugin_declarations import _load_lock_graph
+
+    text = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8-sig")
+    full, stripped = _full_lock_minus_artifacts(text)
+    assert stripped, "the lock carries artifact entries"
+    assert _load_lock_graph(text) == full
+
+
+@pytest.mark.parametrize("table", ["optional-dependencies", "dev-dependencies"])
+@pytest.mark.parametrize("name", ["wheels", "sdist"])
+def test_an_extra_or_group_named_like_an_artifact_table_stays_in_the_lock_graph(table, name):
+    from pm.plugin_declarations import _load_lock_graph
+
+    text = (
+        '[[package]]\nname = "a"\nversion = "1"\nsource = { registry = "https://pypi.org/simple" }\n'
+        'sdist = { url = "https://x/a-1.tar.gz", hash = "sha256:00", size = 1 }\n'
+        'wheels = [\n    { url = "https://x/a-1-py3-none-any.whl", hash = "sha256:01", size = 1 },\n]\n\n'
+        f'[package.{table}]\n{name} = [\n    {{ name = "b" }},\n    {{ name = "c", marker = "sys_platform == \'linux\'" }},\n]\n'
+    )
+    full, stripped = _full_lock_minus_artifacts(text)
+    assert stripped == 2
+    assert _load_lock_graph(text) == full
+    assert [dep["name"] for dep in full["package"][0][table][name]] == ["b", "c"]
+
+
+def test_marker_environment_of_this_interpreter_needs_no_child(monkeypatch):
+    """This interpreter's marker environment is answered in-process, identical to the child probe's."""
+    import subprocess as real_subprocess
+
+    expected = json.loads(real_subprocess.run(
+        [sys.executable, "-I", "-c", ws._MARKER_ENVIRONMENT_PROBE],
+        capture_output=True, text=True, check=True, timeout=60).stdout)
+    monkeypatch.setattr(ws, "_TARGET_ENVIRONMENTS", {})
+    monkeypatch.setattr(real_subprocess, "run", lambda *a, **k: pytest.fail("probed this interpreter in a child"))
+    assert ws._target_environment(Path(sys.executable)) == expected

@@ -1,4 +1,5 @@
 """Tests for hermes_logging — centralized logging setup."""
+import errno
 import importlib.util
 import io
 import logging
@@ -896,16 +897,18 @@ def test_eio_from_file_handler_names_the_path_once_then_recovers(tmp_path, capsy
         handler.close()
 
 
-def test_eio_after_successful_reopen_still_names_the_path_once(tmp_path, capsys):
+@pytest.mark.parametrize("code", [errno.EIO, errno.ENOSPC])
+def test_eio_after_successful_reopen_still_names_the_path_once(code, tmp_path, capsys):
     """The reported case: open() succeeds but every write/seek/flush raises EIO. Reopening must
-    not re-arm the notice, or a stuck device prints the path once per record."""
+    not re-arm the notice, or a stuck device prints the path once per record. A full disk is the
+    same condition: a traceback per record buried the one line that named the cause."""
 
     class _SickStream(io.TextIOBase):
         def writable(self):
             return True
 
         def write(self, *_a):
-            raise OSError(5, "Input/output error")
+            raise OSError(code, os.strerror(code))
 
         seek = tell = flush = write
 
@@ -925,6 +928,122 @@ def test_eio_after_successful_reopen_still_names_the_path_once(tmp_path, capsys)
         assert err.count(str(path)) == 1
     finally:
         handler.close()
+
+
+class _SickDiskStream(io.TextIOBase):
+    """A stream whose every write/seek/flush reports a full disk, like a device out of space."""
+
+    def writable(self):
+        return True
+
+    def write(self, *_a):
+        from persistence.core.errors import DiskFull
+        raise DiskFull("database or disk is full")
+
+    seek = tell = flush = write
+
+
+def test_disk_full_error_pauses_the_stream_once_instead_of_a_traceback_per_record(tmp_path, capsys):
+    """The contract's ``DiskFull`` (not just a raw ``OSError``) is the same "every write fails"
+    condition: the path is named once, the stale stream is dropped, and a recovered disk resumes
+    writes instead of printing a traceback for each queued record."""
+    from persistence.core.errors import DiskFull
+
+    assert hermes_logging._is_unavailable_log_stream(DiskFull("database or disk is full"))
+    assert hermes_logging._is_unavailable_log_stream(OSError(errno.EDQUOT, "quota exceeded"))
+    assert not hermes_logging._is_unavailable_log_stream(OSError(errno.EAGAIN, "try again"))
+
+    path = tmp_path / "agent.log"
+    handler = hermes_logging._ManagedRotatingFileHandler(
+        str(path), maxBytes=1024, backupCount=1, encoding="utf-8",
+    )
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    try:
+        handler.stream.close()
+        handler.stream = _SickDiskStream()
+        for i in range(10):
+            handler.handle(logging.LogRecord("t", logging.INFO, __file__, 0, f"full {i}", (), None))
+        err = capsys.readouterr().err
+        assert "--- Logging error ---" not in err
+        assert err.count(str(path)) == 1
+        assert "disk is full" in err.lower()
+
+        # The full stream was dropped, so the next record reopens the real file: recovery, not a
+        # permanently silent log.
+        handler.handle(logging.LogRecord("t", logging.INFO, __file__, 0, "recovered", (), None))
+        assert "recovered" in path.read_text(encoding="utf-8")
+    finally:
+        handler.close()
+
+
+def test_bounded_log_queue_drops_the_oldest_record_without_blocking_or_raising():
+    """A storm (or a wedged listener) must cost records, never the emitting thread's progress or
+    unbounded memory: the fixed-capacity queue accepts the newest record and discards the stalest."""
+    queue = hermes_logging._BoundedLogQueue(maxsize=2)
+    before = hermes_logging.dropped_log_record_count()
+
+    for i in range(5):
+        queue.put_nowait(f"record-{i}")  # never blocks, never raises
+
+    assert queue.qsize() == 2
+    assert [queue.get_nowait(), queue.get_nowait()] == ["record-3", "record-4"]
+    assert hermes_logging.dropped_log_record_count() - before == 3
+
+
+def test_bounded_log_queue_never_evicts_the_listener_sentinel():
+    """Capacity must never cost the shutdown sentinel: a full queue still takes it, and the records
+    that follow evict around it. Evicting (or refusing) it would leave ``QueueListener.stop()``
+    joining a worker that never sees its sentinel — a hung shutdown on a full queue."""
+    from logging.handlers import QueueListener
+
+    sentinel = QueueListener._sentinel
+    assert sentinel is hermes_logging._LISTENER_SENTINEL, "the queue must guard the stdlib's sentinel"
+    queue = hermes_logging._BoundedLogQueue(maxsize=2)
+    queue.put_nowait("record-0")
+    queue.put_nowait("record-1")
+    queue.put_nowait(sentinel)
+
+    assert queue.qsize() == 3, "the sentinel was dropped (or displaced a record) at capacity"
+    for i in range(2, 8):
+        queue.put_nowait(f"record-{i}")  # the storm arrives after the sentinel, as at shutdown
+        queued = list(queue.queue)
+        assert sentinel in queued, f"record-{i} evicted the sentinel"
+        assert queued.count(sentinel) == 1
+        assert queue.qsize() == 3
+
+    assert list(queue.queue)[1:] == ["record-6", "record-7"]
+
+
+def test_bounded_log_queue_stop_joins_after_the_sentinel_lands_on_a_full_queue():
+    """The regression the queue exists for: the sentinel is enqueued on a full queue and a storm
+    follows it, as when logs keep arriving while shutdown starts. A real ``QueueListener`` must read
+    it first — an evicted sentinel would leave its ``stop()`` joining a worker that never ends."""
+    from logging.handlers import QueueListener
+
+    class _RecordingHandler(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.records = []
+
+        def emit(self, record):
+            self.records.append(record)
+
+    queue = hermes_logging._BoundedLogQueue(maxsize=2)
+    queue.put_nowait("record-0")
+    queue.put_nowait("record-1")
+    queue.put_nowait(QueueListener._sentinel)
+    for i in range(2, 8):
+        queue.put_nowait(f"record-{i}")  # the storm arrives after the shutdown began
+
+    handler = _RecordingHandler()
+    listener = QueueListener(queue, handler)
+    listener.start()
+    stopper = threading.Thread(target=listener.stop, name="stopper", daemon=True)
+    stopper.start()
+    stopper.join(5.0)
+
+    assert not stopper.is_alive(), "QueueListener.stop() hung on a sentinel the full queue lost"
+    assert handler.records == [], "the listener consumed a record ahead of the shutdown sentinel"
 
 
 class TestSafeStderr:

@@ -1367,7 +1367,9 @@ async fn browser_tool_with_cdp_config_lazily_connects_and_opens_tabs() {
     let opened = execute(&tool, json!({"action": "open", "tab": "research"}), &ctx).await;
     assert_eq!(opened["opened"], true);
     assert_eq!(opened["tab"], "research");
-    assert_eq!(opened["endpoint"], server.endpoint);
+    // The internal CDP endpoint authority is never disclosed to the model.
+    assert_eq!(opened["endpoint"], "http://[REDACTED_URL]");
+    assert!(!opened.to_string().contains(&server.endpoint));
     assert_eq!(sessions.session_count().await, 2);
     let navigated = execute(
         &tool,

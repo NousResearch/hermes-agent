@@ -9,6 +9,7 @@ use hermes_core::{HermesError, HermesResult, SecretScope};
 use hermes_tools::{Tool, ToolContext, ToolResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use url::Url;
 
 use crate::cdp::{
     BrowserContextRegistry, CDP_CLOSE_TIMEOUT, dom_snapshot_untruncated, truncate_chars_checked,
@@ -29,6 +30,31 @@ const MAX_EXPRESSION_BYTES: usize = MAX_DOM_SNAPSHOT_CHARS;
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
 const MAX_ANNOTATION_CHARS: usize = 4 * 1024;
 const MAX_SCROLL_DELTA: f64 = 10_000.0;
+/// Redaction-growth headroom above the four-bytes-per-character raw DOM bound.
+const RAW_DOM_HEADROOM_BYTES: usize = 64 * 1024;
+/// Absolute raw DOM read ceiling matching the largest accepted `max_chars`.
+const MAX_RAW_DOM_SNAPSHOT_BYTES: usize = MAX_DOM_SNAPSHOT_CHARS * 4 + 65_536;
+/// Largest base64 screenshot payload accepted into model-visible output.
+const MAX_SCREENSHOT_BASE64_BYTES: usize = DEFAULT_MAX_PAYLOAD_BYTES;
+
+/// Hard pre-redaction read cap, in bytes, for the raw DOM HTML behind one
+/// snapshot of at most `max_chars` characters.
+///
+/// Sized at four bytes per requested character (UTF-8 worst case) plus
+/// [`RAW_DOM_HEADROOM_BYTES`] of redaction-growth headroom, and never above
+/// [`MAX_RAW_DOM_SNAPSHOT_BYTES`]. DOMs larger than this are rejected before
+/// any redaction scan or truncation clone, so a secret straddling `max_chars`
+/// still redacts in full whenever a snapshot is accepted at all.
+const fn raw_dom_snapshot_bytes(max_chars: usize) -> usize {
+    let scaled = max_chars
+        .saturating_mul(4)
+        .saturating_add(RAW_DOM_HEADROOM_BYTES);
+    if scaled < MAX_RAW_DOM_SNAPSHOT_BYTES {
+        scaled
+    } else {
+        MAX_RAW_DOM_SNAPSHOT_BYTES
+    }
+}
 
 /// Model-facing browser automation over named, session-scoped CDP transports.
 #[derive(Debug, Clone)]
@@ -196,7 +222,6 @@ impl BrowserTool {
                 "browser tool has no operator-configured CDP endpoint".to_owned(),
             )
         })?;
-        let endpoint = config.endpoint.clone();
         let transport = self
             .contexts
             .open_tab(
@@ -228,7 +253,7 @@ impl BrowserTool {
                 "session_id": session_id,
                 "tab": tab,
                 "opened": opened,
-                "endpoint": endpoint,
+                "endpoint": redacted_endpoint(&config.endpoint),
             }),
             ctx,
         )
@@ -274,7 +299,10 @@ impl BrowserTool {
         let transport = self.ensure_transport(ctx.session_id.as_str(), &tab).await?;
         // Redact before truncating so neither caller-controlled `max_chars` nor
         // `MAX_DOM_SNAPSHOT_CHARS` can slice a secret mid-value and bypass matching.
-        let raw_html = dom_snapshot_untruncated(transport.as_ref()).await?;
+        // The raw read is capped first so a multi-megabyte DOM bomb is rejected
+        // before the redaction scan or any truncation clone can allocate.
+        let raw_html =
+            dom_snapshot_untruncated(transport.as_ref(), raw_dom_snapshot_bytes(max_chars)).await?;
         let redacted_html = self.redactor.redact_with_scope(&raw_html, &ctx.secrets);
         let (html, truncated) = truncate_chars_checked(&redacted_html, max_chars);
         let session_id = self
@@ -519,9 +547,20 @@ impl Tool for BrowserTool {
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
-        ensure_object(&args)?;
-        let action = required_string(&args, "action")?;
-        self.execute_action(action, &args, ctx).await
+        match self.execute_validated(&args, ctx).await {
+            Ok(result) => Ok(result),
+            Err(error) => Err(redact_browser_error(&self.redactor, &ctx.secrets, error)),
+        }
+    }
+}
+
+impl BrowserTool {
+    /// Validate and dispatch one action; [`BrowserTool::execute`] redacts every
+    /// propagated error.
+    async fn execute_validated(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_object(args)?;
+        let action = required_string(args, "action")?;
+        self.execute_action(action, args, ctx).await
     }
 }
 
@@ -584,19 +623,49 @@ pub trait DesktopBackend: Send + Sync {
 #[derive(Clone)]
 pub struct BrowserDesktopBackend {
     transport: Arc<dyn CdpTransport>,
+    viewport: Option<Viewport>,
 }
 
 impl BrowserDesktopBackend {
     /// Wrap an existing real or mock CDP transport.
+    ///
+    /// Coordinates are validated for finiteness and non-negativity but are not
+    /// bounded by an upper viewport; use [`Self::with_viewport`] to also refuse
+    /// coordinates outside a known viewport.
     #[must_use]
     pub fn new(transport: Arc<dyn CdpTransport>) -> Self {
-        Self { transport }
+        Self {
+            transport,
+            viewport: None,
+        }
+    }
+
+    /// Wrap an existing real or mock CDP transport and refuse coordinates
+    /// outside `viewport`.
+    ///
+    /// Pointer and scroll coordinates are additionally bounded by the
+    /// viewport's upper bounds so direct backend callers cannot dispatch input
+    /// events far outside the rendered surface.
+    #[must_use]
+    pub fn with_viewport(transport: Arc<dyn CdpTransport>, viewport: Viewport) -> Self {
+        Self {
+            transport,
+            viewport: Some(viewport),
+        }
     }
 
     /// Return the underlying transport.
     #[must_use]
     pub const fn transport(&self) -> &Arc<dyn CdpTransport> {
         &self.transport
+    }
+
+    /// Refuse coordinates outside the configured upper viewport bounds.
+    fn ensure_within_viewport(&self, x: f64, y: f64) -> HermesResult<()> {
+        match self.viewport {
+            Some(viewport) => ensure_in_viewport(viewport, x, y),
+            None => Ok(()),
+        }
     }
 }
 
@@ -613,6 +682,7 @@ impl DesktopBackend for BrowserDesktopBackend {
     async fn mouse_move(&self, x: f64, y: f64) -> HermesResult<()> {
         ensure_finite_coordinate(x, "x")?;
         ensure_finite_coordinate(y, "y")?;
+        self.ensure_within_viewport(x, y)?;
         self.transport
             .command(
                 "Input.dispatchMouseEvent",
@@ -631,6 +701,7 @@ impl DesktopBackend for BrowserDesktopBackend {
     ) -> HermesResult<()> {
         ensure_finite_coordinate(x, "x")?;
         ensure_finite_coordinate(y, "y")?;
+        self.ensure_within_viewport(x, y)?;
         if !(1..=2).contains(&click_count) {
             return Err(HermesError::Validation(
                 "desktop click count must be one or two".to_owned(),
@@ -699,6 +770,7 @@ impl DesktopBackend for BrowserDesktopBackend {
     async fn scroll(&self, x: f64, y: f64, delta_x: f64, delta_y: f64) -> HermesResult<()> {
         ensure_finite_coordinate(x, "x")?;
         ensure_finite_coordinate(y, "y")?;
+        self.ensure_within_viewport(x, y)?;
         validate_scroll_deltas(delta_x, delta_y)?;
         self.transport
             .command(
@@ -770,9 +842,15 @@ impl ComputerUseTool {
     }
 
     /// Construct the default headless implementation over an existing CDP transport.
+    ///
+    /// The backend shares the tool's viewport so direct and tool-mediated
+    /// coordinate dispatch are bounded identically.
     #[must_use]
     pub fn browser(transport: Arc<dyn CdpTransport>, viewport: Viewport) -> Self {
-        Self::new(Arc::new(BrowserDesktopBackend::new(transport)), viewport)
+        Self::new(
+            Arc::new(BrowserDesktopBackend::with_viewport(transport, viewport)),
+            viewport,
+        )
     }
 
     /// Add values which must always be removed from previews and annotations.
@@ -995,6 +1073,7 @@ impl ComputerUseTool {
         // un-redacted afterwards.
         let redacted = self.redactor.redact_with_scope(annotation, &ctx.secrets);
         let image = self.backend.annotate_preview(&redacted, full_page).await?;
+        ensure_bounded_screenshot(&image)?;
         redacted_screenshot_output(
             json!({
                 "action": "annotate_preview",
@@ -1170,8 +1249,19 @@ impl Tool for ComputerUseTool {
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
-        let action = normalized_action(&args)?;
-        self.execute_action(action.as_str(), &args, ctx).await
+        match self.execute_validated(&args, ctx).await {
+            Ok(result) => Ok(result),
+            Err(error) => Err(redact_browser_error(&self.redactor, &ctx.secrets, error)),
+        }
+    }
+}
+
+impl ComputerUseTool {
+    /// Normalize and dispatch one action; [`ComputerUseTool::execute`] redacts
+    /// every propagated error.
+    async fn execute_validated(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        let action = normalized_action(args)?;
+        self.execute_action(action.as_str(), args, ctx).await
     }
 }
 
@@ -1253,6 +1343,7 @@ fn screenshot_output(
     redactor: &VaultPreviewRedactor,
     ctx: &ToolContext,
 ) -> HermesResult<ToolResult> {
+    ensure_bounded_screenshot(&image_base64)?;
     let (session_id, tab_name) = tab.unzip();
     redacted_screenshot_output(
         json!({
@@ -1344,6 +1435,101 @@ fn finish_tool_output(value: Value) -> HermesResult<ToolResult> {
         is_error: false,
         metadata: value,
     })
+}
+
+/// Redact secrets and URL credentials from an error leaving a browser or
+/// computer-use tool boundary, preserving the original [`HermesError`] variant.
+///
+/// Applied at the single `execute` chokepoint of [`BrowserTool`] and
+/// [`ComputerUseTool`] so transport, session, and backend failures can never
+/// echo raw credentials, active scope secrets, or URL userinfo and query
+/// strings to the model regardless of which inner layer produced them.
+fn redact_browser_error(
+    redactor: &VaultPreviewRedactor,
+    secrets: &SecretScope,
+    error: HermesError,
+) -> HermesError {
+    let redact =
+        |message: &str| scrub_url_credentials(&redactor.redact_with_scope(message, secrets));
+    match error {
+        HermesError::Config(message) => HermesError::Config(redact(&message)),
+        HermesError::Io(error) => HermesError::Io(std::io::Error::new(
+            error.kind(),
+            redact(&error.to_string()),
+        )),
+        HermesError::Serialization(message) => HermesError::Serialization(redact(&message)),
+        HermesError::NotFound(message) => HermesError::NotFound(redact(&message)),
+        HermesError::Security(message) => HermesError::Security(redact(&message)),
+        HermesError::Provider(message) => HermesError::Provider(redact(&message)),
+        HermesError::Tool(message) => HermesError::Tool(redact(&message)),
+        HermesError::Storage(message) => HermesError::Storage(redact(&message)),
+        HermesError::Conflict(message) => HermesError::Conflict(redact(&message)),
+        HermesError::Protocol(message) => HermesError::Protocol(redact(&message)),
+        HermesError::Validation(message) => HermesError::Validation(redact(&message)),
+        HermesError::Cancelled(message) => HermesError::Cancelled(redact(&message)),
+        HermesError::Timeout(message) => HermesError::Timeout(redact(&message)),
+    }
+}
+
+/// Strip userinfo, query strings, and fragments from URL-shaped substrings.
+///
+/// Applied after scope and credential-shape redaction so an error echoing a
+/// navigated URL cannot disclose embedded credentials or query parameters
+/// even when they match no registered secret. The scheme, host, and explicit
+/// port are retained for diagnostics.
+fn scrub_url_credentials(message: &str) -> String {
+    let mut sanitized = message.to_owned();
+    for candidate in url_candidates(message) {
+        if let Ok(url) = Url::parse(&candidate) {
+            let scrubbed = match (url.host_str(), url.port()) {
+                (Some(host), Some(port)) => format!("{}://{host}:{port}", url.scheme()),
+                (Some(host), None) => format!("{}://{host}", url.scheme()),
+                _ => format!("{}://[REDACTED_URL]", url.scheme()),
+            };
+            sanitized = sanitized.replace(&candidate, &scrubbed);
+        }
+    }
+    sanitized
+}
+
+/// Return the maximal non-whitespace substrings of `message` that begin with
+/// one of the supported URL scheme prefixes.
+fn url_candidates(message: &str) -> Vec<String> {
+    const SUPPORTED_SCHEMES: [&str; 4] = ["http://", "https://", "ws://", "wss://"];
+    let mut candidates = Vec::new();
+    for token in message.split_whitespace() {
+        let start = SUPPORTED_SCHEMES
+            .into_iter()
+            .filter_map(|scheme| token.find(scheme))
+            .min();
+        if let Some(start) = start {
+            candidates.push(token[start..].to_owned());
+        }
+    }
+    candidates
+}
+
+/// Render the operator-configured CDP endpoint for model-visible output.
+///
+/// Only the scheme survives: the endpoint authority (host, port, userinfo,
+/// query, and path) is internal infrastructure and must not reach the model.
+fn redacted_endpoint(endpoint: &str) -> String {
+    match Url::parse(endpoint.trim()) {
+        Ok(url) => format!("{}://[REDACTED_URL]", url.scheme()),
+        Err(_) => "[REDACTED_URL]".to_owned(),
+    }
+}
+
+/// Refuse a screenshot payload above [`MAX_SCREENSHOT_BASE64_BYTES`] before it
+/// is cloned into the output JSON or scanned by the redactor.
+fn ensure_bounded_screenshot(image_base64: &str) -> HermesResult<()> {
+    if image_base64.len() > MAX_SCREENSHOT_BASE64_BYTES {
+        return Err(HermesError::Protocol(format!(
+            "screenshot base64 payload of {} bytes exceeds the {MAX_SCREENSHOT_BASE64_BYTES}-byte limit",
+            image_base64.len()
+        )));
+    }
+    Ok(())
 }
 
 fn ensure_object(args: &Value) -> HermesResult<()> {
@@ -1550,7 +1736,16 @@ fn validate_scroll_deltas(delta_x: f64, delta_y: f64) -> HermesResult<()> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
+    use hermes_core::{ApprovalConfig, ApprovalMode, HermesHome, SessionId};
+    use hermes_security::{ApprovalEngine, PathPolicy};
+    use hermes_skills::SkillManager;
+    use hermes_storage::StateStore;
+    use hermes_terminal::{BackgroundProcessRegistry, LocalTerminal, TerminalBackend};
+    use tempfile::TempDir;
 
     #[test]
     fn browser_contract_exposes_every_action() {
@@ -1622,5 +1817,421 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(error, HermesError::Protocol(_)), "{error}");
+    }
+
+    fn test_context(root: &Path, secrets: SecretScope) -> ToolContext {
+        let home = HermesHome::new(root, "default").unwrap();
+        let terminal: Arc<dyn TerminalBackend> = Arc::new(LocalTerminal::new(root.to_path_buf()));
+        ToolContext {
+            call_id: Some("browser-tools-test".to_owned()),
+            workspace_root: root.to_path_buf(),
+            path_policy: PathPolicy::new(root).unwrap(),
+            approval: ApprovalEngine::new(ApprovalConfig {
+                mode: ApprovalMode::Yolo,
+                ..ApprovalConfig::default()
+            })
+            .unwrap(),
+            store: Arc::new(StateStore::open_in_memory().unwrap()),
+            skills: Arc::new(SkillManager::new(&home, Vec::new())),
+            hermes_home: home,
+            terminal,
+            bg_processes: Arc::new(BackgroundProcessRegistry::new(root.to_path_buf())),
+            session_id: SessionId::generate(),
+            secrets: Arc::new(secrets),
+            delegation_depth: 0,
+            max_delegation_depth: 2,
+            subagent_runner: None,
+        }
+    }
+
+    /// CDP transport whose every command fails with a fixed diagnostic.
+    struct FailingTransport {
+        message: String,
+    }
+
+    #[async_trait]
+    impl CdpTransport for FailingTransport {
+        async fn command(&self, _method: &str, _params: Value) -> HermesResult<Value> {
+            Err(HermesError::Protocol(self.message.clone()))
+        }
+
+        async fn close(&self) -> HermesResult<()> {
+            Ok(())
+        }
+    }
+
+    /// CDP transport serving one fixed DOM string for `Runtime.evaluate`.
+    struct StaticDomTransport {
+        dom: String,
+    }
+
+    #[async_trait]
+    impl CdpTransport for StaticDomTransport {
+        async fn command(&self, method: &str, _params: Value) -> HermesResult<Value> {
+            match method {
+                "Runtime.evaluate" => Ok(json!({
+                    "result": {"type": "string", "value": self.dom.clone()}
+                })),
+                _ => Ok(json!({})),
+            }
+        }
+
+        async fn close(&self) -> HermesResult<()> {
+            Ok(())
+        }
+    }
+
+    /// CDP transport returning one fixed base64 screenshot payload.
+    struct ScreenshotTransport {
+        data: String,
+    }
+
+    #[async_trait]
+    impl CdpTransport for ScreenshotTransport {
+        async fn command(&self, method: &str, _params: Value) -> HermesResult<Value> {
+            match method {
+                "Page.captureScreenshot" => Ok(json!({"data": self.data.clone()})),
+                _ => Ok(json!({})),
+            }
+        }
+
+        async fn close(&self) -> HermesResult<()> {
+            Ok(())
+        }
+    }
+
+    /// CDP transport counting dispatched commands.
+    #[derive(Default)]
+    struct CountingTransport {
+        commands: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl CdpTransport for CountingTransport {
+        async fn command(&self, _method: &str, _params: Value) -> HermesResult<Value> {
+            self.commands.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({}))
+        }
+
+        async fn close(&self) -> HermesResult<()> {
+            Ok(())
+        }
+    }
+
+    /// Desktop backend failing every primitive with a fixed diagnostic.
+    struct FailingBackend {
+        message: String,
+    }
+
+    #[async_trait]
+    impl DesktopBackend for FailingBackend {
+        async fn mouse_move(&self, _x: f64, _y: f64) -> HermesResult<()> {
+            Err(HermesError::Provider(self.message.clone()))
+        }
+
+        async fn click(
+            &self,
+            _x: f64,
+            _y: f64,
+            _button: MouseButton,
+            _click_count: u8,
+        ) -> HermesResult<()> {
+            Err(HermesError::Provider(self.message.clone()))
+        }
+
+        async fn type_text(&self, _text: &str) -> HermesResult<()> {
+            Err(HermesError::Provider(self.message.clone()))
+        }
+
+        async fn key(&self, _key: &str) -> HermesResult<()> {
+            Err(HermesError::Provider(self.message.clone()))
+        }
+
+        async fn scroll(&self, _x: f64, _y: f64, _delta_x: f64, _delta_y: f64) -> HermesResult<()> {
+            Err(HermesError::Provider(self.message.clone()))
+        }
+
+        async fn screenshot(&self, _full_page: bool) -> HermesResult<String> {
+            Err(HermesError::Provider(self.message.clone()))
+        }
+
+        async fn annotate_preview(
+            &self,
+            _annotation: &str,
+            _full_page: bool,
+        ) -> HermesResult<String> {
+            Err(HermesError::Provider(self.message.clone()))
+        }
+    }
+
+    /// Desktop backend returning a fixed screenshot payload.
+    struct FixedScreenshotBackend {
+        data: String,
+    }
+
+    #[async_trait]
+    impl DesktopBackend for FixedScreenshotBackend {
+        async fn mouse_move(&self, _x: f64, _y: f64) -> HermesResult<()> {
+            Ok(())
+        }
+
+        async fn click(
+            &self,
+            _x: f64,
+            _y: f64,
+            _button: MouseButton,
+            _click_count: u8,
+        ) -> HermesResult<()> {
+            Ok(())
+        }
+
+        async fn type_text(&self, _text: &str) -> HermesResult<()> {
+            Ok(())
+        }
+
+        async fn key(&self, _key: &str) -> HermesResult<()> {
+            Ok(())
+        }
+
+        async fn scroll(&self, _x: f64, _y: f64, _delta_x: f64, _delta_y: f64) -> HermesResult<()> {
+            Ok(())
+        }
+
+        async fn screenshot(&self, _full_page: bool) -> HermesResult<String> {
+            Ok(self.data.clone())
+        }
+
+        async fn annotate_preview(
+            &self,
+            _annotation: &str,
+            _full_page: bool,
+        ) -> HermesResult<String> {
+            Ok(self.data.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_tool_errors_redact_scope_secrets_and_url_credentials() {
+        let directory = TempDir::new().unwrap();
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("TOOL_SECRET", "browser-secret-9911").unwrap();
+        let ctx = test_context(directory.path(), secrets);
+        let transport = Arc::new(FailingTransport {
+            message: "CDP transport failed for https://user:leaky-pw@example.test/docs?state=opaquestring1 with scope value browser-secret-9911 embedded".to_owned(),
+        });
+        let sessions = Arc::new(BrowserSessionManager::default());
+        sessions
+            .open_session(ctx.session_id.as_str(), "main", transport)
+            .await
+            .unwrap();
+        let tool = BrowserTool::new(sessions, BrowserUrlPolicy::new_allow_private());
+
+        let error = tool
+            .execute(json!({"action": "evaluate", "expression": "1"}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Protocol(_)), "{error}");
+        let rendered = error.to_string();
+        assert!(!rendered.contains("browser-secret-9911"), "{rendered}");
+        assert!(!rendered.contains("leaky-pw"), "{rendered}");
+        assert!(!rendered.contains("opaquestring1"), "{rendered}");
+        assert!(!rendered.contains("user:"), "{rendered}");
+        assert!(rendered.contains("https://example.test"), "{rendered}");
+    }
+
+    #[tokio::test]
+    async fn computer_use_tool_errors_redact_scope_secrets_and_url_credentials() {
+        let directory = TempDir::new().unwrap();
+        let mut secrets = SecretScope::in_memory();
+        secrets
+            .set("DESKTOP_SECRET", "desktop-secret-4422")
+            .unwrap();
+        let ctx = test_context(directory.path(), secrets);
+        let tool = ComputerUseTool::new(
+            Arc::new(FailingBackend {
+                message: "desktop driver failed at https://user:desktop-pw@driver.example.test/v1?session=opaquevalue99 while desktop-secret-4422 was live".to_owned(),
+            }),
+            Viewport::new(640, 480).unwrap(),
+        );
+
+        let error = tool
+            .execute(json!({"action": "mouse_move", "x": 10.0, "y": 20.0}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Provider(_)), "{error}");
+        let rendered = error.to_string();
+        assert!(!rendered.contains("desktop-secret-4422"), "{rendered}");
+        assert!(!rendered.contains("desktop-pw"), "{rendered}");
+        assert!(!rendered.contains("opaquevalue99"), "{rendered}");
+        assert!(!rendered.contains("user:"), "{rendered}");
+        assert!(
+            rendered.contains("https://driver.example.test"),
+            "{rendered}"
+        );
+    }
+
+    #[tokio::test]
+    async fn browser_snapshot_bounds_raw_reads_and_keeps_straddling_redaction() {
+        let directory = TempDir::new().unwrap();
+
+        // A raw DOM above the pre-redaction cap fails closed before any
+        // redaction scan or truncation clone can run.
+        let ctx = test_context(directory.path(), SecretScope::in_memory());
+        let sessions = Arc::new(BrowserSessionManager::default());
+        sessions
+            .open_session(
+                ctx.session_id.as_str(),
+                "main",
+                Arc::new(StaticDomTransport {
+                    dom: "x".repeat(raw_dom_snapshot_bytes(1) + 1),
+                }),
+            )
+            .await
+            .unwrap();
+        let tool = BrowserTool::new(sessions, BrowserUrlPolicy::new_allow_private());
+        let error = tool
+            .execute(json!({"action": "snapshot", "max_chars": 1}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Protocol(_)), "{error}");
+        assert!(error.to_string().contains("pre-redaction cap"), "{error}");
+
+        // A secret straddling `max_chars` still redacts in full before the
+        // output is truncated.
+        let mut secrets = SecretScope::in_memory();
+        secrets
+            .set("STRADDLE_SECRET", "straddle-secret-777")
+            .unwrap();
+        let ctx = test_context(directory.path(), secrets);
+        let dom = format!("{}straddle-secret-777{}", "a".repeat(40), "b".repeat(40));
+        let sessions = Arc::new(BrowserSessionManager::default());
+        sessions
+            .open_session(
+                ctx.session_id.as_str(),
+                "main",
+                Arc::new(StaticDomTransport { dom }),
+            )
+            .await
+            .unwrap();
+        let tool = BrowserTool::new(sessions, BrowserUrlPolicy::new_allow_private());
+
+        let snapshot = tool
+            .execute(json!({"action": "snapshot", "max_chars": 45}), &ctx)
+            .await
+            .unwrap();
+        let html = snapshot.metadata["html"].as_str().unwrap();
+        assert!(html.chars().count() <= 45, "{html}");
+        assert!(!html.contains("straddle"), "{html}");
+        assert!(!html.contains("secret-777"), "{html}");
+        assert_eq!(snapshot.metadata["truncated"], true);
+
+        let full = tool
+            .execute(json!({"action": "snapshot", "max_chars": 120}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(full.metadata["truncated"], false);
+        assert_eq!(
+            full.metadata["html"].as_str().unwrap(),
+            format!("{}[REDACTED]{}", "a".repeat(40), "b".repeat(40))
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_screenshots_fail_closed_before_json_redaction() {
+        let directory = TempDir::new().unwrap();
+        let ctx = test_context(directory.path(), SecretScope::in_memory());
+        let oversized = "A".repeat(MAX_SCREENSHOT_BASE64_BYTES + 4);
+
+        // Browser screenshots are refused before the payload is cloned into
+        // the output JSON or scanned by the redactor.
+        let sessions = Arc::new(BrowserSessionManager::default());
+        sessions
+            .open_session(
+                ctx.session_id.as_str(),
+                "main",
+                Arc::new(ScreenshotTransport {
+                    data: oversized.clone(),
+                }),
+            )
+            .await
+            .unwrap();
+        let tool = BrowserTool::new(sessions, BrowserUrlPolicy::new_allow_private());
+        let error = tool
+            .execute(json!({"action": "screenshot"}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Protocol(_)), "{error}");
+        assert!(
+            error.to_string().contains("screenshot base64 payload"),
+            "{error}"
+        );
+
+        // Computer-use screenshots and annotated previews fail the same way.
+        let tool = ComputerUseTool::new(
+            Arc::new(FixedScreenshotBackend {
+                data: oversized.clone(),
+            }),
+            Viewport::default(),
+        );
+        for args in [
+            json!({"action": "screenshot"}),
+            json!({"action": "annotate_preview", "annotation": "preview"}),
+        ] {
+            let error = tool.execute(args, &ctx).await.unwrap_err();
+            assert!(matches!(error, HermesError::Protocol(_)), "{error}");
+            assert!(
+                error.to_string().contains("screenshot base64 payload"),
+                "{error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_desktop_backend_enforces_viewport_upper_bounds() {
+        let transport = Arc::new(CountingTransport::default());
+        let backend = BrowserDesktopBackend::with_viewport(
+            Arc::clone(&transport) as Arc<dyn CdpTransport>,
+            Viewport::new(100, 50).unwrap(),
+        );
+
+        assert!(backend.mouse_move(99.0, 49.0).await.is_ok());
+        for (x, y) in [(100.0, 0.0), (0.0, 50.0), (f64::INFINITY, 1.0), (-1.0, 0.0)] {
+            assert!(backend.mouse_move(x, y).await.is_err(), "({x}, {y})");
+        }
+        assert!(
+            backend
+                .click(101.0, 10.0, MouseButton::Left, 1)
+                .await
+                .is_err()
+        );
+        assert!(backend.scroll(10.0, 60.0, 0.0, -120.0).await.is_err());
+        assert_eq!(transport.commands.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn open_output_redacts_internal_endpoint_authority() {
+        assert_eq!(
+            redacted_endpoint("http://127.0.0.1:9222"),
+            "http://[REDACTED_URL]"
+        );
+        assert_eq!(
+            redacted_endpoint("https://browser.example.test:9222/json/version"),
+            "https://[REDACTED_URL]"
+        );
+        for endpoint in [
+            "http://user:pass@127.0.0.1:9222?token=abcdefgh",
+            "ws://browser.example.test/devtools/browser/1",
+            "not a url",
+        ] {
+            let rendered = redacted_endpoint(endpoint);
+            assert!(!rendered.contains("user"), "{endpoint}: {rendered}");
+            assert!(!rendered.contains("pass"), "{endpoint}: {rendered}");
+            assert!(!rendered.contains("token"), "{endpoint}: {rendered}");
+            assert!(
+                !rendered.contains("browser.example.test"),
+                "{endpoint}: {rendered}"
+            );
+            assert!(!rendered.contains("127.0.0.1"), "{endpoint}: {rendered}");
+        }
     }
 }

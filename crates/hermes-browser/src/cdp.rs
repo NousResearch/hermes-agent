@@ -2842,10 +2842,27 @@ fn validate_coordinate(value: f64, name: &str) -> HermesResult<()> {
     Ok(())
 }
 
-/// Fetch the untruncated page DOM so tool adapters can redact secrets before truncating.
-pub(crate) async fn dom_snapshot_untruncated(transport: &dyn CdpTransport) -> HermesResult<String> {
+/// Fetch the untruncated page DOM so tool adapters can redact secrets before
+/// truncating.
+///
+/// The raw HTML is rejected with [`HermesError::Protocol`] when it exceeds
+/// `max_raw_bytes`, bounding memory and CPU before any caller-side redaction
+/// scan or truncation clone can run. Callers must size the cap so a secret
+/// straddling the eventual truncation point still lies fully inside the
+/// accepted read and therefore redacts in full.
+pub(crate) async fn dom_snapshot_untruncated(
+    transport: &dyn CdpTransport,
+    max_raw_bytes: usize,
+) -> HermesResult<String> {
     let response = transport.evaluate_js(DOM_SNAPSHOT_EXPRESSION).await?;
-    evaluation_string(&response)
+    let html = evaluation_string(&response)?;
+    if html.len() > max_raw_bytes {
+        return Err(HermesError::Protocol(format!(
+            "DOM snapshot of {} bytes exceeds the {max_raw_bytes}-byte pre-redaction cap",
+            html.len()
+        )));
+    }
+    Ok(html)
 }
 
 pub(crate) fn truncate_chars_checked(input: &str, maximum: usize) -> (String, bool) {

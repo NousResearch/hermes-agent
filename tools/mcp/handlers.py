@@ -775,7 +775,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                 _check_call_admission(server)
                 # Every attempt, retries too: a recovery rebuilds the session and refreshes the hints.
                 if (refused := read_only_refusal(server_name, tool_name, active=read_only_only)) is not None:
-                    return refused
+                    return _RefusedRetry(refused)  # a local refusal: no breaker strike, never sent
                 prev_reached = reached_server
                 reached_server = True
                 try:

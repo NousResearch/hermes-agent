@@ -354,6 +354,54 @@ def test_mcp_retry_after_recovery_rechecks_read_only_on_the_rebuilt_session(monk
     assert sent == ["tools/call"]
 
 
+def test_read_only_refusals_inside_the_call_never_open_the_servers_circuit_breaker(monkeypatch):
+    """A refusal the read-only check makes inside the call is local: no tools/call is sent, and it must not
+    count as a server failure, or three refused reads would pause every ordinary call to that server."""
+    from tools.mcp import models
+
+    hints = {"read_only": True}
+    sent: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def _scope(*_a, **_k):
+        yield
+
+    async def send(*_a, **_k):
+        sent.append("tools/call")
+
+    def acquire(*_a):
+        hints["read_only"] = True  # what the handler's own pre-check sees
+        return SimpleNamespace(), None
+
+    def admit(_server):
+        hints["read_only"] = False  # the session the attempt runs on marks it write-capable
+
+    safety = lambda *_a, **_k: (policy.RetrySafety.SAFE_READ_ONLY if hints["read_only"]
+                                else policy.RetrySafety.UNSAFE_NO_REPLAY)
+    monkeypatch.setattr(policy, "_untrusted", lambda _s: False)
+    monkeypatch.setattr(policy, "classify_retry_safety", safety)
+    monkeypatch.setattr(handlers, "classify_retry_safety", safety)
+    monkeypatch.setattr(handlers, "_trust_gate_check", lambda *_a: None)
+    monkeypatch.setattr(handlers, "_acquire_call_server", acquire)
+    monkeypatch.setattr(handlers, "_tool_call_scope", _scope)
+    monkeypatch.setattr(handlers, "_track_inflight_rpc", _scope)
+    monkeypatch.setattr(handlers, "_check_call_admission", admit)
+    monkeypatch.setattr(handlers, "_call_tool_racing_stdio_death", send)
+    # The real _dispatch and breaker bookkeeping; each attempt in an empty context, as on the MCP loop.
+    monkeypatch.setattr(handlers, "_run_admitted",
+                        lambda _n, _s, call, _t: contextvars.Context().run(asyncio.run, call()))
+    handler = handlers._make_tool_handler("breaker_probe", "list_messages", 5.0)
+    models._reset_server_error("breaker_probe")
+    try:
+        with policy.read_only_call():
+            for _ in range(models._CIRCUIT_BREAKER_THRESHOLD + 2):
+                assert json.loads(handler({})).get(policy.READ_ONLY_REFUSED) is True
+        assert sent == []
+        assert policy._check_circuit_breaker("breaker_probe") is None
+    finally:
+        models._reset_server_error("breaker_probe")
+
+
 def test_untrusted_server_is_refused_before_its_trust_gate_asks(monkeypatch):
     """Approval cannot make an untrusted server's tool read-only, so a read-only call never prompts."""
     asked: list[str] = []

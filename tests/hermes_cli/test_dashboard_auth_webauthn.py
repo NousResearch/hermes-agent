@@ -135,11 +135,17 @@ def _enrol(provider, auth: StubWebAuthnAuthenticator, label: str = "stub device"
 
 
 class TestConfigResolution:
-    def test_unconfigured_stays_off(self, hermes_home):
+    def test_unconfigured_stays_off_quietly(self, hermes_home):
         (hermes_home / "config.yaml").write_text("", encoding="utf-8")
         result = _settings_or_skip(hermes_home)
         assert isinstance(result, SkipRegistration)
-        assert "rp_id and rp_name are both required" in str(result)  # fail-loud message explains BOTH knobs
+        assert result.level == "debug" and "not configured" in str(result)
+
+    def test_half_configured_fails_loud(self, hermes_home):
+        _write_config(hermes_home, {"dashboard": {"webauthn": {"rp_id": RP_ID}}})
+        result = _settings_or_skip(hermes_home)
+        assert isinstance(result, SkipRegistration)
+        assert result.level == "warning" and "rp_id and rp_name are both required" in str(result)
 
     def test_valid_config_resolves(self, hermes_home):
         _write_webauthn_config(hermes_home)

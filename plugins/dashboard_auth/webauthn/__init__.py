@@ -193,7 +193,8 @@ def _settings() -> dict:
     """Resolve WebauthnDashboardAuthProvider kwargs from config; raises
     ``SkipRegistration`` (default-off) with actionable reasons."""
     section = load_config_section(logger, _TAG, "dashboard", "webauthn")
-    if not section:
+    # The defaults carry the block with every value empty: that is "not configured", not an error.
+    if not any(section.get(key) for key in ("rp_id", "rp_name", "origins")):
         raise SkipRegistration(
             "dashboard.webauthn is not configured (rp_id/rp_name/origins), so there is no passkey "
             "second factor. Run `hermes webapp passkey setup` to add one.")

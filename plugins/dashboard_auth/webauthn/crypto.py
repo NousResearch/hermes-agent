@@ -98,7 +98,9 @@ class Fido2Adapter:
             user=PublicKeyCredentialUserEntity(
                 id=_USER_HANDLE_ID, name=_USER_NAME, display_name=_USER_NAME),
             credentials=credentials,
-            resident_key_requirement=ResidentKeyRequirement.REQUIRED,  # discoverable: username-less login
+            # Never discoverable: the password names the account and the sign-in sends the enrolled
+            # ids (allowCredentials), so a security key spends no resident slot and needs no PIN.
+            resident_key_requirement=ResidentKeyRequirement.DISCOURAGED,
             user_verification=_uv(user_verification), challenge=challenge)
         return jsonable(options), _state_to_parked(state)
 

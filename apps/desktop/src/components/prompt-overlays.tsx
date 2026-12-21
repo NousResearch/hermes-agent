@@ -272,7 +272,7 @@ function SecretDialog({ sessionId }: { sessionId: string | null }) {
       <DialogContent showCloseButton={false}>
         <DialogHeader>
           <DialogTitle icon={portal ? ShieldLock : KeyRound}>{request.envVar || copy.secretTitle}</DialogTitle>
-          <DialogDescription>{request.prompt || copy.secretDesc}</DialogDescription>
+          <DialogDescription className="whitespace-pre-line">{request.prompt || copy.secretDesc}</DialogDescription>
         </DialogHeader>
 
         {portal && (

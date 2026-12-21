@@ -59,7 +59,8 @@ export function snapshotVoiceOwner(host: VoiceActionHost): VoiceOwnerSnapshot {
  * is made (connection and profile, so an ambient or profile-only owner is pinned to the agent it
  * means), or `pinned` (a call's notices hold the owner the call started on), and runs only while
  * that composer is still mounted, still resolves to the same agent, and `eligible` (checked at
- * invocation) still holds. `act` receives the owner as the composer named it.
+ * invocation) still holds. `act` and `eligible` receive that RESOLVED owner, never an ambient
+ * descriptor that could name another agent by the time it runs.
  */
 export function retainVoiceAction<A extends unknown[]>(
   host: VoiceActionHost,
@@ -68,8 +69,8 @@ export function retainVoiceAction<A extends unknown[]>(
   pinned: VoiceOwnerSnapshot = snapshotVoiceOwner(host)
 ): (...args: A) => void {
   return (...args: A) => {
-    if (voiceOwnerPinHeld(host, pinned) && eligible(pinned.owner)) {
-      act(pinned.owner, ...args)
+    if (voiceOwnerPinHeld(host, pinned) && eligible(pinned.resolved)) {
+      act(pinned.resolved, ...args)
     }
   }
 }
@@ -77,6 +78,21 @@ export function retainVoiceAction<A extends unknown[]>(
 /** Whether `host`'s composer is still mounted and still resolves to the agent `pin` names. */
 export function voiceOwnerPinHeld(host: VoiceActionHost, pin: VoiceOwnerSnapshot): boolean {
   return host.mounted() && resolvedVoiceOwnerKey(host.owner()) === pin.key
+}
+
+/** A running call's callback: dispatches only while the composer still resolves to the call's
+ *  pinned agent (`pin()`, none when no call is pinned), else returns `dropped`. */
+export function whileVoiceOwnerPinned<A extends unknown[], R>(
+  host: VoiceActionHost,
+  pin: () => null | VoiceOwnerSnapshot,
+  fn: (...args: A) => R,
+  dropped: R
+): (...args: A) => R {
+  return (...args: A) => {
+    const pinned = pin()
+
+    return !pinned || voiceOwnerPinHeld(host, pinned) ? fn(...args) : dropped
+  }
 }
 
 /** The Keys page edits the active route's profile, so a shortcut there only fits that agent

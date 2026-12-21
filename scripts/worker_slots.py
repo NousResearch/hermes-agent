@@ -43,6 +43,10 @@ import time
 from pathlib import Path
 
 POLL_SECONDS = 0.25
+# An in-process caller (the Python runner) waits for one slot per test process it starts, so a
+# slot freed while it waits must not sit idle a quarter second: the run holding the turn lock
+# polls at this rate. Only that one waiter on the machine polls this fast.
+TURN_POLL_SECONDS = 0.02
 REPORT_SECONDS = 30.0
 # Another run's scan holds acquire.lock for milliseconds; a run that cannot take it
 # for this long is queued behind a run waiting on a full pool.
@@ -143,10 +147,10 @@ def _scan(pool_dir: Path, size: int, ceiling: int, owner: str) -> list[int]:
     return held[:keep]
 
 
-def _pause(stdin_fd: int | None) -> None:
+def _pause(stdin_fd: int | None, has_turn: bool) -> None:
     """Sleep one poll interval; raise CallerGone when the caller's end of stdin closed."""
     if stdin_fd is None:  # an in-process caller: its own exit drops the locks
-        time.sleep(POLL_SECONDS)
+        time.sleep(TURN_POLL_SECONDS if has_turn else POLL_SECONDS)
         return
     readable, _, _ = select.select([stdin_fd], [], [], POLL_SECONDS)
     if readable and not os.read(stdin_fd, 4096):
@@ -195,7 +199,7 @@ def acquire(
             if report and not quiet and (reported is None or now - reported >= REPORT_SECONDS):
                 reported = now
                 _report_waiting(pool_dir, size, hint)
-            _pause(stdin_fd)
+            _pause(stdin_fd, turn is not None)
     finally:
         if turn is not None:
             os.close(turn)

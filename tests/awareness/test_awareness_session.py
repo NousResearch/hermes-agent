@@ -411,22 +411,24 @@ def _hold_session_in_another_process(tmp_path):
     root = str(Path(__file__).resolve().parents[2])
     holder = subprocess.Popen(
         [sys.executable, "-c", (
-            "import pathlib, sys, time\n"
+            "import pathlib, sys\n"
             "try:\n"
             "    from awareness.session import session_owner\n"
             "except ImportError:\n"  # before the session had one owner, only turns took this lock
             "    from awareness.wake import _session_owner as session_owner\n"
+            "from tests.waiting import wait_until\n"
             "with session_owner():\n"
             "    pathlib.Path(sys.argv[1]).write_text('1')\n"
-            "    deadline = time.monotonic() + 60\n"
-            "    while not pathlib.Path(sys.argv[2]).exists() and time.monotonic() < deadline:\n"
-            "        time.sleep(0.05)\n"), str(held), str(release)],
+            "    try:\n"
+            "        wait_until(pathlib.Path(sys.argv[2]).exists, timeout=60, what='release')\n"
+            "    except AssertionError:\n"
+            "        pass\n"), str(held), str(release)],
         env={**os.environ, "HERMES_HOME": str(get_hermes_home()), "PYTHONPATH": root}, cwd=root)
     wait_until(held.exists, timeout=60)
     return holder, release
 
 
-def test_the_session_has_one_owner_across_processes_for_turns_notes_and_choices(store, tmp_path):
+def test_the_session_has_one_owner_across_processes_for_turns_notes_and_choices(store, tmp_path, monkeypatch):
     """Another process of this profile holding the session (a wake between its reply and the choices
     under it, or a staged check-in turn) keeps every other writer out: here the digest's note waits for
     it instead of landing in between."""
@@ -434,19 +436,34 @@ def test_the_session_has_one_owner_across_processes_for_turns_notes_and_choices(
 
     from awareness import pipeline
     from awareness.session import ensure_session
+    from cron import builtin_jobs
 
     session = ensure_session(store)
     holder, release = _hold_session_in_another_process(tmp_path)
-    saved = threading.Event()
+    saved, refused = threading.Event(), threading.Event()
+    attempts: list[int] = []
+    check = builtin_jobs.check_run
+
+    def counting_check():
+        # session_owner checks for a stop before each lock attempt: a second check means the writer
+        # reached the lock and one whole attempt was refused.
+        if threading.current_thread().name == "digest-writer":
+            attempts.append(1)
+            if len(attempts) >= 2:
+                refused.set()
+        check()
+
+    monkeypatch.setattr(builtin_jobs, "check_run", counting_check)
 
     def digest_note():
         with pipeline._delivery_lock(store):
             pipeline._save_notes(store, ["Your digest"])
         saved.set()
 
-    writer = threading.Thread(target=digest_note)
+    writer = threading.Thread(target=digest_note, name="digest-writer")
     writer.start()
-    assert not saved.wait(timeout=1.5)  # the other process owns the session
+    assert refused.wait(timeout=30)  # the writer reached the lock and was kept out
+    assert not saved.is_set()  # the other process owns the session
     release.write_text("1")
     assert saved.wait(timeout=30)
     writer.join(10)

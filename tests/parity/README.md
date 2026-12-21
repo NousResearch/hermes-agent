@@ -9,7 +9,7 @@ Each fixture is a UTF-8 JSON object under `tests/parity/` consumed directly by a
 
 `storage_wal_quarantine_contract.json` also carries an integer `version` field, currently `1`.
 
-The 33 checked-in fixture families contain 1182 cases; `gateway_prompt_submit_contract.json` and `gateway_ws_rpc_contract.json` use structured contract fields rather than a `cases` array:
+The 34 checked-in fixture families contain 1245 cases; `gateway_prompt_submit_contract.json` and `gateway_ws_rpc_contract.json` use structured contract fields rather than a `cases` array:
 
 | Fixture | Golden test | Covered contract |
 |---|---|---|
@@ -24,7 +24,7 @@ The 33 checked-in fixture families contain 1182 cases; `gateway_prompt_submit_co
 | `gateway_detached_dispatch_contract.json` | `crates/hermes-gateway/tests/parity_golden_detached.rs` | Injective detached route keys with Unicode-whitespace rejection, canonical length-prefixed payload hashing, exactly-once delivery, active-turn deferral, display-kind persistence across reopen, redact-before-truncate byte boundaries, scoped secret redaction, and retention pruning. |
 | `gateway_files_and_upload_transport_contract.json` | `crates/hermes-gateway/tests/parity_golden_files_upload.rs` | Pure-Rust RFC 7578 multipart framing and header sanitization, fail-closed media classification, strict Ogg page-0 BOS voice-header identification, case-insensitive remote URL handling, and workspace file confinement contracts. |
 | `gateway_prompt_submit_contract.json` | `crates/hermes-gateway/tests/parity_golden_prompt_submit.rs` | Scripted prompt submission with an immediate streaming result and ordered message events. |
-| `gateway_ws_rpc_contract.json` | `crates/hermes-gateway/tests/parity_golden_gateway_ws_rpc.rs` | Complete 58-method WebSocket JSON-RPC lane table, response envelope invariants, and explicit telemetry, billing, and raw-exec exclusions. |
+| `gateway_ws_rpc_contract.json` | `crates/hermes-gateway/tests/parity_golden_gateway_ws_rpc.rs` | Complete 73-method WebSocket JSON-RPC lane table, response envelope invariants, and explicit telemetry, billing, and raw-exec exclusions. |
 | `i18n_panel_localization_contract.json` | `crates/hermes-tui/tests/parity_golden_i18n_panels.rs` | Optional `load_with_tui_overlay` panel and modal chrome localization, `zh-hant` script-subtag normalization, profile overlay precedence, missing-key fallback, and ANSI/OSC/bidi/control stripping. |
 | `i18n_runtime_hints_contract.json` | `crates/hermes-tui/tests/parity_golden_i18n_hints.rs` | Optional catalog keybinding-hint translation, missing-key fallback, and single-line control and bidirectional-text stripping. |
 | `mask_response_size_phrases.json` | `crates/hermes-providers/tests/parity_golden.rs` | Exact response-only size-phrase masking boundaries. |
@@ -46,6 +46,7 @@ The 33 checked-in fixture families contain 1182 cases; `gateway_prompt_submit_co
 | `toolsets_membership_contract.json` | `crates/hermes-tools/tests/parity_golden_toolsets.rs` | All 49 static upstream toolsets, legacy aliases, recursive include expansion with cycle/depth bounds, and `all`/`*` platform-restriction filtering. |
 | `turn_policy_retry_guidance_contract.json` | `crates/hermes-agent/tests/parity_golden_turn_policy.rs` | Failed-turn suffix boundaries and exact retry or verify-effects guidance. |
 | `updater_semver_contract.json` | `crates/hermes-ecosystem/tests/parity_golden_updater_semver.rs` | Strict SemVer parsing, single lowercase `v` tag prefix stripping, and numeric component ordering. |
+| `video_and_gui_tools_contract.json` | `crates/hermes-tools/tests/parity_golden_video_tools.rs` | Video input validation, provider video support, `video_analyze` tool contract, `"video"` toolset membership, and explicit GUI/desktop tool classifications across 63 deterministic cases. |
 
 Masking cases contain `input` and `expected` strings. Continuation cases contain `expected` wire strings in contract order.
 

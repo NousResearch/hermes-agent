@@ -1977,7 +1977,7 @@ from gateway.slash_commands import GatewaySlashCommandsMixin
 from gateway.run_voice import GatewayVoiceMixin
 from gateway.run_adapters import GatewayAdapterLifecycleMixin
 from gateway.run_topics import GatewayTopicThreadsMixin
-from gateway.turn_setup_io import ExecutorShutdownError, compression_pool, run_pool_io
+from gateway.turn_setup_io import ExecutorShutdownError, compression_pool, hold_budget_pool, run_pool_io
 from gateway.run_turn import GatewayTurnMixin
 from gateway.run_turn_context_overflow import is_context_overflow_failure_result
 from gateway.run_shutdown import GatewayShutdownMixin, _resolve_gateway_exit_verdict
@@ -3754,6 +3754,9 @@ class GatewayRunner(
         attr = "_compression_decision_executor" if decision else "_compression_probe_executor"
         return GatewayRunner._get_or_create_pool(self, attr, lambda: compression_pool(decision))
 
+    def _get_hold_budget_executor(self) -> concurrent.futures.Executor:
+        return GatewayRunner._get_or_create_pool(self, "_hold_budget_executor", hold_budget_pool)
+
     @staticmethod
     def _stop_pool(executor) -> list:
         """Shut ``executor`` down without waiting; return its threads to join (`_threads` absent on test doubles)."""
@@ -3774,7 +3777,7 @@ class GatewayRunner(
             self._executor_closing = True
             names = (
                 "_executor", "_housekeeping_executor", "_turn_setup_executor",
-                "_compression_probe_executor", "_compression_decision_executor",
+                "_compression_probe_executor", "_compression_decision_executor", "_hold_budget_executor",
             )
             pools = [getattr(self, name, None) for name in names]
             for name in names:

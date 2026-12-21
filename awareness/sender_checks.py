@@ -74,6 +74,18 @@ def _items(node: Any) -> Iterator[dict]:
             yield from _items(value)
 
 
+def _sdk_wrapped_json(node: Any) -> Optional[Any]:
+    """The object or list inside the Python MCP SDK's (FastMCP's) ``{"result": "<json>"}`` wrapper,
+    which a tool returning a JSON string sends as ``structuredContent``; None for anything else."""
+    if not (isinstance(node, dict) and node.keys() == {"result"} and isinstance(node["result"], str)):
+        return None
+    try:
+        inner = json.loads(node["result"])
+    except ValueError:
+        return None
+    return inner if isinstance(inner, (dict, list)) else None
+
+
 def sender_check(change: QueuedChange) -> str:
     """The check a read shows for ``change``: \"verified: from <name>\" or an UNVERIFIED line."""
     from awareness.senders import show_sender
@@ -104,6 +116,13 @@ def label_read(app: str, tool: str, account: Optional[str], mcp: bool, result: d
         return result
     definition = _mail_definition(watched, tool)
     if definition is None:
+        return result
+    response = result.get("response")
+    if mcp and isinstance(response, dict) and (inner := _sdk_wrapped_json(response)) is not None:
+        # The script keeps the wrapper and its string; only the string's items gain their check.
+        if "sender_rule" in label_read(app, tool, account, mcp, {"response": inner}):
+            response["result"] = json.dumps(inner, ensure_ascii=False)
+            result["sender_rule"] = SENDER_RULE
         return result
     labelled = False
     for node in list(_items(result.get("response"))):

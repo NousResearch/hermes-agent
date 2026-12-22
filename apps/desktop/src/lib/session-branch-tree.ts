@@ -24,6 +24,7 @@ const recency = (session: SessionInfo): number => session.last_active || session
  * but stamp `_reset_from`. Those are new conversations, not nested forks.
  * Genuine `/branch` writes `_branched_from`. Optimistic desktop branch rows
  * (and legacy forks minted before the marker) only have `parent_session_id`.
+ * A non-root compression row carries the same field, but is not itself a fork.
  */
 export function forkParentId(session: SessionInfo): string | undefined {
   if (session.source === 'subagent' || session.is_internal_child) {
@@ -38,6 +39,12 @@ export function forkParentId(session: SessionInfo): string | undefined {
 
   if (branchedFrom) {
     return branchedFrom
+  }
+
+  const lineageRootId = session._lineage_root_id?.trim()
+
+  if (lineageRootId && lineageRootId !== session.id) {
+    return undefined
   }
 
   return session.parent_session_id?.trim() || undefined

@@ -182,6 +182,37 @@ describe('BranchForkMarker inside Portal ThreadMessageList (HADESK-472)', () => 
     expect(screen.getByTestId('route-path').textContent).toBe(sessionRoute('parent-chat'))
   })
 
+  it('does not render a fork divider between turns in a compression continuation', async () => {
+    const parent = makeSessionInfo({ id: 'root-chat', started_at: 100, title: 'Original chat' })
+    const continuation = makeSessionInfo({
+      _lineage_root_id: 'root-chat',
+      id: 'continued-chat',
+      parent_session_id: 'root-chat',
+      started_at: 200,
+      title: 'Continued chat'
+    })
+
+    $sessions.set([parent, continuation])
+
+    const messages = [
+      makeUserMsg('u1', 'Before compression', 100),
+      makeAssistantMsg('a1', 'Original reply', 110),
+      makeUserMsg('u2', 'After compression', 210),
+      makeAssistantMsg('a2', 'Continued reply', 220)
+    ]
+
+    const { container } = render(<ThreadHarness messages={messages} sessionId="continued-chat" />)
+
+    await act(async () => {
+      await new Promise<void>(resolve => window.setTimeout(resolve, 0))
+    })
+
+    const content = container.querySelector('[data-slot="aui_thread-content"]')!
+
+    expect(content.querySelectorAll('[data-slot="aui_message-group"]')).toHaveLength(2)
+    expect(content.querySelector('[data-slot="branch-fork-marker"]')).toBeNull()
+  })
+
   it('falls back cleanly to top of branch when no inherited messages are loaded yet', async () => {
     const parent = makeSessionInfo({ id: 'parent-chat', started_at: 100, title: 'API plan' })
     const branch = makeSessionInfo({

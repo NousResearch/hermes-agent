@@ -45,6 +45,7 @@
     "dist:win:msix": "pnpm run build && pnpm run builder --win msix",
     "dist:linux": "pnpm run build && pnpm run builder --linux AppImage deb rpm",
     "perf": "node scripts/perf/run.mjs",
+    "perf:compare": "node scripts/perf/compare.mjs",
     "update:shim": "bash ../../scripts/desktop-update/repro.sh shim",
     "update:shim:fail": "bash ../../scripts/desktop-update/repro.sh shim-fail",
     "update:repro:fresh": "bash ../../scripts/desktop-update/repro.sh fresh",

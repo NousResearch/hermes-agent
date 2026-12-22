@@ -49,6 +49,7 @@ import { CLOUD_BINDING_MAX_AGE_MS, createCloudAgentAuth, createCloudAgentRegistr
 import { AGENT_URL, memoryIo } from '../cloud-agent-auth.test-helpers'
 import { evictConnectionCaches } from '../connection-caches'
 import { normalizeRemoteBaseUrl } from '../connection-config'
+import { LightTools } from '../light-tools'
 
 import type { DescriptorHost } from './descriptor'
 import { deviceExecEnv, registerUserDeviceIpc } from './ipc'
@@ -215,6 +216,41 @@ describe('Lite device consent', () => {
       api.dispose()
       vi.unstubAllEnvs()
     }
+  })
+
+  it('readies the Git this build carries when access is turned on, and once per run while it stays on', () => {
+    electron.userData = path.join(dir, 'unpack')
+    electron.light = true
+    fs.mkdirSync(electron.userData)
+    const unpack = vi.spyOn(LightTools.prototype, 'unpackBundled').mockResolvedValue(true)
+    const agent = { connectionId: 'spark', profile: 'coder' }
+    const row = { id: 'spark', kind: 'remote' as const, label: 'Spark', url: 'https://spark.test' }
+    const start = () =>
+      registerUserDeviceIpc({
+        findOnPath: () => null,
+        hermesHome: electron.userData,
+        readConnections: () => [row],
+        rememberLog: () => undefined
+      })
+    const call = (channel: string, ...args: unknown[]) =>
+      electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+
+    let api = start()
+    call('state')
+    expect(unpack).not.toHaveBeenCalled()
+    call('set-mode', agent, 'on', deviceTarget(row))
+    expect(unpack).toHaveBeenCalledOnce()
+    api.dispose()
+
+    unpack.mockClear()
+    api = start()
+    call('state')
+    call('state')
+    expect(unpack).toHaveBeenCalledOnce()
+    call('set-mode', agent, 'off')
+    expect(unpack).toHaveBeenCalledOnce()
+    api.dispose()
+    unpack.mockRestore()
   })
 
   it('asks for a refresh instead of opting in a replacement gateway under the displayed id', async () => {

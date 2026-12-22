@@ -284,7 +284,9 @@ module.exports = {
     extraResources: [
       { from: 'scripts/update-relaunch-waiter.ps1', to: 'update-relaunch-waiter.ps1' },
       { from: 'scripts/stage-msix-update.ps1', to: 'stage-msix-update.ps1' },
-      ...(autoUpdateFeed ? [{ from: 'build/Update.appinstaller', to: 'Update.appinstaller' }] : [])
+      ...(autoUpdateFeed ? [{ from: 'build/Update.appinstaller', to: 'Update.appinstaller' }] : []),
+      // Still packed: Light unpacks it outside the app folder (electron/light-tools.ts).
+      ...(light ? [{ from: 'build/portable-git.sfx', to: 'portable-git.sfx' }] : [])
     ],
     ...windowsSigning()
   },

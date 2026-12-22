@@ -37,8 +37,11 @@ export type LightToolsAction = LightRipgrepAction
 export interface LightToolsState {
   /** `none`: this computer already has them, or Light has none for it. */
   status: 'none' | 'missing' | 'installing' | 'cancelled' | 'failed' | 'installed' | 'removing' | 'removeFailed'
-  /** What an install would download, else what is installed. */
+  /** What is being installed or an install would add, else what is installed. */
   tools: LightToolName[]
+  /** What Light put on this computer and can remove. */
+  installed: LightToolName[]
+  /** Still to download for `tools`. */
   megabytes: number
   percent?: number
 }

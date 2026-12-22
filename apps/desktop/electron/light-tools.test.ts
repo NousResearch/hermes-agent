@@ -144,6 +144,36 @@ it('drops the wrapping folder of the macOS archive so its app bundle is found', 
   expect(readFileSync(path.join(root, 'cua-driver-2.0.0', bundle), 'utf8')).toBe('signed')
 })
 
+it('unpacks the package this build carries when something needs it, without downloading', async () => {
+  const packed = tar({ 'bin/bash.exe': 'bash', 'cmd/git.exe': 'git' })
+  const shipped = path.join(path.dirname(root), 'portable-git.sfx')
+  writeFileSync(shipped, 'damaged')
+  const git = { ...pin(packed, 'https://example.test/git.tar.gz'), bundled: shipped }
+  const light = tools({ 'cua-driver': driverPin, git })
+  expect(await light.act('state')).toMatchObject({ megabytes: 30, status: 'missing', tools: ['cua-driver'] })
+
+  expect(await light.unpackBundled()).toBe(false)
+  expect(await light.act('state')).toMatchObject({ installed: [], status: 'failed' })
+
+  writeFileSync(shipped, packed)
+  const both = Promise.all([light.unpackBundled(), light.unpackBundled()])
+  let state = await light.act('state')
+  while (state.status === 'failed') {
+    state = await light.act('state')
+  }
+  expect(state).toMatchObject({ megabytes: 0, status: 'installing', tools: ['git'] })
+  expect(await both).toEqual([true, true])
+  expect(readFileSync(path.join(root, 'git-2.0.0', 'bin', 'bash.exe'), 'utf8')).toBe('bash')
+  expect(await light.act('state')).toMatchObject({ installed: ['git'], status: 'missing', tools: ['cua-driver'] })
+  expect(request).not.toHaveBeenCalled()
+
+  present.add('git').add('cua-driver')
+  rmSync(root, { recursive: true })
+  expect(await light.unpackBundled()).toBe(true)
+  expect(existsSync(root)).toBe(false)
+  expect(await tools().unpackBundled()).toBe(false)
+})
+
 it('refuses a package that writes outside its folder or holds no program', async () => {
   for (const files of [{ '../escaped': 'x', 'cua-driver.exe': 'x' }, { 'readme.txt': 'x' }]) {
     const zip = zipSync(Object.fromEntries(Object.entries(files).map(([name, text]) => [name, Buffer.from(text)])))

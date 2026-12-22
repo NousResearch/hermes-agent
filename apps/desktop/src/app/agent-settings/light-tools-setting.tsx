@@ -15,13 +15,21 @@ export function LightToolsSetting({ offer }: { offer: boolean }) {
   const act = userDeviceBridge()?.tools
   const { t, locale } = useI18n()
   const copy = lightToolsCopy(locale)
-  const { request, state } = useLightDownload(act)
+  // Turning access on can start unpacking the Git this build carries.
+  const { request, state } = useLightDownload(act, offer)
 
-  if (!act || !state || state.status === 'none' || (state.status === 'missing' && !offer)) {
+  if (!act || !state || state.status === 'none') {
     return null
   }
   const hub = t.skills.hub
-  const { megabytes, percent, status, tools } = state
+  const { installed, percent } = state
+  const removable = state.status === 'missing' && !offer
+  if (removable && !installed.length) {
+    return null
+  }
+  const status = removable ? 'installed' : state.status
+  const tools = removable ? installed : state.tools
+  const megabytes = removable ? 0 : state.megabytes
   const names = tools.map(tool => TOOL_LABEL[tool]).join(' + ')
   const only = tools[0] === 'git' ? copy.commands : copy.computerUse
   const steps: Record<Exclude<typeof status, 'none'>, LightDownloadStep> = {

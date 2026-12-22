@@ -95,6 +95,8 @@ export interface UserDeviceIpcDeps {
 
 export interface UserDeviceIpcApi {
   dispose: () => void
+  /** Hermes Light for Windows carries Git, still packed: true once it is ready to run. */
+  unpackGit: () => Promise<boolean>
 }
 
 export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi {
@@ -158,7 +160,7 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   }
 
   registerLightRipgrepIpc()
-  registerLightToolsIpc({
+  const tools = registerLightToolsIpc({
     changed: () => {
       facts = null
       broadcast()
@@ -262,8 +264,17 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     return live
   }
 
+  const unpackGit = async () => (await tools?.unpackBundled()) ?? false
+  let unpackChecked = false
+
   ipcMain.handle('hermes:user-device:state', () => {
     checkTargets()
+
+    // Access left on: once per run, so removing the tools is not undone behind the user's back.
+    if (!unpackChecked && Object.values(authority.agents).includes('on')) {
+      unpackChecked = true
+      void unpackGit()
+    }
 
     return state()
   })
@@ -289,6 +300,10 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     if (isUserDeviceMode(mode) && target && mode !== authority.modeFor(target)) {
       save(withAgentUserDeviceMode(authority.agents, target, mode, defaultMode), () => authority.setMode(target, mode))
       rememberLog(`[user-device] execution on this computer for one agent: ${mode}`)
+
+      if (mode === 'on') {
+        void unpackGit()
+      }
     }
 
     return state()
@@ -357,7 +372,8 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
         stopWatching()
       }
       authority.cancelAll()
-    }
+    },
+    unpackGit
   }
 }
 

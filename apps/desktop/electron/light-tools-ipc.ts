@@ -25,10 +25,12 @@ export function registerLightToolsIpc(host: {
   missing: () => LightToolName[]
   changed: () => void
   log: (line: string) => void
-}) {
+}): LightTools | null {
   const root = lightToolsDir()
-  if (root) {
-    const tools = new LightTools({ ...host, pins: lightToolPins(), root })
-    handleLightDownload('hermes:light-tools', action => tools.act(action))
+  if (!root) {
+    return null
   }
+  const tools = new LightTools({ ...host, pins: lightToolPins(), root })
+  handleLightDownload('hermes:light-tools', action => tools.act(action))
+  return tools
 }

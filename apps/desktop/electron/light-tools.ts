@@ -1,8 +1,9 @@
-// Git Bash and cua-driver for Light, downloaded only when the user asks. Each lands in a
-// `<name>-<version>` folder, the layout the device lookups already search.
+// Git Bash and cua-driver for Light. A Windows build carries Git's package and unpacks it once something
+// needs it; the rest is downloaded only when the user asks. Each lands in a `<name>-<version>` folder,
+// the layout the device lookups already search.
 import { spawn } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -21,10 +22,14 @@ export interface LightToolPin {
   version: string
   /** Rounded download size, shown before the user agrees to it. */
   megabytes: number
+  /** This build's own copy of the package: nothing to download. */
+  bundled?: string
 }
 
 type Pins = Partial<Record<LightToolName, LightToolPin>>
 
+/** Staged by scripts/bundles/desktop_prepare.py. Not named `.exe`: signing it would break its pinned hash. */
+const BUNDLED_GIT = 'portable-git.sfx'
 const MAX_DOWNLOAD = 128 * 1024 * 1024
 const MAX_EXPANDED = 384 * 1024 * 1024
 const DOWNLOAD_TIMEOUT_MS = 30 * 60_000
@@ -45,7 +50,10 @@ const MEGABYTES: Record<LightToolName, Record<string, number>> = {
   }
 }
 
-export function lightToolPins(target = `${process.platform}-${process.arch}`): Pins {
+export function lightToolPins(
+  target = `${process.platform}-${process.arch}`,
+  resources = process.resourcesPath || ''
+): Pins {
   const packages: Record<string, { version: string; artifacts: Record<string, { url: string; sha256: string }> }> =
     require('../../../pm/lock.json').packages
   const pins: Pins = {}
@@ -55,6 +63,10 @@ export function lightToolPins(target = `${process.platform}-${process.arch}`): P
     if (artifact && megabytes) {
       pins[name] = { megabytes, sha256: artifact.sha256, url: artifact.url, version: packages[name].version }
     }
+  }
+  const bundled = path.join(resources, BUNDLED_GIT)
+  if (pins.git && existsSync(bundled)) {
+    pins.git.bundled = bundled
   }
   return pins
 }
@@ -149,6 +161,7 @@ export interface LightToolsHost {
 export class LightTools {
   private status: LightToolsState['status'] | null = null
   private percent: number | undefined
+  private active?: LightToolName[]
   private pending?: { controller: AbortController; done: Promise<void> }
 
   constructor(private readonly host: LightToolsHost) {}
@@ -176,12 +189,17 @@ export class LightTools {
 
   private state(): LightToolsState {
     const wanted = this.wanted()
-    const owned = (Object.keys(this.host.pins) as LightToolName[]).filter(name => this.owned(name).length)
+    const downloads = wanted.filter(name => !this.host.pins[name]!.bundled)
+    const installed = (Object.keys(this.host.pins) as LightToolName[]).filter(name => this.owned(name).length)
+    const tools = this.active ?? (downloads.length ? downloads : wanted)
     return {
-      megabytes: wanted.reduce((sum, name) => sum + this.host.pins[name]!.megabytes, 0),
+      installed,
+      megabytes: tools
+        .filter(name => downloads.includes(name))
+        .reduce((sum, name) => sum + this.host.pins[name]!.megabytes, 0),
       percent: this.percent,
-      status: this.status ?? (wanted.length ? 'missing' : owned.length ? 'installed' : 'none'),
-      tools: wanted.length ? wanted : owned
+      status: this.status ?? (wanted.length ? 'missing' : installed.length ? 'installed' : 'none'),
+      tools: tools.length ? tools : installed
     }
   }
 
@@ -189,12 +207,17 @@ export class LightTools {
     const archive = path.join(stage, path.basename(new URL(pin.url).pathname))
     const target = path.join(stage, name)
     await mkdir(target, { mode: 0o700, recursive: true })
-    await download(archive, pin.url, signal, {
-      limit: MAX_DOWNLOAD,
-      onPercent: percent => (this.percent = percent),
-      timeoutMs: DOWNLOAD_TIMEOUT_MS
-    })
-    this.percent = undefined
+    if (pin.bundled) {
+      // Copied out first: other programs may not start one inside a packaged Windows app.
+      await copyFile(pin.bundled, archive)
+    } else {
+      await download(archive, pin.url, signal, {
+        limit: MAX_DOWNLOAD,
+        onPercent: percent => (this.percent = percent),
+        timeoutMs: DOWNLOAD_TIMEOUT_MS
+      })
+      this.percent = undefined
+    }
     const { size } = await stat(archive)
     await verifyChannelDownload([archive], { key: pin.url, sha256: pin.sha256, size })
     await unpackInto(archive, target, signal)
@@ -208,11 +231,12 @@ export class LightTools {
     await Promise.allSettled(outdated.map(folder => removeTree(path.join(this.host.root, folder))))
   }
 
-  private async install(signal: AbortSignal) {
+  private async install(names: LightToolName[], signal: AbortSignal) {
     const stage = path.join(this.host.root, '.partial')
     this.status = 'installing'
+    this.active = names
     try {
-      for (const name of this.wanted()) {
+      for (const name of names) {
         await removeTree(stage)
         await this.installOne(name, this.host.pins[name]!, stage, signal)
       }
@@ -222,6 +246,7 @@ export class LightTools {
       this.host.log(`[light-tools] install ${this.status}: ${error instanceof Error ? error.message : String(error)}`)
     } finally {
       this.percent = undefined
+      this.active = undefined
       await removeTree(stage).catch(() => undefined)
       this.host.changed()
     }
@@ -246,15 +271,30 @@ export class LightTools {
     }
   }
 
+  private run(job: (signal: AbortSignal) => Promise<void>) {
+    const controller = new AbortController()
+    const done = job(controller.signal).finally(() => (this.pending = undefined))
+    this.pending = { controller, done }
+    return done
+  }
+
+  /** Something needs a tool this build carries. True once every such tool is in place. */
+  async unpackBundled(): Promise<boolean> {
+    const missing = () => this.wanted().filter(name => this.host.pins[name]!.bundled)
+    await this.pending?.done
+    const names = missing()
+    if (names.length) {
+      await (this.pending?.done ?? this.run(signal => this.install(names, signal)))
+    }
+    return Object.values(this.host.pins).some(pin => pin.bundled) && !missing().length
+  }
+
   async act(action: LightToolsAction): Promise<LightToolsState> {
     if (action === 'cancel') {
       this.pending?.controller.abort()
       await this.pending?.done
     } else if (action !== 'state' && !this.pending) {
-      const controller = new AbortController()
-      this.pending = { controller, done: action === 'install' ? this.install(controller.signal) : this.remove() }
-      await this.pending.done
-      this.pending = undefined
+      await this.run(action === 'install' ? signal => this.install(this.wanted(), signal) : () => this.remove())
     }
     return this.state()
   }

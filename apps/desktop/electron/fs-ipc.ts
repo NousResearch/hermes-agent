@@ -34,6 +34,8 @@ export interface FsIpcDeps {
   resolveRequestedPathForIpc: (value: string, options: { purpose: string }) => string
   directoryExists: (value: string) => boolean
   resolveGitBinary: () => string | null
+  /** Ready the Git this build carries, if any; false when there is none to run. */
+  unpackGit?: () => Promise<boolean>
 }
 
 export function registerFsIpc({
@@ -43,7 +45,8 @@ export function registerFsIpc({
   expandUserPath,
   resolveRequestedPathForIpc,
   directoryExists,
-  resolveGitBinary
+  resolveGitBinary,
+  unpackGit
 }: FsIpcDeps) {
   ipcMain.handle('hermes:fs:readDir', async (_event, dirPath) => readDirForIpc(dirPath))
 
@@ -204,9 +207,15 @@ export function registerFsIpc({
 
     const { installedGit, probePluginRepo } = await import('./desktop-plugin-install')
 
-    return probePluginRepo(await installedGit(resolveGitBinary()), identifier, {
-      ref: typeof payload?.ref === 'string' ? payload.ref : undefined
-    })
+    const probe = async () =>
+      probePluginRepo(await installedGit(resolveGitBinary()), identifier, {
+        ref: typeof payload?.ref === 'string' ? payload.ref : undefined
+      })
+
+    const result = await probe()
+
+    // Only for a source that cannot be read without Git: unpacking it can take minutes.
+    return result.unavailable && (await unpackGit?.()) ? probe() : result
   })
 
   ipcMain.handle('hermes:plugin:installDesktop', async (_event, payload) => {

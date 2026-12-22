@@ -12,6 +12,7 @@ afterEach(() => {
 })
 
 const state = (status: LightToolsState['status'], more: Partial<LightToolsState> = {}): LightToolsState => ({
+  installed: [],
   megabytes: 89,
   status,
   tools: ['git', 'cua-driver'],
@@ -60,4 +61,19 @@ it('offers nothing while access is off, but what was downloaded can still be rem
   render(<LightToolsSetting offer={false} />)
   expect(await screen.findByRole('button', { name: 'Remove' })).toBeTruthy()
   expect(screen.getByText('Computer use')).toBeTruthy()
+  cleanup()
+  bridge(state('missing', { installed: ['git'], tools: ['cua-driver'] }))
+  render(<LightToolsSetting offer={false} />)
+  expect(await screen.findByRole('button', { name: 'Remove' })).toBeTruthy()
+  expect(screen.getByText('Commands')).toBeTruthy()
+  expect(screen.getByText('Git Bash')).toBeTruthy()
+})
+
+it('shows Git being unpacked as soon as access is turned on', async () => {
+  bridge(state('missing'), state('installing', { megabytes: 0, tools: ['git'] }))
+  const { rerender } = render(<LightToolsSetting offer={false} />)
+  await vi.waitFor(() => expect(window.hermesDesktop!.userDevice!.tools).toHaveBeenCalled())
+  rerender(<LightToolsSetting offer />)
+  expect(await screen.findByRole('button', { name: 'Cancel' })).toBeTruthy()
+  expect(screen.getByText('Git Bash')).toBeTruthy()
 })

@@ -2,12 +2,14 @@
  * Installing a plugin on a computer without git, through the IPC handlers the app calls. The resolver
  * answers a bare `git` when it finds none (Windows, Linux), so these run with no git on PATH.
  */
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import type https from 'node:https'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import { strToU8, zipSync } from 'fflate'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -92,18 +94,22 @@ const probe = (ref?: string) => call('hermes:plugin:probe', { ref })
 const install = () => call('hermes:plugin:installDesktop', { sha: SHA, catalogName: 'accent' })
 const installed = (...rel: string[]) => path.join(home, 'desktop-plugins', 'accent', ...rel)
 
-beforeEach(() => {
-  home = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-no-git-'))
-  vi.stubEnv('PATH', home)
+const register = (resolveGitBinary = () => 'git', unpackGit?: () => Promise<boolean>) =>
   registerFsIpc({
     directoryExists: value => fs.existsSync(value),
     expandUserPath: value => value,
     hermesHome: home,
     isLaunchedProfile: () => false,
     readActiveDesktopProfile: () => null,
-    resolveGitBinary: () => 'git',
-    resolveRequestedPathForIpc: value => value
+    resolveGitBinary,
+    resolveRequestedPathForIpc: value => value,
+    unpackGit
   })
+
+beforeEach(() => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-no-git-'))
+  vi.stubEnv('PATH', home)
+  register()
 })
 
 afterEach(() => {
@@ -184,6 +190,33 @@ describe('installing a plugin on a computer without git', () => {
         )
     )
     expect(await probe(SHA)).toMatchObject({ ok: false, unavailable: true })
+  })
+
+  it('unpacks the Git a build carries only for a source that needs it', async () => {
+    vi.unstubAllEnvs()
+    const real = (process.env.PATH ?? '')
+      .split(path.delimiter)
+      .map(dir => path.join(dir, process.platform === 'win32' ? 'git.exe' : 'git'))
+      .find(file => fs.existsSync(file))!
+    const repo = path.join(home, 'private')
+    fs.mkdirSync(repo)
+    fs.writeFileSync(path.join(repo, 'plugin.js'), 'export default {}')
+    const git = (...args: string[]) =>
+      execFileSync(real, ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd: repo })
+    git('init', '-q')
+    git('add', '.')
+    git('commit', '-qm', 'plugin')
+
+    let current = 'git'
+    const unpackGit = vi.fn(async () => Boolean((current = real)))
+    vi.stubEnv('PATH', home)
+    register(() => current, unpackGit)
+    serve(() => new Response(archive({ 'accent/desktop/plugin.js': 'x' })))
+    expect(await probe(SHA)).toMatchObject({ ok: true })
+    expect(unpackGit).not.toHaveBeenCalled()
+    const own = await call('hermes:plugin:probe', { identifier: pathToFileURL(repo).href })
+    expect(own).toMatchObject({ desktop: true, ok: true })
+    expect(unpackGit).toHaveBeenCalledOnce()
   })
 })
 

@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { LightRipgrepAction } from '../../../electron/user-device/bridge-types'
 
-/** One optional Light download as main reports it: undefined while loading, null when main could not be read. */
+/** One optional Light download as main reports it: undefined while loading, null when main could not be read.
+ *  Read again when *trigger* changes. */
 export function useLightDownload<S extends { status: string }>(
-  act: ((action: LightRipgrepAction) => Promise<S>) | undefined
+  act: ((action: LightRipgrepAction) => Promise<S>) | undefined,
+  trigger?: boolean
 ) {
   const [state, setState] = useState<S | null>()
   const serial = useRef(0)
@@ -35,7 +37,7 @@ export function useLightDownload<S extends { status: string }>(
     return () => {
       window.removeEventListener('focus', refresh)
     }
-  }, [act, request])
+  }, [act, request, trigger])
 
   useEffect(() => {
     if (state?.status !== 'installing' && state?.status !== 'removing') {

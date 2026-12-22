@@ -9,8 +9,9 @@ import ast
 
 _DIRECT_PROCESS_MODULES = frozenset({"subprocess", "pty", "ctypes", "_posixsubprocess"})
 _DIRECT_MULTIPROCESSING_ATTRS = frozenset({
-    "Process", "Pool", "BaseProcess", "Manager", "forkserver", "get_context",
+    "Process", "Pool", "BaseProcess", "Manager", "BaseManager", "forkserver", "get_context",
 })
+_DIRECT_MULTIPROCESSING_SUBMODULES = frozenset({"context", "managers", "pool", "process", "forkserver"})
 _DIRECT_FUTURES_ATTRS = frozenset({"ProcessPoolExecutor"})
 _DIRECT_OS_EXEC_ATTRS = frozenset({
     "system", "popen", "posix_spawn", "posix_spawnp", "fork", "forkpty",
@@ -30,13 +31,37 @@ def script_bypasses_terminal_guard(script: str) -> bool:
     except SyntaxError:
         return False
 
-    os_names = {"os"} | {
-        alias.asname or alias.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Import)
-        for alias in node.names
-        if alias.name == "os"
-    }
+    os_names = {"os"}
+    mp_names = {"multiprocessing"}
+    concurrent_names = {"concurrent"}
+    futures_names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                bound = alias.asname or alias.name.split(".", 1)[0]
+                if alias.name == "os":
+                    os_names.add(bound)
+                elif alias.name == "multiprocessing" or alias.name.startswith("multiprocessing."):
+                    if alias.asname:
+                        mp_names.add(alias.asname)
+                    else:
+                        mp_names.add("multiprocessing")
+                elif alias.name == "concurrent":
+                    concurrent_names.add(bound)
+                elif alias.name == "concurrent.futures":
+                    if alias.asname:
+                        futures_names.add(alias.asname)
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if mod == "multiprocessing":
+                for alias in node.names:
+                    if alias.name in _DIRECT_MULTIPROCESSING_SUBMODULES:
+                        mp_names.add(alias.asname or alias.name)
+            elif mod == "concurrent":
+                for alias in node.names:
+                    if alias.name == "futures":
+                        futures_names.add(alias.asname or alias.name)
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -56,10 +81,20 @@ def script_bypasses_terminal_guard(script: str) -> bool:
             if root == "asyncio" and any(a.name in _DIRECT_ASYNCIO_EXEC_ATTRS for a in node.names):
                 return True
         elif isinstance(node, ast.Attribute):
-            if node.attr in _DIRECT_ASYNCIO_EXEC_ATTRS or node.attr in _DIRECT_FUTURES_ATTRS:
+            if node.attr in _DIRECT_ASYNCIO_EXEC_ATTRS:
+                return True
+            if node.attr in _DIRECT_FUTURES_ATTRS and (
+                (isinstance(node.value, ast.Name) and node.value.id in futures_names)
+                or (
+                    isinstance(node.value, ast.Attribute)
+                    and node.value.attr == "futures"
+                    and isinstance(node.value.value, ast.Name)
+                    and node.value.value.id in concurrent_names
+                )
+            ):
                 return True
             if node.attr in _DIRECT_MULTIPROCESSING_ATTRS and (
-                isinstance(node.value, ast.Name) and node.value.id in {"multiprocessing", "mp"}
+                isinstance(node.value, ast.Name) and node.value.id in mp_names
             ):
                 return True
             if node.attr in _DIRECT_OS_EXEC_ATTRS and (
@@ -74,7 +109,7 @@ def script_bypasses_terminal_guard(script: str) -> bool:
                 and node.args
                 and isinstance(node.args[0], ast.Constant)
                 and isinstance(node.args[0].value, str)
-                and node.args[0].value.split(".", 1)[0] in _DIRECT_PROCESS_MODULES
+                and node.args[0].value.split(".", 1)[0] in (_DIRECT_PROCESS_MODULES | {"multiprocessing"})
             ):
                 return True
     return False

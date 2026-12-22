@@ -734,7 +734,8 @@ class SimplexAdapter(BasePlatformAdapter):
         media_paths: list[str] = []
         if "MEDIA:" in content:
             try:
-                media_paths, content = self._deliverable_media(chat_id, content)
+                # Off the loop: a file missing on the host is looked up in the remote sandbox.
+                media_paths, content = await asyncio.to_thread(self._deliverable_media, chat_id, content)
             except (Exception, SystemExit) as exc:  # health: allow BLE001 -- the text still goes out (a config backend outage is a SystemExit)
                 logger.warning("SimpleX: cannot apply a profile's delivery policy, sending the text without its files: %s", exc)
         if content:

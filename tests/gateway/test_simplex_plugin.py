@@ -395,6 +395,23 @@ async def test_send_holds_files_back_when_a_routed_profile_is_not_served(
     assert "routed profile 'work' is not served" in caplog.text
 
 
+@pytest.mark.asyncio
+async def test_send_looks_up_remote_files_off_the_event_loop(tmp_path, monkeypatch):
+    import threading
+    from gateway import media_fetch
+
+    copy = tmp_path / "copy.pdf"
+    copy.write_text("x")
+    threads = []
+    monkeypatch.setattr(media_fetch, "fetch_remote_media",
+                        lambda raw: threads.append(threading.get_ident()) or str(copy))
+    adapter = _recording_adapter()
+
+    await adapter.send("4", "see MEDIA:/sandbox/only.pdf")
+    assert _sent(adapter) == ([("file", "copy.pdf")], ["see"])
+    assert len(threads) == 1 and threads[0] != threading.get_ident()
+
+
 def test_group_member_policies_are_read_in_route_order(tmp_path, monkeypatch):
     members = ["m5", "m1", "m4", "m2", "m6", "m3"]
     root = tmp_path / "hermes"

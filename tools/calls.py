@@ -470,8 +470,9 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
     with _approval_observability(ids, function_name), _bound_grant(grant):
         if skip_tool_execution_middleware:
             return _dispatch(function_args)
-        return middleware.run_checked_tool_execution(
-            function_name, function_args, _dispatch, original_args=original_args, **ids.hook_kwargs(),
+        # run_checked_tool_execution, spelled out: a v1.0.8 process's cached middleware has only this entry.
+        return middleware.run_tool_execution_middleware(
+            function_name, function_args, _dispatch, lock_sdk_args=True, original_args=original_args, **ids.hook_kwargs(),
         )
 
 
@@ -549,8 +550,9 @@ def handle_function_call(
         result, underlying = bridged
         if underlying is None:
             return _emit(result, duration_ms=_elapsed_ms(start))
-        from tools.connectors import CONNECTOR_BATCH_SENTINEL, dispatch_connector_batch
+        from tools.connectors import CONNECTOR_BATCH_SENTINEL  # health: allow PLC0415 -- lazy surface; does not load dispatch
         if underlying[0] == CONNECTOR_BATCH_SENTINEL:
+            from tools.connectors import dispatch_connector_batch  # health: allow PLC0415 -- connector batches only
             return _emit(dispatch_connector_batch(
                 underlying[1]["calls"], ids, user_task=user_task,
                 enabled_tools=enabled_tools, middleware_trace=trace,

@@ -467,18 +467,11 @@ def _reset_startup_snapshots() -> None:
 
     ``pm.environments._inherited_path`` keeps PATH from before the first startup step that rewrote
     it (kept once per process); once any file reaches such a step, the doctor's PATH check reads
-    that file's PATH instead of the next file's monkeypatched one. ``hosted_room_member_activity``
-    keeps live task progress keyed by ``(owner, room_id, task_id)``: room fixtures reuse the same ids
-    (and the ``"in-process"`` owner), so a newer execution generation left by one file fences the next
-    file's generation-1 writes out.
+    that file's PATH instead of the next file's monkeypatched one.
     """
     environments = sys.modules.get("pm.environments")
     if environments is not None and hasattr(environments, "_inherited_path"):
         environments._inherited_path = None
-    activity = sys.modules.get("tui_gateway.hosted_room_member_activity")
-    if activity is not None:
-        with activity._progress_lock:
-            activity._progress.clear()
 
 
 def _reset_process_registry() -> None:

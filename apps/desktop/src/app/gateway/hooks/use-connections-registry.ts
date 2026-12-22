@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
+import { leaveRemovedConnection } from '@/app/settings/disconnect-connection'
 import { $desktopBoot } from '@/store/boot'
 import { initializeConnectionsRegistry, refreshConnectionsRegistry } from '@/store/connections'
 import { keepGatewaysConnected } from '@/store/gateway-persistence'
@@ -62,7 +63,14 @@ export function useConnectionsRegistry(): void {
       }
     }
 
-    const off = window.hermesDesktop?.connections?.onChanged?.(() => void refresh())
+    const off = window.hermesDesktop?.connections?.onChanged?.(change => {
+      void refresh()
+      if (change?.reason === 'removed') {
+        void leaveRemovedConnection(change.connectionId).catch(error =>
+          console.warn('[connections] Could not leave a removed gateway', error)
+        )
+      }
+    })
     window.addEventListener('focus', onFocus)
     void refresh()
 

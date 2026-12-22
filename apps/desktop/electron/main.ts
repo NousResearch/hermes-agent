@@ -2483,7 +2483,8 @@ function broadcastBootstrapEvent(ev) {
   }
 
   // Setup starts in the main window, but a second Light window can be showing it too.
-  const windows = ev.type === 'dismissed' ? BrowserWindow.getAllWindows() : mainWindow ? [mainWindow] : []
+  const everywhere = ev.type === 'dismissed' || (ev.type === 'setup-choice' && isLightVariant())
+  const windows = everywhere ? BrowserWindow.getAllWindows() : mainWindow ? [mainWindow] : []
   sendToEveryWindow(windows, 'hermes:bootstrap:event', ev)
 }
 
@@ -13430,7 +13431,8 @@ ipcMain.handle('hermes:backend:recycle', async (_event, profile) => {
 
   return { ok: true }
 })
-ipcMain.handle('hermes:bootstrap:reset', async () => {
+ipcMain.handle('hermes:bootstrap:reset', resetBootstrapForRetry)
+async function resetBootstrapForRetry() {
   // Renderer's "Reload and retry" path. Clear the latched failure and
   // reset connection state so the next startHermes() call restarts the
   // full backend flow (including a fresh runBootstrap pass).
@@ -13443,7 +13445,7 @@ ipcMain.handle('hermes:bootstrap:reset', async () => {
   resetBootstrapSnapshot()
 
   return { ok: true }
-})
+}
 ipcMain.handle('hermes:bootstrap:repair', async (): Promise<{ ok: boolean; bundled?: boolean; error?: string }> => {
   if (isLightVariant()) {
     return { ok: false, error: 'remote-only' }
@@ -13711,6 +13713,8 @@ ipcMain.handle('hermes:connections:remove', async (_event, id) => {
   // Tear down owned backends/tunnels and evict per-id metadata (even if the teardown throws): label slugs
   // are recycled, so cached profiles must not follow a re-added connection.
   await stopRegistryConnectionBackends(key).finally(() => evictConnectionCaches(key))
+  // Light's last gateway: windows ask for setup once told, so forget the old descriptor first.
+  if (!availableConnections(registry).connections.length) { await resetBootstrapForRetry() }
   // Secondary windows must close remote/cloud sockets with no process to stop.
   broadcastConnectionsChanged({ connectionId: key, reason: 'removed' })
   desktopProfilePreferences.connectionRemoved(key)
@@ -16038,9 +16042,10 @@ registerMachineUiPreferences(HERMES_HOME, snapshot => {
 })
 // Another writer (the Webapp) changed the shared list: same teardown as a local save/remove.
 gatewayConnectionsStore.watch({
-  onRegistry: (changes, { after, before }) => {
+  onRegistry: async (changes, { after, before }) => {
     if (changes.some(change => change.reason === 'removed')) {
       forgetDesktopGlobalRouteIfRemoved()
+      if (!availableConnections(after).connections.length) { await resetBootstrapForRetry().catch(() => undefined) }
     }
 
     for (const change of changes) {

@@ -15,9 +15,10 @@ import path from 'node:path'
 import { gzipSync } from 'node:zlib'
 
 import { zipSync } from 'fflate'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 
-vi.mock('electron', () => ({ app: { getName: () => 'Hermes Light', getPath: () => '/unused' } }))
+vi.mock('electron', () => ({ app: { getName: () => 'Hermes Light', getPath: () => '/app-data' } }))
+vi.mock('./install-stamp', async importOriginal => ({ ...(await importOriginal<object>()), isLightVariant: () => true }))
 const disk = vi.hoisted(() => ({
   rename: null as (() => Promise<void>) | null,
   stuck: (_dir: string): boolean => false
@@ -39,7 +40,7 @@ vi.mock('node:fs/promises', async importOriginal => {
   }
 })
 
-import { type LightToolPin, LightTools } from './light-tools'
+import { type LightToolPin, LightTools, lightToolsDir } from './light-tools'
 import type { LightToolName } from './user-device/bridge-types'
 
 function tar(files: Record<string, string>) {
@@ -269,4 +270,19 @@ it('cancels a download in flight without leaving files, and can try again', asyn
   request.mockResolvedValueOnce(new Response(driver))
   expect((await light.act('install')).status).toBe('installed')
   expect(request).toHaveBeenCalledTimes(2)
+})
+
+it.runIf(process.platform === 'win32')('keeps the tools of an isolated run apart from the installed app', () => {
+  onTestFinished(() => void vi.unstubAllEnvs())
+  const local = path.join(tmpdir(), 'local')
+  vi.stubEnv('LOCALAPPDATA', local)
+  vi.stubEnv('HERMES_DATA_DIR_SUFFIX', '')
+  vi.stubEnv('HERMES_DESKTOP_USER_DATA_DIR', '')
+  expect(lightToolsDir()).toBe(path.join(local, 'Hermes Light', 'light-tools'))
+
+  vi.stubEnv('HERMES_DATA_DIR_SUFFIX', '-rehearsal')
+  expect(lightToolsDir()).toBe(path.join(local, 'Hermes Light-rehearsal', 'light-tools'))
+
+  vi.stubEnv('HERMES_DESKTOP_USER_DATA_DIR', path.join(tmpdir(), 'isolated'))
+  expect(lightToolsDir()).toBe(path.join(tmpdir(), 'isolated', 'light-tools'))
 })

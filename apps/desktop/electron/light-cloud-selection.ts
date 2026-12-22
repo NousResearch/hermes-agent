@@ -90,12 +90,20 @@ export async function prepareCloudSelection(
   return (registry: ConnectionRegistry) => {
     checkBindings()
 
-    // Disconnect falls back in registry order. Append in click order, but
-    // keep the first pick active even though each apply selects its own row.
-    const selected = reconcile(registry, first)
-    const next = picks.slice(1).reduce(reconcile, selected)
+    // Each apply selects its own row; the first pick stays active.
+    let next = registry
+    const ids = picks.map(pick => {
+      next = reconcile(next, pick)
+      return next.primary
+    })
 
-    return { ...next, primary: selected.primary, lastUsed: selected.primary }
+    // Disconnect falls back in registry order. An agent saved before kept its
+    // old place, so deal the picks out in click order over the places they hold.
+    const rows = new Map(next.connections.map(row => [row.id, row]))
+    const queue = [...new Set(ids)]
+    const connections = next.connections.map(row => (ids.includes(row.id) ? rows.get(queue.shift()!)! : row))
+
+    return { ...next, connections, primary: ids[0], lastUsed: ids[0] }
   }
 }
 

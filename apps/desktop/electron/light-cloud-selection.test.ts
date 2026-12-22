@@ -40,6 +40,28 @@ it('preflights every selected agent and restores the first selection after a reg
   expect(apply(restored).connections).toEqual(restored.connections)
 })
 
+it('saves agents picked again in their new order, so removing the first opens the second', async () => {
+  const agents = ['a', 'b', 'c'].map(id => ({ id, name: id, dashboardUrl: `https://${id}.example/` }))
+  const pick = async (cloudSelection: typeof agents) =>
+    prepareCloudSelection(
+      { ...request, cloudName: cloudSelection[0].name, cloudSelection, remoteUrl: cloudSelection[0].dashboardUrl },
+      current,
+      vi.fn()
+    )
+  const names = (saved: typeof registry) => saved.connections.filter(row => row.kind === 'cloud').map(row => row.name)
+  const first = normalizeRegistry((await pick(agents))(registry))
+  const again = normalizeRegistry((await pick([...agents].reverse()))(first))
+
+  expect(names(first)).toEqual(['a', 'b', 'c'])
+  expect(names(again)).toEqual(['c', 'b', 'a'])
+  // The rows are the same ones, and what was not picked stays where it was.
+  expect(new Set(again.connections.map(row => row.id))).toEqual(new Set(first.connections.map(row => row.id)))
+  expect(again.connections.findIndex(row => row.id === registry.primary)).toBe(
+    first.connections.findIndex(row => row.id === registry.primary)
+  )
+  expect(names(removeConnection(again, again.primary))).toEqual(['b', 'a'])
+})
+
 it('requires fresh device consent when Portal replaces an agent at the same URL in the same org', async () => {
   const select = async (id: string) =>
     prepareCloudSelection({ ...request, cloudSelection: [{ ...selected[0], id }] }, () => true, vi.fn())

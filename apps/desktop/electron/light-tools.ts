@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { app } from 'electron'
 import { unzipSync } from 'fflate'
 
+import { resolveDesktopUserData } from './data-paths'
 import { isLightVariant } from './install-stamp'
 import { download, tarFiles } from './light-download'
 import { verifyChannelDownload } from './updater/channel-native'
@@ -69,13 +70,15 @@ export function lightToolPins(
   return pins
 }
 
-/** Null outside Light. Windows keeps it out of the roaming profile: Git unpacks to hundreds of MB. */
+/** Null outside Light. Windows keeps it out of the roaming profile: Git unpacks to hundreds of MB.
+ *  An isolated run keeps its own, or removing its tools would remove the installed app's. */
 export function lightToolsDir(): string | null {
   if (!isLightVariant()) {
     return null
   }
   const local = process.platform === 'win32' && process.env.LOCALAPPDATA
-  return path.join(local ? path.join(local, app.getName()) : app.getPath('userData'), 'light-tools')
+  const base = local ? resolveDesktopUserData(path.join(local, app.getName())) : app.getPath('userData')
+  return path.join(base, 'light-tools')
 }
 
 /** Portable Git is a 7-Zip program that unpacks itself, so this runs only the verified copy. */

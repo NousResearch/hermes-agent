@@ -301,6 +301,15 @@ def unbind_post_target(post_id: str, chat_id: str, attempt: str) -> None:
                      "WHERE post_id = ? AND chat_id = ? AND bound_by = ?", (post_id, chat_id, attempt))
 
 
+def release_post_target(post_id: str, chat_id: str) -> bool:
+    """Release ``post_id``'s binding to ``chat_id`` whoever bound it, once its outcome there is known:
+    nothing was admitted there and no attempt there can still commit (the caller checked both). Only
+    while it is still bound to ``chat_id``; True when released."""
+    with transaction() as conn:
+        return conn.execute("UPDATE awareness_posts SET chat_id = '', bound_by = '' WHERE post_id = ? AND chat_id = ?",
+                            (post_id, chat_id)).rowcount > 0
+
+
 @contextmanager
 def transaction() -> Iterator[sqlite3.Connection]:
     """One immediate transaction on the profile's awareness tables (for awareness.people)."""
@@ -343,12 +352,16 @@ def read_state(key: str) -> Optional[tuple[str, str]]:
 def write_state(key: str, value: str) -> Optional[str]:
     """Store ``value`` under ``key``; returns the value it replaced (one transaction, so two
     surfaces racing on the same first message see one previous value each, never the same)."""
-    now = _hermes_now().isoformat()
     with _transaction() as conn:
-        row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone()
-        conn.execute("""INSERT INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)
-                        ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
-                     (key, value, now))
+        return write_state_in(conn, key, value)
+
+
+def write_state_in(conn: sqlite3.Connection, key: str, value: str) -> Optional[str]:
+    """``write_state`` inside the caller's transaction (``transaction()``)."""
+    row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone()
+    conn.execute("""INSERT INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
+                 (key, value, _hermes_now().isoformat()))
     return row["value"] if row is not None else None
 
 
@@ -1079,14 +1092,19 @@ class StateChange:
 def set_states(changes: Sequence[StateChange], *, triaged: bool = False) -> None:
     """Move rows to their next state in one transaction; ``verdict``/``reason``/``held`` left None keep
     the stored value. ``triaged`` stamps ``triaged_at``."""
-    now = _hermes_now().isoformat()
     with _transaction() as conn:
-        conn.executemany(
-            """UPDATE awareness_changes SET state=?, verdict=COALESCE(?, verdict), reason=COALESCE(?, reason),
-                      held=COALESCE(?, held), triaged_at=CASE WHEN ? THEN ? ELSE triaged_at END, handled_at=?
-               WHERE account=? AND item_id=?""",
-            [(c.state.value, c.verdict.value if c.verdict else None, c.reason,
-              c.held.value if c.held else None, int(triaged), now, now, c.account, c.item_id) for c in changes])
+        set_states_in(conn, changes, triaged=triaged)
+
+
+def set_states_in(conn: sqlite3.Connection, changes: Sequence[StateChange], *, triaged: bool = False) -> None:
+    """``set_states`` inside the caller's transaction (``transaction()``)."""
+    now = _hermes_now().isoformat()
+    conn.executemany(
+        """UPDATE awareness_changes SET state=?, verdict=COALESCE(?, verdict), reason=COALESCE(?, reason),
+                  held=COALESCE(?, held), triaged_at=CASE WHEN ? THEN ? ELSE triaged_at END, handled_at=?
+           WHERE account=? AND item_id=?""",
+        [(c.state.value, c.verdict.value if c.verdict else None, c.reason,
+          c.held.value if c.held else None, int(triaged), now, now, c.account, c.item_id) for c in changes])
 
 
 def list_in_states(*states: ChangeState, limit: Optional[int] = None) -> list[QueuedChange]:
@@ -1102,10 +1120,16 @@ def list_in_states(*states: ChangeState, limit: Optional[int] = None) -> list[Qu
 def record_event(kind: str, *, account: str = "", items: int = 0, filtered: int = 0, cost_usd: float = 0.0,
                  ref: str = "", model: str = "") -> None:
     with _transaction() as conn:
-        conn.execute("INSERT INTO awareness_events (at, kind, account, items, filtered, cost_usd, ref, model) "
-                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                     (_hermes_now().isoformat(), kind, account, int(items), int(filtered), float(cost_usd), ref,
-                      model))
+        record_event_in(conn, kind, account=account, items=items, filtered=filtered, cost_usd=cost_usd, ref=ref,
+                        model=model)
+
+
+def record_event_in(conn: sqlite3.Connection, kind: str, *, account: str = "", items: int = 0, filtered: int = 0,
+                    cost_usd: float = 0.0, ref: str = "", model: str = "") -> None:
+    """``record_event`` inside the caller's transaction (``transaction()``)."""
+    conn.execute("INSERT INTO awareness_events (at, kind, account, items, filtered, cost_usd, ref, model) "
+                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                 (_hermes_now().isoformat(), kind, account, int(items), int(filtered), float(cost_usd), ref, model))
 
 
 def reserve_call(rows: Sequence[tuple[str, str, int]], ref: str, *, counted_kinds: Sequence[str], limit: int,

@@ -32,7 +32,7 @@ from typing import Any, Callable, Iterator, Optional, Sequence
 from awareness import people, queue
 from awareness.choices import footer, without_footer
 from awareness.people_signals import refresh as refresh_people
-from awareness.posts import Post, waiting_count
+from awareness.posts import Post, enqueue, enqueue_in, waiting_count
 from awareness.posts import flush as flush_waiting
 from awareness.queue import ChangeState, Held, QueuedChange, StateChange, Verdict
 from awareness.session import Target
@@ -250,33 +250,48 @@ def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[Pos
     # Marked first: a wake that crashes must not be retried every tick (each retry is a paid turn).
     queue.set_states([StateChange(i.account, i.item_id, ChangeState.woken) for i in plan.wake])
     wake_id = uuid.uuid4().hex[:12]
-    # Counted before the turn (as triage reserves its call): a process that dies mid-turn has still
-    # spent a wake, so the daily cap holds.
-    _record_split("wake", plan.wake, 0.0, wake_id)
     try:
+        # Counted before the turn (as triage reserves its call): a process that dies mid-turn has still
+        # spent a wake, so the daily cap holds.
+        _record_split("wake", plan.wake, 0.0, wake_id)
         result = run_wake(store, session_id, plan.wake)
+        _record_split("wake_cost", plan.wake, result.cost_usd, wake_id)
+        for proposal in result.proposals:
+            queue.record_event("proposal", ref=proposal[:300])
+        if result.silent:
+            return None
+        # Who it was about: their reaction (or silence) is learned; the reply offers the two choices.
+        about = people.wake_people(plan.wake)
+        people.record_wake(wake_id, about, now)
+        choices = footer(about)
+        if choices:  # under the reply, in the wake's own turn (the Inbox shows it there)
+            from awareness.session import append_to_turn, session_tip
+
+            append_to_turn(store, session_tip(store), choices)
+        from cron.inbox_messages import headline_of
+
+        text = "\n\n".join(part for part in (without_footer(result.reply), choices) if part)
+        return _WakePost(text, result.headline or headline_of(result.reply.split("\n", 1)[0]),
+                         _source_of(plan.wake), items=tuple(plan.wake))
     except BaseException:  # a stopped run (BuiltinStopped) too
-        # Back to the digest keeping triage's needs_now verdict and no held reason: the digest reads
-        # that as "its alert failed" and lists it under Needs you (awareness.digest.alert_failed).
-        queue.set_states([StateChange(i.account, i.item_id, ChangeState.digest) for i in plan.wake])
+        _alert_failed(plan.wake)
         raise
-    _record_split("wake_cost", plan.wake, result.cost_usd, wake_id)
-    for proposal in result.proposals:
-        queue.record_event("proposal", ref=proposal[:300])
-    if result.silent:
-        return None
-    # Who it was about: their reaction (or silence) is learned; the reply offers the two choices.
-    about = people.wake_people(plan.wake)
-    people.record_wake(wake_id, about, now)
-    choices = footer(about)
-    if choices:  # under the reply, in the wake's own turn (the Inbox shows it there)
-        from awareness.session import append_to_turn, session_tip
 
-        append_to_turn(store, session_tip(store), choices)
-    from cron.inbox_messages import headline_of
 
-    text = "\n\n".join(part for part in (without_footer(result.reply), choices) if part)
-    return Post(text, result.headline or headline_of(result.reply.split("\n", 1)[0]), _source_of(plan.wake))
+@dataclass(frozen=True)
+class _WakePost(Post):
+    """A wake's message with the items it is about: until it is kept for delivery (queued for the chat,
+    or returned as the job's output for a home channel) a failure returns them to the digest."""
+
+    items: tuple[QueuedChange, ...] = ()
+
+
+def _alert_failed(items: Sequence[QueuedChange]) -> None:
+    """Back to the digest keeping triage's needs_now verdict and no held reason: the digest reads that
+    as "its alert failed" and lists the items under Needs you (awareness.digest.alert_failed). The
+    wake already counted stays counted, and no paid turn is repeated."""
+    if items:
+        queue.set_states([StateChange(i.account, i.item_id, ChangeState.digest) for i in items])
 
 
 _APP_NAMES = {"gmail": "Gmail", "googlecalendar": "Google Calendar", "outlook": "Outlook", "slack": "Slack"}
@@ -349,16 +364,33 @@ def run_awareness_tick(*, now: Optional[datetime] = None, job: Optional[dict] = 
         broken = due_watcher_notices()
         refresh_people(store, now)
         _triage_all(store, session_id, now)
-        with _delivery_lock(store):
-            post = _ration_and_wake(store, session_id, now)
-            notes = [Post(notice_text(broken), notice_headline(broken), "Watching")] if broken else []
-            _save_notes(store, [note.text for note in notes])
-        output = _deliver(store, _route(job, resolve_target(store)), [*notes, *([post] if post else [])])
-        if broken:
-            mark_told(broken)
-            for incident in broken:
-                queue.record_event("notice", account=incident.account, ref=incident.incident_id)
-        return output
+        # Where it goes is known before a wake consumes anything: a failure finding it loses nothing.
+        target = _route(job, resolve_target(store))
+        notes = [Post(notice_text(broken), notice_headline(broken), "Watching")] if broken else []
+        post: Optional[Post] = None
+        kept = False
+        try:
+            with _delivery_lock(store):
+                post = _ration_and_wake(store, session_id, now)
+                _save_notes(store, [note.text for note in notes])
+            posts = [p for p in (*notes, *([post] if post else [])) if p.text]
+            output = ""
+            if target.chat:
+                enqueue(posts)  # durable: from here a later tick or the gateway's drain posts it
+                kept = True
+                flush_posts(store)
+            else:
+                output = "\n\n".join(p.text for p in posts)
+            if broken:
+                mark_told(broken)
+                for incident in broken:
+                    queue.record_event("notice", account=incident.account, ref=incident.incident_id)
+            kept = True  # a home channel's text is kept once it is the job's output
+            return output
+        except BaseException:
+            if not kept:
+                _alert_failed(getattr(post, "items", ()))
+            raise
     finally:
         store.close()
 
@@ -398,18 +430,29 @@ def run_digest(*, now: Optional[datetime] = None, job: Optional[dict] = None) ->
         data = DigestInput(items=items, broken=tuple(open_watcher_incidents()), proposals=proposals_from(window))
         if data.empty:
             return ""
+        # Where it goes is known before anything is spent or consumed.
+        target = _route(job, resolve_target(store))
         check_run()
         with _measured(store, session_id) as cost:
             text, _composed = compose_digest(data)
         check_run()
-        # Saved before its inputs are consumed: a crash after this point keeps the message.
         with _delivery_lock(store):
             check_run()  # cancelled while a wake held the session: save and consume nothing
             _save_notes(store, [text])
-        queue.write_state(queue.STATE_LAST_DIGEST, text)  # the come-back note reuses it instead of a model call
-        queue.set_states([StateChange(i.account, i.item_id, ChangeState.digested) for i in items])
-        queue.record_event("digest", items=len(items), cost_usd=cost.usd, ref=cutoff)
-        return _deliver(store, _route(job, resolve_target(store)), [Post(text, _digest_headline(items), "Daily digest")])
+        post = Post(text, _digest_headline(items), "Daily digest")
+        # Its inputs are consumed in the same transaction that keeps the message for the chat (a crash
+        # before it consumes nothing; after it the message waits durably), or, for a home channel, right
+        # before the text is returned as the job's output.
+        with queue.transaction() as conn:
+            queue.write_state_in(conn, queue.STATE_LAST_DIGEST, text)  # the come-back note reuses it
+            queue.set_states_in(conn, [StateChange(i.account, i.item_id, ChangeState.digested) for i in items])
+            queue.record_event_in(conn, "digest", items=len(items), cost_usd=cost.usd, ref=cutoff)
+            if target.chat:
+                enqueue_in(conn, [post])
+        if not target.chat:
+            return text
+        flush_posts(store)
+        return ""
     finally:
         store.close()
 

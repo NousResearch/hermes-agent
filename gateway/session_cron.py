@@ -89,9 +89,12 @@ def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False, as_bot=False
     authority, loop = owner
     metadata = {**({'notification_category': 'diagnostic'} if diagnostic else {}),
                 **({'completion_posts_as_bot': True} if as_bot else {})}
+    future = asyncio.run_coroutine_threadsafe(_admit_local_delivery(authority, chat_id, text, metadata, request_id),
+                                              loop)
+    if request_id is not None:
+        _track_attempt(request_id, future, loop)
     try:
-        admitted = asyncio.run_coroutine_threadsafe(_admit_local_delivery(authority, chat_id, text, metadata, request_id),
-                                                    loop).result(timeout=DELIVERY_ANSWER_SECONDS)
+        admitted = future.result(timeout=DELIVERY_ANSWER_SECONDS)
     except (AuthorityRefusal, KeyError) as exc:  # unknown chat, refused admission
         if refused is not None:
             refused()
@@ -103,6 +106,67 @@ def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False, as_bot=False
             refused()
         return f"local chat {chat_id}: delivery refused: the chat has no committed route"
     return None
+
+
+# Every delivery attempt under a producer's request id whose admission coroutine is still running on its
+# owner's loop, in this process (only the owner's process can submit one). An answer that timed out leaves
+# its attempt here until the coroutine finishes: until then its admission may still commit.
+_attempts = {}
+_attempts_lock = threading.Lock()
+
+
+def _track_attempt(request_id, future, loop):
+    entry = (future, loop)
+    with _attempts_lock:
+        _attempts.setdefault(request_id, []).append(entry)
+
+    def done(_future):
+        with _attempts_lock:
+            left = [e for e in _attempts.get(request_id, ()) if e is not entry]
+            if left:
+                _attempts[request_id] = left
+            else:
+                _attempts.pop(request_id, None)
+    future.add_done_callback(done)
+
+
+def _attempt_may_commit(request_id):
+    """Whether an attempt under *request_id* is still running on a live owner loop (its admission may
+    still commit). One whose loop has closed never will."""
+    with _attempts_lock:
+        return any(not future.done() and not loop.is_closed() for future, loop in _attempts.get(request_id, ()))
+
+
+class Deferred(str):
+    """A refusal whose post stays held where it is until an outcome is known, without holding back other
+    posts (``awareness.posts.flush``)."""
+
+    deferred = True
+
+
+def _admitted_on(store, chat_id, request_id):
+    """Whether the admission ledger holds *request_id* (``route_wake_identity``'s third part: the
+    producer's own id) on *chat_id*'s compression lineage, in any status: admitted, so delivered."""
+    for session_id in store.lineage.lineage(chat_id) or (chat_id,):
+        for row in store.admissions.list(session_id=session_id, pending_only=False):
+            if row.request_id == request_id:
+                return True
+            try:
+                identity = json.loads(row.request_id)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(identity, list) and len(identity) == 3 and identity[2] == request_id:
+                return True
+    return False
+
+
+def _still_canonical(authority, loop, store, chat_id):
+    """Whether *chat_id* (a logical chat) is still the profile's canonical Bot Chat, as a fresh post
+    would resolve it now (which may move an unadoptable title holder aside or mint a new chat)."""
+    tip = asyncio.run_coroutine_threadsafe(_canonical_bot_chat_tip(authority), loop).result(timeout=60)
+    if not tip:
+        return False
+    return chat_id in {tip, _bound_chat(store, tip) or tip} or chat_id in set(store.lineage.lineage(tip) or ())
 
 
 async def _canonical_bot_chat_tip(authority):
@@ -203,7 +267,8 @@ async def _owed_intro_target(authority, actor, session_id):
     return ref
 
 
-def post_to_bot_chat(home, text, request_id=None, before_post=None, *, target=None, pin=None, unpin=None):
+def post_to_bot_chat(home, text, request_id=None, before_post=None, *, target=None, pin=None, unpin=None,
+                     release=None):
     """Post *text* as the profile's own message into its canonical Bot Chat, created on first need:
     ``(error, chat_id)``, error None once admitted; *chat_id* is the chat's live tip (what the producer
     marks and indexes), while the text is queued on the logical chat its receipt binds. A note at the FIFO head, never a turn
@@ -222,7 +287,13 @@ def post_to_bot_chat(home, text, request_id=None, before_post=None, *, target=No
     acquirer) or falsy (bound elsewhere: nothing is posted). A raise posts nothing. Only an attempt that
     acquired the binding releases it, through *unpin(chat)*, on its OWN definitive refusal (nothing was
     or will be admitted); a binding it inherited or shares is never released, since an earlier
-    attempt's outcome there may still be unknown. Failures before submitting never bind."""
+    attempt's outcome there may still be unknown. Failures before submitting never bind.
+
+    An inherited binding refused definitively by a chat that is no longer the canonical Bot Chat (handed
+    off to a messaging platform, say) is settled from what is known: admitted there under *request_id*
+    (the admission ledger) is delivered; otherwise, once no attempt there can still commit, *release(chat)*
+    lets go of it and the post goes to the canonical Bot Chat as a fresh post. While an earlier attempt
+    there may still commit, the refusal is ``Deferred``: the post stays bound, and it holds back nothing else."""
     owner = owner_for_home(home)
     if owner is None:
         return 'no gateway in this process owns the Bot Chat', ''
@@ -268,7 +339,34 @@ def post_to_bot_chat(home, text, request_id=None, before_post=None, *, target=No
             unpin(target)
         except Exception:  # health: allow BLE001 -- still bound: the retry goes to the same chat, which is safe
             logger.debug('awareness post: unbinding a refused chat failed', exc_info=True)
+    if error is not None and refusals and binding == 'shared' and sticky and request_id and release is not None:
+        return _settle_inherited(home, text, request_id, before_post, error, target, chat_id, pin, unpin, release)
     return error, chat_id
+
+
+def _settle_inherited(home, text, request_id, before_post, error, target, chat_id, pin, unpin, release):
+    """``post_to_bot_chat``'s settlement of an inherited binding its chat refused definitively."""
+    owner = owner_for_home(home)
+    if owner is None:
+        return error, chat_id
+    authority, loop = owner
+    store = authority_persistence(authority)
+    try:
+        # Running attempts first: once none can commit, the ledger read after it is the final answer.
+        if _attempt_may_commit(request_id):
+            return Deferred(error), chat_id
+        if _admitted_on(store, target, request_id):
+            return None, chat_id  # an earlier attempt's admission landed there: delivered
+        if _still_canonical(authority, loop, store, target):
+            return error, chat_id  # the chat that takes posts refused: the post waits there, as before
+        released = release(target)
+    except (AuthorityRefusal, TimeoutError, sqlite3.Error, OSError, *STORE_FAILURES) as exc:
+        return Deferred(f'{error}; its earlier outcome could not be checked: {exc!r}'), chat_id
+    except Exception as exc:  # health: allow BLE001 -- unknown outcome: the post stays bound, holding nothing back
+        return Deferred(f'{error}; its binding could not be released: {exc!r}'), chat_id
+    if not released:
+        return Deferred(f'{error}; another attempt moved its binding'), chat_id
+    return post_to_bot_chat(home, text, request_id, before_post, pin=pin, unpin=unpin)
 
 
 def current_execution():

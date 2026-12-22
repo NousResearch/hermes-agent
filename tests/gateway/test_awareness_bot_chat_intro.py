@@ -502,3 +502,96 @@ async def test_only_a_known_outcome_lets_a_post_leave_its_bound_chat(authority, 
             assert queue.post_target(pid) == fresh and created == [(fresh, True)]
     finally:
         unbind_owner(authority)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('earlier', ['landed', 'never-admitted', 'still-running'])
+async def test_a_post_held_by_a_handed_off_chat_is_settled_and_holds_back_nothing(authority, monkeypatch, earlier):
+    """A post's first answer timed out, so it stays bound to its chat; that chat is then handed off to a
+    messaging platform (it refuses every delivery) and a new Bot Chat takes the title. Its retry is settled
+    from what is known: admitted there late is delivered (one message, nothing re-posted); never admitted
+    there, with nothing still running, it is posted once to the new Bot Chat; while the earlier attempt may
+    still commit it stays bound (no second copy anywhere) and later posts go to the new Bot Chat meanwhile."""
+    import asyncio
+    import json
+
+    from gateway import session_automation, session_cron
+    from gateway.session_cron import bind_owner, unbind_owner
+
+    from awareness import queue
+    from awareness.pipeline import flush_posts
+    from awareness.session import post_to_main_chat
+
+    store, created, handed = authority.persistence, [], set()
+    gate, held, answered = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def admit_route_wake(runner, adapter, source, text, kind, metadata, request_id=None):
+        if source.chat_id in handed:
+            return False  # handed off: the chat has no committed route
+        first = not held.is_set()
+        if first:
+            held.set()
+            await gate.wait()
+            if earlier == 'never-admitted':
+                answered.set()
+                return False
+        store.admissions.admit(epoch=authority.epoch, principal_id='cron', session_id=source.chat_id,
+                               request_id=json.dumps([kind, 'route', request_id]), payload={'text': text})
+        created.append((source.chat_id, text))
+        if first:
+            answered.set()
+        return True
+
+    monkeypatch.setattr(session_automation, 'admit_route_wake', admit_route_wake)
+    pid = _waiting_post('alert')
+    rid = f'awareness-post:{pid}'
+
+    def post():
+        return post_to_main_chat(store, 'alert', headline='alert', source='From Gmail', post_id=pid)
+
+    async def settled():  # the earlier attempt's coroutine finished (its done callback ran)
+        may_commit = getattr(session_cron, '_attempt_may_commit', lambda request_id: False)
+        for _ in range(200):
+            if not may_commit(rid):
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError('the earlier attempt never finished')
+
+    bind_owner(authority)
+    try:
+        normal = session_cron.DELIVERY_ANSWER_SECONDS
+        monkeypatch.setattr(session_cron, 'DELIVERY_ANSWER_SECONDS', 2.0)
+        assert 'not confirmed' in await asyncio.to_thread(post)
+        monkeypatch.setattr(session_cron, 'DELIVERY_ANSWER_SECONDS', normal)
+        old = queue.post_target(pid)
+        assert old and held.is_set() and created == []
+        assert store.sessions.retitle_canonical_bot_chat(old, f'Bot Chat (telegram {old})')
+        handed.add(old)
+        if earlier == 'still-running':
+            error = await asyncio.to_thread(post)
+            assert getattr(error, 'deferred', False) and queue.post_target(pid) == old
+            _waiting_post('later')
+            await asyncio.to_thread(flush_posts, store)  # the held post does not hold this one back
+            fresh = store.sessions.get_by_title('Bot Chat').session_id
+            assert created == [(fresh, 'later')] and queue.post_target(pid) == old
+            with queue.transaction() as conn:
+                assert [r[0] for r in conn.execute('SELECT post_id FROM awareness_posts')] == [pid]
+            gate.set()
+            await asyncio.wait_for(answered.wait(), timeout=10)
+            await settled()
+            assert await asyncio.to_thread(post) is None  # it landed on its chat after all: delivered there
+            assert created == [(fresh, 'later'), (old, 'alert')]
+            return
+        gate.set()
+        await asyncio.wait_for(answered.wait(), timeout=10)
+        await settled()
+        assert await asyncio.to_thread(post) is None
+        if earlier == 'landed':
+            assert created == [(old, 'alert')]  # delivered by the late admission, never posted again
+            assert queue.post_target(pid) == old
+            return
+        fresh = store.sessions.get_by_title('Bot Chat').session_id
+        assert fresh != old and created == [(fresh, 'alert')] and queue.post_target(pid) == fresh
+    finally:
+        gate.set()
+        unbind_owner(authority)

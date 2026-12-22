@@ -24,7 +24,8 @@ class MainChat:
         self.chats: set[str] = set()  # every Bot Chat a post resolved by its title
         self.lose_reply = False  # admit, then report a timeout (the owner never confirmed)
 
-    def post(self, home, text, request_id=None, before_post=None, *, target=None, pin=None, unpin=None):
+    def post(self, home, text, request_id=None, before_post=None, *, target=None, pin=None, unpin=None,
+             release=None):
         from awareness.session import carries_awareness_data, open_store
         from persistence.conversation.messages import NewMessage
         from persistence.conversation.sessions import NewSession

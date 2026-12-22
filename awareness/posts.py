@@ -22,7 +22,7 @@ from hermes_time import now as hermes_now
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["LEASE_SECONDS", "Post", "enqueue", "flush", "waiting_count"]
+__all__ = ["LEASE_SECONDS", "Post", "enqueue", "enqueue_in", "flush", "waiting_count"]
 
 LEASE_SECONDS = 300.0
 
@@ -60,8 +60,14 @@ def _insert(conn, posts: Sequence[Post]) -> None:
 def enqueue(posts: Sequence[Post]) -> None:
     """Keep ``posts`` durably, after everything already waiting."""
     with queue.transaction() as conn:
-        _adopt_legacy(conn)
-        _insert(conn, posts)
+        enqueue_in(conn, posts)
+
+
+def enqueue_in(conn, posts: Sequence[Post]) -> None:
+    """``enqueue`` inside the caller's transaction (``queue.transaction()``), so the post is kept in the
+    same commit that consumes what it is about."""
+    _adopt_legacy(conn)
+    _insert(conn, posts)
 
 
 def waiting_count() -> int:
@@ -98,12 +104,21 @@ def flush(post: Callable[[Post, str], Optional[str]], posts: Sequence[Post] = ()
     """Add ``posts``, then post what this caller claims, in order, through ``post(item, post_id)``
     (None = admitted, else the refusal), stopping at the first refusal. Returns how many still wait.
     ``post_id`` is the row's own id, stable across retries: the delivery admits it under that identity,
-    so a retry of a post whose admission landed but was not confirmed replays it, never doubles it."""
+    so a retry of a post whose admission landed but was not confirmed replays it, never doubles it.
+
+    A refusal marked ``deferred`` (``gateway.session_cron.Deferred``: the post is held on a chat that no
+    longer takes deliveries while an earlier attempt's outcome there is still unknown) keeps that row
+    waiting without holding back the rows after it, which go to the chat as it is now (that row may
+    then land after them, once its outcome is known)."""
     if posts:
         enqueue(posts)
     claimed = _claim()
     for index, (post_id, item) in enumerate(claimed):
         error = post(item, post_id)
+        if error is not None and getattr(error, "deferred", False):
+            logger.info("awareness: a message waits for its earlier attempt's outcome: %s", error)
+            _settle([], [post_id])
+            continue
         if error is not None:
             logger.info("awareness: %d message(s) wait for the chat: %s", len(claimed) - index, error)
             _settle([], [i for i, _ in claimed[index:]])

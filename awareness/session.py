@@ -224,9 +224,19 @@ def post_to_main_chat(store: Any, text: str, *, headline: str, source: str, post
     binding = {}
     if post_id:
         attempt = uuid.uuid4().hex  # only this attempt may release a binding it acquires
+        read = {"bound": bound}  # what the binding is now, as this attempt left it
+
+        def release(chat: str) -> bool:
+            # Its outcome on ``chat`` is known (nothing admitted, nothing still running): a fresh post.
+            released = queue.release_post_target(post_id, chat)
+            if released:
+                read["bound"] = ""
+            return released
+
         binding = {"target": bound or None,
-                   "pin": lambda chat: queue.bind_post_target(post_id, chat, expected=bound, attempt=attempt),
-                   "unpin": lambda chat: queue.unbind_post_target(post_id, chat, attempt)}
+                   "pin": lambda chat: queue.bind_post_target(post_id, chat, expected=read["bound"], attempt=attempt),
+                   "unpin": lambda chat: queue.unbind_post_target(post_id, chat, attempt),
+                   "release": release}
     error, chat_id = post_to_bot_chat(home, text, request_id=f"awareness-post:{post_id}" if post_id else None,
                                       before_post=lambda chat: mark_awareness_chat(store, chat), **binding)
     if error is not None:

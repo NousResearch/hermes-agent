@@ -179,7 +179,8 @@ def compress_now(
     summary = getattr(agent, "compression_summary", None)
     if not isinstance(summary, dict):
         summary = summarize_manual_compression(before, compressed, before_tokens, after_tokens,
-                                               compression_state=compressor)
+                                               compression_state=compressor,
+                                               outcome=getattr(agent, "_last_compression_outcome", None))
     return CompressResult("compressed", before, list(compressed), before_tokens, after_tokens, request, summary=summary)
 
 

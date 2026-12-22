@@ -339,10 +339,10 @@ export function useModelControls({
   // profile default: the virtual `moa` provider (#90244) and a bare provider
   // slug the default has migrated to its `custom:<key>` form (#81922).
   const refreshCurrentModel = useCallback(
-    async (force = false) => {
-      // A forced profile swap opens a new intent epoch; an older in-flight
-      // response for a previous profile must stand down when it resolves.
-      if (force) {
+    async (force = false, invalidateInFlight = force) => {
+      // Every scope change opens a new intent epoch so older in-flight responses
+      // from a previous profile/owner stand down even when force is false.
+      if (invalidateInFlight) {
         profileRefreshEpochRef.current += 1
       }
 
@@ -383,6 +383,10 @@ export function useModelControls({
               queryFn: (): Promise<ModelOptionsResult> =>
                 requestModelOptions({ profile: catalogProfile, request: requestGateway })
             }))
+
+          if (profileRefreshEpochRef.current !== profileRefreshEpoch) {
+            return
+          }
 
           reseedStaleMoa = moaPickRemoved(catalog, 'moa', $currentModel.get())
 

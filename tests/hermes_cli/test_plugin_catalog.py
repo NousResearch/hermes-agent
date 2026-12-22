@@ -562,3 +562,53 @@ def test_named_lookup_reads_only_its_manifest_and_supports_renamed_files(tmp_pat
     (tmp_path / "alpha.yaml").rename(tmp_path / "custom.yaml")
     assert pc.get_catalog_entry("alpha", tmp_path).name == "alpha"
     assert pc.get_catalog_entry("beta", tmp_path).capabilities.provides_tools == ["t1"]
+    # Missing names hit the memoised name index without re-parsing YAML files.
+    reads.clear()
+    assert pc.get_catalog_entry("nonexistent", tmp_path) is None
+    assert reads == []
+
+
+def test_live_merge_skips_yaml_parse_for_unchanged_manifests_and_keeps_renamed_and_curated(tmp_path, monkeypatch):
+    """``entries_from_live_payload`` avoids YAML-parsing unchanged manifests while still honoring
+    newer in-tree SHAs, missing curated fields, and manifests whose filename differs from ``name``."""
+    in_tree_dir = tmp_path / "catalog"
+    in_tree_dir.mkdir()
+    newer_sha = "b" * 40
+    # Unchanged entry: matching SHA and all curated fields present in live doc -> zero YAML parse.
+    (in_tree_dir / "same.yaml").write_text(
+        yaml.safe_dump({**_entry("same"), "onboarding": False, "title": "Same", "default": False}),
+        encoding="utf-8",
+    )
+    # Renamed file with newer SHA -> must be parsed and preferred over live.
+    (in_tree_dir / "hermes-renamed.yaml").write_text(
+        yaml.safe_dump({**_entry("renamed", sha=newer_sha), "onboarding": False, "title": "Renamed", "default": False}),
+        encoding="utf-8",
+    )
+    # Matching SHA but live doc omits curated fields -> must be parsed to backfill curated fields.
+    (in_tree_dir / "curated.yaml").write_text(
+        yaml.safe_dump({**_entry("curated"), "onboarding": True, "title": "Curated Title", "default": True}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(pc, "get_catalog_dir", lambda: in_tree_dir)
+    monkeypatch.setattr(pc, "_in_tree_catalog_time", 2_000_000_000.0)
+    parsed_files: list[str] = []
+    real_read = pc._read_yaml
+    monkeypatch.setattr(pc, "_read_yaml", lambda path: parsed_files.append(path.name) or real_read(path))
+
+    payload = {
+        "generated_at": "2025-01-01T00:00:00+00:00",
+        "entries": [
+            {**_entry("same"), "onboarding": False, "title": "Same", "default": False},
+            {**_entry("renamed", sha=SHA), "onboarding": False, "title": "Old", "default": False},
+            _entry("curated"),  # lacks curated fields
+            _entry("live-only"),
+        ],
+        "removed": [],
+    }
+    merged = {e.name: e for e in pc.entries_from_live_payload(payload)}
+    assert merged["same"].sha == SHA
+    assert merged["renamed"].sha == newer_sha
+    assert merged["curated"].onboarding is True and merged["curated"].title == "Curated Title"
+    assert "live-only" in merged
+    assert "same.yaml" not in parsed_files
+    assert set(parsed_files) == {"hermes-renamed.yaml", "curated.yaml"}

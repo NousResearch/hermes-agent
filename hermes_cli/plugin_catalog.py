@@ -18,6 +18,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -304,6 +305,123 @@ _YAML_CACHE_MAX = 8192
 # every file the others were still parsing, so a boot parsed the ~2,700 files once per thread.
 _YAML_CACHE_LOCK = threading.Lock()
 
+# Lightweight name/sha header index so single-entry misses and live-catalog merges do not YAML-parse
+# all ~3,200 unchanged in-tree manifests.
+_TOP_NAME_RE = re.compile(r"^name:[ \t]*([^\r\n#]+?)(?:[ \t]+#.*)?$", re.MULTILINE)
+_TOP_SHA_RE = re.compile(r"^sha:[ \t]*([^\r\n#]+?)(?:[ \t]+#.*)?$", re.MULTILINE)
+_HEADER_CACHE: dict[Path, tuple[tuple[int, int, int], Optional[tuple[str, str]]]] = {}
+_INDEX_CACHE: dict[
+    Path,
+    tuple[tuple[tuple[str, int, int, int], ...], dict[str, tuple[tuple[Path, str], ...]], tuple[Path, ...]],
+] = {}
+_INDEX_CACHE_LOCK = threading.Lock()
+
+
+def _unquote_scalar(raw: str) -> Optional[str]:
+    val = raw.strip()
+    if not val or val[0] in ("&", "*", "!", "|", ">", "[", "{"):
+        return None
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+        inner = val[1:-1]
+        if "\\" in inner and val[0] == '"':
+            return None
+        return inner.strip()
+    return val
+
+
+def _read_manifest_header(path: Path) -> Optional[tuple[str, str]]:
+    """Fast extraction of top-level ``(name, sha)`` without a full YAML parse; ``None`` means fall back."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except OSError:
+        return None
+    stripped = text.lstrip()
+    if stripped.startswith("{"):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        name = str(data.get("name") or "")
+        sha = str(data.get("sha") or "").strip().lower()
+        return (name, sha) if _NAME_RE.fullmatch(name) and _SHA_RE.fullmatch(sha) else None
+    if "\n---" in text or "\n<<:" in text:
+        return None
+    names = _TOP_NAME_RE.findall(text)
+    shas = _TOP_SHA_RE.findall(text)
+    if len(names) != 1 or len(shas) != 1:
+        return None
+    name = _unquote_scalar(names[0])
+    sha = _unquote_scalar(shas[0])
+    if name is None or sha is None:
+        return None
+    sha_lower = sha.lower()
+    if not (_NAME_RE.fullmatch(name) and _SHA_RE.fullmatch(sha_lower)):
+        return None
+    return (name, sha_lower)
+
+
+def _catalog_name_index(
+    root: Path,
+) -> tuple[dict[str, tuple[tuple[Path, str], ...]], tuple[Path, ...]]:
+    """Return ``(by_name, unindexed_paths)`` for *root*, memoized by directory stat signature."""
+    if not root.is_dir():
+        return {}, ()
+    entries: list[tuple[str, Path, tuple[int, int, int]]] = []
+    try:
+        with os.scandir(root) as it:
+            for de in it:
+                if not de.name.endswith(".yaml") or de.name == "removed.yaml":
+                    continue
+                try:
+                    st = de.stat()
+                except OSError:
+                    continue
+                entries.append((de.name, Path(de.path), (st.st_mtime_ns, st.st_size, st.st_ino)))
+    except OSError:
+        return {}, ()
+    entries.sort(key=lambda item: item[0])
+    dir_sig = tuple((name, sig[0], sig[1], sig[2]) for name, _, sig in entries)
+    with _INDEX_CACHE_LOCK:
+        cached = _INDEX_CACHE.get(root)
+        if cached is not None and cached[0] == dir_sig:
+            return cached[1], cached[2]
+        by_name_lists: dict[str, list[tuple[Path, str]]] = {}
+        unindexed: list[Path] = []
+        if len(_HEADER_CACHE) >= _YAML_CACHE_MAX:
+            _HEADER_CACHE.clear()
+        for _, path, sig in entries:
+            hcached = _HEADER_CACHE.get(path)
+            if hcached is not None and hcached[0] == sig:
+                header = hcached[1]
+            else:
+                header = _read_manifest_header(path)
+                _HEADER_CACHE[path] = (sig, header)
+            if header is None:
+                unindexed.append(path)
+            else:
+                by_name_lists.setdefault(header[0], []).append((path, header[1]))
+        by_name = {k: tuple(v) for k, v in by_name_lists.items()}
+        unindexed_tuple = tuple(unindexed)
+        if len(_INDEX_CACHE) >= 32:
+            _INDEX_CACHE.clear()
+        _INDEX_CACHE[root] = (dir_sig, by_name, unindexed_tuple)
+        return by_name, unindexed_tuple
+
+
+def _is_default_load_catalog() -> bool:
+    """False when tests monkeypatch ``load_catalog`` to inject synthetic in-tree entries."""
+    return (
+        getattr(load_catalog, "__module__", None) == __name__
+        and getattr(load_catalog, "__qualname__", None) == "load_catalog"
+    )
+
+
+def _load_entry(path: Path) -> Optional[PluginCatalogEntry]:
+    data = _read_yaml(path)
+    return entry_from_mapping(data, str(path)) if data is not None else None
+
 
 def _read_yaml(path: Path) -> Any:
     """Parsed *path* (``{}`` when empty, ``None`` + warning when unreadable). An unchanged file (same
@@ -369,12 +487,22 @@ def get_catalog_entry(name: str, catalog_dir: Optional[Path] = None) -> Optional
     root = catalog_dir or get_catalog_dir()
     path = root / f"{name}.yaml"
     if path.name != "removed.yaml" and path.is_file():
-        data = _read_yaml(path)
-        entry = entry_from_mapping(data, str(path)) if data is not None else None
+        entry = _load_entry(path)
         if entry is not None and entry.name == name:
             return entry
+    if not _is_default_load_catalog():
+        return next((e for e in load_catalog(root) if e.name == name), None)
     # Local catalogs can give a manifest a filename other than its declared name.
-    return next((e for e in load_catalog(root) if e.name == name), None)
+    by_name, unindexed = _catalog_name_index(root)
+    for candidate_path, _ in by_name.get(name, ()):
+        entry = _load_entry(candidate_path)
+        if entry is not None and entry.name == name:
+            return entry
+    for candidate_path in unindexed:
+        entry = _load_entry(candidate_path)
+        if entry is not None and entry.name == name:
+            return entry
+    return None
 
 
 def filter_entries(entries: list[PluginCatalogEntry], query: str) -> list[PluginCatalogEntry]:
@@ -713,6 +841,19 @@ def _prefer_in_tree_entry(tree: PluginCatalogEntry, live: PluginCatalogEntry, tr
     return False
 
 
+def _merge_live_entry(
+    live: PluginCatalogEntry,
+    tree: Optional[PluginCatalogEntry],
+    raw: dict[str, Any],
+    get_tree_is_newer: Callable[[], Optional[bool]],
+) -> PluginCatalogEntry:
+    if tree is None:
+        return live
+    if tree.sha != live.sha and _prefer_in_tree_entry(tree, live, get_tree_is_newer()):
+        return tree
+    return _with_curated_fields(live, tree, raw)
+
+
 def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
     """Parse and merge a live-catalog JSON payload with the in-tree catalog (newer pin wins).
     Returns ``None`` when *data* is not a valid non-empty catalog payload."""
@@ -725,13 +866,64 @@ def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
                if (e := entry_from_mapping(raw, f"{LIVE_CATALOG_URLS[0]}#{i}")) is not None]
     if not entries:
         return None
-    in_tree = {e.name: e for e in load_catalog()}
-    live_t, tree_t = _live_generated_time(data), in_tree_catalog_time()
-    tree_is_newer = (tree_t > live_t) if (live_t is not None and tree_t is not None) else None
     raw_by_name = {str(raw.get("name")): raw for raw in raw_entries if isinstance(raw, dict)}
-    return [in_tree[e.name] if e.name in in_tree and _prefer_in_tree_entry(in_tree[e.name], e, tree_is_newer)
-            else _with_curated_fields(e, in_tree.get(e.name), raw_by_name.get(e.name) or {})
-            for e in entries]
+    live_t = _live_generated_time(data)
+    tree_is_newer_resolved = False
+    tree_is_newer_val: Optional[bool] = None
+
+    def get_tree_is_newer() -> Optional[bool]:
+        nonlocal tree_is_newer_resolved, tree_is_newer_val
+        if not tree_is_newer_resolved:
+            tree_t = in_tree_catalog_time()
+            tree_is_newer_val = (tree_t > live_t) if (live_t is not None and tree_t is not None) else None
+            tree_is_newer_resolved = True
+        return tree_is_newer_val
+
+    if not _is_default_load_catalog():
+        in_tree = {e.name: e for e in load_catalog()}
+        return [_merge_live_entry(e, in_tree.get(e.name), raw_by_name.get(e.name) or {}, get_tree_is_newer)
+                for e in entries]
+
+    by_name, unindexed = _catalog_name_index(get_catalog_dir())
+    unindexed_by_name: dict[str, tuple[Path, PluginCatalogEntry]] = {}
+    for path in unindexed:
+        parsed = _load_entry(path)
+        if parsed is not None:
+            unindexed_by_name[parsed.name] = (path, parsed)
+
+    parsed_cache: dict[Path, Optional[PluginCatalogEntry]] = {}
+
+    def resolve_tree(name: str) -> Optional[PluginCatalogEntry]:
+        candidates: list[tuple[str, Path, Optional[PluginCatalogEntry]]] = [
+            (p.name, p, None) for p, _ in by_name.get(name, ())
+        ]
+        if name in unindexed_by_name:
+            upath, uentry = unindexed_by_name[name]
+            candidates.append((upath.name, upath, uentry))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda item: item[0])
+        chosen: Optional[PluginCatalogEntry] = None
+        for _, path, pre in candidates:
+            entry = pre if pre is not None else parsed_cache.setdefault(path, _load_entry(path))
+            if entry is not None and entry.name == name:
+                chosen = entry
+        return chosen
+
+    merged: list[PluginCatalogEntry] = []
+    for e in entries:
+        raw = raw_by_name.get(e.name) or {}
+        hits = by_name.get(e.name, ())
+        has_unindexed = e.name in unindexed_by_name
+        if not hits and not has_unindexed:
+            merged.append(e)
+            continue
+        if (len(hits) == 1 and not has_unindexed and hits[0][1] == e.sha
+                and all(key in raw for key in _CURATED_FIELDS)):
+            merged.append(e)
+            continue
+        merged.append(_merge_live_entry(e, resolve_tree(e.name), raw, get_tree_is_newer))
+    return merged
 
 
 def live_cache_signature(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[str]:

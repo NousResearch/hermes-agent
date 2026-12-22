@@ -3,7 +3,6 @@ import asyncio
 from contextlib import asynccontextmanager
 
 from bots.live_delivery import _locked, _read, _write
-from persistence.core.answering import detached
 
 
 @asynccontextmanager
@@ -209,7 +208,7 @@ def _start_refresh(authority, home, key):
             await refresh_receipt(authority, home, key)
             if key not in authority._bot_receipt_dirty or key not in authority._bot_receipt_index:
                 return
-    task = detached(asyncio.create_task)(refresh_until_current())
+    task = asyncio.create_task(refresh_until_current())
     authority._bot_receipt_refreshes[key] = task
     def done(finished):
         if authority._bot_receipt_refreshes.get(key) is finished:

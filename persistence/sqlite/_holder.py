@@ -1782,7 +1782,7 @@ class StoreHolder:
         """Read-side token barrier. On a thread running an asyncio loop it never waits: the writer can sit
         behind another connection's write lock, and a gateway handler reading a session there would freeze
         every socket for up to the 5 s flush budget. Nor in a worker answering a waiting client
-        (``answering_client``): a ``session.resume`` makes about ten such reads, one after another. That
+        (``client_waiting``): a ``session.resume`` makes about ten such reads, one after another. That
         read sees totals stale by the queued deltas, which the next read picks up; write barriers keep
         calling ``flush_token_counts`` and still wait."""
         if client_waiting():

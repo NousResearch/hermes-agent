@@ -131,7 +131,7 @@ describe('startup default route', () => {
 
   it.each([
     ['a profile peer window', '/?peer=1&profile=personal&connectionId=local'],
-    ['a window that restarted there because its gateway was removed', '/?restarted=1']
+    ['a window that restarted there because its gateway was removed', '/?restarted=b']
   ])('leaves %s on its source rather than restoring the application default', async (_name, search) => {
     window.history.replaceState(null, '', search)
     window.hermesDesktop.profile.getDefault = async () => ({ connectionId: 'lab', profile: 'research' })

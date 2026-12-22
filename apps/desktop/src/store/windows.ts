@@ -175,9 +175,9 @@ export function windowConnectionOverride(): null | string {
 
 const RESTARTED = 'restarted'
 
-/** This window restarted on one gateway (restartOnConnection), so its launch preference has no say. */
-export function isRestartedWindow(): boolean {
-  return new URLSearchParams(window.location.search).get(RESTARTED) === '1'
+/** The gateway this window restarted on (restartOnConnection), so its launch preference has no say. */
+export function restartedConnection(): null | string {
+  return new URLSearchParams(window.location.search).get(RESTARTED)
 }
 
 /** Reload this window without the gateway it was opened on. */
@@ -199,7 +199,7 @@ function restartWindow(connectionId: null | string): void {
   }
 
   if (connectionId) {
-    url.searchParams.set(RESTARTED, '1')
+    url.searchParams.set(RESTARTED, connectionId)
   }
 
   // Replacing an address that already ends in a #route with itself never leaves the page.

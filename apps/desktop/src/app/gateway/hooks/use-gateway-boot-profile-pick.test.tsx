@@ -179,7 +179,7 @@ it('a profile picked while boot is still connecting survives the primary adoptio
 it('dials the gateway a window restarted on, not the saved startup route', async ({ onTestFinished }) => {
   const address = window.location.href
   onTestFinished(() => window.history.replaceState(null, '', address))
-  window.history.replaceState(null, '', '/?restarted=1')
+  window.history.replaceState(null, '', '/?restarted=b')
   const desktop = {
     ...fakeDesktop(),
     getConnection: vi.fn(async () => ({ ...coderConn, registryScoped: true })),

@@ -1,21 +1,27 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopConnectionsRegistry, HermesConnection } from '@/global'
+import type { HermesGateway } from '@/hermes'
 import { $connectionsRegistry, $pendingConnectionId } from '@/store/connections'
+import { $gateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { $connection } from '@/store/session'
 import { reloadWithoutLaunchRoute, restartOnConnection } from '@/store/windows'
 
 import { followSavedGateways } from './follow-saved-gateways'
 
 const popOut = vi.hoisted(() => ({ is: false }))
-vi.mock(import('@/store/windows'), async importOriginal => ({
-  ...(await importOriginal()),
-  // What a window was opened as is read once, when its page loads.
-  isMainWindow: () => !popOut.is && !window.location.search,
-  reloadWithoutLaunchRoute: vi.fn(),
-  restartOnConnection: vi.fn()
-}))
+vi.mock(import('@/store/windows'), async importOriginal => {
+  const real = await importOriginal()
+
+  return {
+    ...real,
+    // What a window was opened as is read once, when its page loads.
+    isMainWindow: () => !popOut.is && !real.isPeerInstanceWindow(),
+    reloadWithoutLaunchRoute: vi.fn(),
+    restartOnConnection: vi.fn()
+  }
+})
 
 const saved = (ids: string[], primary = ids[0] ?? 'local') =>
   ({
@@ -27,7 +33,12 @@ const saved = (ids: string[], primary = ids[0] ?? 'local') =>
     version: 2
   }) as unknown as DesktopConnectionsRegistry
 
-const show = (connectionId: null | string) => $connection.set({ connectionId } as unknown as HermesConnection)
+const publish = (connectionId: null | string) => $connection.set({ connectionId } as unknown as HermesConnection)
+/** Connected: the live socket and what the window shows agree. */
+const show = (connectionId: null | string) => {
+  setPrimaryGatewayConnectionId(connectionId)
+  publish(connectionId)
+}
 const settle = () => new Promise(resolve => setTimeout(resolve, 0))
 let onDisk = saved([])
 const list = vi.fn(async () => onDisk)
@@ -39,12 +50,13 @@ const save = (next: DesktopConnectionsRegistry) => {
   $connectionsRegistry.set(next)
 }
 
-beforeEach(() => {
-  vi.clearAllMocks()
+beforeEach(async () => {
   vi.stubGlobal('hermesDesktop', { connections: { list }, remoteOnlyBackend: true })
   save(saved(['a', 'b', 'c']))
   show('a')
   stop = followSavedGateways()
+  await settle()
+  vi.clearAllMocks()
 })
 
 afterEach(() => {
@@ -52,6 +64,8 @@ afterEach(() => {
   popOut.is = false
   window.history.replaceState(null, '', '/')
   $pendingConnectionId.set(null)
+  setPrimaryGatewayConnectionId(null)
+  $gateway.set(null)
   $connection.set(null)
   $connectionsRegistry.set(null)
   vi.unstubAllGlobals()
@@ -77,6 +91,15 @@ it.each([
   save(registry)
   await settle()
   expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith(lands)
+})
+
+it('restarts once, however many changes follow before the page is gone', async () => {
+  save(saved(['b', 'c']))
+  await settle()
+  save(saved(['c']))
+  show('x')
+  await settle()
+  expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('b')
 })
 
 it('returns to setup when none is left', async () => {
@@ -109,6 +132,91 @@ it('leaves a gateway removed earlier when the window falls back to it', async ()
   expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('c')
 })
 
+it('goes by the live connection when the window already names another gateway', async () => {
+  // The one in front was removed: the window's first gateway, removed before it, is live again
+  // while the window is told the primary's name.
+  setPrimaryGatewayConnectionId('a')
+  publish('c')
+  save(saved(['c']))
+  await settle()
+  expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('c')
+})
+
+it('leaves when the connection falls back to a removed gateway before the window names it', async () => {
+  show('b')
+  save(saved(['b', 'c'], 'c'))
+  await settle()
+  expect(restartOnConnection).not.toHaveBeenCalled()
+
+  setPrimaryGatewayConnectionId('a')
+  $gateway.set({} as HermesGateway)
+  await settle()
+  expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('c')
+})
+
+it.each([
+  ['that restarted on it', '/?restarted=b'],
+  ['that was opened on it', '/?peer=1&profile=default&connectionId=b']
+])('moves a window %s but has yet to reach it', async (_name, address) => {
+  stop()
+  window.history.replaceState(null, '', address)
+  setPrimaryGatewayConnectionId(null)
+  $connection.set(null)
+  stop = followSavedGateways()
+  save(saved(['b', 'c'], 'c'))
+  await settle()
+  expect(restartOnConnection).not.toHaveBeenCalled()
+
+  save(saved(['c']))
+  await settle()
+  expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('c')
+})
+
+describe('a window that was launched and has yet to reach its gateway', () => {
+  const launch = async (registry: DesktopConnectionsRegistry, launchDefault: null | string = null) => {
+    stop()
+    setPrimaryGatewayConnectionId(null)
+    $connection.set(null)
+    save(registry)
+    const getDefault = async () => launchDefault && { connectionId: launchDefault, profile: 'default' }
+    vi.stubGlobal('hermesDesktop', { connections: { list }, profile: { getDefault }, remoteOnlyBackend: true })
+    stop = followSavedGateways()
+    await settle()
+  }
+
+  // Not named: startup knows what to open, an address that is not in the list included.
+  it('launches again when the primary it opens is removed', async () => {
+    await launch(saved(['b', 'c']))
+    save(saved(['b'], 'b'))
+    await settle()
+    expect(reloadWithoutLaunchRoute).not.toHaveBeenCalled()
+
+    save(saved(['c']))
+    await settle()
+    expect(reloadWithoutLaunchRoute).toHaveBeenCalledOnce()
+    expect(restartOnConnection).not.toHaveBeenCalled()
+  })
+
+  it('launches again when the launch default it opens is removed, not when the primary is', async () => {
+    await launch(saved(['a', 'b', 'c']), 'b')
+    save(saved(['b', 'c'], 'c'))
+    await settle()
+    expect(reloadWithoutLaunchRoute).not.toHaveBeenCalled()
+
+    save(saved(['c']))
+    await settle()
+    expect(reloadWithoutLaunchRoute).toHaveBeenCalledOnce()
+  })
+
+  it('stays in setup, where nothing is being opened', async () => {
+    await launch(saved(['a', 'b'], ''))
+    save(saved(['b'], ''))
+    await settle()
+    expect(reloadWithoutLaunchRoute).not.toHaveBeenCalled()
+    expect(restartOnConnection).not.toHaveBeenCalled()
+  })
+})
+
 it('stays on a gateway that was just added, before it has read the new list', async () => {
   onDisk = saved(['a', 'b', 'c', 'new'])
   show('new')
@@ -118,7 +226,10 @@ it('stays on a gateway that was just added, before it has read the new list', as
 })
 
 it('stays on an address that was never saved', async () => {
+  stop()
+  window.history.replaceState(null, '', '/?restarted=b')
   show(null)
+  stop = followSavedGateways()
   save(saved([]))
   await settle()
   expect(reloadWithoutLaunchRoute).not.toHaveBeenCalled()

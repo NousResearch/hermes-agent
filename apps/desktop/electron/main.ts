@@ -16053,7 +16053,8 @@ gatewayConnectionsStore.watch({
     for (const change of changes) {
       if (change.reason === 'removed') {
         void clearRemovedOauthJars(change.connectionId, before, after)
-        desktopProfilePreferences.connectionRemoved(change.connectionId)
+        // Light restarts on what is saved, and would ask for its removed launch default forever.
+        if (isLightVariant()) { desktopProfilePreferences.connectionRemoved(change.connectionId) }
       }
 
       if (change.reason !== 'saved') {

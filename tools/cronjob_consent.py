@@ -484,7 +484,7 @@ class NewJobConsent:
             if scripts_seen(job) != shown.get(turn_proposals.SCRIPTS_SEEN, ()):
                 raise _declined(SCRIPT_CHANGED)
         outward = outward_reasons(job)
-        request = turn_user_request()
+        request = turn_user_request() if shown is None else shown.get(turn_proposals.REQUEST)
         if outward:
             self.tier = "outward"
             return self._own_card(job, request, outward)

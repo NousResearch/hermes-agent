@@ -7,6 +7,7 @@ the turn (a local viewer), the reply is on screen before the card and new input 
 """
 
 import contextvars
+import queue
 import threading
 from types import SimpleNamespace
 
@@ -67,6 +68,48 @@ def test_a_messaging_turn_returns_first_and_its_card_lands_under_the_reply(chat)
     note = _note()
     assert [j["name"] for j in chat.store.load_jobs()] == ["Pack"]
     assert 'saved "Pack"' in note and 'left out "Check-in"' in note
+
+
+def test_a_card_shown_after_a_newer_message_quotes_the_one_that_led_to_it(chat, monkeypatch):
+    """The agent is reused: by the time the card (or a kept job's own card) is shown, it holds a later message."""
+    from agent.subagent_lifecycle import bind_subagent_parent
+    from approval import gate, smart
+    from tools import cronjob_consent
+    monkeypatch.setattr(smart, "smart_job_review", lambda msg, job: "escalate")
+    agent = SimpleNamespace(_turn_user_request="I fly to Lisbon tonight", session_id="sess-chat")
+    with bind_subagent_parent(agent):
+        chat.turn(_TWO[0])
+    agent._turn_user_request = "what is 2+2?"
+    chat.hooks[0]()
+    card = wait_until(lambda: chat.shown and chat.shown[0], what="the card under the reply")
+    assert 'you said "I fly to Lisbon tonight"' in card["description"], card["description"]
+    # The job came to act outward while the card waited, so its save asks again, about the same request.
+    monkeypatch.setattr(cronjob_consent, "outward_reasons", lambda job: ["it posts to #eng"])
+    gate.resolve_gateway_approval("chat", "once", request_id=card["request_id"])
+    own = wait_until(lambda: len(chat.shown) > 1 and chat.shown[1], what="the kept job's own card")
+    assert 'you said "I fly to Lisbon tonight"' in own["description"], own["description"]
+    gate.resolve_gateway_approval("chat", "deny", request_id=own["request_id"])
+    assert "Check-in" in _note() and chat.store.load_jobs() == []
+
+
+def test_typing_past_the_cli_panel_tells_the_model_it_was_dismissed_not_declined(tmp_path, monkeypatch):
+    from hermes_cli.cli_approval_panel import approval_enter
+    from tests.tools.cronjob_approval_support import _asking
+    gen = cron_store_env(tmp_path, monkeypatch)
+    store = next(gen)
+    try:
+        answers = queue.Queue()
+        cli = SimpleNamespace(_approval_state={"kind": "schedule", "choices": ["once", "session", "deny"],
+                                               "response_queue": answers})
+        app = SimpleNamespace(current_buffer=SimpleNamespace(text="and book a taxi too"),
+                              loop=SimpleNamespace(call_soon=lambda fn, *args: fn(*args)))
+        assert approval_enter(cli, SimpleNamespace(app=app)) is False
+        _asking(monkeypatch, answers.get_nowait())
+        _in_turn(*_TWO, session="sess-cli")
+        note = _note("sess-cli")
+        assert "sent a new message" in note and "declined" not in note and store.load_jobs() == []
+    finally:
+        next(gen, None)
 
 
 def test_a_later_suggestion_waits_behind_the_open_one_so_a_typed_selection_names_one_card(chat):

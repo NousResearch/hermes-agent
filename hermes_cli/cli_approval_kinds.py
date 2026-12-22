@@ -93,7 +93,8 @@ _CARDS = {
             "once": "cli.tui.approval_schedule_once",
             "session": "cli.tui.approval_schedule_session",
             "always": "cli.tui.approval_schedule_always"}),
-        outcome_keys=MappingProxyType({**_COMMAND_OUTCOME_KEYS, "deny": "cli.approval.schedule_outcome_deny"}),
+        outcome_keys=MappingProxyType({**_COMMAND_OUTCOME_KEYS, "deny": "cli.approval.schedule_outcome_deny",
+                                       "cancelled": "cli.billing.cancelled"}),  # dismissed by a typed message
         body_is_description=True,
         truncated_key="cli.tui.approval_schedule_truncated",
         batch_keys=MappingProxyType({"cli.approval.schedule_outcome_deny": "cli.approval.schedule_outcome_deny_batch",

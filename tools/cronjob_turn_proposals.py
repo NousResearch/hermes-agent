@@ -92,7 +92,9 @@ def defer(args: dict[str, Any], job: dict[str, Any]) -> bool:
     turn = _turn.get()
     if turn is None:
         return False
-    turn.proposals.append(_Proposal(dict(args), dict(job)))
+    from tools.cronjob_consent import turn_user_request  # health: allow PLC0415 -- consent imports this module
+    # Read now: the card can be shown turns later, when the agent holds a newer message.
+    turn.proposals.append(_Proposal(dict(args), {**job, REQUEST: turn_user_request()}))
     return True
 
 
@@ -127,15 +129,16 @@ def _save(proposal: _Proposal) -> Optional[str]:
 
 
 _GRANTED = "granted"
-# Key on a proposal's shown record (never saved: keep_shown_run copies named keys only).
+# Keys on a proposal's shown record (never saved: keep_shown_run copies named keys only).
 SCRIPTS_SEEN = "_scripts_seen"
+REQUEST = "_request"  # what the person had typed when the job was proposed
 
 
 def _ask(proposals: list[_Proposal]) -> tuple[set[int], str]:
     """Show the turn's card: ``(kept 1-based indices, outcome note)``."""
     from tools import cronjob_consent as consent  # health: allow PLC0415 -- consent imports this module
-    request = consent.turn_user_request()
     jobs = [p.job for p in proposals]
+    request = jobs[0].get(REQUEST)  # one turn's proposals share its message
     for job in jobs:  # the code each row shows, by content, for the save to check against
         job[SCRIPTS_SEEN] = consent.scripts_seen(job)
     if len(jobs) == 1:

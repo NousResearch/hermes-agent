@@ -8,6 +8,7 @@ import pytest
 
 import cli as cli_module
 from agent.i18n import t
+from approval.schedule_card import DISMISSED_BY_INPUT
 from cli import HermesCLI
 from hermes_cli.cli_modal_mixin import ClarifyLine
 from tests.waiting import wait_until
@@ -719,7 +720,9 @@ def test_typing_a_message_dismisses_a_job_suggestion_and_sends_it(choices, typed
                            "command": "<cronjob_manage>", "description": "Schedule \"Pack\""}
     buf = Buffer()
     buf.text, buf.cursor_position = typed, len(typed)
-    event = SimpleNamespace(app=SimpleNamespace(current_buffer=buf, invalidate=MagicMock()))
+    later = []  # what runs once the key's handler, which sends the message, is done
+    loop = SimpleNamespace(call_soon=lambda fn, *args: later.append(lambda: fn(*args)))
+    event = SimpleNamespace(app=SimpleNamespace(current_buffer=buf, invalidate=MagicMock(), loop=loop))
     if typed:
         cli._tui_make_approval_number_handler(1)(event)  # the key "2"
         assert (buf.text.endswith("2") and cli._approval_state is not None) is dismissed
@@ -729,5 +732,11 @@ def test_typing_a_message_dismisses_a_job_suggestion_and_sends_it(choices, typed
         while not answers.empty():
             answers.get_nowait()
     handled = cli._tui_enter_overlay(event)
-    assert handled is not dismissed and answers.get_nowait() == ("deny" if dismissed else "once")
+    # The message goes out first: a gateway session's owner withdraws the card on it, before our answer.
+    assert handled is not dismissed and answers.empty() is dismissed
+    for run in later:
+        run()
+    answer = answers.get_nowait()
+    assert answer == ("cancelled" if dismissed else "once")  # never "deny": nobody declined
+    assert not dismissed or answer.cause == DISMISSED_BY_INPUT
     assert cli._approval_state is None and buf.text == typed  # the message is still there to be sent

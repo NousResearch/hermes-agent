@@ -1497,7 +1497,7 @@ class CLITuiMixin:
             event.app.invalidate()
             return True
         if self._approval_state:
-            answered = approval_enter(self, buf)  # False: a job suggestion gave way to the message typed
+            answered = approval_enter(self, event)  # False: a job suggestion gave way to the message typed
             event.app.invalidate()
             return answered
         if self._slash_confirm_state:

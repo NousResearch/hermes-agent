@@ -159,14 +159,18 @@ def approval_digit(cli, idx: int, event) -> None:
         event.app.invalidate()
 
 
-def approval_enter(cli, buf) -> bool:
+def approval_enter(cli, event) -> bool:
     """Enter on the open panel: answer it with the highlighted choice (True). A job suggestion with a
-    message typed under it is dismissed instead (nothing saved) and False tells the caller to send the
-    message like any other input; a required card always answers."""
+    message typed under it is dismissed instead (nothing saved, not a deny) and False tells the caller to
+    send the message like any other input; a required card always answers."""
     state = cli._approval_state
-    if typing_past_suggestion(state, buf.text):
-        state["response_queue"].put("deny")
+    if typing_past_suggestion(state, event.app.current_buffer.text):
+        from approval.prompt import Unanswered  # health: allow PLC0415 -- the gate loads on first use
+        from approval.schedule_card import DISMISSED_BY_INPUT  # health: allow PLC0415 -- the gate loads on first use
         cli._approval_state = None
+        # After this key's handler has sent the message: a gateway session's owner withdraws the card when
+        # the message arrives, and its wire has no "dismissed" answer, so ours would settle it as a deny.
+        event.app.loop.call_soon(state["response_queue"].put, Unanswered(DISMISSED_BY_INPUT))
         return False
     cli._handle_approval_selection()
     return True

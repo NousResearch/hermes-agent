@@ -249,8 +249,7 @@ _QUOTED_FLAG_VALUE = (r"\"(?:\\[\s\S]|[^\"\\]){1,512}+\"|'(?:'\\''|[^']){1,512}+
 _CLI_SECRET_FLAG_NAMES = (r"(?:password|passwd|passphrase|pass|token|api[-_]?key|apikey"
                           r"|client[-_]?secret|access[-_]?key|account[-_]?key|auth[-_]?token|session[-_]?token"
                           r"|secret|bearer|credential)s?")
-# Eager, as is _CLI_SECRET_ARGV_RE: _flag_value_sub tells them apart by ``match.re is``.
-_CLI_SECRET_FLAG_RE = re.compile(
+_CLI_SECRET_FLAG_RE = re.compile(  # Eager because _flag_value_sub checks pattern identity via match.re.
     # Right after a closer a single dash is code: ``(\d+)-token``, ``${n}-token`` (#153484). ``--`` stays
     # a flag there (``run(a)--token=x``), and either form does after ``,;/`` (``a,-token x``).
     rf"(?P<flag>(?:(?<![\w-])--|(?<![\w\-)}}\]])-){_CLI_SECRET_FLAG_NAMES})"

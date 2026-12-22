@@ -17,6 +17,7 @@ from gateway.session_contract import (
 )
 from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_persistence import authority_persistence
+from gateway.session_runtime_workers import cancel_turn_warmup
 from hermes_constants import profile_name_for_home
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
 from storage_errors import is_disk_full_error
@@ -212,7 +213,8 @@ def _retire_sibling(old):
 
 def _stopping(runner):
     # Draining resets after teardown, but the runner is no longer running.
-    return getattr(runner, '_draining', False) or not getattr(runner, '_running', True)
+    return (getattr(runner, '_turn_warmup_cancelled', False) or getattr(runner, '_draining', False)
+            or not getattr(runner, '_running', True))
 
 
 def _warm_turn_modules(runner, skills):
@@ -245,10 +247,9 @@ def _warm_if_idle(authority, session_id):
             return
         # A submitted turn can still be awaiting its admission read, before the work count sees it.
         from gateway.session_authorities import all_authorities
-        for owner in all_authorities(runner):
-            if owner.has_admitted_turn or any(session.task is not None and not session.task.done()
-                                              for session in owner.sessions.values()):
-                return
+        if any(session.task is not None and not session.task.done()
+               for owner in all_authorities(runner) for session in owner.sessions.values()):
+            return
         from gateway.session_policy import policy_for_source
         policy = policy_for_source(runner, live.source)
         skills = (policy is not None and not policy.ignore_user_config and not policy.safe_mode
@@ -1069,6 +1070,7 @@ class AuthorityConnection:
         return {**replay, 'open_requests': open_requests(stream, ref.session_id)}
 
     async def submit(self, ref, params):
+        cancel_turn_warmup(self.authority)
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}

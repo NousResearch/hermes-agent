@@ -469,7 +469,7 @@ def idle_owner(monkeypatch):
     monkeypatch.setattr(runner, '_active_api_run_count', lambda: 0)
     monkeypatch.setattr('gateway.run_shutdown._active_async_delegation_count', lambda: 0)
     live = SimpleNamespace(subscribers={'viewer': object()}, task=None, source=object())
-    owner = SimpleNamespace(sessions={'s': live}, runner=runner, has_admitted_turn=False)
+    owner = SimpleNamespace(sessions={'s': live}, runner=runner)
     policy = SimpleNamespace(safe_mode=False, ignore_user_config=False, toolsets=('skills',))
     monkeypatch.setattr(session_policy, 'policy_for_source', lambda *_: policy)
     return owner, policy
@@ -502,6 +502,44 @@ async def test_idle_imports_yield_between_commit_and_drain(monkeypatch, idle_own
     await tracked_write(other, lambda: {'status': 'queued'}, then=admitted, ordered=True,
                         after=lambda _: calls.append('drain'), runner=commit)
     assert calls == ['drain']
+
+
+@pytest.mark.asyncio
+async def test_submit_cancels_queued_warmup_before_inbox_read(tmp_path, monkeypatch):
+    import asyncio
+    import importlib
+    from gateway import session_controls, session_inbox
+
+    home = _home(tmp_path)
+    owner, connection = await _owner(home, monkeypatch)
+    owner.runner._active_work_count = lambda: 0
+    queued = []
+    imports = []
+
+    async def preflight(*_):
+        session_controls._warm_if_idle(owner, ref.session_id)
+        assert len(queued) == 1  # No new dispatch while the inbox read is pending.
+        _, run, *args = queued.pop()
+        with monkeypatch.context() as patch:
+            patch.setattr(importlib, 'import_module', imports.append)
+            run(*args)  # Executor finally starts the pass dispatched before submission.
+        assert not imports
+        raise asyncio.CancelledError
+
+    try:
+        ref, _ = _create(owner, connection.actor, home, 'new')
+        await connection.resume(ref, {})
+        monkeypatch.setattr(session_inbox, 'continue_if_inbox', preflight)
+        with monkeypatch.context() as patch:
+            patch.setattr(asyncio.get_running_loop(), 'run_in_executor', lambda *args: queued.append(args))
+            session_controls._warm_if_idle(owner, ref.session_id)
+            assert len(queued) == 1
+            with pytest.raises(asyncio.CancelledError):
+                await connection.submit(ref, {'submission_id': 'submit', 'text': 'hello'})
+            assert not queued
+    finally:
+        await connection.close()
+        close_stores_under(owner.persistence.scope.profile_dir)
 
 
 @pytest.mark.asyncio
@@ -551,8 +589,7 @@ async def test_idle_headers_require_local_skill_policy(monkeypatch, idle_owner):
         patch.setattr(asyncio.get_running_loop(), 'run_in_executor', lambda *args: calls.append(args[-1]))
         # A managed turn on another authority is absent from the legacy agent map.
         closed = asyncio.Event()
-        other = SimpleNamespace(sessions={}, has_admitted_turn=False,
-                                _managed_workers={'other': SimpleNamespace(closed=closed)})
+        other = SimpleNamespace(sessions={}, _managed_workers={'other': SimpleNamespace(closed=closed)})
         runner.session_authorities = [owner, other]
         session_controls._warm_if_idle(owner, 's')
         assert not calls
@@ -592,7 +629,7 @@ async def test_idle_imports_yield_to_submission_disconnect_and_drain(monkeypatch
 
     runner = SimpleNamespace(_draining=False, _active_work_count=lambda: 0)
     live = SimpleNamespace(subscribers={'viewer': object()}, task=asyncio.current_task(), source=object())
-    owner = SimpleNamespace(sessions={'s': live}, runner=runner, has_admitted_turn=False)
+    owner = SimpleNamespace(sessions={'s': live}, runner=runner)
     with monkeypatch.context() as patch:
         patch.setattr(asyncio.get_running_loop(), 'run_in_executor', lambda *_: pytest.fail('unexpected import'))
         _warm_if_idle(owner, 's')

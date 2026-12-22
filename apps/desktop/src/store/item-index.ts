@@ -141,7 +141,12 @@ export function ownerIndex(owner: string): OwnerIndex {
 }
 
 function setSnapshot(owner: string, update: (snapshot: ItemIndexSnapshot) => ItemIndexSnapshot): void {
-  const snapshot = update(ownerIndex(owner).snapshot)
+  const current = ownerIndex(owner).snapshot
+  const snapshot = update(current)
+
+  if (snapshot === current) {
+    return
+  }
 
   setOwner(owner, { snapshot })
   schedulePersist(owner)
@@ -236,7 +241,7 @@ export function forgetItemIndexOwner(connectionId: string): void {
   lastStored.delete(owner)
   hydrated.delete(owner)
 
-  const prefix = `${owner}\n`
+  const prefix = `${owner}\u0000`
 
   for (const key of chatWriteEpochs.keys()) {
     if (key.startsWith(prefix)) {

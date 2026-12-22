@@ -44,6 +44,8 @@ export function useChatItems(sessionId: null | string, owner: ChatOwner): ChatIt
   const rowRef = useRef(row)
   rowRef.current = row
   const [failedRow, setFailedRow] = useState<typeof row>(undefined)
+  const retryVersionRef = useRef(0)
+  const lastRetriedRowRef = useRef<typeof row>(undefined)
   const isWorking = Boolean(sessionId && workingSessionIds.includes(sessionId))
   const rowId = row?.id ?? null
   const rowProfile = row?.profile ?? ''
@@ -53,8 +55,13 @@ export function useChatItems(sessionId: null | string, owner: ChatOwner): ChatIt
   const targetChatKey = rowId
     ? chatKey(ownerKeyOf(rowConnectionId || indexOwner), rowProfile || 'default', rowId)
     : null
-  const retryRow = failedRow && failedRow !== row ? row : null
 
+  if (failedRow && failedRow !== row && lastRetriedRowRef.current !== row) {
+    lastRetriedRowRef.current = row
+    retryVersionRef.current += 1
+  }
+
+  const retryVersion = retryVersionRef.current
   useEffect(() => {
     const currentRow = rowRef.current
 
@@ -85,7 +92,7 @@ export function useChatItems(sessionId: null | string, owner: ChatOwner): ChatIt
     return () => {
       cancelled = true
     }
-  }, [indexOwner, isWorking, retryRow, rowConnectionId, rowId, rowLastActive, rowMessageCount, rowProfile, targetChatKey])
+  }, [indexOwner, isWorking, retryVersion, rowConnectionId, rowId, rowLastActive, rowMessageCount, rowProfile, targetChatKey])
   const own = useMemo(() => {
     if (!sessionId) {
       return NONE

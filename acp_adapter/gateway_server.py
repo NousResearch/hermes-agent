@@ -17,6 +17,7 @@ from acp.schema import (
 
 from hermes_cli.gateway_client import GatewayClientError, connect_gateway
 from hermes_constants import get_hermes_home
+from acp_adapter.connection_permissions import answer_connection
 from acp_adapter.gateway_reply import GatewayReplyMixin, _text
 from acp_adapter.session import _translate_acp_cwd, _normalize_cwd_for_compare
 
@@ -254,6 +255,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                 if allow_open:
                     self._closed_sessions.discard(session_id)
                 self._snapshots[session_id] = snapshot
+                self._connection_permission(session_id, snapshot.get("pending_connection"), client)
                 if resumes is not None:
                     self._adopted[session_id] = resumes
                 self._changed.notify_all()
@@ -291,6 +293,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         return isinstance(reader, asyncio.Future) and reader.done()
 
     async def _teardown(self):
+        for sid in self._snapshots:
+            self._connection_permission(sid, None)
         task, connection = self._event_task, self._connection
         self._event_task = self._connection = self._gateway = None
         if task is not None:
@@ -1256,6 +1260,14 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             return
         if await self._gap_guard(kind, sid, aid):
             return
+        if kind == "connection.request":
+            self._connection_permission(sid, payload, live=True)
+            return
+        if kind == "connection.update" and payload.get("settled"):
+            task = self._permissions.pop((sid, "connection", payload["op_id"]), None)
+            if task:
+                task.cancel()
+            return
         if kind in {"approval.request", "clarify.request"}:
             self._permission(sid, payload)
             return
@@ -1430,6 +1442,23 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             raise
         await self._close_card(editor_id, tool_call, options, response)
         return response
+
+    def _connection_permission(self, session_id, pending, client=None, *, live=False):
+        """A snapshot supersedes old cards. A live event may itself be a stale replay."""
+        op_id = pending and pending.get("op_id")
+        for key in list(self._permissions):
+            if not live and key[:2] == (session_id, "connection") and key[2] != op_id:
+                self._permissions.pop(key).cancel()
+        key = (session_id, "connection", op_id)
+        if not op_id or self._conn is None or key in self._permissions:
+            return
+
+        async def ask(card, options):
+            return await self._ask_card(self._editor_id(session_id), card, options)
+
+        task = asyncio.create_task(answer_connection(client or self._gateway, session_id, op_id, ask))
+        self._permissions[key] = task
+        task.add_done_callback(lambda done: self._retire_unanswered(key, done))
 
     def _permission(self, session_id, prompt):
         answer = {"approval": self._answer_permission, "clarify": self._answer_clarify}.get(prompt.get("kind"))

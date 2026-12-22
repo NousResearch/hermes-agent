@@ -57,10 +57,17 @@ def dedup_skill_view(task_id, name, file_path, payload: dict, result: str) -> st
     if isinstance(result, _LinkedFileResult):
         # Name and file echo the request, not the revision. Retain the exact
         # wire digest separately so replacement detection still sees previews.
-        key = (result.source,)
-        comparison = _digest(json.dumps({k: v for k, v in payload.items() if k not in ("name", "file")}, ensure_ascii=False))
+        key = result.source
+        revision = {k: v for k, v in payload.items() if k not in ("name", "file", "file_type")}
+        comparison = _digest(json.dumps(revision, ensure_ascii=False))
     with _skill_view_tracker_lock:
         cache = _skill_view_tracker.setdefault(str(task_id), {})
+        if isinstance(result, _LinkedFileResult):
+            # Once a link changes destinations its former full view is no
+            # longer a reliable reference, even if the link later points back.
+            for previous, view in list(cache.items()):
+                if previous != key and view.requested == (resolved, file_path):
+                    del cache[previous]
         if (entry := cache.get(key)) and entry.comparison == comparison:
             message = _SKILL_VIEW_DEDUP_MESSAGE
             if entry.requested != (resolved, file_path or ""):

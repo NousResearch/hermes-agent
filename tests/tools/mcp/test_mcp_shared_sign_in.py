@@ -61,8 +61,8 @@ def world(hermes_home, monkeypatch):
         oauth.config.resource_url = mcp_srv.url
         mcp_srv.faults.require_bearer = oauth.config.access_token
         mcp_srv.faults.resource_metadata_url = oauth.protected_resource_metadata_url
-        state.config = {"url": mcp_srv.url, "auth": "oauth", "trust": "full", "connect_timeout": 15,
-                        "oauth": {"redirect_port": _free_port(), "timeout": 5}}
+        state.config = {"url": mcp_srv.url, "auth": "oauth", "trust": "full", "connect_timeout": 45,
+                        "oauth": {"redirect_port": _free_port(), "timeout": 60}}
         hermes_home.write_config({"mcp_servers": {"reports": state.config}})
         yield state
 

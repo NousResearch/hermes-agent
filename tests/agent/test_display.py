@@ -1,5 +1,7 @@
 """Tests for agent/display.py — build_tool_preview() and inline diff previews."""
 
+import json
+
 import pytest
 from unittest.mock import MagicMock
 
@@ -284,6 +286,35 @@ class TestEditDiffPreview:
         assert rendered is False
         assert printer.call_count == 0
 
+
+    def test_removed_double_dash_comment_is_content_not_a_file_header(self):
+        from difflib import unified_diff
+
+        from acp_adapter.tools import _parse_unified_diff_content
+        from agent.turn_summary import _extract_line_deltas
+
+        before = ["-- old note\n", "SELECT 1;\n", "-- keep\n"]
+        after = ["-- new note\n", "SELECT 1;\n", "++ plus\n"]
+        diff = "".join("".join(unified_diff(before, after, f"a/{n}.sql", f"b/{n}.sql")) for n in ("one", "two"))
+
+        shown = "\n".join(_summarize_rendered_diff_sections(diff))
+        assert shown.count("--- old note") == shown.count("+++ plus") == 2
+        assert shown.count("→") == 2  # one header per real file
+        assert _extract_line_deltas("patch", json.dumps({"diff": diff})) == (4, 4)
+        blocks = _parse_unified_diff_content(diff)
+        assert [(b.path, b.old_text, b.new_text) for b in blocks] == [
+            (f"{n}.sql", "".join(before).rstrip(), "".join(after).rstrip()) for n in ("one", "two")]
+
+    def test_file_after_one_without_a_final_newline_keeps_its_header(self):
+        from difflib import unified_diff
+
+        from acp_adapter.tools import _parse_unified_diff_content
+
+        files = {"a.json": (['{"v":1}'], ['{"v":2}']), "b.txt": (["old\n"], ["new\n"])}
+        diff = "\n".join("".join(unified_diff(b, a, f"a/{n}", f"b/{n}")) for n, (b, a) in files.items())
+
+        assert any("a/b.txt → b/b.txt" in line for line in _summarize_rendered_diff_sections(diff))
+        assert [block.path for block in _parse_unified_diff_content(diff)] == ["a.json", "b.txt"]
 
     def test_summarize_rendered_diff_sections_limits_file_count(self):
         diff = "".join(

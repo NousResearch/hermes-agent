@@ -331,6 +331,7 @@ export function PetBubble({
           </span>
           <span
             className="pet-px-speech-body pet-px-scroll"
+            data-selectable-text="true"
             style={{ alignItems: 'flex-start', display: 'inline-flex', gap: 5 }}
           >
             {Glyph && (

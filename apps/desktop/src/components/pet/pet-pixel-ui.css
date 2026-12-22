@@ -122,10 +122,13 @@
 }
 
 .pet-px-speech-body {
+  cursor: text;
   max-height: 112px;
   overflow-wrap: anywhere;
   overflow-y: auto;
   padding-right: 2px;
+  -webkit-user-select: text;
+  user-select: text;
   white-space: pre-wrap;
 }
 
@@ -382,9 +385,12 @@
 
 .pet-px-chat-msg {
   color: var(--foreground);
+  cursor: text;
   font-size: 12.5px;
   line-height: 1.48;
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
   white-space: pre-wrap;
 }
 .pet-px-chat.expanded .pet-px-chat-msg {
@@ -452,6 +458,8 @@
   font-family: inherit;
   font-size: 12.5px;
   outline: none;
+  -webkit-user-select: text;
+  user-select: text;
   width: 100%;
 }
 .pet-px-input::placeholder {

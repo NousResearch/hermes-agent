@@ -710,7 +710,6 @@ export function PetOverlayApp() {
         background: 'transparent',
         height: '100vh',
         position: 'relative',
-        userSelect: 'none',
         width: '100vw'
       }}
     >
@@ -809,7 +808,8 @@ export function PetOverlayApp() {
           left: petLocal.x,
           position: 'absolute',
           top: petLocal.y,
-          touchAction: 'none'
+          touchAction: 'none',
+          userSelect: 'none'
         }}
       >
         <div

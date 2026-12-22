@@ -45,4 +45,14 @@ describe('sendPetQuestion', () => {
     expect(result).toEqual({ ok: true, taskId: undefined })
     expect($petChatBySession.get()['sess-a']).toHaveLength(1)
   })
+
+  it('refuses cleanly without calling the gateway when no session is open', async () => {
+    const requestGateway = vi.fn(async (_method: string, _params?: Record<string, unknown>) => ({ task_id: 'btw_1' }))
+
+    const result = await sendPetQuestion(requestGateway, '   ', 'hello?')
+
+    expect(result).toEqual({ ok: false, error: 'open a chat session first' })
+    expect(requestGateway).not.toHaveBeenCalled()
+    expect($petChatBySession.get()).toEqual({})
+  })
 })

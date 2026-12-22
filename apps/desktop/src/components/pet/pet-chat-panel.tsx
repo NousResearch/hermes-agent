@@ -39,7 +39,9 @@ function ChatLine({
   return (
     <div className={`pet-px-chat-row ${pet ? 'pet' : 'user'} ${animate ? 'pet-anim-greeting-in' : ''}`}>
       {pet && <div className="pet-px-chat-sender">{name}</div>}
-      <div className="pet-px-chat-msg">{text}</div>
+      <div className="pet-px-chat-msg" data-selectable-text="true">
+        {text}
+      </div>
     </div>
   )
 }

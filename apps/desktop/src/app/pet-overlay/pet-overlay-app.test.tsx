@@ -269,6 +269,11 @@ describe('PetOverlayApp companion chatbox', () => {
     })
     expect(screen.queryByLabelText('Pet is thinking')).toBeNull()
     expect(screen.getByLabelText('Pet companion chat').textContent).toContain("couldn't ask: no active session")
+    const msgNodes = screen.getByLabelText('Pet companion chat').querySelectorAll('.pet-px-chat-msg')
+    expect(msgNodes.length).toBeGreaterThan(0)
+    for (const node of msgNodes) {
+      expect(node.getAttribute('data-selectable-text')).toBe('true')
+    }
   })
 
   it('shows thinking dots on send and keeps the "!" bubble until clicked when an answer arrives while closed', () => {

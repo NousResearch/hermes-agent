@@ -21,9 +21,15 @@ export async function sendPetQuestion(
   sessionId: string,
   question: string
 ): Promise<{ ok: true; taskId?: string } | { ok: false; error: string }> {
+  const sid = sessionId.trim()
+
+  if (!sid) {
+    return { ok: false, error: 'open a chat session first' }
+  }
+
   try {
     const result = (await requestGateway('prompt.btw', {
-      session_id: sessionId,
+      session_id: sid,
       text: question,
       persona: 'pet'
     })) as { task_id?: string }
@@ -35,7 +41,7 @@ export async function sendPetQuestion(
     // Thread row only on a successful send: a failed question leaves no phantom
     // user message behind. The pet answer is appended by the btw.complete
     // handler (gateway-event/status.ts) when it consumes the noted task id.
-    appendPetChat(sessionId, { role: 'user', text: question })
+    appendPetChat(sid, { role: 'user', text: question })
 
     return { ok: true, taskId: result.task_id }
   } catch (err) {

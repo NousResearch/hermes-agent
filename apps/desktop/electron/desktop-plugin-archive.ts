@@ -136,9 +136,11 @@ function readPluginFiles(zip: Buffer, sha: string, subdir: string | null): Map<s
 /** Download one commit and write the plugin's files to a new temporary folder, laid out like a clone. */
 export async function downloadArchiveToTemp(url: string, sha: string, subdir: string | null): Promise<string> {
   const files = readPluginFiles(await download(url), sha, subdir)
-  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'hermes-plugin-'))
+  let root = ''
 
   try {
+    root = await fsp.mkdtemp(path.join(os.tmpdir(), 'hermes-plugin-'))
+
     for (const [rel, data] of files) {
       const target = path.join(root, rel)
       await fsp.mkdir(path.dirname(target), { recursive: true })
@@ -148,7 +150,9 @@ export async function downloadArchiveToTemp(url: string, sha: string, subdir: st
 
     return root
   } catch (err) {
-    await fsp.rm(root, { recursive: true, force: true }).catch(() => undefined)
+    if (root) {
+      await fsp.rm(root, { recursive: true, force: true }).catch(() => undefined)
+    }
 
     throw new PluginArchiveError(
       'unavailable',

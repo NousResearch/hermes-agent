@@ -340,6 +340,12 @@ _CONTEXT_OVERFLOW_PATTERNS = (
     # Together/Fireworks-style: "Input length 131393 exceeds the maximum allowed input length of 131040
     # tokens."  No other pattern in this list matches that wording.
     "maximum allowed input length",
+    # sglang first-sentence-only (#173101): a proxy that truncates the full rejection to
+    # "Input length (294579 tokens) exceeds the maximum allowed length (294329 tokens)."
+    # matched no pattern, so the 400 surfaced as a non-retryable malformed request before
+    # overflow recovery could run. parse_context_limit_from_error already parses this
+    # shape; the pattern only routes it into the overflow verdict.
+    "maximum allowed length",
     # DeepInfra: "requested input length 135000 exceeds maximum input length 131072".
     "exceeds maximum input length",
     *_TGI_OVERFLOW_PATTERNS,

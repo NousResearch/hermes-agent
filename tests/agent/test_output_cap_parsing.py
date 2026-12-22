@@ -221,6 +221,13 @@ class TestParseAdvertisedCeilingWordings:
                "a total of 150000 tokens: 120000 tokens from the input messages and 30000 tokens for the completion.")
         assert parse_available_output_tokens_from_error(msg) is None
         assert is_output_cap_error(msg) is False
+
+    def test_sglang_first_sentence_only_is_not_an_output_cap(self):
+        # #173101: the parenthesised maximum is an input-window figure — shrinking the
+        # completion budget cannot help, and the wording must route to compression.
+        msg = "Input length (294579 tokens) exceeds the maximum allowed length (294329 tokens)."
+        assert parse_available_output_tokens_from_error(msg) is None
+        assert is_output_cap_error(msg) is False
 def test_limited_to_phrasing_is_an_output_cap():
     """#67453: Scaleway rejects an oversized budget with "max_completion_tokens is limited to N for
     <model>" — an output cap (step the budget down), not a context overflow (do not compress)."""

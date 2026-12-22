@@ -1863,6 +1863,18 @@ class TestExpandedOverflowPatterns:
         assert result.reason == FailoverReason.context_overflow
         assert result.should_compress is True
 
+    def test_sglang_first_sentence_only_is_overflow(self):
+        # sglang rejection truncated by a proxy to its first sentence (#173101): the
+        # parenthesised maximum matched no pattern, so the 400 surfaced as a non-retryable
+        # malformed request before overflow recovery ever saw it.
+        e = MockAPIError(
+            "Input length (294579 tokens) exceeds the maximum allowed length (294329 tokens).",
+            status_code=400,
+        )
+        result = classify_api_error(e, provider="custom", model="m")
+        assert result.reason == FailoverReason.context_overflow
+        assert result.should_compress is True
+
     def test_request_too_large_message_only_is_payload_too_large(self):
         # Anthropic's structured 413 type re-wrapped by a proxy with no
         # status attribute — was falling through to `unknown`.

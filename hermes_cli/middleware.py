@@ -196,7 +196,7 @@ def run_checked_tool_execution(
     if wrappers is None:
         wrappers = list(manager._middleware.get(TOOL_EXECUTION_MIDDLEWARE, ()))
     if not wrappers:
-        return next_call(args)
+        return run_tool_execution_middleware(tool_name, args, next_call, wrappers=wrappers, **context)
     # Keep legacy forwarding unchanged unless an SDK wrapper or SDK pre_tool_call policy participates.
     has_sdk_wrapper = any(isinstance(cb, SdkMiddleware) for cb in wrappers)
     has_sdk_policy = manager.has_hook("pre_tool_call") and any(

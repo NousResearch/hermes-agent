@@ -46,15 +46,27 @@ _PROVIDER_REGISTRARS: Mapping[tuple[str, str], str] = MappingProxyType({
 
 
 def _once(callback: Callable[[], None]) -> Callable[[], None]:
-    """*callback*, run by whichever comes first: the unload that holds it, or its abandoned load."""
+    """Run *callback* once; other threads wait for it, so nothing disposes services it still uses."""
     if not callable(callback):
         raise TypeError("A cleanup callback must be callable")
-    claim = threading.Lock()  # taken by the first run and never released
+    lock, done = threading.Lock(), threading.Event()
+    runner: int | None = None
 
     @wraps(callback)
     def release() -> None:
-        if claim.acquire(blocking=False):
-            return callback()
+        nonlocal runner
+        me = threading.get_ident()
+        with lock:
+            mine = runner is None
+            if mine:
+                runner = me
+        if mine:
+            try:
+                return callback()
+            finally:
+                done.set()
+        if runner != me:  # a callback that releases itself must not wait for itself
+            done.wait()
 
     return release
 

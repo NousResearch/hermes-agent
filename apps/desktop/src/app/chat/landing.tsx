@@ -1,10 +1,13 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useMemo } from 'react'
+import { type ReactNode, useMemo, useRef, useState } from 'react'
 
 import { LandingGreeting } from '@/app/discovery/starter-ideas'
 import { $introHoldsThread } from '@/components/onboarding/first-run/intro'
 import { useStoreSelector } from '@/lib/use-session-slice'
+import { getLastFocusedChat } from '@/store/last-focused-chat'
 import { $introView } from '@/store/onboarding-intro'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $freshDraftReady, getRememberedSessionId } from '@/store/session'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
 import { $signUpRequired } from '@/store/visitor-access'
@@ -21,6 +24,27 @@ export function useClassicIntro(isPrimary: boolean) {
   const guideStarted = useStoreSelector($introView, view => view === 'intro' || view === 'ended') && !setupGuide
 
   return { classicPrimary, guideStarted, introHoldsThread }
+}
+
+/** The launch will leave the new chat for the one that was open at quit (`useRememberedNavigation`). */
+const reopensLastChat = (): boolean =>
+  Boolean(getLastFocusedChat() || getRememberedSessionId($activeGatewayProfile.get()))
+
+/**
+ * Whether the new chat's empty draft is on screen. The store answers once the gateway has opened. A
+ * launch that stays on the new chat lays it out from its first frame, so the composer does not move
+ * under what is already being typed.
+ */
+export function useDraftReady(chatOpen: boolean): boolean {
+  const ready = useStore($freshDraftReady)
+  const [opensNewChat] = useState(() => !reopensLastChat())
+  const launchingRef = useRef(true)
+
+  if (ready || chatOpen) {
+    launchingRef.current = false
+  }
+
+  return ready || (opensNewChat && launchingRef.current)
 }
 
 export function useChatLanding(

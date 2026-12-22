@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/context'
 import { $backendTransitions } from '@/store/backend-transition'
+import { $desktopBoot, completeDesktopBoot } from '@/store/boot'
 import { $resumeExhaustedSessionId, setGatewayState } from '@/store/session'
 
 import { useChatConnectionStatus } from '../connection-status'
@@ -13,6 +14,7 @@ import { useComposerConnection } from './hooks/use-composer-connection'
 import { refusesExternalSubmit } from './hooks/use-composer-submit'
 
 beforeEach(() => {
+  completeDesktopBoot()
   setGatewayState('open')
 })
 
@@ -125,6 +127,24 @@ describe('useChatConnectionStatus', () => {
     expect(result.current.connectionUnusable).toBe(false)
     expect(result.current.notice).toBeNull()
     expect(result.current.banner).toBeNull()
+  })
+
+  it('holds Send for a launch still starting Hermes, without calling it a reconnect', async () => {
+    vi.useFakeTimers()
+    $desktopBoot.set({ ...$desktopBoot.get(), running: true })
+    setGatewayState('connecting')
+
+    const status = renderHook(() => useChatConnectionStatus({ ...statusArgs, resumePending: true })).result
+    const composer = renderHook(() => useComposerConnection(true, null, true)).result
+    await act(() => vi.advanceTimersByTimeAsync(5_000))
+
+    expect(status.current).toMatchObject({ banner: null, connectionUnusable: true, reconnecting: false })
+    expect(composer.current).toMatchObject({ disabled: true, inputDisabled: false, reconnecting: false })
+
+    act(() => completeDesktopBoot())
+    await act(() => vi.advanceTimersByTimeAsync(2_000))
+    expect(status.current.banner).toBe('Reconnecting this chat…')
+    expect(composer.current.reconnecting).toBe(true)
   })
 
   it('disables Send while a painted resume failed but the machine answers', () => {

@@ -13,6 +13,7 @@ import { Navigate, Route, Routes, useLocation, useParams } from 'react-router'
 
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
+import { $hermesStarting } from '@/store/boot'
 import { $activeConnectionId } from '@/store/connections'
 import { $gateway } from '@/store/gateway'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
@@ -172,6 +173,7 @@ export const StatusbarSurface = memo(function StatusbarSurface({
   const activeConnectionId = useStore($activeConnectionId)
   const activeGatewayProfile = useStore($activeGatewayProfile)
   const gatewayState = useStore($gatewayState)
+  const starting = useStore($hermesStarting)
   const setupGuide = useStore($setupGuideOnboarding)
   // The classic first run's demo layout hides the bar: behaviour, so it follows the preference.
   const demoLayout = useStore($chatOnboardingSolo) && !setupGuide
@@ -192,7 +194,8 @@ export const StatusbarSurface = memo(function StatusbarSurface({
     extraLeftItems,
     extraRightItems,
     freshDraftReady,
-    gatewayState,
+    // Not dialled yet, and not offline either.
+    gatewayState: starting && gatewayState === 'idle' ? 'connecting' : gatewayState,
     inferenceStatus,
     openAgents: actions.openAgents,
     openCommandCenterSection: actions.openCommandCenterSection,

@@ -81,6 +81,20 @@ afterEach(() => {
 })
 
 describe('the launch due check', () => {
+  it('keeps its answer for the next launch, and a run that starts takes it back', async () => {
+    const { presence, run } = await freshStores()
+    expect(presence.onboardingWasNotDue()).toBe(false)
+
+    const backend = slowBackend()
+    const decided = run.decideOnboarding(backend.request, resume, { ensureProfile })
+    backend.answer({ eligible: true, run: false })
+    await decided
+    expect(presence.onboardingWasNotDue()).toBe(true)
+
+    await run.startOnboarding(backend.request, resume, { ensureProfile, rerun: true })
+    expect(presence.onboardingWasNotDue()).toBe(false)
+  })
+
   it('waits for a slow answer with no client deadline and still opens onboarding', async () => {
     const { run } = await freshStores()
     const backend = slowBackend()

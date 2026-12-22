@@ -39,7 +39,7 @@ def test_gate_on_choice_once_returns_once():
     self_ = _make_self(prompt_response="1")
 
     with patch(
-        "cli.load_cli_config",
+        "hermes_cli.config.load_config",
         return_value={"approvals": {"destructive_slash_confirm": True}},
     ):
         result = _bound(HermesCLI._confirm_destructive_slash, self_)(
@@ -52,6 +52,22 @@ def test_gate_on_choice_once_returns_once():
 
 
 
+
+def test_gate_off_returns_once_without_prompting():
+    """``approvals.destructive_slash_confirm: false`` skips the modal; red if the config is read elsewhere."""
+    from cli import HermesCLI
+
+    def _explode(*_a, **_kw):
+        raise AssertionError("modal must not be invoked when the gate is off")
+
+    self_ = SimpleNamespace(_app=None, _prompt_text_input=_explode, _prompt_text_input_modal=_explode)
+    with patch(
+        "hermes_cli.config.load_config",
+        return_value={"approvals": {"destructive_slash_confirm": False}},
+    ):
+        result = _bound(HermesCLI._confirm_destructive_slash, self_)("clear", "detail")
+
+    assert result == "once"
 
 
 
@@ -68,7 +84,7 @@ def test_gate_on_choice_always_persists_and_returns_always():
         return True
 
     with patch(
-        "cli.load_cli_config",
+        "hermes_cli.config.load_config",
         return_value={"approvals": {"destructive_slash_confirm": True}},
     ), patch("cli.save_config_value", _fake_save):
         result = _bound(HermesCLI._confirm_destructive_slash, self_)(
@@ -136,7 +152,7 @@ def test_confirm_destructive_slash_now_skips_modal():
     self_._split_destructive_skip = HermesCLI._split_destructive_skip  # classmethod
 
     with patch(
-        "cli.load_cli_config",
+        "hermes_cli.config.load_config",
         return_value={"approvals": {"destructive_slash_confirm": True}},
     ):
         result = _bound(HermesCLI._confirm_destructive_slash, self_)(
@@ -156,7 +172,7 @@ def test_confirm_destructive_slash_no_skip_token_still_prompts():
     self_._split_destructive_skip = HermesCLI._split_destructive_skip
 
     with patch(
-        "cli.load_cli_config",
+        "hermes_cli.config.load_config",
         return_value={"approvals": {"destructive_slash_confirm": True}},
     ):
         result = _bound(HermesCLI._confirm_destructive_slash, self_)(

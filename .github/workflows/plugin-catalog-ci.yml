@@ -80,4 +80,5 @@ jobs:
           # GitHub. The gate drops this read-only token from the environment
           # of `hermes plugins validate`, which runs pinned-repo code.
           GH_TOKEN: ${{ github.token }}
-        run: python3 -I "$GITHUB_WORKSPACE/scripts/ci/catalog_validate_pinned_entries.py" --require-sdk-for-added
+        # 1-week grace period until a Hermes release ships hermes_sdk; flip to --require-sdk-for-added to enforce.
+        run: python3 -I "$GITHUB_WORKSPACE/scripts/ci/catalog_validate_pinned_entries.py" --warn-sdk-for-added

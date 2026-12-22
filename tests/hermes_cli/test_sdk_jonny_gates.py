@@ -40,9 +40,31 @@ def test_plugin_without_python_needs_no_sdk_and_a_bad_companion_cannot_forge_log
     plugin = _package(tmp_path / "demo", None)
     assert not gate._requires_sdk(plugin, _REPO, "demo", frozenset)
     (plugin / "plugin.yaml").write_text('provides_model_providers: ["x\\n::error::forged"]\n', encoding="utf-8")
-    with pytest.raises(gate.EntryRejected) as rejected:
-        gate._requires_sdk(plugin, _REPO, "demo", frozenset)
-    assert "::" not in str(rejected.value) + capsys.readouterr().out
+    for warn_only in (False, True):
+        with pytest.raises(gate.EntryRejected) as rejected:
+            gate._requires_sdk(plugin, _REPO, "demo", frozenset, warn_only_for_added=warn_only)
+        assert "::" not in str(rejected.value) + capsys.readouterr().out
+
+
+def test_grace_period_warns_about_a_desktop_plugin_with_a_legacy_companion(tmp_path, capsys, monkeypatch):
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    plugin = _package(tmp_path / "demo", None, "name: demo\nprovides_model_providers: [acme]\n")
+    _package(plugin / "acme", _LEGACY, "name: acme\nkind: model-provider\n")
+    assert not gate._requires_sdk(plugin, _REPO, "demo", frozenset, warn_only_for_added=True)
+    out = capsys.readouterr().out
+    assert out.startswith("::warning title=Python SDK required soon::New Python plugin demo ")
+    assert "acme: __init__.py:1" in out and "acme: __init__.py:1" in summary.read_text(encoding="utf-8")
+
+
+def test_grace_period_warning_cannot_forge_commands_or_summary_markdown(tmp_path, capsys, monkeypatch):
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    gate._warn_sdk_required_soon("50%\n::error::a`b.yaml", ["x`\r\n::error::forged\n# Heading"])
+    out, page = capsys.readouterr().out, summary.read_text(encoding="utf-8")
+    assert "::error" not in out + page and "50%25" in out
+    assert len(out.splitlines()) == 2
+    assert all(line.startswith(">") and line.count("`") in {0, 2} for line in page.splitlines() if line)
 
 
 @pytest.mark.parametrize("source", [

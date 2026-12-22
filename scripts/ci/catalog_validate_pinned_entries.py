@@ -10,7 +10,7 @@ The supply-chain half of the plugin-catalog admission gate. For every entry path
 * a subdir or any symlink in the clone that resolves outside the pinned clone;
 * a subdir with no ``plugin.yaml``/``plugin.yml``/``plugin.json``;
 * with ``--require-sdk-for-added``, a new native Python package, or a model-provider package it
-  declares, without public SDK declarations;
+  declares, without public SDK declarations (``--warn-sdk-for-added`` warns loudly instead);
 * a failing ``hermes plugins validate --install-deps --catalog-entry <entry>``: the entry's
   maintainer-reviewed ``reviewed_scan_findings`` leave the scan verdict at this pin exactly as they
   do for a catalog install, each one printed with its reason; one that no longer occurs warns.
@@ -333,7 +333,32 @@ def _base_packages() -> _Packages:
     return frozenset(packages)
 
 
-def _requires_sdk(plugin_dir: Path, repo: str, subdir: str, base: Callable[[], _Packages]) -> bool:
+def _warn_sdk_required_soon(name: str, issues: list[str]) -> None:
+    """Annotate the run and its summary page; the name and issues are plugin-controlled."""
+    title = "Python SDK required soon"
+    name, *lines = [_report_line(text).strip() for text in (name, *issues)]
+    rest = (
+        f"is not on hermes_sdk yet ({len(issues)} issue(s)). This is warn-only during the 1-week grace period "
+        "while users wait for a Hermes release shipping hermes_sdk; enforcement flips to --require-sdk-for-added "
+        "next week. See apps/docs/content/en/developer-guide/plugins/sdk-guide.md. If you adopt hermes_sdk before "
+        "the next release, set requires_hermes in your manifest so older installs do not load it."
+    )
+    print(f"::warning title={title}::{_escape_gha_data(f'New Python plugin {name} {rest}')}")
+    for line in lines:
+        print(f"  {line}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary:
+        return
+    # Code spans keep plugin text from rendering as markdown; a backtick would end the span early.
+    name, *lines = [f"`{text.replace('`', chr(39))}`" for text in (name, *lines)]
+    page = ["> [!WARNING]", f"> **{title}**", ">", f"> New Python plugin {name} {rest}", ">",
+            *(f"> - {line}" for line in lines)]
+    with open(summary, "a", encoding="utf-8", errors="replace") as out:
+        out.write("\n".join(page) + "\n\n")
+
+
+def _requires_sdk(plugin_dir: Path, repo: str, subdir: str, base: Callable[[], _Packages], *,
+                  entry: str = "", warn_only_for_added: bool = False) -> bool:
     _import_from_workspace()
     from hermes_cli.plugin_sdk.admission import sdk_applicable, sdk_issues
     from hermes_cli.plugins_manifest import companion_providers
@@ -359,6 +384,10 @@ def _requires_sdk(plugin_dir: Path, repo: str, subdir: str, base: Callable[[], _
             )
             for issue in issues:
                 print(_report_line(issue))
+        return False
+    if warn_only_for_added:
+        if issues:
+            _warn_sdk_required_soon(entry or subdir or repo, issues)
         return False
     # A version cap may excuse a failed import, never an unsupported source declaration.
     if issues:
@@ -464,7 +493,8 @@ def _check_default_venv_rebuild(
 
 def validate_entry(entry: str, workroot: str, *, core_version: str,
                    fail_on_default_rebuild: bool = False,
-                   base_packages: Callable[[], _Packages] | None = None) -> str:
+                   base_packages: Callable[[], _Packages] | None = None,
+                   warn_only_for_added: bool = False) -> str:
     """Run every gate on one entry; raises EntryRejected on the first failure.
 
     Returns why the capability probe was not required to pass (the entry's ``requires_hermes``
@@ -492,7 +522,8 @@ def validate_entry(entry: str, workroot: str, *, core_version: str,
     # Manifest schema + declared-vs-registered capability check, on this core. An entry capped
     # below it (pinned code that needs core modules this release dropped) is installed only by the
     # older Hermes it names, so its import here may fail; every check that reads files still gates.
-    strict = base_packages is not None and _requires_sdk(Path(plugin_dir), repo, subdir, base_packages)
+    strict = base_packages is not None and _requires_sdk(
+        Path(plugin_dir), repo, subdir, base_packages, entry=entry, warn_only_for_added=warn_only_for_added)
     skipped = core_excluded(fields["REQUIRES_HERMES"], core_version)
     if skipped:
         _validate_without_load(plugin_dir, entry)
@@ -524,12 +555,18 @@ def main(argv: list[str] | None = None) -> int:
         default=_FAIL_ON_DEFAULT_PLUGIN_REBUILD,
         help="fail the gate instead of warning when a default: true plugin triggers a PM venv rebuild",
     )
-    parser.add_argument(
+    sdk = parser.add_mutually_exclusive_group()
+    sdk.add_argument(
         "--require-sdk-for-added", action="store_true",
         help="require hermes_sdk for native Python packages absent from the base catalog (HEAD^1)",
     )
+    sdk.add_argument(
+        "--warn-sdk-for-added", action="store_true",
+        help="warn loudly instead of rejecting new native Python packages not yet on hermes_sdk "
+             "(temporary grace period until a release ships hermes_sdk)",
+    )
     args = parser.parse_args(argv)
-    base_packages = cache(_base_packages) if args.require_sdk_for_added else None
+    base_packages = cache(_base_packages) if args.require_sdk_for_added or args.warn_sdk_for_added else None
     # Line-buffered so log lines interleave with the children's output in order.
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(line_buffering=True, errors="surrogateescape")
@@ -541,7 +578,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             skipped = validate_entry(entry, workroot, core_version=version,
                                      fail_on_default_rebuild=args.fail_on_default_rebuild,
-                                     base_packages=base_packages)
+                                     base_packages=base_packages,
+                                     warn_only_for_added=args.warn_sdk_for_added)
             if skipped:
                 print(f"::notice file={_escape_gha_property(entry)}::capability probe not required on this "
                       f"core: {_escape_gha_data(skipped)}")

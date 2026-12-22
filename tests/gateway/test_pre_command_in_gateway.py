@@ -423,7 +423,7 @@ def test_commands_refused_during_a_turn_fire_nothing(tmp_path):
         finally:
             wire.close()
     assert [r['output'] for r in replies] == [t('gateway.busy.slash_rejected', command='reasoning')] * 2
-    assert [r['output'] for r in variants] == [t('gateway.busy.reject_loop')]
+    assert [r['output'] for r in variants] == [t('gateway.busy.reject_loop_no_loop')]
     assert [(r['command'], r['args_raw']) for r in fired] == [('goal', 'status'), ('history', '')], fired
 
 

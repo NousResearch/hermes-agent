@@ -8,6 +8,7 @@ from cli import HermesCLI
 
 class DummyAgent:
     def __init__(self):
+        self._session_messages = []
         self.compression_enabled = True
         self._cached_system_prompt = "FULL CACHED SYSTEM PROMPT SHOULD NOT BE NESTED"
         self.session_id = "new-session"
@@ -136,8 +137,10 @@ def test_manual_compress_hands_exit_memory_the_compressed_history(monkeypatch):
         cli.agent._session_messages = live
         if fail:
             cli.agent._compress_context = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("refused"))
+        else:
+            cli.agent._compress_context = lambda *a, **k: ([{"role": "user", "content": "summary"}, image], "")
         cli.session_id, cli._pending_title = "old-session", None
-        cli._busy_command = lambda _message, **_kwargs: nullcontext()
+        monkeypatch.setattr(cli, "_busy_command", lambda _message, **_kwargs: nullcontext())
         cli._write_terminal_breadcrumb = lambda: None
 
         cli._manual_compress("/compress")
@@ -145,5 +148,5 @@ def test_manual_compress_hands_exit_memory_the_compressed_history(monkeypatch):
         if fail:
             assert cli.agent._session_messages is live and live[2] is image
         else:
-            assert cli.agent._session_messages is cli.conversation_history
-            assert cli.agent._session_messages == [{"role": "user", "content": "[CONTEXT SUMMARY]: compacted"}]
+            assert cli.conversation_history[-1]["content"] == image["content"]
+            assert [row["content"] for row in cli.agent._session_messages] == ["summary", "see\n[screenshot]"]

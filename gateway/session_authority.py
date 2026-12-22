@@ -225,6 +225,7 @@ class SessionAuthority:
         # that late publication is dropped. Emptied whenever no publication is in flight.
         self._raw_lock, self._raw_publishing, self._raw_taken = threading.Lock(), 0, set()
         self.pending_results = {}
+        self._worker_returned = {}  # session id -> generation whose worker returned (session_ingress)
         # Replies of recovered no-waiter turns, sent only once their terminal outcome commits.
         self.pending_deliveries = {}
         # Stops accepted for a running generation whose agent does not exist yet

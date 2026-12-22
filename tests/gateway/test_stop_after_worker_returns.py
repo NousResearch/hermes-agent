@@ -32,7 +32,7 @@ class _Agent:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("worker", ["returned", "cancelled"])
+@pytest.mark.parametrize("worker", ["returned", "cancelled", "timed_out"])
 async def test_stop_and_steer_after_the_agent_run_returned_reach_only_its_children(tmp_path, monkeypatch, worker):
     from gateway import session_ingress
     from gateway.session_busy_controls import correct
@@ -42,6 +42,7 @@ async def test_stop_and_steer_after_the_agent_run_returned_reach_only_its_childr
     child = _Agent()  # a background review the turn's agent registered: it can outlive the turn
     agent = _Agent([child])
     parked, release, answered = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    stuck_released = threading.Event()
     claim = {}
 
     async def run_agent(**kw):
@@ -50,13 +51,23 @@ async def test_stop_and_steer_after_the_agent_run_returned_reach_only_its_childr
         authority.adopt_agent(sid, claim["generation"], agent)  # as run_turn_runner does for its claim
         if worker == "cancelled":
             raise asyncio.CancelledError  # the await was cancelled: the worker may still be running
+        if worker == "timed_out":
+            # An inactivity timeout: _run_agent returns its synthetic result while the turn's worker
+            # thread is still stuck (hard-interrupted, but not yet out of its tool or agent build).
+            from gateway.session_runtime_workers import start_turn_worker
+            stuck = SimpleNamespace(worker_done=threading.Event())
+
+            def run_sync():
+                stuck_released.wait(10)
+                stuck.worker_done.set()
+            start_turn_worker(runner, stuck, [agent], run_sync)
         return _reply("the answer")
 
     async def park():
         parked.set()
         await asyncio.wait_for(release.wait(), 10)
 
-    if worker == "returned":
+    if worker != "cancelled":
         post_turn_hooks = runner._hmwa_post_turn_hooks
 
         async def parked_hooks(*args, **kwargs):  # a later step of the same turn
@@ -97,12 +108,14 @@ async def test_stop_and_steer_after_the_agent_run_returned_reach_only_its_childr
             release.set()
             await asyncio.wait_for(answered.wait(), 10)  # the turn still delivers its own answer
         else:
-            assert agent.interrupts == [None], "a cancelled agent run may still be running: the Stop must reach it"
+            assert agent.interrupts == [None], f"a {worker} agent run may still be running: the Stop must reach it"
             assert agent.steers == ["also this"]
+            stuck_released.set()
             release.set()
         drain = authority.sessions[ref.session_id].task
         await asyncio.wait([drain], timeout=10)  # the cancelled one unwinds as cancelled
         assert drain.done()
     finally:
+        stuck_released.set()
         release.set()
         db.close()

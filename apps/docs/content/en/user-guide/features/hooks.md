@@ -2023,6 +2023,8 @@ What else is held:
 
 Fires for each provider attempt immediately before sending it. This is observer-only. The legacy `user_message`, `conversation_history`, and `request_messages` fields are raw and intentionally unsanitized for compatibility; new consumers should prefer the sanitized `request` envelope.
 
+`request` is `{"method": "POST", "body": {...}}` with sensitive keys redacted and long strings clipped. A body over `HERMES_PLUGIN_PAYLOAD_MAX_CHARS` (default 50000) is replaced by `{"_truncated": true, "original_type": "dict", "preview": "<first N chars>"}`, plus `settings`: the body's non-prompt keys (`model`, `reasoning_effort`, `service_tier`, `temperature`, `extra_body`, …) with `messages` / `input` / `instructions` / `system` / `tools` left out. Read routing fields from `request.body`, falling back to `request.settings`, so a long context does not turn them into "unknown".
+
 #### `post_api_request`
 
 Fires after a provider response has been normalized successfully. This is observer-only. Prefer the sanitized `response`; `assistant_message` is the raw normalized message, and `usage` contains accounting data.

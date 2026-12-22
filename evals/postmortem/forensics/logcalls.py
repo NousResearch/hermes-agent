@@ -34,6 +34,7 @@ _LINE = re.compile(
 _WRITE = re.compile(r" write=(\d+)")
 _ID = re.compile(r" id=(\S+)")
 _UPSTREAM = re.compile(r" upstream=(.+?)(?: [a-z_]+=|$)")
+_EFFORT = re.compile(r" effort=(\S+)")
 
 
 def parse_logs(paths: list[str], sids: set) -> list[dict[str, Any]]:
@@ -50,8 +51,8 @@ def parse_logs(paths: list[str], sids: set) -> list[dict[str, Any]]:
                     rec = {"ts": m.group(1), "sid": m.group(2), "n": int(m.group(3)), "model": m.group(4),
                            "inp": int(m.group(5)), "out": int(m.group(6)), "lat": float(m.group(7)),
                            "hit": int(m.group(8))}
-                    # Newer lines (post 2026-09) also carry write= / id= / upstream=; optional.
-                    for key, pat in (("write", _WRITE), ("id", _ID), ("upstream", _UPSTREAM)):
+                    # Newer lines (post 2026-09) also carry write= / id= / upstream= / effort=; optional.
+                    for key, pat in (("write", _WRITE), ("id", _ID), ("upstream", _UPSTREAM), ("effort", _EFFORT)):
                         mm = pat.search(line)
                         if mm:
                             rec[key] = int(mm.group(1)) if key == "write" else mm.group(1)

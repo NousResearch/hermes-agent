@@ -121,11 +121,12 @@ def test_forensics_parser_reads_the_new_fields(tmp_path):
         "2026-09-06 19:32:08,549 INFO [s1] agent.conversation_loop: API call #3: model=anthropic/claude-fable-5.1 provider=nous "
         "in=62889 out=7 total=62896 latency=0.2s cache=34283/62889 (55%) write=28604 id=gen-1788636728-qMa1 upstream=Claude Platform on AWS\n"
         "2026-09-06 19:32:09,549 INFO [s1] agent.conversation_loop: API call #4: model=anthropic/claude-fable-5.1 provider=nous "
-        "in=91079 out=7 total=91086 latency=0.2s cache=62887/91079 (69%)\n", encoding="utf-8")
+        "in=91079 out=7 total=91086 latency=0.2s cache=62887/91079 (69%) effort=medium\n", encoding="utf-8")
     calls = parse_logs([str(log)], {"s1"})
     assert [c["n"] for c in calls] == [3, 4]
     assert calls[0]["write"] == 28604 and calls[0]["id"] == "gen-1788636728-qMa1" and calls[0]["upstream"] == "Claude Platform on AWS"
     assert "write" not in calls[1] and "id" not in calls[1]
+    assert calls[1]["effort"] == "medium" and "effort" not in calls[0]
 
 
 def test_long_decode_context_buckets_use_the_first_hop(tmp_path, monkeypatch, caplog):
@@ -195,7 +196,8 @@ def test_a_malformed_timing_record_never_breaks_usage_accounting(tmp_path, monke
         line = _line(a, caplog, SimpleNamespace(usage=_usage(0, 0, 100), id="r1", model="m"))
     finally:
         a.close()
-    assert line.endswith(" id=r1")
+    # effort= is part of the usage line (before the timing suffix), so it survives the dropped clock.
+    assert line.endswith(" id=r1 effort=-")
 
 
 def test_a_retired_attempt_returning_late_stamps_only_its_own_clock():

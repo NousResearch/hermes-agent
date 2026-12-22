@@ -397,6 +397,21 @@ def usage_cost_or_unknown(model: str, usage: Any, **route: Any) -> CostResult:
         return CostResult(amount_usd=None, status="unknown", source="none", label="n/a")
 
 
+def effort_wire_field(agent: Any) -> str:
+    """``effort=`` for the API-call log line: the reasoning level this request was sent at, the
+    same value ``session.info`` reports as ``reasoning_effort_wire`` (the session's effort clamped
+    to the route), ``-`` when the route sends none. Logged per call so a transcript's effort is
+    readable from agent.log without the live session; the config default is not that value."""
+    with suppress(Exception):
+        from agent.reasoning_effort import requested_effort, session_effort_wire
+
+        return session_effort_wire(
+            requested_effort(getattr(agent, "reasoning_config", None)),
+            agent.provider, agent.model, getattr(agent, "api_mode", None), agent.base_url,
+        ) or "-"
+    return "-"
+
+
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
@@ -556,11 +571,13 @@ def record_response_usage(
     _upstream = getattr(response, "provider", None)
     if isinstance(_upstream, str) and _upstream:
         _ident += f" upstream={_upstream}"
+    # ``effort=`` sits after the identity fields and before the timing hops: readers anchor on
+    # ``provider=<p> in=<n>``, ``latency=<t>s cache=`` and the timing field ending the line.
     logger.info(
-        "API call #%d: model=%s provider=%s in=%d out=%d total=%d latency=%.1fs%s%s%s",
+        "API call #%d: model=%s provider=%s in=%d out=%d total=%d latency=%.1fs%s%s effort=%s%s",
         agent.session_api_calls, agent.model, agent.provider or "unknown",
         prompt_tokens, completion_tokens, total_tokens,
-        api_duration, _cache_pct, _ident, api_timing_field(agent),
+        api_duration, _cache_pct, _ident, effort_wire_field(agent), api_timing_field(agent),
     )
     # nous.anthropic_wire=auto: the session's wire is decided once, from this first response.
     if agent.session_api_calls == 1 and (agent.provider or "") == "nous":

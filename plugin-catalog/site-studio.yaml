@@ -1,6 +1,6 @@
 name: site-studio
 repo: https://github.com/sneakyhipp0/hermes-site-studio
-sha: 39bf6a0cad1ce8e1eea301d2706a4d3e58a9e17d
+sha: 9ee388ada766f0c83958091ac143522178d6a868
 description: >-
   A Hermes Desktop page for building and running small-business websites: a live preview of a Next.js (or
   WordPress-over-SSH) site with a design agent beside it (Claude Code lead designer, Codex second opinion, optional
@@ -18,14 +18,14 @@ tier: community
 category: desktop
 title: Site Studio
 docs_url: https://github.com/sneakyhipp0/hermes-site-studio#readme
-version: "1.2.1"
+version: "1.2.2"
 requires_hermes: ">=1.0.3"
 platforms: [windows]
 screenshots:
-  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/39bf6a0cad1ce8e1eea301d2706a4d3e58a9e17d/docs/screenshots/site-editor.png
-  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/39bf6a0cad1ce8e1eea301d2706a4d3e58a9e17d/docs/screenshots/site-health.png
-  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/39bf6a0cad1ce8e1eea301d2706a4d3e58a9e17d/docs/screenshots/business-profile.png
-  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/39bf6a0cad1ce8e1eea301d2706a4d3e58a9e17d/docs/screenshots/next-card.png
+  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/9ee388ada766f0c83958091ac143522178d6a868/docs/screenshots/site-editor.png
+  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/9ee388ada766f0c83958091ac143522178d6a868/docs/screenshots/site-health.png
+  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/9ee388ada766f0c83958091ac143522178d6a868/docs/screenshots/business-profile.png
+  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/9ee388ada766f0c83958091ac143522178d6a868/docs/screenshots/next-card.png
 capabilities:
   provides_tools: []
   provides_hooks: []

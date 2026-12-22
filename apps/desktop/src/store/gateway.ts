@@ -29,12 +29,12 @@ import { publishActiveConnection, publishRider, republishPrimaryConnection } fro
 import {
   backgroundDialCoolingDown,
   connectionDialCoolingDown,
+  errorText,
   forgetStallParks,
-  isMissingConnectionError,
-  isMissingProfileError,
   isStalledDialError,
   noteSecondaryCloudOutcome,
   parkStalledSecondary,
+  permanentDialLoss,
   recordDialFailure,
   recordSecondaryDisconnect,
   resetDialBudget,
@@ -745,15 +745,12 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
       return
     }
 
-    // The registry no longer knows this connection (removed while we were
-    // backing off), or Electron's deletion guard reports the profile itself
-    // gone/mid-delete. Both are permanent for this scoped socket — retrying
-    // forever can never succeed and hammers the spawn guard every backoff
-    // tick (#88769). Fail-stop: dispose the entry and evict it instead of an
-    // infinite 15s-cap retry loop.
-    if ((entry.connectionId && isMissingConnectionError(error)) || isMissingProfileError(error)) {
+    // Fail-stop: a permanent loss (permanentDialLoss) evicts the entry instead of an infinite retry loop.
+    const lost = permanentDialLoss(entry, error)
+
+    if (lost) {
       entry.reconnecting = false
-      disposeSecondary(entry, `connection or profile gone: ${error instanceof Error ? error.message : String(error)}`)
+      disposeSecondary(entry, lost)
 
       if (g.secondaries.get(entry.scope) === entry) {
         g.secondaries.delete(entry.scope)
@@ -872,13 +869,7 @@ function createSecondary(profile: string, connectionId: null | string = null): S
 // Resolve and open `profile`'s socket WITHOUT changing the active gateway.
 // Shared global-remote profiles intentionally return the primary socket plus a
 // request-scope flag; dedicated local/remote profiles use their pooled socket.
-// `release(reason)`: the reason lands in the close line when releasing disposes the socket.
-type ProfileRoute = {
-  gateway: HermesGateway | null
-  key: string
-  release: (reason?: string) => void
-  scopeProfile: boolean
-}
+type ProfileRoute = { gateway: HermesGateway | null; key: string; release: (reason?: string) => void; scopeProfile: boolean }
 
 // The primary profile's route needs no lookup: answered without an await (see retainGatewayForSessionTurnNow).
 const primaryProfileRoute = (key: string): null | ProfileRoute =>
@@ -1862,7 +1853,7 @@ function probeSecondaryLiveness(entry: Secondary): void {
 
       entry.livenessProbeFailures = 0
       clearSecondaryLivenessReprobe(entry)
-      entry.gateway.close(`liveness probe failed: ${error instanceof Error ? error.message : String(error)}`)
+      entry.gateway.close(`liveness probe failed: ${errorText(error)}`)
     }
   )
 }

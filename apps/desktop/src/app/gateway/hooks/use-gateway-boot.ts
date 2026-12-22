@@ -1987,8 +1987,8 @@ export function useGatewayBoot({
         return
       }
 
-      closeSecondaryGateways('window teardown')
-      gateway.close('window teardown')
+      closeSecondaryGateways('boot effect cleanup (retry or unmount)')
+      gateway.close('boot effect cleanup (retry or unmount)')
       publish(null)
       callbacksRef.current.onGatewayReady(null)
       setPrimaryGateway(null)

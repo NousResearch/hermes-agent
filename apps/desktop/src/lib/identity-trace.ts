@@ -11,6 +11,8 @@
  * reach desktop.log, hence the explicit `logLine` IPC.
  */
 
+import { redactBrowserLogText } from '@/lib/browser-client-log-redaction'
+
 const lastTraced = new Map<string, string>()
 
 /** Which renderer wrote the line (`win=` is how Electron tags every non-main
@@ -28,4 +30,62 @@ export function traceIdentityChange(channel: string, key: string, value: string)
 
   lastTraced.set(id, value)
   window.hermesDesktop?.logLine?.(`[${channel} win=${windowTraceTag()}] ${key} ${value}`)
+}
+
+// One desktop.log line per socket field: no control character may forge a second line.
+const escapeControl = (text: string): string =>
+  // oxlint-disable-next-line no-control-regex -- matching control characters is the point
+  text.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+
+/** A registry id is opaque, but a legacy id can be the connection's URL (credentials and all):
+ *  such an id logs as its host plus a short hash, never userinfo, path or query. */
+export function safeConnectionId(id: null | string | undefined): string {
+  if (!id) {
+    return '-'
+  }
+
+  if (/^[\w.-]{1,64}$/.test(id)) {
+    return id
+  }
+
+  let hash = 0x811c9dc5
+
+  for (let index = 0; index < id.length; index++) {
+    hash = Math.imul(hash ^ id.charCodeAt(index), 0x01000193)
+  }
+
+  const digest = (hash >>> 0).toString(16).padStart(8, '0')
+  let host = ''
+
+  try {
+    host = new URL(id).hostname
+  } catch {
+    // Not a URL: the hash alone names it.
+  }
+
+  return escapeControl(host ? `${host}#${digest}` : `#${digest}`)
+}
+
+export interface GatewayCloseFields {
+  connectionId?: null | string
+  profile?: null | string
+  reason: string
+  role: string
+  sessions: readonly string[]
+}
+
+/** The `[gateway-close …]` desktop.log line for a socket this renderer closes itself. */
+export function gatewayCloseLine({ connectionId, profile, reason, role, sessions }: GatewayCloseFields): string {
+  const shown = sessions.slice(0, 5).map(escapeControl).join(',')
+  const more = sessions.length > 5 ? `,+${sessions.length - 5}` : ''
+
+  const fields = [
+    `role=${escapeControl(role)}`,
+    `conn=${safeConnectionId(connectionId)}`,
+    `profile=${escapeControl(profile || '-')}`,
+    `sessions=${shown || '-'}${more}`,
+    `reason=${escapeControl(JSON.stringify(redactBrowserLogText(reason)))}`
+  ]
+
+  return `[gateway-close win=${escapeControl(windowTraceTag())}] ${fields.join(' ')}`
 }

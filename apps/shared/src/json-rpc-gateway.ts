@@ -617,7 +617,11 @@ export class JsonRpcGatewayClient {
       return
     }
 
-    this.onClientClose(reason)
+    // A socket the peer already refused or closed (a 403 handshake fires `error` with the socket
+    // CLOSED) is only dropped here: this client did not close it.
+    if (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN) {
+      this.onClientClose(reason)
+    }
 
     // Drop the generation BEFORE closing: a synchronous `close` event from
     // the socket must hit the identity guard and not run the default

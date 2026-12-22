@@ -25,6 +25,7 @@ _SETTLE_NS = 2_000_000_000
 # Full re-read this often, for filesystems that do not maintain directory timestamps.
 _FULL_READ_EVERY_S = 300.0
 _MAX_ROOTS = 8
+_MAX_PATHS = 20_000  # remembered per root; folders past it are simply listed every time
 _roots: dict[tuple, tuple[float, dict[str, _Listing]]] = {}
 _roots_lock = threading.Lock()
 
@@ -72,7 +73,7 @@ def count_candidates(root: str, excludes: tuple[str, ...], limit: int) -> int:
         first_read, known = now, {}
     settled_before = time.time_ns() - _SETTLE_NS
     listings: dict[str, _Listing] = {}
-    count, pending = 0, [root]
+    count, paths, pending = 0, 0, [root]
     while pending and count <= limit:
         path = pending.pop()
         try:
@@ -84,10 +85,13 @@ def count_candidates(root: str, excludes: tuple[str, ...], limit: int) -> int:
                 listing = _read(path, stamp, excludes, limit - count)
         except OSError:
             continue  # an unreadable directory does not hide its siblings
-        if max(st.st_mtime_ns, st.st_ctime_ns) < settled_before:
+        subdirs = listing.subdirs or ()
+        size = 1 + len(subdirs)
+        if max(st.st_mtime_ns, st.st_ctime_ns) < settled_before and paths + size <= _MAX_PATHS:
             listings[path] = listing
+            paths += size
         count += listing.files
-        pending.extend(listing.subdirs or ())
+        pending.extend(subdirs)
     with _roots_lock:
         _roots.pop(key, None)
         _roots[key] = (first_read, listings)

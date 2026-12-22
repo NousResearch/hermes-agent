@@ -87,6 +87,16 @@ def test_release_runtime_claim_refunds_only_this_owners_attempting_row(backend, 
     assert coord.release_runtime_obligation_claim(obligation_id="o-run", owner=ME) is False
 
 
+def test_abandoned_send_is_never_replayed(backend, scope_a, clock):
+    coord = backend.open(scope_a).coordination
+    record(coord, "unconfirmed")
+    coord.mark_obligation_attempting(obligation_id="unconfirmed")
+    coord.mark_obligation_abandoned(obligation_id="unconfirmed", error="unconfirmed")
+    assert coord.list_runtime_retry_candidates("telegram", owner=OLD) == ()
+    assert coord.list_pending_obligation_sessions() == frozenset()
+    assert coord.sweep_recoverable_obligations(owner=ME, dead_owners=DEAD) == ()
+
+
 def test_recoverable_sweep_claims_dead_owners_rows(backend, scope_a, clock):
     # CONTRACT: ``sweep_recoverable_obligations`` with the probe as data: a live owner's row is skipped; a never-claimed pending row is claimed plainly; others carry the marker; the claim moves to attempting, +1 attempt, stamped to the sweeper.
     coord = backend.open(scope_a).coordination

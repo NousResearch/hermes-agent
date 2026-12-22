@@ -1561,6 +1561,7 @@ class SendResult:
     link_fallback: bool = False  # a media URL went out as text in place of a refused upload: not delivered media
     # SEND_ERROR_KINDS member (failures only) via :func:`classify_send_error`: branch on it, not on ``error`` text.
     error_kind: Optional[str] = None
+    suppress_redelivery: bool = False  # unconfirmed, but replay could duplicate a non-idempotent post
 
 
 # Longest server ``retry_after`` ``_send_with_retry`` will sleep inline. Longer penalties return the
@@ -4067,16 +4068,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def send_final_ledgered(
         self, event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any], *,
         reply_to: Optional[str], is_ephemeral_response: bool = False,
+        attachments: Optional[_ExtractedResponse] = None,
     ) -> "tuple[SendResult, BasePlatformAdapter]":
-        """The delivery-ledger bracket every final text goes through, on the CURRENT transport
-        (a reconnect may have replaced this adapter): record the obligation before the send,
-        send with retry, finalize from the result — so a refused final (flood control, a dead
-        transport) leaves a ledger row the boot sweep / runtime redelivery can act on. ``event``
-        supplies the source and the ledger identity (``ledger_message_id`` or ``message_id``).
-        Returns the result with the adapter that sent it: that adapter owns ``result.message_id``
-        (an ephemeral delete must go to the same transport)."""
+        """Record the event's obligation, send on the current transport (possibly replaced
+        on reconnect) and finalize the ledger. Return that adapter with the result: it owns
+        the message ID for ephemeral deletion."""
         return await send_ledgered_final(self, event, session_key, text_content, metadata,
-                                         reply_to=reply_to, is_ephemeral_response=is_ephemeral_response)
+                                         reply_to=reply_to, is_ephemeral_response=is_ephemeral_response,
+                                         attachments=attachments)
 
     async def ledger_attempted_final(self, event: MessageEvent, session_key: str, response: str, *,
                                      error: str) -> bool:
@@ -4096,10 +4095,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     async def _send_final_text(
         self, event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any],
-        is_ephemeral_response: bool, ephemeral_ttl: int, record_delivery: Callable) -> None:
+        is_ephemeral_response: bool, ephemeral_ttl: int, record_delivery: Callable, *,
+        attachments: Optional[_ExtractedResponse] = None) -> None:
         """Normal-lane final: the ledger bracket plus the message-id owner's ephemeral delete."""
         result, delivery_adapter = await self.send_final_ledgered(
-            event, session_key, text_content, metadata,
+            event, session_key, text_content, metadata, attachments=attachments,
             reply_to=_reply_anchor_for_event(event), is_ephemeral_response=is_ephemeral_response)
         record_delivery(result)
         if ephemeral_ttl and ephemeral_ttl > 0 and result.success and result.message_id:
@@ -4309,7 +4309,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 if text_content and not _tts_caption_delivered and not voice_only:
                     await self._send_final_text(
                         event, session_key, text_content, _final_thread_metadata,
-                        is_ephemeral_response, _ephemeral_ttl, _record_delivery)
+                        is_ephemeral_response, _ephemeral_ttl, _record_delivery, attachments=extracted)
                 await self._deliver_attachments(
                     event, extracted, _final_thread_metadata,
                     anything_sent=delivery_attempted or _tts_caption_delivered or voice_only,

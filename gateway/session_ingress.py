@@ -666,7 +666,7 @@ async def deliver_response(adapter, event, session_key, response):
         metadata = _mark_notify_metadata(_thread_metadata_for_event(event))
         if extracted.text_content and not voice_only:
             await adapter._send_final_text(event, session_key, extracted.text_content,
-                                           metadata, ttl > 0, ttl, results.append)
+                                           metadata, ttl > 0, ttl, results.append, attachments=extracted)
         await adapter._deliver_attachments(event, extracted, metadata, anything_sent=bool(results) or voice_only,
                                            record_delivery=results.append)
     if voice_only and not results:

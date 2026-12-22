@@ -74,6 +74,8 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
     from .adapter_vault_code import SlackVaultCodeMixin
     from .adapter_image_batch import collect_image_uploads
+    from .posting.final import upload_final
+    from .posting.options import response_payload as _slack_response_payload, unfurl_kwargs as _slack_unfurl_kwargs
     from .file_urls import is_slack_file_url, is_slack_signin_redirect
     from .adapter_authorship import (
         USER_MENTION_RE, attachment_label, inert_special_labels, not_senders_file, splice_mentions, unfurl_part)
@@ -96,6 +98,8 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
     from adapter_vault_code import SlackVaultCodeMixin  # type: ignore
     from adapter_image_batch import collect_image_uploads  # type: ignore
+    from posting.final import upload_final
+    from posting.options import response_payload as _slack_response_payload, unfurl_kwargs as _slack_unfurl_kwargs
     from file_urls import is_slack_file_url, is_slack_signin_redirect  # type: ignore
 
 
@@ -105,7 +109,6 @@ logger = logging.getLogger(__name__)
 from hermes_cli.version_info import hermes_user_agent
 
 _SLACK_ERROR_BODY_LIMIT_BYTES = 8 * 1024
-_BOOL_WORDS = frozenset({"1", "0", "true", "false", "yes", "no", "on", "off"})
 
 # Model picker Block Kit action IDs. The picker is a two-step drill-down:
 # provider static_select → model static_select, plus Back/Cancel buttons.
@@ -128,21 +131,6 @@ _MODEL_PICKER_ACTION_IDS = (
     _MODEL_PICKER_BACK_ACTION,
     _MODEL_PICKER_CANCEL_ACTION,
 )
-
-
-def _slack_unfurl_kwargs(extra: Optional[dict[str, Any]]) -> dict[str, bool]:
-    """Explicitly configured link-preview controls (omitted key = Slack default). String bools are
-    coerced (config tooling persists YAML bools as strings); junk is dropped, NOT coerced to False,
-    so bad config keeps Slack's default rather than suppressing previews."""
-    settings = extra or {}
-    kwargs: dict[str, bool] = {}
-    for key in ("unfurl_links", "unfurl_media"):
-        val = settings.get(key)
-        if isinstance(val, bool):
-            kwargs[key] = val
-        elif isinstance(val, str) and val.strip().lower() in _BOOL_WORDS:
-            kwargs[key] = val.strip().lower() in {"1", "true", "yes", "on"}
-    return kwargs
 
 
 async def _read_error_text_limited(
@@ -190,16 +178,6 @@ async def _read_slack_download_body(response: Any, html_label: str, max_bytes: O
         return await read_httpx_body_with_limit(response, media_type="attachment", max_bytes=limit)
     except ValueError as exc:
         raise _SlackFileTooLarge(exc, limit) from exc
-
-
-def _slack_response_payload(response: Any) -> dict[str, Any]:
-    """Return a Slack Web API response as a plain dict (``{}`` for unknown shapes).
-    ``SlackResponse`` is mapping-like but not a ``dict``, so an ``isinstance(resp, dict)`` gate is
-    always False at runtime and silently degrades results; normalize here instead."""
-    if isinstance(response, dict):
-        return response
-    data = getattr(response, "data", None)
-    return data if isinstance(data, dict) else {}
 
 
 _SLACK_SPECIAL_MENTION_RE = re.compile(r"<!(?:everyone|channel|here)(?:\|[^>\n]*)?>", re.IGNORECASE)
@@ -2911,6 +2889,23 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             if metadata.get("thread_ts"):
                 return metadata["thread_ts"]
         return reply_to
+
+    async def send_final_with_files(self, chat_id: str, content: str, paths: list[str],
+                                    reply_to: Optional[str], metadata: dict[str, Any]) -> Optional[SendResult]:
+        """One captioned upload or None to retain normal text and attachment delivery."""
+        thread_ts = self._resolve_thread_ts(reply_to, metadata)
+        if (len(paths) > 10 or _slack_unfurl_kwargs(self.config.extra)
+                or (thread_ts and self.config.extra.get("reply_broadcast"))
+                or self._outbound_blocked(chat_id, "final upload in")):
+            return None
+        chat_id = await self._dm_target(chat_id, metadata)
+        if (slash_reply_owner(chat_id, self._metadata_team_id(metadata))
+                or self._stream_key(chat_id, metadata) in self._active_streams):
+            return None
+        result = await upload_final(self, chat_id, content, paths, thread_ts, metadata)
+        if result is not None and thread_ts:
+            await self._clear_thread_status_quietly(chat_id, metadata)
+        return result
 
     async def _upload_with_retry(
         self, chat_id: str, file_path: Optional[str], filename: str, caption: Optional[str],

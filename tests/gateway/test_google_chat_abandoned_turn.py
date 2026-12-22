@@ -157,7 +157,8 @@ async def test_late_card_of_an_abandoned_thread_is_retired_without_touching_the_
 
 
 @pytest.mark.asyncio
-async def test_abandoned_turns_typing_tick_creates_no_further_card(tmp_path):
+@pytest.mark.parametrize("during_reservation", [False, True])
+async def test_abandoned_turns_typing_tick_creates_no_further_card(tmp_path, during_reservation):
     """The refresh task outlives abandonment while finish() awaits marker cleanup: its ticks bail."""
     adapter = _adapter(tmp_path)
     adapter.config.typing_indicator = True
@@ -174,11 +175,20 @@ async def test_abandoned_turns_typing_tick_creates_no_further_card(tmp_path):
     meta = {"thread_id": T1}
     task = adapter._start_typing_refresh(t1, asyncio.Event(), meta)
     assert task is not None
-    adapter.on_processing_abandoned(t1)
+    resolve = adapter._resolve_thread_id
+    if during_reservation:
+        def close_during_resolution(**kwargs):
+            adapter.on_processing_abandoned(t1)
+            return resolve(**kwargs)
+        adapter._resolve_thread_id = close_during_resolution
+    else:
+        adapter.on_processing_abandoned(t1)
     tick.set()
     await task
     await _settle()
+    adapter._resolve_thread_id = resolve
     adapter._create_message.assert_not_awaited()
+    assert not adapter._typing_card_inflight
     assert adapter._typing_messages == {}
     # Outside the abandoned turn's refresh task send_typing still creates the card.
     await adapter.send_typing(CHAT, metadata=meta)

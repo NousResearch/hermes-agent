@@ -48,28 +48,3 @@ def test_readiness_gate_opens_while_sdk_warmup_is_pending(monkeypatch):
     finally:
         release.set()
     assert order == ["required", "sdk"]
-
-
-def test_objects_the_warmup_allocates_are_out_of_the_collectors_reach(monkeypatch):
-    """The boot heap is frozen while the warm-up still imports; what it adds must end up frozen too, or the first
-    automatic full collection walks it with the GIL held in the middle of a turn."""
-    import gc
-
-    from hermes_cli import mem_trim
-
-    kept: list[list] = []
-    monkeypatch.setattr(gateway_run, "_warm_turn_machinery_sync", lambda: 1)
-    monkeypatch.setattr(process_bootstrap, "warm_openai_sdk", lambda: kept.append(["from the warm-up"]))
-    monkeypatch.setattr(mem_trim, "_config_settings", lambda: (True, 60.0, 1, 0.0))
-
-    async def drive() -> None:
-        runner = _Runner()
-        runner._start_startup_warmup()
-        await asyncio.wait_for(runner._await_startup_warmup(), timeout=10)
-        await asyncio.wait_for(runner._sdk_warmup_task, timeout=30)
-
-    try:
-        asyncio.run(drive())
-        assert kept and not any(obj is kept[0] for obj in gc.get_objects())
-    finally:
-        gc.unfreeze()

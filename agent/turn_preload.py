@@ -67,8 +67,8 @@ FIRST_TURN_MODULES = (
 def preload_first_turn_modules() -> None:
     """Import what a first turn imports, and nothing else: no agent, session, credential or config is touched.
 
-    The gateway calls this before its inbound gate opens rather than after: no turn can then be importing the same
-    modules on another thread, so an import cycle cannot hand either side a half-initialized module."""
+    Turns may run at the same time: the gateway's inbound gate holds back platform messages, not API-server
+    requests. Each import takes that module's import lock, as two concurrent first turns already do."""
     for name in FIRST_TURN_MODULES:
         try:
             importlib.import_module(name)
@@ -92,16 +92,22 @@ def preload_turn_completion_modules() -> None:
             )
 
 
+def warm_shared_transport(base_url: str) -> None:
+    """Build the process-shared HTTP transport a turn on *base_url* mounts, which loads its CA bundle (~20 ms).
+    Opens no connection. ``verify`` is resolved as the turn resolves it (the provider's TLS settings, then
+    ``SSL_CERT_FILE``): the transport is keyed by it, so any other value would warm one no turn uses."""
+    from agent.model_metadata_http import resolve_verify
+    from agent.process_bootstrap import build_keepalive_http_client
+    build_keepalive_http_client(base_url, verify=resolve_verify(base_url))
+
+
 def finish_boot_warmup() -> None:
-    """Off-gate tail of the gateway warm-up. The boot heap was frozen while the warm-up was still importing, so
-    freeze again: otherwise the first automatic full collection walks all of that with the GIL held, in the middle
-    of whichever turn triggers it."""
+    """Off-gate tail of the gateway warm-up: turns may already be running. The caller binds the launch profile,
+    whose config and skills the auto-load lookup reads."""
     from agent.process_bootstrap import warm_openai_sdk
     from agent.skill_commands import warm_auto_load_lookup
-    from hermes_cli.mem_trim import freeze_boot_heap
     warm_openai_sdk()
     try:
         warm_auto_load_lookup()
     except Exception:  # health: allow BLE001 -- best effort: the first chat parses what is missing
         logger.debug("Auto-load skill lookup warm-up failed", exc_info=True)
-    freeze_boot_heap(reason="turn machinery warm")

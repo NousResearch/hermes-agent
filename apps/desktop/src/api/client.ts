@@ -19,7 +19,8 @@ import { atom, map, type MapStore } from 'nanostores'
 
 import type { HermesApiRequest, HermesConnection } from '@/global'
 import { desktopClientIdentity, desktopClientIdentitySync } from '@/lib/client-identity'
-import { windowTraceTag } from '@/lib/identity-trace'
+import { gatewayCloseLine } from '@/lib/identity-trace'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { deviceDeclaration, registerDeviceDeclarer } from '@/store/user-device'
 
@@ -341,22 +342,20 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
   private closingSessions: null | string[] = null
 
-  /** One desktop.log line per socket this renderer closes itself: the server only logs a bare 1005. */
+  /** One desktop.log line per socket this renderer closes itself: the server only logs a bare 1005.
+   *  A browser-hosted Desktop (Webapp) keeps no desktop.log. */
   protected override onClientClose(reason: string): void {
+    if (isBrowserHostedDesktop()) {
+      return
+    }
+
     const target = this.dialTarget()
     const saved = target?.connectionId && target.connectionId !== 'local'
     const role = this.role === 'secondary' && saved ? 'saved-connection' : this.role
     const sessions = this.closingSessions ?? [...this.attached]
+    const line = gatewayCloseLine({ connectionId: target?.connectionId, profile: target?.profile, reason, role, sessions })
 
-    const fields = [
-      `role=${role}`,
-      `conn=${target?.connectionId || '-'}`,
-      `profile=${target?.profile || '-'}`,
-      `sessions=${sessions.slice(0, 5).join(',') || '-'}${sessions.length > 5 ? `,+${sessions.length - 5}` : ''}`,
-      `reason=${JSON.stringify(reason)}`
-    ]
-
-    window.hermesDesktop?.logLine?.(`[gateway-close win=${windowTraceTag()}] ${fields.join(' ')}`)
+    window.hermesDesktop?.logLine?.(line)
   }
 
   // An epoch's owner qualifies the shared client's retained replay cursor, not this socket's

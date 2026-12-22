@@ -169,6 +169,10 @@ export default defineConfig(({ command }) => ({
     chunkSizeWarningLimit: 25000,
     rolldownOptions: {
       output: {
+        // Preserve React component function names only in perf-probe builds so
+        // bippy's getDisplayName() attributes real names (ChatBar, PortalComposer,
+        // sidebar rows) in --spawn --prod runs without bloating shipped bundles.
+        keepNames: process.env.VITE_PERF_PROBE === '1',
         advancedChunks: {
           groups: [
             // Shared foundations FIRST (first match wins): an unmatched

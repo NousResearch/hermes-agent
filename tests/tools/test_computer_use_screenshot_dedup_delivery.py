@@ -4,16 +4,24 @@ import base64
 import contextlib
 import json
 import struct
+import threading
 import zlib
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
 import tools.computer_use.tool as cu_tool
 from bots.desktop import lease, runtime
 from tests.bot_desktop_lease import reset_lease
+from tests.agent import test_run_agent as _base
+from tests.agent.test_run_agent import _mock_assistant_msg, _mock_tool_call
 from tests.computer_use_fakes import NoopBackend
+from tests.waiting import wait_until
 from tools.computer_use.backend import CaptureResult
+from tools.context import set_interrupt
+
+agent = _base.agent
+_mock_plugin_discovery = _base._mock_plugin_discovery
 
 
 def _png_b64(seed: int = 1) -> str:
@@ -221,3 +229,58 @@ def test_stripping_a_user_image_keeps_the_delivered_capture(capture, strip):
         {"type": "text", "text": "look"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]}])
 
     assert json.loads(capture())["screen_unchanged"] is True
+
+
+def _run_capture_call(agent, capture, path):
+    messages = []
+    call = _mock_assistant_msg(content="", tool_calls=[_mock_tool_call(name="computer_use", arguments="{}", call_id="c1")])
+    with patch("tools.calls.handle_function_call", side_effect=lambda *a, **kw: capture()):
+        getattr(agent, f"_execute_tool_calls_{path}")(call, messages, "task-1")
+    (row,) = [m for m in messages if m.get("role") == "tool"]
+    return str(row["content"])
+
+
+@pytest.mark.parametrize("path", ["sequential", "concurrent"])
+@pytest.mark.parametrize("cause", ["stop", "timeout"])
+def test_abandoned_capture_is_not_counted_as_delivered(agent, capture, monkeypatch, path, cause):
+    describing, release, recorded = threading.Event(), threading.Event(), threading.Event()
+    described = json.dumps({"vision_analysis": "A blank editor window."})
+
+    def slow_description(*args, **kwargs):
+        describing.set()
+        release.wait(30)
+        return described
+
+    def stop_once_describing():
+        assert describing.wait(10)
+        agent.interrupt()
+
+    record = cu_tool._screenshot_dedup_record
+    monkeypatch.setattr(cu_tool, "_screenshot_dedup_record", lambda *a: (record(*a), recorded.set()))
+    monkeypatch.setattr(cu_tool, "_should_route_through_aux_vision", lambda: True)
+    monkeypatch.setattr(cu_tool, "_route_capture_through_aux_vision", slow_description)
+    if cause == "timeout":
+        monkeypatch.setattr("agent.tool_dispatch_helpers._extend_tool_timeout", lambda name, default: default)
+        monkeypatch.setattr("agent.tool_executor._resolve_sequential_tool_timeout", lambda: 2.0)
+        monkeypatch.setattr("agent.tool_executor._resolve_concurrent_tool_timeout", lambda: 2.0)
+    stopper = threading.Thread(target=stop_once_describing, daemon=True)
+    try:
+        if cause == "stop":
+            stopper.start()
+        reported = _run_capture_call(agent, capture, path)
+        assert "vision_analysis" not in reported
+        agent.clear_interrupt()  # the next turn starts while the worker is still waiting on the description
+        release.set()
+        assert recorded.wait(10)
+        wait_until(lambda: not agent._tool_worker_threads, timeout=10)
+    finally:
+        release.set()
+        set_interrupt(False)
+
+    assert capture() == described
+
+
+@pytest.mark.parametrize("path", ["sequential", "concurrent"])
+def test_completed_capture_call_still_dedups(agent, capture, path):
+    assert "screen_unchanged" not in _run_capture_call(agent, capture, path)
+    assert "screen_unchanged" in _run_capture_call(agent, capture, path)

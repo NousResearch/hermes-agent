@@ -241,9 +241,10 @@ _escalation_warned: set = set()               # sids already warned that a bypas
 # message is rewritten, so prompt-cache prefixes stay intact. Staleness is bounded by a consecutive-omission streak
 # cap: full pixels are re-delivered before compaction (which keeps only the newest image-bearing tool results)
 # could evict the image the note refers to. State is per session; sessionless calls never dedup.
-# A frame counts as seen only after its image or analysis is delivered.
+# A frame counts as seen only after its image or analysis is delivered: a call the runner abandoned (Stop, timeout)
+# may still finish and record its frame, so each record carries that call's abandoned event and is void once it is set.
 _screenshot_dedup_lock = threading.Lock()
-_last_screenshot_state: dict[str, dict[str, Any]] = {}  # session_id -> {"digest", "target": (app, window), "streak"}
+_last_screenshot_state: dict[str, dict[str, Any]] = {}  # session_id -> {"digest", "target": (app, window), "streak", "abandoned"}
 _SCREENSHOT_DEDUP_MAX_STREAK = 2
 
 def _screenshot_dedup_check(session_id: str, digest: str, target: tuple[str, str]) -> bool:
@@ -252,7 +253,8 @@ def _screenshot_dedup_check(session_id: str, digest: str, target: tuple[str, str
     new target, streak exhausted, first capture) drops the stored state until delivery is confirmed."""
     with _screenshot_dedup_lock:
         state = _last_screenshot_state.get(session_id)
-        if (state is not None and state.get("digest") == digest and state.get("target") == target
+        if (state is not None and not ((gone := state.get("abandoned")) and gone.is_set())
+                and state.get("digest") == digest and state.get("target") == target
                 and int(state.get("streak", 0)) < _SCREENSHOT_DEDUP_MAX_STREAK):
             state["streak"] = int(state.get("streak", 0)) + 1
             return True
@@ -260,8 +262,11 @@ def _screenshot_dedup_check(session_id: str, digest: str, target: tuple[str, str
         return False
 
 def _screenshot_dedup_record(session_id: str, digest: str, target: tuple[str, str]) -> None:
+    from tools.context import call_abandoned  # health: allow PLC0415 -- as in _route_capture_through_aux_vision
+    gone = call_abandoned.get()
     with _screenshot_dedup_lock:
-        _last_screenshot_state[session_id] = {"digest": digest, "target": target, "streak": 0}
+        if gone is None or not gone.is_set():  # a late worker must not replace the record of a newer, delivered capture
+            _last_screenshot_state[session_id] = {"digest": digest, "target": target, "streak": 0, "abandoned": gone}
 
 def _reset_screenshot_dedup(session_id: Optional[str] = None) -> None:
     """Forget dedup state (all sessions, or one scoped key)."""

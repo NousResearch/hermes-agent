@@ -247,17 +247,22 @@ def test_a_replaced_manifest_retries_at_once_after_a_disjoint_live_list_but_not_
     """A live list missing every selected row only delays retries of that selection."""
     from hermes_cli import model_catalog, models
 
+    def select(mid: str) -> None:
+        rows = {"models": [{"id": mid}]}
+        model_catalog._write_disk_cache({"version": 1, "providers": {"nous": rows, "openrouter": rows}})
+
     assert model_catalog.get_curated_nous_models() == ["vendor/a"]
+    assert models.model_ids() == ["vendor/a"]
     catalog.update(available="c", openrouter_down=outage)
+    select("vendor/b")
     assert [models.model_ids() for _ in range(3)] == [["vendor/a"]] * 3
-    assert catalog["openrouter_hits"] == 1
-    rows = {"models": [{"id": "vendor/c"}]}
-    model_catalog._write_disk_cache({"version": 1, "providers": {"nous": rows, "openrouter": rows}})
-    assert [models.model_ids() for _ in range(2)] == [["vendor/c"]] * 2
-    assert catalog["openrouter_hits"] == (1 if outage else 2)
+    assert catalog["openrouter_hits"] == 2
+    select("vendor/c")
+    assert [models.model_ids() for _ in range(2)] == [["vendor/a" if outage else "vendor/c"]] * 2
+    assert catalog["openrouter_hits"] == (2 if outage else 3)
     catalog["openrouter_down"] = False
     assert models.model_ids(force_refresh=True) == ["vendor/c"]
-    assert catalog["openrouter_hits"] == (2 if outage else 3)
+    assert catalog["openrouter_hits"] == (3 if outage else 4)
 
 
 def test_the_cli_preflight_shows_a_quick_answer_and_draws_within_its_wait_when_the_host_is_slow(catalog, clock):

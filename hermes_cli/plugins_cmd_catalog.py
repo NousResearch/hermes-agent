@@ -809,8 +809,9 @@ def repin_catalog_plugin(
     return RepinResult(entry.sha, True, installed_name, warnings)
 
 
-def cmd_update_catalog(name: str, target: Path, sidecar: dict, console, *, interactive: bool = True) -> bool:
-    """Re-pin a catalog install, printing progress; True when the pin moved. Refusals raise
+def cmd_update_catalog(name: str, target: Path, sidecar: dict, console, *, interactive: bool = True) -> Optional[Path]:
+    """Re-pin a catalog install, printing progress; the plugin's directory when the pin moved (a new
+    one when the new pin renamed the plugin: ``RepinResult.installed_name``), else None. Refusals raise
     :class:`RepinConsentRequired` / ``PluginOperationError`` with nothing changed (the caller reports them)."""
     from hermes_cli.plugins_cmd import (
         _ask_yes, _declared_capabilities_from_manifest, _is_tty, _read_manifest, _run_capability_consent)
@@ -835,10 +836,10 @@ def cmd_update_catalog(name: str, target: Path, sidecar: dict, console, *, inter
         # Apply yellow after highlighting so numbers keep their emphasis but not their color.
         line.stylize("yellow")
         console.print(line)
+    new_target = target.parent / result.installed_name
     if result.changed:
         # PM admitted Python dependencies before publishing the replacement. Host capabilities use
         # their separate grant store, so additions stay ungranted until the user consents here.
-        new_target = target.parent / result.installed_name
         declared = _declared_capabilities_from_manifest(_read_manifest(new_target), result.installed_name)
         if declared:
             from hermes_cli.plugin_capabilities import declared_set_changed, pending_capabilities
@@ -849,7 +850,7 @@ def cmd_update_catalog(name: str, target: Path, sidecar: dict, console, *, inter
                     console.print(
                         f"[yellow]Plugin {result.installed_name} has new capabilities; review them with "
                         f"`hermes plugins capabilities {result.installed_name}`.[/yellow]")
-    return result.changed
+    return new_target if result.changed else None
 
 
 

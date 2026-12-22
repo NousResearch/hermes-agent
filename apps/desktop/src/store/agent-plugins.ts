@@ -811,6 +811,7 @@ export async function updateAgentPlugin(
     const result = await request<
       RestartReply & {
         ok?: boolean
+        name?: string
         unchanged?: boolean
         consent_required?: boolean
         sha?: string
@@ -833,8 +834,10 @@ export async function updateAgentPlugin(
       throw new Error(failMessage)
     }
 
-    // Mark it before the refresh below, whose list prunes it again if the plugin is not on.
-    const restart = settleInstallRestart(result, name, !result.unchanged, scope, sent, request.ownerKey)
+    // Mark it before the refresh below, whose list prunes it again if the plugin is not on. Under the
+    // key the plugin has now: a catalog pin that renamed it answers with the new one.
+    const key = result.activation?.key || result.name || name
+    const restart = settleInstallRestart(result, key, !result.unchanged, scope, sent, request.ownerKey)
 
     if (generation === loadGeneration && $agentPluginsOwnerKey.get() === request.ownerKey) {
       await loadAgentPlugins(request, profile)

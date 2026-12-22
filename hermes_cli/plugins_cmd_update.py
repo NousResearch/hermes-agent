@@ -11,7 +11,7 @@ import json
 import shutil
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from hermes_cli.plugin_catalog import refresh_catalog_once
 
@@ -99,7 +99,7 @@ def _reclone_plugin_update(target: Path, source: str, previous_revision: object,
 
 
 def update_one(name: str, target: Path, console, *, interactive: bool = True, force: bool = False,
-               unattended: bool = False) -> bool:
+               unattended: bool = False) -> Optional[Path]:
     """:func:`_update_one_locked` under the plugin's one-updater lock (a terminal update, the gateway's
     auto-apply and a Desktop click never pull the same plugin at once; the loser changes nothing).
     *unattended* (the auto-apply tick) applies :func:`~hermes_cli.plugins_auto_update.unattended_gate`
@@ -111,8 +111,10 @@ def update_one(name: str, target: Path, console, *, interactive: bool = True, fo
 
 
 def _update_one_locked(name: str, target: Path, console, *, interactive: bool = True, force: bool = False,
-                       surface_gate=None) -> bool:
-    """Update one installed plugin, printing progress and consent prompts; True when it moved.
+                       surface_gate=None) -> Optional[Path]:
+    """Update one installed plugin, printing progress and consent prompts. When it moved: the directory
+    the plugin lives in now (``target``, or the new one a catalog pin that renamed it published), else
+    None. A caller reloads the plugin in that directory; ``target`` is only what it replaced.
 
     Every update is scanned. A caution verdict on a git update asks ``Update anyway? [y/N]`` when
     *interactive*; *force* (``--force``) accepts it without asking. A dangerous verdict always blocks.
@@ -159,10 +161,10 @@ def _update_one_locked(name: str, target: Path, console, *, interactive: bool = 
     out = output.strip()
     if "Already up to date" in out:
         console.print(f"[green]✓[/green] Plugin [bold]{name}[/bold] is already up to date.")
-        return False
+        return None
     console.print(f"[green]✓[/green] Plugin [bold]{name}[/bold] updated.")
     console.print(f"[dim]{out}[/dim]")
-    return True
+    return target
 
 
 @refresh_catalog_once()
@@ -174,10 +176,10 @@ def cmd_update(name: str, *, interactive: bool = True, force: bool = False) -> N
     console = _pc()._console()
     target = _pc()._require_installed_plugin(name, _pc()._plugins_dir(), console)
     try:
-        if update_one(name, target, console, interactive=interactive, force=force):
+        if (moved := update_one(name, target, console, interactive=interactive, force=force)) is not None:
             # Like install/enable: load it in the running gateway and say what is live (#153300).
             from hermes_cli.plugins_activation import report_activation
-            report_activation(console, target.name, plugin_dir=target)
+            report_activation(console, moved.name, plugin_dir=moved, replaced_dir=target)
     except RepinConsentRequired as exc:
         _pc()._fail(console, f"[yellow]Update of {name} not applied:[/yellow] {exc}")
     except _pc().PluginScanBlocked as exc:
@@ -394,7 +396,8 @@ def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bo
             warnings = list(result.warnings)
             new_target = target.parent / result.installed_name
             deps = _pc()._python_dependency_summary(new_target, warnings) if result.changed else []
-            activated = activate_plugin_now(result.installed_name, plugin_dir=new_target) if result.changed else {}
+            activated = activate_plugin_now(result.installed_name, plugin_dir=new_target,
+                                            replaced_dir=target) if result.changed else {}
             return {"ok": True, "name": result.installed_name, "sha": result.sha, "unchanged": not result.changed,
                     "python_dependencies": deps, "warnings": warnings, **activated}
         msg = _pull_plugin_update(

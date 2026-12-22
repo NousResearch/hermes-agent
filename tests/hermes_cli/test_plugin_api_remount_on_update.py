@@ -125,6 +125,26 @@ async def version():
     return {"version": linked_helper_probe.V, "file": str(Path(linked_helper_probe.__file__).resolve())}
 '''
 
+# A helper imported through a ``sys.path`` entry spelled from ``__file__`` as loaded, popped again.
+_POPPED_API = '''
+import sys
+from pathlib import Path
+from fastapi import APIRouter
+
+sys.path.insert(0, str(Path(__file__).parent))
+try:
+    import popped_helper_probe
+finally:
+    sys.path.pop(0)
+
+router = APIRouter()
+
+
+@router.get("/push/version")
+async def version():
+    return {"version": popped_helper_probe.V, "file": str(Path(popped_helper_probe.__file__).resolve())}
+'''
+
 _BROKEN = "\nraise RuntimeError('broken update')\n"
 
 
@@ -168,6 +188,19 @@ def _write_linked(home: Path, version: str) -> Path:
     if not (home / "lib-link").is_symlink():
         (home / "lib-link").symlink_to(plugin / "dashboard", target_is_directory=True)
     return plugin
+
+
+def _write_popped(home: Path, version: str) -> Path:
+    """The profile's ``plugins/`` a link to a directory elsewhere, its API importing a helper through a
+    popped ``sys.path`` entry: the helper is known only by the linked spelling it was imported by."""
+    plugins_dir = home / "plugins"
+    if not plugins_dir.is_symlink():
+        if plugins_dir.is_dir():
+            plugins_dir.rename(home / "external-plugins")
+        (home / "external-plugins").mkdir(exist_ok=True)
+        plugins_dir.symlink_to(home / "external-plugins", target_is_directory=True)
+    return _write_plugin(home, "connector", {"plugin_api.py": _POPPED_API,
+                                             "popped_helper_probe.py": f"V = '{version}'\n"})
 
 
 def _write_moving(home: Path, version: str, directory: str = "connector") -> None:
@@ -254,6 +287,8 @@ _CASES = {
     "package-style api": (_write_package, lambda home, _: _write_package(home, "v2")),
     "sibling module inside dashboard/": (_write_syspath, lambda home, _: _write_syspath(home, "v2")),
     "helper through a linked sys.path entry": (_write_linked, lambda home, _: _write_linked(home, "v222")),
+    "linked plugins root, helper through a popped sys.path entry": (
+        _write_popped, lambda home, _: _write_popped(home, "v222")),
     "plugin directory renamed": (_write_moving, _renamed_directory),
     "dir briefly missing, lower copy shows": (_write_connector, _move_aside),
     "identical sources over the lower copy": (None, lambda home, _: shutil.copytree(
@@ -337,7 +372,7 @@ def test_a_reload_serves_what_a_cold_start_serves(daemon, monkeypatch, tmp_path,
         stop()
         _shutdown_hosts()
         sys.path[:] = path
-        for name in [n for n in sys.modules if n.startswith(("inside_helper_probe", "linked_helper_probe"))]:
+        for name in [n for n in sys.modules if n.startswith(("inside_helper_probe", "linked_helper_probe", "popped_helper_probe"))]:
             sys.modules.pop(name, None)
 
 
@@ -462,6 +497,53 @@ _HINTS = {  # case: (plugin the CLI names, its first version, the change, what t
 }
 _RESTARTS = {"update adds a lifespan", "update includes a router with a lifespan"}
 
+# A router with a startup handler: only an app that starts after it was mounted runs it.
+_ON_STARTUP_API = '''
+from fastapi import APIRouter
+
+router = APIRouter(on_startup=[lambda: None])
+
+
+@router.get("/push/version")
+async def version():
+    return {"version": "v2"}
+'''
+
+
+def _renaming_catalog_update(home: Path, monkeypatch, isolation: str) -> dict:
+    """``hermes plugins update qa_link`` of a catalog install whose new pin renames the plugin to
+    ``qa_new`` (directory and ``plugin.yaml`` name; the dashboard URL stays ``qa_link``) and adds a
+    startup handler. Only the re-pin is played (by the rename); the command and the reload are real.
+    Returns what :func:`plugins_activation.activate_plugin_now` answered the command."""
+    from hermes_cli import plugins_cmd_catalog as catalog
+    from hermes_cli import plugins_cmd_update
+
+    def repin(target, _sidecar, **_kw):
+        target.rename(target.parent / "qa_new")
+        plugin = _write_plugin(home, "qa_new", {"plugin_api.py": _ON_STARTUP_API})
+        (plugin / "dashboard" / "manifest.json").write_text(json.dumps({"name": "qa_link", "api": "plugin_api.py"}))
+        consent_gate._plugins(home, enabled=["qa_new"], isolation=isolation)  # the rename carries the enable
+        return catalog.RepinResult("a" * 40, True, "qa_new", [])
+
+    results: list = []
+    real = plugins_activation.activate_plugin_now
+    monkeypatch.setattr(plugins_activation, "activate_plugin_now",
+                        lambda *a, **kw: results.append(real(*a, **kw)) or results[-1])
+    monkeypatch.setattr("hermes_cli.plugin_catalog.fetch_live_catalog", lambda *_a, **_kw: None)
+    monkeypatch.setattr(catalog, "catalog_install_record", lambda _target: {"source": "catalog"})
+    monkeypatch.setattr(catalog, "repin_catalog_plugin", repin)
+    plugins_cmd_update.cmd_update("qa_link", interactive=False)
+    assert len(results) == 1, results
+    return results[0]
+
+
+_HINTS["catalog update renames the plugin"] = (
+    "qa_link", lambda home, version: _write_plugin(home, "qa_link", {
+        "plugin_api.py": _PUSH_API.format(version=version, extra="")}),
+    _renaming_catalog_update, "dashboard API reloaded, but it runs startup code: restart Hermes to finish")
+_RESTARTS.add("catalog update renames the plugin")
+_COMMANDS = {"catalog update renames the plugin"}  # the change is the CLI command itself
+
 
 @pytest.mark.platforms("posix")  # the plugin host is a real child process
 @pytest.mark.parametrize("mode", ["in_process", "host launch", "host secondary"])
@@ -475,15 +557,19 @@ def test_the_cli_says_what_the_reload_did_to_the_dashboard_api(daemon, monkeypat
     if secondary:
         consent_gate._plugins(daemon.launch)
     before(home, "v1")
-    consent_gate._plugins(home, enabled=[name], isolation="host" if mode == "host launch" else "in_process")
+    isolation = "host" if mode == "host launch" else "in_process"
+    consent_gate._plugins(home, enabled=[name], isolation=isolation)
     headers = daemon.beta_ticket if secondary else lambda: daemon.owner
     runner = SimpleNamespace(adapters={}, _served_profile_homes={"beta": daemon.beta}, _primary_profile_name="default")
     stop = _gateway_verb(monkeypatch, runner)
     token = set_hermes_home_override(home if secondary else None)
     try:
         assert daemon.client.get(f"/api/plugins/{name}/push/version", headers=headers()).status_code == 200
-        change(home, home)  # these changes move nothing aside
-        result = plugins_activation.activate_plugin_now(name, in_process=False)
+        if case in _COMMANDS:
+            result = change(home, monkeypatch, isolation)
+        else:
+            change(home, home)  # these changes move nothing aside
+            result = plugins_activation.activate_plugin_now(name, in_process=False)
     finally:
         reset_hermes_home_override(token)
         stop()

@@ -78,7 +78,7 @@ def test_install_summary_shows_known_issues(monkeypatch):
     monkeypatch.setattr("hermes_cli.plugins_cmd._python_dependency_summary", lambda _t, w: None)
     monkeypatch.setattr("hermes_cli.plugins_cmd._set_plugin_enabled", lambda *a, **k: None)
     monkeypatch.setattr("hermes_cli.plugins_cmd._missing_env_specs", lambda _m: [])
-    monkeypatch.setattr("hermes_cli.plugins_activation.activate_plugin_now", lambda _n: {})
+    monkeypatch.setattr("hermes_cli.plugins_activation.activate_plugin_now", lambda _n, **_kw: {})
 
     result = dashboard_install_plugin("", force=False, enable=False, catalog_name="hindsight")
     assert result["ok"] is True  # informational — the install is not refused

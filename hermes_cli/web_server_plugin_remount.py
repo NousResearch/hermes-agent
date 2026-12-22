@@ -66,11 +66,6 @@ def plugin_dir_identity(plugin_dir: Any = None, *, name: str = "") -> Optional[s
     return os.path.realpath(str(plugin_dir))
 
 
-def _listed_dir(plugin: dict) -> Optional[str]:
-    """:func:`plugin_dir_identity` of a dashboard listing entry (its ``_dir`` is the plugin's ``dashboard/``)."""
-    return plugin_dir_identity(Path(str(plugin["_dir"])).parent) if plugin.get("_dir") else None
-
-
 def _module_sources(module: Any) -> list[str]:
     """Where ``module``'s code was read from: its spec's origin (else ``__file__``) and, for a package,
     each of its search locations. Read from the module's own namespace: attribute access would run a
@@ -100,9 +95,10 @@ def plugin_code_modules(plugin_dirs: Iterable[Any]) -> list[str]:
     (:func:`_module_sources`) is inside the real path of the plugin's directory (installed packages and
     hidden directories there excepted). Agent-side loaders' modules are theirs (``_AGENT_LOADED``).
 
-    Only a source spelled from such a directory, as given or real, or from an import path entry that
-    leads into one (a linked ``sys.path`` directory) is resolved: resolving every module's source costs
-    syscalls per module, on every reload."""
+    Both sides of that comparison are real paths. To keep it cheap, only a source whose path as loaded
+    starts with a spelling of such a directory is resolved: each directory as given (the caller passes
+    every spelling it was listed or mounted by) and real, and each import path entry leading into one (a
+    linked ``sys.path`` directory). Resolving every module's source costs syscalls per module."""
     given = [str(d) for d in plugin_dirs]
     bases = tuple({os.path.realpath(d) for d in given})
     if not bases:
@@ -194,15 +190,21 @@ def _touched(requested: set, mounted: dict, new: list, old: list) -> tuple[dict[
     plugin is listed under it (``new`` or ``old`` discovery) or its routes were mounted from one
     (``mounted``: name -> dashboard dir, of this app's routes or of what the plugin host was sent). What else was listed or mounted under a touched name (the same
     plugin before it moved, a lower-priority copy) is dropped with it: a URL serves one plugin at a time.
-    A name belongs to the plugin listed under it now, else to the one it was listed or mounted from."""
-    entries = [(p["name"], _listed_dir(p)) for p in (*new, *old) if p.get("name")]
-    entries += [(name, plugin_dir_identity(Path(str(source)).parent)) for name, source in mounted.items()]
-    names = {name for name, plugin_dir in entries if plugin_dir in requested}
+    A name belongs to the plugin listed under it now, else to the one it was listed or mounted from.
+
+    The directories to drop carry each one's identity and every spelling it was listed or mounted by:
+    its code was imported by those spellings (:func:`plugin_code_modules` matches them first)."""
+    spelled = [(p["name"], Path(str(p["_dir"])).parent) for p in (*new, *old) if p.get("name") and p.get("_dir")]
+    spelled += [(name, Path(str(source)).parent) for name, source in mounted.items()]
+    entries = [(name, plugin_dir_identity(raw), str(raw)) for name, raw in spelled]
+    names = {name for name, plugin_dir, _raw in entries if plugin_dir in requested}
     owners: dict[str, str] = {}
-    for name, plugin_dir in entries:
+    for name, plugin_dir, _raw in entries:
         if name in names and plugin_dir:
             owners.setdefault(name, plugin_dir)
-    return owners, set(requested) | {plugin_dir for name, plugin_dir in entries if name in names and plugin_dir}
+    dropped = {spelling for name, plugin_dir, raw in entries if name in names and plugin_dir
+               for spelling in (plugin_dir, raw)}
+    return owners, set(requested) | dropped
 
 
 def _outcomes(owners: dict, before: set, served: set, errors: dict, startup: set) -> dict[str, dict[str, str]]:

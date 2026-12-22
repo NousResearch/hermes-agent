@@ -117,7 +117,7 @@ def test_cli_update_all_skips_a_catalog_install_held_with_ref(tmp_path, monkeypa
     _held_install_metadata(home)
     monkeypatch.setattr(plugins_updates, "run_checks", lambda _dir: [_Row("held", "catalog"), _Row("behind", "catalog")])
     moved = []
-    monkeypatch.setattr(plugins_cmd_update, "update_one", lambda name, *_a, **_k: moved.append(name) or True)
+    monkeypatch.setattr(plugins_cmd_update, "update_one", lambda name, target, *_a, **_k: moved.append(name) or target)
     monkeypatch.setattr(plugins_cmd, "_is_tty", lambda: False)
     cmd_update_all(yes=True)
     assert moved == ["behind"]

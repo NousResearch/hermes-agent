@@ -108,7 +108,7 @@ def test_cli_install_uses_main_disclosure_and_consent_record(source, monkeypatch
     monkeypatch.setattr(console, "input", lambda *a, **k: "y")
     monkeypatch.setattr(plugins_cmd, "_console", lambda: console)
     monkeypatch.setattr(plugins_cmd, "_is_tty", lambda: interactive)
-    monkeypatch.setattr("hermes_cli.plugins_activation.report_activation", lambda *a: None)
+    monkeypatch.setattr("hermes_cli.plugins_activation.report_activation", lambda *a, **_kw: None)
     plugins_cmd.cmd_install(repo.as_uri(), enable=True, yes_deps=True)
     text = output.getvalue()
     assert text.count("the following capabilities:") == 1
@@ -138,7 +138,7 @@ def test_cli_interactive_enter_keeps_default_no(source, monkeypatch):
     monkeypatch.setattr(console, "input", enter)
     monkeypatch.setattr(plugins_cmd, "_console", lambda: console)
     monkeypatch.setattr(plugins_cmd, "_is_tty", lambda: True)
-    monkeypatch.setattr("hermes_cli.plugins_activation.report_activation", lambda *a: None)
+    monkeypatch.setattr("hermes_cli.plugins_activation.report_activation", lambda *a, **_kw: None)
     plugins_cmd.cmd_install(repo.as_uri(), enable=True, yes_deps=True)
     assert any("Grant these capabilities? [y/N]" in prompt for prompt in prompts)
     assert not granted_capabilities("consent-demo")

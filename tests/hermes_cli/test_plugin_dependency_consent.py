@@ -31,7 +31,7 @@ def test_install_only_requests_relevant_python_consent(admission_env, monkeypatc
     monkeypatch.setattr(plugins_cmd.sys.stdin, 'isatty', lambda: False)
     from hermes_cli import plugins_activation
     activated = []
-    monkeypatch.setattr(plugins_activation, 'report_activation', lambda console, name: activated.append(name))
+    monkeypatch.setattr(plugins_activation, 'report_activation', lambda console, name, **_kw: activated.append(name))
     config_path = home / 'config.yaml'
     before = config_path.read_bytes()
     plugins_cmd.cmd_install(source.as_uri(), enable=True, allow_removed=True)

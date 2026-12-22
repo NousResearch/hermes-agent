@@ -516,38 +516,40 @@ describe('toggleAgentPlugin restart-required outcome (HADESK-215)', () => {
 })
 
 describe('updateAgentPlugin keeps the backend restart signal', () => {
-  it('marks the plugin pending restart when an applied update returns restart_required with dashboard_api_restart', async () => {
+  // A catalog pin that renamed the plugin (qa_link -> qa_new) answers with its new key; the list is enabled under it.
+  it('marks the plugin pending restart, under the key it has now, when an applied update returns restart_required with dashboard_api_restart', async () => {
     const request = Object.assign(
       vi.fn(async (_method: string, params?: Record<string, unknown>) =>
         params?.action === 'update'
           ? {
               ok: true,
               unchanged: false,
-              name: 'demo',
+              name: 'qa_new',
               gateway_reloaded: true,
               restart_required: true,
               activation: {
-                name: 'demo',
-                key: 'demo',
+                name: 'qa_new',
+                key: 'qa_new',
                 live_now: { dashboard_apis: [] },
-                dashboard_api_restart: ['demo']
+                dashboard_api_restart: ['qa_link']
               }
             }
-          : { plugins: [row({ key: 'demo', status: 'enabled' })] }
+          : { plugins: [row({ key: 'qa_new', status: 'enabled' })] }
       ),
       { ownerKey: 'local/workbot' }
     )
 
     await loadAgentPlugins(request as GatewayRequest, 'workbot')
 
-    expect(await updateAgentPlugin(request as GatewayRequest, 'demo', 'Failed', 'workbot')).toMatchObject({
+    expect(await updateAgentPlugin(request as GatewayRequest, 'qa_link', 'Failed', 'workbot')).toMatchObject({
       kind: 'applied',
       restartRequired: true,
       restartPending: true,
-      dashboardApiRestart: ['demo']
+      dashboardApiRestart: ['qa_link']
     })
-    // The same pending-restart entry an enabling toggle leaves: the Plugins page's badge and banner read it.
-    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', 'local/workbot')).toBe(
+    // The same pending-restart entry an enabling toggle leaves: the Plugins page's badge and banner read it,
+    // and the list refresh after the update keeps it.
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'qa_new', 'workbot', 'local/workbot')).toBe(
       true
     )
   })

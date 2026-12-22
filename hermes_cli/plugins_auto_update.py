@@ -102,7 +102,7 @@ def apply_unattended(name: str) -> bool:
     target = pc._user_installed_plugin_dir(name)
     if target is None:
         raise pc.PluginOperationError(f"Plugin '{name}' is no longer installed.")
-    if not update_one(name, target, pc._console(), interactive=False, unattended=True):
+    if (moved := update_one(name, target, pc._console(), interactive=False, unattended=True)) is None:
         return False
     # The tick runs in the gateway: reload the plugin here, or the gateway keeps serving the old
     # version and a lazily imported file of the new one mixes in (#153300). Unless the checkout moved
@@ -112,7 +112,7 @@ def apply_unattended(name: str) -> bool:
     if detect_code_skew() is not None:
         return True
     from hermes_cli.plugins_activation import load_and_go_live
-    load_and_go_live(target.name, plugin_dir=target)
+    load_and_go_live(moved.name, plugin_dir=moved, replaced_dir=target)
     return True
 
 

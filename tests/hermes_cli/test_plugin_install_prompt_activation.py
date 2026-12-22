@@ -25,7 +25,7 @@ def test_yes_at_the_enable_prompt_activates_the_plugin_in_running_processes(admi
     monkeypatch.setattr(plugins_cmd, '_is_tty', lambda: True)
     monkeypatch.setattr(plugins_cmd, '_ask_yes', lambda *a, **k: True)
     activated = []
-    monkeypatch.setattr(plugins_activation, 'report_activation', lambda console, name: activated.append(name))
+    monkeypatch.setattr(plugins_activation, 'report_activation', lambda console, name, **_kw: activated.append(name))
 
     plugins_cmd.cmd_install(source.as_uri(), allow_removed=True)
 

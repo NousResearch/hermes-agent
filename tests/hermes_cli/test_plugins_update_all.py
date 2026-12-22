@@ -34,7 +34,7 @@ def fleet(monkeypatch, tmp_path):
         calls.append((name, interactive))
         if name == "cat":
             raise TimeoutError("catalog pin refused")  # not a typed refusal: the batch must still go on
-        return True
+        return target  # moved: the directory it lives in now
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(plugins_updates, "run_checks", lambda plugins_dir, **kw: rows)

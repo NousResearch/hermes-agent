@@ -246,6 +246,49 @@ def test_rotated_here_n_stores_each_kept_and_late_row_once(session_db, shape):
     assert child.endswith(kept[-1]) and child.find(kept[0]) < child.find(kept[-1])
 
 
+@pytest.mark.parametrize("shape", ["unstored merge", "edited text", "projected notice"])
+def test_rotated_here_n_never_trades_held_input_for_stored_rows(session_db, shape):
+    """The kept tail is re-cut from the parent only when every kept row is that stored row: a merge naming a
+    turn the parent never stored, or text edited since load, stays as the caller holds it (a repeat beats a
+    loss). A replay-only interrupted-tool notice is never stored, so it does not block the cut either."""
+    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from session_rules.turns import ABSORBED_MESSAGE_UIDS
+    agent, _ = _stored_agent(session_db, _exchanges(10))
+    held = _resume(session_db, "sid")[0]
+    stored = [m["content"] for m in conversation(session_db, "sid")]
+    if shape == "unstored merge":
+        held[-2] = {**held[-2], "content": held[-2]["content"] + "\n\nsecond half 7781",
+                    ABSORBED_MESSAGE_UIDS: ["never-stored-uid"]}
+    elif shape == "edited text":
+        held[-1] = {**held[-1], "content": "edited answer 4242"}
+    else:
+        held.insert(len(held) - 1, {"role": "tool", "tool_call_id": "call_gone", "content": "[interrupted]",
+                                    "_projected_orphan": True})
+    if shape != "projected notice":
+        held[-2 + (shape == "edited text")].pop(_DB_PERSISTED_MARKER, None)
+    agent.compression_in_place = False
+
+    result = _compress_here(agent, held, 2)
+    assert result.status == "compressed" and agent.session_id != "sid"
+
+    child = "\x00".join(m["content"] for m in conversation(session_db, agent.session_id))
+    assert child == "\x00".join(m["content"] for m in result.after_messages if not m.get("_projected_orphan"))
+    if shape == "projected notice":
+        for content in stored[-4:]:
+            assert child.count(content) == 1, content[:40]
+    else:
+        assert ("second half 7781" if shape == "unstored merge" else "edited answer 4242") in child
+
+
+def test_here_n_on_a_client_without_a_session_id_rejoins_the_tail():
+    """A thin client exposes only ``_compress_context``: the kept tail must still follow what it returns."""
+    from types import SimpleNamespace
+    history = _history()
+    client = SimpleNamespace(_compress_context=lambda messages, *_a, **_kw: (messages, ""))
+    result = compress_now(client, history, parse_compress_args("here 1"))
+    assert result.status == "compressed" and result.after_messages == history
+
+
 def test_rolled_back_rotated_here_n_returns_the_parent_once(session_db, tmp_path):
     """A failed publication keeps the parent live and hands back what it holds: the adopted transcript, late row
     included, with no second copy of the kept exchanges (60 held + 1 late = 61 rows, not 65)."""

@@ -872,6 +872,7 @@ If you add names to `terminal.docker_forward_env`, those variables are intention
 | **docker** | Container | ❌ Skipped (container is boundary) | Production gateway |
 | **singularity** (plugin) | Container | ❌ Skipped | HPC environments |
 | **sprites** (plugin) | Cloud microVM | ❌ Skipped | Stateful cloud sandboxes |
+| **e2b** (plugin) | Cloud sandbox | ❌ Skipped | Disposable cloud execution |
 | **modal** | Cloud sandbox | ❌ Skipped | Scalable cloud isolation |
 | **daytona** | Cloud sandbox | ❌ Skipped | Persistent cloud workspaces |
 | **vercel_sandbox** | Cloud microVM | ❌ Skipped | Cloud execution with snapshot persistence |

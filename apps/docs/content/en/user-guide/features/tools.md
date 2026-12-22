@@ -185,11 +185,12 @@ hermes config set terminal.backend sprites
 A plugin ([`e2b`](https://github.com/e2b-dev/hermes-plugin-e2b)) that runs terminal, file, and `execute_code` calls in [E2B](https://e2b.dev) cloud sandboxes. A persistent sandbox is reconnected on the next command rather than recreated, so installed packages and files written to the workspace survive between calls.
 
 ```bash
-pip install 'e2b>=2.46,<3'
 hermes plugins install e2b-dev/hermes-plugin-e2b --enable
 hermes config set terminal.backend e2b
 # Add E2B_API_KEY to ~/.hermes/.env
 ```
+
+The install asks before it adds the plugin's Python dependency (`e2b>=2.46,<3`); run `pip install 'e2b>=2.46,<3'` yourself if you would rather manage it.
 
 ### Modal (Serverless Cloud)
 

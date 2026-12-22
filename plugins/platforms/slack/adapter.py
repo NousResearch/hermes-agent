@@ -2459,6 +2459,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     _STREAM_CURSOR_GLYPHS = ("\u2589", "▍", "▌", "…")
     # chat.startStream, appendStream and stopStream share one cumulative Markdown budget.
     _STREAM_MARKDOWN_LIMIT = 12_000
+    # Append-only drafts become permanent messages. Keep previews prefix-stable
+    # (#159185) and reserve room to close a fenced block when sealing a head.
+    DRAFT_STREAM_PREFIX_STABLE: ClassVar[bool] = True
+    DRAFT_STREAM_LIMIT: ClassVar[int] = _STREAM_MARKDOWN_LIMIT - len("\n```")
     _NATIVE_STREAM_UNSUPPORTED_MARKERS = (
         "not_allowed", "missing_scope", "feature_not_enabled", "invalid_method", "unknown_method",
         "method_deprecated", "not_authed", "streaming_not_allowed")

@@ -122,6 +122,13 @@ def _session_was_rotated_by_compression(session_db: Any, session_id: str, store:
     return bool(session and session.get("ended_at") is not None and session.get("end_reason") == "compression")
 
 
+def _own_early_rows(agent: Any) -> int:
+    """Rows this turn wrote just before turn-start compaction (``save_input_before_compaction``): its own
+    input, so not growth by another writer. Counting it would swap the live list, whose current message still
+    holds its image parts, for the stored text of a history that repair had only made one row shorter."""
+    return 1 if vars(agent).get("_input_saved_for_compaction") else 0
+
+
 def _active_watermark(store: Any, session_db: Any, session_id: str) -> int:
     """MAX(id) of the session's active rows (0 when none), through ``store`` when given, else ``session_db``."""
     if store is not None:

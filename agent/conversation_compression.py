@@ -59,8 +59,9 @@ from process_identity import holder_namespace_token
 from session_rules.session_ids import new_session_id as mint_session_id
 from agent.conversation_compression_watermark import held_archive_watermark, held_history_predates_commit
 from agent.conversation_compression_store import (
-    _active_watermark, _capture_authoritative_cooldown_under_lease, _parent_deliberately_ended, _read_conversation,
-    _reopen_orphaned_parent, _rollback_durable_cooldown, _session_was_rotated_by_compression, _adopted_head, RetainedTail,
+    _active_watermark, _capture_authoritative_cooldown_under_lease, _own_early_rows, _parent_deliberately_ended,
+    _read_conversation, _reopen_orphaned_parent, _rollback_durable_cooldown, _session_was_rotated_by_compression,
+    _adopted_head, RetainedTail,
 )
 
 logger = logging.getLogger(__name__)
@@ -2698,7 +2699,7 @@ def _adopt_grown_durable_parent(agent: Any, lease: _CompressionLease, messages: 
         if not callable(durable_loader):
             return None
     durable_parent = durable_loader(lease.db, lease.sid)
-    if not (isinstance(durable_parent, list) and len(durable_parent) > len(messages)):
+    if not (isinstance(durable_parent, list) and len(durable_parent) - _own_early_rows(agent) > len(messages)):
         return None
     # The in-memory transcript carries the CURRENT turn's un-persisted user tail (anchored by
     # _persist_user_message_idx) that the durable snapshot read above does not contain yet. Flush that tail

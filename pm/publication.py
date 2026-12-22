@@ -93,6 +93,40 @@ def _project(data: bytes) -> bytes:
                       sort_keys=True, default=repr).encode()
 
 
+def _normalized(data: bytes):
+    """*data* parsed, with the plugin lists a publication writes sorted (it always writes them sorted,
+    so their order carries no choice); None when it does not parse as a mapping."""
+    from hermes_yaml import safe_load
+    from ruamel.yaml.error import YAMLError
+
+    try:
+        config = safe_load(data.decode("utf-8-sig"))
+    except (UnicodeError, YAMLError):
+        return None
+    if config is None:
+        config = {}
+    if not isinstance(config, dict):
+        return None
+    plugins = config.get("plugins")
+    if isinstance(plugins, dict):
+        plugins = dict(plugins)
+        for key in ("enabled", "disabled"):
+            value = plugins.get(key)
+            if isinstance(value, list) and all(isinstance(item, str) for item in value):
+                plugins[key] = sorted(value)
+        config = {**config, "plugins": plugins}
+    return config
+
+
+def _same_document(current: bytes, proposed: bytes) -> bool:
+    """Whether writing *proposed* over *current* would change nothing a reader of config.yaml sees:
+    only formatting, comments' placement or the order of the plugin lists differ."""
+    if current == proposed:
+        return True
+    ours = _normalized(current)
+    return ours is not None and ours == _normalized(proposed)
+
+
 def selection_snapshot() -> dict[Path, bytes | None]:
     """Every dependency home's plugin selection: a change to anything else in a config.yaml is not a
     change to what a publication decided from."""
@@ -207,10 +241,15 @@ def publish_configs(project: Path, configs: dict[Path, bytes | None], previews: 
             if not path.parent.exists():
                 mkdir_under_hermes_home(path.parent)
     with config_write_locks(path for path, _, _ in previews):
-        edits = _refresh_edits(previews, render)
+        # A selection a config already says would only re-sort and re-indent it: skip it, so a read-only
+        # (config-as-code) config.yaml is never journaled for a rewrite it refuses. A symlinked config is
+        # still written: publication replaces the link with that home's own document.
+        edits = [edit for edit in _refresh_edits(previews, render)
+                 if edit[1] is None or edit[0].is_symlink() or not _same_document(edit[1], edit[2])]
         # An unedited profile can change the shared environment while we wait.
         _check_selection(configs)
-        _write_configs(project, edits)
+        if edits:
+            _write_configs(project, edits)
 
 
 def _write_configs(project: Path, edits: list[ConfigEdit]) -> None:
@@ -228,7 +267,13 @@ def _write_configs(project: Path, edits: list[ConfigEdit]) -> None:
             if _durable_create_bytes(path, proposed):
                 continue
         elif read_bytes_or_none(path) == previous:
-            durable_write_bytes(path, proposed)
+            try:
+                durable_write_bytes(path, proposed)
+            except OSError:
+                # Nothing written yet (e.g. a read-only config.yaml): drop the journal rather than strand it.
+                if all(read_bytes_or_none(p) == before for p, before, _after in edits):  # config-reader: ok — pm publication: byte-level compare
+                    journal.unlink(missing_ok=True)
+                raise
             continue
         # Keep a recoverable journal if undo fails, but don't expose a partial eviction to
         # another writer between releasing the locks and the installer's recovery pass.

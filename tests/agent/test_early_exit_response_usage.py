@@ -262,12 +262,12 @@ def test_non_chat_derive_finish_reason_maps_codex_tool_length_and_anthropic_refu
         incomplete_details={"reason": "max_output_tokens"},
         output=[SimpleNamespace(type="message", content=[SimpleNamespace(type="output_text", text="partial")])],
     )
-    assert _derive_finish_reason(codex_agent, codex_tool_incomplete, []) == "length"
-    assert _derive_finish_reason(codex_agent, codex_text_incomplete, []) == "incomplete"
+    assert _derive_finish_reason(codex_agent, codex_tool_incomplete, []) == ("length", False)
+    assert _derive_finish_reason(codex_agent, codex_text_incomplete, []) == ("incomplete", False)
 
     anthropic_agent = SimpleNamespace(
         api_mode="anthropic_messages",
         _get_transport=lambda: AnthropicTransport(),
     )
     anthropic_refusal = SimpleNamespace(stop_reason="refusal", content=[])
-    assert _derive_finish_reason(anthropic_agent, anthropic_refusal, []) == "content_filter"
+    assert _derive_finish_reason(anthropic_agent, anthropic_refusal, []) == ("content_filter", False)

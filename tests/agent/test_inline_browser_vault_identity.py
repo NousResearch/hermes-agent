@@ -18,6 +18,7 @@ def test_override_handler_sees_session_and_approval_identity(monkeypatch):
         seen["attempts"] = [ids.tool_call_id for ids in attempts]
         seen.update(kwargs)
         seen["bound_turn"] = approval_context._approval_turn_id.get()
+        seen["tool"] = approval_context._approval_tool_name.get()
         seen["bound_session"] = approval_context._approval_session_id.get()
         seen["bound_call"] = approval_context._approval_tool_call_id.get()
         return '{"ok": true}'
@@ -32,6 +33,7 @@ def test_override_handler_sees_session_and_approval_identity(monkeypatch):
     finally:
         before_tool_handler.reset(token)
     assert seen["attempts"] == ["call-1"]
+    assert seen["tool"] == "browser_vault"
 
     assert seen["task_id"] == "task-1"
     assert seen["session_id"] == "sess-1"

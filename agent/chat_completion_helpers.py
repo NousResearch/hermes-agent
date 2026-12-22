@@ -10,6 +10,7 @@ forwarders. Symbols tests patch on ``run_agent`` (``cleanup_vm`` /
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import json
 import logging
 import math
@@ -23,7 +24,7 @@ from hermes_scope import carry as _context_thread_target
 import uuid
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from hermes_cli.timeouts import get_provider_request_timeout, get_provider_stale_timeout
 from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
@@ -34,7 +35,7 @@ from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
-from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
+from agent.chat_completion_stream_monitor import ProbeReceiptKey, ReceiptKey, StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
 from agent.reasoning_effort import clamp_config_to_levels
@@ -43,6 +44,7 @@ from agent.wire_projection import project_tool_calls
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
 # Never fingerprint a remote endpoint: Ollama-compat routes misidentify and 401 without a key (#89863).
 from agent.model_metadata import is_local_endpoint
+from agent.usage_pricing import has_chat_usage_counts
 from agent.audio_eviction_policy import prepare_audio_for_route
 from agent.process_transport import waits_like_local
 from session_rules.turns import flatten_message_text
@@ -55,10 +57,10 @@ from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_
     separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
-from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
+from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current, stream_writer_superseded
 from agent.codex_persistent_turn import apply_codex_persistent_turn
 from agent.codex_responses_adapter import classify_responses_route, downgrade_persistent_reasoning_for_toolless_request
-from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal
+from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal, note_replayed_tool
 from terminal_backends.lifecycle import is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
 from session_rules.turns import _IMAGE_PART_TYPES
@@ -747,7 +749,12 @@ def _bedrock_converse_call(api_kwargs: dict, *, stream: bool, on_stream_denied=N
     return finish(raw_response)
 
 
-def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client):
+_NONSTREAM_DISPATCH_HOOKS: contextvars.ContextVar[
+    tuple[Callable[[bool], None], Callable[[Any], None]] | None
+] = contextvars.ContextVar("hermes_nonstream_dispatch_hooks", default=None)
+
+
+def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client, check_retired=None):
     """Run one non-streaming LLM request for the active api_mode and return it.
 
     Shared by ``interruptible_api_call`` and ``direct_api_call``. ``make_client(reason,
@@ -755,17 +762,33 @@ def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client):
     so callers can register it with their abort/close machinery; bedrock / MoA
     manage their own clients. Interrupt/abort/close semantics stay in callers.
     """
+    hooks = _NONSTREAM_DISPATCH_HOOKS.get()
+    if check_retired is not None:
+        check_retired()
+    if hooks is not None:
+        hooks[0](False)
+
+    def _commit_send() -> None:
+        if check_retired is not None:
+            check_retired()
+        if hooks is not None:
+            hooks[0](True)
+
     if agent.api_mode == "codex_responses":
-        return agent._run_codex_stream(api_kwargs, client=make_client("codex_stream_request"),
+        request_client = make_client("codex_stream_request")
+        _commit_send()
+        response = agent._run_codex_stream(api_kwargs, client=request_client,
             on_first_delta=getattr(agent, "_codex_on_first_delta", None))
-    if agent.api_mode == "anthropic_messages":
+    elif agent.api_mode == "anthropic_messages":
         # Request-local client so the stale/interrupt watchdog aborts sockets
         # from the stranger thread while the worker owns the SDK close (#67142).
         request_client = make_client("anthropic_messages_request", kind="anthropic_messages")
-        return agent._anthropic_messages_create(api_kwargs, client=request_client)
-    if agent.api_mode == "bedrock_converse":
-        return _bedrock_converse_call(api_kwargs, stream=False)
-    if agent.provider == "moa":
+        _commit_send()
+        response = agent._anthropic_messages_create(api_kwargs, client=request_client)
+    elif agent.api_mode == "bedrock_converse":
+        _commit_send()
+        response = _bedrock_converse_call(api_kwargs, stream=False)
+    elif agent.provider == "moa":
         # MoA is a virtual provider backed by the in-process MoAClient facade — never
         # rebuild a request-local client from the virtual metadata. After a client
         # replacement agent.client may be a native OpenAI client while provider stays
@@ -774,14 +797,19 @@ def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client):
         _completions = getattr(getattr(agent.client, "chat", None), "completions", None)
         if not callable(getattr(_completions, "prepare", None)):
             api_kwargs.pop("_moa_prepared_request", None)
-        return agent.client.chat.completions.create(**api_kwargs)
-    request_client = make_client("chat_completion_request")
-    # #93650: keep the bulk wire-format payload out of the SDK's GIL-holding
-    # request transform. No-op unless this really is the OpenAI SDK, so the
-    # MoA facade above and the suite's stand-in clients are unaffected.
-    api_kwargs = bypass_chat_sdk_request_transform(api_kwargs, request_client)
-    return _chat_completion_capturing_headers(agent, request_client, api_kwargs)
-
+        _commit_send()
+        response = agent.client.chat.completions.create(**api_kwargs)
+    else:
+        request_client = make_client("chat_completion_request")
+        # #93650: keep the bulk wire-format payload out of the SDK's GIL-holding
+        # request transform. No-op unless this really is the OpenAI SDK, so the
+        # MoA facade above and the suite's stand-in clients are unaffected.
+        api_kwargs = bypass_chat_sdk_request_transform(api_kwargs, request_client)
+        _commit_send()
+        response = _chat_completion_capturing_headers(agent, request_client, api_kwargs)
+    if hooks is not None:
+        hooks[1](response)
+    return response
 
 
 def should_use_direct_api_call(agent) -> bool:
@@ -945,18 +973,16 @@ class _InlineRequest:
         client = self.agent._create_request_openai_client(reason=reason, api_kwargs=self.api_kwargs)
         with self.lock:
             self.client = client
-            stale_before_dispatch = self.stale
-            if stale_before_dispatch:
-                # Timer fired during client construction: the abort found no
-                # socket, so dispatching now would open one AFTER the only
-                # watchdog fired. Fail here instead. (Residual ms-scale window
-                # before httpx opens its socket is accepted.)
+            if self.stale:
                 self._abort_client(client, "stale_call_kill", "Inline abort after late client registration failed")
-        if stale_before_dispatch:
-            raise TimeoutError(
-                f"Non-streaming API call timed out before request dispatch (threshold: {int(self.stale_timeout)}s)")
+        self.check_not_retired()
         self.agent._active_request_abort = self.abort_hook
         return client
+
+    def check_not_retired(self) -> None:
+        with self.lock:
+            if not self.stale: return
+        raise TimeoutError(f"Non-streaming API call timed out before request dispatch (threshold: {int(self.stale_timeout)}s)")
 
     def mark_done(self) -> None:
         with self.lock:
@@ -995,7 +1021,7 @@ def direct_api_call(agent, api_kwargs: dict):
     # close the client so the retry builds a fresh pool.
     succeeded = False
     try:
-        response = _dispatch_nonstreaming_api_request(agent, api_kwargs, make_client=request.make_client)
+        response = _dispatch_nonstreaming_api_request(agent, api_kwargs, make_client=request.make_client, check_retired=request.check_not_retired)
     except Exception:
         if getattr(agent, "_interrupt_requested", False):
             raise InterruptedError("Agent interrupted during API call") from None
@@ -2323,12 +2349,13 @@ def _rejects_stream_options(exc: BaseException) -> bool:
         k in body for k in ("extra", "not supported", "unrecognized", "unexpected", "unknown"))
 
 
-def _wait_stream_retry_backoff(agent, delay: float) -> None:
+def _wait_stream_retry_backoff(agent, delay: float, cancelled=None) -> None:
     """Sleep ``delay`` seconds in 0.1s steps, returning early as soon as the agent
-    is interrupted (so /stop is never held hostage by a backoff; the retry loop's
-    own interrupt check then ends the call)."""
+    is interrupted or ``cancelled()`` reports the request cancelled (so /stop or a
+    failed monitor is never held hostage by a backoff; the retry loop's own check
+    then ends the call)."""
     deadline = time.monotonic() + max(0.0, delay)
-    while not getattr(agent, "_interrupt_requested", False):
+    while not getattr(agent, "_interrupt_requested", False) and not (cancelled and cancelled()):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return
@@ -2592,6 +2619,12 @@ class _BedrockStream:
         return _with_stream_emitters(self.agent, self._poll)
 
 
+class _RouteSwitchedRetryAbort(Exception):
+    def __init__(self, original_error: Exception):
+        super().__init__("Route switched before stream retry dispatch")
+        self.original_error = original_error
+
+
 class _StreamingCall(StreamingWaitMonitor):
     """One streaming request on the chat_completions / anthropic_messages wire.
     State shared between the request worker and the poll-loop monitor (heartbeat,
@@ -2624,6 +2657,17 @@ class _StreamingCall(StreamingWaitMonitor):
         self._writer_token = self._attempt_request_client = self._attempt_stream_response = None
         # The route ``api_kwargs`` was assembled for; a retry must not replay it on another one.
         self._request_route = self._live_route()
+        # Dispatch identity for receipts of this request, captured before any socket opens.
+        self._receipt_task = getattr(agent, "_turn_route_task", "") or ""
+        # Keep the latest final receipt per attempt (and the probe's reply) until returned or discarded.
+        self._receipt_lock = threading.Lock()
+        self._owned_receipts: dict[ReceiptKey, tuple[Any, float]] = {}
+        self._booked_attempts: set[ReceiptKey] = set()
+        self._ledger_closed = False
+        # Retry-policy state that survives a caller-side handoff (a fresh worker continues it).
+        self._stream_attempt = -1
+        self._compat_retries = 0
+        self._handoff = self._probe_error = self._last_retry_error = None  # caller-side reopen: next stream attempt, or the unmask probe
 
     # ── shared small helpers ────────────────────────────────────────────
 
@@ -2675,14 +2719,6 @@ class _StreamingCall(StreamingWaitMonitor):
         self.provider_tool_in_flight["yes"], self.prompt_progress["progress"] = False, None
         self.result["partial_tool_names"] = []
         return attempt_id
-
-    def _cancel_current_stream_attempt(self, reason: str) -> None:
-        with self.stream_attempt_lock:
-            current = int(self.stream_attempt_state["current"])
-            if current:
-                self.stream_attempt_state["cancelled"].add(current)
-        if current:
-            logger.debug("Marked stream attempt %s cancelled: %s", current, reason)
 
     def _stream_attempt_is_active(self, stream_attempt_id: int) -> bool:
         with self.stream_attempt_lock:
@@ -2807,9 +2843,8 @@ class _StreamingCall(StreamingWaitMonitor):
             logger.debug("Cloud reasoning stream — read timeout raised to %.0fs to match stale-stream detector", read)
         return base, read, 30.0
 
-    @staticmethod
-    def _choiceless_chunk(chunk, finish_reason):
-        """Chunk with empty ``choices`` -> ``(usage, finish_reason)``. Raises
+    def _choiceless_chunk(self, diag, chunk, finish_reason):
+        """Chunk with empty ``choices`` -> ``(usage, finish_reason)``, finish marked seen. Raises
         ProviderStreamError for providers (DeepInfra) that send validation errors
         as in-stream chunks (choices=None + error_type/error_message), which
         would otherwise surface as a misleading EmptyStreamError plus retries."""
@@ -2831,9 +2866,23 @@ class _StreamingCall(StreamingWaitMonitor):
             last_one = chunk.model_extra.get("lastOne")
         if last_one in (True, 1, "true") and finish_reason is None:
             finish_reason = "stop"
+        self._mark_finish_seen(diag, finish_reason)
         return usage, finish_reason
 
+    def _check_retry_dispatch_allowed(self, stream_attempt_id: int | None = None) -> None:
+        if self._request_cancelled["value"] or self.agent._interrupt_requested:
+            self._cancel_current_stream_attempt("interrupt_before_stream_retry")
+            raise InterruptedError("Agent interrupted before stream retry")
+        if stream_attempt_id is not None and not self._stream_attempt_is_active(stream_attempt_id):
+            import httpx as _httpx
+            raise _httpx.RemoteProtocolError(f"stream attempt {stream_attempt_id} was superseded before send")
+        retry_err = getattr(self, "_last_retry_error", None)
+        if retry_err is not None and self._route_switched_under_request():
+            raise _RouteSwitchedRetryAbort(retry_err)
+
     def _open_chat_stream(self, stream_kwargs: dict[str, Any]):
+        stream_attempt_id = getattr(self, "_active_stream_attempt_id", None)
+        self._check_retry_dispatch_allowed(stream_attempt_id)
         apply_stream_policy(stream_kwargs, self.agent)
         request_client = self._attempt_request_client = self.clients.set_client(
             self.agent._create_request_openai_client(reason="chat_completion_stream_request", api_kwargs=stream_kwargs))
@@ -2841,6 +2890,7 @@ class _StreamingCall(StreamingWaitMonitor):
         self.agent._touch_activity("waiting for provider response (streaming)")
         # #93650: as above — the streaming path carries the same bulk messages/tools payload.
         stream_kwargs = bypass_chat_sdk_request_transform(stream_kwargs, request_client)
+        self._check_retry_dispatch_allowed(stream_attempt_id)
         return api_timed_open(self.agent, request_client.chat.completions.create, **stream_kwargs)
 
     def _chat_stream_created(self, raw_stream: Any) -> None:
@@ -2927,7 +2977,7 @@ class _StreamingCall(StreamingWaitMonitor):
         tool_calls_acc = tool_calls.acc
         from agent.reasoning_carriers import StreamCarriers, route_google_thought
         carriers = StreamCarriers()
-        finish_reason = model_name = usage_obj = None
+        finish_reason = model_name = usage_obj = exit_usage = None
         response_id = upstream_provider = None  # the provider's own id / serving upstream, from the chunks
         role = "assistant"
         _diag = self._new_diag()
@@ -2944,6 +2994,7 @@ class _StreamingCall(StreamingWaitMonitor):
 
         llamacpp = _streams_llamacpp(self.agent)
 
+        self._active_stream_attempt_id = stream_attempt_id
         def _open_stream(next_api_kwargs: dict[str, Any]):
             timeout = _httpx.Timeout(connect=conn_cap, read=read_timeout, write=base_timeout, pool=conn_cap)
             if llamacpp:
@@ -2979,10 +3030,13 @@ class _StreamingCall(StreamingWaitMonitor):
 
         for chunk in _iter_provider_stream_chunks(stream, response=lambda: self._attempt_stream_response):
             is_progress = self._take_chunk(_diag, chunk, llamacpp)
+            active = self._stream_attempt_is_active(stream_attempt_id)  # hold final receipts first: the next read can fail
+            held_usage = self._refresh_held_receipt(stream_attempt_id, chunk, active=active, progress=is_progress)
             if self.agent._interrupt_requested:
+                exit_usage = held_usage
                 _close_half_read_stream("interrupt_stream_close_failed")
                 break
-            if not self._stream_attempt_is_active(stream_attempt_id):
+            if not active:
                 self._discard_stale_stream_chunk(stream_attempt_id, chunk)
                 continue
             if is_progress:
@@ -2990,9 +3044,8 @@ class _StreamingCall(StreamingWaitMonitor):
             model_name, response_id, upstream_provider = self._chunk_identity(
                 _diag, chunk, model_name, response_id, upstream_provider)
             if not chunk.choices:
-                usage, finish_reason = self._choiceless_chunk(chunk, finish_reason)
-                usage_obj = usage or usage_obj
-                self._mark_finish_seen(_diag, finish_reason)
+                usage, finish_reason = self._choiceless_chunk(_diag, chunk, finish_reason)
+                usage_obj = usage if usage and (usage_obj is None or has_chat_usage_counts(usage)) else usage_obj  # {} never replaces counts
                 continue
 
             choice = chunk.choices[0]
@@ -3001,7 +3054,7 @@ class _StreamingCall(StreamingWaitMonitor):
             # guard can swallow a merged finish chunk (vLLM standalone ':' tokens).
             finish_reason = _normalize_finish_reason(getattr(choice, "finish_reason", None)) or finish_reason
             self._mark_finish_seen(_diag, finish_reason)
-            if hasattr(chunk, "usage") and chunk.usage:
+            if getattr(chunk, "usage", None) and (usage_obj is None or has_chat_usage_counts(chunk.usage)):
                 usage_obj = chunk.usage
 
             reasoning_text = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
@@ -3049,10 +3102,8 @@ class _StreamingCall(StreamingWaitMonitor):
                     runaway = "reasoning"
                     break
             # Not live-displayed: the transport promotes a sole-payload refusal to content + content_filter.
-            delta_refusal = getattr(delta, "refusal", None)
-            if delta_refusal is None and isinstance(getattr(delta, "model_extra", None), dict):
-                delta_refusal = delta.model_extra.get("refusal")
-            if isinstance(delta_refusal, str) and delta_refusal:
+            delta_refusal = self._delta_refusal(delta)
+            if delta_refusal:
                 refusal_parts.append(delta_refusal)
                 note_first_output(self.agent, "refusal")
 
@@ -3092,6 +3143,7 @@ class _StreamingCall(StreamingWaitMonitor):
             self._log_runaway_cut(runaway)
         tool_calls.materialize()
         self._close_managed_stream()
+        self._hold_receipt(stream_attempt_id, stream.final_response)
         if self._stream_attempt_was_cancelled(stream_attempt_id):
             raise _httpx.RemoteProtocolError(f"stream attempt {stream_attempt_id} was superseded")
         if stream.final_response is not None:
@@ -3100,6 +3152,8 @@ class _StreamingCall(StreamingWaitMonitor):
             "length" if runaway else finish_reason, model_name, usage_obj, flush_pending=_flush_pending_stream_text,
             response_id=response_id, upstream_provider=upstream_provider, reasoning_details=reasoning_details,
             refusal_parts=refusal_parts)
+        if exit_usage is not None:  # interrupt exit only; after assembly keeps partial-vs-stop
+            response.usage = exit_usage
         carriers.apply(response)
         if runaway:
             # Cut, not finished: the length path ends the turn on this mark instead of continuing.
@@ -3122,20 +3176,32 @@ class _StreamingCall(StreamingWaitMonitor):
         return self._replay_final_response(final_response)
 
     def _replay_final_response(self, final_response):
-        """Replay a completed chat-completions response's reasoning/content as deltas."""
-        choices = final_response.choices
-        message = getattr(choices[0] if isinstance(choices, (list, tuple)) and choices else None, "message", None)
+        """Replay a completed chat response's reasoning/content as deltas; a tool call or refusal is first output too."""
+        choices = final_response.choices  # missing choices must still fail replay and preserve the original 5xx
+        choice = choices[0] if isinstance(choices, (list, tuple)) and choices else None
+        message = getattr(choice, "message", None)
         if message is not None:
-            reasoning_text = getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None)
-            if reasoning_text is None and isinstance(getattr(message, "model_extra", None), dict):
-                reasoning_text = message.model_extra.get("reasoning_content") or message.model_extra.get("reasoning")
-            if isinstance(reasoning_text, str) and reasoning_text:
+            from agent.reasoning_carriers import replay_message_parts
+            text, reasoning_text = replay_message_parts(message)
+            if reasoning_text:
                 self._emit_reasoning(reasoning_text)
-            content = getattr(message, "content", None)
-            if isinstance(content, str) and content:
+            if text:
                 self._fire_first_delta()
-                self.agent._fire_stream_delta(content)  # not _emit_text: deltas_were_sent stays False here
+                self.agent._fire_stream_delta(text)  # not _emit_text: deltas_were_sent stays False here
+        if not stream_writer_superseded(self.agent):  # a newer attempt owns the sink: fenced like the deltas above
+            note_replayed_tool(self.agent, getattr(message, "tool_calls", None))  # earlier text/reasoning wins
+            if (refusal := _StreamingCall._delta_refusal(message)) and refusal.strip():  # static: stub-safe
+                note_first_output(self.agent, "refusal")
+            note_refusal(self.agent, stop_reason=_normalize_finish_reason(getattr(choice, "finish_reason", None)))
         return final_response
+
+    @staticmethod
+    def _delta_refusal(delta) -> str | None:
+        """A delta's structured refusal text (Pydantic parks an unknown field in ``model_extra``)."""
+        refusal = getattr(delta, "refusal", None)
+        if refusal is None and isinstance(getattr(delta, "model_extra", None), dict):
+            refusal = delta.model_extra.get("refusal")
+        return refusal if isinstance(refusal, str) and refusal else None
 
     @staticmethod
     def _assemble_tool_calls(tool_calls_acc, finish_reason):
@@ -3182,10 +3248,8 @@ class _StreamingCall(StreamingWaitMonitor):
     def _finish_chat_stream(self, stream, role, content_parts, reasoning_parts, tool_calls_acc, finish_reason,
         model_name, usage_obj, *, flush_pending, response_id=None, upstream_provider=None, reasoning_details=None,
         refusal_parts=None):
-        """Assemble the non-streaming-shaped response after the chunk loop. A
-        stream ending with no finish_reason is a drop, not a completion: return a
-        partial-stream stub so the loop fails fast instead of executing empty
-        args or stamping "stop"."""
+        """Assemble the non-streaming-shaped response after the chunk loop. No finish_reason is a drop, not a
+        completion: return a partial-stream stub so the loop fails fast, not running empty args or stamping "stop"."""
         full_content = "".join(content_parts) or None
         full_reasoning = "".join(reasoning_parts) or None
         if not full_reasoning and full_content:
@@ -3212,10 +3276,8 @@ class _StreamingCall(StreamingWaitMonitor):
                 role, full_content, full_reasoning, model_name, usage_obj, dropped_tool_names=_dropped_names or None,
                 clean_eof=True)
         if finish_reason is None and (content_parts or reasoning_parts) and not tool_calls_acc and usage_obj is None:
-            # Text-only (or reasoning-only) drop: otherwise the partial text is stamped "stop"
-            # and the next step is lost — for reasoning-only, the clean-stop promotion in
-            # finish_text_response would then surface a truncated thought as the answer.
-            # A usage object proves the provider finished (include_usage's final chunk).
+            # Text/reasoning-only drop: else the partial is stamped "stop" and the next step lost (reasoning-only:
+            # finish_text_response would surface a truncated thought). Usage proves a finish (include_usage chunk).
             logger.warning(
                 "Clean EOF, no finish_reason: server ended the stream (no transport exception) after delivering "
                 "text with no tool calls. The server or a proxy closed the stream cleanly.")
@@ -3393,8 +3455,13 @@ class _StreamingCall(StreamingWaitMonitor):
         # Exponential backoff between stream-level reconnects (back-to-back retries
         # hammer a provider that just dropped us). Interruptible: /stop exits at once.
         from agent.retry_utils import jittered_backoff
-        _wait_stream_retry_backoff(
-            self.agent, jittered_backoff(attempt + 1, base_delay=1.0, max_delay=4.0, jitter_ratio=0.0))
+        self._released_attempt = int((getattr(self, "stream_attempt_state", None) or {}).get("current", 0))
+        try:
+            _wait_stream_retry_backoff(
+                self.agent, jittered_backoff(attempt + 1, base_delay=1.0, max_delay=4.0, jitter_ratio=0.0),
+                cancelled=lambda: self._request_cancelled["value"])
+        finally:
+            self._released_attempt = 0
         # The backoff is not the dead attempt's silence: restart the stale clock so the
         # stale monitor cannot kill (and strike) a stream that has not reopened yet.
         self.last_chunk_time["t"] = time.time()
@@ -3540,8 +3607,9 @@ class _StreamingCall(StreamingWaitMonitor):
         on a probe 4xx that error REPLACES the opaque 5xx; any other probe failure keeps
         the original error. The successful delivery is bracketed by its own stream
         start/end pair (the failed attempt already emitted a terminal end), and a response
-        that cannot be replayed propagates ``e``. The probe runs on this worker thread while
-        the stream monitor still polls, so its stale check is suspended for the probe's
+        that cannot be replayed propagates ``e``. A held receipt is booked on the caller thread
+        first (threaded: via the handoff, whose next worker sends the probe while the stream
+        monitor still polls), so its stale check is suspended for the probe's
         duration (the probe has its own non-streaming watchdog). Interrupts re-raise (the outer handler routes them), and a /stop that arrived before
         this point suppresses the probe entirely — the loop's pre-retry interrupt check owns
         that decision, so a pending stop must not buy one more request.
@@ -3561,45 +3629,23 @@ class _StreamingCall(StreamingWaitMonitor):
         last_probe = self.agent._stream_5xx_probe_ts
         if last_probe is not None and now - last_probe < _STREAM_5XX_PROBE_WINDOW_S:
             return False  # one probe per 60s window
-        self.agent._stream_5xx_probe_ts = now
-        probe_kwargs = {k: v for k, v in self.api_kwargs.items() if k not in ("stream", "stream_options")}
-        stale_timeout = self._stream_stale_timeout
-        self._stream_stale_timeout = float("inf")  # no chunks arrive during the probe
-        try:
-            probe = interruptible_api_call(self.agent, probe_kwargs)
-        except (KeyboardInterrupt, InterruptedError):
-            raise  # the outer handler routes user interrupts; never swallow them
-        except Exception as probe_err:
-            probe_status = _extract_status_code(probe_err)
-            if probe_status is not None and probe_status < 500:
-                # The provider's REAL validation error beats the opaque 5xx.
-                logger.info("Non-streaming unmask probe surfaced the underlying error: %s", probe_err)
-                self.result["error"] = probe_err
-                return True
-            logger.info("Non-streaming unmask probe failed: %s", probe_err)
+        if getattr(self, "_owned_receipts", None) is not None:  # a fully built call; the key survives a handoff
+            self._probe_receipt_key = ProbeReceiptKey(int(self.stream_attempt_state["current"]))
+            if self._has_held_receipt():
+                # Debit the failed attempt's trailer before the probe socket opens, so ``run()`` never
+                # claims it for the probe's reply. Threaded: the caller books, then reissues the probe.
+                if self.worker is not None:
+                    self._handoff = self._probe_error = e
+                    return True
+                self._book_owned_receipts()
+        if self._request_cancelled["value"] or self.agent._interrupt_requested or self._route_switched_under_request():
             return False
-        finally:
-            self._stream_stale_timeout = stale_timeout
-        logger.info("Streaming 5xx re-issued non-streaming successfully for %s/%s "
-                    "(not latched: the 5xx may be transient).",
-                    self.agent.provider or "unknown", self.agent.model or "unknown")
-        self._quiet(self.agent._buffer_status,
-                    "⚠  Streaming failed with a provider server error; the non-streaming retry succeeded.")
-        try:
-            # The failed attempt already emitted its terminal on_stream_end(finished=False),
-            # so the recovered delivery opens and closes its OWN stream pair — consumers must
-            # never see deltas after that error event.
-            replayed = _with_stream_emitters(self.agent, lambda: self._replay_final_response(probe))
-        except Exception as replay_err:
-            # A response we cannot replay must not escape into _call()'s except block.
-            logger.exception("Non-streaming unmask probe response could not be replayed: %s", replay_err)
-            return False
-        self.result["response"] = replayed
-        return True
+        return self._issue_unmask_probe(e)
 
     def _call_wire(self, stream_attempt_id: int):
         if self.agent.api_mode != "anthropic_messages":
             return self._call_chat_completions(stream_attempt_id)
+        self._check_retry_dispatch_allowed()
         # Per-request client so the watchdog aborts its socket, not the shared one.
         request_client = self.clients.set_client(
             self.agent._create_request_anthropic_client(reason="anthropic_stream_request"), kind="anthropic_messages")
@@ -3610,28 +3656,51 @@ class _StreamingCall(StreamingWaitMonitor):
         # The one stream_options compatibility retry (#9705) is not a network retry and must not
         # consume the transient budget: on the last attempt (or HERMES_STREAM_RETRIES=0) the
         # handler returned True and the loop ended with neither a response nor an error set.
-        self._compat_retries = 0
-        _stream_attempt = -1
+        # Counter and compat budget live on self: a worker restarted after a handoff continues them.
         try:
-            while _stream_attempt < _max_stream_retries + self._compat_retries:
-                _stream_attempt += 1
+            probe_error = self._probe_error
+            if probe_error is not None:  # handoff: booked, now reissue the probe here
+                self._probe_error = None
+                if self._request_cancelled["value"] or self.agent._interrupt_requested:
+                    raise InterruptedError("Agent interrupted before stream unmask probe")
+                if self._route_switched_under_request():
+                    self.result["error"] = probe_error
+                    return
+                if not self._issue_unmask_probe(probe_error):
+                    self.result["error"] = probe_error
+                return
+            while self._stream_attempt < _max_stream_retries + self._compat_retries:
+                self._stream_attempt += 1
+                _stream_attempt = self._stream_attempt
                 stream_attempt_id = self._start_stream_attempt()
                 # Else /stop closes the socket and the retry opens a fresh one (a full read timeout each).
-                if self.agent._interrupt_requested:
-                    self._cancel_current_stream_attempt("interrupt_before_stream_retry")
-                    raise InterruptedError("Agent interrupted before stream retry")
+                self._check_retry_dispatch_allowed()
                 try:
                     self.result["response"] = _with_stream_emitters(
                         self.agent, lambda: self._call_wire(stream_attempt_id))
                     return  # success
+                except _RouteSwitchedRetryAbort as abort:
+                    self.result["error"] = abort.original_error
+                    return
                 except Exception as e:
-                    self._released_attempt = stream_attempt_id  # unwound: kills during the backoff are not wedge kills
                     self._close_managed_stream()
                     if not self._handle_stream_error(e, _stream_attempt, _max_stream_retries):
                         return
                     if self._route_switched_under_request():
                         self.result["error"] = e
                         return
+                    self._last_retry_error = e
+                    if self._has_held_receipt():
+                        if self.worker is None:  # inline: this thread IS the caller
+                            self._book_owned_receipts()
+                            if self._route_switched_under_request():
+                                self.result["error"] = e
+                                return
+                        else:  # hand the reopen to the caller, which books first
+                            self._handoff = e
+                            return
+        except _RouteSwitchedRetryAbort as abort:
+            self.result["error"] = abort.original_error
         except InterruptedError as e:
             # Fast pre-retry interrupt surfaces through the normal result channel.
             self.result["error"] = e
@@ -3650,115 +3719,7 @@ class _StreamingCall(StreamingWaitMonitor):
         finally:
             self._call_done.set()
 
-    def _shutdown_stale_attempt_socket(self, response: Any) -> None:
-        """Best-effort ``shutdown()`` on the killed attempt's socket (monitor thread).
-
-        The pool sweep in ``close_once`` can miss a connection that is checked
-        out for the in-flight body read. ``shutdown(SHUT_RDWR)`` is FD-safe
-        from any thread — it wakes the owner's ``recv`` without releasing the
-        descriptor — so the worker unwinds and releases its own response on
-        the owner thread (``_call``'s ``except``/``finally``). Never
-        ``close()`` here: releasing a live TLS descriptor from a stranger
-        thread lets the kernel recycle it under the owner's SSL BIO, which is
-        exactly what the shutdown-only rule in ``_abort_request_slot_client``
-        forbids (it covers request-local clients too, #30858).
-        """
-        if response is None or response is not self._attempt_stream_response:
-            return
-        try:
-            from agent.agent_runtime_helpers import _shutdown_socket, _socket_from_response
-            sock = _socket_from_response(response)
-            if sock is not None:
-                _shutdown_socket(sock)
-                logger.info("Shut down the stale stream's socket to unblock the reader "
-                            "(attempt superseded; model=%s).", self.api_kwargs.get("model", "unknown"))
-                return
-            logger.debug("Stale stream socket shutdown found no socket; pool sweep is the only abort")
-        except Exception:
-            logger.debug("Stale stream socket shutdown failed", exc_info=True)
-
-    def _uncounted_stale_attempt(self) -> int:
-        """The started attempt the circuit breaker (see ``_stale_streak()``) has not counted
-        yet, else 0. Like the non-streaming and inline watchdogs, each attempt counts once:
-        the stale timer re-fires every window while the worker has not dispatched yet or is
-        still unwinding a kill, and none of those re-kills is another unresponsive attempt."""
-        with self.stream_attempt_lock:
-            attempt = int(self.stream_attempt_state["current"])
-        return 0 if attempt in self._stale_counted_attempts else attempt
-
-    def _count_stale_attempt(self) -> None:
-        attempt = self._uncounted_stale_attempt()
-        if attempt:
-            self._stale_counted_attempts.add(attempt)
-            _bump_stale_streak(self.agent)
-
-    def _kill_stale_stream(self, elapsed: float) -> None:
-        """SSE pings but no chunks: cancel the attempt and abort the request-local
-        client so the retry loop opens a fresh one. The shared client is never
-        closed from this (stranger) thread — earlier stale-killed workers may
-        still be unwinding SSL BIOs (FD-recycle corruption); the OpenAI primary
-        is replaced lazily."""
-        _est_ctx = estimate_request_context_tokens(self.api_kwargs)
-        logger.warning(
-            "Stream stale for %.0fs (threshold %.0fs) — no chunks received. model=%s context=~%s tokens. Killing connection.",
-            elapsed, self._stream_stale_timeout, self.api_kwargs.get("model", "unknown"), f"{_est_ctx:,}",
-        )
-        self.agent._buffer_diagnostic_status(
-            f"⚠️ No response from provider for {int(elapsed)}s (model: {self.api_kwargs.get('model', 'unknown')}, "
-            f"context: ~{_est_ctx:,} tokens). Reconnecting...")
-        # Captured BEFORE the cancel/abort: the pool sweep can miss a checked-out
-        # connection, so shut down the killed attempt's own socket too — still
-        # shutdown-only, never close (see the helper).
-        _killed_response = self._attempt_stream_response
-        with contextlib.suppress(Exception):
-            self._cancel_current_stream_attempt("stale_stream_kill")
-            self.clients.close_once("stale_stream_kill")
-        self._shutdown_stale_attempt_socket(_killed_response)
-        self._count_stale_attempt()
-        self._rearm_or_abandon_after_kill(elapsed)
-
-    def _abort_for_interrupt(self, stale_elapsed: float) -> None:
-        """/stop seen by the monitor: mark cancelled, abort the request-local
-        socket, wait for the worker, flag the interrupt."""
-        # Once per attempt: a stale kill that already counted this attempt wins.
-        attempt = self._uncounted_stale_attempt()
-        if attempt and self._stream_stale_timeout is not None and stale_elapsed <= self._stream_stale_timeout and _record_interrupted_provider_wait(
-                self.agent, stale_elapsed, response_started=self.deltas_were_sent["yes"]):
-            self._stale_counted_attempts.add(attempt)
-        # Mark cancelled BEFORE force-closing so the worker treats the forced
-        # transport error as a cancel, not a network error (#6600).
-        self._request_cancelled["value"] = True
-        logger.debug("Force-closing streaming httpx client due to interrupt (not a network error).")
-        # Same as the stale kill: the pool sweep can miss the connection checked out for the
-        # in-flight body read, so shut down the attempt's own socket too (#98974).
-        _killed_response = self._attempt_stream_response
-        with contextlib.suppress(Exception):
-            self._cancel_current_stream_attempt("stream_interrupt_abort")
-            # Kind-aware: only the request-local socket; the shared _anthropic_client is never closed here.
-            self.clients.close_once("stream_interrupt_abort")
-        self._shutdown_stale_attempt_socket(_killed_response)
-        # Let the worker unwind Relay-managed scopes first; raising first lets
-        # turn teardown race a still-open scope and corrupt the LIFO stack.
-        if self.worker is not None:
-            _join_worker_for_relay_teardown(self.worker, label="Streaming")
-        self._monitor_interrupted["yes"] = True
-
     # ── orchestration ───────────────────────────────────────────────────
-
-    def _resolve_stale_timeout(self) -> None:
-        """Set ``_stream_stale_timeout``. Local endpoints (unless a stale timeout is set) get
-        long but FINITE patience — 900s / ``agent.local_stream_stale_timeout`` /
-        HERMES_LOCAL_STREAM_STALE_TIMEOUT — an infinite one stalled sessions on a
-        crashed endpoint forever. Cloud values scale with context size and are
-        floored for known reasoning models (else BrokenPipeError from the gateway)."""
-        # Presence, not value: an explicit 180 is the operator's deadline, not the unset default.
-        if (not _stream_stale_timeout_is_explicit(self.agent)
-                and waits_like_local(self.agent.base_url, self.agent.provider)):
-            self._stream_stale_timeout = _local_stream_stale_timeout_default()
-            logger.debug("Local provider detected (%s) — stale stream timeout set to %.0fs",
-                self.agent.base_url, self._stream_stale_timeout)
-            return
-        self._stream_stale_timeout = _cloud_stale_timeout_for(self.agent, self.api_kwargs)
 
     def _partial_stream_stub(self, error):
         """Tokens already reached the platform: a finish_reason="length" stub fires the
@@ -3820,6 +3781,19 @@ class _StreamingCall(StreamingWaitMonitor):
     def run(self):
         """Resolve the stale timeout, run the request (worker thread or inline),
         drive the heartbeat/stale/interrupt monitor, then translate the outcome."""
+        response = None
+        try:
+            response = self._drive_stream()
+            return response
+        finally:
+            # Close the ledger to late workers; the loop books returned replies (except already-settled metered stubs), we book the rest.
+            with self._receipt_lock:
+                self._ledger_closed = True
+                if response is not None:
+                    self._release_returned_receipts(response)
+            self._book_owned_receipts()
+
+    def _drive_stream(self):
         self._resolve_stale_timeout()
         # Delegated children and cron turns run the request INLINE (a worker inside
         # their nested pools wedges before the socket opens) but must still STREAM
@@ -3827,19 +3801,45 @@ class _StreamingCall(StreamingWaitMonitor):
         # thread, which never issues a request, so the no-worker deadlock fix holds.
         self._call_done = threading.Event()
         self._monitor_interrupted = {"yes": False}
+        self._monitor_error = None
         if should_use_direct_api_call(self.agent):
             self.worker = None
             monitor = threading.Thread(
-                target=_context_thread_target(self._monitor_loop), name="stream-inline-monitor", daemon=True)
+                target=_context_thread_target(self._guarded_monitor), name="stream-inline-monitor", daemon=True)
             monitor.start()
             try:
                 self._run_call()
             finally:
                 monitor.join(timeout=2.0)
         else:
-            self.worker = threading.Thread(target=_context_thread_target(self._run_call), daemon=True)
-            self.worker.start()
-            self._monitor_loop()
+            while True:
+                self.worker = threading.Thread(target=_context_thread_target(self._run_call), daemon=True)
+                self.worker.start()
+                self._guarded_monitor()
+                if self._monitor_error is not None:
+                    break
+                handoff, self._handoff = self._handoff, None
+                if handoff is None or self._monitor_interrupted["yes"] or self._request_cancelled["value"] or self.agent._interrupt_requested:
+                    break
+                # Normal (non-interrupted) handoff: _call_done was set in _run_call's finally
+                # after cleanup completed, so join returns immediately. Book on this (caller)
+                # thread, then reopen on a fresh worker that continues the same attempt counter.
+                self.worker.join()
+                self._book_owned_receipts()
+                if self._monitor_interrupted["yes"] or self.agent._interrupt_requested:
+                    break
+                if self._route_switched_under_request():  # a /model during booking stops the reopen
+                    self.result["error"] = handoff
+                    break
+                self._call_done.clear()
+        if self._monitor_error is not None:
+            # A watchdog that failed after the answer completed must not make the caller resend
+            # it; an interrupt (KeyboardInterrupt and other non-Exception errors) always wins.
+            if not (isinstance(self._monitor_error, Exception) and self.result["error"] is None
+                    and self.result["response"] is not None):
+                raise self._monitor_error
+            logger.warning("Stream monitor failed after the response completed; keeping the response: %r",
+                self._monitor_error)
         if self._monitor_interrupted["yes"]:
             raise InterruptedError("Agent interrupted during streaming API call")
         if self.agent._interrupt_requested:  # worker returned early before the monitor saw the flag

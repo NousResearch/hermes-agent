@@ -59,6 +59,19 @@ with a name allows that one name only.
 | `hermes_cli.plugin_provider_requests` | whole module | developer-guide / plugins docs |
 | `hermes_constants` | whole module | developer-guide / plugins docs |
 | `hermes_platform` | whole module | developer-guide / plugins docs |
+| `hermes_sdk` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.commands` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.context` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.hooks` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.memory` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.middleware` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.models` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.platform` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.providers` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.services` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.surface` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.terminal` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.testing` | whole module | developer-guide / plugins docs |
 | `hermes_secret_port` | whole module | developer-guide / plugins docs |
 | `hermes_state` | `AsyncSessionDB` | developer-guide / plugins docs |
 | `hermes_state` | `DEFAULT_DB_PATH` | developer-guide / plugins docs |

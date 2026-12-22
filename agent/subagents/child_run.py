@@ -770,6 +770,20 @@ def _check_receipts(child: Any, result: dict[str, Any]) -> dict[str, Any]:
     return {"checks": checks} if checks else {}
 
 
+def _mark_fenced_attempt(entry: dict[str, Any], session_id: Optional[str]) -> None:
+    """A run that tried a fenced call (one that may already have run before a restart) is reported as blocked even
+    when the child then wrote an ordinary summary: the outcome comes from the refusals, never from the prose."""
+    from agent.subagents.effect_fence import release, take_refusals
+    try:
+        if tools := take_refusals(session_id):
+            entry["effect_fence"] = {"outcome": "blocked_by_effect_fence", "refused_tools": tools}
+            if entry["status"] == "completed":
+                entry["status"], entry["exit_reason"] = "blocked", "blocked_by_effect_fence"
+    finally:
+        if session_id:
+            release(session_id)
+
+
 def _build_result_entry(
     child: Any, result: dict[str, Any], task_index: int, duration: float, schema: _SchemaOutcome,
 ) -> dict[str, Any]:
@@ -850,6 +864,7 @@ def _build_result_entry(
     _route = _route_report(child)
     if _route is not None:
         entry["route"] = _route
+    _mark_fenced_attempt(entry, getattr(child, "session_id", None))
     if status == "failed":
         entry["error"] = result.get("error", "Subagent did not produce a response.")
         # Classified reason from the child loop (e.g. "rate_limit", "billing")
@@ -1376,6 +1391,9 @@ class _ChildRun:
         # All session/task cleanup must finish before the same IDs can be reused by continue.
         def finish():
             self.close_resources()
+            if _child_sid := getattr(child, "session_id", None):
+                from agent.subagents.effect_fence import release as _release_fence  # health: allow PLC0415 -- worker-exit teardown beside resumable import
+                _release_fence(_child_sid)
             with _quiet("Durable subagent stop record failed: %s"):
                 from agent.subagents.resumable import record_stop, release_unstarted
                 record_stop(self, self.final_entry)

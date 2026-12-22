@@ -32,7 +32,7 @@ from agent.file_safety import get_write_denied_error
 from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
     _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings,
-    _strip_bom, _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination,
+    _strip_bom, _strip_terminal_fence_leaks, filename_match_key, format_directory_listing, normalize_read_pagination,
     page_chunks, settle_tail, skip_dense_prefix, tail_offset, tail_start)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.search import Searcher, _bundled_rg
@@ -150,6 +150,10 @@ IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico'}
 # Echoed by the size probe when the path exists but is not a regular file.
 # `wc -c` prints only digits, so this can never collide with a real size.
 NOT_REGULAR_SENTINEL = "__hermes_not_regular__"
+
+# Echoed by the read probe when the path is a directory so read_file_tool can list it
+# on non-host backends (device="user", SSH, containers) without opening FIFOs or devices.
+DIRECTORY_SENTINEL = "__hermes_directory__"
 
 # Echoed by the compound read/write probes when the path does not exist. A
 # compound command only reports its *last* exit status, so the missing-file
@@ -872,6 +876,73 @@ class ShellFileOperations(FileOperations):
             f"Cannot read '{path}': not a regular file (directory, dangling symlink, "
             "FIFO, socket, or device). Reading it could block indefinitely."))
 
+    @staticmethod
+    def _directory_result(path: str) -> ReadResult:
+        """ReadResult marking a directory for ``read_file_tool`` while keeping a safe error
+        for callers that invoke ``read_file`` directly."""
+        res = ShellFileOperations._not_regular_error(path)
+        res._is_directory = True
+        return res
+
+    def _is_directory(self, path: str) -> bool:
+        arg = self._escape_shell_arg(path)
+        res = self._exec(f"[ -d {arg} ] && echo {DIRECTORY_SENTINEL}")
+        return _strip_terminal_fence_leaks(res.stdout).strip() == DIRECTORY_SENTINEL
+
+    def list_directory(self, path: str, *, structured: bool,
+                       max_chars: Optional[int] = None) -> Optional[dict]:
+        """List a directory over the shell backend using the same schema as host ``directory_listing``."""
+        expanded = self._expand_path(path)
+        snippet = (
+            "import json, os, stat, sys, time\n"
+            f"p = {json.dumps(expanded)}\n"
+            "items = []\n"
+            "try:\n"
+            "    with os.scandir(p) as it:\n"
+            "        for entry in it:\n"
+            "            try:\n"
+            "                st = entry.stat(follow_symlinks=False)\n"
+            "            except OSError:\n"
+            "                continue\n"
+            "            m = st.st_mode\n"
+            "            if stat.S_ISDIR(m): kind = 'dir'\n"
+            "            elif stat.S_ISLNK(m): kind = 'link'\n"
+            "            elif stat.S_ISREG(m): kind = 'file'\n"
+            "            else: kind = 'other'\n"
+            "            item = {'name': entry.name, 'type': kind, 'size': st.st_size, "
+            "'mtime': time.strftime('%Y-%m-%d %H:%M', time.localtime(st.st_mtime))}\n"
+            "            if kind == 'link':\n"
+            "                try: item['target'] = os.readlink(entry.path)\n"
+            "                except OSError: item['target'] = '?'\n"
+            "            items.append(item)\n"
+            "    print('HERMES_DIR:OK')\n"
+            "    print(json.dumps(items, ensure_ascii=True))\n"
+            "except Exception:\n"
+            "    print('HERMES_DIR:ERR')\n"
+        )
+        res = self._exec_python_snippet(snippet)
+        if res.exit_code != 0 and "python3" in (res.stdout or ""):
+            res = self._exec_python_snippet(snippet, py="python")
+        stdout = _strip_terminal_fence_leaks(res.stdout or "")
+        marker = stdout.find("HERMES_DIR:OK")
+        if res.exit_code == 0 and marker >= 0:
+            payload = stdout[marker + len("HERMES_DIR:OK"):].strip()
+            try:
+                items = json.loads(payload.split("\n", 1)[0] if "\n" in payload else payload)
+                if isinstance(items, list):
+                    return format_directory_listing(expanded, items, structured=structured, max_chars=max_chars)
+            except (ValueError, KeyError, TypeError):
+                pass
+        # Fallback for minimal containers without Python: plain ls -la output.
+        arg = self._escape_shell_arg(expanded)
+        ls_res = self._exec(f"ls -la -- {arg} 2>/dev/null")
+        if ls_res.exit_code == 0:
+            content = _strip_terminal_fence_leaks(ls_res.stdout or "").rstrip("\n")
+            if max_chars is not None and len(content) > max_chars:
+                content = content[:max_chars]
+            return {"path": expanded, "is_directory": True, "content": content}
+        return None
+
     def _probe_regular_file(self, path: str) -> tuple[int, str]:
         """Byte size of a REGULAR file: ``(file_size, status)`` with status ``"ok"``,
         ``"missing"``, ``"not_regular"``, ``"bad_size"`` (unparseable ``wc``),
@@ -1075,6 +1146,8 @@ class ShellFileOperations(FileOperations):
             marker = _strip_terminal_fence_leaks(output).strip()
             if marker == MISSING_SENTINEL:
                 return self._read_file_missing(path, offset, limit)
+            if marker == DIRECTORY_SENTINEL:
+                return self._directory_result(path)
             if marker == NOT_REGULAR_SENTINEL:
                 return self._not_regular_error(path)
             logger.debug(
@@ -1294,6 +1367,7 @@ class ShellFileOperations(FileOperations):
             f"wc -l < {arg} 2>/dev/null; {mark}; "
             f"tail -c 1 {arg} 2>/dev/null | wc -l; {mark}; "
             f'echo "$__hs $__hr"; '
+            f"elif [ -d {arg} ]; then echo {DIRECTORY_SENTINEL}; "
             f"elif [ -e {arg} ] || [ -L {arg} ]; then echo {NOT_REGULAR_SENTINEL}; "
             f"else echo {MISSING_SENTINEL}; fi")
 
@@ -1339,6 +1413,8 @@ class ShellFileOperations(FileOperations):
         if status == "missing":
             return self._read_file_missing(path, offset, limit)
         if status == "not_regular":
+            if self._is_directory(path):
+                return self._directory_result(path)
             return self._not_regular_error(path)
         if status not in ("ok", "bad_size"):
             return self._env_unavailable_error(path, status)

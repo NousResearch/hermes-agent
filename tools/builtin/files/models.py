@@ -40,6 +40,8 @@ class ReadResult:
     _content_sha256: Optional[str] = None
     # read_file_raw refused the file for exceeding its size cap: it exists, but no content came back.
     _too_large: bool = False
+    # Shell probe detected a directory so read_file_tool can list it without changing ReadResult.to_dict().
+    _is_directory: bool = False
 
     def to_dict(self) -> dict:
         return {k: v for k, v in self.__dict__.items() if not k.startswith("_") and v is not None and v != []}
@@ -538,16 +540,15 @@ def _dir_row(item: dict) -> str:
     return f"{size:>10}  {item['mtime']}  {display}"
 
 
-def directory_listing(path: str, *, structured: bool, max_chars: int | None = None) -> dict:
-    """``ls -la`` for one directory: dirs first, then by name, capped at ``DIR_LISTING_MAX_ENTRIES``
-    and, when given, at ``max_chars`` in whole rows (the model's read budget).
-    ``structured`` (a cell's read) adds the same shown entries as a list of dicts."""
-    with os.scandir(path) as it:
-        items = [e for e in map(_dir_entry, it) if e is not None]
-    items.sort(key=lambda e: (e["type"] != "dir", e["name"]))
-    shown = items[:DIR_LISTING_MAX_ENTRIES]
-    dirs = sum(1 for e in items if e["type"] == "dir")
-    header = f"{path}: {len(items)} entries ({dirs} dirs, {len(items) - dirs} other). size  mtime  name"
+def format_directory_listing(
+    path: str, items: list[dict], *, structured: bool, max_chars: int | None = None
+) -> dict:
+    """Format pre-collected directory entries using the shared ``read_file`` listing schema:
+    dirs first, then by name, capped at ``DIR_LISTING_MAX_ENTRIES`` and optional ``max_chars``."""
+    sorted_items = sorted(items, key=lambda e: (e["type"] != "dir", e["name"]))
+    shown = sorted_items[:DIR_LISTING_MAX_ENTRIES]
+    dirs = sum(1 for e in sorted_items if e["type"] == "dir")
+    header = f"{path}: {len(sorted_items)} entries ({dirs} dirs, {len(sorted_items) - dirs} other). size  mtime  name"
     rows, used = [header], len(header)
     for item in shown:
         row = _dir_row(item)
@@ -556,10 +557,15 @@ def directory_listing(path: str, *, structured: bool, max_chars: int | None = No
             shown = shown[:len(rows) - 1]
             break
         rows.append(row)
-    result = {"path": path, "is_directory": True, "total_entries": len(items), "content": "\n".join(rows)}
-    if len(items) > len(shown):
+    result: dict[str, Any] = {
+        "path": path,
+        "is_directory": True,
+        "total_entries": len(sorted_items),
+        "content": "\n".join(rows),
+    }
+    if len(sorted_items) > len(shown):
         result["truncated"] = True
-        result["hint"] = (f"Showing {len(shown)} of {len(items)} entries. Use search_files with "
+        result["hint"] = (f"Showing {len(shown)} of {len(sorted_items)} entries. Use search_files with "
                           "target='files' and a glob to narrow it.")
     if structured:
         result["entries"] = shown
@@ -619,6 +625,15 @@ def tail_start_byte(fh, size: int, lines: int) -> int:
     return 0
 
 
+def directory_listing(path: str, *, structured: bool, max_chars: int | None = None) -> dict:
+    """``ls -la`` for one directory: dirs first, then by name, capped at ``DIR_LISTING_MAX_ENTRIES``
+    and, when given, at ``max_chars`` in whole rows (the model's read budget).
+    ``structured`` (a cell's read) adds the same shown entries as a list of dicts."""
+    with os.scandir(path) as it:
+        items = [e for e in map(_dir_entry, it) if e is not None]
+    return format_directory_listing(path, items, structured=structured, max_chars=max_chars)
+
+
 def tail_offset(file_ops, path: str, lines: int | None, offset: int) -> int:
     """Start line for a read: ``offset``, or for a tail read the first of the file's last ``lines``
     (one count probe; a failed probe gives line 1 and the read reports the failure as usual)."""
@@ -629,7 +644,7 @@ def settle_tail(file_ops, path: str, lines: int | None, offset: int, limit: int,
     """``(offset, result)`` for a tail read whose file changed between the count and the read
     (rotated or appended): the page's own ``total_lines`` names the right start, re-read once there,
     so a nonempty log never comes back as an empty or stale tail."""
-    if lines is None or result.error:
+    if lines is None or result.error or getattr(result, "_is_directory", False):
         return offset, result
     settled = tail_start(result.total_lines, lines, offset)
     if settled == offset:

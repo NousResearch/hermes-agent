@@ -21,7 +21,7 @@ from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
-from tools.results import GUARDRAIL_REFUSAL_KEY, current_archive_path
+from tools.results import GUARDRAIL_REFUSAL_KEY, current_archive_path, expired_archive_fields
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
@@ -693,6 +693,26 @@ def _read_page(file_ops, resolved, path, task_id, offset, limit, tail):
     return offset, result, before, data, key
 
 
+def _remote_directory_or_error_json(
+    file_ops, path: str, resolved_str: str, read_path: str, task_id: str, result, result_dict: dict
+) -> str | None:
+    """Handle a remote directory listing, not-found archive/cache, or binary/error short-circuit."""
+    if getattr(result, "_is_directory", False) and hasattr(file_ops, "list_directory"):
+        cell = is_programmatic_read()
+        listing = file_ops.list_directory(
+            read_path, structured=cell, max_chars=None if cell else _get_max_read_chars()
+        )
+        if listing is not None:
+            return json.dumps(listing, ensure_ascii=False)
+    err = result_dict.get("error") or ""
+    if isinstance(err, str) and err.startswith("File not found:"):
+        result_dict.update(expired_archive_fields(path))
+        _record_not_found("read", resolved_str, task_id, json.dumps(result_dict, ensure_ascii=False))
+    if err or result_dict.get("is_binary"):
+        return json.dumps(result_dict, ensure_ascii=False)
+    return None
+
+
 def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str:
     """Read a file with pagination and line numbers.
 
@@ -766,14 +786,12 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
             return _dedup_stub_or_block(task_data, dedup_key, path)
         result_dict = result.to_dict()
 
-        # Failed reads cannot establish whole-file knowledge.
-        _err = result_dict.get("error") or ""
-        if isinstance(_err, str) and _err.startswith("File not found:"):
-            from tools.results import expired_archive_fields
-            result_dict.update(expired_archive_fields(path))
-            _record_not_found("read", resolved_str, task_id, json.dumps(result_dict, ensure_ascii=False))
-        if _err or result_dict.get("is_binary"):
-            return json.dumps(result_dict, ensure_ascii=False)
+        # Failed reads cannot establish whole-file knowledge; remote directories list directly.
+        early = _remote_directory_or_error_json(
+            file_ops, path, resolved_str, path, task_id, result, result_dict
+        )
+        if early is not None:
+            return early
 
         # Char budget on the FORMATTED content (what enters context), BEFORE
         # redaction (skip the regex pass on huge content); truncate gracefully

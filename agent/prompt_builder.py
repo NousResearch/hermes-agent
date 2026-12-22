@@ -1133,7 +1133,7 @@ def drain_truncation_warnings() -> list:
 # per profile × platform), so the old cap of 8 could thrash on a gateway multiplexing default + several bots
 # (each miss = full os.walk manifest rebuild). ~32 costs low single-digit MB worst case.
 _SKILLS_PROMPT_CACHE_MAX = 32
-_SKILLS_PROMPT_CACHE: OrderedDict[tuple, tuple[str, bool]] = OrderedDict()  # key -> (index, app_gated)
+_SKILLS_PROMPT_CACHE: OrderedDict[tuple, tuple[str, bool]] = OrderedDict()  # key -> (index, host_gated)
 _SKILLS_PROMPT_CACHE_LOCK = threading.Lock()
 # One launch profile, one cold scan. Consume each header at most once; never retain skill bodies.
 _SkillHeaders = dict[Path, tuple[bytes, dict]]
@@ -1143,9 +1143,9 @@ _BOOT_HEADER_LIMIT = 512
 _BOOT_FILE_LIMIT = 64 * 1024
 # v2 added org provenance fields (org_id/org_author); v4 adds ``rel`` (SKILL.md path relative to its root) for
 # duplicate-name resolution; v5 stores descriptions clipped at a word boundary; v7 stores ``platforms`` as the
-# matcher reads it. Older snapshots are rebuilt.
+# matcher reads it; v8 adds ``environments``. Older snapshots are rebuilt.
 # ``desc_limit`` records the skills.index_desc_limit the rows were clipped at (absent = the 60 default).
-_SKILLS_SNAPSHOT_VERSION = 7
+_SKILLS_SNAPSHOT_VERSION = 8
 
 
 def _skills_prompt_snapshot_path() -> Path:
@@ -1239,8 +1239,8 @@ def _load_skills_snapshot(skills_dir: Path, manifest: Optional[dict] = None) -> 
     return None
 
 
-def _requires_apps_list(frontmatter: dict) -> list[str]:
-    raw = frontmatter.get("requires_apps")
+def _frontmatter_str_list(frontmatter: dict, key: str) -> list[str]:
+    raw = frontmatter.get(key)
     items = raw if isinstance(raw, list) else [raw] if raw else []
     return [str(a).strip() for a in items if str(a).strip()]
 
@@ -1258,7 +1258,8 @@ def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict,
         "rel": skill_file.relative_to(skills_dir).as_posix(),
         "description": description, "platforms": [str(p).strip() for p in platforms],
         "conditions": extract_skill_conditions(frontmatter),
-        "requires_apps": _requires_apps_list(frontmatter),
+        "requires_apps": _frontmatter_str_list(frontmatter, "requires_apps"),
+        "environments": _frontmatter_str_list(frontmatter, "environments"),
     }
     return entry
 
@@ -1554,8 +1555,8 @@ def _build_skills_system_prompt_inner(
         _platform_hint, tuple(sorted(disabled)), tuple(sorted(compact_categories or ())),
         _oneshot_prompt_variant(), tuple(plugin_rows), tuple(gateway_rows), get_skill_desc_limit(),
     )
-    # An app-gated skill (``requires_apps``) is re-evaluated on every build: app presence is a host fact
-    # that changes without any skill file changing, so its entry is never served from the cache.
+    # App presence and runtime environments (kanban is context-dependent, never memoized) are not in the key:
+    # an index built from gated entries is re-derived on every build, never served from the cache.
     with _SKILLS_PROMPT_CACHE_LOCK:
         # Transfer ownership once. The worker cannot publish into this batch after the pop.
         _FIRST_INDEX_BUILD.set()
@@ -1575,8 +1576,9 @@ def _build_skills_system_prompt_inner(
     skills_by_category: dict[str, list[tuple[str, str]]] = {}
     # Disk snapshot (fast path) vs. full scan: both yield (entry, is_compatible) pairs so labeling runs identically.
     if snapshot is not None:
-        # Platforms and app presence are host facts that change without SKILL.md changing: re-evaluate both.
+        # Platforms, runtime environments and app presence change without SKILL.md changing: re-evaluate all three.
         candidates = [(entry, skill_matches_platform_list(entry.get("platforms") or [])
+                       and skill_matches_environment({"environments": entry.get("environments") or []})
                        and skill_matches_apps({"requires_apps": entry.get("requires_apps") or []}))
                       for entry in snapshot.get("skills", []) if isinstance(entry, dict)]
     else:
@@ -1621,9 +1623,10 @@ def _build_skills_system_prompt_inner(
 
     unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"]})
     result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
-    app_gated = any(entry.get("requires_apps") for entry, _ in candidates if isinstance(entry, dict))
+    host_gated = any(entry.get("requires_apps") or entry.get("environments")
+                     for entry, _ in candidates if isinstance(entry, dict))
     with _SKILLS_PROMPT_CACHE_LOCK:
-        _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated)
+        _SKILLS_PROMPT_CACHE[cache_key] = (result, host_gated)
         _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
         while len(_SKILLS_PROMPT_CACHE) > _SKILLS_PROMPT_CACHE_MAX:
             _SKILLS_PROMPT_CACHE.popitem(last=False)

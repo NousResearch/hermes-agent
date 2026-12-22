@@ -130,7 +130,7 @@ def _window_gate(agent: Any, spent: _Spent, now: float) -> Optional[str]:
     if window is None or window.confidence not in (PROVEN, DECLARED):
         return "window_not_proven"
     # No warmth check: the summary is a fresh auxiliary request, not a replay of the cached prefix, so
-    # a cold prefix costs it nothing extra (and the gateway's 300 s housekeeping lands past the 5/6 mark).
+    # a scan that lands just past the entry's end still compacts before the user's next message.
     if context_witness(agent) != spent.witness:
         return "context_changed"
     return None

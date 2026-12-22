@@ -248,6 +248,56 @@ def test_lose_reservation_refusal_order_writes_nothing(backend, scope_a):
     assert _verify(backend, scope_a, execution_id=scope.execution_id, generation=generation, adoption_secret=_claim(scope)).status is WorkerStatus.REGISTERED
 
 
+def _grouped(backend, scope: ProfileScope, epoch: AuthorityEpoch, session_id: SessionId = SESSION):
+    """A grouped claim of ``r1`` with ``r2`` on ``session_id`` and ``r3`` queued behind it; returns ``(claimed, behind)``."""
+    store = backend.open(scope)
+    head, sibling, behind = (store.admissions.admit(epoch=epoch, principal_id=PRINCIPAL, session_id=session_id, request_id=request,
+                                                    payload={"input": request})[0] for request in ("r1", "r2", "r3"))
+    claimed = store.admissions.claim(epoch=epoch, session_id=session_id, head=head.admission_id, batch=(sibling.admission_id,))
+    assert claimed and [member.admission_id for member in claimed.batch] == [sibling.admission_id]
+    return claimed, behind
+
+
+def test_a_lost_grouped_worker_fences_every_member_until_discard(backend, scope_a):
+    store = backend.open(scope_a)
+    epoch = seed(backend, scope_a)
+    claimed, behind = _grouped(backend, scope_a, epoch)
+    members = (claimed.admission_id, claimed.batch[0].admission_id)
+    scope = _reserve(backend, scope_a, epoch, claimed.admission_id)
+    # CONTRACT: the reserved worker adopts the whole execution: one target, one generation, many members is not a conflict.
+    adopted = store.worker_executions.adopt(epoch=epoch, execution_id=scope.execution_id, session_id=scope.session_id,
+                                            generation=scope.generation, adoption_secret=_claim(scope))
+    assert adopted.status is WorkerStatus.RUNNING
+    assert {store.admissions.get(admission_id=a).status for a in members} == {AdmissionStatus.STARTED}
+    # CONTRACT: losing the worker fences every started member of its execution ``unknown``; none stays ``started`` behind it.
+    store.worker_executions.lose_reservation(epoch=epoch, admission_id=claimed.admission_id, execution_id=scope.execution_id, generation=claimed.generation)
+    assert {store.admissions.get(admission_id=a).status for a in members} == {AdmissionStatus.UNKNOWN}
+    with refused("unknown_execution"):
+        store.admissions.claim(epoch=epoch, session_id=SESSION)
+    # CONTRACT: one Discard resolves the lost execution, and the FIFO resumes at the row behind it.
+    store.admissions.resolve_unknown(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation, notice="lost")
+    assert {(store.admissions.get(admission_id=a).status, store.admissions.get(admission_id=a).outcome) for a in members} == {
+        (AdmissionStatus.TERMINAL, "interrupted")}
+    assert store.admissions.claim(epoch=epoch, session_id=SESSION).admission_id == behind.admission_id
+
+
+def test_a_grouped_worker_on_a_rotated_local_session_retires_through_any_member(backend, scope_a):
+    store = backend.open(scope_a)
+    epoch = begin_epoch(backend, scope_a)
+    sid = _bound_session(backend, scope_a, epoch)
+    binding = store.bindings.receipt(sid)
+    store.bindings.reset_target(epoch=epoch, parent_session_id=sid, entry={**dict(binding.entry), "session_id": "seg-2"})
+    claimed, _behind = _grouped(backend, scope_a, epoch, session_id=sid)
+    # CONTRACT: the worker runs on the physical segment, and every member of its execution follows it there.
+    assert _reserve(backend, scope_a, epoch, claimed.admission_id).session_id == "seg-2"
+    rotated = begin_epoch(backend, scope_a)
+    assert store.admissions.recover(epoch=rotated) == 2
+    assert store.worker_executions.has_live_worker()
+    # CONTRACT: a Discard through a sibling retires the worker on that segment too, so nothing live is left behind.
+    store.admissions.resolve_unknown(epoch=rotated, admission_id=claimed.batch[0].admission_id, generation=claimed.generation, notice="lost")
+    assert not store.worker_executions.has_live_worker()
+
+
 # ── authorize_history ─────────────────────────────────────────────────────────
 
 

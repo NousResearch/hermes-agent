@@ -90,11 +90,23 @@ def run_completion(request: dict) -> dict:
         # The child joins the update tree's checkout lock: it inherits the locked fd (POSIX)
         # or dies with us (Windows job: created suspended, bound, then resumed, so nothing it
         # starts runs outside the job), so the lock is never free while it runs.
+        # Windows: CREATE_NO_WINDOW gives this child its own windowless console, and THAT
+        # console supplies the stdin it inherits -- isatty() reports a TTY while no keystroke
+        # can ever arrive (the user's console stays the parent's), so a tail prompt
+        # (memory-provider dependency consent, config migration) was displayed and never
+        # answerable, wedging the update with its lock held (#125437). A pipe closed before the
+        # child runs reads as an honest non-interactive stdin (not NUL: CPython reports Windows
+        # char devices as TTYs), so every prompt takes its documented non-interactive path.
+        # POSIX keeps stdin inherited for interactive prompts
+        # (test_interactive_configuration_keeps_terminal_input).
         proc = subprocess.Popen(
             command, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            stdin=subprocess.PIPE if os.name == "nt" else None,
             # detached-spawn: ok — awaited; holds the checkout lock fd so an update finishes atomically even if this parent dies
             **({"start_new_session": True, "pass_fds": checkout_lock_fds(root)} if os.name == "posix" else
                {"creationflags": subprocess.CREATE_NO_WINDOW | CREATE_SUSPENDED}))
+        if os.name == "nt":
+            proc.stdin.close()  # immediate EOF, never a wait no writer can end
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         try:
             # A failure here unwinds through the cleanup below, never orphans the child.
@@ -493,6 +505,13 @@ def _resume_paused_before_build(request: dict) -> None:
     if not token or not token.get("resume_needed") or token.get("platform") != "posix":
         return
     from hermes_cli.update_cmd import _m
+    try:  # A default plugin's dependency sync starts a new environment: land it before the gateways (#166693).
+        from hermes_cli.default_plugins import install_and_record
+        from hermes_cli.update_cmd_maint import _invalidate_live_plugin_catalog_caches
+        _invalidate_live_plugin_catalog_caches()
+        install_and_record()
+    except Exception as exc:  # health: allow BLE001 -- never keeps the gateways stopped; maintenance retries it
+        print(f"  ⚠ Default plugin install before the gateway restart failed ({exc}); retrying after the build")
     try:
         _m()._resume_windows_gateways_after_update(token)
     except Exception as exc:  # health: allow BLE001 -- retried (and recorded) after the build

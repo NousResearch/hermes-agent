@@ -10,7 +10,10 @@ and illumos neither holds, so it writes the link into a page only the user can r
 the launcher's command line carries only the page's path. Where it cannot open a browser, and on WSL
 (whose Windows browser reaches the gateway through a relay any Windows account can use), it prints the
 link for the user to open instead.
-``--status`` and ``--sign-out`` talk to a running gateway and never start one.
+``--status`` and ``--sign-out`` talk to a running gateway and never start one or change the config.
+Opening the Webapp turns it on in the gateway home's config when it is off, and ``--host``/``--port``
+save where it listens; a running gateway reads that config only when it starts, so the command
+restarts it once (:data:`RESTART_COMMAND`) and asks again, and names that restart when it cannot.
 """
 from __future__ import annotations
 
@@ -19,6 +22,7 @@ import ipaddress
 import json
 import os
 import secrets
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -40,6 +44,8 @@ PLAIN_HTTP_NOTE = ("This address is plain HTTP, so the browser turns off what ne
                    "(webapp.public_url) or through an SSH tunnel to 127.0.0.1 to use them.")
 # How long --sign-out waits for a gateway that is still starting to answer (30 s).
 _START_WAIT_ATTEMPTS, _START_WAIT_INTERVAL = 60, 0.5
+# The longest the one restart this command runs may take before it counts as failed.
+_RESTART_TIMEOUT_SECONDS = 300
 
 
 class GatewayUnreachable(Exception):
@@ -360,8 +366,256 @@ def _explain_refused_launch(target: Path, response: dict) -> int:
     return 1
 
 
-def cmd_webapp(args) -> int:
+def _managed_refusal(changes: dict) -> str | None:
+    """Why *changes* cannot take effect, else None: the administrator's managed scope pins one of their
+    keys, and it wins over config.yaml at load (``hermes config set`` refuses such a key too)."""
+    from hermes_cli import managed_scope
+    managed = [key for key in changes if managed_scope.is_key_managed(key)]
+    if not managed:
+        return None
+    where = managed_scope.get_managed_dir()  # set whenever a key is managed
+    source = f" ({where / 'config.yaml'})" if where is not None else ""
+    return (f"{', '.join(managed)} {'is' if len(managed) == 1 else 'are'} managed by your administrator"
+            f"{source}, so hermes webapp cannot change it.")
+
+
+def _config_changes(target: Path, host: str | None, port: int | None) -> tuple[dict, str | None]:
+    """The ``webapp.*`` keys to write to *target*'s config so the gateway serves the Webapp (on *host*
+    and *port* when given), and why it cannot, as ``(changes, refusal)``. Writes nothing: the config
+    with the changes applied is judged by the gateway's own reader first, so a change that would still
+    keep the Webapp off (an invalid host already in the file) is never saved."""
+    import copy
+
+    from gateway.webapp_listener import (
+        HOST_CHOICES, _config_document, _configured_address, configured_port, webapp_settings)
+    from hermes_cli.config import require_writable_config
+    from hermes_cli.hosting import hosted_by_nous_cloud
+
+    settings = webapp_settings(target)
+    if settings.reason:
+        return {}, _off_message(target, "run hermes webapp again")
+    changes: dict = {}
+    if host is not None:
+        canonical = _configured_address({"host": host})[0]
+        if canonical is None:
+            return {}, f"--host must be {HOST_CHOICES}."
+        if canonical != settings.host:
+            changes["webapp.host"] = canonical
+    if port is not None:
+        if configured_port(port) is None:
+            return {}, "--port must be a port number (1-65535)."
+        if port != settings.port:
+            changes["webapp.port"] = port
+    if not settings.enabled:
+        changes["webapp.enabled"] = True
+    if not changes:
+        return {}, None
+    if (managed := _managed_refusal(changes)) is not None:
+        return {}, managed
+    if hosted_by_nous_cloud():
+        # The Hermes Cloud Portal runs this agent and uses its dashboard: its config is not this command's.
+        return {}, ("This agent is run by Hermes Cloud, so hermes webapp does not change its config. "
+                    f"Set the webapp: block in {target / 'config.yaml'} yourself if you mean to.")
+    if not settings.enabled and (served := _still_served(target)) is not None:
+        # Turned off on purpose while it runs: say so rather than turn it back on.
+        return {}, served
+    try:
+        # The file itself must parse (a reader that falls back to defaults would judge another config),
+        # and this run may write it (not --ignore-user-config): refused before anything is built.
+        require_writable_config(target / "config.yaml")
+        document = copy.deepcopy(_config_document(target))
+    except (OSError, RuntimeError, ValueError) as exc:  # a parse error comes back as RuntimeError
+        return {}, f"The Webapp was not turned on: {exc}"
+    document = document if isinstance(document, dict) else {}
+    block = document.get("webapp")
+    document["webapp"] = {**(block if isinstance(block, dict) else {}),
+                          **{key.split(".", 1)[1]: value for key, value in changes.items()}}
+    if (planned := webapp_settings(target, document=document)).reason:
+        return {}, f"The Webapp is off: {planned.reason}. Fix it, then run hermes webapp again."
+    return changes, None
+
+
+def _save_config(target: Path, changes: dict) -> str | None:
+    """Write *changes* to *target*'s ``config.yaml`` in ONE write through the config writer that keeps
+    its comments, order and quoting, and say what changed; why it could not, else None. One write, so
+    ``enabled``, ``host`` and ``port`` land together or not at all (a key-by-key write could stop
+    halfway)."""
+    from hermes_cli.config import atomic_config_write, read_user_config_raw
+    from hermes_cli.config_backend import refusing_locked_omissions
+    from hermes_yaml import YAMLError
+
+    path = target / "config.yaml"
+    try:
+        document = read_user_config_raw(path)
+        block = document.get("webapp")
+        document["webapp"] = {**(block if isinstance(block, dict) else {}),
+                              **{key.split(".", 1)[1]: value for key, value in changes.items()}}
+        with refusing_locked_omissions("webapp"):
+            atomic_config_write(path, document)
+    except (OSError, RuntimeError, ValueError, YAMLError) as exc:  # refused or failed: the file is as it was
+        return f"Could not save the Webapp settings in {path}: {exc}"
+    if changes.get("webapp.enabled"):
+        print(f"Turned the Webapp on in {path} (webapp.enabled: true).")
+    for key in ("webapp.host", "webapp.port"):
+        if key in changes:
+            print(f"Set {key}: {changes[key]} in {path}.")
+    return None
+
+
+def _restart_gateway(target: Path) -> str | None:
+    """Restart *target*'s gateway with :data:`RESTART_COMMAND`, which handles a service-managed gateway
+    and one started by hand alike, and wait for it to finish; why it did not, else None. Its input is
+    closed, so a question it would ask fails it instead of waiting, and its output is kept: on success
+    it would only repeat what this command says next."""
+    from hermes_cli._launchers import runtime_command
+    from hermes_cli.config import get_project_root
+    from hermes_constants import profile_name_for_home
+    from terminal_backends.local import gateway_child_env
+
+    name = profile_name_for_home(target)
+    # Pinned to the gateway's home with that home's own credentials and the env a gateway it starts
+    # needs (launch stamps, the launch dashboard login name): it may start the gateway again.
+    env = gateway_child_env(target)
+    # --detach: a gateway started by hand is replaced the way `gateway ensure` starts one, instead of
+    # running in this piped child until the timeout kills it; a service manager ignores it.
+    command = runtime_command(get_project_root(),
+                              [*(["-p", name] if name else []), *RESTART_COMMAND.split()[1:], "--detach"])
+    try:
+        done = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
+                              errors="replace", timeout=_RESTART_TIMEOUT_SECONDS, check=False)
+    except subprocess.TimeoutExpired:
+        return f"it did not finish in {_RESTART_TIMEOUT_SECONDS} seconds"
+    except OSError as exc:
+        return str(exc)
+    if done.returncode == 0:
+        return None
+    lines = [line.strip() for line in f"{done.stdout or ''}\n{done.stderr or ''}".splitlines() if line.strip()]
+    return lines[-1] if lines else f"exit code {done.returncode}"
+
+
+def _settled_status(target: Path) -> dict:
+    """*target*'s ``webapp-status`` result once its gateway is past starting the Webapp (at most 30 s);
+    empty when the gateway does not answer."""
+    status: dict = {}
+    for attempt in range(_START_WAIT_ATTEMPTS + 1):
+        try:
+            response = _control(target, "webapp-status")
+        except GatewayUnreachable:
+            return {}
+        status = (response.get("result") or {}) if response.get("ok") else {}
+        if status.get("state") != "starting":
+            return status
+        if attempt < _START_WAIT_ATTEMPTS:
+            time.sleep(_START_WAIT_INTERVAL)
+    return status
+
+
+def _restart_once(target: Path) -> str | None:
+    """Restart *target*'s gateway and wait until it answers and is past starting the Webapp; why it
+    could not, else None."""
+    if (why := _restart_gateway(target)) is not None:
+        return why
+    _ensure(target)
+    _settled_status(target)
+    return None
+
+
+def _bound_elsewhere(target: Path) -> bool:
+    """Whether *target*'s running gateway does not serve the Webapp where its config now puts it: it
+    serves another port, or another host (``bind_host``, or for a gateway too old to report it the
+    specific ``address``), or the Webapp is unavailable for a reason a restart can fix. Asked when
+    ``--host``/``--port`` already match the config, so a run after a failed restart still restarts."""
+    from gateway.webapp_listener import bind_origin, webapp_settings
+    settings = webapp_settings(target)
+    status = _settled_status(target)
+    if not settings.enabled:
+        return False
+    if status.get("state") == "unavailable":
+        return _restart_applies(status.get("reason"))
+    if status.get("state") != "serving" or not status.get("url"):
+        return False
+    try:
+        port = urlsplit(status["url"]).port
+    except ValueError:
+        return True
+    live = status.get("bind_host")
+    if live is None:
+        return port != settings.port or bind_origin(settings.host, settings.port) != status.get("address")
+    return port != settings.port or _configured_host(live) != settings.host
+
+
+def _configured_host(host: str) -> str | None:
+    """*host* spelled the way the config reader spells ``webapp.host``."""
+    from gateway.webapp_listener import _configured_address
+    return _configured_address({"host": host})[0]
+
+
+def _launch(target: Path, home: Path, *, moved: bool, asked: bool = False) -> dict | None:
+    """Start *target*'s gateway and ask it for a launch link; None once a failure is printed. *moved*:
+    this run saved another ``webapp.host`` or ``webapp.port``, so a gateway already running restarts
+    first, whatever it serves now: an unavailable Webapp (a port in use, a bind refused for want of
+    sign-in) is fixed only by that restart. *asked*: ``--host``/``--port`` were given but the config
+    already had them (an earlier run saved them and its restart failed), so the gateway restarts when
+    it does not serve them (:func:`_bound_elsewhere`). A gateway that started before the Webapp was
+    turned on restarts once and is asked again; when that restart fails, the command says to run it.
+    Never more than one restart."""
     from gateway.webapp_listener import webapp_settings
+    try:
+        was_running = (moved or asked) and _gateway_state(target) != "absent"  # read before _ensure starts one
+        _ensure(target)
+        restarted = False
+        if was_running and (moved or _bound_elsewhere(target)):
+            print("The gateway reads webapp.host and webapp.port when it starts. Restarting it to apply them...")
+            if (why := _restart_once(target)) is not None:
+                print(f"The restart failed ({why}). Run {_restart_hint(target)} to serve the Webapp at the new address.")
+                return None
+            restarted = True
+        response = _control(target, "webapp-launch", _profile_choice(home, target))
+        if (response.get("ok") or restarted or not webapp_settings(target).enabled
+                or _settled_status(target).get("state") != "off"):
+            return response
+        print("The gateway started before the Webapp was turned on. Restarting it to serve the Webapp...")
+        if (why := _restart_once(target)) is not None:
+            print(f"The restart failed ({why}).")
+            print(STARTED_BEFORE_ON)
+            return None
+        return _control(target, "webapp-launch", _profile_choice(home, target))
+    except GatewayUnreachable as exc:
+        print(str(exc))
+        return None
+
+
+def _restart_hint(target: Path) -> str:
+    """The restart command for *target*'s gateway, naming its profile as the automatic restart does: a bare
+    one follows the sticky profile, or an exported ``HERMES_HOME``, to another gateway."""
+    from hermes_constants import profile_name_for_home
+    name = profile_name_for_home(target)
+    return f"hermes -p {name} gateway restart" if name else RESTART_COMMAND
+
+
+def _gated_note(host: str) -> str | None:
+    """What a bind beyond this machine needs: the gateway serves it only behind sign-in."""
+    from hermes_cli.web_server_boundary import should_require_auth
+    if not should_require_auth(host):
+        return None
+    return (f"webapp.host {host} reaches beyond this machine, so the gateway serves the Webapp only behind "
+            "sign-in, and keeps it off without a sign-in provider. Register Nous Portal sign-in with "
+            "hermes webapp register, set a password with hermes webapp password, or keep 127.0.0.1 "
+            "and use an SSH tunnel.")
+
+
+def _save_and_launch(target: Path, home: Path, changes: dict, *, asked: bool) -> dict | None:
+    """Save *changes* (:func:`_config_changes`), then :func:`_launch`; None once a failure is printed.
+    Called once the bundle is ready, so a failed build leaves the config as it was."""
+    if changes and (failure := _save_config(target, changes)) is not None:
+        print(failure)
+        return None
+    if "webapp.host" in changes and (note := _gated_note(changes["webapp.host"])):
+        print(note)
+    return _launch(target, home, moved="webapp.host" in changes or "webapp.port" in changes, asked=asked)
+
+
+def cmd_webapp(args) -> int:
     from hermes_cli.webapp import WebappBuildError, packaged_webapp_dist
     from hermes_constants import get_hermes_home
 
@@ -370,13 +624,20 @@ def cmd_webapp(args) -> int:
         print(f"Error: {refusal}", file=sys.stderr)
         return 1
     target = _gateway_home(home)
+    host, port = getattr(args, "host", None), getattr(args, "port", None)
+    if (host is not None or port is not None) and (args.status or args.sign_out or args.build_only):
+        print("--host and --port apply only when opening the Webapp.", file=sys.stderr)
+        return 2
     if args.status:
         return _status(target)
     if args.sign_out:
         return _sign_out(target)
-    if not args.build_only and not webapp_settings(target).enabled:
-        print(_still_served(target) or _off_message(target, "run hermes webapp again"))
-        return 1
+    changes: dict = {}
+    if not args.build_only:
+        changes, refusal = _config_changes(target, host, port)
+        if refusal is not None:
+            print(refusal)
+            return 1
     try:
         _build(args)
     except WebappBuildError as exc:
@@ -389,11 +650,7 @@ def cmd_webapp(args) -> int:
     if args.build_only:
         print("Webapp bundle ready.")
         return 0
-    try:
-        _ensure(target)
-        response = _control(target, "webapp-launch", _profile_choice(home, target))
-    except GatewayUnreachable as exc:
-        print(str(exc))
+    if (response := _save_and_launch(target, home, changes, asked=host is not None or port is not None)) is None:
         return 1
     if not response.get("ok"):
         return _explain_refused_launch(target, response)

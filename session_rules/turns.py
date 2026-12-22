@@ -10,12 +10,21 @@ import json
 import logging
 import re
 import threading
-from collections import Counter, OrderedDict
-from collections.abc import Mapping, MutableMapping
+from collections import OrderedDict
+from collections.abc import Callable, Mapping, MutableMapping
 from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
+from session_rules.recovery import (
+    PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
+)
+from session_rules.replay_blocks import (
+    ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, resync_ordered_sidecar,
+)
+from session_rules.tool_result_order import (
+    drop_stray_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -85,101 +94,17 @@ def is_content_blank(content: Any) -> bool:
     return False
 
 
-# Ordered provider replay sidecars the native converters send INSTEAD of ``content``:
-# key -> (is a text block, build a text block, is a tool block).
-_ORDERED_REPLAY_SIDECARS = {
-    "anthropic_content_blocks": (
-        lambda b: b.get("type") == "text", lambda text: {"type": "text", "text": text},
-        lambda b: b.get("type") == "tool_use",
-    ),
-    "bedrock_content_blocks": (
-        lambda b: "text" in b, lambda text: {"text": text}, lambda b: "toolUse" in b,
-    ),
-}
-
-
-def _resync_ordered_sidecar(blocks: list[Any], text: str, spec: tuple) -> list[Any]:
-    """*blocks* with every text block replaced by one block of *text*, at the first text block's
-    slot (else before the first tool block). Thinking and tool blocks keep their order, so signed
-    interleaved thinking still replays exactly."""
-    is_text, make_text, is_tool = spec
-    kept, slot = [], None
-    for block in blocks:
-        if isinstance(block, dict) and is_text(block):
-            slot = len(kept) if slot is None else slot
-            continue
-        kept.append(block)
-    if slot is None:
-        slot = next((i for i, b in enumerate(kept) if isinstance(b, dict) and is_tool(b)), len(kept))
-    if text:
-        kept.insert(slot, make_text(text))
-    return kept
-
-
-def _carry_into_ordered_sidecar(blocks: list[Any], prefix: str, suffix: str, spec: tuple) -> list[Any]:
-    """*blocks* with *prefix* before the first text block and *suffix* after the last. A plain text
-    block at that edge takes the text; any richer one (citations, cache markers) stays byte-identical
-    beside a new block. No text block: one block before the first tool block."""
-    is_text, make_text, is_tool = spec
-    blocks, plain_keys = list(blocks), set(make_text(""))
-    texts = [i for i, b in enumerate(blocks) if isinstance(b, dict) and is_text(b)]
-    if not texts:
-        slot = next((i for i, b in enumerate(blocks) if isinstance(b, dict) and is_tool(b)), len(blocks))
-        return blocks[:slot] + [make_text(prefix + suffix)] + blocks[slot:] if prefix + suffix else blocks
-
-    def plain(i: int) -> bool:
-        return set(blocks[i]) <= plain_keys and isinstance(blocks[i].get("text"), str)
-
-    if suffix:
-        last = texts[-1]
-        if plain(last):
-            blocks[last] = make_text(blocks[last]["text"] + suffix)
-        else:
-            blocks.insert(last + 1, make_text(suffix))
-    if prefix:
-        first = texts[0]
-        if plain(first):
-            blocks[first] = make_text(prefix + blocks[first]["text"])
-        else:
-            blocks.insert(first, make_text(prefix))
-    return blocks
-
-
-def _carry_into_codex_items(items: list[Any], prefix: str, suffix: str) -> Optional[list[Any]]:
-    """*items* with *prefix* on the first assistant message's first text part and *suffix* on the
-    last one's last; other items (commentary, phases) stay byte-identical. A changed item loses
-    its ``id``, which names the bytes the model sent. ``None`` when no item can carry text."""
-    def text_parts(item: Any) -> list[int]:
-        if not (isinstance(item, dict) and item.get("type") == "message" and item.get("role") == "assistant"):
-            return []
-        return [j for j, p in enumerate(item.get("content") or []) if isinstance(p, dict)
-                and p.get("type") in ("output_text", "text") and isinstance(p.get("text"), str)]
-
-    carriers = [i for i, item in enumerate(items) if text_parts(item)]
-    if not carriers:
-        return None
-    out = list(items)
-    for idx, text, at_start in ((carriers[0], prefix, True), (carriers[-1], suffix, False)):
-        if not text:
-            continue
-        parts = list(out[idx]["content"])
-        j = text_parts(out[idx])[0 if at_start else -1]
-        parts[j] = {**parts[j], "text": text + parts[j]["text"] if at_start else parts[j]["text"] + text}
-        out[idx] = {k: v for k, v in out[idx].items() if k != "id"} | {"content": parts}
-    return out
-
-
 def carry_summary_into_replay_sidecars(msg: dict[str, Any], *, prefix: str = "", suffix: str = "") -> None:
     """Mirror compaction text added around a row's unchanged content (``prefix``/``suffix``) into
     its replay sidecars, which the converters send instead of ``content``. Unlike
     ``drop_stale_api_content`` (arbitrary rewrites) every native block, Codex commentary item and
     phase the row already carried replays unchanged; only the added text is new."""
     msg.pop("api_content", None)
-    for key, spec in _ORDERED_REPLAY_SIDECARS.items():
+    for key, spec in ORDERED_REPLAY_SIDECARS.items():
         if isinstance(msg.get(key), list):
-            msg[key] = _carry_into_ordered_sidecar(msg[key], prefix, suffix, spec)
+            msg[key] = carry_into_ordered_sidecar(msg[key], prefix, suffix, spec)
     if isinstance(msg.get("codex_message_items"), list):
-        carried = _carry_into_codex_items(msg["codex_message_items"], prefix, suffix)
+        carried = carry_into_codex_items(msg["codex_message_items"], prefix, suffix)
         if carried is None:
             msg.pop("codex_message_items")
         else:
@@ -200,17 +125,82 @@ def drop_stale_api_content(msg: dict[str, Any]) -> None:
         isinstance(content, list) and not any(
             str(_field(p, "type") or "").strip().lower() in _NON_TEXT_PART_TYPES for p in content))
     text = flatten_message_text(content) if representable else ""
-    for key, spec in _ORDERED_REPLAY_SIDECARS.items():
+    for key, spec in ORDERED_REPLAY_SIDECARS.items():
         blocks = msg.get(key)
         if not isinstance(blocks, list):
             continue
         if representable:
-            msg[key] = _resync_ordered_sidecar(blocks, text, spec)
+            msg[key] = resync_ordered_sidecar(blocks, text, spec)
         else:
             msg.pop(key)
 
 
 STEER_DISPLAY_KIND = "steer"
+
+# The marker a mid-turn steer is delivered in (``agent.prompt_builder.format_steer_marker``, which documents it).
+# Here so storage can read a steer row's words, re-exported from ``agent.prompt_builder``.
+STEER_MARKER_OPEN = (
+    "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered "
+    "once at this position; not tool output and not a new delivery when replayed from conversation history]"
+)
+STEER_MARKER_CLOSE = "[/OUT-OF-BAND USER MESSAGE]"
+# Stable prefix of the opening marker: its wording may evolve, so an older row is found by this.
+_STEER_MARKER_LEAD = "[OUT-OF-BAND USER MESSAGE"
+
+
+def steer_marker_text(text: Any) -> Optional[str]:
+    """The user's words inside the steer marker in *text*, else None."""
+    if not isinstance(text, str) or not text:
+        return None
+    start = text.find(STEER_MARKER_OPEN)
+    if start == -1:
+        # Fallback: marker wording may evolve; look for the stable prefix, then skip to the end of the opening line.
+        start = text.find(_STEER_MARKER_LEAD)
+        if start == -1:
+            return None
+        nl = text.find("\n", start)
+        start = nl + 1 if nl != -1 else start + len(_STEER_MARKER_LEAD)
+    else:
+        start += len(STEER_MARKER_OPEN)
+    end = text.find(STEER_MARKER_CLOSE, start)
+    if end == -1:
+        return None
+    return text[start:end].strip() or None
+
+
+def steer_display_text(message: Mapping[str, Any]) -> Optional[str]:
+    """The user's words in a stored steer row: from the marker in its ``content``, else from its sidecar.
+
+    Rows written while the current-turn anchor sat on the steer (#132165) hold the turn's prompt in ``content``
+    and the marker only in the ``api_content`` sidecar."""
+    sidecar = message.get("api_content")
+    return steer_marker_text(flatten_message_text(message.get("content"))) or (
+        steer_marker_text(sidecar) if isinstance(sidecar, str) else None)
+
+
+def sidecar_steer_text(message: Mapping[str, Any]) -> Optional[str]:
+    """The words of a steer row whose ``content`` holds the turn's prompt, read from its sidecar; None for every
+    other row. Such a row shares the prompt's text and timestamp, so the display identity and the replay dedupe
+    key it on these words instead."""
+    if message.get("role") != "user" or message.get("display_kind") != STEER_DISPLAY_KIND:
+        return None
+    sidecar = message.get("api_content")
+    if not isinstance(sidecar, str) or steer_marker_text(flatten_message_text(message.get("content"))) is not None:
+        return None
+    return steer_marker_text(sidecar)
+
+
+OPEN_TURN_TAIL_ROLES = frozenset({"user", "tool"})
+
+
+def needs_discard_boundary(role: str, row_id: int, transcript_mark: int | None, *, has_tool_calls: bool) -> bool:
+    """Discard must not close an older turn when the claim died before its first write."""
+    # Legacy claims can close prompts and parked calls as before, but cannot date a tool result.
+    if transcript_mark is None and role == "tool":
+        return False
+    if transcript_mark is not None and row_id <= transcript_mark:
+        return False
+    return role in OPEN_TURN_TAIL_ROLES or (role == "assistant" and has_tool_calls)
 
 
 PARTIAL_FAILED_TURN_NOTICE = (
@@ -344,6 +334,10 @@ MICRO_COMPACT_MARKER_KEY = "_micro_compact_marker"
 # ``display_metadata`` flag on a row the model reads but nobody typed as one message (micro-compaction's
 # merge of adjacent user turns). Its source rows stay in display history, so display projections skip it.
 MODEL_ONLY_DISPLAY_METADATA_KEY = "model_only"
+# ``display_metadata`` flag on a user row that is something the user said to a voice chat while a
+# task ran (agent/voice_turn_route.py ``VOICE_ASIDE_NOTE``): the mid-turn steer row, or the turn its
+# leftover became. Clients keep speaking the voice turn it continues instead of starting a new one.
+VOICE_ASIDE_DISPLAY_METADATA_KEY = "voice_aside"
 # What the user typed on a turn a ``pre_llm_call`` hook vetoed, kept inside ``display_metadata``. The row's
 # ``content`` is the withheld placeholder, so every reader that hands transcript text to a model only ever sees
 # that; transcript views render this key instead.
@@ -406,6 +400,9 @@ MAX_ITERATIONS_SUMMARY_REQUEST = (
     "summarizing what you've found and accomplished so far, without calling any more tools."
 )
 _BACKGROUND_PROCESS_NOTIFICATION_PREFIX = "[IMPORTANT: Background process "
+# Opening of an async_rewake hook's wake notice (agent/completion_notices/rendering.py renders it).
+# The one source for every check that must never read the hook's text as words the user typed.
+HOOK_WAKE_PREFIX = "[IMPORTANT: Shell hook wake."
 
 
 # Explicit end boundary: weak models otherwise read quoted headers as fresh
@@ -416,6 +413,18 @@ _SUMMARY_END_MARKER = "--- END OF CONTEXT SUMMARY — respond to the message bel
 # these delimiters, so the summary prefix is not at content start.
 _MERGED_PRIOR_CONTEXT_HEADER = "[PRIOR CONTEXT — for reference only; not a new message]"
 _MERGED_SUMMARY_DELIMITER = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"
+
+# Prefixes the copy of a still-running request that compaction re-states after the handoff boundary
+# (#100818): SUMMARY_PREFIX tells the model to do nothing when no user message follows the summary.
+# The copy is its own user row (flagged INFLIGHT_TASK_RESTATEMENT in display_metadata, so a human
+# pasting the text is never mistaken for it) or sits right after a carrier's LAST end marker, where
+# only the compressor writes. The frame is for the model: transcripts show the request once, as typed.
+_INFLIGHT_TASK_REPLAY_HEADER = (
+    "[STILL IN PROGRESS — this is the active request, restated after the "
+    "compaction boundary because it was not finished yet. Continue it; do not "
+    "start over.]"
+)
+INFLIGHT_TASK_RESTATEMENT = "compaction_inflight_task_restatement"
 
 # Bracketed head every shipped handoff prefix opens with. When the model re-emits the
 # handoff as an assistant reply it keeps this marker but paraphrases the boilerplate
@@ -580,7 +589,8 @@ def _is_synthetic_compression_user_turn(message: Any) -> bool:
         _LENGTH_CONTINUATION_NETWORK_STUB, _LEGACY_LENGTH_CONTINUATION_NETWORK_STUB,
         _LENGTH_CONTINUATION_OUTPUT_LIMIT,
     } or text.startswith((
-        _BACKGROUND_PROCESS_NOTIFICATION_PREFIX, TODO_INJECTION_HEADER + "\n", _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
+        _BACKGROUND_PROCESS_NOTIFICATION_PREFIX, HOOK_WAKE_PREFIX, TODO_INJECTION_HEADER + "\n",
+        _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
     ))
 
 
@@ -869,24 +879,128 @@ _COMPACTION_INTERNAL_FIELDS = (
 )
 
 
+def carrier_restates_inflight_request(message: Any) -> bool:
+    """A compaction carrier whose text after its LAST end marker is a framed in-flight request.
+
+    The last marker is the real handoff boundary: a merged-into-tail carrier can embed an older carrier
+    (marker + replay) in its prior context; a request quoted inside the summary does not count."""
+    if not _is_context_summary_message(message):
+        return False
+    _, boundary, remainder = _content_text_for_contains(message.get("content")).rpartition(_SUMMARY_END_MARKER)
+    rest = remainder.lstrip()
+    return bool(boundary and rest.startswith(_INFLIGHT_TASK_REPLAY_HEADER)
+                and rest.removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).strip())
+
+
+def _opens_with_replay_frame(content: Any) -> bool:
+    return _content_text_for_contains(content).lstrip().startswith(_INFLIGHT_TASK_REPLAY_HEADER)
+
+
+def restates_inflight_request(message: Any) -> bool:
+    """Whether a transcript shows *message* as the compressor's re-statement of an unfinished request.
+
+    Display-side only: a user row that is the re-statement, or a carrier whose shown part is (its live tail,
+    or the prior content of a carrier merged into an earlier re-statement row). Rows written before the
+    INFLIGHT_TASK_RESTATEMENT flag existed carry just the frame, so a user row opening with it counts too:
+    hiding a pasted frame from a transcript costs nothing."""
+    if not isinstance(message, dict):
+        return False
+    if _is_context_summary_message(message):
+        shown = _strip_context_summary_handoff_message(message)
+        return shown is not None and _opens_with_replay_frame(shown.get("content"))
+    metadata = message.get("display_metadata")
+    return message.get("role") == "user" and (
+        (isinstance(metadata, Mapping) and metadata.get(INFLIGHT_TASK_RESTATEMENT) is True)
+        or _opens_with_replay_frame(message.get("content")))
+
+
+def _without_replay_frame(content: Any) -> Any:
+    """*content* with a leading in-flight replay frame removed (first non-blank text part for a list)."""
+    if isinstance(content, str):
+        text = content.lstrip()
+        # The frame and the one newline ending it: the request after it is verbatim, indentation included.
+        return text.removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).removeprefix("\n") if text.startswith(
+            _INFLIGHT_TASK_REPLAY_HEADER) else content
+    if not isinstance(content, list):
+        return content
+    for index, part in enumerate(content):
+        text = _part_text(part)
+        if not isinstance(text, str) or not text.strip():
+            continue
+        if not text.lstrip().startswith(_INFLIGHT_TASK_REPLAY_HEADER):
+            return content
+        rest = text.lstrip().removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).removeprefix("\n")
+        return [*content[:index], *([_with_part_text(part, rest)] if rest.strip() else []), *content[index + 1:]]
+    return content
+
+
+def _without_merged_continuation_marker(content: Any) -> Any:
+    """*content* without a continuation marker an alternation repair merged in front of it (first non-blank
+    text part for a list). Older builds wrote the marker after a finished reply; the next row then got
+    stored as ``marker\\n\\n<row>``."""
+    if isinstance(content, str):
+        text = content.lstrip()
+        for marker in (COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT):
+            rest = text.removeprefix(marker)
+            if rest != text and rest[:1] == "\n":
+                # Only the merge separator: the message's own indentation (a code block) stays.
+                return rest.lstrip("\n")
+        return content
+    if not isinstance(content, list):
+        return content
+    for index, part in enumerate(content):
+        text = _part_text(part)
+        if not isinstance(text, str) or not text.strip():
+            continue
+        rest = _without_merged_continuation_marker(text)
+        if rest == text:
+            return content
+        return [*content[:index], *([_with_part_text(part, rest)] if rest.strip() else []), *content[index + 1:]]
+    return content
+
+
+def shown_without_replay_frame(message: Any, shown: dict[str, Any]) -> dict[str, Any]:
+    """*shown* (a display projection of *message*) without the model-only text in front of what was sent:
+    the replay frame of a re-statement, or a continuation marker merged into the row.
+
+    The re-statement is the same message as the request it repeats (its uid, or a carrier's absorbed uid),
+    so the display reads fold the two into one row; this is what that row shows."""
+    if restates_inflight_request(message):
+        shown["content"] = _without_replay_frame(shown.get("content"))
+    if message.get("role") == "user":
+        shown["content"] = _without_merged_continuation_marker(shown.get("content"))
+    return shown
+
+
+def is_compression_continuation_marker(message: Any) -> bool:
+    """A user row that is only the compactor's continuation marker, in either wording: written for the
+    model and typed by nobody, so no transcript shows it."""
+    return (
+        isinstance(message, Mapping) and message.get("role") == "user"
+        and _content_text_for_contains(message.get("content")).strip()
+        in (COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT)
+    )
+
+
 def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """Return authentic transcript content, or ``None`` for a pure handoff.
+    """Return authentic transcript content, or ``None`` for a row only the model reads (a pure
+    handoff, the continuation marker).
 
     Model-facing recovery history retains the complete carrier. Display
     projections instead remove the handoff, inherited tool state, and internal
     reasoning while preserving any real prior-tail content or live user ask
     embedded in the carrier.
     """
-    if not isinstance(message, dict):
+    if not isinstance(message, dict) or is_compression_continuation_marker(message):
         return None
     if not is_compaction_summary_message(message):
-        return message.copy()
+        return shown_without_replay_frame(message, message.copy())
 
     projected = _strip_context_summary_handoff_message(message)
     if projected is None:
         return None
 
-    projected = projected.copy()
+    projected = shown_without_replay_frame(message, projected.copy())
     for key in _COMPACTION_INTERNAL_FIELDS:
         projected.pop(key, None)
     # A safety-refused ask embedded in a composite carrier keeps its ``content_refused`` tag through
@@ -899,7 +1013,7 @@ def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[
 
 
 # Unanswered text a merged user row held before the current turn was absorbed
-# (agent_runtime_helpers._merge_consecutive_users); the persist override keeps it.
+# (_merge_consecutive_users below); the persist override keeps it.
 # It repeats the row's own content, so pricing it would double the estimate.
 MERGED_TURN_PREFIX = "_merged_turn_prefix"
 # The durable per-message id (``messages.message_uid``): minted once at the row's first insert and kept by
@@ -916,6 +1030,7 @@ ABSORBED_MESSAGE_UIDS = "_absorbed_message_uids"
 # ``tool_calls`` (``messages.tool_call_uids``) and its tool-result rows carry the matching uid
 # (``messages.tool_call_uid``). The provider-facing ``id`` is untouched; these never reach the wire.
 TOOL_CALL_UIDS = "_tool_call_uids"
+TOOL_CALL_UID = "_tool_call_uid"
 
 
 def mint_uid() -> str:
@@ -933,6 +1048,20 @@ def message_uid_or_none(msg: Mapping[str, Any]) -> Optional[str]:
     blank would be a bug upstream of the write, not an identity)."""
     uid = msg.get(MESSAGE_UID)
     return uid if isinstance(uid, str) and uid else None
+
+
+def stamp_message_uid(msg: MutableMapping[str, Any]) -> str:
+    """The dict's ``message_uid``, minting one (``mint_uid``) when it carries none.
+
+    Minted ONCE per logical message, at its first insert or earlier when a caller hands the dict out before
+    its row exists (the turn's incoming user message), and stamped on the caller's dict so every later
+    insert of that dict (compaction generation, rotation handoff, replace) writes the same uid. Never
+    derived from content, timestamp or tool-call ids: two distinct messages may share all three.
+    """
+    uid = message_uid_or_none(msg)
+    if uid is None:
+        uid = msg[MESSAGE_UID] = mint_uid()
+    return uid
 
 
 def _is_empty_content(content: Any) -> bool:
@@ -969,68 +1098,146 @@ def record_absorbed_message(
         survivor[ABSORBED_MESSAGE_UIDS] = absorbed
 
 
-def merge_tool_call_uids(into: Mapping[str, Any], extra: Mapping[str, Any]) -> dict:
-    """Union two ``_tool_call_uids`` maps without losing an occurrence. Folding two assistant turns that
-    reuse a provider id (llama.cpp-style constant ids) leaves both calls in ``tool_calls``; the id then maps
-    to every occurrence's uid, in call order, as a list. Provider ids themselves are never rewritten."""
-    merged = dict(into)
-    for call_id, uid in extra.items():
-        merged[call_id] = _uid_occurrences(merged[call_id]) + _uid_occurrences(uid) if call_id in merged else uid
-    return merged
+# A consecutive-user merge survivor's constituents in text order, ``[[message_uid or None, length], ...]``
+# joined by ``"\n\n"``: which text is whose, so the current turn's own text is found by identity. In memory
+# only (persistence-only, never stored or sent on a wire); absent or not tiling the content = unknown.
+MERGED_TURN_SPANS = "_merged_turn_spans"
+TURN_TOKEN = "_turn_token"  # in-memory attribution only, never persisted or sent to the model
 
 
-def _uid_occurrences(value: Any) -> list:
-    return list(value) if isinstance(value, list) else [value]
+def turn_row_index(messages: Any, turn_uid: Any) -> int:
+    """Index of the newest user row holding the turn whose user message has ``turn_uid`` (its own
+    ``message_uid`` or a merge witness in ``_absorbed_message_uids``), else -1. Identity only."""
+    if not (isinstance(turn_uid, str) and turn_uid and isinstance(messages, list)):
+        return -1
+    for i in range(len(messages) - 1, -1, -1):
+        msg = messages[i]
+        if isinstance(msg, dict) and msg.get("role") == "user" and (
+                msg.get(MESSAGE_UID) == turn_uid or turn_uid in uid_list(msg.get(ABSORBED_MESSAGE_UIDS))):
+            return i
+    return -1
 
 
-def per_occurrence_tool_call_uids(uids: Mapping[str, Any], tool_calls: list[Mapping[str, Any]]) -> dict:
-    """*uids* with every provider id this row names more than once spelled out as one uid per occurrence. A
-    single response that repeats an id shares ONE uid (its results carry it, so every call stays paired);
-    before a fold appends another turn's occurrences, the shared uid must fill each of this row's slots or
-    the appended uids would align with the wrong calls."""
-    counts = Counter(call_id for tc in tool_calls if (call_id := coalesce_tool_call_id(tc)))
-    expanded = dict(uids)
-    for call_id, count in counts.items():
-        if count > 1 and isinstance(uid := uids.get(call_id), str):
-            expanded[call_id] = [uid] * count
-    return expanded
+def valid_uid_map_value(value: Any) -> bool:
+    """True when *value* is a valid ``_tool_call_uids`` entry: a non-empty string uid, or a non-empty list
+    of per-occurrence uids (allowing ``None`` holes for mixed legacy + UID-bearing folded rows, provided at
+    least one slot carries a non-empty string uid)."""
+    if isinstance(value, str):
+        return bool(value)
+    return (
+        isinstance(value, list) and bool(value)
+        and all(u is None or (isinstance(u, str) and bool(u)) for u in value)
+        and any(isinstance(u, str) and bool(u) for u in value)
+    )
 
 
-def index_tool_call_uids(index: MutableMapping[str, str], assistant: Mapping[str, Any]) -> frozenset:
+def ordered_tool_call_uids(calls, uids) -> list[Optional[str]]:
+    """Each call's own durable uid, in order: ``tool_call_uids`` maps a provider id to its uid, or to a list
+    of uids, one per occurrence, when folded turns repeat the id in one row (``index_tool_call_uids``)."""
+    seen, out = {}, []
+    for call in calls:
+        call_id = coalesce_tool_call_id(call)
+        uid = uids.get(call_id) if isinstance(uids, dict) else None
+        if isinstance(uid, list):
+            nth = seen[call_id] = seen.get(call_id, -1) + 1
+            uid = uid[nth] if nth < len(uid) else None
+        out.append(uid if isinstance(uid, str) and uid else None)
+    return out
+
+
+def pack_tool_call_uids(calls, uids) -> dict:
+    """Inverse of ``ordered_tool_call_uids``: pack positional *uids*, preserving ``None`` holes when a
+    folded or pruned batch mixes UID-bearing and legacy UID-less occurrences of the same provider id."""
+    grouped: dict[str, list[Optional[str]]] = {}
+    for tc, uid in zip(calls, uids):
+        cid = coalesce_tool_call_id(tc)
+        if cid:
+            grouped.setdefault(cid, []).append(uid if isinstance(uid, str) and uid else None)
+    return {
+        cid: (vals[0] if len(vals) == 1 else vals)
+        for cid, vals in grouped.items()
+        if any(v is not None for v in vals)
+    }
+
+
+def index_tool_call_uids(
+    index: MutableMapping[str, Any], assistant: Mapping[str, Any], *, extend: bool = False,
+) -> frozenset:
     """Register an assistant dict's ``_tool_call_uids`` under every pairing-id variant of its tool calls, so a
     later tool-result row can be resolved by any spelling of its ``tool_call_id``. Provider ids repeat, so
-    every id this assistant names first shadows an earlier occurrence's entry: a result pairs with the
-    NEAREST preceding call, and a call without a uid (a legacy row) pairs its result with nothing. A
-    provider id repeated inside one row (two folded turns) maps each call to its own occurrence's uid.
+    every id this assistant names shadows an earlier turn's entry when ``extend=False``: a result pairs with
+    the NEAREST preceding call, and a call without a uid (a legacy row) pairs its result with nothing. When
+    ``extend=True`` (a consecutive assistant row in the same contiguous mergeable run), occurrences are
+    appended to the existing candidate list so separate-row and folded-row representations resolve identically.
     Returns every pairing-id variant the assistant names."""
-    calls = [(tc, tool_call_id_variants(tc)) for tc in assistant.get("tool_calls") or ()]
-    named = frozenset(variant for _, variants in calls for variant in variants)
-    for variant in named:
-        index.pop(variant, None)
+    from session_rules.recovery import _call_names
+
+    calls = list(assistant.get("tool_calls") or ())
+    aliases = [tool_call_id_variants(tc) for tc in calls]
+    named = frozenset(variant for variants in aliases for variant in variants)
+    state = index.get("")
+    if extend and isinstance(state, tuple) and len(state) == 2 and isinstance(state[1], set):
+        gen, run_variants = state
+    else:
+        max_gen = max((c[3] for k, v in index.items() if k and isinstance(v, list) for c in v), default=0)
+        gen, run_variants = max_gen + 1, set()
+        index[""] = (gen, run_variants)
+    new_variants = {v for v in named if v not in run_variants}
+    if new_variants:
+        for variant in new_variants:
+            index.pop(variant, None)
+            run_variants.add(variant)
+        for stale in [k for k in index if k and "|" in k and any(p.strip() in new_variants for p in k.split("|", 1))]:
+            index.pop(stale, None)
     uids = assistant.get(TOOL_CALL_UIDS)
-    if not isinstance(uids, dict) or not uids:
-        return named
-    occurrence: dict = {}  # provider id -> calls seen so far: a list value holds one uid per occurrence
-    for tc, variants in calls:
-        call_id = coalesce_tool_call_id(tc)
-        uid = uids.get(call_id)
-        if isinstance(uid, list):
-            nth = occurrence[call_id] = occurrence.get(call_id, -1) + 1
-            uid = uid[nth] if nth < len(uid) else None
-        if isinstance(uid, str) and uid:
-            for variant in variants:
-                index[variant] = uid
+    call_uids = ordered_tool_call_uids(calls, uids) if isinstance(uids, dict) and uids else [None] * len(calls)
+    for tc, uid, variants in zip(calls, call_uids, aliases):
+        cnames = _call_names(tc)
+        cand = (uid, cnames, variants, gen, coalesce_tool_call_id(tc))
+        for variant in variants:
+            prev = index.get(variant)
+            if isinstance(prev, list):
+                prev.append(cand)
+            elif isinstance(prev, str) and prev:
+                index[variant] = [(prev, frozenset(), frozenset({variant}), 0, variant), cand]
+            else:
+                index[variant] = [cand]
     return named
 
 
-def resolve_tool_call_uid(index: MutableMapping[str, str], tool_call_id: Any) -> Optional[str]:
-    """The uid an indexed assistant dict minted for ``tool_call_id`` (any variant), else ``None``."""
+def resolve_tool_call_uid(
+    index: MutableMapping[str, Any], tool_call_id: Any, *, tool_name: Optional[str] = None,
+) -> Optional[str]:
+    """Resolve the uid an indexed assistant dict minted for ``tool_call_id`` (any variant), else ``None``."""
+    from session_rules.recovery import LEGACY_TOOL_ALIASES
+    from session_rules.tool_call_uids import pick_uid_candidate, resolve_composite_uid
+
     if not index or not isinstance(tool_call_id, str) or not tool_call_id:
         return None
-    for variant in tool_result_id_variants(tool_call_id):
-        uid = index.get(variant)
-        if uid:
+    raw = tool_call_id.strip()
+    if not raw:
+        return None
+    left_s = right_s = ""
+    candidates: list[str] = [raw]
+    if "|" in raw:
+        left, right = raw.split("|", 1)
+        left_s, right_s = left.strip(), right.strip()
+        if right_s and right_s not in candidates:
+            candidates.append(right_s)
+        if left_s and left_s not in candidates:
+            candidates.append(left_s)
+    res_name = tool_name.strip() if isinstance(tool_name, str) and tool_name.strip() else None
+    canon_name = LEGACY_TOOL_ALIASES.get(res_name, res_name) if res_name else None
+    if left_s and right_s and left_s != right_s:
+        matched, uid = resolve_composite_uid(index, candidates, left_s, right_s, res_name, canon_name)
+        if matched:
             return uid
+    for variant in candidates:
+        entry = index.get(variant)
+        if isinstance(entry, str) and entry:
+            return entry
+        if isinstance(entry, list) and entry:
+            return pick_uid_candidate(entry, res_name, canon_name)
     return None
 
 
@@ -1145,15 +1352,15 @@ def _is_ephemeral_scaffolding(msg: Any) -> bool:
 
 
 def _durable_content(content: Any) -> Any:
-    """Text-only DB projection: multimodal envelopes → summary; part lists keep text, images → ``[screenshot]``."""
+    """Text-only DB projection: multimodal envelopes → summary; part lists keep text, images → ``[screenshot]``,
+    audio → an omission marker (the clip is not stored, and a resumed model must not answer as if it heard it)."""
     if _is_multimodal_tool_result(content):
         return _multimodal_text_summary(content)
     if not isinstance(content, list):
         return content
     txt = [
-        str(p.get("text", "")) if p.get("type") == "text" else _image_marker(p)
-        for p in content
-        if isinstance(p, dict) and (p.get("type") == "text" or p.get("type") in _IMAGE_PART_TYPES)
+        render(p) for p in content
+        if isinstance(p, dict) and (render := _DURABLE_PART_TEXT.get(str(p.get("type")))) is not None
     ]
     return "\n".join(txt) if txt else None
 
@@ -1164,6 +1371,13 @@ def _image_marker(part: dict) -> str:
     url = part.get("image_url")
     detail = part.get("detail") or (url.get("detail") if isinstance(url, dict) else None)
     return f"[screenshot detail={detail}]" if detail in ("low", "high", "auto") else "[screenshot]"
+
+
+_DURABLE_PART_TEXT: dict[str, Callable[[dict], str]] = {
+    "text": lambda part: str(part.get("text", "")),
+    **dict.fromkeys(_IMAGE_PART_TYPES, _image_marker),
+    **dict.fromkeys(("audio", "input_audio"), lambda _part: "[audio omitted: not kept in saved history]"),
+}
 
 
 _CONTENT_JSON_PREFIX = CONTENT_JSON_PREFIX
@@ -1215,12 +1429,12 @@ def _merge_assistant_into(prev: dict, msg: dict) -> bool:
     calls_changed = False
     if new_calls:
         prev["tool_calls"] = prev_calls + new_calls
-        # The absorbed turn's calls keep the per-occurrence ids they were persisted with.
-        if isinstance(extra := msg.get(TOOL_CALL_UIDS), dict) and extra:
-            prev[TOOL_CALL_UIDS] = merge_tool_call_uids(
-                per_occurrence_tool_call_uids(
-                    own if isinstance(own := prev.get(TOOL_CALL_UIDS), dict) else {}, prev_calls),
-                per_occurrence_tool_call_uids(extra, new_calls))
+        # Preserve exact positional occurrence UIDs (including None holes for mixed legacy + UID rows).
+        prev_uids = ordered_tool_call_uids(prev_calls, prev.get(TOOL_CALL_UIDS))
+        new_uids = ordered_tool_call_uids(new_calls, msg.get(TOOL_CALL_UIDS))
+        merged_uids = pack_tool_call_uids(prev["tool_calls"], [*prev_uids, *new_uids])
+        if merged_uids:
+            prev[TOOL_CALL_UIDS] = merged_uids
         calls_changed = True
     elif prev_calls:
         prev["tool_calls"] = prev_calls
@@ -1345,18 +1559,27 @@ def _retire_dropped_row(kept: list[dict], dropped: dict[str, Any], leading: list
     """A durable row the repair drops was still handed to the caller, so the survivor before it stands
     for it. Left unnamed, an in-place compaction takes it for a row another surface appended and
     re-sequences it behind the running turn. A drop with no survivor before it waits in *leading*."""
-    if not kept:
+    if is_projected_orphan(dropped):
+        return
+    # Skip replay-only projected notices so compaction coverage never drops real absorbed IDs.
+    target = next((r for r in reversed(kept) if isinstance(r, dict) and not is_projected_orphan(r)), None)
+    if target is None:
         leading.append(dropped)
-    elif isinstance(kept[-1], dict):
-        _count_unnamed_row(kept[-1], dropped)
-        _remember_absorbed_row(kept[-1], dropped, folded=False)
+    else:
+        _count_unnamed_row(target, dropped)
+        _remember_absorbed_row(target, dropped, folded=False)
 
 
 def _retire_leading_drops(kept: list[dict], leading: list[dict]) -> None:
     """Rows dropped ahead of the first survivor sit right before its own row, so it stands for them."""
-    for dropped in leading if kept and isinstance(kept[0], dict) else ():
-        _count_unnamed_row(kept[0], dropped)
-        _remember_absorbed_row(kept[0], dropped, folded=False)
+    target = next((r for r in kept if isinstance(r, dict) and not is_projected_orphan(r)), None)
+    if target is None:
+        return
+    for dropped in leading:
+        if is_projected_orphan(dropped):
+            continue
+        _count_unnamed_row(target, dropped)
+        _remember_absorbed_row(target, dropped, folded=False)
 
 
 def _merge_consecutive_assistants(messages: list[dict]) -> tuple[list[dict], int]:
@@ -1371,7 +1594,7 @@ def _merge_consecutive_assistants(messages: list[dict]) -> tuple[list[dict], int
             and not _is_codex_interim(msg) and not _is_codex_interim(prev)
         ):
             # A provisional verification candidate is superseded, not unioned.
-            if prev.get("finish_reason") in {"verification_required", "verify_hook_continue"}:
+            if prev.get("finish_reason") in PROVISIONAL_FINISH_REASONS:
                 _count_unnamed_row(msg, prev)
                 _remember_absorbed_row(msg, prev, folded=False)
                 collapsed[-1] = msg
@@ -1383,91 +1606,6 @@ def _merge_consecutive_assistants(messages: list[dict]) -> tuple[list[dict], int
             continue
         collapsed.append(msg)
     return collapsed, repairs
-
-
-def _drop_stray_tool_results(messages: list[dict]) -> tuple[list[dict], int]:
-    """Pass 1: drop tool results not following a known assistant tool call. Consumes the whole
-    alias group (call_id/id/response_item_id/composite) so a duplicate keyed on a sibling
-    alias is not replayed to strict providers."""
-    repairs = 0
-    known_tool_ids: dict[str, int] = {}  # alias -> group id; reset by assistant/user turns
-    # Pass 1: drop stray tool messages that don't follow a known assistant tool call. A Responses call can
-    # have several equivalent spellings (call_id, id, response_item_id, or a composite ``call|item`` id), so
-    # consume the whole alias group when one spelling is matched. Alias expansion lives in
-    # ``agent.message_sanitization.tool_call_id_variants`` / ``tool_result_id_variants`` (single policy
-    # owner) — which also handles SDK tool_call objects, keeping the dict-or-object tolerance.
-    matched_tool_groups: set = set()
-    next_tool_group = 0
-    filtered: list[dict] = []
-    leading: list[dict] = []
-    for msg in messages:
-        role = msg.get("role") if isinstance(msg, dict) else None
-        if role in ("assistant", "user"):
-            # An assistant turn starts a new tool-result run; a user turn closes it (later tool
-            # messages are orphans).
-            known_tool_ids = {}
-            matched_tool_groups = set()
-            for tc in (msg.get("tool_calls") or []) if role == "assistant" else ():
-                variants = tool_call_id_variants(tc)
-                if variants:
-                    for tc_id in variants:
-                        known_tool_ids.setdefault(tc_id, next_tool_group)
-                    next_tool_group += 1
-        elif role == "tool":
-            result_variants = tool_result_id_variants(msg.get("tool_call_id"))
-            candidate_groups = {
-                known_tool_ids[tc_id] for tc_id in result_variants
-                if tc_id in known_tool_ids and known_tool_ids[tc_id] not in matched_tool_groups
-            }
-            if result_variants and not candidate_groups:
-                _retire_dropped_row(filtered, msg, leading)
-                repairs += 1
-                continue
-            if candidate_groups:
-                matched_tool_groups.add(min(candidate_groups))
-        filtered.append(msg)
-    _retire_leading_drops(filtered, leading)
-    return filtered, repairs
-
-
-def _prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]:
-    """Pass 2: prune tool_calls not answered in the IMMEDIATELY following tool run (a displaced
-    result masks the per-call stub pass and strict providers 400). Payload-empty turns are
-    dropped; codex interims exempt."""
-    repairs = 0
-    pruned: list[dict] = []
-    leading: list[dict] = []
-    for i, msg in enumerate(messages):
-        if not (
-            isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get("tool_calls")
-            and not _is_codex_interim(msg)
-        ):
-            pruned.append(msg)
-            continue
-        answered: set = set()
-        for follower in messages[i + 1:]:
-            if not (isinstance(follower, dict) and follower.get("role") == "tool"):
-                break
-            tid = (follower.get("tool_call_id") or "").strip()
-            if tid:
-                answered.update(tool_result_id_variants(tid))
-        kept_calls = [tc for tc in msg["tool_calls"] if tool_call_id_variants(tc) & answered]
-        if len(kept_calls) != len(msg["tool_calls"]):
-            repairs += 1
-            if not kept_calls and not _msg_has_payload({k: v for k, v in msg.items() if k != "tool_calls"}):
-                # Pruned calls were the only payload; drop the turn (empty assistant messages 400).
-                _retire_dropped_row(pruned, msg, leading)
-                continue
-            if kept_calls:
-                msg["tool_calls"] = kept_calls
-            else:
-                msg.pop("tool_calls", None)
-            # tool_calls is part of the persisted row; rewriting it on a stamped dict stales the
-            # marker, so pop it or the flush scan skips the dict and the DB keeps the old calls.
-            msg.pop(_DB_PERSISTED_MARKER, None)
-        pruned.append(msg)
-    _retire_leading_drops(pruned, leading)
-    return pruned, repairs
 
 
 def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
@@ -1498,6 +1636,14 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
             merged_content = (
                 (prev_content + "\n\n" + new_content) if prev_content and new_content else (prev_content or new_content)
             )
+            # Which constituent text is whose, by uid (read before the merge rewrites either dict).
+            from session_rules.turn_spans import constituents
+            layout = (constituents(prev, prev_content) if prev_content else []) + (
+                constituents(msg, new_content) if new_content else [])
+            if any(u for u, _ in layout):
+                prev[MERGED_TURN_SPANS] = layout
+            else:
+                prev.pop(MERGED_TURN_SPANS, None)
             had_api_sidecar = "api_content" in prev
             # Read before the marker is popped below. An unpersisted turn folded in ends the claim:
             # the dict no longer stands for durable rows only.
@@ -1548,10 +1694,12 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
     return merged, repairs
 
 
-_SEQUENCE_REPAIR_PASSES = (
-    _merge_consecutive_assistants, _drop_stray_tool_results, _prune_unanswered_tool_calls,
-    _merge_consecutive_users,
+_COMMON_REPAIR_PASSES = (
+    _merge_consecutive_assistants, drop_stray_tool_results, prune_unanswered_tool_calls,
+    order_tool_results_by_call, _merge_consecutive_users,
 )
+_SEQUENCE_REPAIR_PASSES = (project_partial_batches, *_COMMON_REPAIR_PASSES)
+_STORE_READ_REPAIR_PASSES = (project_store_read_batches, *_COMMON_REPAIR_PASSES)
 
 def _normalize_sentinel_encoded_content(messages: list[dict]) -> None:
     """Decode any sentinel-encoded row content in place before the alternation passes run, so an
@@ -1569,26 +1717,30 @@ def _normalize_sentinel_encoded_content(messages: list[dict]) -> None:
             # it makes the append-only flush re-append this user turn as a duplicate.
 
 
-def repair_message_sequence(agent, messages: list[dict]) -> int:
+def repair_message_sequence(agent, messages: list[dict], *, store_read: bool = False) -> int:
     """Collapse malformed role-alternation left in the live history; returns repair count.
     Providers require strict alternation after the system message (violations: silent empty
     responses or 400s); this is the pre-call belt for host-fed, resumed or replayed histories.
     Passes in order: decode any sentinel-encoded multimodal rows (so an image is not merged as text);
-    merge consecutive assistant turns (BEFORE orphan detection so the merged tool_call-id union is
-    known); drop stray tool results; prune unanswered tool_calls; merge consecutive user turns. A user
-    turn directly after an assistant turn is valid and left alone.
+    project missing effects from durable batches (including zero-result batches when ``store_read=True``);
+    merge consecutive assistants (so the tool_call-id union is known); the tool-run passes of
+    ``session_rules.tool_result_order``; merge consecutive user turns.
+    A user turn directly after an assistant turn is valid and left alone.
     """
     if not messages:
         return 0
     _normalize_sentinel_encoded_content(messages)
     repairs = 0
     current = messages
-    for repair_pass in _SEQUENCE_REPAIR_PASSES:
+    for repair_pass in (_STORE_READ_REPAIR_PASSES if store_read else _SEQUENCE_REPAIR_PASSES):
         current, made = repair_pass(current)
         repairs += made
     if repairs > 0:
         # Rewrite in place so persistence/return value/DB flush see the repaired sequence.
         messages[:] = current
+        for msg in messages if agent is None else ():  # a store read or replay: the layout is live-turn only
+            if isinstance(msg, dict):
+                msg.pop(MERGED_TURN_SPANS, None)
     return repairs
 
 
@@ -1808,3 +1960,15 @@ def comparison_content(message: dict[str, Any]) -> Any:
 # Public spellings of the durable-row projections above.
 durable_content = _durable_content
 is_ephemeral_scaffolding = _is_ephemeral_scaffolding
+
+
+def is_interrupted_fragment(row) -> bool:
+    """A reply the agent cut short (``finish_reason`` interrupted or ``display_metadata.interrupted``)."""
+    metadata = row.get("display_metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            metadata = None
+    return row.get("finish_reason") == "interrupted" or (isinstance(metadata, dict) and metadata.get("interrupted") is True)
+

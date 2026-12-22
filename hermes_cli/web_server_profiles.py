@@ -2,6 +2,7 @@
 the profile/config scope context managers, skills-hub and tools/analytics catalog helpers.
 """
 
+import asyncio
 import logging
 import hashlib
 import os
@@ -9,11 +10,13 @@ import re
 import sys
 import threading
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from fastapi import HTTPException
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 from hermes_cli.config import DEFAULT_CONFIG, get_process_hermes_home
 from hermes_cli.web_server_gateway import _ACTION_LOG_FILES
+from hermes_constants import hermes_home_key
 
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
@@ -173,7 +176,9 @@ def _fallback_profile_dicts(profiles_mod) -> list[dict[str, Any]]:
             entries = sorted(scan, key=lambda e: e.name)
         for entry in entries:
             home = Path(entry.path)
-            if not entry.is_dir() or not profiles_mod._PROFILE_ID_RE.match(entry.name):
+            # Live only, like list_profiles: a tombstoned dir is a recovery notice (unfinished_deletes).
+            if (not entry.is_dir() or not profiles_mod._PROFILE_ID_RE.match(entry.name)
+                    or not _safe(lambda: profiles_mod.named_profile_is_live(home), False)):
                 continue
             profiles.append(_fallback_profile_entry(
                 profiles_mod, entry.name, home, is_default=False,
@@ -218,8 +223,32 @@ def _profile_scope(profile: Optional[str]):
         yield scoped
 
 
+# The home this request already pulled off the loop (``prepare_requested_profile_secrets``); its scope
+# entry then builds from that attempt instead of pulling again on the loop when a source failed.
+_PULLED_FOR_REQUEST: ContextVar[Optional[str]] = ContextVar("dashboard_profile_pulled", default=None)
+
+
+async def prepare_requested_profile_secrets(profile: Optional[str]) -> None:
+    """Pull a requested profile's external secret sources in a worker before its handler enters
+    ``_config_profile_scope`` on the event loop: the request waits for a cold or reloading pull there,
+    and ``_PULLED_FOR_REQUEST`` lets the scope skip a redundant on-loop hydrate (#152902).
+    Best effort: an unknown name or a failing source leaves the handler to meet it as before."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.env_loader import hydrate_profile_secret_sources, secret_sources_ready
+    if _is_current_profile(profile):
+        return
+    try:
+        profile_dir = _resolve_profile_dir(str(profile).strip())
+        if profile_dir.resolve() == get_process_hermes_home().resolve() or secret_sources_ready(profile_dir):
+            return
+        await asyncio.to_thread(hydrate_profile_secret_sources, profile_dir)
+        _PULLED_FOR_REQUEST.set(hermes_home_key(profile_dir))  # a failed source is not re-pulled on the loop
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the handler's own scope entry meets it (its 503 included)
+        _log.debug("Off-loop secret preparation for profile %r failed", profile, exc_info=True)
+
+
 @contextmanager
-def _config_profile_scope(profile: Optional[str]):
+def _config_profile_scope(profile: Optional[str], *, named: bool = False):
     """Await-safe profile scope: the task-local HERMES_HOME contextvar PLUS the profile's secret
     scope, without the process-wide lock ``_profile_scope`` adds. None/""/"current" = no override.
 
@@ -235,7 +264,8 @@ def _config_profile_scope(profile: Optional[str]):
     Still enter the requested home so a nested scope cannot retain another profile.
     None/""/"current" mean the request's EFFECTIVE home: a task-local override (a secondary
     profile's native ticket, ``native_profile_scope``) is that profile, so it gets that profile's
-    secret scope rather than the launch profile's.
+    secret scope rather than the launch profile's. ``named=True`` (a ``/profiles/{name}`` path) skips
+    that alias: there ``current`` is a real profile's name.
     """
     from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
     from hermes_cli.env_loader import hydrate_profile_secret_sources
@@ -243,14 +273,15 @@ def _config_profile_scope(profile: Optional[str]):
     from tui_gateway.launch_profile_policy import activate_multi_profile_hosting, launch_secret_scope
 
     process_home = get_process_hermes_home()
-    if _is_current_profile(profile):
+    if not named and _is_current_profile(profile):
         profile_dir = get_hermes_home() if get_hermes_home_override() else None
     else:
         profile_dir = _resolve_profile_dir(profile.strip())
     scoped = None if profile_dir is None or profile_dir.resolve() == process_home.resolve() else profile_dir
     if scoped is not None:
         activate_multi_profile_hosting()
-        hydrate_profile_secret_sources(scoped)  # first call may block on the source's fetch
+        if _PULLED_FOR_REQUEST.get() != hermes_home_key(scoped):  # pulled off-loop by the middleware
+            hydrate_profile_secret_sources(scoped)
         secrets = build_profile_secret_scope(scoped)
     else:
         # The dashboard's own profile: its launch-env scope (live env + .env while single-profile, so
@@ -383,7 +414,7 @@ def _hub_action_name(verb: str, key: str, profile: Optional[str] = None) -> str:
     row-level actions overwrite each other. Slug (readable) + hash (collision-proof)."""
     slug = re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-")[:48] or "skill"
     profile_key = (profile or "current").strip().lower()
-    digest = hashlib.sha1(f"{profile_key}:{key}".encode()).hexdigest()[:8]
+    digest = hashlib.sha1(f"{profile_key}:{key}".encode(), usedforsecurity=False).hexdigest()[:8]
     name = f"skills-{verb}-{slug}-{digest}"
     _ACTION_LOG_FILES.setdefault(name, f"action-{name}.log")
     return name

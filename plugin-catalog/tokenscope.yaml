@@ -1,0 +1,30 @@
+name: tokenscope
+repo: https://github.com/bdaly3412/tokenscope
+sha: 4d1f714a5a78748ad523b519d28f560b1ab2059e
+title: TokenScope
+description: "Local-first profiler for AI agent token usage, context waste and cache behaviour. After each model call it records the metadata Hermes reports (model, provider, token and cache counts, timings, session and profile ids) to a per-profile SQLite ledger, then shows which tools flood the context with output re-read on every later turn, which files are read again and again, which idle sessions rebuild their prompt cache, and how full the current chat is. Adds `hermes tokenscope …` reports, a read-only dashboard tab and a Desktop tab (plugin SDK only). Usage collection does not reroute calls or invoke a model. The default context alert can add instructions to a chat. Figures are token counts and weighted units, a proxy, never a bill. The same CLI runs standalone (PyPI distribution `tokenscope-ai`) on Claude Code transcripts and OTLP files. Disclosure — A background writer saves model, provider, session/profile IDs, timing, token and cache metadata—not prompt or response bodies—to <profile home>/tokenscope/ledger.sqlite3 (defaults: seven days, 64 MiB). Data and settings survive disable/removal. Reports read local session records, tool activity and selected config values. Desktop/dashboard use the active profile or an explicitly selected host-allowed combined view; in-memory reports can be served for 30 seconds plus 15 minutes stale during refresh. Both omit shared outcomes and compression experiments; local CLI reports can span all profiles and use that evidence. Default-profile top-level chats, including gateway chats, receive a context note at 120K/150K tokens or 60K after an idle hour asking the agent to warn you and write .hermes-handoff/LATEST.md in that chat’s working folder. `alert off` stops it. Optional auto-file writes branch, path and recent filenames to auto-*.md and can add the directory to .git/info/exclude; the ordinary note alone does not exclude files. Optional cachebust stores a local key and keyed request-prefix digests until disabled. TOKENSCOPE_CONTEXT_FIXTURE_PORT separately enables local fixture-only request measurement. CLI-only features import Claude Code transcripts and OTLP data, listen on loopback, export reports, and store experiments under ~/Documents/TokenScope-Reports/. Outcome, eval and compression runs execute supplied commands and can spend model quota; LLM compression trials require --confirm-spend. Timeouts may terminate child processes using taskkill on Windows."
+maintainer: bdaly3412
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+version: "0.9.0"
+docs_url: https://github.com/bdaly3412/tokenscope#readme
+readme: true
+screenshots:
+  - https://raw.githubusercontent.com/bdaly3412/tokenscope/4d1f714a5a78748ad523b519d28f560b1ab2059e/docs/img/catalog/synthetic-dashboard-overview.png
+  - https://raw.githubusercontent.com/bdaly3412/tokenscope/4d1f714a5a78748ad523b519d28f560b1ab2059e/docs/img/catalog/synthetic-dashboard-tool-waste.png
+  - https://raw.githubusercontent.com/bdaly3412/tokenscope/4d1f714a5a78748ad523b519d28f560b1ab2059e/docs/img/catalog/synthetic-cli-profile.png
+platforms: []
+known_issues:
+  - "Restart the gateway (or reopen Hermes) after installing so the hooks load."
+  - "pre_api_request is declared but registered for cachebust or local fixture measurement, so the validator warns it was not registered."
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - post_api_request
+    - api_request_error
+    - post_auxiliary_call
+    - pre_llm_call
+    - pre_api_request
+  provides_middleware: []
+  requires_env: []

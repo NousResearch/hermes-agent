@@ -98,7 +98,11 @@ async def reset_local_title_owner(store, title, include_hidden, source=None):
     It applies the listing's own filters: hidden only with ``include_hidden``, never an archived
     row (a deliberate archive stays put; the reaper-archive resurrection is the caller's), and
     ``source`` when one is given."""
-    return await asyncio.to_thread(_reset_local_title_owner, store, title, include_hidden, source) if title else []
+    if not title:
+        return []
+    gate = getattr(store, '_gate', None)
+    runner = gate.to_thread if gate is not None else asyncio.to_thread
+    return await runner(_reset_local_title_owner, store, title, include_hidden, source)
 
 
 def _reset_local_title_owner(store, title, include_hidden, source=None):
@@ -121,10 +125,11 @@ def bot_chat_tip(authority, session_id):
     row = store.sessions.get_by_title('Bot Chat')
     if row is None:
         return None
-    tip = store.lineage.tip(row.session_id)
-    if not tip or store.lineage.tip(session_id) != tip:
+    from bots.live_delivery import bot_chat_target
+    head = bot_chat_target(store, row.session_id, member=session_id)
+    if head is None:
         return None
-    record = store.sessions.get(tip)
+    record = store.sessions.get(head.tip)
     return None if record is None else record.as_session_row()
 
 
@@ -153,7 +158,7 @@ async def admit_peer_turn(runner, session_id, message, author):
         actor = SessionActor(tip['user_id'], authority.profile_id,
                           frozenset({'session:submit', 'session:read'}), 'api-peer-dm')
     key = uuid.uuid4().hex
-    params = dict(id=key, profile=served_profile_name(home), message=message)
+    params = dict(id=key, profile=served_profile_name(home), message=message, session_id=tip['id'])
     if author is not None:
         params['author'] = dict(author)
     try:

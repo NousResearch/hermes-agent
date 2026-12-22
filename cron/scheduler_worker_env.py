@@ -84,3 +84,15 @@ def pin_hermes_tree_on_pythonpath(worker_env: dict, repo_root: Path) -> dict:
     pinned = [root, *([str(dependency)] if dependency is not None else [])]
     worker_env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys([*pinned, *existing]))
     return worker_env
+
+
+def anchor_pythonpath(worker_env: dict) -> dict:
+    """Drop empty PYTHONPATH entries and make relative ones absolute against this process's cwd.
+
+    For a child started in another directory (a Kanban worker runs in its task workspace): an
+    empty or relative entry would otherwise resolve against the child's cwd instead of ours.
+    """
+    entries = [os.path.abspath(e) for e in worker_env.pop("PYTHONPATH", "").split(os.pathsep) if e]
+    if entries:
+        worker_env["PYTHONPATH"] = os.pathsep.join(entries)
+    return worker_env

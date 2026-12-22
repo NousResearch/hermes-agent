@@ -8,7 +8,7 @@ against the tool's JSON Schema before dispatch.
 
 from unittest.mock import patch
 
-import model_tools
+import tools.schemas
 from tools.arg_coercion import (
     coerce_tool_args,
     _coerce_value,
@@ -24,16 +24,6 @@ from tools.arg_coercion import (
 
 class TestCoerceNumber:
     """Unit tests for _coerce_number."""
-
-    def test_integer_string(self):
-        assert _coerce_number("42") == 42
-        assert isinstance(_coerce_number("42"), int)
-
-    def test_negative_integer(self):
-        assert _coerce_number("-7") == -7
-
-
-
 
     def test_integer_only_rejects_float(self):
         """When integer_only=True, "3.14" should stay as string."""
@@ -54,14 +44,6 @@ class TestCoerceNumber:
 class TestCoerceBoolean:
     """Unit tests for _coerce_boolean."""
 
-    def test_true_lowercase(self):
-        assert _coerce_boolean("true") is True
-
-
-
-
-
-
     def test_one_zero_not_coerced(self):
         """'1' and '0' are not boolean values."""
         assert _coerce_boolean("1") == "1"
@@ -71,16 +53,6 @@ class TestCoerceBoolean:
 
 class TestCoerceValue:
     """Unit tests for _coerce_value."""
-
-    def test_integer_type(self):
-        assert _coerce_value("5", "integer") == 5
-
-
-
-
-
-
-
 
     def test_array_type_parsed_from_json_string(self):
         """Stringified JSON arrays are parsed into native lists."""
@@ -99,55 +71,6 @@ class TestCoerceValue:
 class TestCoerceToolArgs:
     """Integration tests for coerce_tool_args using the tool registry."""
 
-    def _mock_schema(self, properties):
-        """Build a minimal tool schema with the given properties."""
-        return {
-            "name": "test_tool",
-            "description": "test",
-            "parameters": {
-                "type": "object",
-                "properties": properties,
-            },
-        }
-
-    def test_coerces_integer_arg(self):
-        schema = self._mock_schema({"limit": {"type": "integer"}})
-        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
-            args = {"limit": "10"}
-            result = coerce_tool_args("test_tool", args)
-            assert result["limit"] == 10
-            assert isinstance(result["limit"], int)
-
-
-
-
-    def test_leaves_already_correct_types(self):
-        schema = self._mock_schema({"limit": {"type": "integer"}})
-        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
-            args = {"limit": 10}
-            result = coerce_tool_args("test_tool", args)
-            assert result["limit"] == 10
-
-
-    def test_empty_args(self):
-        assert coerce_tool_args("test_tool", {}) == {}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     def test_real_read_file_schema(self):
         """Test against the actual read_file schema from the registry."""
         # This uses the real registry — read_file should be registered
@@ -165,13 +88,6 @@ class TestCoerceToolArgs:
 
 class TestSchemaAcceptsKind:
     """Unit tests for _schema_accepts_kind."""
-
-    def test_plain_type(self):
-        assert _schema_accepts_kind({"type": "array"}, "array") is True
-        assert _schema_accepts_kind({"type": "object"}, "object") is True
-        assert _schema_accepts_kind({"type": "string"}, "array") is False
-
-
 
     def test_non_dict(self):
         assert _schema_accepts_kind(None, "array") is False

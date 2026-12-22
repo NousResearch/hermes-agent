@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from hermes_cli.active_sessions import _FileLock
+from persistence.conversation.sessions import BotChatHead
 from tools.context import run_async
 
 log = logging.getLogger(__name__)
@@ -37,7 +38,24 @@ def _bot_chat_tip(home: Path) -> str | None:
         return None
     with open_persistence_reader(home) as store:
         row = store.sessions.get_by_title('Bot Chat')
-        return store.lineage.tip(row.session_id) if row else None
+        return bot_chat_target(store, row.session_id).tip if row else None
+
+
+def bot_chat_target(store, session_id, *, member=None):
+    """Logical owner and physical transcript, regardless of which row holds the title.
+
+    Like session.list by title, follow the local creation receipt across resets. Only
+    receipt members resolve to its owner; unbound chats retain compression-only behavior.
+    """
+    if not session_id:
+        return None
+    resolve = store.bindings.lineage_owner, store.lineage.current_segments
+    head = BotChatHead.resolve(session_id, *resolve)
+    # A reset racing discovery changes the target, not the FIFO. Test
+    # membership without refreshing the pin sent to admission.
+    if member is not None and not head.matches(BotChatHead.resolve(member, *resolve)):
+        return None
+    return head
 
 
 def find_canonical_live_owner(profile_home: Path | str) -> dict[str, Any] | None:
@@ -125,7 +143,7 @@ def _owner(home: Path | str, owner: dict[str, Any]) -> dict[str, str]:
         raise ValueError("owner requires profile_home, session_id, lease_id and live_session_id")
     if pinned["profile_home"] != str(Path(home).resolve()):
         raise ValueError("owner belongs to a different profile home")
-    return pinned
+    return {k: str(v) for k, v in pinned.items()}
 
 
 def _delivery_id(value: str) -> str:

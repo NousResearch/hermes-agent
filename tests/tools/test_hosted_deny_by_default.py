@@ -115,8 +115,8 @@ def _null():
 def _make_agent(tmp_path: Path):
     from run_agent import AIAgent
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
         patch("run_agent._hermes_home", tmp_path),
         patch("agent.model_metadata.fetch_model_metadata", return_value={}),
@@ -208,14 +208,14 @@ def test_the_inline_executor_table_refuses_on_its_own(monkeypatch):
 
 def test_handle_function_call_refuses_connectors_and_bridges(monkeypatch):
     """Connector calls skip the registry (``dispatch_connector_call``); the entry point refuses them."""
-    import model_tools
+    from tools import calls as call_path
     from tools import connectors
 
     reached = []
     monkeypatch.setattr(connectors, "dispatch_connector_call", lambda *a, **k: reached.append(a) or "{}")
     with bind_state(A):
         for name in ("connectors__linear__list_issues", "tool_search", "memory"):
-            result = model_tools.handle_function_call(name, {})
+            result = call_path.handle_function_call(name, {})
             assert "not available to a hosted agent" in result, (name, result)
     assert reached == []
 
@@ -397,17 +397,18 @@ def test_trajectory_is_not_written_on_host(tmp_path, monkeypatch):
     assert "TENANT-TRANSCRIPT" in (tmp_path / "trajectory_samples.jsonl").read_text()
 
 
-def test_failed_write_bookkeeping_does_not_stat_host(provider, tmp_path):
+def test_write_bookkeeping_does_not_touch_host(provider, tmp_path):
     from agent.turn_explainers import TurnExplainersMixin
     target = tmp_path / "target.txt"
     target.write_text("HOST-ONLY")
-    agent = SimpleNamespace(_turn_failed_file_mutations={})
+    agent = SimpleNamespace(_turn_file_mutation_paths=set())
     with c._watch_host(target) as touched, bind_state(A):
         c.call_tool("terminal", {"command": "true"}, task_id="t")
         TurnExplainersMixin._record_file_mutation_result(agent, "write_file", {"path": str(target)},
-                                                         '{"error":"write failed"}', True, task_id="t")
-    assert not touched, f"host bookkeeping: {touched}; recorded={agent._turn_failed_file_mutations}"
-    assert agent._turn_failed_file_mutations == {}
+                                                         json.dumps({"bytes_written": 1, "resolved_path": str(target)}),
+                                                         False, task_id="t")
+    assert not touched, f"host bookkeeping: {touched}; recorded={agent._turn_file_mutation_paths}"
+    assert agent._turn_file_mutation_paths == set()
 
 
 def test_no_checkpoint_preflight_in_a_hosted_scope(tmp_path):

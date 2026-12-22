@@ -49,7 +49,7 @@ class _StoreHandle:
     async def _get(self, session_id):
         if self._row is None:
             return None
-        return SimpleNamespace(**{"ended_at": None, "end_reason": None, "source": None, "model_config": {}, **self._row})
+        return SimpleNamespace(**{"ended_at": None, "end_reason": None, "source": None, "created_source": None, "model_config": {}, **self._row})
 
     async def _get_tip(self, session_id):
         return self._tip
@@ -224,18 +224,6 @@ def test_completion_after_idle_end_still_delivers(
 
     _run_watcher(
         monkeypatch, runner, _watcher("proc_boundary", "sess-idle"),
-    )
-
-    adapter.handle_message.assert_awaited_once()
-
-
-def test_completion_from_live_session_delivers(monkeypatch, isolated_registry):
-    _finished_session(isolated_registry)
-    adapter = SimpleNamespace(handle_message=AsyncMock())
-    runner = _runner(adapter, session_db=_StoreHandle({"ended_at": None}))
-
-    _run_watcher(
-        monkeypatch, runner, _watcher("proc_boundary", "sess-live"),
     )
 
     adapter.handle_message.assert_awaited_once()

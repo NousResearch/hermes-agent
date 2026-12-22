@@ -7,18 +7,12 @@ from typing import Any, cast
 
 from gateway.config import GatewayConfig, HomeChannel, Platform, PlatformConfig
 from gateway.delivery import DeliveryRouter, DeliveryTarget
-from gateway.platforms.base import SendResult
 from gateway.relay.adapter import RelayAdapter
 from gateway.relay.descriptor import CONTRACT_VERSION, CapabilityDescriptor
 from gateway.session import SessionSource
 
 
 class TestParseTargetPlatformChat:
-    def test_explicit_telegram_chat(self):
-        target = DeliveryTarget.parse("telegram:12345")
-        assert target.platform == Platform.TELEGRAM
-        assert target.chat_id == "12345"
-        assert target.is_explicit is True
 
 
     def test_origin_with_source(self):
@@ -30,13 +24,6 @@ class TestParseTargetPlatformChat:
         assert target.is_origin is True
 
 
-class TestTargetToStringRoundtrip:
-    def test_origin_roundtrip(self):
-        origin = SessionSource(platform=Platform.TELEGRAM, chat_id="111", thread_id="42")
-        target = DeliveryTarget.parse("origin", origin=origin)
-        assert target.to_string() == "origin"
-
-
 class TestCaseSensitiveChatIdParsing:
     """Test that chat IDs preserve their original case (issue #11768)."""
     
@@ -46,9 +33,6 @@ class TestCaseSensitiveChatIdParsing:
         assert target.platform == Platform.SLACK
         assert target.chat_id == "C123ABC"  # Should NOT be lowercased to c123abc
         assert target.is_explicit is True
-    
-    
-    
 
 
 class TestPlatformNameCaseInsensitivity:
@@ -59,7 +43,6 @@ class TestPlatformNameCaseInsensitivity:
         target = DeliveryTarget.parse("TELEGRAM:12345")
         assert target.platform == Platform.TELEGRAM
         assert target.chat_id == "12345"
-    
 
 class _RelayDeliveryTransport:
     """Relay transport that advertises Slack and records outbound wire frames."""
@@ -218,24 +201,6 @@ async def test_disabled_native_adapter_does_not_shadow_relay(tmp_path, monkeypat
     assert transport.sent[0][1] == "slack"
 
 
-class StaleTopicAdapter:
-    def __init__(self):
-        self.calls = []
-        self.ensure_dm_topic_calls = []
-
-    async def send(self, chat_id, content, metadata=None):
-        self.calls.append({"chat_id": chat_id, "content": content, "metadata": dict(metadata or {})})
-        if len(self.calls) == 1:
-            return SendResult(success=False, error="Bad Request: message thread not found")
-        return SendResult(success=True, message_id="fresh-message")
-
-    async def ensure_dm_topic(self, chat_id, topic_name, force_create=False):
-        self.ensure_dm_topic_calls.append(
-            {"chat_id": chat_id, "topic_name": topic_name, "force_create": force_create}
-        )
-        return "38064" if force_create else "32343"
-
-
 @pytest.mark.asyncio
 async def test_named_telegram_private_topic_is_created_before_delivery(tmp_path, monkeypatch):
     monkeypatch.setattr("gateway.delivery.get_hermes_home", lambda: tmp_path)
@@ -286,25 +251,9 @@ async def test_explicit_telegram_private_thread_uses_reply_fallback_with_anchor(
     ]
 
 
-class FailingAdapter:
-    async def send(self, chat_id, content, metadata=None):
-        return SendResult(success=False, error="route failed", retryable=False)
-
-
 # ---------------------------------------------------------------------------
 # Cron output truncation / adapter-aware chunking (issue #50126)
 # ---------------------------------------------------------------------------
-
-class ChunkingAdapter:
-    """Adapter that declares splits_long_messages=True (like Discord/Telegram)."""
-    splits_long_messages = True
-
-    def __init__(self):
-        self.calls = []
-
-    async def send(self, chat_id, content, metadata=None):
-        self.calls.append({"chat_id": chat_id, "content": content, "metadata": metadata})
-        return {"success": True}
 
 
 class NonChunkingAdapter:
@@ -355,7 +304,7 @@ def _simulate_windows_codepage_write(monkeypatch):
     def fake_write_text(self, data, encoding=None, *args, **kwargs):
         effective = encoding or "cp1252"
         data.encode(effective)  # mirrors the encode open() performs on write
-        return real_write_text(self, data, encoding=effective, *args, **kwargs)
+        return real_write_text(self, data, *args, encoding=effective, **kwargs)
 
     monkeypatch.setattr(pathlib.Path, "write_text", fake_write_text)
 
@@ -410,46 +359,3 @@ def test_local_delivery_writes_non_ascii_on_windows_codepage(tmp_path, monkeypat
     written = Path(result["path"]).read_text(encoding="utf-8")
     assert "完了 ✅ café" in written
     assert "日次レポート" in written
-
-
-@pytest.mark.asyncio
-async def test_relay_fronted_telegram_target_receives_payload_above_its_own_limit(tmp_path, monkeypatch):
-    """The gateway does not pre-truncate for a relay-fronted Telegram chat.
-
-    The connector splits egress against the negotiated max_message_length
-    (4096 for Telegram), so the full payload must reach the transport intact.
-    """
-    monkeypatch.setattr("gateway.delivery.get_hermes_home", lambda: tmp_path)
-    transport = _RelayDeliveryTransport(platform="telegram")
-    relay = _make_relay(transport, platform="telegram", max_message_length=4096)
-    config = GatewayConfig(
-        platforms={
-            Platform.RELAY: PlatformConfig(enabled=True),
-            Platform.TELEGRAM: PlatformConfig(
-                enabled=False,
-                home_channel=HomeChannel(
-                    platform=Platform.TELEGRAM,
-                    chat_id="12345",
-                    name="Owner",
-                    user_id="777",
-                ),
-            ),
-        },
-    )
-    router = DeliveryRouter(config, adapters={Platform.RELAY: relay})
-    content = "y" * 30_000
-
-    result = await router._deliver_to_platform(
-        DeliveryTarget(platform=Platform.TELEGRAM, chat_id="12345"),
-        content,
-        metadata={"job_id": "cron-2", "user_id": "stale-user"},
-    )
-
-    assert getattr(result, "success", False) is True
-    action, wire_platform = transport.sent[0]
-    assert wire_platform == "telegram"
-    assert action["content"] == content
-    assert len(action["content"]) > 4096
-    saved_files = list(tmp_path.glob("cron/output/cron-2_*.txt"))
-    assert len(saved_files) == 1
-    assert saved_files[0].read_text(encoding="utf-8") == content

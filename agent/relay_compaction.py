@@ -28,9 +28,11 @@ _stalled = False
 def _turn_target(session_id: str) -> tuple[relay_runtime.RelayRuntime, relay_runtime.RelaySession, Any] | None:
     turn = relay_runtime.active_turn(session_id)
     host = turn.lease.live_runtime() if turn is not None else None
-    if host is None:
+    if host is None or turn is None:
         return None
     session = turn.lease.session
+    if session is None:
+        return None
     return host, session, turn.handle or session.handle
 
 

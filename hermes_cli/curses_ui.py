@@ -634,6 +634,8 @@ def curses_checklist(
 
     def _draw_footer(stdscr, max_y, max_x):
         import curses
+        if status_fn is None:
+            return
         status_text = status_fn(chosen)
         if status_text:  # right-aligned on the bottom row
             sx = max(0, max_x - len(status_text) - 1)
@@ -860,7 +862,7 @@ def _radio_numbered_fallback(
     idx = _read_numbered_choice(color(f"  Choice [default {selected + 1}]: ", Colors.DIM))
     if idx is _NAV_ABORT:
         return cancel_returns
-    return idx if idx is not None and 0 <= idx < len(items) else selected
+    return idx if isinstance(idx, int) and 0 <= idx < len(items) else selected
 
 
 def curses_single_select(
@@ -921,6 +923,6 @@ def _numbered_fallback(
             return cancel_returns
         if idx is None:
             return chosen
-        if 0 <= idx < len(items):
+        if isinstance(idx, int) and 0 <= idx < len(items):
             chosen.symmetric_difference_update({idx})
         print()

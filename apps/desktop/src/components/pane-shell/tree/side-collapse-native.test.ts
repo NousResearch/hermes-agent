@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 
 /** The real tree and side stores in a native Desktop renderer: the Electron

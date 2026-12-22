@@ -87,7 +87,7 @@ def short(ident: tuple) -> str:
     role, text, tcid, calls = ident
     extra = f" tool_call_id={tcid}" if tcid else ""
     extra += f" calls={list(calls)}" if calls else ""
-    return f"{role}:{text[:70]!r}{extra} #{hashlib.sha1(text.encode()).hexdigest()[:8]}"
+    return f"{role}:{text[:70]!r}{extra} #{hashlib.sha1(text.encode(), usedforsecurity=False).hexdigest()[:8]}"
 
 
 def first_divergence(a: str, b: str) -> str:
@@ -581,7 +581,7 @@ class InProcessSession:
 
     def __init__(self, base_url: str, hermes_home: Path, sid: str, *, platform: str = "cli") -> None:
         from hermes_cli.config import load_config
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
         from persistence_assembly import open_persistence, profile_scope
         from run_agent import AIAgent
 

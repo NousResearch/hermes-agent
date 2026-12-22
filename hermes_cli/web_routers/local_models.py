@@ -1238,6 +1238,8 @@ async def local_models_sideload(body: SideloadBody, profile: Optional[str] = Non
     dest = bootstrap.models_dir() / src.name
     if dest.exists():
         return {"ok": True, "model_id": dest.stem, "already_present": True}
+    if dest.is_symlink():
+        dest.unlink()  # its original is gone: a copy would be written to where the link points
     dest.parent.mkdir(parents=True, exist_ok=True)
     if refused is not None:
         # The file routes judge a path by where it resolves: they keep refusing a symlink to this file,

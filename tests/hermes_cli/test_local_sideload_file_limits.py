@@ -132,6 +132,22 @@ def test_model_outside_a_locked_root_does_not_hide_the_rest_of_the_library(clien
     assert _downloads(client, bootstrap.models_dir() / NAME) == {403}
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("folder", [".hermes/downloads", "other-mount"])
+def test_adding_a_model_replaces_the_stale_link_of_a_removed_one(client, tmp_path, monkeypatch, folder):
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(tmp_path / ".hermes"))
+    removed = _model(tmp_path / "mount" / NAME, 64)
+    assert _add(client, removed).status_code == 200
+    removed.unlink()
+    src = _model(tmp_path / folder / NAME, 32)
+
+    added = _add(client, src)
+
+    assert added.status_code == 200 and "already_present" not in added.json()
+    assert (bootstrap.models_dir() / NAME).samefile(src)
+    assert not removed.exists()  # nothing was written through the old link
+
+
 def test_two_adds_of_one_model_at_once_both_succeed(client, tmp_path, monkeypatch):
     async def yield_then_run(func, *args):
         await asyncio.sleep(0)  # the other request runs here

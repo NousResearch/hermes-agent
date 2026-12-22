@@ -2228,7 +2228,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 # stay stuck on "is thinking..." (#24117).
                 return SendResult(success=True)
             thread_ts = self._resolve_thread_ts(reply_to, metadata)
-            last_result = await self._post_chunks(chat_id, team_id, content, formatted, thread_ts, progress)
+            last_result = await self._post_chunks(
+                chat_id, team_id, content, formatted, thread_ts, progress, scheduled="job_id" in (metadata or {}))
             # Clear Slack Assistant status as soon as the final message is posted.
             if thread_ts:
                 await self.stop_typing(chat_id, metadata=metadata)
@@ -2264,7 +2265,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     async def _post_chunks(
         self, chat_id: str, team_id: str, content: str, formatted: str, thread_ts: Optional[str],
-        progress: dict[str, int],
+        progress: dict[str, int], *, scheduled: bool,
     ) -> Any:
         """Post each chunk, recording progress for the retry decision. Return the last response.
         Block Kit only for single-chunk messages (a >39k response is pathological for the 50-block /
@@ -2272,6 +2273,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         ``reply_broadcast`` only the first chunk is also posted to the main channel."""
         chunks = self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH)
         progress.update(total_chunks=len(chunks), delivered_chunks=0)
+
+        def client_fn():
+            client = self._get_client(chat_id, team_id=team_id)
+            return _post_client(client) if scheduled else client
+
         broadcast = self.config.extra.get("reply_broadcast", False)
         blocks = self._maybe_blocks(content) if len(chunks) == 1 else None
         last_result = None
@@ -2285,7 +2291,6 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 kwargs["thread_ts"] = thread_ts
                 if broadcast and i == 0:
                     kwargs["reply_broadcast"] = True
-            client_fn = lambda: _post_client(self._get_client(chat_id, team_id=team_id))
             last_result = await self._call_with_block_fallback(
                 client_fn, "chat_postMessage", kwargs, "send")
             progress["delivered_chunks"] += 1

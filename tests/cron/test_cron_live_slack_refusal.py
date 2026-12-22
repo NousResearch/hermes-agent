@@ -119,6 +119,26 @@ def test_both_lanes_refused_before_posting_is_provably_unsent(monkeypatch, loop,
     assert sd.sent_nothing(t) is unsent
 
 
+@pytest.mark.asyncio
+async def test_only_scheduled_posts_use_a_single_attempt_client(loop):
+    seen = []
+
+    class Client:
+        retry_handlers = [object()]
+
+        async def chat_postMessage(self, **kw):
+            seen.append((self.retry_handlers, kw["text"]))
+            return {"ok": True, "ts": "1.1"}
+
+    client = Client()
+    adapter = _target(loop, client).transport.adapter
+    reply = ("word " * 1000).strip()
+    await adapter.send("C123", reply)
+    await adapter.send("C123", "scheduled", metadata={"job_id": "job-1"})
+    assert seen == [(Client.retry_handlers, reply.strip()), ([], "scheduled")]
+    assert client.retry_handlers is Client.retry_handlers
+
+
 def test_a_refusal_after_a_landed_chunk_reports_partial_without_replay(monkeypatch, loop):
     """Chunk 1 is in the chat when chunk 2 is refused: handing the text over again repeats it."""
     landed = []

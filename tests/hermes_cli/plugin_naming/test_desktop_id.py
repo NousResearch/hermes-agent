@@ -136,6 +136,8 @@ UNRESOLVED = {
     "reassigned on the line after a function with a parameter of that name": (
         "let ID = 'hello'\nconst f = ID => ID.length\nID = 'dev'\nexport default { id: ID }", Unresolved.SEVERAL),
     "declared twice": ("var ID = 'a'\nvar ID = 'b'\nexport default { id: ID }", Unresolved.SEVERAL),
+    "declared again after the export": (
+        "var ID = 'a'\nexport default { id: ID }\nvar ID = 'b'", Unresolved.SEVERAL),
     "two default exports": ("export default { id: 'a' }\nexport default { id: 'b' }", Unresolved.SEVERAL),
     "no default export": ("export const plugin = { id: 'hello' }", Unresolved.NOT_FOUND),
     "no id": ("export default { name: 'hello'," + REGISTER + "}", Unresolved.NOT_FOUND),
@@ -145,7 +147,7 @@ UNRESOLVED = {
     "escape outside Unicode": (r"export default { id: '\u{110000}' }", Unresolved.UNREADABLE),
     "unbalanced brackets": ("export default { id: 'hello' ", Unresolved.UNREADABLE),
     "unterminated string": ("const s = 'abc\nexport default { id: 'hello' }", Unresolved.UNREADABLE),
-    "unterminated comment": ("export default { id: 'hello' }\n/* and so on", Unresolved.UNREADABLE),
+    "unterminated comment": ("export default { id: 'hello' }\n/* and so on\nto the end\n", Unresolved.UNREADABLE),
     "name that is read alone and then from the object it reads": (
         "var a = { v: 'x', id: b.id }\nvar b = { id: a.v }\nexport default { ...b, id: 'z', ...a }", Unresolved.COMPUTED),
     "name that is read through two others and then from the object it reads": (
@@ -352,7 +354,7 @@ def test_the_work_does_not_multiply_with_the_uses_of_a_name(source, growth, uses
 def test_a_file_is_read_as_long_as_the_work_stays_within_the_budget(monkeypatch):
     def read(budget):
         monkeypatch.setattr(desktop_id, "WORK_BUDGET", budget)
-        return read_desktop_id("const p = { id: 'other' }\nexport default { id: p.id, id: 'hello' }")
+        return read_desktop_id("const a = { v: 1 }\nconst b = { ...a, ...a, ...a, ...a }\nexport default { ...b, id: 'hello' }")
     needed = next(budget for budget in range(10_000) if read(budget).id)
     assert {read(budget).unresolved for budget in range(needed)} == {Unresolved.TOO_MUCH_WORK}
     assert str(needed - 1) in read(needed - 1).detail

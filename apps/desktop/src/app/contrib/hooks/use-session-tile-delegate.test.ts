@@ -559,6 +559,28 @@ describe('useSessionTileDelegate resumeTile', () => {
     $sessionTiles.set([])
   })
 
+  it('keeps a mark set by an eviction that the refreshed publish triggers', async () => {
+    const partial = { busy: false, messages: [{ id: 'late', role: 'user' }], storedSessionId: 'stored-big' }
+    $sessionTiles.set([{ runtimeId: 'runtime-big', storedSessionId: 'stored-big' }])
+    markTranscriptReleased('runtime-big')
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      messages: [{ id: 'early', content: 'early', role: 'user' }],
+      session_id: 'stored-big'
+    } as never)
+
+    // The merged transcript is over budget: publishing it evicts the chat again.
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef: { current: new Map([['stored-big', 'runtime-big']]) },
+      sessionStateByRuntimeIdRef: { current: new Map([['runtime-big', partial]]) },
+      updateSessionState: vi.fn(() => markTranscriptReleased('runtime-big'))
+    })
+
+    await sessionTileDelegate()!.resumeTile('stored-big', { refreshTranscript: true })
+    expect($releasedTranscripts.get().has('runtime-big')).toBe(true)
+    clearTranscriptReleased('runtime-big')
+    $sessionTiles.set([])
+  })
+
   it('merges persisted messages into a warm tile on explicit reopen (#96183)', async () => {
     const stateA = {
       busy: false,

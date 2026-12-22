@@ -366,6 +366,10 @@ async function refreshWarmTile(p: {
     return existing
   }
 
+  // Every caller that refreshes it (tab reload, menu actions, SDK) restores the history. Clear
+  // first: publishing an over-budget transcript can evict it again, and that eviction re-marks it.
+  clearTranscriptReleased(existing)
+
   // Deltas and completion may land while REST is in flight.
   p.updateSessionState(
     existing,
@@ -376,9 +380,6 @@ async function refreshWarmTile(p: {
     },
     storedSessionId
   )
-
-  // Every caller that refreshed it (tab reload, menu actions, SDK) restored the history.
-  clearTranscriptReleased(existing)
 
   return existing
 }

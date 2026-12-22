@@ -513,21 +513,32 @@ def _site_versions(search_paths: list[str]) -> Iterable[tuple[str, str]]:
 
 
 def _search_path_stamp(entry: str) -> tuple:
-    """Cheap change detector for one metadata search path: its mtime plus the names of its
-    distribution metadata directories (a directory), or its mtime and size (an ``.hpkg`` archive).
+    """Cheap change detector for one metadata search path: a directory's mtime plus the name and metadata-file
+    stat of each distribution in it, or an ``.hpkg`` archive's mtime and size.
 
-    Installs, removals and upgrades add, drop or rename a ``*.dist-info`` directory, so they change
-    the stamp even when the directory mtime does not move (coarse filesystem timestamps).
+    An install, removal or upgrade changes the names even when a coarse filesystem timestamp does not move;
+    the file stat catches metadata rewritten in place (an editable checkout's ``.egg-info``).
     """
     path = Path(entry)
     try:
         stat = path.stat()
         if path.is_dir():
-            names = sorted(child.name for child in path.iterdir() if child.name.endswith((".dist-info", ".egg-info")))
-            return (entry, stat.st_mtime_ns, tuple(names))
+            infos = sorted(child for child in path.iterdir() if child.name.endswith((".dist-info", ".egg-info")))
+            return (entry, stat.st_mtime_ns, tuple((info.name, _metadata_stamp(info)) for info in infos))
         return (entry, stat.st_mtime_ns, stat.st_size)
     except OSError:
         return (entry, None)
+
+
+def _metadata_stamp(info: Path) -> tuple[int, int] | None:
+    """mtime and size of the file ``importlib.metadata`` reads for *info* (an ``.egg-info`` can be the file itself)."""
+    for file in (info / "METADATA", info / "PKG-INFO", info):
+        try:
+            stat = file.stat()
+        except OSError:
+            continue
+        return stat.st_mtime_ns, stat.st_size
+    return None
 
 
 def _read_site_packages_distributions(site_dir: Path) -> dict[str, frozenset[str]] | None:
@@ -548,31 +559,27 @@ def _read_site_packages_distributions(site_dir: Path) -> dict[str, frozenset[str
         if not site_dir.is_dir():
             return None
         search_paths = site_import_paths(site_dir) if site_import_paths is not None else [str(site_dir)]
-        stamp = tuple(_search_path_stamp(entry) for entry in search_paths)
-    except (OSError, UnicodeDecodeError):
+        return dict(_scan_site_distributions(tuple(_search_path_stamp(entry) for entry in search_paths)))
+    except (OSError, UnicodeDecodeError, zipfile.BadZipFile):
         return None
-    found = _scan_site_distributions(stamp)
-    return None if found is None else dict(found)
 
 
 @lru_cache(maxsize=32)
-def _scan_site_distributions(stamp: tuple[tuple, ...]) -> dict[str, frozenset[str]] | None:
-    """The uncached scan behind ``_read_site_packages_distributions``, keyed on its search-path stamp."""
+def _scan_site_distributions(stamp: tuple[tuple, ...]) -> dict[str, frozenset[str]]:
+    """The uncached scan behind ``_read_site_packages_distributions``, keyed on its search-path stamp. A read
+    failure raises, so only a complete scan is kept."""
     from packaging.utils import canonicalize_name
     from packaging.version import InvalidVersion, Version
 
     found: dict[str, set[str]] = {}
-    try:
-        for raw_name, raw_version in _site_versions([entry[0] for entry in stamp]):
-            if not raw_name or not raw_version:
-                continue
-            try:
-                Version(raw_version)
-            except InvalidVersion:
-                continue
-            found.setdefault(canonicalize_name(raw_name), set()).add(raw_version)
-    except (OSError, UnicodeDecodeError, zipfile.BadZipFile):
-        return None
+    for raw_name, raw_version in _site_versions([entry[0] for entry in stamp]):
+        if not raw_name or not raw_version:
+            continue
+        try:
+            Version(raw_version)
+        except InvalidVersion:
+            continue
+        found.setdefault(canonicalize_name(raw_name), set()).add(raw_version)
     return {name: frozenset(vers) for name, vers in found.items()}
 
 

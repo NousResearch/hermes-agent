@@ -3,6 +3,16 @@
 Read each area's auto-loaded `AGENTS.md` before editing. `scripts/check`: 12k chars here,
 30k per chain. Long form: `apps/docs/content/en/developer-guide/`.
 
+## Local working memory
+
+- Node.js portable is installed at `C:\Users\FABIO.BARBOSA\AppData\Local\Programs\nodejs`
+- Python 3.12 is installed at `C:\Users\FABIO.BARBOSA\AppData\Local\Programs\Python\Python312`
+- npm is configured to use `https://registry.npmmirror.com` while on this network because `registry.npmjs.org` is blocked by the firewall
+- When PowerShell blocks npm scripts, use `Set-ExecutionPolicy -Scope Process Bypass` for the current session
+- Playwright MCP is installed and configured for OpenCode
+- Reopen OpenCode after MCP/config changes so the new tool is loaded
+- Use `python -m app.cli` instead of direct `app\cli.py` execution when running the local Python orchestration prototype
+
 **Never give up on the right solution.**
 
 ## Design and review rules

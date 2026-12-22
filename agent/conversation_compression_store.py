@@ -155,6 +155,11 @@ class RetainedTail(list):
             return [*head, *copy.deepcopy(tail)]
         return head
 
+    @property
+    def starts_with_media(self) -> bool:
+        """The first stored marker still represents a live attachment at the join."""
+        return bool(self and self.live_media and _row_identity(self[0]) in self.live_media)
+
     def with_live_media(self, rows: list) -> list:
         """``rows`` with each kept row's original attachment in place of its stored marker, once per row."""
         pending = dict(self.live_media or {})

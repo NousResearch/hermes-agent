@@ -333,7 +333,7 @@ def test_rotated_here_n_cuts_only_a_tail_equal_to_its_stored_projection(session_
 
 
 @pytest.mark.parametrize("rollback", [False, True], ids=["commit", "rollback"])
-@pytest.mark.parametrize("shape", ["image", "audio", "tool screenshot"])
+@pytest.mark.parametrize("shape", ["image", "audio", "tool screenshot", "image after todo", "audio after todo"])
 def test_rotated_here_n_hands_live_media_back_only_to_the_open_chat(session_db, tmp_path, shape, rollback):
     """A re-cut kept tail holds the parent's stored rows (media as text markers). The open chat gets each original
     attachment back once, whether the child was published or the publication rolled back; the child's rows, its
@@ -349,7 +349,9 @@ def test_rotated_here_n_hands_live_media_back_only_to_the_open_chat(session_db, 
         live += [{"role": "user", "content": "look 5151"}, {"role": "assistant", "content": "", "tool_calls": [call]},
                  {"role": "tool", "tool_call_id": "c1", "tool_name": "browser_vision", "content": media}]
     else:
-        media = [text, image if shape == "image" else audio]
+        if shape.endswith("after todo"):
+            agent._todo_store.format_for_injection = lambda: "Todo snapshot 9898"
+        media = [text, image if shape.startswith("image") else audio]
         live.append({"role": "user", "content": media})
     live.append({"role": "assistant", "content": "answer 77 kept 5252 " + "lorem " * 300})
     agent._flush_messages_to_session_db(live, None)

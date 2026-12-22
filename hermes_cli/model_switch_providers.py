@@ -368,6 +368,7 @@ def _iter_builtin_candidates(models_dev_data: dict, excluded: set, seen: set):
     from hermes_cli.auth import PROVIDER_REGISTRY, is_runtime_provider_routable
     from hermes_cli.models import _AGGREGATOR_PROVIDERS
     from hermes_cli.providers import ALIASES
+    has_registry_entries = any(isinstance(v, dict) for v in models_dev_data.values())
     for hermes_id, mdev_id in models_dev_provider_map().items():
         alias_target = ALIASES.get(hermes_id)
         if alias_target and alias_target != hermes_id and alias_target in _AGGREGATOR_PROVIDERS:
@@ -384,9 +385,13 @@ def _iter_builtin_candidates(models_dev_data: dict, excluded: set, seen: set):
         if hermes_id.lower() in excluded or mdev_id.lower() in excluded:
             continue
         pdata = models_dev_data.get(mdev_id)
-        if not isinstance(pdata, dict):
-            continue
         pconfig = PROVIDER_REGISTRY.get(hermes_id)
+        if not isinstance(pdata, dict):
+            # A cold/empty models.dev cache must not drop api_key providers whose env vars
+            # PROVIDER_REGISTRY already declares (e.g. xAI falling through to xai-oauth).
+            if has_registry_entries or not (pconfig and pconfig.api_key_env_vars):
+                continue
+            pdata = {}
         if (pconfig and pconfig.auth_type != "api_key") or not is_runtime_provider_routable(hermes_id):
             continue
         env_vars = list(pconfig.api_key_env_vars) if pconfig and pconfig.api_key_env_vars else pdata.get("env", [])
@@ -524,7 +529,7 @@ def _live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str, merge_mo
             incomplete.add(slug)
         model_ids = _first_curated(curated, fallback_keys or (slug,))
         if merge_models_dev and slug in _MODELS_DEV_PREFERRED:
-            model_ids = _merge_with_models_dev(slug, model_ids)
+            model_ids = _merge_with_models_dev(slug, model_ids, allow_network=not non_blocking)
     return without_generation_models(model_ids)
 
 
@@ -1427,7 +1432,11 @@ def list_authenticated_providers(
     current_base_url = str(current_base_url or "").strip()
     current_model = str(current_model or "").strip()
     user_providers = stringify_provider_map(user_providers)
-    data = fetch_models_dev(allow_network=False) if non_blocking_catalogs else fetch_models_dev()
+    data = (
+        fetch_models_dev(allow_network=False, background_refresh=True)
+        if non_blocking_catalogs
+        else fetch_models_dev()
+    )
 
     # A single excluded entry like ``kimi-coding`` hides the provider under every key it surfaces
     # as (hermes_id / mdev_id / canonical slug).

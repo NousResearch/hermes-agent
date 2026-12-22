@@ -4,8 +4,10 @@ The paid Qwen Code CLI login writes ``~/.qwen/subscription_credentials.json`` an
 refreshes through ``auth.qwen.ai/api/oauth/token`` (#156945) — a different protocol
 and inference endpoint from the discontinued free-tier ``qwen-oauth`` login. Hermes
 reads that file, refreshes it in place with the CLI's own protocol, and can run the
-device-code login itself (``hermes auth add qwen-subscription``), writing a
-CLI-compatible file so both apps share one login.
+device-code login itself from ``hermes model``, writing a CLI-compatible file so
+both apps share one login. ``hermes auth add qwen-subscription`` runs the same
+device-code flow without touching the shared file, registering an independent
+credential-pool account.
 
 Split out of ``hermes_cli/auth.py``; origin helpers are imported lazily per function so
 ``hermes_cli.auth.<helper>`` patches still intercept and no cycle forms.
@@ -130,7 +132,8 @@ def _read_qwen_subscription_credentials() -> dict[str, Any]:
         data = json.loads(auth_path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         raise _qwen_sub_err(
-            f"Failed to read Qwen Plus/Pro subscription credentials from {auth_path}: {exc}",
+            f"Failed to read Qwen Plus/Pro subscription credentials from {auth_path}: {exc}. "
+            f"Check that the file is readable and retry. {_SIGN_IN_HINT}",
             "qwen_subscription_auth_read_failed",
         ) from exc
     if not isinstance(data, dict):
@@ -275,7 +278,9 @@ def _refresh_token_response(refresh_token: str, timeout_seconds: float) -> httpx
             timeout=timeout_seconds,
         )
     except httpx.HTTPError as exc:
-        raise _qwen_sub_err(f"Qwen Plus/Pro refresh failed: {exc}", "qwen_subscription_refresh_failed") from exc
+        raise _qwen_sub_err(
+            f"Qwen Plus/Pro refresh failed: {exc}. Check network connectivity and retry. {_SIGN_IN_HINT}",
+            "qwen_subscription_refresh_failed") from exc
 
 
 def _recorded_cooldown_seconds(creds: dict[str, Any] | None, stage: str) -> float:
@@ -301,28 +306,36 @@ def _subscription_token_fields(payload: Any, *, invalid_code: str) -> dict[str, 
     rejected too (fail loud at the boundary) — they are unusable credentials, not a login.
     """
     if not isinstance(payload, dict):
-        raise _qwen_sub_err("Qwen Plus/Pro token response is not a JSON object.", invalid_code)
+        raise _qwen_sub_err(
+            f"Qwen Plus/Pro token response is not a JSON object. Retry. {_SIGN_IN_HINT}", invalid_code)
     access_raw = payload.get("access_token")
     refresh_raw = payload.get("refresh_token")
     missing = [key for key in ("access_token", "refresh_token") if not isinstance(payload.get(key), str)]
     if missing:
         raise _qwen_sub_err(
-            f"Qwen Plus/Pro token response missing string field(s): {', '.join(missing)}.", invalid_code)
+            f"Qwen Plus/Pro token response missing string field(s): {', '.join(missing)}. "
+            f"Retry. {_SIGN_IN_HINT}", invalid_code)
     expires_in = payload.get("expires_in")
     if not access_raw.strip():
-        raise _qwen_sub_err("Qwen Plus/Pro token response access_token is blank.", invalid_code)
+        raise _qwen_sub_err(
+            f"Qwen Plus/Pro token response access_token is blank. Retry. {_SIGN_IN_HINT}", invalid_code)
     if not refresh_raw.strip():
-        raise _qwen_sub_err("Qwen Plus/Pro token response refresh_token is blank.", invalid_code)
+        raise _qwen_sub_err(
+            f"Qwen Plus/Pro token response refresh_token is blank. Retry. {_SIGN_IN_HINT}", invalid_code)
     if payload.get("token_type") != "Bearer":
-        raise _qwen_sub_err("Qwen Plus/Pro token response token_type is not 'Bearer'.", invalid_code)
+        raise _qwen_sub_err(
+            f"Qwen Plus/Pro token response token_type is not 'Bearer'. Retry. {_SIGN_IN_HINT}", invalid_code)
     if (
         not isinstance(expires_in, (int, float)) or isinstance(expires_in, bool)
         or not _is_finite_number(expires_in) or expires_in <= 0
     ):
         raise _qwen_sub_err(
-            "Qwen Plus/Pro token response expires_in is not a positive finite number.", invalid_code)
+            f"Qwen Plus/Pro token response expires_in is not a positive finite number. "
+            f"Retry. {_SIGN_IN_HINT}", invalid_code)
     if not isinstance(payload.get("scope"), str):
-        raise _qwen_sub_err("Qwen Plus/Pro token response scope is missing or not a string.", invalid_code)
+        raise _qwen_sub_err(
+            f"Qwen Plus/Pro token response scope is missing or not a string. Retry. {_SIGN_IN_HINT}",
+            invalid_code)
     # int() truncates a fractional expires_in (sub-second lifetime, absorbed by the 30s refresh
     # skew); the CLI keeps the fraction. A deliberate micro-deviation, integer ms downstream.
     return {
@@ -369,7 +382,7 @@ def _qwen_subscription_shared_unchanged(
     ):
         return False
     try:
-        return int(cur_expires) - int(start_expires) == 0
+        return int(cur_expires) == int(start_expires)
     except (ValueError, OverflowError):
         return False
 
@@ -472,14 +485,16 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
                 provider="qwen-subscription", code="qwen_subscription_rate_limited",
                 retry_after=retry_after or None, retryable=True)
         raise _qwen_sub_err(
-            f"Qwen Plus/Pro refresh failed (HTTP {response.status_code})." + (f" Response: {body}" if body else ""),
+            f"Qwen Plus/Pro refresh failed (HTTP {response.status_code})." + (f" Response: {body}" if body else "")
+            + f" Retry. {_SIGN_IN_HINT}",
             "qwen_subscription_refresh_failed")
 
     try:
         payload = response.json()
     except ValueError as exc:
         raise _qwen_sub_err(
-            f"Qwen Plus/Pro refresh returned invalid JSON: {exc}", "qwen_subscription_refresh_invalid_json") from exc
+            f"Qwen Plus/Pro refresh returned invalid JSON: {exc}. Retry. {_SIGN_IN_HINT}",
+            "qwen_subscription_refresh_invalid_json") from exc
     refreshed_tokens = _subscription_token_fields(payload, invalid_code="qwen_subscription_refresh_invalid_response")
     creds["tokens"] = {**refreshed_tokens, "expiresAt": int(time.time() * 1000) + refreshed_tokens["expires_in"] * 1000}
     current = _read_shared_subscription_file()
@@ -531,13 +546,15 @@ def refresh_qwen_subscription_oauth_pure(
                 f"Qwen Plus/Pro refresh token was rejected (invalid_grant). {_SIGN_IN_HINT}",
                 "qwen_subscription_refresh_invalid_grant", relogin=True)
         raise _qwen_sub_err(
-            f"Qwen Plus/Pro refresh failed (HTTP {response.status_code})." + (f" Response: {body}" if body else ""),
+            f"Qwen Plus/Pro refresh failed (HTTP {response.status_code})." + (f" Response: {body}" if body else "")
+            + f" Retry. {_SIGN_IN_HINT}",
             "qwen_subscription_refresh_failed")
     try:
         payload = response.json()
     except ValueError as exc:
         raise _qwen_sub_err(
-            f"Qwen Plus/Pro refresh returned invalid JSON: {exc}", "qwen_subscription_refresh_invalid_json") from exc
+            f"Qwen Plus/Pro refresh returned invalid JSON: {exc}. Retry. {_SIGN_IN_HINT}",
+            "qwen_subscription_refresh_invalid_json") from exc
     refreshed = _subscription_token_fields(payload, invalid_code="qwen_subscription_refresh_invalid_response")
     return {
         "access_token": refreshed["access_token"],
@@ -732,7 +749,9 @@ def _request_device_authorization(
             timeout=timeout_seconds,
         )
     except httpx.HTTPError as exc:
-        raise _qwen_sub_err(f"Qwen Plus/Pro device authorization failed: {exc}", "qwen_subscription_device_failed") from exc
+        raise _qwen_sub_err(
+            f"Qwen Plus/Pro device authorization failed: {exc}. Check network connectivity and retry. {_SIGN_IN_HINT}",
+            "qwen_subscription_device_failed") from exc
     if response.status_code == 429:
         retry_after = _retry_after_seconds(response.headers.get("Retry-After"))
         if retry_after > 0 and write_shared_file:
@@ -755,7 +774,8 @@ def _request_device_authorization(
         body = response.text.strip()
         raise _qwen_sub_err(
             f"Qwen Plus/Pro device authorization failed (HTTP {response.status_code})."
-            + (f" Response: {body}" if body else ""), "qwen_subscription_device_failed")
+            + (f" Response: {body}" if body else "")
+            + f" Retry. {_SIGN_IN_HINT}", "qwen_subscription_device_failed")
     return response
 
 
@@ -763,7 +783,7 @@ def _parse_device_authorization(payload: Any) -> dict[str, Any]:
     """Validate a device authorization response against the CLI deviceSchema."""
     if not isinstance(payload, dict):
         raise _qwen_sub_err(
-            "Qwen Plus/Pro device authorization response is not a JSON object.",
+            f"Qwen Plus/Pro device authorization response is not a JSON object. Retry. {_SIGN_IN_HINT}",
             "qwen_subscription_device_invalid_response")
     missing = [
         key for key in ("device_code", "user_code", "verification_uri", "verification_uri_complete")
@@ -771,7 +791,8 @@ def _parse_device_authorization(payload: Any) -> dict[str, Any]:
     ]
     if missing:
         raise _qwen_sub_err(
-            f"Qwen Plus/Pro device authorization response missing field(s): {', '.join(missing)}.",
+            f"Qwen Plus/Pro device authorization response missing field(s): {', '.join(missing)}. "
+            f"Retry. {_SIGN_IN_HINT}",
             "qwen_subscription_device_invalid_response")
     for key in ("expires_in", "interval"):
         value = payload.get(key)
@@ -780,12 +801,14 @@ def _parse_device_authorization(payload: Any) -> dict[str, Any]:
             or not _is_finite_number(value) or value <= 0
         ):
             raise _qwen_sub_err(
-                f"Qwen Plus/Pro device authorization response has an invalid {key}: expected a positive finite number.",
+                f"Qwen Plus/Pro device authorization response has an invalid {key}: expected a positive "
+                f"finite number. Retry. {_SIGN_IN_HINT}",
                 "qwen_subscription_device_invalid_response")
     for key in ("verification_uri", "verification_uri_complete"):
         if not _is_http_url(payload.get(key)):
             raise _qwen_sub_err(
-                f"Qwen Plus/Pro device authorization response has an invalid {key}: expected an http(s) URL.",
+                f"Qwen Plus/Pro device authorization response has an invalid {key}: expected an http(s) "
+                f"URL. Retry. {_SIGN_IN_HINT}",
                 "qwen_subscription_device_invalid_response")
     return payload
 
@@ -819,7 +842,8 @@ def _qwen_subscription_device_code_login(
         device = response.json()
     except ValueError as exc:
         raise _qwen_sub_err(
-            f"Qwen Plus/Pro device authorization returned invalid JSON: {exc}", "qwen_subscription_device_invalid_response") from exc
+            f"Qwen Plus/Pro device authorization returned invalid JSON: {exc}. Retry. {_SIGN_IN_HINT}",
+            "qwen_subscription_device_invalid_response") from exc
     device = _parse_device_authorization(device)
 
     verification_url = _qwen_subscription_authorization_url(device["user_code"])
@@ -869,7 +893,8 @@ def _qwen_subscription_device_code_login(
                     "qwen_subscription_login_expired", relogin=True)
             body = poll.text.strip()
             raise _qwen_sub_err(
-                f"Qwen Plus/Pro sign-in failed (HTTP {poll.status_code})." + (f" Response: {body}" if body else ""),
+                f"Qwen Plus/Pro sign-in failed (HTTP {poll.status_code})." + (f" Response: {body}" if body else "")
+                + f" Retry. {_SIGN_IN_HINT}",
                 "qwen_subscription_login_failed")
         try:
             candidate = poll.json()
@@ -878,7 +903,7 @@ def _qwen_subscription_device_code_login(
             # the explicit WAF-safe UA, a 200 non-JSON body is a protocol failure, not a
             # transient network condition to retry.
             raise _qwen_sub_err(
-                f"Qwen Plus/Pro sign-in poll returned invalid JSON: {exc}",
+                f"Qwen Plus/Pro sign-in poll returned invalid JSON: {exc}. Retry. {_SIGN_IN_HINT}",
                 "qwen_subscription_login_invalid_response") from exc
         payload = _subscription_token_fields(candidate, invalid_code="qwen_subscription_login_invalid_response")
 

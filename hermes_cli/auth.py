@@ -2361,7 +2361,7 @@ def logout_command(args) -> None:
     """Clear auth state for a provider."""
     provider_id = getattr(args, "provider", None)
     if provider_id and not is_known_auth_provider(provider_id):
-        print(f"Unknown provider: {provider_id}")
+        print(f"Unknown provider: {provider_id}. Run `hermes auth list` to see the providers Hermes knows.")
         raise SystemExit(1)
     target = provider_id or get_active_provider() or _logout_default_provider_from_config()
     if not target:

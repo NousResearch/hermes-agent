@@ -259,6 +259,9 @@ def run_remote(
     """``before_send`` runs before every execute transmission of each attempt (the literal-name retry
     included); a refusal it returns sends that request nothing (:class:`SendRefused`).
 
+    A call planned with a ``vendor_slug`` is sent as that slug only: its miss is final, never retried
+    under a name its caller did not verify.
+
     ``observe`` gets each answered miss that reported an account before its literal retry is staged,
     so the caller records it first: the retry's ``before_send`` then sees an account the miss revealed,
     and a retry that is refused or unanswered leaves that record (or a newer one) in place.
@@ -283,11 +286,13 @@ def run_remote(
         return [settle(entry, CallTrace(account_unreported=UNANSWERED_SEND)) for entry in unavailable]
 
     # Try the conventional prefix first; only confirmed misses get a literal retry.
-    sent = [dataclass_replace(plan, tool=vendor_slug_candidates(plan.connector, plan.tool)[0]) for plan in planned]
+    sent = [dataclass_replace(plan, tool=plan.vendor_slug or vendor_slug_candidates(plan.connector, plan.tool)[0])
+            for plan in planned]
     connect = functools.cache(client_factory or functools.partial(
         _default_client_factory, CallRef(turn_id=turn_id, tool_call_id=dispatch_id)))
     entries, traces = _execute(connect, sent, task_id, dispatch_id, before_send)
-    misses = [slot for slot, entry in enumerate(entries) if entry.get("error", {}).get("code") == "TOOL_NOT_FOUND"]
+    misses = [slot for slot, entry in enumerate(entries)
+              if entry.get("error", {}).get("code") == "TOOL_NOT_FOUND" and planned[slot].vendor_slug is None]
     if misses:
         if observe is not None:
             for slot in misses:

@@ -76,16 +76,18 @@ def model_parameters(name: str, input_schema: Any, downloadable: bool | None = N
 
 def _schema(client, plan: PlannedCall) -> FileSchema | None:
     """The call's input schema, or None when the gateway does not list the tool for this account."""
-    cached = _FILE_INPUTS.get(plan.name)
+    # The composed name's entry may describe the literal slug, so a pinned call keeps its own.
+    key = f"{plan.name}={plan.vendor_slug}" if plan.vendor_slug else plan.name
+    cached = _FILE_INPUTS.get(key)
     if cached and cached.expires > time.monotonic() and not ("pull_to" in plan.arguments and cached.downloadable is None):
         return cached
     parsed = parse_connector_name(plan.name)
     if parsed is None:
         return None
-    candidates = vendor_slug_candidates(parsed.connector, parsed.tool)
+    candidates = (plan.vendor_slug,) if plan.vendor_slug else vendor_slug_candidates(parsed.connector, parsed.tool)
     found = client.schemas(list(candidates))
     if row := next((found["schemas"][slug] for slug in candidates if slug in found["schemas"]), None):
-        return _remember(plan.name, row["input_schema"], row.get("file_downloadable"))
+        return _remember(key, row["input_schema"], row.get("file_downloadable"))
     if set(candidates).isdisjoint(found["not_found"]):
         raise ToolGatewayError("The gateway did not say whether this account may use this tool. Retry the call "
                                "once; if it repeats, access may have been removed.", code="POLICY_UNAVAILABLE")

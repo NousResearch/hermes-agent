@@ -28,6 +28,7 @@ from tools.connectors.portal import tools_cache
 from tools.connectors.portal.errors import InvalidConnectorSlug
 from tools.connectors.read_allowlist import READ_ALLOWLIST
 from tools.connectors.read_request import ACCOUNT_ARGUMENT, ConnectorReadError, Failure, ReadRequest, error_payload, raise_failure
+from tools.context import CallIds
 from tools.mcp import manager as mcp_manager
 from tools.mcp.policy import READ_ONLY_REFUSED, read_only_call
 from tools.registry import registry
@@ -81,7 +82,7 @@ def _hosted_read(request: ReadRequest, *, identity: Mapping[str, Any]) -> dict[s
     arguments = dict(request.arguments)
     if request.account:
         arguments[ACCOUNT_ARGUMENT] = request.account
-    value, blocked = _dispatch(format_connector_name(app, slug), arguments, identity)
+    value, blocked = _dispatch(format_connector_name(app, slug), arguments, identity, vendor_slug=slug)
     error = value.get("error")
     if blocked:
         raise_failure(Failure.refused, str(error or "The call was blocked."))
@@ -97,7 +98,9 @@ def _hosted_read(request: ReadRequest, *, identity: Mapping[str, Any]) -> dict[s
         raise_failure(Failure.refused if code in _REFUSED_CODES else Failure.failed, message)
     if error is not None:
         raise_failure(Failure.failed, str(error))
-    result: dict[str, Any] = {"response": value.get("response")}
+    if "response" not in value:
+        raise_failure(Failure.failed, f"{app} {slug} gave no response (a plugin hook may have replaced its result).")
+    result: dict[str, Any] = {"response": value["response"]}
     if value.get("account"):
         result["account"] = value["account"]
     return result
@@ -184,6 +187,8 @@ def _mcp_read(request: ReadRequest, *, connect: bool, identity: Mapping[str, Any
             # A lazy server's first connect happens inside the call: its rejection shows in the status row.
             _raise_if_sign_in_failed(request.app, _mcp_status_row(request.app) or {}, fallback=str(value["error"]))
         raise_failure(_mcp_failure_class(value), str(value["error"]))
+    if "structuredContent" not in value and "result" not in value:
+        raise_failure(Failure.failed, f"{name} gave no result (a plugin hook may have replaced it).")
     return {"response": _mcp_response(value)}
 
 
@@ -239,15 +244,17 @@ def _mcp_status_row(name: str) -> Optional[dict[str, Any]]:
     return next((row for row in mcp_manager.get_mcp_status() if row.get("name") == name), None)
 
 
-def _dispatch(name: str, arguments: dict[str, Any], identity: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
+def _dispatch(name: str, arguments: dict[str, Any], identity: Mapping[str, Any], *,
+              vendor_slug: Optional[str] = None) -> tuple[dict[str, Any], bool]:
     """Through the normal tool pipeline, so plugin hooks and middleware see the call like any other.
-    Returns the result and whether the pipeline blocked the call (a pre_tool_call hook or plugin, or
-    ``approvals.tools``): a block is a refusal no retry fixes, though its result is a plain error."""
+    Returns the result and whether the pipeline blocked the call (a pre_tool_call hook or plugin,
+    ``approvals.tools``, or a scope the tool is not in): a block is a refusal no retry fixes, though its
+    result is a plain error. ``vendor_slug`` is the verified slug a hosted call is sent as, and no other."""
     # health: allow PLC0415 -- tools.calls scans the tool registry, which imports code_execution_tool -> this module
     from tools import calls as tool_calls
 
-    blocked: list[str] = []
-    raw = tool_calls.handle_function_call(name, arguments, blocked=blocked, **identity)
+    outcome = tool_calls.dispatch_call(name, arguments, CallIds(**identity), vendor_slug=vendor_slug)
+    raw, blocked = outcome.result, outcome.blocked is not None
     if isinstance(raw, Mapping) and raw.get("_multimodal"):
         # On a native-vision route an MCP result carrying images is the model-facing envelope; its
         # text_summary is the handler's ordinary JSON result, which _mcp_response then reads as usual.
@@ -255,8 +262,8 @@ def _dispatch(name: str, arguments: dict[str, Any], identity: Mapping[str, Any])
     try:
         value = json.loads(raw) if isinstance(raw, str) else raw
     except ValueError:
-        return {"result": raw}, bool(blocked)
-    return (value if isinstance(value, dict) else {"result": value}), bool(blocked)
+        return {"result": raw}, blocked
+    return (value if isinstance(value, dict) else {"result": value}), blocked
 
 
 def rpc_read(raw_args: Any, **identity: Any) -> str:

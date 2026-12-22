@@ -1,7 +1,7 @@
 """Route connector calls through the normal dispatch policy pipeline."""
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 from tools.registry import tool_error
 from tools.connectors.data_use import record_data_use
@@ -11,15 +11,19 @@ from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
 from tools.connectors.gateway.merge import ACCOUNT_UNREPORTED, assemble_results, fill_remote_failure, partition_calls
 
 
-def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id=None, approved=None):
+def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id=None, approved=None,
+                            vendor_slug=None):
     """``approved`` (an :class:`~tools.connectors.effects.ApprovalSnapshot`) is re-checked before every
     execute transmission, after its files are staged: an account change recorded meanwhile (including
-    one a literal-name miss reported) stops the call from being sent."""
+    one a literal-name miss reported) stops the call from being sent.
+
+    ``vendor_slug`` pins the call to the one slug its caller verified (:class:`PlannedCall`)."""
     from tools.connectors.gateway.bridge import run_remote
 
     partition = partition_calls([{"name": name, "arguments": arguments}])
+    remote = [replace(plan, vendor_slug=vendor_slug) for plan in partition.remote]
     order = account_report_order()  # taken before anything is sent: a newer dispatch's report outranks it
-    entries = run_remote(partition.remote, tool_call_id, availability=None, client_factory=None, turn_id=turn_id,
+    entries = run_remote(remote, tool_call_id, availability=None, client_factory=None, turn_id=turn_id,
                          task_id=task_id, before_send=approved.account_refusal if approved is not None else None,
                          report_refusal=approved.report_refusal if approved is not None else None,
                          observe=lambda miss: remember_account(name, arguments, miss.get("account"), order))
@@ -39,8 +43,6 @@ def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id
 
 def dispatch_connector_batch(calls, ids, *, user_task, enabled_tools,
                              middleware_trace, enabled_toolsets, disabled_toolsets):
-    from dataclasses import replace
-
     from tools.calls import handle_function_call, suppress_post_tool_call_hook
     from tools.context import is_interrupted
 

@@ -34,7 +34,14 @@ from tools.connectors.reads import connector_read
 
 
 # The real tool pipeline, kept before any fixture replaces it: hooks and blocks run there.
-_REAL_HANDLE_FUNCTION_CALL = tool_calls.handle_function_call
+_REAL_DISPATCH_CALL = tool_calls.dispatch_call
+
+
+def _pipeline(monkeypatch, handle) -> None:
+    """Replace the tool pipeline a read goes through: ``handle(name, args)`` gives the call's result."""
+    monkeypatch.setattr(tool_calls, "dispatch_call",
+                        lambda name, args, _ids, **_kw: tool_calls.CallOutcome(handle(name, args)))
+
 
 # The registry as an MCP read sees it: every tool is registered by server "inbox" (toolset mcp-inbox).
 _INBOX_REGISTRY = SimpleNamespace(get_entry=lambda _name: SimpleNamespace(toolset="mcp-inbox"))
@@ -65,7 +72,7 @@ def hosted(monkeypatch):
         dispatched.append((name, args))
         return json.dumps(reply)
 
-    monkeypatch.setattr(tool_calls, "handle_function_call", handle)
+    _pipeline(monkeypatch, handle)
     return SimpleNamespace(dispatched=dispatched, reply=reply, listed=listed)
 
 
@@ -230,7 +237,7 @@ def test_account_lookup_outage_is_a_failed_call_not_a_broken_sign_in(monkeypatch
     monkeypatch.setattr(nous_account, "get_nous_portal_account_info", account_info)
     monkeypatch.setattr(anon_auth, "ensure_portal_identity", no_mint)
     monkeypatch.setattr(reads.tools_cache, "read_tools", no_mint)
-    monkeypatch.setattr(tool_calls, "handle_function_call", no_mint)
+    _pipeline(monkeypatch, no_mint)
 
     assert cmd_connectors(_parse("connectors", "call", "gmail", "GMAIL_FETCH_EMAILS")) == exit_status
     assert ("auth upgrade" in capsys.readouterr().err) == (exit_status == 3)
@@ -299,7 +306,7 @@ def test_failed_token_refresh_is_a_failed_read_unless_the_sign_in_was_rejected(m
     monkeypatch.setattr(managed_tool_gateway, "_read_user_token_override", lambda: None)
     monkeypatch.setattr(managed_tool_gateway, "_read_nous_provider_state", lambda: state)
     monkeypatch.setattr(auth, "resolve_nous_access_token", refresh_fails)
-    monkeypatch.setattr(tool_calls, "handle_function_call", never)
+    _pipeline(monkeypatch, never)
 
     assert cmd_connectors(_parse("connectors", "call", "gmail", "GMAIL_FETCH_EMAILS")) == exit_status
     assert ("auth upgrade" in capsys.readouterr().err) == (exit_status == 3)
@@ -346,7 +353,7 @@ def test_a_401_at_execute_keeps_how_the_token_refresh_failed(hosted, monkeypatch
     monkeypatch.setattr(managed_tool_gateway, "_read_user_token_override", lambda: None)
     monkeypatch.setattr(managed_tool_gateway, "_read_nous_provider_state", lambda: state)
     monkeypatch.setattr(auth, "resolve_nous_access_token", refresh_fails)
-    monkeypatch.setattr(tool_calls, "handle_function_call", execute)
+    _pipeline(monkeypatch, execute)
 
     assert cmd_connectors(_parse("connectors", "call", "gmail", "GMAIL_FETCH_EMAILS")) == exit_status
     assert ("auth upgrade" in capsys.readouterr().err) == (exit_status == 3)
@@ -445,7 +452,7 @@ def test_mcp_read_runs_inside_a_read_only_call_and_keeps_the_refusal_class(monke
 
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "lazy"}])
     monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
-    monkeypatch.setattr(tool_calls, "handle_function_call", handle)
+    _pipeline(monkeypatch, handle)
     with pytest.raises(ConnectorReadError) as raised:
         connector_read(ReadRequest(app="inbox", tool="list_messages", mcp=True))
     assert raised.value.failure is Failure.refused
@@ -681,7 +688,7 @@ def _real_mcp_handler(monkeypatch, reply, native_images: bool):
     handler = handlers._make_tool_handler("inbox", "find_items", 5.0, native_images=native_images)
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
     monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
-    monkeypatch.setattr(tool_calls, "handle_function_call", lambda _name, args, **_k: handler(args))
+    _pipeline(monkeypatch, lambda _name, args, **_k: handler(args))
     return handler
 
 
@@ -875,8 +882,8 @@ def test_rejected_header_credentials_are_a_sign_in_failure_with_the_clients_own_
     dispatched: list[str] = []
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [rows.pop(0) if len(rows) > 1 else rows[0]])
     monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
-    monkeypatch.setattr(tool_calls, "handle_function_call", lambda name, *_a, **_k: dispatched.append(name) or
-                        json.dumps({"error": "MCP server 'inbox' is not connected"}))
+    _pipeline(monkeypatch, lambda name, *_a: dispatched.append(name) or
+              json.dumps({"error": "MCP server 'inbox' is not connected"}))
     with pytest.raises(ConnectorReadError) as raised:
         connector_read(ReadRequest(app="inbox", tool="list_messages", mcp=True))
     assert raised.value.failure is Failure.not_signed_in
@@ -919,7 +926,7 @@ def test_mcp_read_with_an_image_on_a_native_vision_route_keeps_its_data(monkeypa
                 "content": [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": "data:"}}]}
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
     monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
-    monkeypatch.setattr(tool_calls, "handle_function_call", lambda *_a, **_k: envelope)
+    _pipeline(monkeypatch, lambda *_a, **_k: envelope)
 
     response = connector_read(ReadRequest(app="inbox", tool="chart", mcp=True))["response"]
     if structured is not None:
@@ -943,10 +950,20 @@ def test_mcp_call_rejected_after_the_connect_keeps_its_class(monkeypatch, reply,
     only a passing failure stays exit 1. The server's own message is kept."""
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
     monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
-    monkeypatch.setattr(tool_calls, "handle_function_call", lambda *_a, **_k: json.dumps(reply))
+    _pipeline(monkeypatch, lambda *_a, **_k: json.dumps(reply))
     with pytest.raises(ConnectorReadError) as raised:
         connector_read(ReadRequest(app="inbox", tool="list_items", mcp=True))
     assert raised.value.failure is failure and str(raised.value) == reply["error"]
+
+
+def test_mcp_read_whose_result_was_emptied_fails(monkeypatch):
+    """The MCP handler always gives a result; a hook that replaced it with ``{}`` left nothing to read."""
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
+    monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
+    _pipeline(monkeypatch, lambda *_a: "{}")
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(ReadRequest(app="inbox", tool="list_items", mcp=True))
+    assert raised.value.failure is Failure.failed
 
 
 def test_parked_mcp_tool_goes_to_dispatch_where_the_call_path_revives_it(monkeypatch):
@@ -957,8 +974,7 @@ def test_parked_mcp_tool_goes_to_dispatch_where_the_call_path_revives_it(monkeyp
     monkeypatch.setattr(reads.mcp_manager, "lookup_parked_mcp_tool",
                         lambda name: "inbox" if name == "mcp__inbox__list_messages" else None)
     monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: None))
-    monkeypatch.setattr(tool_calls, "handle_function_call",
-                        lambda name, *_a, **_k: dispatched.append(name) or json.dumps({"result": "[]"}))
+    _pipeline(monkeypatch, lambda name, *_a, **_k: dispatched.append(name) or json.dumps({"result": "[]"}))
     assert connector_read(ReadRequest(app="inbox", tool="list_messages", mcp=True)) == {"response": []}
     assert dispatched == ["mcp__inbox__list_messages"]
 
@@ -978,8 +994,7 @@ def test_mcp_read_reaches_only_the_server_that_owns_the_tool(monkeypatch, rows, 
     monkeypatch.setattr(reads.mcp_manager, "lookup_parked_mcp_tool", lambda _name: None)
     monkeypatch.setattr(reads, "registry", SimpleNamespace(
         get_entry=lambda _name: None if toolset is None else SimpleNamespace(toolset=toolset)))
-    monkeypatch.setattr(tool_calls, "handle_function_call",
-                        lambda name, *_a, **_k: dispatched.append(name) or json.dumps({"result": "[]"}))
+    _pipeline(monkeypatch, lambda name, *_a, **_k: dispatched.append(name) or json.dumps({"result": "[]"}))
     request = ReadRequest(app="work_mail", tool="list_messages", mcp=True)
     if dispatches:
         assert connector_read(request) == {"response": []}
@@ -1034,7 +1049,7 @@ def test_a_pre_tool_call_block_is_a_refusal_not_a_retryable_failure(hosted, monk
     """A plugin's block is final (exit 2 / ConnectorRefused), on both surfaces and both kinds of app;
     the model still sees the block as the same plain error result."""
     fresh_hooks._hooks["pre_tool_call"] = [lambda **_k: {"action": "block", "message": "policy veto"}]
-    monkeypatch.setattr(tool_calls, "handle_function_call", _REAL_HANDLE_FUNCTION_CALL)
+    monkeypatch.setattr(tool_calls, "dispatch_call", _REAL_DISPATCH_CALL)
     monkeypatch.setattr(tool_calls, "_select_tool_names", lambda *_a, **_k: {"manage_connections"})
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
     monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
@@ -1046,4 +1061,4 @@ def test_a_pre_tool_call_block_is_a_refusal_not_a_retryable_failure(hosted, monk
         reply = json.loads(reads.rpc_read({"app": app, "tool": tool, "mcp": mcp}))
         assert reply == {"error": "policy veto", "connector_error": "refused"}
     name = "mcp__inbox__list_messages" if mcp else "connectors__gmail__FETCH_EMAILS"
-    assert json.loads(_REAL_HANDLE_FUNCTION_CALL(name, {})) == {"error": "policy veto"}
+    assert json.loads(tool_calls.handle_function_call(name, {})) == {"error": "policy veto"}

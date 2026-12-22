@@ -33,8 +33,10 @@ _UNREAD = object()
 
 
 def handlers(connection):
+    from gateway.session_detached_workers import recheck_held_turn
     from gateway.session_queue_hold import resume_queue
     return {'prompt.steer_queued': partial(steer_queued, connection),
+            'prompt.recheck_detached_hold': partial(recheck_held_turn, connection),
             'prompt.replace_queued': partial(replace_queued, connection),
             'prompt.resume_queue': partial(resume_queue, connection)}
 
@@ -88,7 +90,15 @@ def pending_rows(authority, ref):
     client must not retire an admission it no longer sees. Callers do NOT hold the stream lock:
     transfer IDs are snapshotted under a brief lock, then all storage reads run outside it."""
     from gateway.session_authority import admission_row
-    rows = {row['admission_id']: row for row in authority._pending_rows(ref)}
+    pending = authority._pending_rows(ref)
+    if any(row['status'] == 'unknown' for row in pending):
+        from gateway.session_detached_workers import project_held_turns, read_hold_slots
+        # Only unknown turns need this extra read. Sample holds BEFORE the final rows:
+        # a concurrent promotion must show started, not a discardable unknown.
+        holds = read_hold_slots(authority)
+        pending = authority._pending_rows(ref)
+        project_held_turns(holds, ref, pending)
+    rows = {row['admission_id']: row for row in pending}
     live = authority.sessions.get(ref.session_id)
     if live is not None:
         with live.event_stream.lock:

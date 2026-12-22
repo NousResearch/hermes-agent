@@ -108,14 +108,22 @@ def _parse_elements_from_structured(raw_elements: list[dict[str, Any]]) -> list[
         idx = raw.get("element_index") if isinstance(raw, dict) else None
         if not isinstance(idx, int):
             continue
-        role, label, frame, token = (raw.get(k) for k in ("role", "label", "frame", "element_token"))
+        role, label, frame, token, local = (raw.get(k) for k in (
+            "role", "label", "frame", "element_token", "screenshot_frame"))
         bounds: tuple[int, int, int, int] = (0, 0, 0, 0)
         with contextlib.suppress(TypeError, ValueError):
             if isinstance(frame, dict) and frame:
                 bounds = (int(frame.get("x", 0)), int(frame.get("y", 0)), int(frame.get("w", 0)), int(frame.get("h", 0)))
+        value = raw.get("value")
         elements.append(UIElement(
             index=idx, role=role if isinstance(role, str) else "", label=label if isinstance(label, str) else "",
             bounds=bounds,
+            attributes={
+                **({"screenshot_frame": local} if isinstance(local, dict) else {}),
+                **({"label_is_value": True} if isinstance(value, str) and value == label else {}),
+                **{key: raw[key] for key in ("parent_index", "depth")
+                   if type(raw.get(key)) is int and raw[key] >= 0},
+            },
             # Opaque `s{snapshot_hex}:{index}` token — the driver owns parse + LRU semantics.
             element_token=token if isinstance(token, str) and token else None,
         ))

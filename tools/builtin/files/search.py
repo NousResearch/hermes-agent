@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, List, Optional
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 from gateway.status import get_process_start_time
 import pm
+from pm.user_facing import copies as terminal_tool_dirs
 from terminal_backends.environment import env_uses_host_filesystem
 from terminal_backends.local import (
     _IS_WINDOWS,
@@ -143,9 +144,16 @@ def _bundled_rg() -> Optional[str]:
     """Hermes's pinned ripgrep, forward-slashed for the shell transports, or None."""
     try:
         installed = pm.installed_package("ripgrep")
+        binary = installed.binary if installed is not None else None
+        if binary is not None:
+            # An absolute path bypasses the terminal PATH. Apply the same MSIX
+            # directory swap so the external bash can launch our pinned rg.
+            dirs = terminal_tool_dirs([str(binary.parent)])
+            if not dirs:
+                return None
+            binary = Path(dirs[0]) / binary.name
     except (OSError, RuntimeError, ValueError):
         return None
-    binary = installed.binary if installed is not None else None
     return str(binary).replace("\\", "/") if binary is not None and binary.is_file() else None
 
 

@@ -2,7 +2,9 @@
 explicit resets and the dynamic "Current Session Context" system prompt section."""
 
 import asyncio
+import functools
 import hashlib
+import inspect
 import logging
 import os
 import json
@@ -17,7 +19,7 @@ from typing import Dict, List, Optional, Any
 from .config import Platform, GatewayConfig, HomeChannel
 from .whatsapp_identity import canonical_whatsapp_identifier
 from gateway.session_detached import detached_route_of
-from gateway.session_identity import receiving_bridge_home, transport_profile_of
+from gateway.session_identity import BROADCAST_DM_PLATFORMS, receiving_bridge_home, transport_profile_of
 from gateway.session_persistence import SessionPersistenceMixin, _DB_UNPINNED
 from gateway.session_prompt_pin import SessionPromptPinMixin, sanitize_prompt_pin
 from gateway.session_recovery import SessionRecoveryMixin
@@ -724,9 +726,6 @@ def _canonical_participant(source: SessionSource) -> Optional[str]:
     return participant_id
 
 
-# Sources keyed "dm" whose chat is not one person's: an ntfy topic, a Raft channel, an A2A context
-# anyone holding the peer token can join.
-_BROADCAST_DM_PLATFORMS = frozenset({"ntfy", "raft", "a2a"})
 # Automation routes (generic and Microsoft Graph webhooks): one fixed sender id for every caller.
 _NON_PERSONAL_CHAT_TYPES = frozenset({"webhook"})
 
@@ -743,7 +742,7 @@ def is_single_principal_session(
     participant = _canonical_participant(source)
     if source.chat_type == "dm":
         # No chat id and no sender: build_session_key's bare per-platform sink, one for everyone.
-        return source.platform.value not in _BROADCAST_DM_PLATFORMS and bool(source.chat_id or participant)
+        return source.platform.value not in BROADCAST_DM_PLATFORMS and bool(source.chat_id or participant)
     if not participant:
         return False  # a participant-less group key is the whole chat's
     thread_id = source.thread_id or source.prospective_thread_id
@@ -907,6 +906,28 @@ class _RouteDecision:
         self.prev_session_id = ended.session_id
 
 
+def _offload_store_call(sync):
+    @functools.wraps(sync, updated=())  # no __dict__ copy: a Mock's internals must not leak in
+    async def offloaded(*args, **kwargs):
+        return await asyncio.to_thread(sync, *args, **kwargs)
+
+    return offloaded
+
+
+_OFFLOADED_STORE_CALL_CODE = _offload_store_call(lambda: None).__code__
+
+
+def session_store_sync_target(operation):
+    """The sync store method behind an unmodified AsyncSessionStore call, else None.
+
+    Setup callers run the target on their own pool; anything else (a monkeypatched async override,
+    or a decorator around the call) must be awaited as-is.
+    """
+    if getattr(operation, "__code__", None) is not _OFFLOADED_STORE_CALL_CODE:
+        return None
+    return getattr(operation, "__wrapped__", None)
+
+
 class AsyncSessionStore:
     """Async boundary for the synchronous, thread-safe SessionStore."""
 
@@ -915,13 +936,10 @@ class AsyncSessionStore:
 
     def __getattr__(self, name: str):
         attr = getattr(self._store, name)
-        if not callable(attr):
+        if not callable(attr) or inspect.iscoroutinefunction(attr):
+            # An async override patched onto the sync store is already non-blocking: await it as-is.
             return attr
-
-        async def _offloaded(*args, **kwargs) -> Any:
-            return await asyncio.to_thread(attr, *args, **kwargs)
-
-        return _offloaded
+        return _offload_store_call(attr)
 
 
 class SessionStore(

@@ -63,7 +63,7 @@ What you'll see:
 | `/goal show` | Print the active goal's completion contract. |
 | `/goal` or `/goal status` | Show the current goal, its status, and turns used. |
 | `/goal pause` | Stop the auto-continuation loop without clearing the goal. |
-| `/goal resume [N]` or `/goal continue [N]` | Resume a paused goal with a fresh turn counter. Omit `N` to reuse its budget, or give a positive integer for the new round. |
+| `/goal resume [N]` or `/goal continue [N]` | Keep the current turn count and remaining turns. An exhausted budget renews automatically. Give a positive `N` to start a fresh round of `N` turns. |
 | `/goal clear` | Drop the goal entirely. |
 | `/goal wait <pid> [reason]` | Park the loop on a background process — it stops re-poking the agent every turn while the process runs, and auto-resumes when it exits. |
 | `/goal unwait` | Drop the wait barrier and resume the loop immediately. |
@@ -74,6 +74,10 @@ What you'll see:
 | `/goal gate clear` | Remove all gates. |
 
 The classic CLI, TUI, Desktop, dashboard chat, and messaging gateway use one shared `/goal` command handler. This includes draft/show, inline contracts, wait/unwait, quality gates, and the clear/stop/done aliases. Desktop goal controls use the same handler, too. ACP does not currently advertise or implement `/goal`.
+
+On Desktop, expand the goal card to copy the full goal text. Use the pencil to edit the objective in place. Saving changes the next continuation, not the turn already running. The turn count, completion criteria and quality gates stay intact. Editing a paused goal leaves it paused. Pause, resume and stop are available directly in the card header.
+
+If the connection drops while **Edit goal** or **Add criterion** is open, the dialog stays open with your text, caret and selection, and you can keep typing. **Save** / **Add** wait with "Updates and sending paused" until the chat's machine is back and has reloaded the goal. Nothing is sent on its own; you click Save when it is offered. If the goal was changed or replaced in the meantime, the dialog says so and the change is refused instead of being applied to the other goal. Cancel discards the text. An open dialog belongs to one chat on one machine and profile, so it never appears in another chat, even one with the same goal text.
 
 On Desktop, a finished goal's card gets a **✕ Dismiss goal** button right away. So does a goal that has had no turn for 6 hours while nothing is running and it is not waiting on a timer, process, or session; its card also shows how long it has been idle (`Goal paused · Turn 3/250 · idle 2d`). Dismissing is the same as `/goal clear`, without the "this cannot be undone" confirmation a live goal asks for.
 
@@ -218,7 +222,7 @@ Default is 250 continuation turns (`goals.max_turns` in `config.yaml`). When the
 ⏸ Goal paused — 250/250 turns used. Use /goal resume to keep going, or /goal clear to stop.
 ```
 
-`/goal resume` resets the counter to zero, so you can keep going in measured chunks.
+If you pause at 8/12, `/goal resume` keeps you at 8/12 with four turns left. At 12/12, resuming gives you another 12 turns. `/goal resume 5` explicitly starts a new five-turn round.
 
 ### User messages always preempt
 

@@ -7,7 +7,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from session_rules.turns import STEER_DISPLAY_KIND, user_originated_turn_view
+from session_rules.turns import (
+    ABSORBED_MESSAGE_UIDS, MERGED_TURN_SPANS, STEER_DISPLAY_KIND, TURN_TOKEN,
+    message_uid_or_none, turn_row_index, uid_list, user_originated_turn_view,
+)
 
 
 def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> int:
@@ -52,12 +55,40 @@ def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> in
 
 
 def result_turn_start(value: dict, user_message: Any) -> tuple[int, int | None]:
-    """Return the output start and optional opening user index in a conversation result."""
-    messages = value['messages']
-    anchor = current_turn_user_index(value, messages)
-    if anchor is None:
+    """``(start, user_row)``: where this turn's output begins in ``value['messages']`` and its proven user row (or None).
+
+    A producer that staged the turn names it (``current_turn_message_uid``) and every uid it issued this turn
+    (``current_turn_message_uids``): the row holding the turn's uid, and when no row does (compaction summarized it,
+    a context engine dropped the uids) the first row carrying a uid this turn issued, so its tool calls, results and
+    intermediate text survive; with none of those either, only the final reply. Never a row found by text. A producer without it (older, or no staged identity) keeps the exported index, else
+    the text re-anchor (``user_row`` None and ``start`` 0 when even that finds nothing)."""
+    messages = value.get('messages') or []
+    # A policy refusal returns clean pre-turn history, not a new assistant reply.
+    if value.get('failure_reason') == 'content_policy_blocked':
+        return len(messages), None
+    if isinstance(uid := value.get('current_turn_message_uid'), str) and uid:
+        if (found := turn_row_index(messages, uid)) >= 0:
+            return found + 1, found
+        # The opening row is gone: this turn's output starts at the first row whose uid this turn issued.
+        issued = {u for u in value.get('current_turn_message_uids') or () if isinstance(u, str)} | {uid}
+        for i, msg in enumerate(messages):
+            if isinstance(msg, dict) and (
+                    message_uid_or_none(msg) in issued or not issued.isdisjoint(uid_list(msg.get(ABSORBED_MESSAGE_UIDS)))):
+                return i, None
+        last = messages[-1] if messages else None
+        return len(messages) - (isinstance(last, dict) and last.get('role') == 'assistant'), None
+    if (anchor := current_turn_user_index(value, messages)) is None:
         anchor = reanchor_current_turn_user_idx(messages, user_message)
     return anchor + 1, anchor if anchor >= 0 else None
+
+
+LIVE_TURN_KEYS = frozenset({MERGED_TURN_SPANS, TURN_TOKEN})  # in-memory turn bookkeeping, never stored
+
+
+def without_live_turn_keys(messages: list) -> list:
+    """Copies of the rows a stored result keeps, without the in-memory turn bookkeeping (live rows untouched)."""
+    return [{k: v for k, v in m.items() if k not in LIVE_TURN_KEYS} if isinstance(m, dict) and LIVE_TURN_KEYS & m.keys()
+            else m for m in messages]
 
 
 def current_turn_user_index(result, messages) -> int | None:
@@ -86,6 +117,7 @@ def compact_result(result, *, user_message=None):
         # assistant/tool suffix; previous_response_id stores its own history. Compression
         # is the exception: its replacement snapshot is the only immutable record of the
         # rewritten prefix for this turn. A later live transcript may include a successor.
+        value['messages'] = messages = without_live_turn_keys(messages)
         if not value.get('_compressed') and not value.get('_messages_are_turn_suffix'):
             start, anchor = result_turn_start(value, user_message)
             value['messages'] = messages[start:]
@@ -97,5 +129,7 @@ def compact_result(result, *, user_message=None):
             # Consumers must not infer a new boundary from them after the real anchor is gone.
             value['_messages_are_turn_suffix'] = True
             value.pop('current_turn_user_idx', None)
+            value.pop('current_turn_message_uid', None)
+            value.pop('current_turn_message_uids', None)
     result['result'] = value
     return result

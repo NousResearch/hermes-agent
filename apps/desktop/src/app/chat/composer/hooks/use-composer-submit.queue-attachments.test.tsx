@@ -45,6 +45,7 @@ function renderComposer(text: string, { busy = true, disabled = false } = {}) {
     busy,
     clearDraft,
     draftRef,
+    editorRef: { current: editor },
     focusInput: () => undefined,
     loadIntoComposer: () => undefined,
     onCancel: vi.fn(),
@@ -65,7 +66,6 @@ function renderComposer(text: string, { busy = true, disabled = false } = {}) {
         disabled,
         draftScopeRef: { current: SESSION_KEY },
         drainNextQueued: async () => false,
-        editorRef: { current: editor },
         exitQueuedEdit: () => false,
         inputDisabled: false,
         onSteerHidden: vi.fn(async () => true),
@@ -79,7 +79,7 @@ function renderComposer(text: string, { busy = true, disabled = false } = {}) {
     { wrapper: Wrapper }
   )
 
-  return { hook, onSteer, onSubmit }
+  return { editor, hook, onSteer, onSubmit }
 }
 
 describe('a typed /queue or /steer with an attachment while a turn runs', () => {
@@ -97,7 +97,7 @@ describe('a typed /queue or /steer with an attachment while a turn runs', () => 
   })
 
   it('queues the words after /queue with the image, as the queue action would', async () => {
-    const { hook, onSteer, onSubmit } = renderComposer('/queue hi')
+    const { editor, hook, onSteer, onSubmit } = renderComposer('/queue hi')
 
     await act(async () => hook.result.current.submitDraft())
 
@@ -106,6 +106,7 @@ describe('a typed /queue or /steer with an attachment while a turn runs', () => 
       expect.objectContaining({ attachments: [image], fromQueue: true, storedSessionId: SESSION_KEY })
     )
     expect(onSteer).not.toHaveBeenCalled()
+    expect(editor.textContent).toBe('')
     expect($notifications.get()).toEqual([])
   })
 

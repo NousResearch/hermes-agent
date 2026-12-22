@@ -12,7 +12,7 @@ export const enCatalogInstall: CatalogInstallTranslations = {
   showNames: 'show names',
   hideNames: 'hide names',
   skill: name => `skill ${name}`,
-  kind: { plugin: 'plugin', skill: 'skill' },
+  kind: { plugin: 'Plugin', skill: 'Skill' },
   tier: { official: 'official', verified: 'verified', community: 'community' },
   targetProfile: profile => `Installs into your ${profile} profile`,
   sendFailed: 'Could not send your answer. Try again.',

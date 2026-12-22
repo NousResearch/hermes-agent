@@ -117,7 +117,31 @@ export const arOverrides = {
     snapshotHint: 'من كتالوج Hermes. لا يتصل التصفح بمستودعات المصدر مطلقًا.',
     installHint: 'راجع المصدر قبل التثبيت. تسري التغييرات على الجلسات الجديدة.',
     results: (count: number) => `النتائج: ${count.toLocaleString('ar')}`,
-    back: 'العودة إلى النتائج'
+    back: 'العودة إلى النتائج',
+    provider: {
+      review: (action: string) => `مراجعة ${action}`,
+      confirm: (action: string) => `تأكيد ${action}`,
+      actions: { install: 'التثبيت', update: 'التحديث', uninstall: 'إلغاء التثبيت' },
+      managed: 'مثبّت من هذا المصدر. تتم مراجعة التحديث والإزالة أولًا؛ ويحدد المصدر كيفية التعامل مع التعديلات المحلية.',
+      loading: 'جارٍ تحميل المصدر…',
+      empty: 'لا توجد مهارات مطابقة في هذا المصدر.',
+      signIn: 'سجّل الدخول عبر الإضافة المزوِّدة لتصفّح هذا المصدر.',
+      unavailable: 'هذا المصدر غير متاح. مهاراتك المحلية لم تتغير.',
+      incomplete: 'المراجعة غير مكتملة أو أن سياسة المزوِّد لا تسمح بالتأكيد.',
+      changed: 'هذه المراجعة لم تعد حديثة. أغلقها واطلب مراجعة جديدة.',
+      unknown: 'النتيجة غير معروفة بعد. استعد التأكيد الأصلي قبل بدء إجراء آخر.',
+      recover: 'استعادة العملية الأصلية',
+      setup: 'إرشادات إعداد فقط. التأكيد لا ينفّذ هذه التعليمات.',
+      more: (source: string) => `تحميل المزيد من ${source}`,
+      scanVerdict: 'نتيجة الفحص',
+      verdicts: { safe: 'آمن', caution: 'تحذير', dangerous: 'خطير', unknown: 'غير معروف' },
+      preview: 'معاينة المهارة',
+      status: {
+        not_installed: 'غير مثبّتة', installed: 'مثبّتة', removed: 'أُزيلت خارج هذا المصدر',
+        unmanaged_local: 'نسخة محلية غير مُدارة', pending: 'العملية معلّقة', unavailable: 'المصدر غير متاح',
+        unknown: 'النتيجة غير معروفة', completed: 'اكتملت', failed: 'رُفضت العملية'
+      }
+    }
   },
   connectors: {
     directory: {
@@ -165,6 +189,15 @@ export const arOverrides = {
     ...arChat.composer,
     redirect: 'إعادة توجيه التشغيل الحالي',
     queueLostNote: 'فُقد الدور أثناء إعادة التشغيل',
+    workerChecking: 'جارٍ التحقق من التشغيل السابق',
+    workerPaused: 'تم إيقاف المحادثة مؤقتًا. قد يكون التشغيل السابق مستمرًا.',
+    workerStillPaused: 'لا تزال المحادثة متوقفة مؤقتًا. قد يكون التشغيل السابق مستمرًا.',
+    workerCheckAgain: 'التحقق مجددًا',
+    workerInspect: 'عرض التقدم',
+    workerLeavePaused: 'الإبقاء على الإيقاف المؤقت',
+    workerCheckFailed: 'تعذر التحقق من التشغيل السابق. لا تزال المحادثة متوقفة مؤقتًا.',
+    workerNoProgress: 'لم يتم حفظ أي تقدم بعد.',
+    workerReadFailed: 'تعذرت قراءة التقدم المحفوظ.',
     restoreImageDraft: 'استعادة مسودة الصورة',
     queueCancelFailed: 'تعذّر إزالة الدور المنتظر',
     queueLostDiscard: 'تجاهل',

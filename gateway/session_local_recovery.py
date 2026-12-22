@@ -76,6 +76,14 @@ class _ReceiptRefused(AuthorityRefusal):
     """A refused receipt ``restore_local_session`` already logged with its failing check."""
 
 
+class LocalPolicyPending(AuthorityRefusal):
+    """A policy writer may still be tearing down the previous terminal binding."""
+
+    def __init__(self, sid):
+        self.session_id = sid
+        super().__init__('storage_unavailable', field='policy', detail='local policy publication pending')
+
+
 class _CatchUpPending(AuthorityRefusal):
     """The receipt's compression catch-up is committing in a worker; this restore is refused."""
 
@@ -249,6 +257,7 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
     """Publish on the owner loop. Startup supplies a locked, read-only route proof."""
     from gateway.session_authority import LiveSession
     from gateway.session_local import LocalSessionAdapter
+    from gateway.session_policy_refresh import pending_refresh, publish_committed_policy
     receipt, source, route, entry, policy = prepared
     chat_id, target, store = source.chat_id, entry.session_id, authority.runner.session_store
     adapter = local_adapter(authority)
@@ -279,10 +288,13 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
             # adopted conversation in place, so its viewers keep their subscriptions (as restore_api_session).
             live.source, live.route = source, route
         adapter.register_source(source)
-    elif (not adapter.authorize_source(live.source)
-          or live.source.to_dict() != source.to_dict()
-          or adapter.policies.get(chat_id) != policy):
-        raise AuthorityRefusal('storage_unavailable')
+    elif not adapter.authorize_source(live.source) or live.source.to_dict() != source.to_dict():
+        raise AuthorityRefusal('storage_unavailable', field='source', detail='local source differs from receipt')
+    # A writer must finish dropping the old terminal before either projection is repaired.
+    # Startup's off-loop preparation may itself be stale relative to a live edit.
+    elif adapter.policies.get(chat_id) != policy and (
+            route_proof is not None or live.mutation_lock.locked() or pending_refresh(authority, sid)):
+        raise LocalPolicyPending(sid)
     elif _route_already_restored(store, route, target, receipt.get('lineage', [sid])):
         pass  # every claim of a live session lands here: no write, so no wait on the store lock
     else:
@@ -297,7 +309,10 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
             else:
                 current.session_id = target
                 _publish_local_route_locked(store, current)
-    return SessionRef(authority.profile_id, sid)
+    ref = SessionRef(authority.profile_id, sid)
+    if adapter.policies.get(chat_id) != policy:
+        publish_committed_policy(authority, ref)
+    return ref
 
 
 def _route_snapshot(store, route):
@@ -440,19 +455,22 @@ def _merge_live_in_stored_order(display, live):
     as the transcript (the CLI's ``conversation_history``, ``/undo``'s prefix, rollback, ACP replay),
     so the live subsequence must be the stored one; archived rows only anchor between live rows."""
     current = {row['_row_id'] for row in live}
-    groups, pending, shown = [], [], 0
+    groups, pending, shown = [], [], {}
     for row in display:
         if row['_row_id'] in current:
             groups.append(pending)
-            pending, shown = [], shown + 1
+            pending = []
+            shown[row['_row_id']] = row
         else:
             pending.append({**row, 'archived': True})
-    shown_ids = {row['_row_id'] for row in display} & current
     rows, seen = [], 0
     for row in sorted(live, key=lambda r: r['_row_id']):
-        if row['_row_id'] in shown_ids:
+        if row['_row_id'] in shown:
             rows.extend(groups[seen])
             seen += 1
+            # The display shows a message at its first copy's timestamp (one message per uid, #155151).
+            if 'timestamp' in shown[row['_row_id']]:
+                row = {**row, 'timestamp': shown[row['_row_id']]['timestamp']}
         rows.append(row)
     return rows + pending
 

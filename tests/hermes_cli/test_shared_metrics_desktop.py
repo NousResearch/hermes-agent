@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -450,6 +451,29 @@ def test_milestone_counters_keep_their_codes_and_collapse_anything_else(marks):
     assert "example.com" not in json.dumps(rows) and "secret" not in json.dumps(rows)
 
 
+def test_chat_plugin_card_codes_stay_closed(marks):
+    """The plugin install card's three counters are closed codes; a card, plugin name or session
+    id the client invented collapses to ``other`` and is never stored."""
+    params = {
+        "day": "2026-09-27",
+        "actions": [
+            {"action": "ia.chat_plugin_card.offered", "via": "state", "count": 1},
+            {"action": "ia.chat_plugin_card.install_clicked", "via": "click", "count": 1},
+            {"action": "ia.chat_plugin_card.declined", "via": "click", "count": 1},
+            {"action": "ia.chat_plugin_card.offered_nvidia-app", "via": "state", "count": 1},
+            {"action": "ia.chat_plugin_card.session-secret-42", "via": "click", "count": 1},
+        ],
+    }
+    assert _rpc("shared_metrics.desktop_daily", **params)["result"] == {"recorded": True}
+    rows = _stored(contract.DESKTOP_ACTION_USE_METRIC)
+    assert {d["action"] for _, d, _ in rows} == {
+        "ia.chat_plugin_card.offered", "ia.chat_plugin_card.install_clicked",
+        "ia.chat_plugin_card.declined", "other",
+    }
+    assert "nvidia-app" not in json.dumps(rows) and "secret" not in json.dumps(rows)
+    _assert_valid(marks.rows)
+
+
 def test_long_frames_are_counted_uncapped_per_bucket_with_the_days_visible_time(marks):
     params = {"day": "2026-09-26", "visible_ms": 3 * 3_600_000, "frames": [
         {"bucket": "50ms_to_100ms", "count": 1200}, {"bucket": "100ms_to_250ms", "count": 300},
@@ -485,6 +509,29 @@ def test_long_frame_rows_name_the_windows_os_not_the_backends(marks, monkeypatch
     assert [(r["period_start"], r["dimensions"].get("desktop_os"), r["resource"]["os_family"]) for r in rows] == [
         ("2026-09-25", "windows", "linux"), ("2026-09-26", None, "linux")]
     assert all(contract.counter_dimensions_are_valid(r["metric_name"], r["dimensions"]) for r in rows)
+
+
+def test_layout_is_a_separate_closed_snapshot_under_the_connections_day_latch(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    layout = {"sidebar_style": "slim", "portal_density": "compact",
+              "session_list_density": "detailed", "shell": "redesign"}
+    today = date.fromisoformat(desktop._utc_day())
+    days = [(today - timedelta(days=i)).isoformat() for i in range(1, 5)]
+    method = "shared_metrics.desktop_connections"
+    assert _rpc(method, day=days[0], inventory=layout)["result"] == {"recorded": False}
+    assert not (tmp_path / "telemetry").exists()
+    (tmp_path / "config.yaml").write_text("telemetry:\n  shared_metrics:\n    enabled: true\n", encoding="utf-8")
+    for day, inventory in [(days[0], layout), (days[0], {**layout, "shell": "classic"}),
+                           (days[1], {}), (days[1], layout), (days[2], {"sidebar_style": "cards"})]:
+        assert _rpc(method, day=day, inventory=inventory)["result"] == {"recorded": True}
+    # Bypass the wire model: invalid layout must not lose the rest of the day's report.
+    assert desktop.record_desktop_connections(
+        day=days[3], inventory=dict(layout, sidebar_style="private.example"),
+        used_kinds=[], used_count=0, switches=[])
+    assert _stored("hermes.desktop.layout") == [(days[0], layout, 1)]
+    assert [(day, n) for day, _, n in _stored(desktop.DESKTOP_CONNECTIONS_METRIC)] == [
+        (day, 1) for day in sorted(days)]
+    assert "private.example" not in json.dumps(SharedMetricsStore().counter_snapshot())
 
 
 def test_connection_day_lands_once_as_bucketed_counts_and_closed_outcomes(marks):

@@ -22,7 +22,7 @@ import {
 import { $cronSessions, $messagingSessions, $unlistedSessionOwnerRows } from '@/store/session'
 import { $sessionDotStateById, type SessionDotState, showsRunningArc } from '@/store/session-dot-state'
 import { $sessionStates, knownOwnerForSession, runtimeSessionOwner } from '@/store/session-states'
-import { $unreadFinishedMarkers } from '@/store/session-unread'
+import { $unreadFinishedMarkers, splitUnreadMarkers } from '@/store/session-unread'
 import { $unreadWriteGuard, guardedUnread } from '@/store/session-unread-remote'
 
 import { agentKey, sessionAgentKey, type SimplifiedAgent, useSimplifiedOwner } from './use-simplified-agents'
@@ -325,11 +325,15 @@ function collectUnreadAttention(
     }
   }
 
-  // Profile-only legacy markers are attributable only to a single machine.
   for (const [profile, ids] of Object.entries(markers)) {
-    const owners = keysByProfile.get(profile)
+    const { bare, connections } = splitUnreadMarkers(profile, ids)
+    for (const connectionId of connections) {
+      claim(agentSidebarKey({ connectionId, profile }), { kind: 'unread' })
+    }
 
-    if (ids.length && owners?.size === 1 && ids.some(id => !storedIds.has(id))) {
+    // Profile-only legacy markers are attributable only to a single machine.
+    const owners = keysByProfile.get(profile)
+    if (owners?.size === 1 && bare.some(id => !storedIds.has(id))) {
       claim([...owners][0], { kind: 'unread' })
     }
   }

@@ -7,6 +7,8 @@ out of auto transitions, orthogonal to state."""
 
 from __future__ import annotations
 
+from hermes_cli.skill_catalog import provenance as catalog_provenance
+
 import errno
 import json
 import logging
@@ -632,29 +634,36 @@ def _relocate(src: Path, dest: Path, skill_name: str, action: str, **capture_kwa
     except Exception:
         _ledger = _ledger_before = None  # type: ignore[assignment]
     try:
-        src.rename(dest)
-    except OSError as e:
-        # Only a cross-device rename needs the copy fallback. Any other failure (folder in use,
-        # permission) must stop here: shutil.move would copy the skill out and then fail deleting
-        # the source, leaving the live folder empty and the only copy in the archive (#173170).
-        if e.errno != errno.EXDEV:
-            return False, f"failed to {action}: {e}"
-        import shutil
-        # Copy and delete separately: only a copytree failure means dest is a partial copy that is
-        # safe to drop. If deleting src fails after the copy finished, dest may hold the only
-        # complete copy (rmtree deletes bottom-up), so it must be kept.
-        dest_existed = dest.exists()
-        try:
-            shutil.copytree(src, dest, symlinks=True)
-        except Exception as copy_e:
-            if not dest_existed:
-                shutil.rmtree(dest, ignore_errors=True)
-            return False, f"failed to {action}: {copy_e}"
-        try:
-            shutil.rmtree(src)
-        except Exception as delete_e:
-            return False, (f"failed to {action}: copied to {dest} but could not remove {src}: "
-                           f"{delete_e}; both copies kept")
+        with skill_file_lock(catalog_provenance.lock_path()):
+            catalog_provenance.refuse(src, dest)
+            if dest.exists():
+                return False, f"destination already exists: {dest}"
+            try:
+                src.rename(dest)
+            except OSError as e:
+                # Only a cross-device rename needs the copy fallback. Any other failure (folder in use,
+                # permission) must stop here: shutil.move would copy the skill out and then fail deleting
+                # the source, leaving the live folder empty and the only copy in the archive (#173170).
+                if e.errno != errno.EXDEV:
+                    return False, f"failed to {action}: {e}"
+                import shutil
+                # Copy and delete separately: only a copytree failure means dest is a partial copy that is
+                # safe to drop. If deleting src fails after the copy finished, dest may hold the only
+                # complete copy (rmtree deletes bottom-up), so it must be kept.
+                dest_existed = dest.exists()
+                try:
+                    shutil.copytree(src, dest, symlinks=True)
+                except Exception as copy_e:
+                    if not dest_existed:
+                        shutil.rmtree(dest, ignore_errors=True)
+                    return False, f"failed to {action}: {copy_e}"
+                try:
+                    shutil.rmtree(src)
+                except Exception as delete_e:
+                    return False, (f"failed to {action}: copied to {dest} but could not remove {src}: "
+                                   f"{delete_e}; both copies kept")
+    except catalog_provenance.CatalogError as exc:
+        return False, str(exc)
     archiving = action == "archive"
     if archiving:
         # `curator purge` ages archives by mtime; a move keeps the skill's last-edit mtime, so an

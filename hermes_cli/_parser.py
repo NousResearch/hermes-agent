@@ -76,9 +76,31 @@ def command_argv(argv: list[str]) -> list[str]:
         if token == "--":
             return argv[i + 1:]
         if not token.startswith("-"):
-            return argv[i:]
-        i += 2 if "=" not in token and token in value_flags and i + 1 < len(argv) else 1
+            command = argv[i:]
+            if command[0] == "gateway":
+                while len(command) > 1 and _is_gateway_parent_flag(command[1]):
+                    command.pop(1)
+            return command
+        i += 2 if "=" not in token and _matches_long_option(token, value_flags) and i + 1 < len(argv) else 1
     return []
+
+
+def _matches_long_option(token: str, options) -> bool:
+    """Whether argparse would match this exact or unambiguous long-option abbreviation."""
+    if token in options:
+        return True
+    return token.startswith("--") and "=" not in token and sum(option.startswith(token) for option in options) == 1
+
+
+def _is_gateway_parent_flag(token: str) -> bool:
+    """Gateway's only option accepted between the group and its subcommand."""
+    return _matches_long_option(token, ("--accept-hooks",))
+
+
+def is_gateway_client_argv(argv: list[str]) -> bool:
+    """True for ``gateway tickets`` and ``gateway attach`` including accepted parent flags."""
+    command = command_argv(argv)
+    return command[:2] in (["gateway", "tickets"], ["gateway", "attach"])
 
 
 def _inherited_flag(parser, *args, **kwargs):

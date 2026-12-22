@@ -385,7 +385,15 @@ def begin_iteration(
             original_user_message = (
                 f"{original_user_message}\n\n" f"User correction during the turn: {_redirect_text}"
             )
-        agent._persist_session(messages, conversation_history)
+        from agent.interrupt_control import (
+            detach_undispatched_steer_rows,
+            reattach_undispatched_steer_rows,
+        )
+        _detached_steers = detach_undispatched_steer_rows(agent, messages)
+        try:
+            agent._persist_session(messages, conversation_history)
+        finally:
+            reattach_undispatched_steer_rows(messages, _detached_steers)
 
     # Reset per-turn checkpoint dedup so each iteration can take one snapshot.
     agent._checkpoint_mgr.new_turn()

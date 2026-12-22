@@ -888,6 +888,8 @@ class CLIChatTurnMixin:
             warning = warning or result.get("warning")
         if warning:
             _cprint(f"\n⚠ {warning}")
+        if result.get("steer_notice"):  # a recovered queued correction a stalled turn had taken
+            _cprint(f"\n⚠ {result['steer_notice']}")
 
     def _chat_resolve_interrupt(self, turn, agent_thread, interrupt_msg, response):
         """Return ``(pending_message, show_marker)``; clears a stale agent interrupt flag.

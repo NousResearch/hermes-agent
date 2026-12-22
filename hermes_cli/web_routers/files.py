@@ -802,6 +802,13 @@ def _decode_chat_image_upload(payload: ChatImageUpload) -> tuple[bytes, str, str
                 )
             return png, "image/png", ".png"
         raise HTTPException(status_code=400, detail="Unsupported image type")
+    if ext == ".bmp":  # prompt.submit admits only the types every provider accepts
+        from agent.image_routing import _transcode_to_png
+
+        png = _transcode_to_png(data)
+        if png is None:
+            raise HTTPException(status_code=400, detail="Could not convert BMP image; save it as PNG or JPEG first")
+        return png, "image/png", ".png"
     return data, mime_type, ext
 
 

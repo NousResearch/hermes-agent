@@ -409,7 +409,8 @@ def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -
         if not slug or row.get("is_user_defined"):
             continue
         route = context.session_route if context else None
-        if route and _row_follows_session_route(slug, route, context.current_provider, pooled_sizes.get(slug, 0)):
+        if context and route and _row_follows_session_route(
+                slug, route, context.current_provider, pooled_sizes.get(slug, 0)):
             _session_usage(row, route, entry_requests)
             continue
         if row.get("authenticated") is False:

@@ -1,16 +1,16 @@
 name: advanced-kanban
 title: Advanced Kanban by catduckgnaf
 repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
-sha: "4a35a7b71b234bffa8c4d3e6043d0215c2cd8336"
+sha: "d39b52cca1cc402dcbbc1e9040396fda6d871774"
 subdir: advanced-kanban
-description: "Advanced plugins by catduckgnaf. After consecutive qualifying unsuccessful runs (two by default), escalation can change the model and provider for the next run, which may change billing. The plugin settings form exposes the escalation chain, threshold and exclusions through config_schema. kanban_wait_then waits for CI, workflow runs, reviews, merges or time without extra cards: a worker's current card is Scheduled in place, and when the condition is met or its deadline passes it gets the outcome as a comment and returns to Ready. Chat callers get one scheduled continuation card and are subscribed to it through core's own auto-subscribe helper, as kanban_create does. With Advanced Inbox installed, releases, timeouts, spent release budgets and cards a block loop sends to triage (one notice per triage entry) can be posted to its page. Uses only the active profile's installed Inbox, with no root-home fallback. Plugin settings max_releases and rate_limit_streak control release and rate-limit behavior; the former environment variables remain deprecated fallbacks. Disclosure: runs the gh CLI read-only under the gateway user's existing login, at most every two minutes per wait; writes wait records and the list of triage entries already noticed under plugin-data/advanced-kanban; posts Inbox notices by running Advanced Inbox's stdlib inbox_spool.py as a subprocess that receives only the active profile's HERMES_HOME (plus HERMES_PROFILE and the ADVANCED_INBOX_DIR override when set), never the gateway's other environment; imports private core Kanban database modules to schedule, comment on, unblock and block cards. It never re-assigns cards and leaves core's active_pr respawn guard in charge (a released PR wait can sit in Ready for up to 24 hours), caps plugin-initiated respawns per card, and backs off cards whose worker hit a rate limit. No telemetry."
+description: "Advanced plugins by catduckgnaf. After consecutive qualifying unsuccessful runs (two by default), escalation can change the model and provider for the next run, which may change billing. The plugin settings form exposes the escalation chain, threshold and exclusions through config_schema. kanban_wait_then waits for CI, workflow runs, reviews, merges or time without extra cards: a worker's current card is Scheduled in place, and when the condition is met or its deadline passes it gets the outcome as a comment and returns to Ready. Chat callers get one scheduled continuation card and are subscribed to it through core's own auto-subscribe helper, as kanban_create does. With Advanced Inbox installed, releases, timeouts, spent release budgets and cards a block loop sends to triage (one notice per triage entry) can be posted to its page. Uses only the active profile's installed Inbox, with no root-home fallback. Plugin settings max_releases and rate_limit_streak control release and rate-limit behavior; the former environment variables remain deprecated fallbacks. Delegation endings (setting delegation_endings, on by default): while a background subagent a turn just dispatched with delegate_task is still running, one Waiting line is added under the reply; a reply to a subagent's result whose last paragraph begins with the bold Blocked label over something unverified, with no card opened, gets one verify-and-fix card for the profile it names (else verify_card_assignee) and the card id appended, or, if the card cannot be opened, a sentence saying so and an Inbox error notice. Disclosure: for that it registers pre_llm_call, post_tool_call and transform_llm_output, reads the turn's user message only to see whether a subagent's result arrived, reads delegate_task and card-tool results, keeps that per session in memory only, never edits the model's own words, and can create that one card holding the reply and the subagent's report; it also runs the gh CLI read-only under the gateway user's existing login, at most every two minutes per wait; writes wait records and the list of triage entries already noticed under plugin-data/advanced-kanban; posts Inbox notices by running Advanced Inbox's stdlib inbox_spool.py as a subprocess that receives only the active profile's HERMES_HOME (plus HERMES_PROFILE and the ADVANCED_INBOX_DIR override when set), never the gateway's other environment; imports private core Kanban database modules to schedule, comment on, unblock and block cards. It never re-assigns cards and leaves core's active_pr respawn guard in charge (a released PR wait can sit in Ready for up to 24 hours), caps plugin-initiated respawns per card, and backs off cards whose worker hit a rate limit. No telemetry."
 maintainer: catduckgnaf
 tier: community
 category: automation
 requires_hermes: ">=0.23.5"
 docs_url: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-kanban#readme
-version: "1.2.3"
-image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/4a35a7b71b234bffa8c4d3e6043d0215c2cd8336/advanced-kanban/assets/catalog-banner.png
+version: "1.2.4"
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/d39b52cca1cc402dcbbc1e9040396fda6d871774/advanced-kanban/assets/catalog-banner.png
 readme: true
 platforms: [linux, macos]
 capabilities:
@@ -18,5 +18,8 @@ capabilities:
     - kanban_wait_then
   provides_hooks:
     - on_kanban_dispatch_tick
+    - pre_llm_call
+    - post_tool_call
+    - transform_llm_output
   provides_middleware: []
   requires_env: []

@@ -56,6 +56,9 @@ class TurnContext:
     process_task_id: str = ""
     process_baseline: frozenset[str] = field(default_factory=frozenset)
     _interrupt_depth: int = 0
+    # A gateway-owned outer adapter settles queued-message lifecycle hooks only after the
+    # terminal reply's real send result is known. Direct runner callers retain legacy settlement.
+    defer_queued_followup_completion: bool = False
     event_message_id: Optional[str] = None
     # Raw inbound platform id (not the event_message_id reply anchor); stamped on the user turn.
     inbound_message_id: Optional[str] = None

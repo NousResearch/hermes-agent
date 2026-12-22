@@ -25,7 +25,7 @@ from gateway.run_compression_hold import compression_active_for_decision
 from gateway.run_topics import telegram_dm_io
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
-from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
+from gateway.platforms.event import FILTERED, MessageEvent, MessageType, clean_attachment_filename
 from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
@@ -217,6 +217,7 @@ class GatewayInboundMixin(
             and not executing_admission.get()
         ):
             self._queue_startup_restore_event(event)
+            event._gateway_deferred = True
             return None
 
         if is_internal:
@@ -1370,13 +1371,13 @@ class GatewayInboundMixin(
             ack.cancel()
             await asyncio.gather(ack, return_exceptions=True)
 
-    async def _handle_message(self, event: MessageEvent) -> Optional[str]:
+    async def _handle_message(self, event: MessageEvent) -> Any:
         """Handle an incoming message from any platform: auth → command check → running-agent
         interrupt → get/create session → build context → run agent → return response."""
-        from gateway.run import _AGENT_PENDING_SENTINEL
         _admitted = await self._hm_admit_event(event)
         if _admitted is None:
-            return None
+            return None if getattr(event, "_gateway_deferred", False) else FILTERED
+        from gateway.run import _AGENT_PENDING_SENTINEL
         event, source, is_internal = _admitted
         if not is_internal:
             from hermes_cli.observability.shared_metrics_events import record_gateway_slash_command
@@ -1389,7 +1390,6 @@ class GatewayInboundMixin(
         # — Discord interaction passthrough builds its own MessageEvent and
         # calls handle_message directly, so a teardown on the relay's inbound
         # handler left those turns muted.
-
         _paused_notice = self._hm_estop_gate(event, source, is_internal)
         if _paused_notice is not None:
             return _paused_notice

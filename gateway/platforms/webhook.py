@@ -988,7 +988,7 @@ class WebhookAdapter(BasePlatformAdapter):
                                        session_chat_id, reply)
             return "accepted"
         from gateway.session_authorities import active_authority, authority_for_profile_id
-        runner = self._message_handler.__self__
+        runner = self._message_handler.__self__  # ty: ignore[missing-attribute]
         authority = authority_for_profile_id(runner, receipt.ref.profile_id) or active_authority(runner)
         task = asyncio.create_task(self._finalize_delivery(event, authority, receipt))
         self._background_tasks.add(task)

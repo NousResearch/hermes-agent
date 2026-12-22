@@ -26,3 +26,48 @@ async def run_post_delivery_callback(callback: Any, timeout: float) -> None:
             result = callback()
             if inspect.isawaitable(result):
                 await asyncio.wait_for(result, timeout=timeout)
+
+
+async def complete_queued_terminal_event(adapter: Any, event: Any, outcome: Any) -> None:
+    """Settle an in-band queued turn against the terminal reply's actual delivery result."""
+    terminal_event = getattr(event, "_queued_terminal_event", None)
+    if terminal_event is None:
+        return
+    terminal_source = getattr(event, "_queued_terminal_source", None) or terminal_event.source
+    try:
+        from gateway.run_turn_followup_ack import _run_followup_processing_hook
+        intake_adapter = getattr(getattr(adapter, "gateway_runner", None), "_intake_adapter_for", None)
+        terminal_adapter = intake_adapter(terminal_source) if callable(intake_adapter) else None
+        await _run_followup_processing_hook(
+            terminal_adapter, terminal_event, "on_processing_complete", outcome)
+    finally:
+        event._queued_terminal_event = None
+        event._queued_terminal_source = None
+
+
+async def settle_turn_processing_outcome(
+    adapter: Any, event: Any, *, filtered: bool, delivery_succeeded: bool,
+    delivery_attempted: bool, response: Any, voice_only: bool,
+) -> Any:
+    """Derive ``ProcessingOutcome`` from actual delivery, update bot-chain state, and settle queued tail."""
+    from gateway.platforms.event import ProcessingOutcome
+
+    streamed_delivery = bool(
+        getattr(event, "_streamed_final_delivery_confirmed", False)
+        and getattr(event, "_streamed_final_response", "")
+    )
+    if filtered:
+        outcome = ProcessingOutcome.FILTERED
+    elif delivery_succeeded or streamed_delivery or (voice_only and not delivery_attempted):
+        outcome = ProcessingOutcome.SUCCESS
+    elif delivery_attempted or response:
+        outcome = ProcessingOutcome.FAILURE
+    else:
+        outcome = ProcessingOutcome.FILTERED
+    terminal_source = getattr(event, "_queued_terminal_source", None) or event.source
+    if outcome == ProcessingOutcome.SUCCESS:
+        note_bot_reply = getattr(getattr(adapter, "gateway_runner", None), "_note_bot_reply", None)
+        if callable(note_bot_reply):
+            note_bot_reply(terminal_source)
+    await complete_queued_terminal_event(adapter, event, outcome)
+    return outcome

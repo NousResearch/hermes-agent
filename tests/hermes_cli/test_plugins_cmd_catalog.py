@@ -273,6 +273,8 @@ def test_pinned_url_install_of_a_catalog_entrys_own_source_is_that_entry(world):
     from hermes_cli import plugins_updates
     checks = plugins_updates.run_checks(pc._plugins_dir(), include_pip=False, fetch=str, ls_remote=str)
     assert [r.klass for r in checks if r.name == "cat-plugin"] == ["catalog"]  # read-only check, before adoption
+    from hermes_cli.plugins_auto_update import held_with_ref
+    assert held_with_ref(pc._read_install_metadata()["cat-plugin"])  # unattended updates never move it
     assert cat.read_catalog_sidecar(target)["catalog_name"] == "cat-plugin"
     state = cat.installed_catalog_state({"cat-plugin": {"dir": str(target), "runtime_status": None}})
     assert state["entries"][0]["installed"] is True and state["entries"][0]["update_available"] is True

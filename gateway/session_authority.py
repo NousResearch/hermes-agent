@@ -1351,7 +1351,7 @@ class SessionAuthority:
         handle = self._handle(ref)
         if handle.execution_generation != generation:
             raise AuthorityRefusal('stale_generation')
-        live, agent, parent = self.sessions[ref.session_id], None, None
+        live, agent, parent, stopped = self.sessions[ref.session_id], None, None, False
         if handle.execution_state == 'running' and live.handed_off_generation == generation:
             raise AuthorityRefusal('runtime_draining')
         if handle.execution_state == 'running':
@@ -1370,6 +1370,8 @@ class SessionAuthority:
                         self.pending_stops[ref.session_id] = generation
                 if agent is not None:
                     self.delivered_stops[ref.session_id] = generation
+                # Read here: once the lock is released the turn's adoption may consume both latches.
+                stopped = generation in (self.delivered_stops.get(ref.session_id), self.pending_stops.get(ref.session_id))
         # Stop hard-cancels this turn (aborts compression too) before hold/await so hold errors never skip Stop.
         from agent.interrupt_compat import request_children_hard_interrupt, request_hard_interrupt
         from gateway.run_plugin_injection import wake_background_wait
@@ -1379,7 +1381,7 @@ class SessionAuthority:
         if parent is not None:
             request_children_hard_interrupt(parent)
         if on_stopped is not None:
-            on_stopped()  # after Stop is latched/delivered, strictly before wait_for_hold_stop awaits
+            on_stopped(stopped)  # delivered/latched for *generation*; strictly before wait_for_hold_stop awaits
         if handle.execution_state == 'running':
             from gateway.session_managed_worker import wait_for_hold_stop
             await wait_for_hold_stop(self, ref.session_id, generation)  # outside the lock: the hold must carry it

@@ -498,3 +498,43 @@ async def test_a_turn_whose_drain_was_cancelled_mid_worker_still_takes_stop_and_
             assert env.agent._pending_steer == "still there?"
     finally:
         await env.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via", ["stop", "if_busy_interrupt"])
+async def test_a_stop_latched_before_adoption_reports_stopping_though_adoption_consumes_it(
+        tmp_path, monkeypatch, via):
+    """A Stop for a claim that has not adopted its agent yet is latched; the turn's executor thread can
+    adopt (consuming the latch and firing the Stop) right after interrupt releases the stream lock.
+    Whether the Stop landed is decided under that lock, so the caller is still told 'stopping'
+    ('interrupted' for if_busy) and the run is marked stopping."""
+    import threading
+    from gateway import run_plugin_injection
+    from gateway.platforms import api_server_run_busy
+
+    env = await _busy_session(tmp_path, monkeypatch)
+    authority = env.runner.session_authority
+    sid = next(iter(authority.sessions))
+    generation, agent = authority.adopted.pop(sid)  # the claim is still building its agent
+    real_wake, adopted = run_plugin_injection.wake_background_wait, threading.Event()
+
+    def adopt_between_the_lock_and_on_stopped(auth, ref, **kwargs):
+        if auth.pending_stops.get(sid) == generation and not adopted.is_set():
+            # The executor thread adopts now, as interrupt has just released event_stream.lock.
+            threading.Thread(target=lambda: (auth.adopt_agent(sid, generation, agent), adopted.set())).start()
+            assert adopted.wait(5)
+            assert sid not in auth.pending_stops and sid not in auth.delivered_stops
+        return real_wake(auth, ref, **kwargs)
+
+    monkeypatch.setattr(run_plugin_injection, "wake_background_wait", adopt_between_the_lock_and_on_stopped)
+    try:
+        if via == "stop":
+            stop = await env.client.post(f"/v1/runs/{env.head_id}/stop", headers=_AUTH_HEADERS)
+            assert (stop.status, (await stop.json())["status"]) == (200, "stopping")
+        else:
+            status, run = await _post(env, "interrupt", "replacement after the stop")
+            assert (status, run["delivery"]) == (202, "interrupted")
+        assert adopted.is_set() and agent._interrupt_requested is True
+        assert env.head_id in env.adapter._stopping_run_ids
+    finally:
+        await env.close()

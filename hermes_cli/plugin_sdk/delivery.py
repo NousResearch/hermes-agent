@@ -104,6 +104,12 @@ class Delivery:
             if editor.hook.phase == "edit":
                 yield editor, self._typed()
         edited = bool(self.results)
+        decisions = [cb for cb in subscribers if cb.hook.phase == "decide"]
+        # A native hook may keep ``args`` and change it later. With an SDK edit or policy in the call it gets a
+        # copy, and its edits are copied out again below, so nothing it kept is part of what is approved and run.
+        isolate = isinstance(caller_args, dict) and any(cb.hook.phase != "observe" for cb in subscribers)
+        if isolate and not self._detach():
+            return
         # Native callbacks share one mutable, uncoerced ``args`` and may edit it in place, SDK plugins or not.
         # All of them see the same payload even when one returns an edit.
         shared = self.payload
@@ -114,19 +120,22 @@ class Delivery:
                 yield callback, shared
         if not subscribers:
             return
+        in_place = not edited or _rebound(before, shared["args"])
+        if isolate and not self._detach():
+            return
         answers = self.results[start:]
-        if isinstance(caller_args, dict) and shared["args"] is not caller_args and _rebound(before, shared["args"]):
-            # Native hooks edited the SDK edits' copy in place: move all of it into the caller's own dict,
-            # which is where an in-place edit lands when no SDK edit ran.
-            caller_args.clear()
-            caller_args.update(shared["args"])
-            self.payload = {**shared, "args": caller_args}
+        if isolate and in_place:
+            # The caller's own dict is where an in-place edit lands when no SDK plugin is enabled. A returned
+            # edit could not remove a key.
+            for key in caller_args.keys() - self.payload["args"].keys():
+                del caller_args[key]
+            caller_args.update(self.payload["args"])
+            self.payload = {**self.payload, "args": caller_args}
             self.results[:start] = [r for r in self.results[:start] if not _is_edit(r)]
         for answer in answers:
             self._apply_edit(answer)
-        decisions = [cb for cb in subscribers if cb.hook.phase == "decide"]
         typed = self._typed()
-        if (edited or decisions) and typed is not self.payload:
+        if (edited and not in_place) or ((edited or decisions) and typed is not self.payload):
             self.results.append({"action": "modify", "args": typed["args"]})  # run what the policies judge
         self.payload = typed
         for observer in subscribers:
@@ -135,6 +144,19 @@ class Delivery:
         if (edited or decisions) and self._validate():
             for decision in decisions:
                 yield decision, self.payload
+
+    def _detach(self) -> bool:
+        """Copy the arguments and every returned edit away from the plugins; block the call if that fails."""
+        try:
+            args, edits = deepcopy((self.payload["args"], [r["args"] for r in self.results if _is_edit(r)]))
+        except (Exception, SystemExit):
+            logger.exception("Cannot isolate arguments for %s", self.name)
+            self.results.append({"action": "block", "message": "Cannot isolate tool arguments"})
+            return False
+        self.payload = {**self.payload, "args": args}
+        copies = iter(edits)
+        self.results[:] = [{"action": "modify", "args": next(copies)} if _is_edit(r) else r for r in self.results]
+        return True
 
     def _typed(self) -> dict[str, Any]:
         """The payload SDK subscribers see: ``args`` coerced to the tool's schema, the native dict untouched."""

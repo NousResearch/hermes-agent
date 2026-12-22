@@ -173,7 +173,10 @@ _same_source_scope: ContextVar[Optional[dict]] = ContextVar("same_source_scope",
 def same_source_snapshot():
     """One catalog read for every same-source lookup inside the block (a plugin listing asks once per
     pinned URL install, and parsing the catalog each time is ~0.15 s). Scoped, never process-wide: a
-    later listing always sees the catalog as it is then."""
+    later listing always sees the catalog as it is then. Inside an outer snapshot, that one is reused."""
+    if _same_source_scope.get() is not None:
+        yield
+        return
     token = _same_source_scope.set({})
     try:
         yield
@@ -223,9 +226,10 @@ def same_source_link(owner: Optional[str], row: dict) -> Optional[dict]:
     or ``None``: unpinned (keeps its git-pull updates), no match, or *owner* is not the record linking that
     entry. Every reader (install, adoption, check-updates, holds) applies this one rule."""
     source, sha = str(row.get("source") or ""), str(row.get("revision") or "").lower()
-    same = same_source_catalog(source) if source and sha and row.get("pinned") is True else None
-    if same is None or (owner is not None and _entry_owned_elsewhere(same["name"], owner)):
-        return None
+    with same_source_snapshot():  # the claimant scan below reuses this one catalog read
+        same = same_source_catalog(source) if source and sha and row.get("pinned") is True else None
+        if same is None or (owner is not None and _entry_owned_elsewhere(same["name"], owner)):
+            return None
     pin = same["pin"] if at_catalog_pin({"sha": sha}, same["pin"]) else ""
     return {"name": same["name"], "repo": source.split("#", 1)[0], "tier": same["tier"], "pin": pin, "sha": sha}
 

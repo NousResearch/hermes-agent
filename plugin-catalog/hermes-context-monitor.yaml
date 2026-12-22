@@ -1,0 +1,31 @@
+name: hermes-context-monitor
+repo: https://github.com/Urist-Mc-Urist/hermes-context-monitor
+sha: 3354b172993d6402eb5d7f23d323c8a78d1d6e9a
+subdir: ""
+title: Context Monitor
+description: 'Desktop context monitor: shows exactly what each turn sent to the model. Attempt rows with
+  inline facts, classified system prompt sections with char counts and estimated tokens, tool schemas,
+  messages, compactions, and full-text search over retained captures. A status bar chip shows live
+  context use. Reads and stores conversation content, system prompts, tool schemas, model and provider
+  metadata, provider error text, and session ids locally. No external services, no credentials, no shell, no self-updater.'
+maintainer: Urist-Mc-Urist
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+version: "0.1.0"
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/Urist-Mc-Urist/hermes-context-monitor/3354b172993d6402eb5d7f23d323c8a78d1d6e9a/docs/ui.png
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_api_request
+    - post_api_request
+    - api_request_error
+    - pre_auxiliary_call
+    - post_auxiliary_call
+    - subagent_start
+    - subagent_stop
+    - post_compaction
+  provides_middleware: []
+  requires_env: []

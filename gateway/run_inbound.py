@@ -1191,9 +1191,11 @@ class GatewayInboundMixin(
                 if _disabled_extra:
                     return t("gateway.skills.stacked_disabled", names=", ".join(_disabled_extra), platform=_plat)
             if extra_keys and _build_stacked is not None:
-                stacked_result = _build_stacked(
-                    [cmd_key, *extra_keys], stacked_instruction, task_id=_quick_key,
-                )
+                try:
+                    stacked_result = _build_stacked([cmd_key, *extra_keys], stacked_instruction, task_id=_quick_key)
+                except Exception:
+                    logger.warning("Stacked skill command %s failed", cmd_key, exc_info=True)
+                    stacked_result = None
                 if not stacked_result:
                     return t("gateway.skills.stacked_load_failed", command=command)
                 event.text, _loaded, _missing = stacked_result

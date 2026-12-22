@@ -19,7 +19,7 @@ from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
 from hermes_cli import send_cmd
-from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from hermes_constants import get_default_hermes_root, reset_hermes_home_override, set_hermes_home_override
 from tests.gateway.test_background_command import _make_runner
 from tools import tts_tool
 from tools.browser_use_cli import _workspace_dir
@@ -209,6 +209,27 @@ async def test_legacy_cache_folder_of_another_profile_is_attachable(host, monkey
     with _active_home(folder.parent):
         assert legacy != "audio_cache" or Path(tts_tool._default_output_dir()) == folder
         assert (await _reply(f"MEDIA:{folder}/made.txt")).uploaded == [legacy]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["docker", "ssh", "modal"])
+@pytest.mark.parametrize("cache", ["cache/generated", "audio_cache", base.CONNECTOR_DOWNLOADS_SUBDIR])
+async def test_default_profile_cache_is_attachable_from_a_named_profile_gateway(host, monkeypatch, backend, cache):
+    root = host.home / ".hermes"
+    launch = root / "profiles" / "work"
+    launch.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(launch))
+    monkeypatch.setattr(base, "_HERMES_HOME", launch)
+    monkeypatch.setattr(base, "_HERMES_ROOT", get_default_hermes_root())
+    monkeypatch.setattr(base, "MEDIA_DELIVERY_SAFE_ROOTS", (launch / "cache" / "documents",))
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    made = root / cache / "chart.txt"
+    made.parent.mkdir(parents=True)
+    made.write_text("chart")
+    assert (await _reply(f"MEDIA:{made}")).uploaded == ["chart"]
+    assert (await _kanban_artifact(str(made))).uploaded == ["chart"]
+    (root / "notes.txt").write_text("x")
+    _assert_refused(await _reply(f"MEDIA:{root}/notes.txt"))
 
 
 @pytest.mark.asyncio

@@ -792,13 +792,13 @@ _ROOT_CREDENTIAL_PATHS = (
 
 
 def _profile_cache_roots() -> list[Path]:
-    """Per-profile cache roots ``<root>/profiles/<name>/cache/{images,...}`` with their legacy names, and
-    every home's connector downloads dir (the static safe roots cover only the launch HERMES_HOME).
+    """Every Hermes home's cache roots ``<home>/cache/{images,...}`` with their legacy names, and its
+    connector downloads dir (the static safe roots cover only the launch HERMES_HOME, which can be a profile).
     Enumerated at check time so profiles created after startup count, and allowlisted BEFORE the ``/root``
     denylist, which otherwise wins when HERMES_HOME is symlinked under a denied prefix (#31733)."""
-    subdirs = (*_LEGACY_CACHE_DIRS, *(os.path.join("cache", d) for d in _MEDIA_DELIVERY_CACHE_SUBDIRS))
-    return [*(p / subdir for p in _profile_dirs() for subdir in subdirs),
-            *(p / CONNECTOR_DOWNLOADS_SUBDIR for p in (get_hermes_home(), *_profile_dirs()))]
+    subdirs = (*_LEGACY_CACHE_DIRS, *(os.path.join("cache", d) for d in _MEDIA_DELIVERY_CACHE_SUBDIRS),
+               CONNECTOR_DOWNLOADS_SUBDIR)
+    return [home / subdir for home in _credential_home_roots() for subdir in subdirs]
 
 
 def _profile_dirs() -> list[Path]:

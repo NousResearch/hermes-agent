@@ -65,11 +65,12 @@ def _make_runner(*, restart_requested=False, draining=False, stop_task=None):
     r._primary_build_prints = {plat: BuildPrint("cfg-v1")}
     r._run_housekeeping_in_executor = lambda fn, *a, **kw: asyncio.sleep(0, result=(fresh, wanted, {}, [], None))
 
-    async def fake_retire(platform):
+    async def fake_retire(platform, *, defer_on_restart=False):
         retired_calls.append(platform)
         # Mirror real retire: removes old adapter from runner.adapters
         if r.adapters.get(platform) is live_adapter:
             r.adapters.pop(platform, None)
+        return True
 
     async def fake_hot_start(items, deps_verdicts=None):
         hot_start_calls.append(list(items))

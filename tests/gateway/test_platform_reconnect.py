@@ -125,6 +125,80 @@ async def test_hot_replacement_recovers_only_aborted_connects(whole_batch):
     runner._ensure_reconnect_watcher_running.assert_called_once_with()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["config", "fingerprint", "turns"])
+async def test_plugin_reload_keeps_live_adapter_if_restart_arrives_before_removal(boundary):
+    runner = _hot_replacement_runner(StubAdapter())
+    platform = Platform.TELEGRAM
+    live = runner.adapters[platform] = StubAdapter()
+    runner._primary_build_prints = {platform: BuildPrint("old", plugin="v1")}
+    runner.stop = AsyncMock()
+    runner._bounded_adapter_teardown = AsyncMock()
+
+    async def read_config(*args):
+        runner._restart_requested = boundary == "config"
+        wanted = {platform: (runner.config.platforms[platform], BuildPrint("new"))}
+        return runner.config, wanted, {}, [], None
+
+    def fingerprint(*args):
+        runner._draining = True
+        return BuildPrint("old", plugin="v2")
+
+    async def wait_for_turns(*args):
+        if boundary == "turns":
+            runner._restart_requested = True
+
+    runner._run_housekeeping_in_executor = read_config
+    runner._primary_build_print = fingerprint
+    runner._await_adapter_turns = AsyncMock(side_effect=wait_for_turns)
+    if boundary == "fingerprint":
+        plan = await runner._refresh_explicit_plugins("reload-plugins")
+    else:
+        plan, _, _ = await runner._apply_primary_platform_plan("plugin-reloaded")
+
+    assert runner.adapters.get(platform) is live
+    assert runner._await_adapter_turns.await_count == int(boundary == "turns")
+    runner._bounded_adapter_teardown.assert_not_awaited()
+    runner._prepare_primary_adapter.assert_not_awaited()
+    runner.stop.assert_not_awaited()
+    assert not plan
+
+
+@pytest.mark.asyncio
+async def test_interrupted_plugin_reload_only_recovers_the_already_retired_platform():
+    candidate = StubAdapter()
+    runner = _hot_replacement_runner(candidate)
+    first, second = Platform.TELEGRAM, Platform.DISCORD
+    runner.config.platforms[second] = PlatformConfig(enabled=True, token="second")
+    runner._primary_build_prints = {p: BuildPrint("old") for p in (first, second)}
+    retired = runner.adapters[first] = StubAdapter()
+    serving = runner.adapters[second] = StubAdapter(platform=second)
+    runner._bounded_adapter_teardown = AsyncMock()
+    runner.stop = AsyncMock()
+    candidate.disconnect = AsyncMock()
+
+    async def read_config(*args):
+        wanted = {p: (runner.config.platforms[p], BuildPrint("new")) for p in (first, second)}
+        return runner.config, wanted, {}, [], None
+
+    async def wait_for_turns(platform, adapter):
+        if platform == second:
+            runner._restart_requested = True
+
+    runner._run_housekeeping_in_executor = read_config
+    runner._await_adapter_turns = wait_for_turns
+    plan, _, _ = await runner._apply_primary_platform_plan("plugin-reloaded")
+
+    assert plan.restart == (first,) and not plan.start and not plan.stop
+    assert runner.platform_plan_in_flight(None) == plan
+    assert runner.adapters == {second: serving}
+    runner._bounded_adapter_teardown.assert_awaited_once_with(retired, first)
+    assert set(runner._failed_platforms) == {first}
+    runner._ensure_reconnect_watcher_running.assert_called_once_with()
+    candidate.disconnect.assert_awaited_once()
+    runner.stop.assert_not_awaited()
+
+
 # --- Startup queueing ---
 
 class TestStartupPlatformIsolation:

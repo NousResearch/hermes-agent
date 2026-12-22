@@ -22,7 +22,7 @@ import re
 import threading
 import time
 from pathlib import Path as _Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypeGuard
 from urllib.parse import urlparse
 
 from agent.i18n import t
@@ -548,7 +548,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
             logger.exception("[GoogleChat] Background inbound processing failed")
 
     @staticmethod
-    def _loop_accepts_callbacks(loop: Optional[asyncio.AbstractEventLoop]) -> bool:
+    def _loop_accepts_callbacks(loop: Optional[asyncio.AbstractEventLoop]) -> TypeGuard[asyncio.AbstractEventLoop]:
         return loop is not None and not bool(getattr(loop, "is_closed", lambda: False)())
 
     def _submit_on_loop(self, coro: Any) -> None:

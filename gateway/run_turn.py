@@ -1716,7 +1716,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         tasks = (progress_task, log_task, interrupt_monitor, _notify_task)
         if abandoned:
             _cancel_abandoned_tasks(tracking_task, (*tasks, stream_task, tracking_task), turn_ctx.streaming_tts_consumer_holder[0])
-            self._release_running_agent_state(session_key, run_generation=turn_ctx.run_generation)
+            self._release_running_agent_state(session_key, run_generation=turn_ctx.run_generation)  # ty: ignore[missing-attribute]  # GatewayRunner inherits GatewayAgentCacheMixin
             return
         for task in tasks:
             if task:

@@ -42,6 +42,7 @@ def _make_call(api_kwargs, *, deltas_sent=False, api_mode="chat_completions"):
     call.deltas_were_sent = {"yes": deltas_sent}
     call.provider_tool_in_flight = {"yes": False}
     call._request_cancelled = {"value": False}
+    call._request_route = call._live_route()
     return call
 
 

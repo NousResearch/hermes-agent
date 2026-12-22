@@ -217,8 +217,11 @@ def check_systemd_timing_alignment(
     """At startup, sanity-check that systemd's TimeoutStopSec covers stop. A stale unit file
     (upgraded without re-running ``hermes setup``) can have ``TimeoutStopSec`` below the stop
     budget, so systemd SIGKILLs the cgroup mid-drain (a phantom ``code=killed status=9`` in the
-    journal). ``None`` when aligned OR undeterminable (not under systemd, no ``systemctl``);
-    otherwise a dict with ``timeout_stop_sec``/``drain_timeout``/``expected_min``/``mismatch``.
+    journal). ``None`` when there is no unit to check (not under systemd, or no unit in this
+    process's cgroup); otherwise a dict with ``timeout_stop_sec``/``drain_timeout``/
+    ``expected_min``/``mismatch`` plus a ``note`` saying which manager/unit was read (and any
+    invocation-mismatch warning). ``timeout_stop_sec`` is ``None`` and ``undeterminable``
+    carries the reason when the unit's stop timeout could not be read.
     """
     if not os.environ.get("INVOCATION_ID"):
         return None  # Not running under systemd (or at least not directly)
@@ -235,7 +238,7 @@ def check_systemd_timing_alignment(
         return {"unit": unit_name, "timeout_stop_sec": None, "drain_timeout": drain_timeout,
                 "cron_drain_timeout": cron_drain_timeout,
                 "expected_min": float(resolve_systemd_timeout_stop_sec(drain_timeout, cron_drain_timeout)),
-                "mismatch": False, "undeterminable": note}
+                "mismatch": False, "undeterminable": note, "note": note}
     if timeout_us == _SYSTEMD_STOP_TIMEOUT_UNBOUNDED_US:
         # systemd never SIGKILLs this unit on stop, so the drain always fits.
         timeout_stop_sec = float("inf")
@@ -244,7 +247,7 @@ def check_systemd_timing_alignment(
     expected = float(resolve_systemd_timeout_stop_sec(drain_timeout, cron_drain_timeout))
     return {"unit": unit_name, "timeout_stop_sec": timeout_stop_sec, "drain_timeout": drain_timeout,
             "cron_drain_timeout": cron_drain_timeout, "expected_min": expected,
-            "mismatch": timeout_stop_sec < expected}
+            "mismatch": timeout_stop_sec < expected, "note": note}
 
 
 def _systemd_unit_scope_from_cgroup() -> tuple[Optional[str], bool]:

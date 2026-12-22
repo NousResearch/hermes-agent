@@ -383,6 +383,18 @@ def test_alignment_still_reports_a_real_mismatch(monkeypatch, tmp_path):
     assert result["mismatch"] is True
 
 
+def test_alignment_carries_the_invocation_mismatch_note(monkeypatch, tmp_path):
+    """A successful read keeps its note, so an invocation mismatch can reach a log."""
+    monkeypatch.setenv("INVOCATION_ID", "mine")
+    _cgroup("0::/system.slice/hermes-gateway.service\n", monkeypatch, tmp_path)
+    _fake_systemctl(monkeypatch, system=_show(timeout="3min 30s", invocation_id="theirs"))
+
+    result = sf.check_systemd_timing_alignment(180.0, 30.0)
+
+    assert result is not None
+    assert "rather than this process's" in result["note"]
+
+
 def test_alignment_without_systemd_is_none(monkeypatch):
     monkeypatch.delenv("INVOCATION_ID", raising=False)
 

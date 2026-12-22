@@ -1346,11 +1346,8 @@ def _start_chat_background_prefetch() -> None:
     if _skills_dir_is_unseeded():
         _skills_sync_bg()
         # Drop the banner's possibly-empty skills cache so it recomputes.
-        try:
-            import hermes_cli.banner as _banner_mod
-            _banner_mod._available_skills_cache = None
-        except Exception:
-            pass
+        from hermes_cli.banner import invalidate_available_skills
+        invalidate_available_skills()
     else:
         threading.Thread(
             target=_skills_sync_bg, name="bundled-skills-sync", daemon=True

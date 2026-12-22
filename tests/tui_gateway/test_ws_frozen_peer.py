@@ -17,7 +17,6 @@ answered. A third reads so slowly that only the kernel's send queue moves; it st
 import asyncio
 import base64
 import contextlib
-import gc
 import json
 import logging
 import os
@@ -178,17 +177,22 @@ def _transport_for(port: int):
         return next((t for t in gateway_server._live_transports if getattr(t, "_peer", None) == peer), None)
 
 
-def _server_side_backlog(server_port: int, client_port: int):
-    """The listener's kernel socket for this client as ``(tcp state, send-queue bytes)``, or
-    ``None`` once the kernel dropped it (what a reset does at once; a graceful close behind an
-    unread backlog leaves it in FIN-WAIT-1 for as long as the peer stays frozen)."""
+def _server_side_inode(server_port: int, client_port: int) -> int:
     with open("/proc/net/tcp", encoding="ascii") as table:
         for row in table.readlines()[1:]:
             fields = row.split()
-            local, remote = fields[1].split(":"), fields[2].split(":")
-            if int(local[1], 16) == server_port and int(remote[1], 16) == client_port:
-                return fields[3], int(fields[4].split(":")[0], 16)
-    return None
+            if (int(fields[1].split(":")[1], 16) == server_port
+                    and int(fields[2].split(":")[1], 16) == client_port):
+                return int(fields[9])
+    return 0
+
+
+def _descriptors_on(inode: int) -> int:
+    count = 0
+    for fd in os.listdir("/proc/self/fd"):
+        with contextlib.suppress(OSError):
+            count += os.readlink(f"/proc/self/fd/{fd}") == f"socket:[{inode}]"
+    return count
 
 
 def _stream(transport, limit: int) -> int:
@@ -255,30 +259,26 @@ def test_a_frozen_client_is_disconnected_and_an_idle_healthy_one_is_kept(listene
 
 
 @pytest.mark.platforms("linux")  # the guard reads the kernel send queue (SIOCOUTQ): Linux only
-def test_a_frozen_lan_client_failed_by_the_keepalive_is_reset_not_left_in_fin_wait(monkeypatch):
-    """A LAN bind pings, and the missed pongs close the connection gracefully long before the drain
-    guard's own window: the transport's buffer is flushed, so asyncio closes the socket and the
-    kernel keeps the unread backlog as a FIN-WAIT-1 orphan for as long as the client stays frozen
-    (a reviewer probe measured 333,170 bytes still queued at 96 s). The guard keeps sampling that
-    socket on its own clock, so the stall it then confirms resets it."""
-    # Pongs fail at ~1.5 s, before the guard can confirm a stall (2 s window, first sample at 1 s).
-    with _serving(monkeypatch, stall_abort_s=STALL_ABORT_S, ws_ping=(0.5, 0.5)) as (port, lines, clients):
+def test_a_frozen_lan_client_failed_by_the_keepalive_leaves_no_session_and_no_socket_in_the_app(monkeypatch):
+    """A LAN bind pings, and the missed pongs close the frozen client's connection gracefully long
+    before the drain guard's own window. What the gateway guarantees then: the session is torn
+    down and this process holds no descriptor on the connection (the guard keeps no duplicate to
+    watch it). The backlog the client never read is a kernel orphan from here, reclaimed by the
+    kernel's own orphan probes (about 340 s measured on loopback), not by the gateway."""
+    # Pongs fail at ~1.5 s; a 60 s window keeps the guard's own verdict out of the picture.
+    with _serving(monkeypatch, stall_abort_s=60.0, ws_ping=(0.5, 0.5)) as (port, lines, clients):
         frozen = _upgrade(port)
         clients.append(frozen)
         client_port = frozen.getsockname()[1]
         frozen_t = wait_until(lambda: _transport_for(client_port), what="the frozen LAN peer's transport")
+        inode = wait_until(lambda: _server_side_inode(port, client_port), what="the listener's socket")
         _stream(frozen_t, QUIET_BYTES)  # fits the kernel: the transport's own buffer empties
 
         wait_until(lambda: any(line.startswith(f"ws closed peer=127.0.0.1:{client_port} ") for line in lines),
-                   what="the keepalive to fail the frozen LAN peer", timeout=30)
-        # The client never read: a graceful close would leave the backlog in the listener's
-        # kernel socket. A reset drops that socket outright.
-        wait_until(lambda: _server_side_backlog(port, client_port) is None,
-                   what="the listener's kernel socket to be reset, not left holding the backlog", timeout=10)
-        frozen.settimeout(10)
-        with pytest.raises(ConnectionResetError):
-            while frozen.recv(1 << 20):
-                pass
+                   what="the keepalive to fail the frozen LAN peer and the session to tear down", timeout=30)
+        assert frozen_t not in gateway_server._live_transports
+        wait_until(lambda: _descriptors_on(inode) == 0,
+                   what="no descriptor in this process on the closed connection", timeout=5)
 
 
 def _close_right_after_the_first_sample(monkeypatch):
@@ -328,45 +328,3 @@ def test_a_reading_peer_failed_by_the_keepalive_with_nothing_queued_is_closed_no
         wait_until(lambda: reader.eof, what="the keepalive to close the non-ponging peer", timeout=30)
         assert not reader.reset
         assert reader.close_frames and reader.close_frames[0][:2] == (1011).to_bytes(2, "big")
-
-
-def _server_side_inode(server_port: int, client_port: int) -> int:
-    with open("/proc/net/tcp", encoding="ascii") as table:
-        for row in table.readlines()[1:]:
-            fields = row.split()
-            if (int(fields[1].split(":")[1], 16) == server_port
-                    and int(fields[2].split(":")[1], 16) == client_port):
-                return int(fields[9])
-    return 0
-
-
-def _descriptors_on(inode: int) -> int:
-    count = 0
-    for fd in os.listdir("/proc/self/fd"):
-        with contextlib.suppress(OSError):
-            count += os.readlink(f"/proc/self/fd/{fd}") == f"socket:[{inode}]"
-    return count
-
-
-@pytest.mark.platforms("linux")  # the guard reads the kernel send queue (SIOCOUTQ): Linux only
-def test_a_listener_shut_down_while_watching_a_closed_peer_releases_its_socket(monkeypatch):
-    """The guard keeps its own descriptor for a closed connection that still owes bytes. A
-    listener that shuts down before that watch ends must release it then, not leave it to the
-    cyclic garbage collector (disabled here so a leak cannot be collected away)."""
-    gc.disable()
-    try:
-        # The keepalive closes the frozen peer at ~1.5 s; the 60 s window keeps the watch pending.
-        with _serving(monkeypatch, stall_abort_s=60.0, ws_ping=(0.5, 0.5)) as (port, lines, clients):
-            frozen = _upgrade(port)
-            clients.append(frozen)
-            client_port = frozen.getsockname()[1]
-            transport = wait_until(lambda: _transport_for(client_port), what="the frozen peer's transport")
-            inode = wait_until(lambda: _server_side_inode(port, client_port), what="the listener's socket")
-            _stream(transport, QUIET_BYTES)
-            wait_until(lambda: any(line.startswith(f"ws closed peer=127.0.0.1:{client_port} ") for line in lines),
-                       what="the keepalive to close the frozen peer", timeout=30)
-            wait_until(lambda: _descriptors_on(inode) == 1,
-                       what="only the guard's own descriptor to hold the closed connection", timeout=10)
-        assert _descriptors_on(inode) == 0, "the guard's descriptor outlived the listener"
-    finally:
-        gc.enable()

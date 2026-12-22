@@ -9,10 +9,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import threading
+import time
 
 import pytest
 
 from tools.connectors.gateway.errors import GatewayUnavailable
+from tests.waiting import wait_until
+from tools.connectors.portal import client as portal_client
 from tools.connectors.portal import tools_cache
 from tools.connectors.portal.client import PortalConnectorClient
 from tools.connectors.portal.errors import PortalConnectorUnavailable
@@ -86,14 +89,17 @@ def test_a_listing_error_survives_a_cached_copy_that_cannot_be_deleted(tmp_path,
 class _PortalServer(ThreadingHTTPServer):
     """A real loopback Portal: keep-alive, a cookie on every answer, a listing per bearer (its etag is
     the bearer), 304 on a matching ``If-None-Match``. ``drop_reused`` closes a connection's second
-    request unanswered, as a server timing out an idle connection does."""
+    request unanswered, as a server timing out an idle connection does. ``hold`` runs before each
+    answer with the number of the request; ``closed`` lists the connections that ended."""
 
     daemon_threads = True
 
     def __init__(self):
         super().__init__(("127.0.0.1", 0), _PortalHandler)
         self.seen: list[dict] = []
+        self.closed: list[tuple] = []
         self.drop_reused = False
+        self.hold = lambda _number: None
 
     def client(self, subject: str) -> PortalConnectorClient:
         return PortalConnectorClient(endpoint_resolver=lambda: f"http://127.0.0.1:{self.server_port}",
@@ -113,6 +119,7 @@ class _PortalHandler(BaseHTTPRequestHandler):
         status = 304 if self.headers.get("If-None-Match") == etag else 200
         self.server.seen.append({"method": self.command, "connection": self.client_address, "bearer": bearer,
                                  "cookie": self.headers.get("Cookie"), "status": status})
+        self.server.hold(len(self.server.seen))
         if self.server.drop_reused and (self.requests_here > 1 or self.command != "GET"):
             self.close_connection = True
             return
@@ -130,6 +137,10 @@ class _PortalHandler(BaseHTTPRequestHandler):
 
     do_GET = do_PATCH = _answer
 
+    def finish(self):
+        super().finish()
+        self.server.closed.append(self.client_address)
+
     def log_message(self, *_args):
         pass
 
@@ -137,6 +148,7 @@ class _PortalHandler(BaseHTTPRequestHandler):
 @pytest.fixture
 def portal_server(tmp_path, monkeypatch):
     monkeypatch.setattr(tools_cache, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(portal_client, "_READ_CONNECTIONS", portal_client._ReadConnections())
     server = _PortalServer()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -193,3 +205,59 @@ def test_a_reused_connection_the_server_drops_costs_a_read_nothing_and_never_res
         client.rename_account("ca_1", "work")
     writes = [seen["connection"] for seen in portal_server.seen if seen["method"] == "PATCH"]
     assert len(writes) == 1 and writes[0] not in (first, retried)
+
+
+def test_connections_are_not_reused_past_their_age_and_a_request_in_flight_survives_the_change(
+        portal_server, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(portal_client, "_READ_CONNECTIONS", portal_client._ReadConnections(clock=lambda: clock[0]))
+    client = portal_server.client("ann")
+    max_age = portal_client._ReadConnections.MAX_AGE_SECONDS
+
+    def read_at(when: float):
+        clock[0] = when
+        client.tools("gmail")
+        return portal_server.seen[-1]["connection"]
+
+    first = read_at(1000.0)
+    assert read_at(1000.0 + max_age - 1) == first
+    # Asleep past the limit: a new connection, and the idle one is closed rather than kept.
+    second = read_at(1000.0 + max_age)
+    assert second != first
+    wait_until(lambda: first in portal_server.closed, what="the idle connection to close")
+    # A clock set back says nothing about a socket's age.
+    third = read_at(500.0)
+    assert third != second
+
+    release = threading.Event()
+    in_flight = len(portal_server.seen) + 1
+    portal_server.hold = lambda number: release.wait(30) if number == in_flight else None
+    with ThreadPoolExecutor(1) as pool:
+        slow = pool.submit(client.tools, "gmail")
+        try:
+            wait_until(lambda: len(portal_server.seen) == in_flight, what="the slow read to arrive")
+            assert read_at(500.0 + max_age) != third
+            assert third not in portal_server.closed
+        finally:
+            release.set()
+        assert slow.result(30).connector == "gmail"
+    assert [seen["connection"] for seen in portal_server.seen].count(third) == 2
+    wait_until(lambda: third in portal_server.closed, what="the replaced connection to close")
+
+
+@pytest.mark.parametrize(("dropped_after", "sent"), [(None, 1), (2.0, 2)], ids=["never-answered", "dropped-late"])
+def test_a_read_that_stalls_ends_within_one_timeout(portal_server, monkeypatch, dropped_after, sent):
+    client = portal_server.client("ann")
+    client.tools("gmail")
+    monkeypatch.setattr(portal_client, "DEFAULT_TIMEOUT_SECONDS", 3.0)
+    release = threading.Event()
+    portal_server.drop_reused = dropped_after is not None
+    portal_server.hold = lambda number: release.wait(dropped_after if number == 2 and dropped_after else 30)
+    started = time.monotonic()
+    try:
+        with pytest.raises(PortalConnectorUnavailable):
+            client.tools("gmail")
+        assert time.monotonic() - started < 4.5
+    finally:
+        release.set()
+    assert len(portal_server.seen) == 1 + sent

@@ -7,22 +7,45 @@ reads its tail ceiling before the parent flush, so a row appended after that rea
 the child. An attempt whose watermark capture failed archives everything. A holder from another
 process cannot be identified at all. Each attempt attests here itself, after it captures the watermark
 for its own fixed mode, and withdraws when it releases the lock. Configuration is never read.
+
+An attestation also lapses at the attempt's initial lease expiry, read before the lock claim, so it
+never outlives the row's first ``expires_at``: past that instant a successor may reclaim the row by
+TTL while this attempt has not released (a failed refresher never withdraws). Refreshes never extend
+it. The wall clock is the one lock expiry is compared against; the monotonic bound also ends it when
+the wall clock is stepped back.
 """
 
 from __future__ import annotations
 
-_IN_PLACE_FENCED: set[str] = set()
+import time
+from typing import NamedTuple
 
 
-def attest_in_place_fenced(holder: str) -> None:
-    """``holder`` is a watermark-fenced in-place attempt until :func:`withdraw` is called."""
-    _IN_PLACE_FENCED.add(holder)
+class LeaseBound(NamedTuple):
+    """The instant an attestation lapses, on both clocks."""
+
+    wall: float
+    monotonic: float
+
+
+_IN_PLACE_FENCED: dict[str, LeaseBound] = {}
+
+
+def lease_bound(ttl_seconds: float) -> LeaseBound:
+    """Read before the lock claim: no later than the claimed row's first expiry."""
+    return LeaseBound(time.time() + ttl_seconds, time.monotonic() + ttl_seconds)
+
+
+def attest_in_place_fenced(holder: str, bound: LeaseBound) -> None:
+    """``holder`` is a watermark-fenced in-place attempt until :func:`withdraw` or ``bound``."""
+    _IN_PLACE_FENCED[holder] = bound
 
 
 def withdraw(holder: str) -> None:
-    _IN_PLACE_FENCED.discard(holder)
+    _IN_PLACE_FENCED.pop(holder, None)
 
 
 def is_in_place_fenced(holder: object) -> bool:
-    """True only for a live attestation of this exact holder string."""
-    return isinstance(holder, str) and holder in _IN_PLACE_FENCED
+    """True only for a live, unlapsed attestation of this exact holder string."""
+    bound = _IN_PLACE_FENCED.get(holder) if isinstance(holder, str) else None
+    return bound is not None and time.time() < bound.wall and time.monotonic() < bound.monotonic

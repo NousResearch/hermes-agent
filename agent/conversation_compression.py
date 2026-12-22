@@ -2397,6 +2397,7 @@ class _CompressionLease:
         self._lifecycle = lifecycle
         self.holder: Optional[str] = None
         self.watermark: Optional[int] = None
+        self.attest_bound: Optional[compression_lock_attestation.LeaseBound] = None
         self._refresher: Optional[_CompressionLockLeaseRefresher] = None
         self._released = False
         self._release_guard = threading.Lock()
@@ -2433,13 +2434,13 @@ class _CompressionLease:
     def attest_in_place_fenced(self) -> None:
         """Register under the release guard so a concurrent release cannot leave stale credit."""
         with self._release_guard:
-            if not self._released and self.holder is not None and self.watermark is not None:
-                compression_lock_attestation.attest_in_place_fenced(self.holder)
+            bound = self.attest_bound  # None unless this lease claimed the lock itself
+            if not self._released and self.holder is not None and self.watermark is not None and bound is not None:
+                compression_lock_attestation.attest_in_place_fenced(self.holder, bound)
 
     def release_holder_only(self) -> None:
-        """Stop this holder's refresher and release only its durable lock.
-        Holder-qualified and idempotent: safe for the host after a timeout because a newer holder's lease can
-        never be deleted by this stale release."""
+        """Stop this holder's refresher and release only its durable lock. Holder-qualified and idempotent:
+        safe for the host after a timeout, since a stale release can never delete a newer holder's lease."""
         with self._release_guard:
             if self._released:
                 return
@@ -2512,9 +2513,9 @@ def _abort_lease(
 def _try_acquire_durable_lock(lease: _CompressionLease, try_acquire: Any, commit_fence: Any) -> bool:
     """Acquire the durable lock for ``lease.holder`` and capture the start watermark.
     Watermark = MAX(id) of active rows at START: appends aren't blocked during summary; later rows are
-    concurrent tail that archive_and_compact re-sequences. Capture is safety-additive (fallback archives
-    everything), so its failure never aborts. An acquire that raises is not version skew: fail closed and
-    release holder-qualified best-effort (safe if never acquired)."""
+    concurrent tail that archive_and_compact re-sequences; its failure never aborts (fallback archives everything).
+    An acquire that raises fails closed, releasing best-effort. The attestation bound is read before the claim."""
+    lease.attest_bound = compression_lock_attestation.lease_bound(lease.ttl)
     try:
         acquired = try_acquire(lease.sid, lease.holder, ttl_seconds=lease.ttl)
         if acquired:

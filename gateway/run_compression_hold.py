@@ -251,8 +251,9 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
         # A stop can also arrive while cancelled reads unwind.
         current = runner._is_session_run_current(session_key, run_generation)
         # Credit releases the turn only if its holder is still attested now, with no await left
-        # before the return: the holder withdraws before it deletes its lock row, so a successor
-        # that acquired after the probe decided, or during cleanup, never inherits this credit.
+        # before the return: the holder withdraws before it deletes its lock row, and its attestation
+        # lapses before that row's first expiry, so a successor that acquired (or reclaimed by TTL)
+        # after the probe decided, or during cleanup, never inherits this credit.
         if spent is None or not current or spent - charged() <= 0:
             break
         logger.info("Compression wait credit lost its holder before release; holding (session=%s)",

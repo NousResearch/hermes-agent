@@ -148,3 +148,40 @@ async def test_omitted_resume_racing_a_delete_answers_not_found(tmp_path, monkey
     reply = await conn.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'session.resume',
                                  'params': {'session_id': ref.session_id, 'omit_messages': True}})
     assert reply['error']['data']['reason'] == 'not_found', reply
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('params', [{'omit_messages': True}, {}], ids=['desktop', 'full-history'])
+async def test_resume_never_waits_for_queued_token_totals(tmp_path, monkeypatch, params):
+    """A chat whose gateway is always accounting tokens (subagents, a goal loop) keeps the token writer busy.
+    A resume makes about ten store reads; when each waited for that writer the reply outlived the client's
+    30 s timeout, so the chat never reattached. The real holder and writer thread, held mid-batch."""
+    import threading
+    from persistence.sqlite import _holder
+    from tests.fixtures.storage_holder import raw_holder
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    _seed_compacted(authority.persistence, physical)
+    holder = raw_holder(authority.persistence)
+    entered, gate, waits = threading.Event(), threading.Event(), []
+
+    def held_writer(*_args):
+        entered.set()
+        assert gate.wait(60)
+
+    wait = holder._token_queue_cond.wait
+
+    def waited(timeout=None):
+        waits.append(timeout)
+        gate.set()  # a reader is waiting: let it go so the red run ends
+        return wait(timeout)
+
+    monkeypatch.setattr(_holder, '_token_delta_applier', held_writer)
+    holder.queue_token_counts(physical, input_tokens=1)
+    assert entered.wait(10)
+    monkeypatch.setattr(holder._token_queue_cond, 'wait', waited)
+    try:
+        reply = await _resume(authority, actor, ref, **params)
+        assert reply['message_count'] and reply['todo_state']
+        assert not waits, f'the resume waited for the token writer {len(waits)} times'
+    finally:
+        gate.set()

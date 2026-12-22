@@ -3,6 +3,7 @@ write-lock replay and patience, a read with its own lock wait, and the read-only
 """
 
 import asyncio
+import contextvars
 import hashlib
 import logging
 import os
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from persistence.core.answering import answering_client
 from persistence.sqlite import _holder
 from persistence.sqlite import _registry as registry
 from persistence.sqlite._holder import _READ_BUSY_TIMEOUT_S, StoreHolder, set_token_delta_applier
@@ -154,6 +156,25 @@ class TestReadBarrierOnALoopThread:
         assert holder.flush_for_read() is True
         assert applier.applied == expected
         assert not holder._token_queue and not holder._token_writer_busy
+
+    def test_only_reads_answering_a_waiting_client_skip_the_barrier(self, holder):
+        """The mark ends with the request: a worker it left running holds a copy of the context and must
+        go back to exact totals. Explicit flushes (write barriers) wait throughout."""
+        applier = _RecordingApplier()
+        set_token_delta_applier(applier)
+        _queue(holder, 0)
+        assert applier.entered.wait(5.0)
+        budgets = []
+        flush = holder.flush_token_counts
+        holder.flush_token_counts = lambda timeout=5.0: budgets.append(timeout) or flush(timeout=min(timeout, 0.01))
+        with answering_client():
+            left_running = contextvars.copy_context()
+            holder.flush_for_read()
+            holder.flush_token_counts()
+        left_running.run(holder.flush_for_read)
+        holder.flush_for_read()
+        assert budgets == [0.0, 5.0, 5.0, 5.0]
+        applier.gate.set()
 
 
 def _hold_write_lock(path, hold_s, started):

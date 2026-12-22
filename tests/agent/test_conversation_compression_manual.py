@@ -280,6 +280,58 @@ def test_rotated_here_n_never_trades_held_input_for_stored_rows(session_db, shap
         assert ("second half 7781" if shape == "unstored merge" else "edited answer 4242") in child
 
 
+@pytest.mark.parametrize("rollback", [False, True], ids=["commit", "rollback"])
+@pytest.mark.parametrize("shape", ["as resumed", "edited merge", "edited call arguments"])
+def test_rotated_here_n_cuts_only_a_tail_equal_to_its_stored_projection(session_db, tmp_path, shape, rollback):
+    """A resumed tail holding a merged turn and an interrupted side-effecting call is re-cut from the parent only
+    when the parent's rows, projected the way a resume projects them, give the same rows: merged text, tool call
+    arguments and the UNKNOWN notice included. Then each kept row is handed back once with its notice (so the
+    next turn keeps the call); an edit to the merge or to a call's arguments keeps the caller's rows instead."""
+    import sqlite3
+    from session_rules.turn_spans import rewrite_user_content
+    agent, _ = _stored_agent(session_db, _exchanges(15))
+    call = {"type": "function", "function": {"name": "terminal", "arguments": '{"command": "original"}'}}
+    seed_messages(session_db, "sid", {"role": "user", "content": "first part 6161"},
+                  {"role": "user", "content": "second part 6262"},
+                  {"role": "assistant", "content": "calling", "tool_calls": [{**call, "id": "c1"}, {**call, "id": "c2"}]},
+                  {"role": "tool", "tool_call_id": "c1", "tool_name": "terminal", "content": "receipt 6363"})
+    held = _resume(session_db, "sid")[0]
+    assert sum(bool(m.get("_projected_orphan")) for m in held) == 1
+    if shape == "edited merge":
+        merged = next(m for m in held if "first part 6161" in str(m.get("content")))
+        rewrite_user_content(merged, merged["content"] + " edited 6464")
+    elif shape == "edited call arguments":
+        row = next(m for m in held if m.get("tool_calls"))
+        row["tool_calls"][1]["function"]["arguments"] = '{"command": "edited 6464"}'
+        row.pop("_db_persisted", None)
+    seed_messages(session_db, "sid", {"role": "user", "content": "late row 6565"})
+    agent.compression_in_place = False
+    conn = sqlite3.connect(tmp_path / "state.db")
+    if rollback:
+        conn.execute("CREATE TRIGGER no_child BEFORE INSERT ON sessions WHEN NEW.parent_session_id IS NOT NULL "
+                     "BEGIN SELECT RAISE(ABORT, 'publication refused'); END")
+        conn.commit()
+    try:
+        result = _compress_here(agent, held, 1)
+    finally:
+        conn.execute("DROP TRIGGER IF EXISTS no_child")
+        conn.commit()
+        conn.close()
+
+    assert result.status == "compressed" and (agent.session_id == "sid") == rollback
+    returned = "\x00".join(str(m.get("content")) + str(m.get("tool_calls")) for m in result.after_messages)
+    if shape == "as resumed":
+        assert sum(bool(m.get("_projected_orphan")) for m in result.after_messages) == 1
+        stored = "\x00".join(str(m.get("content")) for m in conversation(session_db, agent.session_id))
+        for token in ("first part 6161", "second part 6262", "receipt 6363", "late row 6565"):
+            assert returned.count(token) == stored.count(token) == 1, token
+        live = copy.deepcopy(result.after_messages) + [{"role": "user", "content": "next"}]
+        agent._repair_message_sequence(live)
+        assert sum(len(m.get("tool_calls") or ()) for m in live) == 2
+    else:
+        assert "edited 6464" in returned
+
+
 def test_here_n_on_a_client_without_a_session_id_rejoins_the_tail():
     """A thin client exposes only ``_compress_context``: the kept tail must still follow what it returns."""
     from types import SimpleNamespace

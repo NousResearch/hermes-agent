@@ -90,8 +90,8 @@ def test_reply_right_after_abandonment_is_not_taken_by_the_old_turn():
     del clarify
 
 
-@pytest.mark.parametrize("late_start", [False, True])
-def test_abandoned_worker_cannot_replace_or_retire_next_turns_prompts(late_start):
+@pytest.mark.parametrize("timing", ["late_start", "late_exit", "plugin_choice"])
+def test_abandoned_worker_cannot_replace_or_retire_next_turns_prompts(timing):
     from approval import clarify_gateway, gate
     from gateway.config import Platform
     from gateway.turn_context import TurnAbandoned
@@ -107,8 +107,13 @@ def test_abandoned_worker_cannot_replace_or_retire_next_turns_prompts(late_start
 
     def replace_owner():
         old._ctx.abandoned.set()
-        gate.register_gateway_notify(SK, newer)
-        entries.append(_pending_approval())
+        if timing == "plugin_choice":
+            # Plugin choices use the clarify registry without installing an agent notifier.
+            from gateway.run_turn_followup_ack import _withdraw_abandoned_prompts
+            _withdraw_abandoned_prompts(SK, "turn ended")
+        else:
+            gate.register_gateway_notify(SK, newer)
+            entries.append(_pending_approval())
         clarify_gateway.register("new", SK, "Which?", None, authority={})
 
     def run(message, **kwargs):
@@ -117,15 +122,19 @@ def test_abandoned_worker_cannot_replace_or_retire_next_turns_prompts(late_start
 
     agent = SimpleNamespace(run_conversation=run)
     try:
-        if late_start:
+        if timing == "late_start":
             replace_owner()
             with pytest.raises(TurnAbandoned):
                 old._run_conversation_with_approval(agent, [], None, None, None)
         else:
             old._run_conversation_with_approval(agent, [], None, None, None)
-        assert gate._gateway_notify_cb(SK) is newer
-        assert not entries[0].event.is_set() and gate.has_blocking_approval(SK)
         assert clarify_gateway.has_pending(SK)
+        if timing == "plugin_choice":
+            assert gate._gateway_notify_cb(SK) is None
+            assert clarify_gateway.resolve_gateway_clarify("new", "answer")
+        else:
+            assert gate._gateway_notify_cb(SK) is newer
+            assert not entries[0].event.is_set() and gate.has_blocking_approval(SK)
     finally:
         gate.unregister_gateway_notify(SK)
         loop.close()

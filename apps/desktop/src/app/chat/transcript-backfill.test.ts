@@ -392,7 +392,12 @@ describe('graftRefreshedTailOntoBackfill', () => {
     ],
     // A row glued on late (row 10 before row 2) sends the graft down the
     // stored-id merge instead of the replace branch.
-    ['the stored-id merge runs', [chat('old-glued', 10), chat('tail-b', 2), chat('tail-c', 3)], [chat('tail-b', 2), chat('tail-c', 3)], 4]
+    [
+      'the stored-id merge runs',
+      [chat('old-glued', 10), chat('tail-b', 2), chat('tail-c', 3)],
+      [chat('tail-b', 2), chat('tail-c', 3)],
+      4
+    ]
   ])('draws a pure-text streaming copy once when %s (#162028)', (_label, window, pageHead, replyRowId) => {
     // The live bubble carries no tool calls, so only its text matches the
     // newest assistant row the page hydrated under a stored id.
@@ -411,7 +416,11 @@ describe('graftRefreshedTailOntoBackfill', () => {
 
   it.each([
     // The stored fold has the call but not the final answer streamed after it.
-    ['a final answer the page has not stored', [text('reading'), toolCall('bg-1'), text('final answer')], 'final answer'],
+    [
+      'a final answer the page has not stored',
+      [text('reading'), toolCall('bg-1'), text('final answer')],
+      'final answer'
+    ],
     // A call with no id cannot be matched to a stored one.
     ['a call with no id', [text('reading'), toolCall('bg-1'), toolCall('')], 'reading']
   ])('keeps a live tool bubble with %s (#162028)', (_label, parts, needle) => {

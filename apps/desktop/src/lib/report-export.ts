@@ -31,7 +31,10 @@ export interface ReportExportResult {
 }
 
 /** Which formats this file's host can write, asked before anything is written. */
-export async function preflightReportExport(filePath: string, scope?: DesktopFsSessionScope): Promise<ReportFormatTable> {
+export async function preflightReportExport(
+  filePath: string,
+  scope?: DesktopFsSessionScope
+): Promise<ReportFormatTable> {
   const result = await desktopFsGatewayApi<{ formats: ReportFormatTable }>('export-report/preflight', filePath, scope)
 
   return result.formats

@@ -1,6 +1,13 @@
 import { atom } from 'nanostores'
 import { useEffect, useLayoutEffect, useRef } from 'react'
-import { type NavigateFunction, type NavigationType, type Path, useLocation, useNavigate, useNavigationType } from 'react-router'
+import {
+  type NavigateFunction,
+  type NavigationType,
+  type Path,
+  useLocation,
+  useNavigate,
+  useNavigationType
+} from 'react-router'
 
 import { hostHas } from '@/lib/host-capabilities'
 import { $chromiumAppWindow } from '@/lib/keybinds/app-window'
@@ -67,7 +74,9 @@ function ensureTraversalIndex(): number {
   const next = $historyPosition.get().index + 1
   const current = window.history.state
   const stamped =
-    typeof current === 'object' && current !== null ? { ...(current as Record<string, unknown>), idx: next } : { idx: next }
+    typeof current === 'object' && current !== null
+      ? { ...(current as Record<string, unknown>), idx: next }
+      : { idx: next }
 
   window.history.replaceState(stamped, '')
   $historyPosition.set({ index: next, last: next })

@@ -198,7 +198,10 @@ export function shouldResumeSessionTile(opts: {
   return !opts.removalPending && opts.gatewayOpen && !opts.runtimeId && !opts.tileError && !opts.resuming
 }
 
-export type SessionTileContent = { kind: 'chat'; runtimeId: string } | { error: string; kind: 'error' } | { kind: 'spinner' }
+export type SessionTileContent =
+  | { kind: 'chat'; runtimeId: string }
+  | { error: string; kind: 'error' }
+  | { kind: 'spinner' }
 
 /** What a mounted tile paints.
  *
@@ -867,12 +870,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   }
 
   return (
-    <TileChat
-      resumeError={tile?.error}
-      runtimeId={content.runtimeId}
-      storedSessionId={storedSessionId}
-      view={view}
-    />
+    <TileChat resumeError={tile?.error} runtimeId={content.runtimeId} storedSessionId={storedSessionId} view={view} />
   )
 }
 
@@ -1223,7 +1221,11 @@ function useSessionTabActions({ onClose, onHideTabBar, storedSessionId, tabPaneI
  *  window, branch, rename, archive, delete) — the SAME menu a sidebar row
  *  gets. The wrapper stops the contextmenu from also opening the zone strip's
  *  menu. Shared by tile tabs AND the main tab. */
-export function SessionTabMenu({ children, extraItems, ...target }: SessionTabMenuTarget & { children: React.ReactElement }) {
+export function SessionTabMenu({
+  children,
+  extraItems,
+  ...target
+}: SessionTabMenuTarget & { children: React.ReactElement }) {
   const actions = useSessionTabActions(target)
 
   // Radix opens its context menu from a real `contextmenu` event. The keyboard
@@ -1396,9 +1398,9 @@ export const watchSessionTiles = paneMirror<SessionTile>({
   // send lists the chat; classic keeps the registered placeholder exactly as before.
   tabTitle: storedSessionId => {
     const stored = tileStoredRow(storedSessionId)
-    const explicit = $sessionTiles.get().some(
-      tile => tile.storedSessionId === storedSessionId && tile.workspaceTabTitle
-    )
+    const explicit = $sessionTiles
+      .get()
+      .some(tile => tile.storedSessionId === storedSessionId && tile.workspaceTabTitle)
     const awaitsTitle = tileAwaitsTitle(stored)
 
     if (explicit || (stored && !awaitsTitle)) {

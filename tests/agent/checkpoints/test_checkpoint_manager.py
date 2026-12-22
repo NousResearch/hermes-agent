@@ -699,8 +699,8 @@ class TestDirFileCount:
             (work_dir / name).mkdir()
             (work_dir / name / "one.py").write_text("1\n")
         monkeypatch.setattr("agent.checkpoints.manager._MAX_FILES", 4)  # the tree holds 5
-        now, scandir, listed = time.time_ns, os.scandir, []
-        monkeypatch.setattr(time, "time_ns", lambda: now() + 10**10)  # directories last changed long ago
+        clock, monotonic, scandir, listed = time.time_ns(), time.monotonic, os.scandir, []
+        monkeypatch.setattr(time, "time_ns", lambda: clock)
 
         def recorded(path):
             listed.append(Path(path))
@@ -715,7 +715,12 @@ class TestDirFileCount:
             return taken, {path for path in listed if path.is_relative_to(work_dir)}
 
         assert take()[0] is False
+        assert work_dir in take()[1]  # just changed: it may change again within one timestamp tick
+        clock += 10**10
+        take()
         assert take() == (False, set())
+        monkeypatch.setattr(time, "monotonic", lambda: monotonic() + 1000)
+        assert work_dir in take()[1]  # periodic full read, for filesystems without folder timestamps
         (work_dir / "b" / "one.py").unlink()
         os.utime(work_dir / "b", ns=(1, 1))  # a distinct timestamp however coarse the clock is
         taken, relisted = take()

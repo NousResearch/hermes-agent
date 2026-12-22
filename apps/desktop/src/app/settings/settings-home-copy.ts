@@ -5,6 +5,7 @@ import { redesignCopy } from '@/i18n/redesign-copy'
 export type SettingsHomeRowId =
   | 'billing'
   | 'usage'
+  | 'chat'
   | 'sessions'
   | 'models'
   | 'backup'
@@ -87,7 +88,8 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
     rows: {
       billing: 'Your Nous account, plan and billing',
       usage: 'How much AI you have used, by model and by agent',
-      sessions: 'Archiving old chats, and where new chats start',
+      chat: 'Personality, time zone, reasoning blocks and attachments',
+      sessions: 'Manage archived chats and set the starting folder for new chats',
       models: 'Main model, fallback chain, subagent delegation, and auxiliary models',
       backup: 'Back up your settings, or move them to another computer',
       providers: 'Manage the accounts and API keys the active agent uses to access AI models.',
@@ -143,7 +145,8 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
     rows: {
       billing: 'Votre compte Nous, votre forfait et votre facturation',
       usage: 'La quantité d’IA utilisée, par modèle et par agent',
-      sessions: 'L’archivage des anciennes conversations et le point de départ des nouvelles',
+      chat: 'Personnalité, fuseau horaire, blocs de raisonnement et pièces jointes',
+      sessions: 'Gérer les discussions archivées et choisir le dossier de départ des nouvelles discussions',
       models: 'Modèle principal, chaîne de secours, délégation et modèles auxiliaires',
       backup: 'Sauvegardez vos réglages ou transférez-les vers un autre ordinateur',
       providers: 'Gérez les comptes et les clés API que l’agent actif utilise pour accéder aux modèles d’IA.',
@@ -198,7 +201,8 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
     rows: {
       billing: 'Dein Nous-Konto, Tarif und Abrechnung',
       usage: 'Wie viel KI du genutzt hast, nach Modell und Agent',
-      sessions: 'Alte Chats archivieren und wo neue Chats beginnen',
+      chat: 'Persönlichkeit, Zeitzone, Denkblöcke und Anhänge',
+      sessions: 'Archivierte Chats verwalten und den Startordner für neue Chats festlegen',
       models: 'Hauptmodell, Fallback-Kette, Subagenten-Delegation und Hilfsmodelle',
       backup: 'Sichere deine Einstellungen oder übertrage sie auf einen anderen Computer',
       providers:
@@ -255,7 +259,8 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
     rows: {
       billing: 'Tu cuenta Nous, tu plan y tu facturación',
       usage: 'Cuánta IA has usado, por modelo y por agente',
-      sessions: 'Archivar chats antiguos y dónde empiezan los nuevos',
+      chat: 'Personalidad, zona horaria, bloques de razonamiento y archivos adjuntos',
+      sessions: 'Gestionar los chats archivados y elegir la carpeta inicial de los nuevos chats',
       models: 'Modelo principal, cadena de respaldo, delegación y modelos auxiliares',
       backup: 'Haz copia de seguridad de tus ajustes o muévelos a otro ordenador',
       providers: 'Gestiona las cuentas y claves API que el agente activo usa para acceder a los modelos de IA.',
@@ -310,7 +315,8 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
     rows: {
       billing: 'Nous アカウント、プラン、請求',
       usage: 'モデル別・エージェント別の AI 使用量',
-      sessions: '古いチャットのアーカイブと、新しいチャットの開始場所',
+      chat: 'パーソナリティ、タイムゾーン、推論ブロック、添付ファイル',
+      sessions: 'アーカイブしたチャットの管理と新しいチャットの開始フォルダーの設定',
       models: 'メインモデル、フォールバック順序、サブエージェント、補助モデル',
       backup: '設定をバックアップしたり、別のコンピューターに移行できます',
       providers: 'アクティブなエージェントが AI モデルへのアクセスに使うアカウントと API キーを管理します。',
@@ -363,7 +369,8 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
     rows: {
       billing: '你的 Nous 账户、套餐和账单',
       usage: '你已使用的 AI 用量，按模型和智能体划分',
-      sessions: '归档旧对话，以及新对话的起始位置',
+      chat: '个性、时区、推理过程和附件',
+      sessions: '管理已归档的对话，设置新对话的起始文件夹',
       models: '主模型、回退链、子智能体委派与辅助模型',
       backup: '备份你的设置，或将其迁移到另一台计算机',
       providers: '管理当前智能体用于访问 AI 模型的账户和 API 密钥。',
@@ -416,7 +423,8 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
     rows: {
       billing: '你的 Nous 帳戶、方案和帳單',
       usage: '你已使用的 AI 用量，依模型和智慧體劃分',
-      sessions: '封存舊對話，以及新對話的起始位置',
+      chat: '個性、時區、推理過程和附件',
+      sessions: '管理已封存的對話，設定新對話的起始資料夾',
       models: '主模型、回退鏈、子智慧體委派與輔助模型',
       backup: '備份你的設定，或將其移轉到另一台電腦',
       providers: '管理目前智慧體用於存取 AI 模型的帳戶和 API 金鑰。',
@@ -472,7 +480,8 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
     rows: {
       billing: 'Ваш аккаунт Nous, тариф и оплата',
       usage: 'Сколько ИИ вы использовали, по моделям и агентам',
-      sessions: 'Архивирование старых чатов и место начала новых',
+      chat: 'Личность, часовой пояс, блоки рассуждений и вложения',
+      sessions: 'Управление архивом чатов и выбор начальной папки для новых чатов',
       models: 'Основная модель, цепочка резервов, делегирование и вспомогательные модели',
       backup: 'Создайте резервную копию настроек или перенесите их на другой компьютер',
       providers: 'Управляйте аккаунтами и ключами API, которые активный агент использует для доступа к моделям ИИ.',
@@ -527,7 +536,8 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
     rows: {
       billing: 'حساب Nous وخطتك وفوترتك',
       usage: 'مقدار الذكاء الاصطناعي الذي استخدمته، حسب النموذج والوكيل',
-      sessions: 'أرشفة المحادثات القديمة وأين تبدأ المحادثات الجديدة',
+      chat: 'الشخصية والمنطقة الزمنية وكتل الاستدلال والمرفقات',
+      sessions: 'إدارة المحادثات المؤرشفة وتحديد مجلد البدء للمحادثات الجديدة',
       models: 'النموذج الرئيسي وسلسلة البدائل وتفويض الوكلاء الفرعيين والنماذج المساعدة',
       backup: 'احتفظ بنسخة احتياطية من إعداداتك أو انقلها إلى حاسوب آخر',
       providers: 'إدارة الحسابات ومفاتيح API التي يستخدمها الوكيل النشط للوصول إلى نماذج الذكاء الاصطناعي.',

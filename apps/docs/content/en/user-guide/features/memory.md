@@ -204,7 +204,13 @@ entry fails the same way, with the entries it most resembles under `closest_entr
 
 A single entry longer than the whole store's limit (a full checklist, a long
 reference) cannot fit however much is removed, so the tool does not ask for
-compaction. It saves nothing, never truncates the text, and tells the agent to:
+compaction. This applies to every write: an add, a `patch` that grows an entry
+past the limit, or an `operations` batch. A batch is judged on its final result,
+so an entry added and then shortened in the same batch is fine.
+
+The tool saves nothing, never truncates the text, and tells the agent it can
+shorten the entry, with the number of characters free for it. For a reusable
+procedure or reference in `memory`, it also offers a way to keep the full text:
 
 1. Save the full text as a skill with `skill_manage`. A skill shows up as one line
    in the next session's skills list and loads in full only when needed.
@@ -212,9 +218,13 @@ compaction. It saves nothing, never truncates the text, and tells the agent to:
 3. Only then add a short pointer to memory, e.g. `Release checklist: see skill
    release-checklist`, so memory never points to a note that failed to save.
 
-If no memory provider is configured, the message also suggests
+Personal facts do not belong in a skill, so the `user` store is only told to
+shorten the entry.
+
+If only built-in memory is selected, the message also suggests
 `hermes memory setup`, which can add a provider that stores long notes outside
-the system prompt.
+the system prompt. If an external provider is configured, the message names it as
+an option when its tools are available in the session.
 
 **Best practice:** When memory is above 80% capacity (visible in the system prompt header), consolidate entries before adding new ones. For example, merge three separate "project uses X" entries into one comprehensive project description entry.
 

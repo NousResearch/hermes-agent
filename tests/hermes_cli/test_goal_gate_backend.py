@@ -98,11 +98,12 @@ def test_failing_gate_says_which_backend_it_ran_in(docker_session):
 
 
 def test_gate_timeout_in_the_sandbox_is_a_failed_gate(docker_session):
-    docker_session()
+    _, box = docker_session()
     mgr = _goal("gate-slow", "sleep 30")
     mgr.state.gates[0].timeout_seconds = 1
     assert _check(mgr)["verdict"] == "gate_failed"
     assert mgr.state.gates[0].last_exit_code == -1
+    assert len(box.calls) == 1
 
 
 def test_unavailable_backend_pauses_and_runs_nothing_on_the_host(docker_session, monkeypatch):
@@ -126,6 +127,7 @@ def test_frozen_gate_is_hashed_on_the_host_and_run_in_the_sandbox(docker_session
     mgr = _goal("gate-frozen", "--freeze check.sh sh check.sh")
     assert box.calls == []  # adding a gate starts no sandbox
     assert _check(mgr)["verdict"] == "done"
+    assert len(box.calls) == 1
     from pathlib import Path
     assert not Path((project / "prefix.txt").read_text(encoding="utf-8").strip()).exists()
 
@@ -148,6 +150,46 @@ def test_freeze_is_refused_when_the_host_cannot_see_the_sandbox(docker_session):
     mgr.state.gates[0].frozen = {"check.sh": "ab" * 32}
     assert _check(mgr)["status"] == "paused"
     assert box.calls == []
+
+
+def test_frozen_path_must_be_the_same_file_in_the_sandbox(docker_session):
+    """Outside the mount, or through a link, each side would read a file of its own."""
+    project, box = docker_session()
+    for script in (project / "check.sh", project.parent / "outside.sh"):
+        script.write_text("true\n", encoding="utf-8")
+    (project / "link.sh").symlink_to(project / "check.sh")
+    mgr = _goal("gate-shared")
+    for path in ("../outside.sh", str(project.parent / "outside.sh"), "link.sh"):
+        refused = dispatch_goal_command(mgr, f"gate add --freeze {path} sh check.sh", authorize_gate=lambda: None)
+        assert refused.error and "without --freeze" in refused.output, path
+    assert mgr.state.gates == []
+
+    # The same rule holds for a file swapped for a link after it was frozen.
+    mgr = _goal("gate-relinked", f"--freeze {project / 'check.sh'} sh check.sh")
+    (project / "check.sh").rename(project / "moved.sh")
+    (project / "check.sh").symlink_to(project / "moved.sh")
+    assert _check(mgr)["status"] == "paused"
+    assert box.calls == []
+
+
+def test_freeze_is_refused_when_the_container_gets_no_mount(docker_session, monkeypatch):
+    """A per-session container mounts only a folder the session registered, whatever the mount flag says."""
+    project, _ = docker_session()
+    monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "false")
+    (project / "check.sh").write_text("true\n", encoding="utf-8")
+    refused = dispatch_goal_command(_goal("gate-unmounted"), "gate add --freeze check.sh sh check.sh",
+                                    authorize_gate=lambda: None)
+    assert refused.error and "without --freeze" in refused.output
+
+
+def test_gate_runs_in_a_new_sandbox_when_the_idle_one_was_removed(docker_session):
+    from hermes_cli.goals.gate_backend import gate_target
+    from tools import terminal_tool
+    docker_session()
+    sandbox = gate_target("gate-idle", frozen=()).sandbox
+    terminal_tool._active_environments.clear()
+    assert sandbox.run("true", timeout=5, private_pycache=False)[0]
+    assert len(terminal_tool._active_environments) == 1
 
 
 @pytest.mark.parametrize("raw, mount, expected", [

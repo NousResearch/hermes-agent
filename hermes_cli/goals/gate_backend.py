@@ -8,9 +8,10 @@ sides see (a Docker bind mount of the workspace).
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NamedTuple, Optional
+from typing import Any, Callable, Iterable, NamedTuple, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -26,8 +27,8 @@ _UNSEEN = ("frozen paths are checked on the Hermes host, which cannot see {where
 
 @dataclass(frozen=True)
 class GateSandbox:
-    """The session's live non-local environment and the directory its gates start in."""
-    env: Any
+    """The session's non-local environment and the directory its gates start in."""
+    acquire: Callable[[], Any]  # the live environment, started again if the idle reaper took it since the last gate
     env_type: str
     cwd: str
     keys: tuple[str, ...]  # env-cache keys, held so the idle reaper cannot take the sandbox mid-gate
@@ -40,7 +41,7 @@ class GateSandbox:
         script = f"(\n{_PRIVATE_PYCACHE if private_pycache else ''}{command}\n)"
         try:
             with _call_in_flight(*self.keys):
-                result = self.env.execute(script, self.cwd, timeout=timeout, bounded_capture=True)
+                result = self.acquire().execute(script, self.cwd, timeout=timeout, bounded_capture=True)
         except Exception as exc:  # health: allow BLE001 -- any backend's transport failure is a failed gate the loop reports
             return False, -1, f"[gate could not run: {type(exc).__name__}: {exc}]"
         code = -1 if result.get("hermes_timed_out") else int(result.get("returncode", -1))
@@ -95,18 +96,32 @@ def _start_directory(raw: str, plan: Any, env: Any) -> str:
         plan.config["cwd"] if _is_unusable_container_cwd(raw) else raw, plan.env_type, env)
 
 
-def freeze_workspace(session_id: str) -> GateTarget:
-    """The host directory ``--freeze`` paths are read from, without starting the backend: a Docker backend
+def _shared(target: GateTarget, mount: str, frozen: Iterable[str], backend: str) -> GateTarget:
+    """*target*, or a refusal when a frozen path is not the same file on both sides: outside the host
+    directory *mount* the sandbox sees, or reached through a link, which each side resolves for itself."""
+    root = os.path.realpath(mount)
+    for path in frozen:
+        named = os.path.normpath(os.path.join(os.path.realpath(target.host_cwd or root), os.path.expanduser(path)))
+        if os.path.realpath(named) != named or not Path(named).is_relative_to(root):
+            return GateTarget(None, _UNSEEN.format(where=f"{path} (outside the mounted project, or a link)", backend=backend))
+    return target
+
+
+def freeze_workspace(session_id: str, frozen: Iterable[str]) -> GateTarget:
+    """The host directory the *frozen* paths are read from, without starting the backend: a Docker backend
     that mounts the session's folder shares it with this host; any other sandbox's files are out of reach."""
     from tools.terminal_tool import _plan_execution
 
     plan = _plan_execution("", task_id=session_id, timeout=None, background=True, _host_local=False)
-    if plan.env_type == "local" or (plan.env_type == "docker" and plan.config["docker_mount_cwd_to_workspace"]):
+    if plan.env_type == "local":
         return _local_workspace()
+    if plan.env_type == "docker" and plan.host_cwd:
+        target = _local_workspace()
+        return target if target.refusal else _shared(target, plan.host_cwd, frozen, plan.env_type)
     return GateTarget(None, _UNSEEN.format(where="the project", backend=plan.env_type))
 
 
-def gate_target(session_id: str, *, frozen: bool) -> GateTarget:
+def gate_target(session_id: str, *, frozen: Iterable[str]) -> GateTarget:
     """Resolve where *session_id*'s gates run. A backend that cannot be resolved or started is a
     refusal: the host is never its stand-in, and no agent turn can fix it."""
     from terminal_backends.config import translate_mounted_host_path
@@ -127,4 +142,5 @@ def gate_target(session_id: str, *, frozen: bool) -> GateTarget:
         cwd, getattr(env, "host_cwd_mount", None) or "", getattr(env, "host_cwd", None) or "")
     if frozen and host_cwd is None:
         return GateTarget(None, _UNSEEN.format(where=cwd, backend=plan.env_type))
-    return GateTarget(host_cwd, None, GateSandbox(env, plan.env_type, cwd, (plan.effective_task_id, session_id)))
+    sandbox = GateSandbox(lambda: _acquire_env(plan, session_id), plan.env_type, cwd, (plan.effective_task_id, session_id))
+    return _shared(GateTarget(host_cwd, None, sandbox), getattr(env, "host_cwd", None) or "", frozen, plan.env_type)

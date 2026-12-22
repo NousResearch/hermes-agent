@@ -1475,7 +1475,7 @@ class GoalManager:
             raise ValueError("gate command is empty")
         frozen: dict[str, str] = {}
         if freeze:
-            cwd, refusal, _ = freeze_workspace(self.session_id)
+            cwd, refusal, _ = freeze_workspace(self.session_id, freeze)
             if refusal:
                 raise ValueError(f"cannot freeze: {refusal}")
             for path in freeze:
@@ -1531,7 +1531,7 @@ class GoalManager:
         if state is None or not state.gates:
             return None
 
-        gate_cwd, refusal, sandbox = gate_target(self.session_id, frozen=any(g.frozen for g in state.gates))
+        gate_cwd, refusal, sandbox = gate_target(self.session_id, frozen=[p for g in state.gates for p in g.frozen])
         if refusal:
             return self._pause_decision(
                 f"quality gates not run: {refusal}", "gate_failed", f"gates not run: {refusal}",

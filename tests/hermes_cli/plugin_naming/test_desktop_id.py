@@ -286,6 +286,28 @@ UNRESOLVED = {
         "const p = { id: 'a' } : 1\nexport default p", Unresolved.COMPUTED),
 }
 
+# Shapes from "Known limits" in the docstring of the reader: what it answers today, which is not what the app would see.
+KNOWN_LIMITS = {
+    "known limit: var after an if that is false": (
+        "if (false) var a = { id: 'x' }\nexport default { id: 'y', ...a }", "x"),
+    "known limit: string var after an if that is false": (
+        "if (false) var ID = 'x'\nexport default { id: ID }", "x"),
+    "known limit: var after an else that is not reached": (
+        "if (true) ; else var a = { id: 'x' }\nexport default { id: 'y', ...a }", "x"),
+    "known limit: var in a while loop that never runs": (
+        "while (false) var a = { id: 'x' }\nexport default { id: 'y', ...a }", "x"),
+    "known limit: var in a for loop that never runs": (
+        "for (const n of []) var a = { id: 'x' }\nexport default { id: 'y', ...a }", "x"),
+    "known limit: division after a method named if": (
+        "const o = { if: (n) => n }\nlet ID = 'a'\nconst h = o.if(4) / 2; ID = 'b'; 1 / 2\nexport default { id: ID }", "a"),
+    "known limit: division after a method named while": (
+        "const o = { while: (n) => n }\nlet ID = 'a'\nconst h = o.while(4) / 2; ID = 'b'; 1 / 2\nexport default { id: ID }", "a"),
+    "known limit: division after a class expression": (
+        "let ID = 'a'\nconst h = class {} / 2; ID = 'b'; 1 / 2\nexport default { id: ID }", "a"),
+    "known limit: carriage return in a template": ("export default { id: `a\rb` }", "a\rb"),
+    "known limit: escape for half a character": (r"export default { id: 'a\ud800' }", "a\ufffd"),
+}
+
 
 @pytest.mark.parametrize("source", LITERAL.values(), ids=LITERAL.keys())
 def test_a_literal_id_is_read(source):
@@ -298,6 +320,11 @@ def test_an_id_that_only_running_the_file_would_tell_is_unresolved(source, reaso
     found = read_desktop_id(source)
     assert (found.id, found.unresolved) == (None, reason)
     assert found.detail
+
+
+@pytest.mark.parametrize(("source", "literal"), KNOWN_LIMITS.values(), ids=KNOWN_LIMITS.keys())
+def test_a_shape_under_known_limits_is_read_as_documented(source, literal):
+    assert read_desktop_id(source).id == literal
 
 
 def test_a_character_spelled_as_two_escapes_is_one_character():

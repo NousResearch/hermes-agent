@@ -29,6 +29,12 @@ Known limits. For these shapes it can return a literal that running the file wou
 - code that is built from text while the file runs
 - a division after a variable named like an operator word: ``const of = 4; const h = of / 2; ID = 'b'; 1 / 2``
 - a division after a function expression: ``const h = function () {} / 2; ID = 'b'; 1 / 2``
+- a division after a class expression: ``const h = class {} / 2; ID = 'b'; 1 / 2``
+- a division after a call of a method named like a statement word: ``const h = o.if(4) / 2; ID = 'b'; 1 / 2``
+- a ``var`` that is the body of an ``if``, an ``else`` or a loop, when that body never runs:
+  ``if (false) var ID = 'x'``
+- a carriage return without a line feed in a template, which JavaScript reads as a line feed: ``id: `a<CR>b```
+- an escape for half a character (a lone surrogate), which is read as U+FFFD: ``id: 'a\\ud800'``
 - a built-in replaced through its property: ``Object.freeze = () => ({ id: 'b' })``
 - a built-in replaced through the global object: ``globalThis.Object = { freeze: () => ({ id: 'b' }) }``
 - a file that does not load (a syntax error, or an error while it runs): only the ends of brackets,

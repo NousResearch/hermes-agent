@@ -74,8 +74,6 @@ def read_desktop_id(source: str) -> DesktopId:
         value = module.member(module.default_export(), "id", frozenset())
     except _Stop as stop:
         return DesktopId(unresolved=stop.reason, detail=stop.detail)
-    except _TooMuchWork as limit:
-        return DesktopId(unresolved=Unresolved.TOO_MUCH_WORK, detail=str(limit))
     except RecursionError:
         return DesktopId(unresolved=Unresolved.UNREADABLE, detail="nested too deeply")
     if not value:
@@ -95,10 +93,6 @@ class _NoMember(_Stop):
 
     def __init__(self, name: str) -> None:
         super().__init__(Unresolved.NOT_FOUND, f"the object has no {name!r} property")
-
-
-class _TooMuchWork(Exception):
-    """A limit is reached. Not a :class:`_Stop`: no later entry of an object can make up for it."""
 
 
 # When these were set, no file in the catalog reached a twentieth of either.
@@ -183,7 +177,7 @@ class _Tokenizer:
 
     def _add(self, kind: str, text: str, end: int) -> None:
         if len(self.tokens) >= MAX_TOKENS:
-            raise _TooMuchWork(f"it has more than {MAX_TOKENS} tokens")
+            raise _Stop(Unresolved.TOO_MUCH_WORK, f"it has more than {MAX_TOKENS} tokens")
         self.tokens.append(_Token(kind, text, self.newline, self.open[-1] if self.open else -1))
         self.at = end
 
@@ -317,7 +311,7 @@ class _Module:
     def _spend(self, steps: int) -> None:
         self.steps += steps
         if self.steps > WORK_BUDGET:
-            raise _TooMuchWork(f"it takes more than {WORK_BUDGET} steps")
+            raise _Stop(Unresolved.TOO_MUCH_WORK, f"it takes more than {WORK_BUDGET} steps")
 
     def _is(self, index: int, *texts: str) -> bool:
         """Whether the token at *index* is one of *texts*. Every search asks this, so it is what the budget counts."""

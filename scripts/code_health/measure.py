@@ -7,7 +7,6 @@ import gc
 import io
 import json
 import multiprocessing
-import os
 import re
 import signal
 import sys
@@ -16,14 +15,21 @@ import threading
 import tokenize
 import warnings
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
 from hermes_agent.compat.paths import original_path
 from scripts.code_health import py_rules, py_structure
-from scripts.code_health.config import RULES, RULES_BY_ID, in_scope, rule_applies, rule_applies_after_a_move
+from scripts.code_health.config import (
+    RULES,
+    RULES_BY_ID,
+    available_cpus,
+    in_scope,
+    rule_applies,
+    rule_applies_after_a_move,
+)
 from scripts.code_health.gitio import read_files
 from scripts.code_health.model import FileMeasure, Unit
 from scripts.code_health.py_ast import tree_index
@@ -156,20 +162,9 @@ _FORK_CTX: py_rules.Ctx | None = None
 _FORK_REGEX: list[tuple[str, re.Pattern[str], re.Pattern[str] | None]] = []
 
 
-def _available_cpus() -> int:
-    if hasattr(os, "process_cpu_count"):
-        return os.process_cpu_count() or 1
-    if hasattr(os, "sched_getaffinity"):
-        try:
-            return len(os.sched_getaffinity(0)) or 1
-        except OSError:
-            pass
-    return os.cpu_count() or 1
-
-
 def _can_fork_parallel(py_count: int) -> bool:
     # Restrict fork to Linux: Windows lacks fork, and macOS frameworks can crash after fork().
-    if py_count < _FORK_MIN_PY or not sys.platform.startswith("linux") or _available_cpus() <= 1:
+    if py_count < _FORK_MIN_PY or not sys.platform.startswith("linux") or available_cpus() <= 1:
         return False
     # Never fork from a multi-threaded process (e.g. inside pytest or a threaded caller).
     if threading.active_count() > 1:
@@ -304,18 +299,6 @@ class Measurer:
     def measure(self, tree: str | None, paths: list[str]) -> dict[str, FileMeasure]:
         return self._measure(tree, paths, rule_applies)
 
-    def measure_base(
-        self,
-        tree: str | None,
-        paths: list[str],
-        *,
-        active_rules: set[str] | frozenset[str] | None = None,
-    ) -> dict[str, FileMeasure]:
-        """The base side of a comparison: hits are counted outside a rule's ``include`` scope too
-        (``rule_applies_after_a_move``). When ``active_rules`` is given, rules that apply to no
-        head file are skipped because they can never match a head finding."""
-        return self._measure(tree, paths, _base_applies(active_rules))
-
     def measure_pair(
         self,
         base: str | None,
@@ -381,11 +364,13 @@ class Measurer:
             if side.ts:
                 ext_jobs.append(("ts", idx, side.root, side.ts))
 
+        ts_sides = sum(1 for side in sides if side.ts)
+
         def _exec_ext(job: tuple[str, int, Path, list[str]]) -> tuple[str, int, dict]:
             kind, side_idx, root, paths = job
             if kind == "ruff":
                 return kind, side_idx, run_ruff(self.ruff, root, paths)
-            return kind, side_idx, measure_ts(self.repo, root, paths, ts_dir=resolved_ts)
+            return kind, side_idx, measure_ts(self.repo, root, paths, ts_dir=resolved_ts, ts_sides=ts_sides)
 
         ruff_outs: dict[int, dict[str, RuffFile]] = {}
         ts_outs: dict[int, dict[str, dict]] = {}
@@ -421,17 +406,39 @@ class Measurer:
     ) -> list[_PyResult]:
         global _FORK_TASKS, _FORK_CTX, _FORK_REGEX
         _FORK_TASKS, _FORK_CTX, _FORK_REGEX = py_tasks, self.ctx, self.regex_rules
-        workers = min(_available_cpus(), _MAX_PY_WORKERS, max(2, len(py_tasks) // 4))
+        workers = min(available_cpus(), _MAX_PY_WORKERS, max(2, len(py_tasks) // 4))
         chunksize = max(1, len(py_tasks) // (workers * 6))
         ctx = multiprocessing.get_context("fork")
         try:
-            with ctx.Pool(processes=workers, initializer=_fork_worker_init) as pool:
-                async_res = pool.map_async(_fork_py_worker, range(len(py_tasks)), chunksize=chunksize)
-                if ext_jobs:
-                    with ThreadPoolExecutor(max_workers=len(ext_jobs)) as ext_pool:
-                        for kind, side_idx, data in ext_pool.map(exec_ext, ext_jobs):
-                            (ruff_outs if kind == "ruff" else ts_outs)[side_idx] = data
-                return async_res.get(timeout=_FORK_TIMEOUT_S)
+            # ProcessPoolExecutor spawns all workers on submit and never respawns a dead worker,
+            # avoiding the multiprocessing.Pool deadlock where a respawned worker inherits open
+            # ruff/node pipe fds. BrokenProcessPool subclasses RuntimeError (exit 2 in cli.py).
+            with ProcessPoolExecutor(
+                max_workers=workers, mp_context=ctx, initializer=_fork_worker_init
+            ) as pool:
+                try:
+                    result_iter = pool.map(
+                        _fork_py_worker, range(len(py_tasks)), timeout=_FORK_TIMEOUT_S, chunksize=chunksize
+                    )
+                    if ext_jobs:
+                        with ThreadPoolExecutor(max_workers=len(ext_jobs)) as ext_pool:
+                            for kind, side_idx, data in ext_pool.map(exec_ext, ext_jobs):
+                                (ruff_outs if kind == "ruff" else ts_outs)[side_idx] = data
+                    return list(result_iter)
+                except BaseException as exc:
+                    # __exit__ calls shutdown(wait=True); terminate workers so a timeout, tool
+                    # failure, or Ctrl-C returns immediately instead of waiting on wedged workers.
+                    terminate_workers = getattr(pool, "terminate_workers", None)
+                    if callable(terminate_workers):
+                        terminate_workers()
+                    else:
+                        for proc in list((getattr(pool, "_processes", None) or {}).values()):
+                            proc.terminate()
+                    if isinstance(exc, TimeoutError):
+                        raise RuntimeError(
+                            f"Python worker pool timed out after {_FORK_TIMEOUT_S:.0f}s"
+                        ) from exc
+                    raise
         finally:
             _FORK_TASKS, _FORK_CTX, _FORK_REGEX = [], None, []
 

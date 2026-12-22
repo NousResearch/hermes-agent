@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import subprocess
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from hermes_agent.compat.paths import PathMoves, moves_from_source
 
@@ -259,13 +259,37 @@ def tracked_files(repo: Path, tree: str | None) -> list[str]:
 
 def first_party_names(repo: Path, tree: str | None) -> frozenset[str]:
     """Top-level import names a tree ships: ``NAME/__init__.py`` or ``NAME.py`` at its root."""
-    names = set()
-    for path in tracked_files(repo, tree):
-        parts = PurePosixPath(path).parts
-        if len(parts) == 1 and path.endswith(".py"):
-            names.add(path[:-3])
-        elif len(parts) == 2 and parts[1] == "__init__.py":
-            names.add(parts[0])
+    names: set[str] = set()
+    if tree is None:
+        out = git(repo, "ls-files", "-z", "--", ":(top,glob)*.py", ":(top,glob)*/__init__.py")
+        for path in out.split("\0"):
+            if not path:
+                continue
+            slash = path.find("/")
+            names.add(path[:-3] if slash == -1 else path[:slash])
+        return frozenset(names)
+    root_out = git(repo, "ls-tree", "-z", tree)
+    cand_inits: list[str] = []
+    for rec in root_out.split("\0"):
+        if not rec:
+            continue
+        meta, _, name = rec.partition("\t")
+        parts = meta.split(" ")
+        if len(parts) < 2:
+            continue
+        if parts[1] == "tree":
+            cand_inits.append(f"{name}/__init__.py")
+        elif name.endswith(".py"):
+            names.add(name[:-3])
+    if cand_inits:
+        sub_out = git(repo, "ls-tree", "-z", tree, "--", *cand_inits)
+        for rec in sub_out.split("\0"):
+            if not rec:
+                continue
+            meta, _, path = rec.partition("\t")
+            parts = meta.split(" ")
+            if len(parts) >= 2 and parts[1] != "tree":
+                names.add(path.split("/", 1)[0])
     return frozenset(names)
 
 

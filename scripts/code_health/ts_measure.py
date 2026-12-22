@@ -9,11 +9,12 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from scripts.code_health.config import available_cpus
 from scripts.code_health.gitio import git
 
 _SCRIPT = Path(__file__).with_name("ts_units.mjs")
-_SHARD_MIN_FILES = 48
-_SHARD_TARGET_FILES = 24
+_SHARD_MIN_BYTES = 1_500_000
+_SHARD_TARGET_BYTES = 2_000_000
 _MAX_TS_WORKERS = 8
 
 
@@ -78,36 +79,31 @@ def resolve_typescript(repo: Path) -> Path:
     return cand
 
 
-def _available_cpus() -> int:
-    if hasattr(os, "process_cpu_count"):
-        return os.process_cpu_count() or 1
-    return os.cpu_count() or 1
-
-
 def _run_ts_batch(node: str, ts_dir: Path, root: Path, paths: list[str]) -> dict[str, dict]:
+    env = None
+    if "NODE_COMPILE_CACHE" not in os.environ:
+        try:
+            cache_dir = _cache_root() / "node-compile-cache"
+        except RuntimeError:
+            cache_dir = None
+        if cache_dir is not None:
+            env = {**os.environ, "NODE_COMPILE_CACHE": str(cache_dir)}
     proc = subprocess.run(
         [node, str(_SCRIPT), str(ts_dir), str(root)],
         input=json.dumps(paths), capture_output=True, text=True, encoding="utf-8",
-        timeout=600, check=False,
+        timeout=600, check=False, env=env,
     )
     if proc.returncode != 0:
         raise RuntimeError(f"ts_units.mjs failed: {proc.stderr.strip()[:2000]}")
     return json.loads(proc.stdout)
 
 
-def _size_balanced_shards(root: Path, paths: list[str], workers: int) -> list[list[str]]:
+def _size_balanced_shards(sized: list[tuple[int, str]], workers: int) -> list[list[str]]:
     """Assign largest files first to the lightest bucket so one huge file never stalls a shard."""
-    sized: list[tuple[int, str]] = []
-    for path in paths:
-        try:
-            size = (root / path).stat().st_size
-        except OSError:
-            size = 0
-        sized.append((size, path))
-    sized.sort(key=lambda item: (-item[0], item[1]))
+    ordered = sorted(sized, key=lambda item: (-item[0], item[1]))
     buckets: list[list[str]] = [[] for _ in range(workers)]
     loads = [0] * workers
-    for size, path in sized:
+    for size, path in ordered:
         idx = min(range(workers), key=loads.__getitem__)
         buckets[idx].append(path)
         loads[idx] += size
@@ -120,6 +116,7 @@ def measure_ts(
     paths: list[str],
     *,
     ts_dir: Path | None = None,
+    ts_sides: int = 1,
 ) -> dict[str, dict]:
     if not paths:
         return {}
@@ -127,11 +124,27 @@ def measure_ts(
     if not node:
         raise RuntimeError("code health needs node to measure TypeScript files")
     resolved_ts = ts_dir or resolve_typescript(repo)
-    cpus = _available_cpus()
-    if len(paths) < _SHARD_MIN_FILES or cpus <= 1:
+    cpus = available_cpus()
+    # Budget Node workers across all concurrent TS sides so small runners (e.g. 4 vCPU) run 1
+    # process per side instead of spawning 8 Node+TypeScript startups at once.
+    sides = max(1, ts_sides)
+    total_budget = max(sides, min(_MAX_TS_WORKERS, cpus // 2))
+    per_side_cap = max(1, total_budget // sides)
+    if len(paths) < 2 or per_side_cap <= 1:
         return _run_ts_batch(node, resolved_ts, root, paths)
-    workers = min(cpus, _MAX_TS_WORKERS, max(2, len(paths) // _SHARD_TARGET_FILES))
-    shards = _size_balanced_shards(root, paths, workers)
+    sized: list[tuple[int, str]] = []
+    total_bytes = 0
+    for path in paths:
+        try:
+            size = (root / path).stat().st_size
+        except OSError:
+            size = 0
+        sized.append((size, path))
+        total_bytes += size
+    if total_bytes < _SHARD_MIN_BYTES:
+        return _run_ts_batch(node, resolved_ts, root, paths)
+    workers = min(per_side_cap, len(paths), max(2, (total_bytes + _SHARD_TARGET_BYTES - 1) // _SHARD_TARGET_BYTES))
+    shards = _size_balanced_shards(sized, workers)
     if len(shards) <= 1:
         return _run_ts_batch(node, resolved_ts, root, paths)
     out: dict[str, dict] = {}

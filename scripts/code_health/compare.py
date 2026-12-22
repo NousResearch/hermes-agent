@@ -36,6 +36,7 @@ move: the origin line survives, so nothing departed.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import replace
@@ -362,6 +363,61 @@ def _spelled_as_base(fm: FileMeasure, renamed: Callable[[str], str]) -> FileMeas
     return replace(fm, hits=hits, hit_lines=hit_lines)
 
 
+_KGRAM = 6
+
+
+def _kgram_ids(lines: list[str], ids: dict[tuple[str, ...], int]) -> list[int]:
+    if len(lines) < _KGRAM:
+        return []
+    return [ids.setdefault(gram, len(ids)) for gram in zip(*(lines[i:] for i in range(_KGRAM)))]
+
+
+def _matching_blocks_for_hits(
+    old: list[str],
+    new: list[str],
+    old_hits: list[int] | None = None,
+    new_hits: list[int] | None = None,
+) -> list[tuple[int, int, int]]:
+    """Exact ``SequenceMatcher(None, old, new, autojunk=False)`` matching blocks (unmerged) for
+    all sub-ranges containing a hit line, accelerated with 6-line k-grams.
+
+    A match of length L >= K on lines is 1-to-1 with a match of length L - K + 1 on K-grams with
+    identical earliest-(i, j) tie-breaking; ranges with no K-gram match fall back to single lines.
+    """
+    ids: dict[tuple[str, ...], int] = {}
+    g_old = _kgram_ids(old, ids)
+    g_new = _kgram_ids(new, ids)
+    g_matcher = SequenceMatcher(None, g_old, g_new, autojunk=False) if g_old and g_new else None
+    line_matcher: SequenceMatcher[str] | None = None
+    stack = [(0, len(old), 0, len(new))]
+    blocks: list[tuple[int, int, int]] = []
+    while stack:
+        al, ah, bl, bh = stack.pop()
+        if al >= ah or bl >= bh:
+            continue
+        if (
+            old_hits is not None
+            and new_hits is not None
+            and bisect_left(old_hits, al) == bisect_left(old_hits, ah)
+            and bisect_left(new_hits, bl) == bisect_left(new_hits, bh)
+        ):
+            continue
+        size = 0
+        if g_matcher is not None and ah - al >= _KGRAM and bh - bl >= _KGRAM:
+            i, j, size = g_matcher.find_longest_match(al, ah - _KGRAM + 1, bl, bh - _KGRAM + 1)
+            if size:
+                size += _KGRAM - 1
+        if not size:
+            if line_matcher is None:
+                line_matcher = SequenceMatcher(None, old, new, autojunk=False)
+            i, j, size = line_matcher.find_longest_match(al, ah, bl, bh)
+        if size:
+            blocks.append((i, j, size))
+            stack.append((al, i, bl, j))
+            stack.append((i + size, ah, j + size, bh))
+    return blocks
+
+
 def _line_survival(hf: FileMeasure | None, bf: FileMeasure | None,
                    renamed: Callable[[str], str]) -> tuple[set[int], set[int]]:
     """(head lines, base lines) that are the same unchanged lines (code only: comments and
@@ -369,12 +425,23 @@ def _line_survival(hf: FileMeasure | None, bf: FileMeasure | None,
     # Line matching only places hits; without any on either side it is pure cost.
     if hf is None or bf is None or not (hf.hit_lines or bf.hit_lines):
         return set(), set()
-    old = [renamed(bf.code_line(n)) for n in range(1, len(bf.lines) + 1)]
-    new = [renamed(hf.code_line(n)) for n in range(1, len(hf.lines) + 1)]
+    memo: dict[str, str] = {}
+
+    def norm(code: str) -> str:
+        res = memo.get(code)
+        if res is None:
+            res = renamed(code)
+            memo[code] = res
+        return res
+
+    old = [norm(bf.code_line(n)) for n in range(1, len(bf.lines) + 1)]
+    new = [norm(hf.code_line(n)) for n in range(1, len(hf.lines) + 1)]
+    old_hits = sorted({ln - 1 for lines in bf.hit_lines.values() for ln in lines})
+    new_hits = sorted({ln - 1 for lines in hf.hit_lines.values() for ln in lines})
     # autojunk off: `except Exception:` and `pass` are frequent lines, never noise here.
-    blocks = SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks()
-    kept = {b.b + i + 1 for b in blocks for i in range(b.size)}
-    survived = {b.a + i + 1 for b in blocks for i in range(b.size)}
+    blocks = _matching_blocks_for_hits(old, new, old_hits, new_hits)
+    kept = {j + k + 1 for _, j, size in blocks for k in range(size)}
+    survived = {i + k + 1 for i, _, size in blocks for k in range(size)}
     return kept, survived
 
 

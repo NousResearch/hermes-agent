@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
@@ -177,9 +177,11 @@ def only_refused(dropped: list[dict]) -> bool:
 
 
 async def report_refused_attachments(adapter: Any, chat_id: str, dropped: list[dict], metadata: Any = None,
-                                     scope: Optional[AbstractContextManager[Any]] = None) -> None:
+                                     scope: Optional[AbstractContextManager[Any]] = None,
+                                     record_delivery: Optional[Callable[[Any], None]] = None) -> None:
     """Tell the chat which *dropped* files the sandbox rule refused and which setting allows their folder.
-    *scope* is the profile whose language and warning setting apply; the send stays outside it."""
+    *scope* is the profile whose language and warning setting apply; the send stays outside it.
+    *record_delivery* gets its result, for a reply that has nothing else to send."""
     refused = dict.fromkeys(os.path.basename(d["path"]) for d in dropped if d["reason"] == OUTSIDE_SANDBOX)
     if not refused:
         return
@@ -188,7 +190,9 @@ async def report_refused_attachments(adapter: Any, chat_id: str, dropped: list[d
             notice = adapter.warning_text(t("gateway.notify.attachment_outside_sandbox", file_names=", ".join(refused)),
                                           chat_id=chat_id, metadata=metadata)
         if notice:
-            await adapter.send(chat_id, notice, metadata=metadata)
+            result = await adapter.send(chat_id, notice, metadata=metadata)
+            if record_delivery is not None:
+                record_delivery(result)
     except Exception:  # health: allow BLE001 -- any transport error; the reply itself was delivered
         logger.warning("Could not report %d refused attachment(s)", len(refused), exc_info=True)
 

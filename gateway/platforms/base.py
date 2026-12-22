@@ -4139,7 +4139,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             event, media_files, local_files,
             force_document_attachments=extracted.force_document_attachments,
             human_delay=human_delay, metadata=metadata, record_delivery=record_delivery)
-        await media_policy.report_refused_attachments(live, event.source.chat_id, extracted.dropped, metadata, self._media_delivery_scope(event.source))
+        only_warning = media_policy.only_refused(extracted.dropped) and not (anything_sent or images or local_files or media_files or extracted.staging_failed)
+        await media_policy.report_refused_attachments(live, event.source.chat_id, extracted.dropped, metadata, self._media_delivery_scope(event.source), record_delivery if only_warning else None)
         if extracted.staging_failed:
             await live._notify_media_delivery_failure(event.source.chat_id, "", metadata=metadata)
         elif not (anything_sent or images or local_files or media_files or media_policy.only_refused(extracted.dropped)) and extracted.pre_extract.strip():

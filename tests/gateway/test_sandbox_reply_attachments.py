@@ -15,7 +15,7 @@ from gateway.config import Platform, PlatformConfig
 from gateway.kanban_watchers import GatewayKanbanWatchersMixin
 from gateway.platforms import base
 from gateway.platforms.base import BasePlatformAdapter, SendResult
-from gateway.platforms.event import MessageEvent
+from gateway.platforms.event import MessageEvent, ProcessingOutcome
 from gateway.outbound import send as outbound_send
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
@@ -587,6 +587,52 @@ async def test_reply_of_only_a_refused_file_sends_only_the_warning(host, monkeyp
     assert "response_delivery" not in caplog.text
     # Any other dropped path is still shown as text.
     assert (await _reply(f"{host.home}/.ssh/key.txt")).sent == [f"{host.home}/.ssh/key.txt"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer, text, delivered", [
+    ("sent", "", True), ("failed", "", False), ("muted", "", False),
+    ("sent", "The numbers are in the report. ", False),  # the warning does not stand in for lost text
+])
+async def test_a_delivered_warning_counts_as_the_reply_only_when_nothing_else_was_due(host, monkeypatch, answer, text, delivered):
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    outcomes = []
+
+    class Adapter(_Adapter):
+        async def send(self, chat_id, content, reply_to=None, metadata=None):
+            await super().send(chat_id, content)
+            return SendResult(success=answer == "sent" and SETTING in content, error="refused")
+
+        async def on_processing_complete(self, event, outcome):
+            outcomes.append(outcome)
+
+    if answer == "muted":
+        monkeypatch.setattr(Adapter, "warning_text", lambda *_a, **_kw: None)
+    reply = f"{text}MEDIA:{host.document}"
+    adapter = Adapter()
+    assert await deliver_response(adapter, _event(), _SESSION_KEY, reply) is delivered
+    assert any(SETTING in sent for sent in adapter.sent) is (answer != "muted")
+
+    async def handler(_event):
+        return reply
+
+    adapter = Adapter()
+    adapter.set_message_handler(handler)
+    await adapter._process_message_background(_event(), _SESSION_KEY)
+    assert outcomes == [ProcessingOutcome.SUCCESS if delivered else ProcessingOutcome.FAILURE]
+
+
+@pytest.mark.asyncio
+async def test_a_warning_does_not_stand_in_for_a_file_that_could_not_be_read(host, monkeypatch):
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+
+    async def stage(_media, _local, _cleanup):
+        return [], []
+
+    monkeypatch.setattr("gateway.platforms.docker_media_paths.stage_docker_media", stage)
+    adapter = _Adapter()
+    assert await deliver_response(adapter, _event(), _SESSION_KEY, f"MEDIA:{host.cached} MEDIA:{host.document}") is False
+    assert any(SETTING in sent for sent in adapter.sent)
 
 
 @pytest.mark.asyncio

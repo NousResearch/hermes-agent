@@ -98,10 +98,16 @@ Install the directory using the [plugin installation guide](./index.md). Ask Her
   - `@plugin.rpc("voice.name")` serves an RPC method as `plugin.reply-note.voice.name`.
 
 For model calls, Hermes repairs string-encoded integers and arrays when the schema
-requires those types. Strict field validation still runs. An optional argument editor
-skips a call whose arguments cannot fit the JSON event format. A decision hook
-still refuses an unrepresentable call. An editor that returns no change leaves the
-normal tool refusal and status intact.
+requires those types. Strict field validation still runs. An editor that returns no
+change leaves the normal tool refusal and status intact. An event must be finite JSON
+data with at most 64 levels of nesting and 1,000,000 values. If Hermes cannot build one,
+an argument editor, a decision hook or `middleware.tool_request` refuses the tool call,
+`tool.transform_result` withholds the result, `turn.before_start` blocks the turn and
+`middleware.llm_request` stops the request. Gateway and observing hooks are skipped with
+one warning. For synchronous hook dispatch that runs under a timeout, the same applies
+when Hermes cannot deliver the event in time, and `plugins.hook_callback_timeout` counts
+from the moment the plugin has its event. A middleware replacement that is not valid event
+data also refuses the tool call or request.
 
 `@plugin.tool(summary="Search the web")` sets the short registry label. Keep the full
 model-facing instructions in the function docstring. Without a summary the registry

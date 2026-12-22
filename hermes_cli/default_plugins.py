@@ -577,7 +577,13 @@ def _state(root: Path, name: str) -> Path:
 def _identity() -> str:
     from hermes_cli.boot_bootstrap import current_install_identity
     from pm.paths import install_root
-    return current_install_identity(install_root()) or ""
+    revision = current_install_identity(install_root()) or ""
+    # Packagers can change the set of bundled providers without changing the core commit.
+    # A settled default set belongs to that bundle, even when the catalog is unchanged.
+    bundle = os.environ.get("HERMES_BUNDLED_PLUGINS")
+    if not bundle:
+        return revision
+    return f"{revision}:{hashlib.sha256(os.fsencode(os.path.realpath(bundle))).hexdigest()}"
 
 
 def _defaults_hash(entries: list) -> str:

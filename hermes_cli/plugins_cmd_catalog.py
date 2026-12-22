@@ -161,13 +161,34 @@ def _adopt_legacy_sidecar(plugin_dir: Path, record: dict) -> Optional[dict]:
 _HANDOFF_REPOS = {"github.com/nousresearch/hermes-plugin-holographic": "holographic"}
 
 
+_same_source_memo: list = [None, {}]
+
+
+def _same_source_index() -> dict:
+    """``{(repo, subdir): entry}`` over the live catalog, rebuilt only when the cached catalog document
+    changes: a listing asks once per pinned URL install, and parsing the catalog each time is ~0.15 s."""
+    from hermes_cli import plugin_catalog as catalog
+    key = None
+    if catalog._update_catalog.get() is None:  # an explicit check's one-shot refresh is never memoized
+        path = catalog._live_cache_path()
+        try:
+            stat = path.stat()
+            key = (str(path), stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            key = (str(path), None)
+    if key is not None and _same_source_memo[0] == key:
+        return _same_source_memo[1]
+    index = {(_normalize_repo(e.repo), e.subdir.strip("/")): e for e in reversed(load_catalog_live())}
+    if key is not None:
+        _same_source_memo[:] = [key, index]
+    return index
+
+
 def same_source_catalog(source: str) -> Optional[dict]:
     """The catalog block for the entry whose repo + subdirectory ARE this installer-recorded ``url#subdir``
     source, else ``None``: ``install <repo>#<subdir> --ref X`` clones what ``install <name>`` clones."""
     repo, _, subdir = source.partition("#")
-    repo, subdir = _normalize_repo(repo), subdir.strip("/")
-    entry = next((e for e in load_catalog_live()
-                  if _normalize_repo(e.repo) == repo and e.subdir.strip("/") == subdir), None)
+    entry = _same_source_index().get((_normalize_repo(repo), subdir.strip("/")))
     return {"name": entry.name, "repo": entry.repo, "tier": entry.tier, "pin": entry.sha} if entry else None
 
 

@@ -345,7 +345,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
   /** One desktop.log line per socket this renderer closes itself: the server only logs a bare 1005.
    *  A browser-hosted Desktop (Webapp) keeps no desktop.log. */
   protected override onClientClose(reason: string): void {
-    if (isBrowserHostedDesktop()) {
+    // Logging never breaks a close: no renderer bridge (a non-window host) means no line.
+    const logLine = typeof window === 'undefined' ? undefined : window.hermesDesktop?.logLine
+
+    if (!logLine || isBrowserHostedDesktop()) {
       return
     }
 
@@ -353,9 +356,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const saved = target?.connectionId && target.connectionId !== 'local'
     const role = this.role === 'secondary' && saved ? 'saved-connection' : this.role
     const sessions = this.closingSessions ?? [...this.attached]
-    const line = gatewayCloseLine({ connectionId: target?.connectionId, profile: target?.profile, reason, role, sessions })
 
-    window.hermesDesktop?.logLine?.(line)
+    try {
+      logLine(gatewayCloseLine({ connectionId: target?.connectionId, profile: target?.profile, reason, role, sessions }))
+    } catch {
+      // A diagnostic line must not turn a close into a throw.
+    }
   }
 
   // An epoch's owner qualifies the shared client's retained replay cursor, not this socket's

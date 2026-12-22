@@ -2948,6 +2948,7 @@
     "preview.missingTitle",
     "preview.noInlineBody",
     "preview.noInlineTitle",
+    "preview.notUtf8",
     "preview.openInBrowser",
     "preview.openInExternal",
     "preview.openPreview",

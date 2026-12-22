@@ -160,12 +160,13 @@ def compress_now(
                               lock_holder=lock_signal if isinstance(lock_signal, str) else None)
     # Stamped copies mean the commit (in place or rotated) stored the tail and already returned head + tail.
     # A no-op or a rolled-back commit leaves them unstamped, and the tail is then only in the caller's dicts.
-    if tail and not all(row.get(_DB_PERSISTED_MARKER) is True for row in tail_rows):
-        compressed = rejoin_compressed_head_and_tail(compressed, tail)
-    elif tail_rows.adopted_parent is not None and agent.session_id == tail_rows.adopted_parent:
+    if tail_rows.adopted_parent is not None and agent.session_id == tail_rows.adopted_parent:
         # A rotation that adopted the grown parent re-cut the tail from its stored rows (late appends included) and
-        # then published nothing: those rows, not the caller's, follow the head it handed back.
+        # then published nothing: those rows, not the caller's, follow the head it handed back. Checked first: a
+        # resume merge in that tail is projected, not stored, so it carries no stamp either way.
         compressed = rejoin_compressed_head_and_tail(compressed, tail_rows)
+    elif tail and not all(row.get(_DB_PERSISTED_MARKER) is True for row in tail_rows):
+        compressed = rejoin_compressed_head_and_tail(compressed, tail)
     after_tokens = estimate_request_tokens(agent, compressed)
     # A gateway-backed agent compresses on its owner, whose compressor holds the abort/refusal/reason
     # flags: the owner's report is the result. Type-pinned (dict) for the MagicMock reason above.

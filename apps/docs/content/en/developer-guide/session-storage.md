@@ -404,6 +404,7 @@ The `schema_version` table stores a single integer. Simple column additions are 
 | 33 | Re-tag delegate subagent rows (`source='subagent'` with a parent) whose `model_config` lost the `$._delegate_from` marker, so a parent's resume no longer follows the child as a continuation |
 | 34 | Mark sessions created as subagents and later handed off with `/handoff` as adopted by the chat (`$._chat_adopted`), so the route guard keeps them instead of evicting them as captures |
 | 35 | Restore the `$._delegate_from` marker on child sessions where a continue stamped another owner's session over it, so the child no longer reads as its parent's own continuation |
+| 36 | Kanban worker sessions leave the compact trigram index; the migration replaces the view and triggers and removes historical Kanban trigram postings. The standard word index and transcripts are unchanged; Kanban-only trigram substring matches are no longer indexed. |
 
 Versions not listed above were declarative column additions handled by `_reconcile_columns()` (version bump only, no data migration).
 

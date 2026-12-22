@@ -442,7 +442,7 @@ from gateway.platforms.base_exec_approval import (
 from gateway.platforms.base_streaming_tts import (
     AudioFormat, StreamingTTSHandle, streaming_tts_should_skip_whole_file, streaming_tts_turn_key)
 from agent.secret_scope import is_multiplex_active
-from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, shared_sender_suffix, text_batch_slot
+from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, abandon_processing, shared_sender_suffix, text_batch_slot
 from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
@@ -4336,7 +4336,6 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             await self._run_processing_hook(
                 "on_processing_complete", event,
                 ProcessingOutcome.SUCCESS if processing_ok else ProcessingOutcome.FAILURE)
-            # Flush before handoff; clear the guard before awaiting stop-typing.
             await self._flush_text_debounce_now(session_key)
             if session_key in self._pending_messages:
                 pending_event = self._pending_messages[session_key]
@@ -4355,6 +4354,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             await self._run_processing_hook("on_processing_complete", event, outcome)
             raise
         except GeneratorExit:  # GC may hold registry locks; a failure notice can re-enter plugin loading.
+            abandon_processing(self, event)
             raise
         except BaseException as e:
             await self._run_processing_hook("on_processing_complete", event, ProcessingOutcome.FAILURE)

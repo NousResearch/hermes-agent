@@ -9,15 +9,12 @@ import {
   useTerminalTitle
 } from '@hermes/ink'
 import { sharedControlParams } from '@hermes/shared/gateway-canonical'
-import type { SessionControlSnapshot } from '@hermes/shared/gateway-events'
 import type {
   AnyGatewayEvent,
   ClarifyLockResponse,
   ConfigSetResponse,
-  SessionActiveListResponse,
   SessionCloseResponse,
   SharedControlRespondResponse,
-  SubagentListResponse,
   TerminalResizeResponse
 } from '@hermes/shared/gateway-types'
 import { JSON_RPC_METHOD_NOT_FOUND, type ServerRequest } from '@hermes/shared/json-rpc-channel'
@@ -48,8 +45,6 @@ import { estimatedMsgHeight, messageHeightKey } from '../lib/virtualHeights.js'
 import { onUserWidgets } from '../sdk/userWidgets.js'
 import type { Msg, PanelSection } from '../types.js'
 
-import { applyAgentSnapshot } from './agentRoster.js'
-import { noteLiveSessions } from './backgroundSessionNotices.js'
 import { clarifySettledRows } from './clarifyTranscript.js'
 import { createGatewayEventHandler } from './createGatewayEventHandler.js'
 import { createServerRequestHandler } from './createServerRequestHandler.js'
@@ -57,11 +52,9 @@ import { createSlashHandler } from './createSlashHandler.js'
 import { planGatewayRecovery } from './gatewayRecovery.js'
 import { getInputSelection } from './inputSelectionStore.js'
 import { type GatewayRpc, type SlashHandler, type StateSetter, type TranscriptRow, type UiState } from './interfaces.js'
-import { applyLiveSessionRoster, requestLiveSessions } from './liveSessions.js'
-import { applyControlSnapshot } from './loopStatus.js'
+import { useLiveWork } from './liveWork.js'
 import { $overlayState, capturePromptResponseGuard, hasSensitivePrompt, patchOverlayState } from './overlayStore.js'
 import { $goodVibesTick } from './petFlashStore.js'
-import { applyProcessSnapshot, type ProcessEntry } from './processRoster.js'
 import { scrollWithSelectionBy } from './scroll.js'
 import { respondToServerRequest } from './serverRequestStore.js'
 import { mutateCanonicalSession } from './slash/canonicalSessionControls.js'
@@ -707,75 +700,7 @@ export function useMainApp(gw: GatewayClient) {
 
   useConfigSync({ gw, setBellOnComplete, setBellOnPrompt, setVoiceEnabled, setVoiceRecordKey, sid: ui.sid })
   useBatteryPoll(gw)
-
-  useEffect(() => {
-    if (!ui.sid) {
-      patchUiState({ liveSessionCount: 0, sessionTitle: '' })
-
-      return
-    }
-
-    // Offline (sid kept across a socket close): each poll would re-dial through
-    // ensureAttachedWebSocket and collapse GatewayClient's backoff (B2-20).
-    if (ui.gatewayConnected === false) { return }
-
-    let stopped = false
-    applyAgentSnapshot(ui.sid)
-    applyProcessSnapshot(ui.sid)
-    applyControlSnapshot(ui.sid)
-    // Goal/loop state changes only on their slash commands, a judged turn or a loop wakeup, all of which push
-    // `session.control.update`; read it once per session instead of polling state.db.
-    gw.request<{ control: SessionControlSnapshot }>('session.control.read', { session_id: ui.sid })
-      .then(raw => {
-        const result = asRpcResult<{ control: SessionControlSnapshot }>(raw)
-
-        if (!stopped && result && getUiState().sid === ui.sid) {
-          applyControlSnapshot(ui.sid, result.control)
-        }
-      })
-      .catch(() => {})
-
-    const refresh = () => {
-      const sid = ui.sid
-      gw.request<SubagentListResponse>('subagent.list', { session_id: sid })
-        .then(raw => {
-          const result = asRpcResult<SubagentListResponse>(raw)
-
-          if (!stopped && result && getUiState().sid === sid) {
-            applyAgentSnapshot(sid, result)
-          }
-        })
-        .catch(() => {})
-      // Background processes share the dock with the subagents (Processes block).
-      gw.request<{ processes: ProcessEntry[] }>('process.list', { session_id: sid })
-        .then(raw => {
-          const result = asRpcResult<{ processes: ProcessEntry[] }>(raw)
-
-          if (!stopped && result && getUiState().sid === sid) {
-            applyProcessSnapshot(sid, result.processes ?? [])
-          }
-        })
-        .catch(() => {})
-      requestLiveSessions(gw, getUiState().sid)
-        .then(raw => {
-          const result = asRpcResult<SessionActiveListResponse>(raw)
-
-          if (!stopped && result?.sessions) {
-            noteLiveSessions(gw, result.sessions, sys, () => !stopped)
-            applyLiveSessionRoster(result.sessions)
-          }
-        })
-        .catch(() => {})
-    }
-
-    refresh()
-    const timer = setInterval(refresh, 1500)
-
-    return () => {
-      stopped = true
-      clearInterval(timer)
-    }
-  }, [gw, sys, ui.sid, ui.gatewayConnected])
+  useLiveWork(gw, sys, ui)
 
   // Tab title: `⚠` waiting on approval/sudo/secret/clarify, `⏳` busy, `✓` idle.
   // Format: `<marker> <session name> · <model> · <cwd>` — name/cwd omitted when absent.

@@ -347,6 +347,8 @@ export interface TranscriptRow {
 
 export interface UiState {
   gatewayConnected?: boolean
+  /** The attached gateway pushes `live_work.changed` (gateway.ready's `live_work_events`). */
+  liveWorkEvents?: boolean
   battery: boolean
   batteryStatus: BatteryInfo | null
   bgTasks: Set<string>

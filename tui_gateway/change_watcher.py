@@ -929,6 +929,28 @@ def _new_scope_moved_since_publish(scope, sig) -> bool:
         return False
 
 
+def _active_runner():
+    """The gateway owner in this process, or None in one that runs no owner."""
+    import sys
+    return getattr(sys.modules.get("gateway.run_api"), "_ACTIVE_RUNNER", None)
+
+
+def _live_work_sig():
+    runner = _active_runner()
+    if runner is None:
+        return None
+    from gateway.live_work_changes import live_work_sig
+    return live_work_sig(runner)
+
+
+def _live_work_changed_payload(before, after) -> dict | None:
+    runner = _active_runner()
+    if runner is None or before is None or after is None:
+        return None
+    from gateway.live_work_changes import live_work_payload
+    return live_work_payload(runner, before, after)
+
+
 # event → (check interval, signature fn, payload fn). Signatures are stat-cheap; the interval
 # keeps pricier probes (pet resolves the sheet off disk) off the 0.5s tick. cron/jobs.json
 # moves on edits AND scheduler ticks; gateway_state.json is where the messaging gateway
@@ -950,12 +972,15 @@ _CHANGE_WATCHES: dict[str, tuple[float, Any, Any] | tuple[float, Any, Any, Any]]
     "bot_relay.outbox.pending": (1.0, _bot_relay_outbox_sig, dict),
     # An open room view re-reads its log delta + status on this; its slow poll is only the backstop.
     # Its payload names what moved: an optional 4th slot, ``fn(previous broadcast signature, current one)``.
-    "groups.changed": (0.5, _groups_sig, dict, _groups_changed_payload)}
+    "groups.changed": (0.5, _groups_sig, dict, _groups_changed_payload),
+    # In-memory state (subagents, background processes, running turns) that no store write announces.
+    "live_work.changed": (0.5, _live_work_sig, dict, _live_work_changed_payload)}
 
 # state.db moves on every append of a streaming turn and gateway_state.json on
 # in-flight bookkeeping; the floor coalesces bursts to one broadcast per window,
 # trailing edge included (a floored change keeps its old signature, re-fires later).
-_CHANGE_BROADCAST_FLOOR_S = {"sessions.changed": 2.0, "platforms.changed": 5.0, "groups.changed": 1.0}
+_CHANGE_BROADCAST_FLOOR_S = {"sessions.changed": 2.0, "platforms.changed": 5.0, "groups.changed": 1.0,
+                             "live_work.changed": 1.5}
 
 # Duty-cycle guard + idle backoff for live monotonic polls (#163930, #165447). A slow signature
 # probe (e.g. walking many profile skill trees) must rest at least ``elapsed * factor`` (capped at
@@ -1064,8 +1089,7 @@ def _push_approval_mode_changes() -> None:
     """A served profile's ``approvals.mode`` moved (a settings save, ``hermes config set``, a hand edit:
     any writer): the gateway owner in this process re-publishes ``session.info`` to that profile's open
     chats. One config signature read per served profile; nothing in a process that runs no owner."""
-    import sys
-    runner = getattr(sys.modules.get("gateway.run_api"), "_ACTIVE_RUNNER", None)
+    runner = _active_runner()
     if runner is None:
         return
     from gateway.session_approval_mode import poll_approval_modes

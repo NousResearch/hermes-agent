@@ -1,0 +1,16 @@
+name: fuser
+title: Fuser
+repo: https://github.com/fuserstudio/fuser-mcp
+sha: 33ee674f33723dcec8bbead03c6241174a0a5f20
+version: "1.0.0"
+description: "Create AI images, video, audio and 3D by asking your agent. Fuser builds and runs everything on a canvas you can open and keep editing. Official plugin with browser sign-in, no keys needed. Disclosure — Prompts, uploads and tool calls go to Fuser and the AI models you run. Tools can edit your canvases and use your Fuser credits, and Hermes asks before tool calls. Fuser logs tool calls, including inputs and results, for product analytics. Hosted tools can change independently of the pin."
+maintainer: fuserstudio
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://docs.fuser.studio/docs/mcp/install
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

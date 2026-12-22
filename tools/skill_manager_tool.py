@@ -39,7 +39,8 @@ from tools.skill_manager_guards import (
     _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
     _validate_delete_target, _is_background_review, _refusal as _err)
 from tools.skill_manager_batch import (
-    _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error, _skill_manage_batch)
+    _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error,
+    _provider_changed, _provider_claim, _skill_manage_batch)
 from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
@@ -460,6 +461,7 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
         with skill_file_lock(provenance.lock_path()):
             provenance.refuse(skill_dir, target, name=name if action == 'create' else None)
             mkdir_under_hermes_home(target.parent)
+            claim = _provider_claim(skill_dir)
             atomic_write_text(target, content, preserve_mode=True, create_mode=0o644)
     except provenance.CatalogError as exc:
         return _err(str(exc))
@@ -468,6 +470,9 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
         return None
     try:
         with skill_file_lock(provenance.lock_path()):
+            # Edit permission on a new provider publication cannot authorize restoring old bytes.
+            if _provider_changed(claim, skill_dir):
+                return _err(f"{scan_error}\nSkipped restore: provider ownership changed during the scan.")
             provenance.refuse(skill_dir, target)
             if original is not None:
                 atomic_write_text(target, original, preserve_mode=True)

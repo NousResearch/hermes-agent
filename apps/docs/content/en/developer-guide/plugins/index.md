@@ -1555,7 +1555,7 @@ The old `shutil.copy2` pattern (copying a skill into `~/.hermes/skills/`) still 
 
 ### Serve a skill catalog (experimental)
 
-Requests with a provider identifier and requests to the review or confirm endpoints return HTTP 413 when the body exceeds 256 KiB, even if no provider is registered. Ordinary Hub identifiers keep the stock request handling and size limits.
+For valid JSON, requests with a provider identifier and requests to the review or confirm endpoints return HTTP 413 when the body exceeds 256 KiB, even if no provider is registered. Ordinary Hub identifiers keep the stock request handling and size limits.
 
 ### Read the skill catalog
 

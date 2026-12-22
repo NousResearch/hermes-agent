@@ -2,11 +2,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 
+import { _electron, type ElectronApplication, expect, type Page, test } from '@playwright/test'
 import { build } from 'esbuild'
 import { createServer, type ViteDevServer } from 'vite'
 
-import { resolveElectronBinary } from './electron-binary'
-import { _electron, type ElectronApplication, expect, type Page, test } from './test'
+import { resolveElectronBinary } from '../electron-binary'
 
 let app: ElectronApplication | undefined
 let server: ViteDevServer | undefined
@@ -139,17 +139,20 @@ async function parkApproval(id: string) {
 }
 
 async function approvalGeometry(id: string) {
-  return page.getByTestId(id).getByRole('button', { name: 'Run', exact: true }).evaluate(element => {
-    const rect = element.getBoundingClientRect()
-    const dock = element.closest('[data-chat-surface]')!.querySelector('[data-slot="composer-dock"]')!
+  return page
+    .getByTestId(id)
+    .getByRole('button', { name: 'Run', exact: true })
+    .evaluate(element => {
+      const rect = element.getBoundingClientRect()
+      const dock = element.closest('[data-chat-surface]')!.querySelector('[data-slot="composer-dock"]')!
 
-    return {
-      buttonBottom: rect.bottom,
-      stackBottom: element.closest('[data-approval-stack]')!.getBoundingClientRect().bottom,
-      dockTop: dock.getBoundingClientRect().top,
-      clickable: element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
-    }
-  })
+      return {
+        buttonBottom: rect.bottom,
+        stackBottom: element.closest('[data-approval-stack]')!.getBoundingClientRect().bottom,
+        dockTop: dock.getBoundingClientRect().top,
+        clickable: element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+      }
+    })
 }
 
 test('the native approval jump reveals tappable controls above each composer', async () => {
@@ -225,9 +228,9 @@ test('HUD, detached, absent and fully cleared browser composers do not reserve a
       if (current === 'browser') {
         document.documentElement.dataset.hermesDesktopHost = 'browser'
         // A touch layout that already ends above the whole dock (#150731).
-        document.querySelector<HTMLElement>('[data-chat-surface]')!.style.setProperty(
-          '--thread-viewport-height', 'calc(100% - var(--composer-measured-height) - 0.5rem)'
-        )
+        document
+          .querySelector<HTMLElement>('[data-chat-surface]')!
+          .style.setProperty('--thread-viewport-height', 'calc(100% - var(--composer-measured-height) - 0.5rem)')
       }
 
       if (current === 'hud') {

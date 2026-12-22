@@ -10,7 +10,12 @@ import { pageStorage } from '@/test/page-storage'
 import type { SessionInfo } from '@/types/hermes'
 
 import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts, migrateQueuedPrompts } from './composer-queue'
-import { readPendingSubmissions, reconcilePendingSubmissions, trackPendingSubmission } from './pending-submissions'
+import {
+  dropPendingSubmissions,
+  readPendingSubmissions,
+  reconcilePendingSubmissions,
+  trackPendingSubmission
+} from './pending-submissions'
 import { $sessions } from './session'
 
 beforeEach(() => {
@@ -348,4 +353,66 @@ it('projects the owner queue even when its receipt cannot be persisted', () => {
 
   const key = 'hermes.desktop.pendingSubmissions.v2:' + JSON.stringify(['quota-chat', 'served'])
   expect(JSON.parse(window.localStorage.getItem(key) ?? '{}').status).toBe('retired')
+})
+
+// Every finished send used to leave a record behind in every chat for good (5,900 on one install),
+// and each status update parsed all of them.
+it('finished sends expire after a day in every chat, while a send the owner still holds never does', () => {
+  const PREFIX = 'hermes.desktop.pendingSubmissions.v2:'
+  const LEGACY = 'hermes.desktop.pendingSubmissions.v1'
+  const HOUR = 60 * 60 * 1000
+  const put = (chat: string, entry: { id: string }) =>
+    window.localStorage.setItem(PREFIX + JSON.stringify([chat, entry.id]), JSON.stringify(entry))
+  const left = (chat: string) => Object.keys(readPendingSubmissions(chat)).sort()
+
+  vi.useFakeTimers({ now: Date.now() + 1000 * HOUR, toFake: ['Date'] })
+
+  try {
+    // Records an older build wrote carry no time.
+    put('quiet', { id: 'stub', text: '', status: 'retired' } as never)
+    put('quiet', { id: 'unlisted', text: 'secret' } as never)
+    put('quiet', { id: 'waiting', text: 'later', status: 'queued' } as never)
+    window.localStorage.setItem(LEGACY, JSON.stringify({ gone: { a: { id: 'a', text: 'x' } }, held: { b: { id: 'b', text: 'y', status: 'unknown' } } }))
+    reconcilePendingSubmissions('busy', [{ admission_id: 'done', status: 'started', user: 'hi' }])
+
+    // A send of unknown age may still be in flight: it gets a full day from now.
+    expect(left('quiet')).toEqual(['unlisted', 'waiting'])
+    expect(Object.keys(JSON.parse(window.localStorage.getItem(LEGACY) ?? '{}'))).toEqual(['held'])
+
+    reconcilePendingSubmissions('busy', [])
+    vi.setSystemTime(Date.now() + 23 * HOUR)
+    reconcilePendingSubmissions('other', [])
+    // Inside the day a late snapshot still cannot bring the finished send's card back.
+    reconcilePendingSubmissions('busy', [{ admission_id: 'done', status: 'queued', user: 'hi' }])
+    expect(getQueuedPrompts('busy')).toEqual([])
+
+    vi.setSystemTime(Date.now() + 2 * HOUR)
+    reconcilePendingSubmissions('other', [])
+    expect([left('busy'), left('quiet')]).toEqual([[], ['waiting']])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it("a status update reads only its own chat's records, and deleting a chat drops them", () => {
+  reconcilePendingSubmissions('warm-up', [])
+
+  for (const chat of ['mine', 'mine-too', 'elsewhere']) {
+    trackPendingSubmission(chat, { id: `send-${chat}`, text: `text of ${chat}`, status: 'queued' })
+  }
+
+  const read = vi.spyOn(pageStorage(), 'getItem')
+
+  try {
+    reconcilePendingSubmissions('mine', [])
+    const touched = read.mock.calls.map(([key]) => String(key)).filter(key => key.includes('pendingSubmissions.v2:'))
+    expect(new Set(touched)).toEqual(new Set(['hermes.desktop.pendingSubmissions.v2:["mine","send-mine"]']))
+  } finally {
+    read.mockRestore()
+  }
+
+  dropPendingSubmissions(['elsewhere', null, undefined])
+  expect(readPendingSubmissions('elsewhere')).toEqual({})
+  expect(readPendingSubmissions('mine-too')['send-mine-too']).toMatchObject({ status: 'queued' })
+  expect(JSON.stringify({ ...window.localStorage })).not.toContain('text of elsewhere')
 })

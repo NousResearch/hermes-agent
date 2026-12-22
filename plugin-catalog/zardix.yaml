@@ -1,0 +1,20 @@
+name: zardix
+title: Zardix
+repo: https://github.com/zardixhq/zardix-mcp
+sha: 819d2cc10ef6259fd293e0a9e9c3803a0c9a0ac6
+version: "1.1.0"
+description: "Prices of sealed Pokémon TCG products (booster boxes, Elite Trainer Boxes, bundles, cases) from eBay and TCGplayer sales and listings checked by Zardix, through its hosted MCP server (Streamable HTTP at https://zardix.com/mcp, no sign-in, no keys): look up a product or set, judge an asking price, read weekly price history, list products below market price, and see releases and the monthly market report. Sealed products only, in US dollars. Bundles two skills: check-sealed-price tests what a price rests on before it is quoted, and value-sealed-collection values an inventory list or file. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to zardix.com with product or set names, product ids or Zardix page addresses, filters and, for a price check, the price. Zardix never receives the conversation; it counts calls per IP address for its daily limit and keeps daily usage totals per tool and kind of client. All 8 tools are read-only, and the package sets no trust level, so Hermes runs them without asking first. The value-sealed-collection skill has the agent read an inventory file the user supplies and write the result to a new file next to it; it tells the agent to send only set and product names. Answers link to zardix.com pages, whose eBay and TCGplayer links are affiliate links. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Zardix
+tier: community
+category: tools
+docs_url: https://zardix.com/agents
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+known_issues:
+  - "The server allows 300 tool calls per IP address per UTC day."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

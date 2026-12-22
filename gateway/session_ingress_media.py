@@ -299,7 +299,7 @@ def reconcile_native_retry(store, *, principal_id, session_id, request_id, paylo
         payload = _committed_arrival_context(payload, retained)
         retained_event = retained['native_text_v1'].get('event', {})
         incoming_event = payload['native_text_v1'].get('event', {})
-        if (incoming_event.get('reply_to_context_explicit') is False
+        if ('reply_to_context_explicit' in incoming_event
                 and 'reply_to_context_explicit' not in retained_event):
             incoming_event = {key: value for key, value in incoming_event.items()
                               if key != 'reply_to_context_explicit'}

@@ -174,14 +174,15 @@ def _normalize_input_images(
 
 
 def _build_image_request(
-    *, prompt: str, size: str, quality: str, input_images: Optional[list[dict[str, str]]] = None
+    *, prompt: str, size: str, quality: str, input_images: Optional[list[dict[str, str]]] = None,
+    background: str = "opaque",
 ) -> tuple[str, dict[str, Any]]:
     """``(endpoint_path, json_body)`` — ``images/edits`` when sources are present, else
     ``images/generations``. Field set mirrors the official client's ``ImageGenerationRequest`` /
     ``ImageEditRequest``."""
     body: dict[str, Any] = {
         "prompt": prompt, "model": API_MODEL, "n": 1, "quality": quality, "size": size,
-        "background": "opaque",
+        "background": background,
     }
     if input_images:
         body["images"] = input_images
@@ -191,7 +192,7 @@ def _build_image_request(
 
 def _post_image_request(
     token: str, *, prompt: str, size: str, quality: str, input_images: Optional[list[dict[str, str]]] = None,
-    base_url: str,
+    base_url: str, background: str = "opaque",
 ) -> dict[str, Any]:
     """POST to the native Codex images endpoint; return the decoded JSON body plus
     ``imagegen_request_id`` (backend correlation id, for support tickets).
@@ -207,7 +208,8 @@ def _post_image_request(
         "Content-Type": "application/json",
         "x-codex-image-turn-id": str(uuid.uuid4()),
     })
-    path, body = _build_image_request(prompt=prompt, size=size, quality=quality, input_images=input_images)
+    path, body = _build_image_request(
+        prompt=prompt, size=size, quality=quality, input_images=input_images, background=background)
     timeout = httpx.Timeout(300.0, connect=30.0, read=300.0, write=60.0, pool=30.0)
     with httpx.Client(timeout=timeout, headers=headers) as http:
         response = http.post(f"{base_url}/{path}", json=body)
@@ -259,7 +261,10 @@ class OpenAICodexImageGenProvider(StaticImageGenProvider):
         }
 
     def capabilities(self) -> dict[str, Any]:
-        return {"modalities": ["text", "image"], "max_reference_images": _MAX_REFERENCE_IMAGES}
+        # ``background`` reaches the tool schema and generate() through the shared creative-control
+        # vocabulary in tools/image_generation_tool.py.
+        return {"modalities": ["text", "image"], "max_reference_images": _MAX_REFERENCE_IMAGES,
+                "creative_controls": ["background"]}
 
     def generate(
         self, prompt: str, aspect_ratio: str = DEFAULT_ASPECT_RATIO, *,
@@ -285,10 +290,11 @@ class OpenAICodexImageGenProvider(StaticImageGenProvider):
         except Exception as exc:
             return fail(f"Invalid image input for Codex image editing: {exc}", "invalid_image_input")
 
+        background = "transparent" if kwargs.get("background") == "transparent" else "opaque"
         try:
             payload = _post_image_request(
                 token, prompt=prompt, size=size, quality=meta["quality"], input_images=input_images or None,
-                base_url=base_url)
+                base_url=base_url, background=background)
         except Exception as exc:
             logger.debug("Codex image generation failed", exc_info=True)
             return fail(f"OpenAI image generation via Codex auth failed: {exc}", "api_error")
@@ -311,6 +317,7 @@ class OpenAICodexImageGenProvider(StaticImageGenProvider):
                 "requested_size": size, "pixel_size": pixel_size,
                 "reported_quality": payload.get("quality"), "reported_size": payload.get("size"),
                 "imagegen_request_id": payload.get("imagegen_request_id"),
+                "background": background, "reported_background": payload.get("background"),
             })
 
 

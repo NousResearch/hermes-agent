@@ -745,7 +745,7 @@ class SessionAuthority:
                 live.pending_retry_local_info = False
 
     def _schedule(self, ref):
-        cancel_turn_warmup(self)
+        cancel_turn_warmup(self.runner)
         from gateway.session_retirement import restore_retired
         restore_retired(self, ref.session_id)
         live = self.sessions[ref.session_id]
@@ -788,14 +788,14 @@ class SessionAuthority:
                 waiter.set_exception(AuthorityRefusal(reason))
 
     async def admit_automation(self, adapter, event, identity, replaces=None, fold=None, *, replay=None, coalesce=None):
-        cancel_turn_warmup(self)
+        cancel_turn_warmup(self.runner)
         from gateway.session_automation import admit_automation
         return await admit_automation(self, adapter, event, identity, replaces, fold, replay=replay, coalesce=coalesce)
 
     async def admit_native(self, event, *, after_prepare=None):
         """Await current connector policy, then commit before ACK or scheduling execution."""
         from gateway.session_ingress_media import abandon_capture, capture_lease
-        cancel_turn_warmup(self)
+        cancel_turn_warmup(self.runner)
         async with self._route_turn(event) as fence:
             with capture_lease(self) as scope:  # captured bytes are held until commit or refusal
                 try:
@@ -1051,7 +1051,7 @@ class SessionAuthority:
 
         See ``AdmissionRepository.admit`` for the typed write checks. ``resumes_hold`` marks a
         person's new input: only a fresh commit resumes the queue or interrupts its target."""
-        cancel_turn_warmup(self)
+        cancel_turn_warmup(self.runner)
         received = TurnTrace(session_id=request.ref.session_id)  # per-turn hop trace (agent.stream_diag)
         self.authorize(actor, request.ref, 'session:submit')
         if request.interrupt_admission_id:

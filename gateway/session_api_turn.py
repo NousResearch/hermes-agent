@@ -137,7 +137,7 @@ async def admit_api_turn_async(adapter, steps=None, **kwargs):
     from gateway.session_authorities import require_active_authority
     from gateway.session_runtime_workers import cancel_turn_warmup
     authority = require_active_authority(adapter.gateway_runner)
-    cancel_turn_warmup(authority)
+    cancel_turn_warmup(adapter.gateway_runner)
     return await run_steps_off_loop(authority, steps or admit_api_steps(adapter, **kwargs), orphaned=schedule_orphan)
 
 

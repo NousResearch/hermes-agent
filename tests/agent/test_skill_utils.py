@@ -356,6 +356,15 @@ def test_speculative_skill_walk_is_bounded_and_stoppable(tmp_path):
     assert len(list(iter_skill_index_files(tmp_path, "SKILL.md"))) == 2
 
 
+def test_speculative_skill_walk_limits_sparse_descent(tmp_path):
+    deep = tmp_path.joinpath(*(['empty'] * 10))
+    deep.mkdir(parents=True)
+    skill = deep / "SKILL.md"
+    skill.touch()
+    assert not list(iter_skill_index_files(tmp_path, "SKILL.md", limit=1))
+    assert list(iter_skill_index_files(tmp_path, "SKILL.md")) == [skill]
+
+
 def test_iter_skill_index_files_prunes_skill_support_dirs(tmp_path):
     """Archived package SKILL.md files under support dirs are not active skills."""
     real = tmp_path / "umbrella"

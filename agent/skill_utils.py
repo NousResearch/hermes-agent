@@ -886,6 +886,8 @@ def iter_skill_index_files(skills_dir: Path, filename: str, *, limit: int | None
                            stopping: Callable[[], bool] | None = None):
     """Walk skills_dir yielding sorted paths matching *filename*; prunes
     EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops."""
+    # Budget child directories too: a sparse tree may never hit the file limit.
+    remaining = None if limit is None else 4 * limit
     matches: list[str] = []
     # Logical dir path -> real ancestor targets collected across symlink jumps along the active
     # DFS branch. Prunes self-loops, upward links, and mutual cycles without hiding sibling links.
@@ -898,6 +900,12 @@ def iter_skill_index_files(skills_dir: Path, filename: str, *, limit: int | None
         kept: list[str] = []
         real_root: Optional[str] = None
         for d in dirs:
+            if remaining is not None:
+                if not remaining:
+                    break
+                remaining -= 1
+                if stopping is not None and stopping():
+                    return
             if d in EXCLUDED_SKILL_DIRS or (has_skill_md and d in SKILL_SUPPORT_DIRS):
                 continue
             child = os.path.join(root, d)

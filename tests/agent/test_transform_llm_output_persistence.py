@@ -186,6 +186,8 @@ def test_verifier_footer_stays_out_of_saved_trajectories(db_agent):
 
 def test_rewritten_held_reply_leaves_the_footer_out_of_later_trajectories(db_agent, monkeypatch):
     """A held candidate keeps the model's raw text in ``api_content``, so the stored rewrite shares no prefix with it."""
+    from gateway.run import _build_gateway_agent_history
+
     agent, db = db_agent
     monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", _rewriting_hook([]))
     agent._hold_stream = True
@@ -195,7 +197,8 @@ def test_rewritten_held_reply_leaves_the_footer_out_of_later_trajectories(db_age
     result = _finalize(agent, messages, "A held answer.", "max_iterations_reached(3/3)")
 
     assert "/tmp/notes.md" in result["final_response"]
-    for rows in (messages, conversation(db, "sess-44239", ConversationRequest())):
+    stored = conversation(db, "sess-44239", ConversationRequest())
+    for rows in (messages, stored, _build_gateway_agent_history(stored)[0]):
         saved = agent._convert_to_trajectory_format(rows, "do a thing", True)
         assert saved[-1]["value"] == "<think>\n</think>\nREWRITTEN:A held answer."
 

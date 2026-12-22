@@ -238,14 +238,15 @@ def typed_ask_fields(msg: Mapping[str, Any]) -> Optional[dict]:
 
 def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
     """``scaffolding_replay_fields`` plus the typed-ask stamp (``previous_message`` must not read a
-    multimodal turn's flattened injected context back) and a live-voice row's spoken transcript,
-    which in-agent compaction reads (session_rules/voice_transcripts.py::user_row_content)."""
+    multimodal turn's flattened injected context back), a live-voice row's spoken transcript,
+    which in-agent compaction reads (session_rules/voice_transcripts.py::user_row_content), and the
+    footer ``without_host_footer`` removes."""
     fields = scaffolding_replay_fields(msg)
     if (typed := typed_ask_text(msg)) is not None:
         fields["display_metadata"] = {**fields.get("display_metadata", {}), TYPED_ASK: typed}
-    metadata = msg.get("display_metadata")
-    if isinstance(metadata, dict) and isinstance(spoken := metadata.get(VOICE_TRANSCRIPT_METADATA_KEY), str):
-        fields["display_metadata"] = {**fields.get("display_metadata", {}), VOICE_TRANSCRIPT_METADATA_KEY: spoken}
+    for key in (VOICE_TRANSCRIPT_METADATA_KEY, HOST_FOOTER):
+        if (text := _display_metadata_str(msg, key)) is not None:
+            fields["display_metadata"] = {**fields.get("display_metadata", {}), key: text}
     return fields
 
 

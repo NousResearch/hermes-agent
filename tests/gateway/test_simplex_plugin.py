@@ -469,6 +469,26 @@ async def test_repeated_tags_for_one_remote_file_send_it_once(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_later_text_does_not_overtake_one_whose_files_are_being_checked(monkeypatch):
+    import threading
+    from gateway import media_fetch
+
+    looking, found = threading.Event(), threading.Event()
+    monkeypatch.setattr(media_fetch, "fetch_remote_media", lambda raw: looking.set() or found.wait(10) and None)
+    adapter = _recording_adapter()
+    first = asyncio.create_task(adapter.send("4", "first MEDIA:/sandbox/a.pdf"))
+    try:
+        assert await asyncio.to_thread(looking.wait, 10)
+        second = asyncio.create_task(adapter.send("4", "second"))
+        await asyncio.wait_for(adapter.send("5", "other chat"), 10)  # only the same chat waits
+        assert _sent(adapter)[1] == ["other chat"]
+    finally:
+        found.set()
+    await asyncio.gather(first, second)
+    assert _sent(adapter)[1] == ["other chat", "first MEDIA:/sandbox/a.pdf", "second"]
+
+
+@pytest.mark.asyncio
 async def test_a_remote_file_is_not_fetched_when_another_profile_can_be_behind_the_text(tmp_path, monkeypatch):
     """The fetched copy lands in an allowed directory, so a strict profile could no longer refuse it."""
     from gateway import media_fetch

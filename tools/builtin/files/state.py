@@ -117,12 +117,15 @@ def _host_version_for_compat(resolved: str) -> Version | None:
             if not stat.S_ISREG(before.st_mode):
                 return None
             digest = hashlib.file_digest(stream, "sha256").digest()
-            after = os.stat(resolved)
+            after = os.fstat(stream.fileno())
         fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
-        snap = tuple(getattr(before, name) for name in fields)
-        if snap == tuple(getattr(after, name) for name in fields):
-            return version_from_snapshot((*snap, digest))
-        return None
+        # fstat against fstat: Windows stat() and fstat() disagree on st_ctime_ns (see tracking._file_version).
+        if tuple(getattr(before, name) for name in fields) != tuple(getattr(after, name) for name in fields):
+            return None
+        now = os.stat(resolved)
+        if (now.st_dev, now.st_ino) != (before.st_dev, before.st_ino):
+            return None  # the path now names a different file than the descriptor read
+        return version_from_snapshot((*(getattr(now, name) for name in fields), digest))
     except OSError:
         return None
 

@@ -453,6 +453,7 @@ class TestFileVersionSourceConsistency:
         assert version[:-1] == file_tools_read_tracking._file_metadata(str(path)), (
             "version metadata must compare equal to _file_metadata() output"
         )
+        assert file_state._host_version_for_compat(str(path)) == file_state.version_from_snapshot(version)
 
 
 def test_module_level_compat_wrappers_for_child_run_consumers(tmp_path):

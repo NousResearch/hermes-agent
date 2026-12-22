@@ -20,6 +20,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from agent.subagents.effect_fence import refusal as fenced_refusal
+from agent.subagents.progress import delegate_spinner_label
 from typing import Any, Callable, Optional
 
 from agent.display import (
@@ -1674,17 +1675,6 @@ def _finish_quiet_tool_spinner(agent, spinner, function_name: str, function_args
         spinner.stop(cute) if spinner else agent._vprint(f"  {cute}")
 
 
-def _delegate_spinner_label(function_args: dict) -> str:
-    action = str(function_args.get("action") or "").strip().lower()
-    tasks = function_args.get("tasks")
-    if action in ("list", "steer", "stop"):
-        return f"🔀 subagent {action}"
-    if tasks and isinstance(tasks, list):
-        return f"🔀 delegating {len(tasks)} tasks · (/agents to monitor)"
-    goal_preview = (function_args.get("goal") or "")[:30]
-    return f"🔀 {goal_preview} · (/agents to monitor)" if goal_preview else "🔀 delegating · (/agents to monitor)"
-
-
 @dataclass
 class _SequentialDispatch:
     """How one sequential call executes: the callable plus its spinner/error policy."""
@@ -1715,7 +1705,7 @@ def _resolve_sequential_dispatch(agent, ref: _ToolCallRef, messages: list) -> _S
         inline_ctx = InlineToolContext(effective_task_id=effective_task_id, tool_call_id=tool_call_id, messages=messages)
         return _SequentialDispatch(lambda next_args: inline_executor(agent, next_args, inline_ctx), finish_in_finally=False)
     if function_name == "delegate_task":
-        spinner = _start_quiet_tool_spinner(agent, function_name, function_args, label=_delegate_spinner_label(function_args))
+        spinner = _start_quiet_tool_spinner(agent, function_name, function_args, label=delegate_spinner_label(function_args))
         agent._delegate_spinner = spinner
         from tools.arg_validation import call_with_arg_checks
         from tools.registry import registry

@@ -1,0 +1,23 @@
+name: avatar-pixel
+repo: https://github.com/BrOrlandi/hermes-avatar-pixel-plugin
+sha: 3b07e9f71975f14d658ec7e0ea6004bebfb005ef
+description: Pixel art avatars for your agents. Edit profile / New bot -> Generate returns a transparent
+  pixel art sprite (icon or robot mode), and the agent_avatar tool lets an agent draw and apply a
+  profile's avatar. Other image requests pass through to your image backend.
+maintainer: BrOrlandi
+tier: community
+category: tools
+requires_hermes: ">=0.22.5"
+docs_url: https://github.com/BrOrlandi/hermes-avatar-pixel-plugin#readme
+version: "1.0.2"
+title: Avatar Pixel
+image: https://raw.githubusercontent.com/BrOrlandi/hermes-avatar-pixel-plugin/3b07e9f71975f14d658ec7e0ea6004bebfb005ef/docs/banner.png
+screenshots:
+- https://raw.githubusercontent.com/BrOrlandi/hermes-avatar-pixel-plugin/3b07e9f71975f14d658ec7e0ea6004bebfb005ef/docs/grid.png
+- https://raw.githubusercontent.com/BrOrlandi/hermes-avatar-pixel-plugin/3b07e9f71975f14d658ec7e0ea6004bebfb005ef/docs/new-bot-generate.png
+capabilities:
+  provides_tools:
+  - agent_avatar
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

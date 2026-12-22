@@ -973,6 +973,7 @@ export async function requestGatewayForProfile<T>(
 ): Promise<T> {
   params = pinStopBeforeLookup(method, params, normKey(profile))
   const route = primaryProfileRoute(normKey(profile)) ?? (await gatewayForProfile(profile, true, spawnPriority))
+  let answered = false
 
   try {
     if (!route.gateway) {
@@ -990,10 +991,11 @@ export async function requestGatewayForProfile<T>(
     // Lease requests dispose their entry right after, before a close could prove the socket stable.
     g.dialFailures.delete(route.key)
     onServed?.(route.gateway)
+    answered = true
 
     return result
   } finally {
-    route.release(`one-off request ${method} settled`, true)
+    route.release(`one-off request ${method} ${answered ? 'answered' : 'failed'}`, answered)
   }
 }
 
@@ -1081,6 +1083,7 @@ export async function requestGatewayForAgent<T>(
 
   rearmSecondary(entry, spawnPriority)
   entry.activeRequests += 1
+  let answered = false
 
   try {
     await openSecondaryForRequest(entry, spawnPriority)
@@ -1091,13 +1094,14 @@ export async function requestGatewayForAgent<T>(
 
     g.dialFailures.delete(entry.scope)
     onServed?.(entry.gateway)
+    answered = true
 
     return result
   } finally {
     entry.activeRequests = Math.max(0, entry.activeRequests - 1)
 
     if (!drainPendingConnectionRedial(entry) && idleDisposable(entry)) {
-      disposeSecondary(entry, `one-off request ${method} settled`, true)
+      disposeSecondary(entry, `one-off request ${method} ${answered ? 'answered' : 'failed'}`, answered)
 
       if (g.secondaries.get(entry.scope) === entry) {
         g.secondaries.delete(entry.scope)
@@ -1886,8 +1890,9 @@ export function reconnectSecondaryGateways({ forceOpenSockets = false }: { force
 
 // Tear a secondary down: stop its reconnect loop, detach listeners, close the
 // socket. Caller handles removal from the map.
-/** *routine*: a one-off request socket closing once its request settled; its close line is skipped unless it
- *  served a session (Bot Mode's relay ticks would otherwise write one per isolated profile every minute). */
+/** *routine*: a one-off request socket closing after its request was answered; its close line is skipped unless
+ *  it served a session (Bot Mode's relay ticks would otherwise write one per isolated profile every minute).
+ *  A request that threw (timeout, abort, drop, error reply) is never routine. */
 function disposeSecondary(entry: Secondary, reason: string, routine = false): void {
   retireConnectionSocket(entry.gateway) // even a parked entry leaves the map after this call
 

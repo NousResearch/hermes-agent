@@ -833,7 +833,8 @@ def _status_entry(session_id: str) -> SessionEntry:
 
 @pytest.mark.asyncio
 async def test_status_borrows_the_provider_from_a_null_billing_provider_row():
-    """A relay turn leaves ``billing_provider`` NULL but records the runtime that served it.
+    """An already-persisted row can lack ``billing_provider`` (older or incomplete accounting)
+    while its ``model_config.gateway_runtime`` still records the session's route.
 
     With no config default to substitute (the next-turn route cannot be resolved), /status used to
     answer with the configured provider; the session's own routing is the truthful one.
@@ -878,3 +879,49 @@ async def test_status_does_not_pair_a_runtime_provider_with_another_model():
 
     assert "opencode-go" in result
     assert "custom:freellmapi" not in result
+
+
+@pytest.mark.asyncio
+async def test_status_does_not_borrow_a_legacy_runtime_for_a_rewritten_default():
+    """A runtime from before the model stamp pairs with the column it was written under.
+
+    A provider-less next-turn default rewrites the column to another model; the legacy runtime
+    still belongs to the recorded model, so its provider must not supply the rewritten default.
+    """
+    runner = _make_runner(_status_entry("sess-gateway-runtime-legacy"))
+    runner.session_store.get_model_override = MagicMock(return_value=None)
+    runner._resolve_session_agent_runtime = MagicMock(return_value=("new-model", {"provider": ""}))
+    runner.persistence.aio.sessions.get.return_value = _row(
+        model="old-model",
+        billing_provider=None,
+        model_config={"gateway_runtime": {"provider": "custom:old",
+                                          "base_url": "https://old.example/v1"}},
+    )
+    config = {"model": {"default": "new-model", "provider": "opencode-go"}}
+
+    with patch("gateway.run._load_gateway_config", return_value=config):
+        result = await runner._handle_message(_make_event("/status"))
+
+    assert "new-model" in result
+    assert "opencode-go" in result
+    assert "custom:old" not in result
+
+
+@pytest.mark.asyncio
+async def test_status_borrows_an_unstamped_runtime_for_its_recorded_model():
+    """A legacy runtime with no model stamp is borrowed for the column model it was written under."""
+    runner = _make_runner(_status_entry("sess-gateway-runtime-legacy-own"))
+    runner._resolve_session_agent_runtime = MagicMock(side_effect=RuntimeError("no resolver"))
+    runner.persistence.aio.sessions.get.return_value = _row(
+        model="old-model",
+        billing_provider=None,
+        model_config={"gateway_runtime": {"provider": "custom:old",
+                                          "base_url": "https://old.example/v1"}},
+    )
+    config = {"model": {"default": "opencode-go-model", "provider": "opencode-go"}}
+
+    with patch("gateway.run._load_gateway_config", return_value=config):
+        result = await runner._handle_message(_make_event("/status"))
+
+    assert "custom:old" in result
+    assert "opencode-go" not in result

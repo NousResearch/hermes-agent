@@ -140,11 +140,14 @@ def _row_runtime_for_model(session_row: dict[str, Any], model_name: str) -> tupl
     """``(provider, base_url)`` a NULL ``billing_provider`` can borrow from the row's runtime.
 
     ``model_config`` may hold a ``gateway_runtime`` route (dict, or the JSON text older rows
-    wrote). It is only borrowed for the model it names: the first accounted call rewrites the
+    wrote). It is only borrowed for the model it belongs to: the first accounted call rewrites the
     model column to whatever served it — a turn-scoped fallback included — without touching
-    ``model_config``, so that route's provider belongs to another model and must not be attached
-    to this one (``persistence/gateway/routing.py``, ``resume_route``). A runtime that names no
-    model is taken at its word; anything unparsable reads as absent.
+    ``model_config``, so a route stamped with another model must not be attached to this one
+    (``persistence/gateway/routing.py``, ``resume_route``). A legacy runtime from before the model
+    stamp pairs with the column it was written under (kept as ``_recorded_model`` when
+    ``_routes_for_default`` rewrites the row), or with the saved pick when that column was empty;
+    a route whose associated model is empty or differs from the displayed model is not borrowed.
+    Anything unparsable reads as absent.
     """
     raw = session_row.get("model_config")
     if not raw:
@@ -158,7 +161,11 @@ def _row_runtime_for_model(session_row: dict[str, Any], model_name: str) -> tupl
     if not isinstance(runtime, dict) or not _clean_str(runtime.get("provider")):
         return "", ""
     runtime_model = _clean_str(runtime.get("model"))
-    if runtime_model and runtime_model != _clean_str(model_name):
+    if not runtime_model:
+        column = (session_row["_recorded_model"] if "_recorded_model" in session_row
+                  else session_row.get("model"))
+        runtime_model = _clean_str(column) or _clean_str(raw.get("model"))
+    if not runtime_model or runtime_model != _clean_str(model_name):
         return "", ""
     return _clean_str(runtime.get("provider")), _clean_str(runtime.get("base_url"))
 
@@ -196,10 +203,10 @@ def _status_model_route(
     # First fully-resolved (model AND provider) route wins; the SessionDB row is used even if partial.
     model_name, provider_name, route = next((r for r in routes if r[0] and r[1]), row_route)
     if not provider_name:
-        # ``billing_provider`` stays NULL when the turn's calls went through a relay that never
-        # returned a streaming usage chunk; the session's ``gateway_runtime`` is then the only
-        # record of the routing that served them, and it beats a config default that may have
-        # moved since. Only for the model it names — see _row_runtime_for_model.
+        # An already-persisted row can lack ``billing_provider`` (older or incomplete accounting
+        # rows); the session's saved ``gateway_runtime`` is then the remaining record of its
+        # route, and it beats a config default that may have moved since. Only for the model it
+        # belongs to — see _row_runtime_for_model.
         runtime_provider, runtime_base_url = _row_runtime_for_model(session_row, model_name)
         if runtime_provider:
             provider_name = runtime_provider
@@ -232,7 +239,11 @@ def _routes_for_default(default_route: tuple[str, str], persisted_route: dict, s
     if not _agrees(persisted_route.get("model"), persisted_route.get("billing_provider")):
         persisted_route = {}
     if not _agrees(session_row.get("model"), session_row.get("billing_provider")):
-        session_row = {**session_row, "model": model, "billing_provider": provider}
+        # Keep the column model the row was written under: a legacy ``gateway_runtime`` without
+        # its own model stamp pairs with it (``resume_route``), so the borrow can still tell
+        # whose provider it would be attaching to the rewritten default model.
+        session_row = {**session_row, "model": model, "billing_provider": provider,
+                       "_recorded_model": _clean_str(session_row.get("model"))}
     return persisted_route, session_row
 
 

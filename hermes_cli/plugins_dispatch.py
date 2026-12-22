@@ -561,6 +561,7 @@ class PluginDispatchMixin:
                 if item is not _EVENT_WORKER_STOP:
                     self._mark_event_done(item.generation)
                 dispatch_queue.task_done()
+            del item  # waiting for the next event must not pin this one's payload
 
     def _mark_event_done(self, generation: int) -> None:
         with self._event_idle:

@@ -3516,6 +3516,7 @@ export const zhOverrides = {
       backgroundRunning: '后台任务运行中',
       draftSession: '草稿 — 尚未发送',
       statusWorking: '处理中',
+      statusBackground: '脚本运行中',
       statusNeedsYou: '需要你',
       statusNeedsInput: '需要输入',
       statusDelegatingSimple: count => `${count} 个运行中`,

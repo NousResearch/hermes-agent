@@ -4063,6 +4063,7 @@ export const esOverrides = {
       backgroundRunning: 'Tarea en segundo plano en ejecución',
       draftSession: 'Borrador — aún no se ha enviado nada',
       statusWorking: 'Trabajando',
+      statusBackground: 'Script en ejecución',
       statusNeedsYou: 'Te necesita',
       statusNeedsInput: 'Necesita entrada',
       statusDelegatingSimple: count => `${count} en curso`,

@@ -4078,6 +4078,7 @@ export const frOverrides = {
       backgroundRunning: 'Tâche en arrière-plan en cours',
       draftSession: 'Brouillon — aucun message envoyé',
       statusWorking: 'En cours',
+      statusBackground: 'Script en cours',
       statusNeedsYou: 'Vous attend',
       statusNeedsInput: 'Saisie requise',
       statusDelegatingSimple: count => `${count} en cours`,

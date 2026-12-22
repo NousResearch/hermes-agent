@@ -358,6 +358,7 @@ export const arChrome = {
       backgroundRunning: 'تعمل في الخلفية',
       draftSession: 'مسودة — لم تُرسل بعد',
       statusWorking: 'قيد العمل',
+      statusBackground: 'سكربت قيد التشغيل',
       statusNeedsYou: 'بانتظارك',
       statusNeedsInput: 'يتطلب إدخالاً',
       statusDelegatingSimple: count => `${count} قيد التشغيل`,

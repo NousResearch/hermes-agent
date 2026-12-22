@@ -248,6 +248,7 @@ export const zhHantChrome = {
       backgroundRunning: '背景任務執行中',
       draftSession: '草稿 — 尚未傳送',
       statusWorking: '處理中',
+      statusBackground: '指令碼執行中',
       statusNeedsYou: '需要你',
       statusNeedsInput: '需要輸入',
       statusDelegatingSimple: count => `${count} 個執行中`,

@@ -3529,6 +3529,7 @@ export const en: Translations = {
       backgroundRunning: 'Background task running',
       draftSession: 'Draft — nothing sent yet',
       statusWorking: 'Working',
+      statusBackground: 'Script running',
       statusNeedsYou: 'Needs you',
       statusNeedsInput: 'Needs input',
       statusDelegatingSimple: count => `${count} running`,

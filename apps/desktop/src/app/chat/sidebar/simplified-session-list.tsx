@@ -15,7 +15,6 @@ import {
 } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
-import { sessionDotLabel } from '@/app/chat/session-status-dot'
 import { PlatformSourceGlyph } from '@/app/messaging/platform-icon'
 import { openSession, type OpenSessionNavigate } from '@/app/open-session'
 import { useStableNavigate } from '@/app/stable-navigate'
@@ -75,7 +74,12 @@ import {
 } from './portal/portal-branch-groups'
 import { PortalRowMark } from './portal/portal-live-mark'
 import type { PortalWorktreeTag, PortalWorktreeTags } from './portal/portal-project-worktree-tags'
-import { buildRowStatusSegments, rowRunningStatusText, useTitleRevealMask } from './portal/portal-row-indicator'
+import {
+  buildRowStatusSegments,
+  rowMarkState,
+  rowStateLabel,
+  useTitleRevealMask
+} from './portal/portal-row-indicator'
 import {
   $subagentPopoverTarget,
   isSubagentPopoverEligible,
@@ -714,8 +718,7 @@ function StoredSessionRow({
   const liveTurn = hasLiveTurn(dotState)
   const popoverEligible = isSubagentPopoverEligible(dotState, activeSubagents)
   const popoverId = subagentPopoverIdFor(row.id)
-  const stateLabel =
-    rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
+  const stateLabel = rowStateLabel(dotState, unread, activeSubagents, mode, t.sidebar.row)
   const branchTag = props.branchTags?.get(row.id)
   const [branchTipOpen, setBranchTipOpen] = useState(false)
   const archived = archivedRowMark(row, props.markArchived, t)
@@ -854,7 +857,7 @@ function StoredSessionRow({
       }
       ref={attachRow}
     >
-      <SessionRowMark row={row} state={dotState} />
+      <SessionRowMark row={row} state={rowMarkState(dotState, unread)} />
       {/* Wrappers with no box: a row no plugin decorates (or one it declines) keeps its geometry. */}
       <span className="contents" data-slot="session-row-leading">
         <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(row)} />

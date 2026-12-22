@@ -13,9 +13,9 @@ describe('rowRunningStatusText', () => {
     }
   })
 
-  it('says Working when only the main turn or a background job runs', () => {
+  it('says Working for the main turn, and names a script that outlived it', () => {
     expect(rowRunningStatusText('working', 0, 'advanced', r)).toBe(r.statusWorking)
-    expect(rowRunningStatusText('background', 0, 'advanced', r)).toBe(r.statusWorking)
+    expect(rowRunningStatusText('background', 0, 'advanced', r)).toBe(r.statusBackground)
   })
 
   it('uses simple-mode and singular copy', () => {

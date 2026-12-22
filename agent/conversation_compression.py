@@ -60,7 +60,7 @@ from session_rules.session_ids import new_session_id as mint_session_id
 from agent.conversation_compression_watermark import held_archive_watermark, held_history_predates_commit
 from agent.conversation_compression_store import (
     _active_watermark, _capture_authoritative_cooldown_under_lease, _parent_deliberately_ended, _read_conversation,
-    _reopen_orphaned_parent, _rollback_durable_cooldown, _session_was_rotated_by_compression, _adopted_head,
+    _reopen_orphaned_parent, _rollback_durable_cooldown, _session_was_rotated_by_compression, _adopted_head, RetainedTail,
 )
 
 logger = logging.getLogger(__name__)
@@ -3461,11 +3461,7 @@ def _commit_compaction(
             # The engine's session-end reset nulls the in-flight attempt telemetry the success emit
             # still needs (#118580), so hold it across the call.
             with _hold_attempt_telemetry(agent.context_compressor):
-                # A rotation that re-cut the kept tail from the adopted parent summarizes only the head, but the
-                # parent's memory still covers every row it held: the kept tail and any late appends.
-                agent.commit_memory_session(
-                    [*original_messages, *copy.deepcopy(verbatim_tail)]
-                    if getattr(verbatim_tail, "adopted_parent", None) is not None else original_messages)
+                agent.commit_memory_session(RetainedTail.memory_input(original_messages, verbatim_tail))
             from agent.context_compressor import PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, stamp_db_persisted_markers
             from hermes_cli.partial_compress import rejoin_compressed_head_and_tail
             if in_place:

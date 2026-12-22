@@ -143,6 +143,13 @@ class RetainedTail(list):
     nothing was published, and the list, not the caller's tail, follows the head handed back."""
     adopted_parent: Optional[str] = None
 
+    @staticmethod
+    def memory_input(head: list, tail: Optional[list]) -> list:
+        """A re-cut parent held the late appends and retained rows as well as the summary input."""
+        if isinstance(tail, RetainedTail) and tail.adopted_parent is not None:
+            return [*head, *copy.deepcopy(tail)]
+        return head
+
 
 def _stored_form(role: Any, content: Any) -> Any:
     """``content`` as storing it and reading it back yields: images and audio become their text markers, and
@@ -212,10 +219,15 @@ def _adopted_head(adopted: list, verbatim_tail: Optional[list], parent_session_i
         row, view = stored
         return held_view == view or ("api_content" in row and held_view == _replay_view(row, owned, row["api_content"]))
 
-    held = [view for _, view in _views(verbatim_tail)]
+    held = _views(verbatim_tail)
     stored = _views(projected)
-    if len(stored) != len(held) or not all(map(_same, held, stored)):
+    if len(stored) != len(held) or not all(_same(view, entry) for (_, view), entry in zip(held, stored)):
         return adopted
+    # Storage replaces media with text markers. A matching marker proves the cut, not that the
+    # open chat should discard the original attachment. Keep the projected row's storage identity.
+    for (live, _), (saved, _) in zip(held, stored):
+        if isinstance(live.get("content"), list):
+            saved["content"] = copy.deepcopy(live["content"])
     verbatim_tail[:] = [*projected, *later]
     verbatim_tail.adopted_parent = parent_session_id
     return adopted[:cut]

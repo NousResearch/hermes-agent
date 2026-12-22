@@ -451,7 +451,8 @@ def _is_uvicorns_own_transport_under_the_drain_guard(ws) -> bool:
     (no keepalive helper imported): uvicorn's own ``ws="auto"`` transport, not swapped for the
     strike class, with the drain guard on top (a frozen client sends no FIN, so a bare ``"auto"``
     holds its socket forever). The guard is the hermes override of the connection lifecycle that
-    samples the peer from ``connection_made`` and resets a stalled socket in ``connection_lost``."""
+    samples the peer from ``connection_made`` (``_check_drain`` resets a confirmed stall) and stops
+    sampling in ``connection_lost``."""
     from uvicorn.protocols.websockets.auto import AutoWebSocketsProtocol as own
 
     if not (isinstance(ws, type) and own is not None and issubclass(ws, own) and ws is not own):

@@ -276,6 +276,13 @@ export class JsonRpcGatewayClient {
     return false
   }
 
+  /**
+   * This client is about to close its own live socket (never a peer close), once per socket, while
+   * the generation is still bound. The server only sees an unexplained close code (1005), so an
+   * app override records *reason* where its support logs live; a no-op by default.
+   */
+  protected onClientClose(_reason: string): void {}
+
   /** Synchronously known client identity included in `client.hello.capabilities`; none by default. */
   protected clientIdentitySync(): CanonicalClientIdentity | null {
     const identity = this.clientIdentity()
@@ -345,7 +352,7 @@ export class JsonRpcGatewayClient {
         }
       },
       onEvent: event => this.handleEvent(event),
-      onHeartbeatFailure: error => this.invalidate(error.message),
+      onHeartbeatFailure: error => this.invalidate(error.message, `heartbeat: ${error.message}`),
       onRequestHandlerError: this.options.onRequestHandlerError,
       onUncorrelatedError: this.options.onUncorrelatedError,
       onUnhandledRequest: this.options.onUnhandledRequest,
@@ -561,6 +568,8 @@ export class JsonRpcGatewayClient {
           // Drop the half-open socket so the next connect() starts clean
           // instead of short-circuiting on a zombie 'connecting' state.
           if (this.socket === socket) {
+            this.onClientClose(`handshake timeout: no open within ${this.options.connectTimeoutMs} ms`)
+
             try {
               socket.close()
             } catch {
@@ -591,20 +600,24 @@ export class JsonRpcGatewayClient {
     return `${this.options.closedErrorMessage} (${detail})`
   }
 
-  close(): void {
-    this.invalidate()
+  /** *reason* names why this client closes its own socket (`onClientClose`). */
+  close(reason = 'close'): void {
+    this.invalidate(this.options.closedErrorMessage, reason)
   }
 
   /**
    * Invalidate the current socket generation after an ambiguous transport
    * outcome. The outer connection owner decides whether/when to reconnect.
+   * *reason* (default: *message*) is reported once to `onClientClose`.
    */
-  invalidate(message = this.options.closedErrorMessage): void {
+  invalidate(message = this.options.closedErrorMessage, reason = message): void {
     const socket = this.socket
 
     if (!socket) {
       return
     }
+
+    this.onClientClose(reason)
 
     // Drop the generation BEFORE closing: a synchronous `close` event from
     // the socket must hit the identity guard and not run the default

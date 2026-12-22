@@ -15,7 +15,7 @@ const lastTraced = new Map<string, string>()
 
 /** Which renderer wrote the line (`win=` is how Electron tags every non-main
  *  window): each window runs its own stores and plugins. */
-function windowTraceTag(): string {
+export function windowTraceTag(): string {
   return new URLSearchParams(window.location.search).get('win') || 'main'
 }
 

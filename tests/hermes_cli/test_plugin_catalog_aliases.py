@@ -182,7 +182,7 @@ def test_a_former_name_moved_to_the_right_entry_finds_its_install_beside_an_olde
 
 
 def test_a_lookup_parses_only_the_shipped_entries_that_can_answer_it(catalogs, monkeypatch):
-    ship, _publish = catalogs
+    ship, publish = catalogs
     ship(_row("bystander"), _row("asked"), _row("new", "old"))
     odd = {"quoted": '"quoted"', "noted": "noted  # why", "7": "007", "tagged": "!!str tagged"}
     for name, written in odd.items():
@@ -193,6 +193,8 @@ def test_a_lookup_parses_only_the_shipped_entries_that_can_answer_it(catalogs, m
     names = {"asked", "old", *odd}
     tree = pc.offline_catalogs(names)[1]
     assert "bystander" not in parsed
+    publish(_row("bystander"), _row("new", "old"))
+    assert [entry.name for entry in pc.offline_catalogs({"old"})[0]] == ["new"]
     everything = pc.load_catalog()
     for name in names:
         assert pc.entry_by_name(tree, name) == pc.entry_by_name(everything, name) is not None
@@ -319,9 +321,10 @@ def test_a_name_with_two_claimants_or_an_entry_of_its_own_joins_the_same_everywh
     from hermes_cli import plugins_cmd_catalog as cat
     from hermes_cli.catalog_platform_listing import available_catalog_platforms
     from tools.connectors.catalog_tool import _plugin_rows
-    _ship, publish = catalogs
-    publish(_row("x2", "x1", "shared", category="platform"), _row("y2", "shared", category="platform"),
-            _row("p", "q", category="platform"), _row("q", category="platform"))
+    ship, publish = catalogs
+    rows = [_row("x2", "x1", "shared", category="platform"), _row("y2", "shared", category="platform"),
+            _row("p", "q", category="platform"), _row("q", category="platform")]
+    publish(*rows)
     trees = [_install("ry", "shared"), _install("rq", "q")]
     (get_hermes_home() / "config.yaml").write_text("plugins:\n  enabled: [ry, rq]\n", encoding="utf-8")
     state = cat.installed_catalog_state({tree.name: {"dir": str(tree), "runtime_status": "enabled"} for tree in trees})
@@ -329,7 +332,9 @@ def test_a_name_with_two_claimants_or_an_entry_of_its_own_joins_the_same_everywh
     assert hub == {"x2": False, "y2": False, "p": False, "q": True}
     assert {r["id"]: r["installed"] for r in _plugin_rows("")} == hub
     assert {row.name for row in available_catalog_platforms(provided=())} == {name for name, here in hub.items() if not here}
-    assert {e.name: e.aliases for e in pc.load_catalog_live()} == {"x2": ("x1",), "y2": (), "p": (), "q": ()}
+    ship(*rows)
+    for entries in (pc.load_catalog_live(), pc.load_catalog()):
+        assert {e.name: e.aliases for e in entries} == {"x2": ("x1",), "y2": (), "p": (), "q": ()}
 
 
 def test_a_pack_that_names_a_former_name_installs_and_records_the_current_one(catalogs, monkeypatch):

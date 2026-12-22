@@ -31,6 +31,7 @@ import { sshTargetKey } from '@/lib/connection-scoped'
 import { readKey, writeKey } from '@/lib/storage'
 import { $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from '@/store/profile'
 import { $connection, $sessions, setSessions, setSessionsLoading } from '@/store/session'
+import { launchesOnThisMachine } from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
 
 export const SIDEBAR_SNAPSHOT_VERSION = 1
@@ -751,6 +752,16 @@ function scheduleSnapshotPersist(): void {
   }, PERSIST_DEBOUNCE_MS)
 }
 
+/** The window opens on this machine, and on the scope the list starts with: another
+ *  profile's launch waits for its descriptor instead of painting this one's rows first. */
+function launchesOnLocalScope(): boolean {
+  const profile = window.hermesDesktop?.localProfile
+
+  return (
+    launchesOnThisMachine() && [ALL_PROFILES, normalizeProfileKey(profile)].includes($sessionListProfileScope.get())
+  )
+}
+
 /** Install cold-boot hydration + scope tracking. Idempotent; called once from
  *  the renderer entry so the first render already has rows. Tests call the
  *  explicit hydrate/ensure functions instead. */
@@ -761,11 +772,12 @@ export function installSidebarSnapshotBoot(): void {
 
   bootInstalled = true
 
-  // Only a resolved descriptor names a machine. Local cold boot publishes one
-  // within the same frame as the first paint; hydrating before that would paint
-  // the local cache into a window that is actually about to restore a remote
-  // gateway.
+  // Only a resolved descriptor names a machine, or the main process, which says at
+  // launch when that machine is this one (a gateway that has to start publishes no
+  // descriptor for seconds). Anything else would paint the local cache into a window
+  // that is actually about to restore a remote gateway.
   observeConnection()
+  connectionObserved ||= launchesOnLocalScope()
 
   if (connectionObserved) {
     const scope = currentSidebarSnapshotScope()

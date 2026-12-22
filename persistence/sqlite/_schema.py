@@ -1064,12 +1064,7 @@ def _init_schema(holder: StoreHolder, *, for_fts_repair: bool = False):
     """Create tables and FTS if missing, reconcile columns, run data migrations. Column
     additions are declarative via _reconcile_columns(), so reordered migrations can
     never skip a column; schema_version remains for data migrations only."""
-    # I/O-bound migrations can look like a deadlock to the watchdog (OOF-298 / PR #89750).
-    # A single lease is deliberate: this is the one pre-loop phase that
-    # can legitimately exceed the 300s default deadline (multi-GB DBs), and the lease is clamped to
-    # _MAX_LEASE_S=900. Honest worst case: a genuinely wedged DB init delays supervisor respawn by up to
-    # the lease duration. Per-chunk renewal would shrink that, but adds complexity to the migration
-    # loops for a rare failure mode.
+    # I/O-bound migrations need a single bounded startup lease (OOF-298 / PR #89750).
     report_startup_progress(600.0, phase="state_db_init_schema")
     from persistence.sqlite.conversation._store.legacy_refusal import (
         LEGACY_REFUSAL_REPAIR_DONE, advance_legacy_refusal_repair,
@@ -1159,7 +1154,14 @@ def _init_schema(holder: StoreHolder, *, for_fts_repair: bool = False):
         _run_data_migrations(holder, cursor, row[0], fts5_available)
 
     _ensure_unique_title_index(holder, cursor)
-    if fts5_available:
+    if for_fts_repair:
+        # Only the admitted repair transaction may change FTS. A peer detaching
+        # triggers during migrations must not cause a synchronous startup rebuild.
+        if _meta_row(cursor, FTS_STALE_KEY) is not None:
+            raise StoreContention("the store's own search index recovery is pending")
+        holder._fts_enabled = fts5_available
+        holder._trigram_available = fts5_available and _trigram_tokenizer_available(holder, cursor)
+    elif fts5_available:
         _init_fts(holder, cursor)
         _stamp_settled_fts_layout(holder, cursor)
     conn.commit()
@@ -1170,12 +1172,7 @@ def _init_schema(holder: StoreHolder, *, for_fts_repair: bool = False):
 def _stamp_settled_fts_layout(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
     """Write ``fts_storage_version`` once the stored layout is exactly current and nothing is in flight.
 
-    The only open-time writer of the stamp, run after _init_fts so a fresh store is stamped on creation
-    and a realigned base index is stamped only when the trigram also matches. A definition this code does
-    not recognise (a newer release's) is never stamped down to this release's version. An interrupted
-    optimize (markers, trash, an empty external index against non-empty messages) keeps the stamp
-    unwritten so the resume offer stays alive. Reads before writing: a settled store never takes the write
-    lock here.
+    Skip unknown newer layouts and interrupted optimizations. Read first so a settled store takes no write lock.
     """
     if (
         holder._fts_stale
@@ -1751,15 +1748,17 @@ def _enter_fts_fail_open(
 # blocks for minutes, so the v23 migration renames the orphaned shadow tables
 # to fts_v22_trash_*; the worker empties them in chunks, then drops.
 _FTS_TRASH_PREFIX = "fts_v22_trash_"
+_TRASH_SHADOW = re.compile(r"(?:[0-9]+_)?messages_fts(?:_trigram|_cjk)?_(?:" + "|".join(_FTS5_SHADOW_SUFFIXES) + ")")
+
+
+def _fts_trash_tables(conn) -> list[str]:
+    """Only legacy shadows and timestamp-tagged repair shadows belong to teardown."""
+    rows = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB ?", (_FTS_TRASH_PREFIX + "*",))
+    return [name for (name,) in rows if _TRASH_SHADOW.fullmatch(name[len(_FTS_TRASH_PREFIX):])]
 
 
 def _has_fts_trash(holder: StoreHolder, conn) -> bool:
-    """True when demoted v22 shadow tables are still awaiting teardown.
-    Caller must hold ``self._lock`` (or pass a migration-time cursor)."""
-    return bool(conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name LIKE ? ESCAPE '\\' LIMIT 1",
-        (_FTS_TRASH_PREFIX.replace("_", "\\_") + "%",),
-    ).fetchone())
+    return bool(_fts_trash_tables(conn))
 
 
 _RETIRED_CJK_TRIGGERS = ("messages_fts_cjk_insert", "messages_fts_cjk_delete", "messages_fts_cjk_update")

@@ -23,7 +23,7 @@ from .._backend import translated
 from .._holder import StoreHolder
 from .._schema import (
     _FTS_TRASH_PREFIX, _db_has_legacy_inline_fts, _db_needs_fts_storage_upgrade, _delete_meta, _drop_fts_triggers,
-    _ensure_fts_schema, _execute_ddl_script_transactional, _fts_external_index_empty_with_messages, _has_fts_trash,
+    _ensure_fts_schema, _execute_ddl_script_transactional, _fts_external_index_empty_with_messages, _fts_trash_tables, _has_fts_trash,
     _meta_row, _present_fts_tables,
 )
 from .._schema_ddl import (
@@ -288,10 +288,7 @@ class _FtsStorageOptimizer:
         """
         limit = self._fts_chunk_rows
         with self._holder._read_ctx() as conn:
-            trash = [r[0] for r in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE ? ESCAPE '\\'",
-                (_FTS_TRASH_PREFIX.replace("_", "\\_") + "%",),
-            ).fetchall()]
+            trash = _fts_trash_tables(conn)
             if trash and progress is not None and progress.table != trash[0]:
                 self._fts_teardown_start_table(conn, trash, progress)
                 return True

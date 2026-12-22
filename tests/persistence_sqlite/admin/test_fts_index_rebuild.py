@@ -288,6 +288,8 @@ def test_only_the_search_indexes_own_tables_are_moved_aside(tmp_path, repair):
     with connect(path) as conn:
         conn.execute("CREATE TABLE messages_fts_backup (note TEXT)")
         conn.execute("INSERT INTO messages_fts_backup VALUES ('kept')")
+        conn.execute("CREATE TABLE fts_v22_trash_notes (note TEXT)")
+        conn.execute("INSERT INTO fts_v22_trash_notes VALUES ('kept')")
 
     admin = SQLiteStoreAdmin(path, read_only=False)
     result = admin.rebuild_fts_indexes() if repair else admin.optimize_fts_storage(vacuum=False)
@@ -295,6 +297,8 @@ def test_only_the_search_indexes_own_tables_are_moved_aside(tmp_path, repair):
 
     with connect(path) as conn:
         assert conn.execute("SELECT note FROM messages_fts_backup").fetchall() == [("kept",)]
+        assert conn.execute("SELECT note FROM fts_v22_trash_notes").fetchall() == [("kept",)]
+        assert not maintenance._has_fts_trash(None, conn)
     assert quick_check(path) == ["ok"]
 
 
@@ -360,6 +364,28 @@ def test_replacement_during_cold_open_is_untouched(tmp_path, monkeypatch):
     with pytest.raises(StoreReplaced):
         SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes(expected_identity=(checked.st_dev, checked.st_ino))
     assert path.read_bytes() == before
+
+
+def test_late_replacement_is_never_published_under_the_new_identity(tmp_path, monkeypatch):
+    path = legacy_store(tmp_path / "state.db")
+    other = legacy_store(tmp_path / "other.db", rows=60)
+    checked = path.stat()
+    original = StoreHolder._record_db_file_identity
+
+    def replace_before_stamp(holder):
+        other.replace(path)
+        original(holder)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(StoreHolder, "_record_db_file_identity", replace_before_stamp)
+        with pytest.raises(StoreReplaced):
+            stale = registry.acquire(path, fts_repair_identity=(checked.st_dev, checked.st_ino))
+            registry.release_or_close(stale)
+    fresh = registry.acquire(path)
+    try:
+        assert fresh._conn.execute("SELECT count(*) FROM messages").fetchone()[0] == 60
+    finally:
+        registry.release_or_close(fresh)
 
 
 def test_pending_recovery_after_cold_admission_is_not_consumed(tmp_path, monkeypatch):

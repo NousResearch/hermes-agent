@@ -568,6 +568,57 @@ describe('item index', () => {
     expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([0, 100])
     expect(values()).toEqual(['/work/confirmed.md', '/work/appended.md', '/work/history.md'])
   })
+
+  it('reconciles a quiet long chat from offset 0 on Library refresh after an earlier edit and single append across reopen (#173596)', async () => {
+    const transcript = Array.from({ length: 120 }, (_, idx) => ({
+      id: idx + 1,
+      role: 'assistant',
+      timestamp: 100 + idx,
+      content: idx === 0 ? 'MEDIA:/work/old.md' : `msg-${idx}`
+    }))
+    getSessionMessages.mockImplementation(
+      async (id: string, _scope: string | { connectionId: string; profile: string }, opts?: { limit?: number; offset?: number }) => {
+        const offset = opts?.offset ?? 0
+        const limit = opts?.limit ?? 100
+        const slice = transcript.slice(offset, offset + limit)
+        return {
+          messages: slice,
+          pagination: { total: transcript.length, limit, offset, has_more: offset + slice.length < transcript.length },
+          session_id: id
+        }
+      }
+    )
+
+    // 1) Initial full index.
+    const quietRow = row('quiet-long', 100, { message_count: 120 })
+    listAllProfileSessions.mockResolvedValue({ sessions: [quietRow], limit: 30, offset: 0, total: 1 })
+    await refreshItemIndex()
+    expect(values()).toEqual(['/work/old.md'])
+
+    // 2) Edit row 0 to remove old.md and append row 121: append read stays incremental at offset 119.
+    transcript[0]!.content = 'edited without file'
+    transcript.push({ id: 121, role: 'assistant', timestamp: 200, content: 'MEDIA:/work/new.md' })
+    const afterAppend = row('quiet-long', 200, { message_count: 121 })
+    getSessionMessages.mockClear()
+    await ensureChatIndexed(afterAppend, 'local')
+    expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([119])
+    expect(values()).toEqual(['/work/new.md', '/work/old.md'])
+
+    // 3) Chat goes quiet across a cold reopen: Library refresh sees outstanding incrementalReads > 0
+    // even though the marker matches, reconciles once from offset 0, drops old.md, and resets counter.
+    persistOwner('local')
+    _resetItemIndexForTests()
+    listAllProfileSessions.mockResolvedValue({ sessions: [afterAppend], limit: 30, offset: 0, total: 1 })
+    getSessionMessages.mockClear()
+    await refreshItemIndex()
+    expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([0, 100])
+    expect(values()).toEqual(['/work/new.md'])
+
+    // 4) Subsequent Library refresh with unchanged marker makes 0 reads now that counter is reset.
+    getSessionMessages.mockClear()
+    await refreshItemIndex()
+    expect(getSessionMessages).not.toHaveBeenCalled()
+  })
 })
 
 describe('item index writes while a chat streams', () => {

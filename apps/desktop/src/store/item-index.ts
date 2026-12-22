@@ -403,11 +403,16 @@ function shouldReconcileMarker(candidate: string, held: null | string | undefine
 /** Shared per-conversation single-flight indexing coordinator used by both `ensureChatIndexed`
  *  and `refreshItemIndex`. Prevents overlapping walks for the same chat, applies incremental
  *  tail reads when append-only continuity holds, and prevents stale or deleted writes. */
-async function indexChatSingleFlight(owner: string, row: SessionInfo): Promise<SingleFlightOutcome> {
+async function indexChatSingleFlight(
+  owner: string,
+  row: SessionInfo,
+  options: { reconcileFull?: boolean } = {}
+): Promise<SingleFlightOutcome> {
   if (!row.connection_id && activeItemIndexOwner() !== owner) {
     return { failures: [], status: 'discarded' }
   }
 
+  const reconcileFull = Boolean(options.reconcileFull)
   const key = chatFromRow(owner, row).key
   const marker = sessionMarker(row)
 
@@ -415,7 +420,7 @@ async function indexChatSingleFlight(owner: string, row: SessionInfo): Promise<S
     return { failures: [], status: 'discarded' }
   }
 
-  if (ownerIndex(owner).snapshot.chats[key]?.marker === marker) {
+  if (!reconcileFull && ownerIndex(owner).snapshot.chats[key]?.marker === marker) {
     return { failures: [], status: 'written' }
   }
 
@@ -423,18 +428,21 @@ async function indexChatSingleFlight(owner: string, row: SessionInfo): Promise<S
 
   if (existingRun) {
     const outcome = await existingRun
-    const settledMarker = ownerIndex(owner).snapshot.chats[key]?.marker
+    const settled = ownerIndex(owner).snapshot.chats[key]
+    const settledMarker = settled?.marker
 
     // Re-check once the shared run settles: only reconcile if a write actually landed
-    // and our row advances (or rewinds at the same timestamp) past what landed. Never
+    // and our row advances (or rewinds at the same timestamp) past what landed, or a
+    // quiet-chat full reconciliation still has outstanding incremental reads. Never
     // retry after a connection-switch or deletion discard.
-    if (
-      outcome.status === 'written' &&
-      settledMarker !== marker &&
-      shouldReconcileMarker(marker, settledMarker) &&
-      !$removedSessionIds.get().has(row.id)
-    ) {
-      return indexChatSingleFlight(owner, row)
+    if (outcome.status === 'written' && !$removedSessionIds.get().has(row.id)) {
+      if (settledMarker !== marker && shouldReconcileMarker(marker, settledMarker)) {
+        return indexChatSingleFlight(owner, row)
+      }
+
+      if (reconcileFull && (settled?.incrementalReads ?? 0) > 0) {
+        return indexChatSingleFlight(owner, row, { reconcileFull: true })
+      }
     }
 
     return outcome
@@ -445,17 +453,7 @@ async function indexChatSingleFlight(owner: string, row: SessionInfo): Promise<S
   chatWriteEpochs.set(key, readEpoch)
   const removalSnapshot = captureSessionTombstoneGenerations()
 
-  const heldBefore = ownerIndex(owner).snapshot.chats[key]
-  const canUseCursor =
-    Boolean(heldBefore) &&
-    heldBefore.marker !== null &&
-    heldBefore.indexedCount !== undefined &&
-    heldBefore.lastRowId !== undefined &&
-    (heldBefore.incrementalReads ?? 0) < MAX_CONSECUTIVE_INCREMENTAL_READS &&
-    heldBefore.items.length < MAX_ITEMS_PER_CHAT
-  const cursorBefore = canUseCursor
-    ? { indexedCount: heldBefore.indexedCount, lastRowId: heldBefore.lastRowId }
-    : undefined
+  const cursorBefore = incrementalCursorFor(ownerIndex(owner).snapshot.chats[key], reconcileFull)
   const run = (async (): Promise<SingleFlightOutcome> => {
     const result = await readChat(row, cursorBefore)
 
@@ -463,67 +461,11 @@ async function indexChatSingleFlight(owner: string, row: SessionInfo): Promise<S
       return { failures: result.failures, status: 'failed' }
     }
 
-    // Discard if connection switched (for unpinned reads), session was deleted/tombstoned,
-    // or a newer write/removal superseded this read.
-    if (
-      (!row.connection_id && activeItemIndexOwner() !== owner) ||
-      $removedSessionIds.get().has(row.id) ||
-      tombstoneLifecycleChanged(removalSnapshot, [row.id]) ||
-      chatWriteEpochs.get(key) !== readEpoch
-    ) {
+    if (shouldDiscardInFlightRead({ key, owner, readEpoch, removalSnapshot, row })) {
       return { failures: [], status: 'discarded' }
     }
 
-    let discarded = false
-
-    setSnapshot(owner, current => {
-      if ((current.removed[key] ?? -1) >= readStartedAt) {
-        discarded = true
-        return current
-      }
-
-      const held = current.chats[key]
-
-      // Never commit an incremental tail delta as a complete chat if the base entry vanished mid-read.
-      if (result.incremental && !held) {
-        discarded = true
-        return current
-      }
-
-      const title = artifactSessionTitle(row)
-      const baseItems =
-        result.incremental && held
-          ? held.title !== title
-            ? held.items.map(item => ({ ...item, sessionTitle: title }))
-            : held.items
-          : null
-      const items = baseItems ? mergeChatItems(baseItems, result.artifacts) : result.artifacts
-      // If provisional live items invalidated the base cursor mid-flight, keep the cursor cleared
-      // so the next refresh performs a full offset-0 reconciliation.
-      const baseCursorInvalidated =
-        result.incremental && held && (held.indexedCount === undefined || held.lastRowId === undefined)
-      const chat = indexedFromRow(
-        owner,
-        row,
-        items,
-        marker,
-        baseCursorInvalidated
-          ? undefined
-          : {
-              incrementalReads: result.incremental && held ? (held.incrementalReads ?? 0) + 1 : 0,
-              indexedCount: result.indexedCount,
-              lastRowId: result.lastRowId
-            }
-      )
-
-      return { ...current, chats: { ...current.chats, [chat.key]: chat } }
-    })
-
-    if (discarded) {
-      return { failures: [], status: 'discarded' }
-    }
-
-    return { failures: [], status: 'written' }
+    return commitSingleFlightResult({ key, marker, owner, readStartedAt, result, row })
   })().finally(() => {
     if (chatReadsInFlight.get(key) === run) {
       chatReadsInFlight.delete(key)
@@ -533,6 +475,99 @@ async function indexChatSingleFlight(owner: string, row: SessionInfo): Promise<S
   chatReadsInFlight.set(key, run)
 
   return run
+}
+
+function incrementalCursorFor(
+  heldBefore: IndexedChat | undefined,
+  reconcileFull: boolean
+): { indexedCount: number; lastRowId: number } | undefined {
+  if (
+    reconcileFull ||
+    !heldBefore ||
+    heldBefore.marker === null ||
+    heldBefore.indexedCount === undefined ||
+    heldBefore.lastRowId === undefined ||
+    (heldBefore.incrementalReads ?? 0) >= MAX_CONSECUTIVE_INCREMENTAL_READS ||
+    heldBefore.items.length >= MAX_ITEMS_PER_CHAT
+  ) {
+    return undefined
+  }
+
+  return { indexedCount: heldBefore.indexedCount, lastRowId: heldBefore.lastRowId }
+}
+
+function shouldDiscardInFlightRead(args: {
+  key: string
+  owner: string
+  readEpoch: number
+  removalSnapshot: ReturnType<typeof captureSessionTombstoneGenerations>
+  row: SessionInfo
+}): boolean {
+  const { key, owner, readEpoch, removalSnapshot, row } = args
+
+  return (
+    (!row.connection_id && activeItemIndexOwner() !== owner) ||
+    $removedSessionIds.get().has(row.id) ||
+    tombstoneLifecycleChanged(removalSnapshot, [row.id]) ||
+    chatWriteEpochs.get(key) !== readEpoch
+  )
+}
+
+function commitSingleFlightResult(args: {
+  key: string
+  marker: string
+  owner: string
+  readStartedAt: number
+  result: Awaited<ReturnType<typeof readChat>>
+  row: SessionInfo
+}): SingleFlightOutcome {
+  const { key, marker, owner, readStartedAt, result, row } = args
+  let discarded = false
+
+  setSnapshot(owner, current => {
+    if ((current.removed[key] ?? -1) >= readStartedAt) {
+      discarded = true
+      return current
+    }
+
+    const held = current.chats[key]
+
+    // Never commit an incremental tail delta as a complete chat if the base entry vanished mid-read.
+    if (result.incremental && !held) {
+      discarded = true
+      return current
+    }
+
+    const title = artifactSessionTitle(row)
+    const baseItems =
+      result.incremental && held
+        ? held.title !== title
+          ? held.items.map(item => ({ ...item, sessionTitle: title }))
+          : held.items
+        : null
+    const items = baseItems ? mergeChatItems(baseItems, result.artifacts) : result.artifacts
+    // If provisional live items invalidated the base cursor mid-flight, keep the cursor cleared
+    // so the next refresh performs a full offset-0 reconciliation.
+    const baseCursorInvalidated =
+      result.incremental && held && (held.indexedCount === undefined || held.lastRowId === undefined)
+    const chat = indexedFromRow(
+      owner,
+      row,
+      items,
+      marker,
+      baseCursorInvalidated
+        ? undefined
+        : {
+            incrementalReads: result.incremental && held ? (held.incrementalReads ?? 0) + 1 : 0,
+            indexedCount: result.indexedCount,
+            lastRowId: result.lastRowId
+          }
+    )
+
+    return { ...current, chats: { ...current.chats, [chat.key]: chat } }
+  })
+
+  return discarded ? { failures: [], status: 'discarded' } : { failures: [], status: 'written' }
 }
 /** Profiles the list could not read this time keep their chats rather than losing them. */
 function failedProfiles(errors: undefined | Array<{ profile: string }>): Set<string> {
@@ -588,9 +623,11 @@ async function runRefresh(owner: string): Promise<void> {
       return { ...current, chats, removed, checkedAt: now }
     })
 
-    const stale = rows.filter(
-      row => ownerIndex(owner).snapshot.chats[chatFromRow(owner, row).key]?.marker !== sessionMarker(row)
-    )
+    const stale = rows.filter(row => {
+      const held = ownerIndex(owner).snapshot.chats[chatFromRow(owner, row).key]
+
+      return held?.marker !== sessionMarker(row) || (held?.incrementalReads ?? 0) > 0
+    })
 
     const failures: ArtifactLoadFailure[] = []
 
@@ -600,7 +637,9 @@ async function runRefresh(owner: string): Promise<void> {
         return
       }
 
-      const outcome = await indexChatSingleFlight(owner, row)
+      const held = ownerIndex(owner).snapshot.chats[chatFromRow(owner, row).key]
+      const reconcileFull = held?.marker === sessionMarker(row) && (held.incrementalReads ?? 0) > 0
+      const outcome = await indexChatSingleFlight(owner, row, { reconcileFull })
 
       failures.push(...outcome.failures)
     }

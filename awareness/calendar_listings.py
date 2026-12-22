@@ -125,7 +125,9 @@ def _side(read: SideRead, call: Call, key: str, fresh: Callable[[Optional[str]],
     gap: tuple[Optional[str], Optional[str]] = (None, None)
     if result is EXPIRED:
         # Its cursor (or frozen query) is older than the provider keeps changes: discard both and read
-        # again from the fresh lower bound (the window feed's cursor, already recent), pinned first.
+        # again from the fresh lower bound (the window feed's cursor, already recent). The saved state
+        # keeps the expired cursor until the tick commits the new one together with its gap
+        # (``queue.commit_tick``): a stop or crash before then meets the expiry again and still tells it.
         expired, values, page = values.get("cursor"), fresh(None), None
         if values is None or not values.get("cursor") or values.get("cursor") == expired:
             logger.info("Calendar side listing %s: cursor expired with no newer bound; retried next tick", key)
@@ -133,9 +135,8 @@ def _side(read: SideRead, call: Call, key: str, fresh: Callable[[Optional[str]],
         cursor = values["cursor"]
         gap = (str(expired or ""), str(cursor))
         with current() as still:
-            if not still:
+            if not still:  # stopped since the tick began: it reads no more
                 return SideListing([])
-            write_state(key, json.dumps({"cursor": cursor}))
         logger.warning("Calendar side listing %s: cursor %s expired; restarted from %s", key, expired, cursor)
         result = read(call, values, page)
         if result is None or result is EXPIRED:
@@ -155,13 +156,20 @@ class SideListings:
     window_slice: SideListing
     first_horizon: Optional[str] = None  # the first tick's window end: where the slice starts
 
-    def save(self, account: str) -> None:
+    def writes(self, account: str) -> dict[str, str]:
+        """The listings' state to save, committed with the tick (``queue.commit_tick(state=...)``)."""
+        out: dict[str, str] = {}
         if self.moved_out.state is not None:
-            write_state(moved_out_key(account), json.dumps(self.moved_out.state))
+            out[moved_out_key(account)] = json.dumps(self.moved_out.state)
         if self.window_slice.state is not None:
-            write_state(window_slice_key(account), json.dumps(self.window_slice.state))
+            out[window_slice_key(account)] = json.dumps(self.window_slice.state)
         elif self.first_horizon and read_state(window_slice_key(account)) is None:
-            write_state(window_slice_key(account), json.dumps({"cursor": self.first_horizon}))
+            out[window_slice_key(account)] = json.dumps({"cursor": self.first_horizon})
+        return out
+
+    def gaps(self) -> list[tuple[str, str]]:
+        """The spans a listing whose cursor expired could no longer read (``queue.note_coverage_gap``)."""
+        return [(since, until) for since, until in (self.moved_out.gap, self.window_slice.gap) if since and until]
 
 
 def read_side_listings(definition: WatcherDefinition, read: SideRead, account: str, cursor: Optional[str],

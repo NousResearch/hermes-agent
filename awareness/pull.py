@@ -23,8 +23,8 @@ from awareness.calendar_listings import EXPIRED, SideListings, SideRead, frozen_
 from awareness.consent import WatchAccount, watch_change_lock, watched_accounts
 from awareness.filters import CATCH_UP, FILTERS, TickContext, automated_mail, calendar_at_commit, caught_up
 from awareness.people_signals import sent_from_watcher
-from awareness.queue import (EVENT_SORTED_IN_CODE, Change, EventRevision, commit_tick, delete_state,
-                             detail_progress_key, known_item_ids, note_coverage_gap, prune, read_cursor, read_state, record_event, resume_key, watch_generation,
+from awareness.queue import (EVENT_SORTED_IN_CODE, Change, EventRevision, commit_tick,
+                             detail_progress_key, known_item_ids, prune, read_cursor, read_state, record_event, resume_key, watch_generation,
                              write_state)
 from awareness.watchers import BODY_EXCERPT_CHARS, DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
 from cron.builtin_jobs import builtin_script, check_run
@@ -576,15 +576,12 @@ class _DetailProgress:
                 done.add(key)
         return cls(cursor=str(cursor or ""), generation=generation, done=frozenset(done))
 
-    def keep(self, definition: WatcherDefinition, account: str) -> None:
-        """Saved when anything is left to skip; otherwise the account keeps none."""
+    def writes(self, definition: WatcherDefinition, account: str) -> dict[str, Optional[str]]:
+        """Saved when anything is left to skip; otherwise the account keeps none (None deletes it)."""
         if definition.detail is None:
-            return
-        if not self.done:
-            delete_state(detail_progress_key(account))
-            return
-        write_state(detail_progress_key(account), json.dumps(
-            {"cursor": self.cursor, "generation": self.generation, "done": sorted(self.done)}))
+            return {}
+        return {detail_progress_key(account): json.dumps(
+            {"cursor": self.cursor, "generation": self.generation, "done": sorted(self.done)}) if self.done else None}
 
 
 def _unread(definition: WatcherDefinition, account: str, cursor: Optional[str], generation: Optional[str],
@@ -653,9 +650,9 @@ class _Backlog:
         return cls(page=str(raw["page"]), values=dict(raw["values"]), high=raw.get("high"), low=raw.get("low"),
                    stalled=bool(raw.get("stalled")))
 
-    def save(self, account: str) -> None:
-        write_state(resume_key(account), json.dumps({"page": self.page, "values": self.values, "high": self.high,
-                                                     "low": self.low, "stalled": self.stalled}))
+    def dumps(self) -> str:
+        return json.dumps({"page": self.page, "values": self.values, "high": self.high, "low": self.low,
+                           "stalled": self.stalled})
 
 
 def _anchored(definition: WatcherDefinition, backlog: Optional[_Backlog],
@@ -767,16 +764,25 @@ def _main_listing(reader: _Reader, definition: WatcherDefinition, cursor: Option
     return listing, _Restart(expired=asked, values=fresh)
 
 
-def _keep_restarts(account: str, app: str, restart: Optional[_Restart], side: SideListings) -> None:
-    """Inside the tick's commit: a restarted feed's backlog is dropped, and every span a listing could
-    no longer read is recorded for the user (``queue.note_coverage_gap``, told by ``awareness.notices``)."""
-    if restart is not None:
-        delete_state(resume_key(account))
-    spans = [(restart.expired, restart.values["cursor"]) if restart else (None, None),
-             side.moved_out.gap, side.window_slice.gap]
-    for since, until in spans:
-        if since and until:
-            note_coverage_gap(account, app, since, until)
+def _tick_state(account: str, definition: WatcherDefinition, resume: Optional[_Backlog], stale_backlog: bool,
+                progress: _DetailProgress, side: SideListings) -> dict[str, Optional[str]]:
+    """What the tick saves beside its rows and cursor, in their transaction (``queue.commit_tick``):
+    the backlog it continues (or none: one it finished, or a restarted feed's expired one, deleted),
+    the detail progress and the side listings' state. A backlog this tick started after a restart is
+    the new one and is kept."""
+    state: dict[str, Optional[str]] = {}
+    if resume is not None:
+        state[resume_key(account)] = resume.dumps()
+    elif stale_backlog:
+        state[resume_key(account)] = None
+    return {**state, **progress.writes(definition, account), **side.writes(account)}
+
+
+def _tick_gaps(app: str, restart: Optional[_Restart], side: SideListings) -> list[tuple[str, str, str]]:
+    """Every span a listing could no longer read, recorded for the user with the commit
+    (``queue.note_coverage_gap``, told by ``awareness.notices``)."""
+    spans = [(restart.expired, str(restart.values["cursor"]))] if restart else []
+    return [(app, since, until) for since, until in [*spans, *side.gaps()] if since and until]
 
 
 def _run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> TickResult:
@@ -798,6 +804,7 @@ def _run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) ->
     if cursor is None and definition.start_cursor is not None:
         start_response = reader.read(definition.start_cursor, values)
     listing, restart = _main_listing(reader, definition, cursor, values, query_values, first_page, started)
+    stale_backlog = backlog is not None  # the stored backlog, finished or dropped by a restart below
     if restart is not None:  # its cursor had expired: read from a recent bound, its backlog discarded
         cursor, values, query_values, backlog = restart.values["cursor"], restart.values, restart.values, None
     # Items an earlier tick at this cursor already read and committed are not read (or judged) again.
@@ -885,19 +892,16 @@ def _run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) ->
             return TickResult(app=definition.app, seen=seen, queued=0, filtered=0, cursor=cursor)
         if definition.app == "gmail":
             sent_from_watcher(items, started)  # the user's own mail is never queued, but says who matters
+        # The backlog, detail progress, side listings' state and every gap are saved with the items and
+        # cursor in one transaction: a crash before it re-reads them (and meets an expiry again), never
+        # skips them or keeps a restarted cursor without telling its gap.
         queued = commit_tick(account.key, list(changes.values()), new_cursor, event_revisions=revisions,
-                             dropped=dropped)
+                             dropped=dropped,
+                             state=_tick_state(account.key, definition, resume, stale_backlog, progress, side),
+                             gaps=_tick_gaps(definition.app, restart, side))
         # Filtered: everything the window and moved-out listings read that is no change, or a change the
         # commit judged stale or never upcoming (the slice's notes are not changes and are not counted).
         filtered = seen - (len(changes) - len(dropped))
-        # Saved only after the items are committed: a crash in between re-reads them, never skips them.
-        if resume is not None:
-            resume.save(account.key)
-        elif backlog is not None:
-            delete_state(resume_key(account.key))
-        progress.keep(definition, account.key)
-        side.save(account.key)
-        _keep_restarts(account.key, definition.app, restart, side)
         record_event("tick", account=account.key, items=seen, filtered=filtered)
         if automated:  # clear machine mail sorted without a model call: counts among the items sorted
             record_event(EVENT_SORTED_IN_CODE, account=account.key, items=automated)

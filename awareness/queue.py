@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
 from enum import Enum
 from pathlib import Path
+from types import MappingProxyType
 from typing import AbstractSet, Any, Iterator, Mapping, Optional, Sequence
 
 from hermes_constants import get_hermes_home
@@ -904,18 +905,20 @@ def coverage_gap_key(account: str) -> str:
 def note_coverage_gap(account: str, app: str, since: str, until: str) -> None:
     """Record that changes of ``account`` between ``since`` and ``until`` may have been missed, widened
     over one not told yet. Called inside the tick's commit (``awareness.pull.current_watch``)."""
-    key = coverage_gap_key(account)
     with _transaction() as conn:
-        row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone()
-        try:
-            held = json.loads(row["value"]) if row is not None else {}
-        except ValueError:
-            held = {}
-        if isinstance(held, dict) and isinstance(held.get("since"), str) and isinstance(held.get("until"), str):
-            since, until = min(since, held["since"], key=_instant_key), max(until, held["until"], key=_instant_key)
-        conn.execute("INSERT INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO "
-                     "UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-                     (key, json.dumps({"app": app, "since": since, "until": until}), _hermes_now().isoformat()))
+        _note_coverage_gap_in(conn, account, app, since, until)
+
+
+def _note_coverage_gap_in(conn: sqlite3.Connection, account: str, app: str, since: str, until: str) -> None:
+    key = coverage_gap_key(account)
+    row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone()
+    try:
+        held = json.loads(row["value"]) if row is not None else {}
+    except ValueError:
+        held = {}
+    if isinstance(held, dict) and isinstance(held.get("since"), str) and isinstance(held.get("until"), str):
+        since, until = min(since, held["since"], key=_instant_key), max(until, held["until"], key=_instant_key)
+    write_state_in(conn, key, json.dumps({"app": app, "since": since, "until": until}))
 
 
 def _instant_key(stamp: str) -> float:
@@ -934,10 +937,16 @@ def read_cursor(account: str) -> Optional[str]:
 
 def commit_tick(account: str, changes: Sequence[Change], cursor: Optional[str], *,
                 source: ChangeSource = ChangeSource.pull,
-                event_revisions: Sequence[EventRevision] = (), dropped: Optional[set[str]] = None) -> int:
+                event_revisions: Sequence[EventRevision] = (), dropped: Optional[set[str]] = None,
+                state: Mapping[str, Optional[str]] = MappingProxyType({}),
+                gaps: Sequence[tuple[str, str, str]] = ()) -> int:
     """Insert ``changes``, judge and note ``event_revisions`` (calendar events as this run saw them,
     queued or not) and then store ``cursor``, in ONE transaction; returns how many were new. A run
     stopped before this leaves all three as they were, so its retry sees the same moves.
+
+    ``state`` (awareness_state key -> value, None deletes it: the tick's backlog, detail progress and
+    side listings) and ``gaps`` (``(app, since, until)`` spans for :func:`note_coverage_gap`) commit in
+    the same transaction, so a crash never keeps a listing's new cursor without the gap it skipped.
 
     Whether a calendar revision is stale and where a moved event was are decided here, against what
     the account last committed, never against what a run read before it: a pull and a push committing
@@ -997,6 +1006,13 @@ def commit_tick(account: str, changes: Sequence[Change], cursor: Optional[str], 
                 """INSERT INTO awareness_cursors (account, cursor, updated_at) VALUES (?, ?, ?)
                    ON CONFLICT(account) DO UPDATE SET cursor=excluded.cursor, updated_at=excluded.updated_at""",
                 (account, cursor, now))
+        for key, value in state.items():
+            if value is None:
+                conn.execute("DELETE FROM awareness_state WHERE key=?", (key,))
+            else:
+                write_state_in(conn, key, value)
+        for app, since, until in gaps:
+            _note_coverage_gap_in(conn, account, app, since, until)
     return added
 
 

@@ -14,7 +14,7 @@ import pytest
 from awareness import notices, pull, queue
 from awareness.consent import WatchAccount, set_watching
 from awareness.watch_jobs import ensure_watcher_job
-from awareness.queue import commit_tick, list_changes, moved_out_key, read_cursor, read_state, write_state
+from awareness.queue import commit_tick, list_changes, moved_out_key, read_cursor, read_state, resume_key, write_state
 from tests.awareness import test_calendar_moves as moves
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
 
@@ -175,6 +175,64 @@ def test_an_expired_moved_out_cursor_alone_restarts_from_the_window_feed_cursor(
     assert _side_cursor()["cursor"] != _OLD and datetime.fromisoformat(_side_cursor()["cursor"]) >= \
         moves.hermes_now() - feed.limit
     assert _gap() and _gap()["since"] == _OLD and _gap()["until"] == main
+
+
+@pytest.mark.parametrize("interrupt", ["pause", "crash"])
+def test_an_expired_side_cursor_interrupted_before_the_commit_still_tells_its_gap(cal, monkeypatch, interrupt):
+    """A tick stopped between the side listing's restart and its commit keeps the expired cursor, so
+    the next tick meets the expiry again and the user is still told what may have been missed."""
+    _Expiring(cal, monkeypatch)
+    cal.set("e1", 0)
+    moves._tick()
+    moves._tick()
+    write_state(moved_out_key(moves.KEY), json.dumps({"cursor": _OLD}))
+    real_side, real_commit, held = pull.read_side_listings, pull.commit_tick, {"paused": False}
+
+    def crashed(*args, **kwargs):
+        raise RuntimeError("process died")
+
+    def side_then_interrupt(*args, **kwargs):
+        listings = real_side(*args, **kwargs)
+        if interrupt == "pause":
+            held["paused"] = True
+        else:
+            monkeypatch.setattr(pull, "commit_tick", crashed)
+        return listings
+
+    real_paused = pull.paused
+    monkeypatch.setattr(pull, "paused", lambda key: held["paused"] or real_paused(key))
+    monkeypatch.setattr(pull, "read_side_listings", side_then_interrupt)
+    if interrupt == "crash":
+        with pytest.raises(RuntimeError):
+            moves._tick()
+    else:
+        moves._tick()
+    assert _side_cursor()["cursor"] == _OLD and not _gap()  # nothing of the stopped tick was kept
+    held["paused"] = False
+    monkeypatch.setattr(pull, "read_side_listings", real_side)
+    monkeypatch.setattr(pull, "commit_tick", real_commit)
+    moves._tick()
+    assert _side_cursor()["cursor"] != _OLD and _gap()["since"] == _OLD
+
+
+def test_a_restarted_window_feed_keeps_the_backlog_its_restart_began(cal, monkeypatch):
+    """An expired window cursor restarts from a recent bound; when that read runs out of pages, the
+    new backlog survives the commit and later ticks continue it to the end."""
+    _Expiring(cal, monkeypatch)
+    cal.set("e1", 0)
+    moves._tick()
+    moves._tick()
+    commit_tick(moves.KEY, [], _OLD)
+    edited = [cal.set(f"n{i}", i + 1) for i in range(5)]
+    monkeypatch.setattr(pull, "_MAX_PAGES", 1)
+    cal.page_size = 2
+    moves._tick()
+    assert read_state(resume_key(moves.KEY)) is not None and _gap()["since"] == _OLD
+    for _ in range(3):
+        moves._tick()
+    queued = {c.item_id for c in list_changes(None, limit=100)}
+    assert {f"n{i}:{e['updated']}" for i, e in enumerate(edited)} <= queued
+    assert read_state(resume_key(moves.KEY)) is None  # finished
 
 
 def test_a_temporary_calendar_failure_keeps_its_cursors(cal, monkeypatch):

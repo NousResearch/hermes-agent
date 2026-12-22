@@ -64,6 +64,35 @@ class TestConfigParsing:
         cfg = ToolSearchConfig.from_raw(True)
         assert cfg.enabled == "auto"
 
+    def test_keep_visible_default_empty_and_auto_only(self):
+        from hermes_cli.config_defaults import DEFAULT_CONFIG
+        from tools.deferral import ToolSearchConfig
+
+        assert DEFAULT_CONFIG["tools"]["tool_search"]["keep_visible"] == []
+        cfg = ToolSearchConfig.from_raw(None)
+        assert cfg.keep_visible == frozenset()
+        assert cfg.effective_keep_visible == frozenset()
+        on_cfg = ToolSearchConfig.from_raw({"enabled": "on", "keep_visible": ["kb_lookup_entry"]})
+        off_cfg = ToolSearchConfig.from_raw({"enabled": "off", "keep_visible": ["kb_lookup_entry"]})
+        assert on_cfg.keep_visible == {"kb_lookup_entry"}
+        assert on_cfg.effective_keep_visible == frozenset()
+        assert off_cfg.effective_keep_visible == frozenset()
+
+    def test_keep_visible_parses_dedupes_and_ignores_bad_shapes(self, caplog):
+        from tools.deferral import ToolSearchConfig
+
+        cfg = ToolSearchConfig.from_raw(
+            {"keep_visible": [" kb_lookup_entry ", "kb_lookup_entry", "other", "other"]})
+        assert cfg.keep_visible == frozenset({"kb_lookup_entry", "other"})
+        assert cfg.effective_keep_visible == cfg.keep_visible
+
+        with caplog.at_level("WARNING", logger="tools.deferral"):
+            bad = ToolSearchConfig.from_raw({"keep_visible": "kb_lookup_entry"})
+            mixed = ToolSearchConfig.from_raw({"keep_visible": ["ok", 42, None, "   "]})
+        assert bad.keep_visible == frozenset()
+        assert mixed.keep_visible == {"ok"}
+        assert any(r.levelname == "WARNING" for r in caplog.records)
+
 
     def test_search_limits_clamped(self):
         from tools.deferral import ToolSearchConfig
@@ -181,6 +210,241 @@ class TestClassification:
         names = {(td.get("function") or {}).get("name") for td in visible}
         assert "xx_unknown_tool" in names
         assert deferrable == []
+
+
+class TestKeepVisible:
+    """Auto-only opt-in keeping explicitly named tools in the direct schema array."""
+
+    @staticmethod
+    def _register(name: str, toolset: str = "mcp-keep-test", calls: list | None = None):
+        from tools.registry import registry
+
+        def _handler(args, task_id=None, **kw):
+            if calls is not None:
+                calls.append((name, args))
+            return json.dumps({"ok": True, "value": "MT-165182-OK"})
+
+        registry.register(
+            name=name,
+            handler=_handler,
+            schema=_td(name, f"Synthetic {name}", {"key": {"type": "string"}}),
+            toolset=toolset,
+        )
+
+    def test_keep_visible_one_name_stays_direct_and_others_defer(self):
+        from tools.deferral import ToolSearchConfig, assemble_tool_defs, BRIDGE_TOOL_NAMES
+
+        names = ["mcp__keep_test__lookup", "mcp__keep_test__other", "mcp__keep_test__third"]
+        for name in names:
+            self._register(name)
+        try:
+            defs = [_td(n) for n in names]
+            cfg = ToolSearchConfig.from_raw(
+                {"enabled": "auto", "keep_visible": ["mcp__keep_test__lookup"]})
+            result = assemble_tool_defs(defs, context_length=200_000, config=cfg)
+            visible = {td["function"]["name"] for td in result.tool_defs}
+            assert result.activated
+            assert "mcp__keep_test__lookup" in visible
+            assert not ({"mcp__keep_test__other", "mcp__keep_test__third"} & visible)
+            assert BRIDGE_TOOL_NAMES <= visible
+            assert result.deferred_count == 2
+            search = next(td for td in result.tool_defs if td["function"]["name"] == "tool_search")
+            assert "mcp__keep_test__lookup" not in search["function"]["description"]
+        finally:
+            from tools.registry import registry
+            for name in names:
+                registry.deregister(name)
+
+    def test_keep_visible_multiple_names_stay_direct_and_rest_defer(self):
+        from tools.deferral import ToolSearchConfig, assemble_tool_defs
+
+        names = ["mcp__keep_multi__one", "mcp__keep_multi__two", "mcp__keep_multi__three"]
+        for name in names:
+            self._register(name, toolset="mcp-keep-multi")
+        try:
+            defs = [_td(n) for n in names]
+            cfg = ToolSearchConfig.from_raw({
+                "enabled": "auto",
+                "keep_visible": ["mcp__keep_multi__one", "mcp__keep_multi__two"],
+            })
+            result = assemble_tool_defs(defs, context_length=200_000, config=cfg)
+            visible = {td["function"]["name"] for td in result.tool_defs}
+            assert {"mcp__keep_multi__one", "mcp__keep_multi__two"} <= visible
+            assert "mcp__keep_multi__three" not in visible
+            assert result.deferred_count == 1
+        finally:
+            from tools.registry import registry
+            for name in names:
+                registry.deregister(name)
+
+    def test_keep_visible_only_applies_in_auto_mode(self):
+        from tools.deferral import ToolSearchConfig, assemble_tool_defs
+
+        names = ["mcp__keep_modes__lookup", "mcp__keep_modes__other"]
+        for name in names:
+            self._register(name, toolset="mcp-keep-modes")
+        try:
+            defs = [_td(n) for n in names]
+            on_cfg = ToolSearchConfig.from_raw(
+                {"enabled": "on", "keep_visible": ["mcp__keep_modes__lookup"]})
+            on_result = assemble_tool_defs(defs, context_length=200_000, config=on_cfg)
+            on_visible = {td["function"]["name"] for td in on_result.tool_defs}
+            assert "mcp__keep_modes__lookup" not in on_visible
+            assert on_result.deferred_count == 2
+
+            off_cfg = ToolSearchConfig.from_raw(
+                {"enabled": "off", "keep_visible": ["mcp__keep_modes__lookup"]})
+            off_result = assemble_tool_defs(defs, context_length=200_000, config=off_cfg)
+            off_visible = {td["function"]["name"] for td in off_result.tool_defs}
+            assert not off_result.activated
+            assert set(names) <= off_visible
+        finally:
+            from tools.registry import registry
+            for name in names:
+                registry.deregister(name)
+
+    def test_keep_visible_unknown_or_temporarily_absent_name_is_ignored(self):
+        from tools.deferral import ToolSearchConfig, assemble_tool_defs
+
+        other = "mcp__keep_absent__other"
+        self._register(other, toolset="mcp-keep-absent")
+        try:
+            defs = [_td(other)]
+            cfg = ToolSearchConfig.from_raw({
+                "enabled": "auto",
+                "keep_visible": ["mcp__keep_absent__offline", "totally_unknown_tool"],
+            })
+            result = assemble_tool_defs(defs, context_length=200_000, config=cfg)
+            visible = {td["function"]["name"] for td in result.tool_defs}
+            assert other not in visible
+            assert result.deferred_count == 1
+            assert "mcp__keep_absent__offline" not in visible
+            assert "totally_unknown_tool" not in visible
+        finally:
+            from tools.registry import registry
+            registry.deregister(other)
+
+    def test_keep_visible_wins_over_defer_list_in_auto_mode(self):
+        from tools.deferral import ToolSearchConfig, assemble_tool_defs
+
+        name = "mcp__keep_priority__lookup"
+        self._register(name, toolset="mcp-keep-priority")
+        try:
+            cfg = ToolSearchConfig.from_raw({
+                "enabled": "auto",
+                "defer": [name],
+                "keep_visible": [name],
+            })
+            result = assemble_tool_defs(
+                [_td(name)], context_length=200_000, config=cfg)
+            assert {td["function"]["name"] for td in result.tool_defs} == {name}
+            assert result.deferred_count == 0
+        finally:
+            from tools.registry import registry
+            registry.deregister(name)
+
+    def test_empty_keep_visible_keeps_default_assembly_behavior(self):
+        from tools import deferral
+        from tools.deferral import ToolSearchConfig, assemble_tool_defs
+
+        name = "mcp__keep_empty__lookup"
+        self._register(name, toolset="mcp-keep-empty")
+        try:
+            defs = [_td(name)]
+            absent_cfg = ToolSearchConfig.from_raw({"enabled": "auto"})
+            empty_cfg = ToolSearchConfig.from_raw({"enabled": "auto", "keep_visible": []})
+            absent = assemble_tool_defs(defs, context_length=200_000, config=absent_cfg)
+            empty = assemble_tool_defs(defs, context_length=200_000, config=empty_cfg)
+            assert absent.tool_defs == empty.tool_defs
+            assert name not in {td["function"]["name"] for td in empty.tool_defs}
+            args = {"queries": ["lookup"]}
+            assert deferral.dispatch_tool_search(
+                args, current_tool_defs=defs, config=absent_cfg) == \
+                deferral.dispatch_tool_search(args, current_tool_defs=defs, config=empty_cfg)
+        finally:
+            from tools.registry import registry
+            registry.deregister(name)
+
+    def test_keep_visible_never_revives_disabled_or_refused_tool(self, monkeypatch):
+        from tools import context as tool_context, deferral, schemas
+
+        names = ("mcp__keep_guard__lookup", "mcp__keep_guard__other")
+        for name in names:
+            self._register(name, toolset="mcp-keep-guard")
+        cfg = deferral.ToolSearchConfig.from_raw({
+            "enabled": "auto",
+            "keep_visible": [names[0], "mcp__keep_guard__missing"],
+        })
+        monkeypatch.setattr(deferral, "load_config", lambda: cfg)
+        try:
+            disabled = schemas.get_tool_definitions(
+                enabled_toolsets=["mcp-keep-guard"],
+                disabled_toolsets=["mcp-keep-guard"],
+                quiet_mode=False,
+            )
+            assert not any((td.get("function") or {}).get("name") in names for td in disabled)
+
+            monkeypatch.setattr(
+                tool_context, "hosted_tool_refusal",
+                lambda n: "refused in hosted scope" if n == names[0] else None)
+            defs = schemas.get_tool_definitions(
+                enabled_toolsets=["mcp-keep-guard"], quiet_mode=False)
+            visible = {td["function"]["name"] for td in defs}
+            assert names[0] not in visible
+            assert names[1] not in visible
+            assert "tool_search" in visible
+        finally:
+            from tools.registry import registry
+            for name in names:
+                registry.deregister(name)
+
+    def test_keep_visible_direct_call_through_production_dispatch(self, monkeypatch):
+        """Mocked direct call uses production config/assembly/dispatch, no stand hook."""
+        from tools import deferral
+        from tools.calls import handle_function_call
+
+        lookup, other = "mcp__keep_direct__lookup", "mcp__keep_direct__other"
+        calls: list = []
+        self._register(lookup, toolset="mcp-keep-direct", calls=calls)
+        self._register(other, toolset="mcp-keep-direct", calls=calls)
+        cfg = deferral.ToolSearchConfig.from_raw({
+            "enabled": "auto",
+            "keep_visible": [lookup],
+        })
+        monkeypatch.setattr(deferral, "load_config", lambda: cfg)
+        monkeypatch.setattr(deferral, "load_config_readonly", lambda: cfg)
+        try:
+            from tools import schemas
+            raw = schemas.get_tool_definitions(
+                enabled_toolsets=["mcp-keep-direct"], quiet_mode=False,
+                skip_tool_search_assembly=True)
+            exposed = schemas.get_tool_definitions(
+                enabled_toolsets=["mcp-keep-direct"], quiet_mode=False)
+            visible = {td["function"]["name"] for td in exposed}
+            assert lookup in visible and other not in visible
+            assert "tool_search" in visible
+
+            result = json.loads(handle_function_call(lookup, {"key": "mt-165182"}))
+            assert result == {"ok": True, "value": "MT-165182-OK"}
+            assert calls == [(lookup, {"key": "mt-165182"})]
+
+            search = json.loads(deferral.dispatch_tool_search(
+                {"queries": ["lookup"]}, current_tool_defs=raw, config=cfg))
+            assert search["total_available"] == 1
+            assert lookup not in search["tools"]
+
+            bridge = json.loads(handle_function_call(
+                "tool_call",
+                {"calls": [{"name": lookup, "arguments": {"key": "mt-165182"}}]},
+                enabled_toolsets=["mcp-keep-direct"],
+            ))
+            assert "directly-listed tool" in bridge["error"]
+            assert "Call it directly" in bridge["error"]
+            assert calls == [(lookup, {"key": "mt-165182"})]
+        finally:
+            from tools.registry import registry
+            for name in (lookup, other):
+                registry.deregister(name)
 
 
 # ---------------------------------------------------------------------------

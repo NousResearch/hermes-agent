@@ -433,6 +433,118 @@ def test_pin_restore_in_the_same_process_holds_a_check_fn_flip(mail_state, clock
     assert rebuilt.tools == pin["tools"]
 
 
+def test_pin_restore_in_the_same_process_adopts_a_new_keep_visible_pin(
+        mail_state, clock):
+    """Changing tools.tool_search.keep_visible in the same process must not leave the
+    restored session with a bridge-only schema: the bridge now refuses that tool as
+    directly-listed, so the restored tools[] must carry the freshly pinned tool."""
+    from hermes_cli.config import atomic_config_write, get_config_path
+    from agent.tool_snapshot import persist_agent_tool_names, restore_agent_tool_prefix
+    from tools import schemas as tool_schemas
+
+    atomic_config_write(get_config_path(), {"tools": {"tool_search": {"enabled": "auto"}}})
+    tool_schemas._clear_tool_defs_cache()
+    store = _PinStore()
+    agent = _agent(BOTH)
+    agent._session_db, agent.session_id = store, "keep-visible-restore"
+    assert MAIL not in _names(agent.tools)
+    persist_agent_tool_names(agent)
+    pin = store.pins["keep-visible-restore"]
+    assert MAIL not in _names(pin["tools"])
+
+    atomic_config_write(get_config_path(), {
+        "tools": {"tool_search": {"enabled": "auto", "keep_visible": [MAIL]}}})
+    tool_schemas._clear_tool_defs_cache()
+    mail_state["up"] = True
+    clock.now += registry_mod._CHECK_FN_TTL_SECONDS + 1
+    rebuilt = _agent(BOTH)
+    rebuilt._session_db, rebuilt.session_id = store, "keep-visible-restore"
+    assert MAIL in _names(rebuilt.tools)  # fresh build honours the new pin
+    restore_agent_tool_prefix(rebuilt, pin)
+    assert MAIL in _names(rebuilt.tools)
+    assert MAIL in rebuilt.valid_tool_names
+
+
+def test_pin_restore_keeps_mcp_callable_after_keep_visible_removed_then_reset_uses_tool_search(
+        mail_state, clock):
+    """Transition keep_visible [MCP] -> []: the old pin keeps the tool directly
+    callable, and after an explicit pin reset the tool is reachable via Tool Search."""
+    from hermes_cli.config import atomic_config_write, get_config_path
+    from agent.tool_snapshot import (
+        persist_agent_tool_names, refresh_agent_mcp_tools, restore_agent_tool_prefix)
+
+    mail_state["up"] = True
+    atomic_config_write(get_config_path(), {
+        "tools": {"tool_search": {"enabled": "auto", "keep_visible": [MAIL]}}})
+    tool_schemas._clear_tool_defs_cache()
+    store = _PinStore()
+    original = _agent(BOTH)
+    original._session_db, original.session_id = store, "drop-keep-visible"
+    assert MAIL in _names(original.tools)
+    persist_agent_tool_names(original)
+    pin = store.pins["drop-keep-visible"]
+    assert MAIL in _names(pin["tools"])
+
+    atomic_config_write(get_config_path(), {
+        "tools": {"tool_search": {"enabled": "auto", "keep_visible": []}}})
+    tool_schemas._clear_tool_defs_cache()
+    restored = _agent(BOTH)
+    restored._session_db, restored.session_id = store, "drop-keep-visible"
+    assert MAIL not in _names(restored.tools) and BRIDGE <= _names(restored.tools)
+    restore_agent_tool_prefix(restored, pin)
+    assert MAIL in _names(restored.tools) and MAIL in restored.valid_tool_names
+    assert "MAIL_OK" in call_path.handle_function_call(MAIL, {}, enabled_toolsets=BOTH)
+
+    reprobe_tool_availability()
+    refresh_agent_mcp_tools(restored, quiet_mode=True)
+    assert MAIL not in _names(restored.tools) and BRIDGE <= _names(restored.tools)
+    search = call_path.handle_function_call(
+        "tool_search", {"queries": ["probe mailbox messages"]}, enabled_toolsets=BOTH)
+    assert MAIL in search
+    called = call_path.handle_function_call(
+        "tool_call", {"calls": [{"name": MAIL, "arguments": {}}]}, enabled_toolsets=BOTH)
+    assert "MAIL_OK" in called
+
+
+def test_keep_visible_core_and_bridge_names_do_not_change_freeze(mail_state, clock, monkeypatch):
+    """Arbitrary keep_visible names must not punch holes in the tools[] freeze:
+    core and bridge names stay held; only an actually deferrable pinned tool is excluded."""
+    from hermes_cli.config import atomic_config_write, get_config_path
+    from agent import tool_snapshot
+    from agent.tool_snapshot import persist_agent_tool_names, refresh_agent_mcp_tools
+    from tools import deferral
+
+    atomic_config_write(get_config_path(), {
+        "tools": {"tool_search": {
+            "enabled": "auto",
+            "keep_visible": ["read_file", "tool_search", "tool_call"],
+        }}})
+    tool_schemas._clear_tool_defs_cache()
+    held = tool_snapshot._frozen_tool_names({"read_file", MAIL})
+    assert {"read_file", MAIL, "tool_search", "tool_describe", "tool_call"} <= held
+
+    agent = _agent(["mcp-probe-mail", "clarify"])
+    store = _PinStore()
+    agent._session_db, agent.session_id = store, "core-bridge-keep"
+    assert not BRIDGE & _names(agent.tools)
+    persist_agent_tool_names(agent)
+    sent = json.dumps(agent.tools, sort_keys=True)
+    mail_state["up"] = True
+    clock.now += registry_mod._CHECK_FN_TTL_SECONDS + 1
+    assert refresh_agent_mcp_tools(agent, quiet_mode=True, preserve_prefix=True) == set()
+    assert json.dumps(agent.tools, sort_keys=True) == sent
+
+    with monkeypatch.context() as m:
+        cfg = deferral.ToolSearchConfig.from_raw({
+            "enabled": "auto",
+            "keep_visible": ["read_file", "tool_search", "tool_call", MAIL],
+        })
+        m.setattr(deferral, "load_config_readonly", lambda: cfg)
+        held = tool_snapshot._frozen_tool_names({"read_file", MAIL})
+        assert MAIL not in held
+        assert {"read_file", "tool_search", "tool_describe", "tool_call"} <= held
+
+
 def test_pin_restore_still_appends_a_late_registration_and_a_restore_in_a_new_process(
         mail_state, clock, direct_tools, monkeypatch):
     """Guards for the hold above: a real registration since the pin still appends, and a process

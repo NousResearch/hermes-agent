@@ -79,9 +79,19 @@ def _drop_session_tools(agent, new_defs: list, new_names: set) -> tuple:
 
 def _frozen_tool_names(registered: set) -> frozenset:
     """Names the tools[] freeze holds back: every name availability alone can bring into a build,
-    the registered tools and the Tool Search bridge ``assemble_tool_defs`` adds once anything defers."""
+    the registered tools and the Tool Search bridge ``assemble_tool_defs`` adds once anything defers.
+    A tool actually eligible for deferral and pinned by ``keep_visible`` is excluded: the bridge
+    refuses it as directly-listed, so holding it back after a config change would leave no way to
+    call it. Arbitrary names in keep_visible (core or bridge tools) never alter the freeze."""
     from session_rules.recovery import BRIDGE_TOOL_NAMES
-    return frozenset(registered) | frozenset(BRIDGE_TOOL_NAMES)
+    from tools.deferral import is_deferrable_tool_name, load_config_readonly
+    cfg = load_config_readonly()
+    keep_visible = {
+        name for name in getattr(cfg, "effective_keep_visible", frozenset())
+        if name not in BRIDGE_TOOL_NAMES
+        and is_deferrable_tool_name(name, getattr(cfg, "effective_defer_tools", None))
+    }
+    return (frozenset(registered) | frozenset(BRIDGE_TOOL_NAMES)) - keep_visible
 
 
 def _publish_tool_snapshot(

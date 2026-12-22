@@ -1929,9 +1929,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
             # name+description manifest when it fits the budget (degrades to names-only); tier 2
             # (over budget even names-only, e.g. ~3,300-tool APIs) = bare bridge + a
             # one-line-per-server summary (name + tool count). "auto"|"on" = activate when at least
-            # one deferred tool exists ("auto" is an alias of "on" today, reserved for a future
-            # budget-gated mode; keep it the default so explicit "on"/"off" pins are unaffected).
-            # "off" = pass-through, no bridge.
+            # one deferred tool exists; "auto" (default) honours keep_visible, while explicit "on"
+            # pins the legacy defer-everything behavior; "off" = pass-through, no bridge.
             "enabled": "auto",
             # Listing budget as % of the model's context length; effective budget = min(this % of
             # context, listing_max_tokens). Range 0..100.
@@ -1948,6 +1947,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
             # Absolute cap on the embedded listing in tokens (chars/4), regardless of context size.
             # Range 200..60000.
             "listing_max_tokens": 4000,
+            # Tool names kept directly visible in the model-facing tools array in "auto" mode
+            # instead of being deferred behind the bridge (e.g. a frequently used MCP tool).
+            # Empty by default; unknown or currently unavailable names are ignored, and a pin
+            # never enables a disabled or refused tool. If a name appears in both defer and
+            # keep_visible, keep_visible wins in auto mode. Ignored when enabled is "on"/"off".
+            "keep_visible": [],
             # Tools replaced by the bridge by default. This list intentionally includes cold,
             # event-triggered built-ins; an explicit list replaces it wholesale and [] keeps every
             # tool eager. The runtime fallback in tools/deferral.py derives from this value.

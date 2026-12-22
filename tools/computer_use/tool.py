@@ -1480,7 +1480,12 @@ def _capture_summary_lines(v: SimpleNamespace) -> list[str]:
 
 def _text_capture_payload(v: SimpleNamespace, summary: str, extra: Optional[dict[str, Any]] = None) -> str:
     """JSON text payload shared by the AX, vision-unavailable and aux-vision branches. Key order is contract:
-    fixed fields, ``extra`` branch markers, then set optionals."""
+    fixed fields, ``extra`` branch markers, then set optionals. ``elements`` already carries every row the summary
+    prints (same controls, longer labels), so the summary points at it instead of listing up to 40 of them twice."""
+    if v.visible:
+        where = "  (listed in `elements`" + ("; null bounds = unknown, click by element index)"
+                                             if any(_bounds_unknown(e.bounds) for e in v.visible) else ")")
+        summary = summary.replace("\n".join(_format_elements(v.visible)), where, 1)
     return json.dumps({
         "mode": v.cap.mode, "width": v.width, "height": v.height, "app": v.cap.app, "window_title": v.cap.window_title,
         "elements": [_element_to_dict(e) for e in v.visible], "total_elements": v.total, "summary": summary,
@@ -1501,11 +1506,13 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
     dedup = (_scoped_sid(session_id), _capture_digest(cap), (str(cap.app or ""), str(cap.window_title or ""))) \
         if v.has_image and session_id else None
     if dedup and _screenshot_dedup_check(*dedup):
-        # Unchanged frame: same pixels for the same target in this session — no image (and no aux-vision call);
-        # the text metadata is fresh and the note says which earlier result still applies.
-        lines.append("  (screen unchanged since the previous capture — image omitted to save context; the previous "
-                     "capture's screenshot/analysis still shows the current state. Element indices below are fresh "
-                     "and remain the preferred way to act.)")
+        # Unchanged frame: same pixels for the same target in this session — no image (and no aux-vision call).
+        # The earlier frame can leave the request after this is written (compaction, resume, a text-only model),
+        # so the note never promises it is visible; it points at what this result carries.
+        lines.append("  (screen unchanged since the previous capture — image omitted to save context. That earlier "
+                     "screenshot/analysis may no longer be in context"
+                     + ("; the file saved above has the same pixels" if v.screenshot_path else "")
+                     + ". The element indices in this result are fresh and remain the preferred way to act.)")
         extra = {"screen_unchanged": True}
     elif v.has_image:
         # Hand the screenshot to auxiliary.vision (text-only result) when the main model may not consume images

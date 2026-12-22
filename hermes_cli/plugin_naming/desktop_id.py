@@ -752,8 +752,7 @@ class _Module:
         arrows: list[tuple[int, set[str]]] = []              # where each body ends, and its parameters
         names: frozenset[str] = frozenset()
         for at in self._level(parent + 1, self.tokens[parent].pair if parent >= 0 else len(self.tokens)):
-            self._spend(len(arrows))
-            held = [arrow for arrow in arrows if arrow[0] > at]
+            held = [arrow for arrow in arrows if arrow[0] > at]    # counted: the search for each end passed *at* too
             if len(held) < len(arrows):
                 arrows, names = held, frozenset().union(*(own for _, own in held))
             if names:

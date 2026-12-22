@@ -533,7 +533,11 @@ def review_ship_info(cwd: str) -> dict:
     """gh availability/auth + this branch's PR. ghReady false when gh missing/unauthed, or when git
     is macOS's CLT stub: gh reads the branch and repo with git, so neither the PR lookup nor
     Create PR (gated on ghReady) can run without launching it."""
-    if not _is_dir(cwd) or _git_argv0_unusable(["git"], cwd=cwd) or not _gh(cwd, ["auth", "status"])[0]:
+    if not _is_dir(cwd) or _git_argv0_unusable(["git"], cwd=cwd):
+        return {"ghReady": False, "pr": None}
+    # `auth status` exits 1 when ANY stored account or host is stale; `repo view` then asks whether the
+    # login gh uses for THIS repository works.
+    if not any(_gh(cwd, args)[0] for args in (["auth", "status"], ["repo", "view", "--json", "url"])):
         return {"ghReady": False, "pr": None}
     pr = _gh_json(cwd, ["pr", "view", "--json", "url,state,number"])
     if pr and pr.get("url"):

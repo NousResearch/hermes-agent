@@ -11,7 +11,7 @@ Complete guide for managing the PR lifecycle. Each section shows the `gh` way fi
 
 ```bash
 # Determine which method to use throughout this workflow
-if command -v gh &>/dev/null && gh auth status &>/dev/null; then
+if command -v gh &>/dev/null && { gh auth status || gh api user --silent; } &>/dev/null; then
   AUTH="gh"
 else
   AUTH="git"

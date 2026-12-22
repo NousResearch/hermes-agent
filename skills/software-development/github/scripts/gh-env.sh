@@ -18,7 +18,7 @@ GH_AUTH_METHOD="none"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 GH_USER=""
 
-if command -v gh &>/dev/null && gh auth status &>/dev/null 2>&1; then
+if command -v gh &>/dev/null && { gh auth status || gh api user --silent; } &>/dev/null; then
     GH_AUTH_METHOD="gh"
     GH_USER=$(gh api user --jq '.login' 2>/dev/null)
 elif [ -n "$GITHUB_TOKEN" ]; then

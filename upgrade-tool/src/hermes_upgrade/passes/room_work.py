@@ -47,7 +47,10 @@ BINDING = Binding(
     open_work,
     members=members,
     writes=sidecars,
-    groups={t: (Group(slots[0].name, slots[-1].name, "atomic", _source(t)),)
+    # Final capture catches outside the initializer rollback unit. Its pass helper
+    # owns that transaction so a failed standalone use commits no SQLite header change.
+    groups={t: (Group(slots[0].name, slots[-1].name,
+                      "autocommit" if since(t, "1.0.1") else "atomic", _source(t)),)
             for t, plan in PLANS.items() if (slots := plan.get("room-work"))},
     settings={t: Settings(True, _connection(t)) for t, plan in PLANS.items() if "room-work" in plan},
 )

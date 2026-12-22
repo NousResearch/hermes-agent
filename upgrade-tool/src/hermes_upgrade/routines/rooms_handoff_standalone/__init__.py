@@ -1,3 +1,5 @@
+from functools import partial
+
 from hermes_upgrade.passes.api import Deviation, Variant
 
 from . import since_0_22_6 as early
@@ -21,7 +23,7 @@ VARIANTS = (
         early.ROUTINE,
         early.SINCE,
         early.pending,
-        phases={"start": early.transfer, "ready": early.transfer},
+        phases={"start": early.transfer, "ready": partial(early.transfer, ready=True)},
         publishes=True,
         deviations=(G11, G13),
     ),
@@ -29,7 +31,7 @@ VARIANTS = (
         late.ROUTINE,
         late.SINCE,
         late.pending,
-        phases={"start": late.transfer, "ready": late.transfer},
+        phases={"start": late.transfer, "ready": partial(late.transfer, ready=True)},
         publishes=True,
         deviations=(G11, G13),
     ),

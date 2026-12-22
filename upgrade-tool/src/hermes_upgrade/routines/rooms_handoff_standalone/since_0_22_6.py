@@ -8,5 +8,6 @@ SINCE = "0.22.6"
 
 
 # Copied from hermes-agent v0.22.6 gateway/hosted_rooms_gateway_import.py:120-157; changes: staged SQLite.
-def transfer(db: Connection, state: State) -> None:
-    run(db, state, skip_claims=False, source="v0.22.6:gateway/hosted_rooms_gateway_import.py:155-158")
+def transfer(db: Connection, state: State, *, ready: bool = False) -> None:
+    run(db, state, ready=ready, skip_claims=False,
+        source="v0.22.6:gateway/hosted_rooms_gateway_import.py:155-158")

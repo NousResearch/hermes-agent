@@ -6,7 +6,17 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from hermes_upgrade.lib.sqlitex import transaction
+from hermes_upgrade.lib.writers import since
 from hermes_upgrade.passes.api import PassState
+from hermes_upgrade.passes.room_policy_memory import ROUTINE as PREPARATION
+from hermes_upgrade.passes.room_policy_memory import (
+    budget,
+    capacity_ready,
+    declared,
+    prepare,
+    tagged_connection,
+)
+from hermes_upgrade.routines.rooms_policy_schema import preparation
 
 PREFIX = "hosted_room_policy_"
 TABLES = tuple(
@@ -42,7 +52,7 @@ class Room:
     id: str
     tip: int
     gateway: str
-    epoch: int
+    epoch: object
     blocked: bool
 
 
@@ -56,8 +66,11 @@ def exists(db, name):
     )
 
 
-def ready(db):
-    return all(exists(db, table) for table in TABLES)
+def ready(db, target):
+    # The placement's admission is room-policy's own: every declaration of the target's tagged
+    # unit is a no-op by SQLite's name rule. Its committed prefix alone is not permission to reset
+    # any room on this physical placement; the unit itself must also succeed (see replay).
+    return declared(db, preparation(target)[0])
 
 
 def _position(db, room):
@@ -68,14 +81,18 @@ def _position(db, room):
     return int(row[0]) if row else None, int(stamp[0]) if stamp else 0
 
 
-def pending(db, state: State, rules: Rules):
-    if state.extra.blocked:
-        return True
+def _at_tip(db, room: Room, rules: Rules) -> bool:
     try:
-        cursor, stamp = _position(db, state.extra.id)
-        return stamp <= rules.stamp and (stamp < rules.stamp or cursor != state.extra.tip)
-    except sqlite3.Error, ValueError, TypeError:
-        return True
+        cursor, stamp = _position(db, room.id)
+    except sqlite3.Error, ValueError, TypeError, OverflowError:
+        return False
+    return stamp > rules.stamp or (stamp == rules.stamp and cursor == room.tip)
+
+
+def pending(db, state: State, rules: Rules):
+    if preparation(state.target)[1] is not None and not capacity_ready(db, budget(db, state)):
+        return False  # preparation owns the debt, including a refused service increase
+    return state.extra.blocked or not _at_tip(db, state.extra, rules)
 
 
 # Copied from hermes-agent v0.23.1 gateway/hosted_rooms.py:500-506; changes: positional overlay rows.
@@ -176,7 +193,10 @@ def _settled(db, room, discussion, message, late):
             "SELECT event_json FROM hosted_room_policy_events WHERE room_id=? AND discussion_event_id=?",
             (room, discussion),
         ).fetchall()
-        return next((e for (raw,) in rows if (e := json.loads(raw)).get("event_id") == message), None)
+        # v2026.8.31:gateway/hosted_room_policy_checkpoint.py:373-395 decodes
+        # the complete fetch before selecting even the first matching member.
+        decoded = [json.loads(raw) for (raw,) in rows]
+        return next((e for e in decoded if e.get("event_id") == message), None)
     row = db.execute(
         f"SELECT {EVENTS} FROM hosted_room_events WHERE room_id=? AND event_id=?", (room, message)
     ).fetchone()
@@ -294,7 +314,13 @@ def _apply(db, event, rules):
 
 # Copied from hermes-agent v1.0.2 persistence/sqlite/gateway/hosted_rooms.py:327-367;
 # changes: return events only.
-def _page(db, room: Room, cursor):
+def _page(db, room: Room, cursor, target):
+    # v0.23.2:gateway/hosted_rooms.py:1393-1405 validates the public argument.
+    # v0.23.3:persistence/sqlite/gateway/hosted_room_policy.py:418-433 calls
+    # read_events_page directly; authority conversion belongs to this read.
+    if cursor < 0 and not since(target, "0.23.3"):
+        raise ValueError("negative public cursor")
+    epoch = int(room.epoch)
     rows = db.execute(
         f"""WITH candidates AS (SELECT {EVENTS},SUM(LENGTH(CAST(event_id AS BLOB)) +
                     LENGTH(CAST(kind AS BLOB)) + LENGTH(CAST(actor_json AS BLOB)) +
@@ -314,7 +340,7 @@ def _page(db, room: Room, cursor):
             "cursor": end,
             "latest_seq": room.tip,
             "has_more": end < room.tip,
-            "authority": {"gateway_id": room.gateway, "epoch": room.epoch},
+            "authority": {"gateway_id": room.gateway, "epoch": epoch},
         }
         return len(json.dumps(page, ensure_ascii=False, separators=(",", ":")).encode()) <= PAGE_BYTES
 
@@ -331,7 +357,9 @@ def _page(db, room: Room, cursor):
     return events[:high]
 
 
-def _prepare(db, room, cursor, stamp, rules):
+# Copied from hermes-agent v1.0.2 persistence/sqlite/gateway/hosted_room_policy.py:366-389;
+# changes: older stamps, no room check.
+def _prepare(db, room, rules):
     with transaction(db):
         db.execute(
             "INSERT OR IGNORE INTO hosted_room_policy_cursors"
@@ -339,6 +367,11 @@ def _prepare(db, room, cursor, stamp, rules):
             " VALUES(?,0,0,0)",
             (room,),
         )
+        # Only this position decides between reset and replay: triggers of the committed preparation
+        # or of the insert above may have moved it.
+        cursor, stamp = _position(db, room)
+        if cursor is None:
+            raise ValueError("room policy cursor was not created")
         if stamp < rules.stamp:
             if rules.stamp == 1:
                 _backfill(db, room, cursor)
@@ -366,23 +399,31 @@ def replay(db, state: State, rules: Rules):
     if room.blocked:
         state.stop("G11", "Room policy replay needs a completed forward import.")
     try:
-        cursor, stamp = _position(db, room.id)
-        if stamp > rules.stamp or (stamp == rules.stamp and cursor == room.tip):
+        if _at_tip(db, room, rules):
             return
-        cursor = _prepare(db, room.id, cursor or 0, stamp, rules)
-        if cursor < 0 or cursor > room.tip:
-            raise ValueError("cursor outside durable log")
-        while cursor < room.tip:
-            page = _page(db, room, cursor)
-            with transaction(db):
-                for event in page:
-                    _apply(db, event, rules)
-                cursor = page[-1]["seq"]
-                cur = db.execute(
-                    "UPDATE hosted_room_policy_cursors SET through_seq=?,updated_at=? WHERE room_id=?",
-                    (cursor, float(page[-1]["created_at"] or 0), room.id),
-                )
-                if cur.rowcount != 1:
-                    raise ValueError("room policy cursor disappeared during replay")
+        # The target's literal unit (a no-growth upsert included) must have committed on this
+        # placement, here or in room-policy, before any room on it is reset or advanced
+        # (v1.0.2:persistence/sqlite/gateway/hosted_room_policy.py:415-429,499-502).
+        if failure := prepare(db, state, *preparation(state.target)):
+            state.stop(PREPARATION, f"{state.key}: {failure}")
+        # The sync's writes run on the same tagged connections (foreign keys from 0.23.3), each
+        # transaction to its own COMMIT
+        # (v1.0.2:persistence/sqlite/gateway/hosted_room_policy.py:366-389,431-472).
+        with tagged_connection(db, state.target):
+            cursor = _prepare(db, room.id, rules)
+            if cursor > room.tip:
+                raise ValueError("cursor outside durable log")
+            while cursor < room.tip:
+                page = _page(db, room, cursor, state.target)
+                with transaction(db):
+                    for event in page:
+                        _apply(db, event, rules)
+                    cursor = page[-1]["seq"]
+                    cur = db.execute(
+                        "UPDATE hosted_room_policy_cursors SET through_seq=?,updated_at=? WHERE room_id=?",
+                        (cursor, float(page[-1]["created_at"] or 0), room.id),
+                    )
+                    if cur.rowcount != 1:
+                        raise ValueError("room policy cursor disappeared during replay")
     except sqlite3.Error, ValueError, TypeError, AttributeError, OverflowError:
-        state.stop("G15", "Room policy replay could not advance through the durable log.")
+        state.stop("G15", f"{state.key}: Room policy replay could not advance through the durable log.")

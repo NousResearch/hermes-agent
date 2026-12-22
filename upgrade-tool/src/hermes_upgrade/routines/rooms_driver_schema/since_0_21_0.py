@@ -40,13 +40,18 @@ def _validate(db: Connection) -> None:
             raise DriverLayoutError(f"{table} is missing its hosted_rooms foreign key")
 
 
-# Changes: reuse column and index probes.
+# Exact catalog names gate rebuild even though CREATE IF NOT EXISTS ignores case.
+# Also v2026.8.31:gateway/hosted_room_driver.py:400-423 and v0.22.7:gateway/hosted_room_driver.py:273-309.
 # Copied from hermes-agent v1.0.2 persistence/sqlite/gateway/hosted_room_driver.py:180-214; changes: helpers.
 def _status(db: Connection) -> tuple[bool, bool]:
-    complete = table_exists(db, LEASE) and table_exists(db, TASK) and index_exists(db, INDEX)
+    tables = db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN (?, ?)", (LEASE, TASK))
+    if {row[0] for row in tables} != {LEASE, TASK}:
+        return False, False
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (INDEX,)).fetchone():
+        return False, False
     row = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (TASK,)).fetchone()
     sql = str(row[0] or "").lower() if row else ""
-    return complete, "'stopping'" in sql and "'deferred'" in sql
+    return True, "'stopping'" in sql and "'deferred'" in sql
 
 
 # Original: include failing readiness so the real opener boundary reports damage.
@@ -54,7 +59,14 @@ def pending(db: Connection, state: State) -> bool:
     if not state.extra.admitted:
         return state.extra.unreadable
     try:
-        if _status(db) != (True, True):
+        complete, current = _status(db)
+        if complete:
+            if not current:
+                return True
+        # Incomplete by exact name selects initialization, not migration. Only the
+        # CREATE IF NOT EXISTS statements resolve names case-insensitively; once
+        # those are no-ops and validation succeeds there is no more work.
+        elif not (table_exists(db, LEASE) and table_exists(db, TASK) and index_exists(db, INDEX)):
             return True
         _validate(db)
     except (DriverLayoutError, Error):

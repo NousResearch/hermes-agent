@@ -270,6 +270,7 @@ def run(
     db: sqlite3.Connection,
     state: State,
     *,
+    ready: bool,
     skip_claims: bool,
     source: str,
     allow_missing_claim: bool = False,
@@ -281,6 +282,11 @@ def run(
         state.stop("G13", "install_id is unavailable; shared-state.db room authority was not rebound.")
     with state.suppressed(PendingCopy, source=source):
         _handoff(db, state, call, skip_claims, allow_missing_claim)
+        return
+    # The start failure is provisional until the tagged ready retry (v1.0.2:
+    # gateway/hosted_rooms_gateway_import.py:127-144). Keep earlier committed fences.
+    if ready and pending(db, state):
+        state.hold("G11", f"Room handoff from {SOURCE} to {TARGET} remains incomplete after ready.")
 
 
 def _handoff(
@@ -305,8 +311,13 @@ def _handoff(
             return
         if call.timestamp is None:
             call.timestamp = state.machine.now().timestamp()
-        now = call.timestamp
-        dest = state.home.store(TARGET)
+    except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
+        raise PendingCopy("handoff preparation failed") from exc
+
+    # The release can retry a database failure, not a failed upgrade stage.
+    dest = state.home.store(TARGET)
+    now = call.timestamp
+    try:
         dest.execute("PRAGMA foreign_keys=ON")
         _publish(db, dest, fenced, call, now, skip_claims, allow_missing_claim)
         with transaction(db):

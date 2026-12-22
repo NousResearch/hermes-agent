@@ -14,8 +14,8 @@ import pytest
 from hermes_upgrade import RELEASES
 from hermes_upgrade.detect import detect
 from hermes_upgrade.engine.api import Migration, Reporter
-from hermes_upgrade.engine.home import discover
-from hermes_upgrade.engine.runner import recover, run
+from hermes_upgrade.engine.home import View, discover
+from hermes_upgrade.engine.runner import MigrationRolledBackError, recover, run
 from hermes_upgrade.passes import plan
 from hermes_upgrade.passes.api import Registry
 from hermes_upgrade.passes.machine import Machine
@@ -25,6 +25,8 @@ IDENTITY = "a" * 32
 LOCAL = f"install:{IDENTITY}"
 FENCE = f"{LOCAL}:gateway-store"
 TARGETS = [target for target, passes in plan.PLANS.items() if "room-handoff" in passes]
+
+
 
 
 def sql(path, statement, params=()):
@@ -228,10 +230,17 @@ def test_destination_failure_preserves_fence_and_retries_without_reappending(tmp
     ticks = iter([15, 25])
     _, owed = execute(tmp_path, "0.23.0", ticks=ticks)
     assert next(ticks, None) is None
-    assert any("PendingCopy" in item.message for item in owed)
-    assert sql(source, "SELECT authority_gateway_id,authority_epoch FROM hosted_rooms") == [(FENCE, 2)]
+    # v1.0.2:gateway/hosted_rooms_gateway_import.py:103-121,127-144: failed copy, no receipt.
+    assert len(owed) == 1 and owed[0].kind == "damaged"
+    assert owed[0].message.startswith("G11:")
+    assert "shared-state.db" in owed[0].message and " state.db" in owed[0].message
+    assert sql(source, "SELECT * FROM hosted_rooms") == [("a", "a", "[]", FENCE, 2, 2, 0, 2, 1, 15, None)]
+    assert sql(source, "SELECT room_id,seq,kind,authority_epoch,created_at FROM hosted_room_events") == [
+        ("a", 1, "authority.lost", 2, 15),
+    ]
     assert sql(source, "SELECT * FROM hosted_room_gateway_handoffs") == []
-    assert sql(dest, "SELECT * FROM hosted_rooms") == []
+    for table in ("hosted_rooms", "hosted_room_events", "state_meta"):
+        assert sql(dest, f"SELECT * FROM {table}") == []
     sql(dest, "DROP TRIGGER trg_hosted_room_work_records_refuse")
     assert execute(tmp_path, "0.23.0", ticks=iter([80])) == ([False], ())
     assert sql(dest, "SELECT kind,created_at FROM hosted_room_events ORDER BY seq") == [
@@ -321,3 +330,84 @@ def test_launch_premise_evidence(tmp_path, target, evidence):
     assert fenced == (evidence == "bom-ok")
     if evidence != "bom-ok":
         assert (source.read_bytes(), dest.read_bytes()) == before
+
+# v1.0.2:gateway/run_bootstrap.py:693-705,959; gateway/session_persistence.py:827-855.
+@pytest.mark.parametrize("case", ["blocked-root", "linked-parent", "broken-gateway-json"])
+def test_root_launch_selection(tmp_path, case):
+    root = tmp_path / "root"
+    root.mkdir()
+    source, dest = fixture(root)
+    add(source, "a")
+    if case == "blocked-root":
+        (root / "profiles_run_elsewhere").mkdir()
+        (root / "profiles_run_elsewhere/default.json").write_bytes(b"{}")
+    elif case == "linked-parent":
+        peer = tmp_path / "peer"
+        (root / "sessions").rename(peer)
+        try:
+            (root / "sessions").symlink_to(peer, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"directory symlinks unavailable: {exc}")
+    else:
+        # v1.0.2:gateway/config_loader.py:27-39 falls back to empty legacy config.
+        (root / "gateway.json").write_bytes(b"{")
+    before = source.read_bytes(), dest.read_bytes()
+    _, owed = execute(root, "1.0.2", ticks=iter([10, 20]))
+    assert not owed
+    if case == "broken-gateway-json":
+        assert sql(source, "SELECT authority_epoch FROM hosted_rooms") == [(2,)]
+        assert sql(dest, "SELECT authority_epoch FROM hosted_rooms") == [(3,)]
+    else:
+        assert (source.read_bytes(), dest.read_bytes()) == before
+
+def test_unknown_listener_does_not_authorize_handoff(tmp_path):
+    # v1.0.2:gateway/run_runtime_listener.py:52-88. No injected environment proof here.
+    source, dest = fixture(tmp_path)
+    add(source, "a")
+    (tmp_path / "config.yaml").write_bytes(b"gateway: {api_port: '${UNRESOLVED_PORT}'}")
+    before = source.read_bytes(), dest.read_bytes()
+    assert execute(tmp_path, "1.0.2") == ([True], ())
+    assert (source.read_bytes(), dest.read_bytes()) == before
+
+@pytest.mark.parametrize("key", ["shared-state.db", "state.db"])
+def test_staging_failure_rolls_back_both_stores(tmp_path, monkeypatch, key):
+    # v1.0.2:gateway/hosted_rooms_gateway_import.py:103-121 catches DB errors, not tool staging.
+    source, dest = fixture(tmp_path)
+    add(source, "a")
+    before = source.read_bytes(), dest.read_bytes()
+    failure = OSError("staging medium failed")
+    store = View.store
+
+    def stage(home, path):
+        if path == key:
+            raise failure
+        return store(home, path)
+
+    monkeypatch.setattr(View, "store", stage)
+    with pytest.raises(MigrationRolledBackError) as caught:
+        execute(tmp_path, "1.0.2", ticks=iter([10, 20]))
+    assert caught.value.__cause__ is failure
+    assert (source.read_bytes(), dest.read_bytes()) == before
+
+
+# v1.0.2:gateway/hosted_rooms_gateway_import.py:127-144: ready retries start's failed copy.
+def test_ready_repairs_first_copy_without_debt(tmp_path, monkeypatch):
+    source, dest = fixture(tmp_path)
+    add(source, "a")
+    sql(dest, """CREATE TRIGGER refuse_once BEFORE INSERT ON hosted_rooms WHEN first_attempt()
+                 BEGIN SELECT RAISE(ABORT, 'first copy'); END""")
+    attempts = iter([True, False])
+    store = View.store
+
+    def stage(home, path):
+        db = store(home, path)
+        if path == "state.db":
+            db.create_function("first_attempt", 0, lambda: next(attempts))
+        return db
+
+    monkeypatch.setattr(View, "store", stage)
+    assert execute(tmp_path, "1.0.2", ticks=iter([10, 20])) == ([False], ())
+    assert sql(source, "SELECT * FROM hosted_room_gateway_handoffs") == [("a", 20)]
+    assert sql(dest, "SELECT kind,authority_epoch FROM hosted_room_events ORDER BY seq") == [
+        ("authority.lost", 2), ("authority.claimed", 3),
+    ]

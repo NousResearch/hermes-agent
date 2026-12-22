@@ -20,13 +20,7 @@ def pending(db: Connection, state: State) -> bool:
         return True
 
 
-# Then the invalid-table guards (v1.0.1:...:204-210).
-# Copied from hermes-agent v1.0.1 persistence/sqlite/gateway/_hosted_work.py:158-164; changes: list form.
+# v1.0.1:persistence/sqlite/gateway/_hosted_work.py:158-164,204-210.
+# Original: share the source slot's savepoint outcome, never retry a failed initializer.
 def run(db: Connection, state: State) -> None:
-    if not state.extra.admitted:
-        return
-    try:
-        db.execute(f"DROP TRIGGER IF EXISTS {V2}")
-        work.install(db, [work.AUTHORITY_V3, *work.invalid_guards()])
-    except Error as failure:
-        work.stop(state, ROUTINE, failure)
+    work.initialize_final(db, state)

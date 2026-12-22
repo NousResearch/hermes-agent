@@ -12,7 +12,6 @@ operation is replayed (class (b)).
 | 1.0.2 | v1.0.2:persistence/sqlite/gateway/hosted_rooms.py:69-71,862-884 |
 """
 
-import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -23,10 +22,10 @@ from ruamel.yaml.error import YAMLError
 from hermes_upgrade import git_tag
 from hermes_upgrade.engine.api import HomeView, StepContext
 from hermes_upgrade.lib.writers import since
-from hermes_upgrade.passes.api import Binding, Group, Member, Settings
+from hermes_upgrade.passes.api import Binding, Group, MachineMembers, Member, Settings
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.plan import PLANS
-from hermes_upgrade.passes.room_launch import gateway_start
+from hermes_upgrade.passes.room_launch import root_launch
 from hermes_upgrade.passes.room_open_memory import (
     SHARED_DB,
     STATE_DB,
@@ -49,10 +48,11 @@ VARIANTS = (
 )
 
 
-def _members(ctx: StepContext) -> Iterator[Member]:
+def _members(ctx: StepContext, machine: Machine) -> Iterator[Member]:
     # v2026.8.31:gateway/hosted_rooms.py:269-275; v2026.9.11:gateway/hosted_rooms.py:398-413.
     root = ctx.root
-    served = gateway_start(root, ctx.target) is True
+    scope = root_launch(ctx, machine)
+    served = scope is not None
     if not since(ctx.target, "0.21.2"):
         if root.store_exists(STATE_DB) and served:
             yield Member(root, STATE_DB, evidence_key=f"{STATE_DB}:hosted_rooms")
@@ -64,54 +64,17 @@ def _members(ctx: StepContext) -> Iterator[Member]:
         yield Member(root, SHARED_DB, evidence_key=f"{SHARED_DB}:hosted_rooms")
     # v0.22.1:gateway/session_hosted_service.py:15-19,245-263;
     # v1.0.2:gateway/session_hosted_service.py:53-58 and tui_gateway/hosted_room_service.py:184-195.
-    if since(ctx.target, "0.22.1"):
-        multiplex = served and _authored_multiplex(root, ctx.target)
+    if scope is not None and since(ctx.target, "0.22.1"):
         seen = {root.location(SHARED_DB)} if shared_open else set()
         for home in ctx.homes:
-            if home.id in ctx.held or not _canonical_eligible(root, home, ctx.target, served, multiplex):
+            if home.id in ctx.held or scope.gateway_launch_home(home) is not root:
+                continue
+            if not home.store_exists(STATE_DB):  # state-open owns holder creation.
                 continue
             location = home.location(STATE_DB)
             if location not in seen:
                 seen.add(location)
                 yield Member(home, STATE_DB, evidence_key=f"{STATE_DB}:hosted_rooms")
-
-
-# Copied from hermes-agent v0.22.1 gateway/config.py:765-774; changes: persisted choices only.
-def _authored_multiplex(root: HomeView, target: str) -> bool:
-    try:
-        data = read_config(root, target)
-    except (OSError, ValueError, YAMLError, yaml.YAMLError):
-        return False
-    value = data.get("multiplex_profiles")
-    gateway = data.get("gateway")
-    if value is None and isinstance(gateway, dict):
-        value = gateway.get("multiplex_profiles")
-    return str(value).strip().lower() in {"true", "yes", "on", "1"}
-
-
-def _canonical_eligible(root: HomeView, home: HomeView, target: str, served: bool, multiplex: bool) -> bool:
-    if not home.store_exists(STATE_DB):
-        return False  # state-open already ran; the holder owns creation.
-    name = home.id.removeprefix("profile:") if home.id != "root" else "default"
-    if since(target, "0.23.4") and root.info(
-        f"profiles_run_elsewhere/{name}.json", follow_symlinks=False
-    ) is not None:
-        return False
-    if home.id == "root":
-        return served
-    if (
-        not multiplex or name == "default" or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", name)
-        or root.info(f"profiles/.deleted/{name}") is not None or home.info("gateway.parked") is not None
-    ):
-        return False
-    try:
-        gateway = read_config(home, target).get("gateway")
-    except (OSError, ValueError, YAMLError, yaml.YAMLError):
-        return False  # Unknown named topology cannot authorize an open.
-    value = gateway.get("standalone") if isinstance(gateway, dict) else None
-    if isinstance(value, str):
-        return value.strip().lower() not in {"true", "yes", "on", "1"}
-    return not bool(value)
 
 
 def _standalone_configured(home: HomeView, target: str) -> bool:
@@ -145,7 +108,7 @@ def _open_work(
     try:
         # Shared startup runs in root scope first; canonical home opens use their own config.
         write_open = key == STATE_DB or (
-            gateway_start(ctx.root, ctx.target) is True and (
+            root_launch(ctx, machine) is not None and (
                 _standalone_configured(ctx.root, ctx.target)
                 or not since(ctx.target, "0.22.1") or since(ctx.target, "0.22.6")
             )
@@ -220,7 +183,7 @@ def _groups(target: str) -> tuple[Group, ...]:
 
 BINDING = Binding(
     _open_work,
-    members=_members,
+    members=MachineMembers(_members),
     writes=_writes,
     groups={t: _groups(t) for t, plan in PLANS.items() if "room-open" in plan},
     settings={t: Settings(True, _boundary(t)) for t, plan in PLANS.items() if "room-open" in plan},

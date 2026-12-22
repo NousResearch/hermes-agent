@@ -218,3 +218,46 @@ def test_same_named_index_holder_stops_with_one_debt(tmp_path, target):
     holder = sql(path, "SELECT type FROM sqlite_master WHERE name='hosted_room_policy_watermarks'")
     assert holder == [("index",)]
     assert sql(sibling, "SELECT count(*) FROM hosted_room_policy_watermarks") == [(0,)]
+
+
+FK_CONSTRAINTS = {
+    "immediate": "NOT DEFERRABLE INITIALLY IMMEDIATE",
+    "deferred": "DEFERRABLE INITIALLY DEFERRED",
+}
+
+
+@pytest.mark.parametrize("key", ["state.db", "shared-state.db"])
+@pytest.mark.parametrize("constraint", ["immediate", "deferred"])
+@pytest.mark.parametrize("target", ["0.23.2", "0.23.3", "1.0.2"])
+def test_growth_upsert_runs_on_the_tagged_foreign_key_setting(tmp_path, target, constraint, key):
+    """RR-03: from 0.23.3 the writer has foreign keys on (v1.0.2:persistence/sqlite/_holder.py:546-565;
+    gateway/_hosted_store.py:72-76) and commits the unit (_holder.py:938-980; _hosted_store.py:143-158),
+    so a trigger's orphan row refuses the capacity growth at the UPSERT (immediate) or at COMMIT
+    (deferred). Through 0.23.2 foreign keys are off and the same growth commits (here with the
+    parent present, so the engine's own foreign-key check has nothing new to refuse)."""
+    path = tmp_path / key
+    script(path, PARENT)
+    oracle(path, "0.22.6")
+    sql(path, "UPDATE hosted_room_policy_capacity SET max_active_events=10")
+    script(path, f"""CREATE TABLE audit_parent(id INTEGER PRIMARY KEY);
+        CREATE TABLE audit(id INTEGER REFERENCES audit_parent(id) {FK_CONSTRAINTS[constraint]});
+        CREATE TRIGGER audited AFTER UPDATE ON hosted_room_policy_capacity
+        BEGIN INSERT INTO audit VALUES(1); END;""")
+    refused = after(target, "0.23.3")
+    if not refused:
+        sql(path, "INSERT INTO audit_parent VALUES(1)")
+    before = catalog(path)
+    result = execute(tmp_path, target)
+    assert catalog(path) == before
+    assert sql(path, "PRAGMA foreign_key_check") == []
+    if refused:
+        failed = {"immediate": "hosted_room_policy_capacity", "deferred": "commit"}[constraint]
+        assert [o.message for o in result.owed] == [
+            f"rooms-policy-schema: {key}: {failed}: FOREIGN KEY constraint failed"
+        ]
+        assert capacity(path) == [(1, 10)]
+        assert sql(path, "SELECT * FROM audit") == []
+    else:
+        assert not result.owed
+        assert capacity(path) == [(1, 64)]
+        assert sql(path, "SELECT * FROM audit") == [(1,)]

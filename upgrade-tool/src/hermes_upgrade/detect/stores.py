@@ -277,7 +277,25 @@ class Schema:
             changes["0.21.4"] = "hosted_room_legacy_imports.source"
         return changes
 
+    def work_level(self) -> str | None:
+        # gateway.md rooms-work-authority-v3: pending tables survive the
+        # cutover. Check the installed body, not the absence of pending.
+        work = "hosted_room_work_records_source"
+        if not self.has(f"{work}.producer_gateway_id {work}.producer_epoch"):
+            return None
+        body = self.sql.get("trg_work_authority_transition_v3", "")
+        if (
+            work in body
+            and "historical" in body
+            and "hosted_room_work_records_pending" not in body
+            and "trg_work_authority_transition_v2" not in self.sql
+        ):
+            return "1.0.1"
+        return "0.22.1"
+
     def hosted(self, path: str) -> Iterator[tuple[str, Shape]]:
+        if level := self.work_level():
+            yield f"{path}:hosted_room_work_records_source", dated(level, ("0.22.1", "1.0.1"))
         if path == STATE and "delivery_obligations" in self.sql:
             # Gateway sweeps are independent of core state migrations. A
             # current session schema says nothing about a dormant ledger.
@@ -320,21 +338,10 @@ class Schema:
         if "hosted_room_policy_transcript_state" in self.sql:
             changes.update(POLICY)
         levels = [r for r, fields in changes.items() if self.has(fields)]
-        # gateway.md rooms-work-authority-v3: pending tables survive the
-        # cutover. Check the installed body, not the absence of pending.
-        work = "hosted_room_work_records_source"
-        if self.has(f"{work}.producer_gateway_id {work}.producer_epoch"):
-            levels.append("0.22.1")
-            changes["0.22.1"] = work
+        if level := self.work_level():
+            levels.append(level)
+            changes["0.22.1"] = "hosted_room_work_records_source"
             changes["1.0.1"] = "trg_work_authority_transition_v3"
-            body = self.sql.get("trg_work_authority_transition_v3", "")
-            if (
-                work in body
-                and "historical" in body
-                and "hosted_room_work_records_pending" not in body
-                and "trg_work_authority_transition_v2" not in self.sql
-            ):
-                levels.append("1.0.1")
         if core.level:
             levels.append(core.level)
         if not levels:

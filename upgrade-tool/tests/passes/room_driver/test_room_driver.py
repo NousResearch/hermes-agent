@@ -1,6 +1,10 @@
+import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
+from pathlib import Path
 from stat import S_IMODE
 from unittest.mock import Mock
 
@@ -12,7 +16,7 @@ from hermes_upgrade import RELEASES
 from hermes_upgrade.detect import detect
 from hermes_upgrade.engine.api import Migration, Reporter
 from hermes_upgrade.engine.home import View, discover
-from hermes_upgrade.engine.runner import MigrationRolledBackError, run
+from hermes_upgrade.engine.runner import MigrationRolledBackError, recover, run
 from hermes_upgrade.passes import registry
 
 
@@ -31,6 +35,7 @@ def sql(path, statement):
 
 NAMES = ("room-driver", "room-replica")
 TASK = "hosted_room_driver_tasks"
+STATUS_INDEX = "idx_hosted_room_driver_tasks_status"
 PARENT = "CREATE TABLE hosted_rooms(room_id TEXT PRIMARY KEY)"
 
 
@@ -73,6 +78,46 @@ def test_first_touch_declares_exact_tagged_tables(tmp_path, name, target):
 
 
 @pytest.mark.parametrize("name", NAMES)
+def test_crash_recovers_child_declarations(tmp_path, name):
+    # v1.0.2:persistence/sqlite/gateway/hosted_room_driver.py:154-163 and
+    # v1.0.2:persistence/sqlite/gateway/hosted_room_replicas.py:50-72.
+    root, control = tmp_path / "interrupted", tmp_path / "control"
+    root.mkdir()
+    stores = ("state.db", "shared-state.db")
+    for key in stores:
+        sql(root / key, PARENT)
+        sql(root / key, f"INSERT INTO hosted_rooms VALUES ('{key}')")
+    shutil.copytree(root, control)
+    oracle = tmp_path / "oracle.db"
+    sql(oracle, PARENT)
+    for statement in ddl_for("1.0.2", name):
+        sql(oracle, statement)
+    assert not execute(control, "1.0.2", name).owed
+
+    child = subprocess.run(
+        [sys.executable, "-c",
+         "import sys; from pathlib import Path; from test_room_driver import execute; "
+         "execute(Path(sys.argv[1]), '1.0.2', sys.argv[2])", str(root), name],
+        cwd=Path(__file__).parent, capture_output=True, check=False, timeout=30,
+        env={**os.environ, "HERMES_UPGRADE_CRASH_IN_OP": "0"},
+    )
+    assert child.returncode == 70, child.stderr
+    result = recover(discover(root), reporter=Mock(spec=Reporter))
+    assert result and result.outcome == "completed"
+    for key in stores:
+        path = root / key
+        assert path.read_bytes() == (control / key).read_bytes()
+        assert catalog(path, name) == catalog(oracle, name)
+        assert sql(path, "SELECT * FROM hosted_rooms") == [(key,)]
+        for kind, table, *_ in catalog(oracle, name):
+            if kind == "table":
+                assert sql(path, f"SELECT * FROM {table}") == []
+    before = [physical(root / key) for key in stores]
+    assert not execute(root, "1.0.2", name).owed
+    assert [physical(root / key) for key in stores] == before
+
+
+@pytest.mark.parametrize("name", NAMES)
 def test_absent_store_and_plain_session_holder(tmp_path, name):
     assert not execute(tmp_path, "1.0.2", name).owed
     assert not list(tmp_path.glob("*.db"))
@@ -101,6 +146,28 @@ def test_staging_failure_is_fatal_with_cause(tmp_path, name, monkeypatch):
 
 
 @pytest.mark.parametrize("target", ["0.21.0", "0.22.7", "0.23.3", "1.0.2"])
+@pytest.mark.parametrize("variant", [TASK, "hosted_room_driver_leases", STATUS_INDEX])
+def test_driver_case_variant_initializes_without_rebuild(tmp_path, target, variant):
+    # v2026.8.31:gateway/hosted_room_driver.py:400-473; v0.22.7:gateway/hosted_room_driver.py:273-315;
+    # v1.0.2:persistence/sqlite/gateway/hosted_room_driver.py:154-224. Exact names gate the rebuild,
+    # but SQLite resolves CREATE IF NOT EXISTS and validation PRAGMAs case-insensitively.
+    path = tmp_path / "shared-state.db"
+    sql(path, PARENT)
+    lease, task, index = ddl_for(target, "room-driver")
+    if variant != TASK:
+        task = task.replace(", 'deferred', 'stopping'", "")  # obsolete CHECK alone isn't enough
+    sql(path, lease.replace(variant, variant.upper()))
+    sql(path, task.replace(variant, variant.upper()))
+    sql(path, index.replace(STATUS_INDEX, STATUS_INDEX.upper()) if variant == STATUS_INDEX else index)
+    sql(path, f"CREATE INDEX task_note_index ON {TASK}(task_id)")
+    before = physical(path)
+    assert not execute(tmp_path, target, "room-driver").owed
+    expected = {"task_note_index", STATUS_INDEX.upper() if variant == STATUS_INDEX else STATUS_INDEX}
+    assert {row[1] for row in sql(path, f"PRAGMA index_list({TASK})")} >= expected
+    assert physical(path) == before
+
+
+@pytest.mark.parametrize("target", ["0.21.0", "0.22.7", "0.23.3", "1.0.2"])
 @pytest.mark.parametrize("bad_lease", [False, True])
 def test_driver_rebuild_copy_and_validation_boundary(tmp_path, target, bad_lease):
     path, oracle, sibling = (tmp_path / f for f in ("shared-state.db", "oracle.db", "state.db"))
@@ -110,6 +177,7 @@ def test_driver_rebuild_copy_and_validation_boundary(tmp_path, target, bad_lease
     sql(path, lease.replace("released_at REAL", "not_released_at REAL") if bad_lease else lease)
     sql(path, task.replace(", 'deferred', 'stopping'", ""))
     sql(path, index)
+    sql(path, f"CREATE INDEX task_note_index ON {TASK}(task_id)")
     sql(path, "INSERT INTO hosted_rooms VALUES ('r')")
     sql(path, f"""INSERT INTO {TASK}(room_id,task_id,thread_id,turn_id,source_event_seq,
              payload_json,payload_digest,status,created_at,updated_at,run_gateway_id,result_json)

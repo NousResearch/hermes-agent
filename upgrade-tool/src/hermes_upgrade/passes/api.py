@@ -228,6 +228,16 @@ class RollbackGroup(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class MachineMembers:
+    """Member selection that needs the same machine inputs as open_work."""
+
+    select: Callable[[StepContext, Machine], Iterable[Member]]
+
+    def __call__(self, ctx: StepContext, machine: Machine) -> Iterable[Member]:
+        return self.select(ctx, machine)
+
+
+@dataclass(frozen=True, slots=True)
 class Binding[W, E]:
     """open_work(ctx, member, write, machine) yields (work, extra); never close engine stores.
     members and writes are read-only. weights takes one pre-write snapshot per eligible member.
@@ -235,7 +245,7 @@ class Binding[W, E]:
     """
 
     open_work: Callable[[StepContext, Member, bool, Machine], AbstractContextManager[tuple[W, E]]]
-    members: Callable[[StepContext], Iterable[Member]] | None = None
+    members: Callable[[StepContext], Iterable[Member]] | MachineMembers | None = None
     writes: Callable[[StepContext, Member], Iterable[Member]] | None = None
     verify: Callable[[StepContext], None] | None = None
     groups: Mapping[str, tuple[Group, ...]] = field(default_factory=dict)
@@ -310,14 +320,17 @@ class Binding[W, E]:
                 return True
             return ctx.evidence.later_than(m.home.id, m.evidence_key or m.key, target)
 
-        def candidates(ctx: StepContext) -> Iterator[Member]:
+        def candidates(ctx: StepContext, machine: Machine) -> Iterator[Member]:
             if ctx.home.id in ctx.held or (
                 spec.datum_kind == "fixed" and ctx.evidence.later_than(ctx.home.id, fixed_key, target)
             ):
                 return
-            members = (
-                self.members(ctx) if self.members else (Member(ctx.home, spec.datum, self.evidence_key),)
-            )
+            if isinstance(self.members, MachineMembers):
+                members = self.members(ctx, machine)
+            elif self.members:
+                members = self.members(ctx)
+            else:
+                members = (Member(ctx.home, spec.datum, self.evidence_key),)
             for m in members:
                 if not blocked(ctx, m):
                     yield m
@@ -339,7 +352,9 @@ class Binding[W, E]:
 
         def needed(ctx: StepContext) -> bool:
             machine = self.machine or Machine.current()
-            return any(probe(ctx, m, machine, new_invocation(ctx, m, machine)) for m in candidates(ctx))
+            return any(
+                probe(ctx, m, machine, new_invocation(ctx, m, machine)) for m in candidates(ctx, machine)
+            )
 
         def token(work: W) -> object:
             if self.progress_key:
@@ -448,7 +463,7 @@ class Binding[W, E]:
         def apply(ctx: StepContext) -> None:
             machine = self.machine or Machine.current()
             jobs = []
-            for m in tuple(candidates(ctx)):
+            for m in tuple(candidates(ctx, machine)):
                 invocation = new_invocation(ctx, m, machine)
                 pending = probe(ctx, m, machine, invocation)
                 if not pending:

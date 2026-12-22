@@ -5,7 +5,6 @@ from hermes_upgrade.passes.room_work_memory import State
 
 SINCE = "1.0.1"
 ROUTINE = "rooms-work-source-schema"
-FAILURES = (Error, IndexError, RecursionError)
 TABLES = (work.SOURCE_TABLE,)
 
 
@@ -21,16 +20,12 @@ def pending(db: Connection, state: State) -> bool:
         return True
 
 
-# The v2 -> v3 authority trigger and the invalid guards follow in rooms-work-authority-v3 (same group).
-# Copied from hermes-agent v1.0.1 persistence/sqlite/gateway/_hosted_work.py:59-156; changes: source guards.
+# v1.0.1:persistence/sqlite/gateway/_hosted_work.py:45-55,59-156,349-375.
+# Original: one caught final initializer shared by both slots.
 def run(db: Connection, state: State) -> None:
     if state.extra.unreadable:
         state.stop(ROUTINE, f"{state.key}: cannot read hosted room work records")
-    if not state.extra.admitted:
-        return
     try:
-        db.execute(work.INVALID_DDL)
-        work.migrate(db, work.SOURCE_TABLE, final=True)
-        work.install(db, work.guards(TABLES, final=True))
-    except FAILURES as failure:
+        work.initialize_final(db, state)
+    except (IndexError, RecursionError) as failure:
         work.stop(state, ROUTINE, failure)

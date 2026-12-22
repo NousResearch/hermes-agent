@@ -5,21 +5,21 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 
 from hermes_upgrade.engine.api import StepContext, UpgradeError
-from hermes_upgrade.passes.api import Binding, Group, Member
+from hermes_upgrade.passes.api import Binding, Group, MachineMembers, Member
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.plan import PLANS
 from hermes_upgrade.passes.room_handoff_memory import SOURCE, TARGET, Invocation, Memory, identity
-from hermes_upgrade.passes.room_launch import gateway_start
+from hermes_upgrade.passes.room_launch import root_launch
 from hermes_upgrade.routines import rooms_handoff_standalone
 
 VARIANTS = rooms_handoff_standalone.VARIANTS
 
 
-def _members(ctx: StepContext) -> Iterator[Member]:
+def _members(ctx: StepContext, machine: Machine) -> Iterator[Member]:
     root = ctx.root
     # The migration reproduces the local native gateway start, not a dashboard-only run.
     if (
-        gateway_start(root, ctx.target) is True
+        root_launch(ctx, machine) is not None
         and root.info(SOURCE, follow_symlinks=False) is not None
         and root.store_exists(TARGET)
         and root.location(SOURCE) != root.location(TARGET)
@@ -50,10 +50,16 @@ def _work(ctx: StepContext, member: Member, write: bool, machine: Machine):
     try:
         db = home.store_reader(SOURCE)
         db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
-        if write:
-            db = home.store(SOURCE)
-            db.execute("PRAGMA foreign_keys=ON")
     except sqlite3.Error, UpgradeError, OSError:
+        db = None
+    if write and db is not None:
+        # Failure to create the upgrade stage is fatal, not an unreadable release store.
+        db = home.store(SOURCE)
+        try:
+            db.execute("PRAGMA foreign_keys=ON")
+        except sqlite3.Error:
+            db = None
+    if db is None:
         with closing(sqlite3.connect(":memory:")) as empty:
             yield empty, Memory(bad=True)
         return
@@ -72,4 +78,6 @@ GROUPS = {
     for target, passes in PLANS.items()
     if "room-handoff" in passes
 }
-BINDING = Binding(_work, members=_members, writes=_writes, groups=GROUPS, invocation=_invocation)
+BINDING = Binding(
+    _work, members=MachineMembers(_members), writes=_writes, groups=GROUPS, invocation=_invocation,
+)

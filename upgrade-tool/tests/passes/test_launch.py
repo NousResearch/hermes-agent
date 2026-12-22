@@ -3,7 +3,9 @@
 import codecs
 import errno
 import json
+import os
 import random
+import re
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
@@ -14,8 +16,8 @@ import pytest
 
 from hermes_upgrade import RELEASES
 from hermes_upgrade.engine.home import View, discover, readonly_views
-from hermes_upgrade.lib import effective_config, envfile
-from hermes_upgrade.lib.writers import POSIX
+from hermes_upgrade.lib import effective_config
+from hermes_upgrade.lib.writers import POSIX, WINDOWS
 from hermes_upgrade.passes import launch
 from hermes_upgrade.passes.launch import (
     LaunchFacts,
@@ -29,8 +31,21 @@ from hermes_upgrade.passes.machine import Machine
 TARGETS = ['0.20.1', '0.22.1', '1.0.2']
 ROUTING = 'CREATE TABLE gateway_routing (scope TEXT, session_key TEXT, entry_json TEXT, updated_at REAL);'
 ROW = "INSERT INTO gateway_routing VALUES ('/previous/home/sessions', 'agent:main:local', '{}', 1);"
-OBLIGATIONS = 'CREATE TABLE delivery_obligations (id TEXT PRIMARY KEY)'
-EXECUTIONS = 'CREATE TABLE executions (id TEXT PRIMARY KEY)'
+# Tagged declarations as the writers create them (floor shapes; later shapes in the LM2 tests below).
+OBLIGATIONS = """CREATE TABLE delivery_obligations (obligation_id TEXT PRIMARY KEY, session_key TEXT NOT NULL,
+    platform TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, content TEXT NOT NULL, state TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL,
+    owner_pid INTEGER, owner_started_at INTEGER, last_error TEXT)"""
+EXECUTIONS = """CREATE TABLE executions (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, source TEXT NOT NULL,
+    process_id TEXT NOT NULL, pid INTEGER NOT NULL, process_started_at INTEGER,
+    status TEXT NOT NULL CHECK(status IN ('claimed','running','completed','failed','unknown')),
+    claimed_at TEXT NOT NULL, started_at TEXT, finished_at TEXT, error TEXT);
+CREATE INDEX idx_executions_job_claimed ON executions(job_id, claimed_at DESC, id DESC);
+CREATE INDEX idx_executions_status_claimed ON executions(status, claimed_at DESC, id DESC)"""
+INCIDENTS = """CREATE TABLE cron_incidents (id TEXT PRIMARY KEY, job_id TEXT NOT NULL,
+    error_sig TEXT NOT NULL, state TEXT NOT NULL, failure_type TEXT NOT NULL DEFAULT 'unknown',
+    first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, acked_at TEXT, closed_at TEXT,
+    error TEXT NOT NULL, output_file TEXT)"""
 ROUTE = {
     'session_key': 'agent:main:google_chat:spaces/room', 'session_id': 'session-1',
     'created_at': '2026-08-13T12:00:00+00:00', 'updated_at': '2026-08-13T12:00:00+00:00',
@@ -68,16 +83,8 @@ def _snapshot(home):
     return {path.relative_to(home): image(path) for path in (home, *home.rglob('*'))}
 
 
-def _test_environment(home, target, machine):
-    if not home.is_file('.env'):
-        return {}
-    return {entry.name: entry.resolved for entry in envfile.bindings(home.read_bytes('.env'), target)
-            if entry.resolved is not None}
-
-
 @pytest.fixture
 def check(tmp_path, monkeypatch):
-    monkeypatch.setattr(launch, "_authored_env", _test_environment)
     """Do not count read-only SQLite sidecars or collateral files as harmless."""
     def probe(callback):
         before = _snapshot(tmp_path)
@@ -335,7 +342,8 @@ def test_run_elsewhere_marker_vetoes_gateway_at_0234(tmp_path, check, target, ex
     (EXECUTIONS, ('ticker_last_success', b'1700000000.25'), True),
     (EXECUTIONS, ('ticker_last_error', b'1700000000.25\nOSError: failed\n'), True),
     (EXECUTIONS, ('ticker_heartbeat', b'nan'), None),
-    (EXECUTIONS + "; INSERT INTO executions VALUES ('builtin')", None, None),
+    (EXECUTIONS + "; INSERT INTO executions (id, job_id, source, process_id, pid, status, claimed_at)"
+     " VALUES ('builtin', 'job', 'manual', 'p', 1, 'completed', '2026-08-13T12:00:00+00:00')", None, None),
     (b'garbage', ('ticker_heartbeat', b'1700000000.25'), None),
     ('CREATE TABLE unrelated (id TEXT)', ('ticker_heartbeat', b'1700000000.25'), None),
 ])
@@ -365,7 +373,7 @@ def test_scheduler_needs_execution_ledger(tmp_path, check, target, sql, marker, 
 @pytest.mark.parametrize('target', ['0.20.5', '0.20.6', '0.22.1', '1.0.2'])
 @pytest.mark.parametrize('ticker', [False, True])
 def test_incident_only_ledger_has_release_boundary(tmp_path, check, target, ticker):
-    _sql(tmp_path, 'CREATE TABLE cron_incidents (id TEXT PRIMARY KEY)', 'cron/executions.db')
+    _sql(tmp_path, INCIDENTS, 'cron/executions.db')
     if ticker:
         _file(tmp_path, 'cron/ticker_heartbeat', b'1700000000.0')
     expected = True if ticker and target != '0.20.5' else None
@@ -864,6 +872,7 @@ def test_mutation_managed_gateway_mapping_ignores_list(tmp_path, check):
     check(call)
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='stored POSIX modes')  # chmod(0) leaves it readable there
 @pytest.mark.parametrize('unreadable', ['directory', 'config'])
 def test_mutation_fold_uncertain_running_child_is_not_veto(tmp_path, unreadable):
     _mirror(tmp_path, {'route': ROUTE})
@@ -897,7 +906,7 @@ def test_mutation_named_raw_and_typed_mux_disagree(tmp_path, check):
     ('ticker_heartbeat', b'1765000000', None, None),
     ('ticker_heartbeat', b' 1765000000.0', None, None),
     ('ticker_heartbeat', b'1765000000.0\n123', None, None),
-    ('ticker_last_error', b'1765000000.0\r\nRuntimeError: x\r\n', None, None),
+    ('ticker_last_error', b'1765000000.0\r\nRuntimeError: x\r\n', None, None),  # no Windows Machine (LM3)
     ('ticker_heartbeat', b'1700000000.0 0', None, None),
     ('ticker_last_error', b'1700000000.0\n diagnostic \n', None, None),
     ('ticker_heartbeat', b'1700000000 x', None, None),
@@ -1049,16 +1058,121 @@ def test_owned_scheduler_evidence_survives_whole_home_copy(tmp_path, check, targ
     check(call)
 
 
-def test_environment_dependent_gateway_answers_are_withheld(tmp_path):
+# Owner ruling LAUNCH-ENV = A: the target starts with the stock (known-empty) environment unless
+# launch overrides are declared; its home's `.env` layer still applies (gateway.md "Topology").
+_PORT_REF = b'gateway:\n  api_port: "${HERMES_API_PORT}"'
+
+
+def _declaring(machine, settings):
+    def hermes_env(name):
+        if name in settings:
+            return settings[name]
+        if not name.startswith('HERMES_'):
+            raise ValueError(f'not a declared launch setting: {name}')
+        return None
+    return replace(machine, hermes_env=hermes_env)
+
+
+@pytest.mark.parametrize('target', ['1.0.1', '1.0.2'])
+@pytest.mark.parametrize('machine', [None, 'stock'])
+def test_stock_launch_environment_establishes_root_gateway(tmp_path, check, target, machine):
     _mirror(tmp_path, {'route': ROUTE})
     _file(tmp_path, 'config.yaml', b'multiplex_profiles: true')
-    _file(tmp_path, '.env', b'GATEWAY_MULTIPLEX_PROFILES=true')
     _named(tmp_path)
-    with readonly_views(discover(tmp_path)) as homes:
+    chosen = _LINUX if machine == 'stock' else None
+
+    def call(homes):
         root, named = homes
-        assert gateway_start_established(root, '0.21.3', homes=homes) is True
-        assert gateway_launch_home(named, '0.21.3', homes=homes) is None
-        assert gateway_start_established(root, '1.0.2', homes=homes) is None
+        scope = launch.resolve_launch_scope(homes, target, machine=chosen)
+        assert (scope.gateway_start_established(root), scope.gateway_launch_home(root)) == (True, root)
+        assert scope.gateway_launch_home(named) is root  # no override of the stored explicit multiplex
+
+    check(call)
+
+
+@pytest.mark.parametrize(('settings', 'expected'), [
+    ({}, None),  # a config reference nothing declares stays unknown (Q5), never the literal
+    ({'HERMES_API_PORT': '8080'}, True), ({'HERMES_API_PORT': '70000'}, False),
+])
+@pytest.mark.parametrize('target', ['1.0.1', '1.0.2'])
+def test_declared_launch_setting_decides_a_config_reference(tmp_path, check, settings, expected, target):
+    _mirror(tmp_path, {'route': ROUTE})
+    _file(tmp_path, 'config.yaml', _PORT_REF)
+    machine = _declaring(_LINUX, settings)
+
+    def call(homes):
+        assert gateway_start_established(homes[0], target, homes=homes, machine=machine) is expected
+        assert gateway_start_established(homes[0], target, homes=homes) is None  # no Machine: stock
+
+    check(call)
+
+
+@pytest.mark.parametrize(('declared', 'dotenv', 'served'), [
+    (None, None, True), ('false', None, False), ('true', None, True),
+    ('false', b'GATEWAY_MULTIPLEX_PROFILES=true', True),  # the home's .env layer overrides the launch
+    (None, b'GATEWAY_MULTIPLEX_PROFILES=false', False),
+])
+def test_declared_multiplex_override_changes_the_named_placement(tmp_path, check, declared, dotenv, served):
+    _mirror(tmp_path, {'route': ROUTE})
+    _file(tmp_path, 'config.yaml', b'multiplex_profiles: true')
+    if dotenv is not None:
+        _file(tmp_path, '.env', dotenv)
+    _named(tmp_path)
+    machine = _declaring(_LINUX, {} if declared is None else {'GATEWAY_MULTIPLEX_PROFILES': declared})
+
+    def call(homes):
+        root, named = homes
+        assert gateway_start_established(root, '0.21.3', homes=homes, machine=machine) is True
+        owner = gateway_launch_home(named, '0.21.3', homes=homes, machine=machine)
+        assert owner is (root if served else None)
+
+    check(call)
+
+
+class _ScopedMachine:
+    """The machine-facts Machine shape: `scoped(home_id, target)` binds per-home/target settings."""
+
+    def __init__(self, machine, table):
+        self.machine, self.table = machine, table
+
+    def __getattr__(self, name):
+        return getattr(self.machine, name)
+
+    def scoped(self, home, target):
+        return _declaring(self.machine, self.table.get((home, target), {}))
+
+
+def test_launch_settings_are_read_for_the_home_and_target(tmp_path, check):
+    _mirror(tmp_path, {'route': ROUTE})
+    _file(tmp_path, 'config.yaml', _PORT_REF)
+    machine = _ScopedMachine(_LINUX, {('root', '1.0.2'): {'HERMES_API_PORT': '8080'},
+                                      ('root', '1.0.1'): {'HERMES_API_PORT': '0x50'}})
+
+    def call(homes):
+        assert gateway_start_established(homes[0], '1.0.2', homes=homes, machine=machine) is True
+        assert gateway_start_established(homes[0], '1.0.1', homes=homes, machine=machine) is False
+
+    check(call)
+
+
+def test_upgrader_process_environment_is_not_a_launch_declaration(tmp_path, check, monkeypatch):
+    from hermes_upgrade.passes import machine as machine_module
+
+    _mirror(tmp_path, {'route': ROUTE})
+    _file(tmp_path, 'config.yaml', _PORT_REF)
+    monkeypatch.setenv('HERMES_API_PORT', '8080')
+    ambient = replace(_LINUX, hermes_env=machine_module._hermes_env)
+
+    def call(homes):
+        assert gateway_start_established(homes[0], '1.0.2', homes=homes, machine=ambient) is None
+
+    check(call)
+
+
+def test_self_referencing_config_is_unknown_not_an_error(tmp_path, check):
+    _mirror(tmp_path, {'route': ROUTE})
+    _file(tmp_path, 'config.yaml', b'a: &x [*x]')
+    _expect_gateway(check, '1.0.2', None, None)
 
 
 def test_scope_rejects_wrong_target_and_changed_inputs(tmp_path):
@@ -1257,7 +1371,6 @@ def _vetoed(kind, target):
 
 @pytest.mark.parametrize('target', _EDGES)
 def test_four_answers_of_one_home_agree(tmp_path, monkeypatch, target):
-    monkeypatch.setattr(launch, '_authored_env', _test_environment)
     rng = random.Random(f'launch-consistency-{target}')
     for i in range(24):
         root = tmp_path / str(i)
@@ -1292,3 +1405,317 @@ def test_four_answers_of_one_home_agree(tmp_path, monkeypatch, target):
                 scope.scheduler_start_established(probe), scope.scheduler_launch_home(probe),
             )
         assert _snapshot(root) == before
+
+
+# LM1: the run-elsewhere veto follows every reading of the home that the tagged reader consults
+# (v0.23.4 and v1.0.2:hermes_cli/profiles_run_elsewhere.py:222-293): the home as written
+# (<root>/profiles/<name>) and as resolved, and any marked name of those roots that is the same directory.
+_TICKER_AT_P = LaunchFacts(gateway_ticker=False, desktop_home='profile:p')
+
+
+def _live_home(home):
+    _file(home, 'SOUL.md', b'identity')
+    _mirror(home, {'route': ROUTE})
+    _sql(home, EXECUTIONS, 'cron/executions.db')
+    _file(home, 'cron/ticker_heartbeat', b'1765000000.5')
+
+
+def _symlink(link, target):
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, 'winerror', None) == 1314:  # standard Windows user: no symlink privilege
+            pytest.skip('creating a directory symlink needs the Windows symlink privilege')
+        raise
+
+
+def _veto_installation(base, layout, marked):
+    root = base / 'home'
+    (root / 'profiles').mkdir(parents=True)
+    alias = root / 'profiles' / 'p'
+    if layout == 'root-alias':  # profiles/p is the root directory itself
+        _live_home(root)
+        _symlink(alias, root)
+        marker = root
+    elif layout == 'resolved-default':  # profiles/p leads to a non-profile directory of the root
+        _live_home(root / 'alternate')
+        _symlink(alias, root / 'alternate')
+        marker = root / 'alternate'
+    else:  # 'outside': profiles/p leads to profile q of another root, whose marker folder is not admitted
+        _live_home(base / 'other' / 'profiles' / 'q')
+        _symlink(alias, base / 'other' / 'profiles' / 'q')
+        marker = base / 'other'
+    if marked:
+        name = 'q' if layout == 'outside' else 'default'
+        _file(marker, f'profiles_run_elsewhere/{name}.json', b'{}')
+    return root
+
+
+def _answers(scope, home):
+    gateway, scheduler = scope.gateway_launch_home(home), scope.scheduler_launch_home(home)
+    return (scope.gateway_start_established(home), gateway and gateway.id,
+            scope.scheduler_start_established(home), scheduler and scheduler.id)
+
+
+@pytest.mark.parametrize('target', ['0.23.3', '0.23.4', '1.0.2'])
+@pytest.mark.parametrize('layout', ['root-alias', 'resolved-default', 'outside'])
+@pytest.mark.parametrize('marked', [False, True])
+def test_run_elsewhere_veto_follows_written_and_resolved_home(tmp_path, monkeypatch, target, layout, marked):
+    root = _veto_installation(tmp_path, layout, marked)
+    before = _snapshot(tmp_path)
+    with readonly_views(discover(root)) as homes:
+        home = next(h for h in homes if h.profile == 'p')
+        scope = launch.resolve_launch_scope(homes, target, facts=_TICKER_AT_P)
+        answers = _answers(scope, home)
+    assert _snapshot(tmp_path) == before
+    if target == '0.23.3':
+        assert answers[2] is True  # no veto before the cutover
+    elif marked and layout != 'outside':
+        assert answers == (False, None, False, None)
+    elif layout == 'outside':
+        # Another root's marker folder decides; neither a veto nor its absence is proved here.
+        assert answers == (None, None, None, None)
+    else:
+        assert answers[2] is True
+
+
+@pytest.mark.parametrize('target', ['0.23.4', '1.0.2'])
+def test_run_elsewhere_marker_of_alias_vetoes_its_directory_under_any_name(tmp_path, check, target):
+    _live_home(tmp_path)
+    (tmp_path / 'profiles').mkdir()
+    _symlink(tmp_path / 'profiles' / 'p', tmp_path)
+    _file(tmp_path, 'profiles_run_elsewhere/p.json', b'{}')
+
+    def call(homes):
+        for home in homes:  # the root directory is marked under its name p, so both names are down
+            scope = launch.resolve_launch_scope(homes, target, facts=_TICKER_AT_P)
+            assert _answers(scope, home) == (False, None, False, None), home.id
+
+    check(call)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='stored POSIX modes')
+@pytest.mark.parametrize('mode', [0o100, 0o300])
+def test_unlistable_resolved_marker_folder_is_unknown(tmp_path, monkeypatch, mode):
+    root = _veto_installation(tmp_path, 'resolved-default', marked=True)
+    folder = root / 'alternate' / 'profiles_run_elsewhere'
+    with readonly_views(discover(root)) as homes:
+        home = next(h for h in homes if h.profile == 'p')
+        folder.chmod(mode)
+        try:
+            scope = launch.resolve_launch_scope(homes, '1.0.2', facts=_TICKER_AT_P)
+        finally:
+            folder.chmod(0o700)
+        assert _answers(scope, home) == (None, None, None, None)
+        assert scope.gateway_start_established(homes[0]) is None  # the root has no evidence of its own
+
+
+def test_scope_fingerprints_the_resolved_marker_folder(tmp_path, monkeypatch):
+    root = _veto_installation(tmp_path, 'resolved-default', marked=False)
+    with readonly_views(discover(root)) as homes:
+        home = next(h for h in homes if h.profile == 'p')
+        scope = launch.resolve_launch_scope(homes, '1.0.2', facts=_TICKER_AT_P)
+        assert scope.scheduler_start_established(home, target='1.0.2') is True
+        _file(root / 'alternate', 'profiles_run_elsewhere/default.json', b'{}')
+        with pytest.raises(ValueError, match='changed'):
+            scope.validate('1.0.2')
+        fresh = launch.resolve_launch_scope(homes, '1.0.2', facts=_TICKER_AT_P)
+        assert _answers(fresh, home) == (False, None, False, None)
+
+
+# LM2: a ledger table counts by its tagged identifying columns, not by its name. Every carried
+# declaration is admitted (extra and later optional columns too); a name with fewer columns is not.
+_EXECUTIONS_0211 = EXECUTIONS.replace(
+    "'unknown')),", "'unknown')), handoff_pending INTEGER NOT NULL DEFAULT 0, handoff_started_at REAL,")
+_EXECUTIONS_0226 = _EXECUTIONS_0211.replace("'unknown'))", "'unknown','cancelled','missed'))")
+_INCIDENTS_0214 = INCIDENTS.replace('acked_at TEXT,', 'acked_at TEXT, alerted_at TEXT,')
+_OBLIGATIONS_0206 = OBLIGATIONS.replace('last_error TEXT)', 'last_error TEXT, adapter_profile TEXT)')
+
+
+def _without(ddl, column):
+    table = ddl.split(';')[0]
+    narrowed = re.sub(rf'(?<=[(\s]){column} [A-Z ]+,\s*', '', table, count=1)
+    assert narrowed != table
+    return narrowed
+
+
+@pytest.mark.parametrize(('ddl', 'expected'), [
+    (EXECUTIONS, True), (_EXECUTIONS_0211, True), (_EXECUTIONS_0226, True),
+    (EXECUTIONS.split(';')[0], True),  # indexes are not part of recognition
+    (EXECUTIONS.replace('error TEXT)', 'error TEXT, progress_at TEXT, local_extra TEXT)'), True),
+    ('CREATE TABLE executions (unrelated TEXT)', None),
+    ('CREATE TABLE executions (id TEXT PRIMARY KEY)', None),
+    (_without(EXECUTIONS, 'claimed_at'), None), (_without(_EXECUTIONS_0226, 'process_id'), None),
+    ('CREATE VIEW executions AS SELECT 1 AS id', None),
+])
+@pytest.mark.parametrize('target', ['0.20.1', '0.21.6', '1.0.2'])
+def test_execution_ledger_needs_tagged_identifying_columns(tmp_path, check, ddl, expected, target):
+    _sql(tmp_path, ddl, 'cron/executions.db')
+    _file(tmp_path, 'cron/ticker_heartbeat', b'1765000000.5')
+    check(lambda homes: _check_scheduler(homes, target, expected))
+
+
+def _check_scheduler(homes, target, expected):
+    facts = LaunchFacts(gateway_ticker=False, desktop_home='root')
+    assert scheduler_start_established(homes[0], target, homes=homes, facts=facts) is expected
+
+
+@pytest.mark.parametrize(('ddl', 'expected'), [
+    (INCIDENTS, True), (_INCIDENTS_0214, True),
+    ('CREATE TABLE cron_incidents (id TEXT PRIMARY KEY)', None), (_without(INCIDENTS, 'error_sig'), None),
+])
+@pytest.mark.parametrize('target', ['0.20.6', '1.0.2'])
+def test_incident_only_ledger_needs_tagged_identifying_columns(tmp_path, check, ddl, expected, target):
+    _sql(tmp_path, ddl, 'cron/executions.db')
+    _file(tmp_path, 'cron/ticker_heartbeat', b'1765000000.5')
+    check(lambda homes: _check_scheduler(homes, target, expected))
+
+
+@pytest.mark.parametrize(('ddl', 'expected'), [
+    (OBLIGATIONS, True), (_OBLIGATIONS_0206, True),
+    ('CREATE TABLE delivery_obligations (unrelated TEXT)', None),
+    ('CREATE TABLE delivery_obligations (id TEXT PRIMARY KEY)', None),
+    (_without(OBLIGATIONS, 'chat_id'), None),
+])
+@pytest.mark.parametrize('target', ['0.20.1', '0.21.0'])
+def test_obligations_ledger_needs_tagged_identifying_columns(tmp_path, check, ddl, expected, target):
+    _sql(tmp_path, ddl)
+    _expect_gateway(check, target, expected, 0 if expected else None)
+
+
+# LM3: the tagged error marker is written through a text stream without newline= (v2026.8.13:
+# cron/jobs.py:1005-1014; v1.0.2:cron/jobs.py:1272-1279,1348-1351), so Windows stores CRLF.
+_LINUX = Machine('linux', POSIX, lambda: datetime(2026, 12, 1, tzinfo=UTC), UTC, lambda: '0' * 32,
+                 1000, 'test', lambda _: 'ext4', (3, 53), True, True)
+_WIN = replace(_LINUX, family='win32', platform=WINDOWS)
+
+
+@pytest.mark.parametrize(('contents', 'linux', 'windows'), [
+    (b'1760000000.5\nOSError: first\nsecond\n', True, True),
+    (b'1760000000.5\r\nOSError: first\r\nsecond\r\n', None, True),
+    (b'1760000000.5\r\nOSError: x\r\n', None, True),
+    (b'1760000000.5\r\nOSError: first', None, None),  # truncated
+    (b'1760000000.5\r\nOSError: first\nsecond\r\n', None, None),  # bare LF is not that writer's output
+    (b'1760000000.5\r\nOSError: first\r\r\n', None, None),
+    # A diagnostic that itself holds CRLF, as each platform's text writer stores it (LM3 round 2).
+    (b'1760000000.5\nOSError: first\r\nsecond\n', True, True),  # POSIX writer; read as LF on Windows too
+    (b'1760000000.5\r\nOSError: first\r\r\nsecond\r\n', None, True),  # Windows writer
+    (b'1760000000.5\r\nOSError: a\rb\r\n', None, True), (b'1760000000.5\nOSError: a\rb\n', True, True),
+    (b'1760000000.5\nOSError: first\r\n', None, None),  # LF frame, diagnostic not trimmed: mixed
+    (b'1760000000.5\r\nOSError: first\r\r\nsecond\n', None, None),  # untranslated final frame
+    (b'1760000000.5\r\n\rOSError\r\n', None, None),  # leading CR is untrimmed whitespace
+    (b'1760000000.5\r\n OSError \r\n', None, None),  # trimmed message rule kept
+    (b'1760000000.5 57\r\nOSError: x\r\n', None, None),
+    (b'9999999999.5\r\nOSError: x\r\n', None, None),  # later than the injected clock
+])
+@pytest.mark.parametrize('target', ['0.20.1', '0.21.5', '0.21.6', '1.0.2'])
+def test_error_marker_honours_the_platform_text_line_ending(
+    tmp_path, check, contents, linux, windows, target,
+):
+    _sql(tmp_path, EXECUTIONS, 'cron/executions.db')
+    _file(tmp_path, 'cron/ticker_last_error', contents)
+
+    def call(homes):
+        facts = LaunchFacts(gateway_ticker=False, desktop_home='root')
+        for machine, expected in ((None, linux), (_LINUX, linux), (_WIN, windows)):
+            got = scheduler_start_established(homes[0], target, homes=homes, machine=machine, facts=facts)
+            assert got is expected, machine and machine.family
+
+    check(call)
+
+
+# LM1 round 2: a resolved reading whose root is another admitted home (here profile q holds the
+# directory profile p links to) is read through that home's recorded view, not reported unknown.
+def _nested_alias(base, marked):
+    root = base / 'home'
+    inner = root / 'profiles' / 'q' / 'profiles' / 'inner'
+    _live_home(inner)
+    _file(inner, 'config.yaml', b'gateway: {standalone: true}')
+    _symlink(root / 'profiles' / 'p', inner)
+    if marked:
+        _file(root / 'profiles' / 'q', 'profiles_run_elsewhere/inner.json', b'{}')
+    return root
+
+
+_FOREGROUND_P = LaunchFacts(foreground_home='profile:p')
+
+
+@pytest.mark.parametrize('target', ['0.23.4', '1.0.2'])
+@pytest.mark.parametrize('marked', [False, True])
+def test_marker_folder_of_another_admitted_home_is_read(tmp_path, target, marked):
+    root = _nested_alias(tmp_path, marked)
+    before = _snapshot(tmp_path)
+    with readonly_views(discover(root)) as homes:
+        assert [h.id for h in homes] == ['root', 'profile:p', 'profile:q']
+        scope = launch.resolve_launch_scope(homes, target, facts=_FOREGROUND_P)
+        scope.validate(target)
+        answers = _answers(scope, homes[1])
+    assert _snapshot(tmp_path) == before
+    assert answers == ((False, None, False, None) if marked else (True, 'profile:p', True, None))
+
+
+def test_marker_folder_of_another_admitted_home_is_fingerprinted(tmp_path):
+    root = _nested_alias(tmp_path, marked=False)
+    with readonly_views(discover(root)) as homes:
+        scope = launch.resolve_launch_scope(homes, '1.0.2', facts=_FOREGROUND_P)
+        assert _answers(scope, homes[1]) == (True, 'profile:p', True, None)
+        _file(root / 'profiles' / 'q', 'profiles_run_elsewhere/inner.json', b'{}')
+        with pytest.raises(ValueError, match='changed'):
+            scope.validate('1.0.2')
+        with pytest.raises(ValueError, match='changed'):
+            scope.gateway_start_established(homes[1], target='1.0.2')
+        fresh = launch.resolve_launch_scope(homes, '1.0.2', facts=_FOREGROUND_P)
+        assert _answers(fresh, homes[1]) == (False, None, False, None)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='stored POSIX modes')
+def test_unlistable_marker_folder_of_another_admitted_home_is_unknown(tmp_path):
+    root = _nested_alias(tmp_path, marked=True)
+    folder = root / 'profiles' / 'q' / 'profiles_run_elsewhere'
+    with readonly_views(discover(root)) as homes:
+        folder.chmod(0o100)
+        try:
+            scope = launch.resolve_launch_scope(homes, '1.0.2', facts=_FOREGROUND_P)
+        finally:
+            folder.chmod(0o700)
+        assert _answers(scope, homes[1]) == (None, None, None, None)
+
+
+# RR-02: the gateway's legacy loader is `json.load(f) or {}` under `except Exception` on every target
+# (v2026.8.3:gateway/config.py:1262-1274; v1.0.2:gateway/config_loader.py:27-39), and config.yaml
+# overlays it. A readable document it cannot parse is an empty legacy layer, not an unknown one.
+@pytest.mark.parametrize('target', ['0.20.1', '0.21.5', '1.0.2'])
+@pytest.mark.parametrize(('legacy', 'served'), [
+    (b'{', True), (b'null', True), (b'[]', True), (b'0', True), (b'\xff{', True),
+    (codecs.BOM_UTF8 + b'{"multiplex_profiles": false}', True),
+    (b'{"multiplex_profiles": false}', True),
+    (b'[1]', False),  # a truthy non-object document: the loader passes it on; not reproduced
+    (None, False),  # a directory under the name: not readable as the file
+])
+def test_legacy_gateway_json_parse_fallback(tmp_path, check, target, legacy, served):
+    _mirror(tmp_path, {'route': ROUTE})
+    _sql(tmp_path / 'profiles/worker', ROUTING + ROW)
+    _file(tmp_path, 'config.yaml', b'multiplex_profiles: true\n')
+    if legacy is None:
+        (tmp_path / 'gateway.json').mkdir()
+    else:
+        _file(tmp_path, 'gateway.json', legacy)
+    _expect_gateway(check, target, None, 0 if served else None)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='stored POSIX modes')  # chmod(0) leaves it readable there
+@pytest.mark.parametrize('target', ['0.20.1', '1.0.2'])
+def test_unreadable_legacy_gateway_json_stays_unknown(tmp_path, target):
+    _mirror(tmp_path, {'route': ROUTE})
+    _sql(tmp_path / 'profiles/worker', ROUTING + ROW)
+    _file(tmp_path, 'config.yaml', b'multiplex_profiles: true\n')
+    _file(tmp_path, 'gateway.json', b'{')
+    (tmp_path / 'gateway.json').chmod(0)
+    try:
+        with readonly_views(discover(tmp_path)) as homes:
+            if homes[0].info('gateway.json').mode is None:
+                pytest.skip('requires POSIX modes')
+            assert gateway_launch_home(homes[-1], target, homes=homes) is None
+            assert gateway_launch_home(homes[0], target, homes=homes) is homes[0]
+    finally:
+        (tmp_path / 'gateway.json').chmod(0o600)

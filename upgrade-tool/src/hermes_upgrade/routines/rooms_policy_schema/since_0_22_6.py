@@ -16,6 +16,6 @@ def pending(db: Connection, state: State) -> bool:
 
 
 # Final form: v1.0.2:persistence/sqlite/gateway/hosted_room_policy.py:96-107,410-430.
-# Copied from hermes-agent v0.22.6 gateway/hosted_room_policy_checkpoint.py:116-132; changes: constant budget.
+# Copied from hermes-agent v0.22.6 gateway/hosted_room_policy_checkpoint.py:116-132; changes: scoped budget.
 def run(db: Connection, state: State) -> None:
     policy.run(db, state, STATEMENTS, ddl.UPSERT)

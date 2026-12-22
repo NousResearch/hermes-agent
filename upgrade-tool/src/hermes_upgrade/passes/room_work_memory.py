@@ -11,11 +11,11 @@ import json
 import re
 import sqlite3
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 
 from hermes_upgrade.engine.api import StepContext
-from hermes_upgrade.lib.sqlitex import table_exists
+from hermes_upgrade.lib.sqlitex import savepoint, table_exists, transaction
 from hermes_upgrade.passes.api import Member, PassState
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.room_existing_memory import members as placements
@@ -26,12 +26,14 @@ INVALID_TABLE = "hosted_room_work_records_invalid"
 FAMILY = (SOURCE_TABLE, PENDING_TABLE, INVALID_TABLE)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class Work:
     """`admitted`: a work-record table exists (EAGER.md: existing legacy work families only)."""
 
     admitted: bool
     unreadable: bool = False
+    initialized: bool = False
+    failure: sqlite3.Error | None = None
 
 
 type State = PassState[Work]
@@ -523,6 +525,40 @@ def migrate(db: sqlite3.Connection, table: str, final: bool) -> None:
         db.execute(trigger[0])
 
 
-# Original: report the failure of the initializer, which the release raises out of its transaction.
+# v1.0.2:persistence/sqlite/gateway/_hosted_work.py:45-55,59-105,123-164,204-210,349-375.
+# The two final slots describe one initializer. Run its SQL under ONE local savepoint,
+# then share its outcome with both slots. If either half fails, neither can publish;
+# suppressed ends both for this invocation and the final probe reports only those still due.
+def initialize_final(db: sqlite3.Connection, state: State) -> None:
+    memory = state.extra
+    if not memory.admitted or memory.initialized:
+        return
+    if memory.failure is None:
+        # Do not catch failures of the tool's outer transaction. With no caller,
+        # unwind that transaction too: committing after ROLLBACK TO alone would
+        # publish an empty write (SQLite's change counter still advances).
+        try:
+            with nullcontext() if db.in_transaction else transaction(db):
+                try:
+                    with savepoint(db):
+                        db.execute(INVALID_DDL)
+                        migrate(db, SOURCE_TABLE, final=True)
+                        install(db, guards((SOURCE_TABLE,), final=True))
+                        db.execute("DROP TRIGGER IF EXISTS trg_work_authority_transition_v2")
+                        install(db, [AUTHORITY_V3, *invalid_guards()])
+                except sqlite3.Error as failure:
+                    memory.failure = failure
+                    raise
+        except sqlite3.Error as failure:
+            if failure is not memory.failure:
+                raise
+        else:
+            memory.initialized = True
+            return
+    with state.suppressed(sqlite3.Error, source="v1.0.2:persistence/sqlite/gateway/_hosted_work.py:349-375"):
+        raise memory.failure
+
+
+# Original: earlier initializers and errors escaping the final capture boundary.
 def stop(state: State, routine: str, failure: Exception) -> None:
     state.stop(routine, f"{state.key}: hosted room work records: {type(failure).__name__}: {failure}")

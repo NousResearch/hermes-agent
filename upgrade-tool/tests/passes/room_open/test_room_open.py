@@ -1,3 +1,4 @@
+import os
 import shutil
 import sqlite3
 import sys
@@ -127,6 +128,8 @@ def test_import_keeps_destination_first_and_copies_children_not_leases(tmp_path)
 
 @pytest.mark.parametrize("bad_source", ["directory", "corrupt", "orphan-wal"])
 def test_only_truly_absent_source_gets_zero_receipt(tmp_path, bad_source):
+    # A damaged state.db can itself withhold launch proof. Exercise import in an existing store.
+    create(tmp_path / "shared-state.db", "CREATE TABLE unrelated(note)")
     source = tmp_path / "state.db"
     if bad_source == "directory":
         source.mkdir()
@@ -404,7 +407,13 @@ def test_only_gateway_surface_establishes_launch(tmp_path, witness):
     if witness == "routing":
         create(path, "INSERT INTO gateway_routing VALUES ('agent:main:test:chat:1','{}')")
     if witness == "ledger":
-        create(path, "CREATE TABLE delivery_obligations(id INTEGER)")
+        # The tagged declaration (v2026.8.31:gateway/delivery_ledger.py:113-128): a table merely
+        # named delivery_obligations is not ledger evidence (gateway.md:299, launch LM2).
+        create(path, """CREATE TABLE delivery_obligations(obligation_id TEXT PRIMARY KEY,
+            session_key TEXT NOT NULL, platform TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT,
+            content TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL, updated_at REAL NOT NULL, owner_pid INTEGER,
+            owner_started_at INTEGER, last_error TEXT, adapter_profile TEXT)""")
     if witness in {"mirror", "broken"}:
         (tmp_path / "sessions").mkdir()
         mirror = ('{"k":{"session_key":"k","session_id":"s","created_at":"2026-01-01T00:00:00",'
@@ -473,9 +482,12 @@ def test_router_claims_sqlite_failure_publishes_committed_prefix(tmp_path, targe
     message = result.owed[0].message
     assert all(text in message for text in ("G24", "shared-state.db", "hosted_room_router_claims"))
     assert query(shared, "PRAGMA journal_mode") == query(oracle, "PRAGMA journal_mode")
-    assert query(shared, "SELECT type,name,tbl_name,rootpage FROM sqlite_master") == query(
-        oracle, "SELECT type,name,tbl_name,rootpage FROM sqlite_master"
-    )
+    def schema(path):
+        rows = query(path, "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name")
+        return [(kind, name, table, "".join((ddl or "").split())) for kind, name, table, ddl in rows]
+
+    assert schema(shared) == schema(oracle)
+    assert query(shared, "SELECT * FROM hosted_rooms") == query(oracle, "SELECT * FROM hosted_rooms")
     assert query(shared, "SELECT source,rooms FROM hosted_room_legacy_imports") == query(
         oracle, "SELECT source,rooms FROM hosted_room_legacy_imports"
     )
@@ -538,3 +550,55 @@ def test_explicit_multiplex_leaves_excluded_profile_unchanged(tmp_path, marker):
     before = db.read_bytes(), db.stat().st_mtime_ns
     execute(tmp_path, "0.23.4")
     assert (db.read_bytes(), db.stat().st_mtime_ns) == before
+
+# v1.0.2:gateway/config.py:864-873,897-901,948; hermes_cli/gateway_multiplex_mode.py:264-269.
+# RR-02: v1.0.2:gateway/config_loader.py:27-39 reads a malformed legacy file as {} under valid YAML.
+@pytest.mark.parametrize(
+    "case", ["named", "blocked-root", "unknown-legacy", "malformed-legacy", "unreadable-legacy"]
+)
+def test_root_served_placements(tmp_path, case):
+    gateway_witness(tmp_path)
+    named = tmp_path / "profiles/lab"
+    named.mkdir(parents=True)
+    (named / "config.yaml").write_bytes(b"{}")
+    legacy = tmp_path / "gateway.json"
+    if case == "unknown-legacy":
+        legacy.mkdir()
+    elif case in ("malformed-legacy", "unreadable-legacy"):
+        legacy.write_bytes(b"{")
+        (tmp_path / "config.yaml").write_bytes(b"multiplex_profiles: true\n")
+        if case == "unreadable-legacy":
+            if os.name == "nt":
+                pytest.skip("stored POSIX modes")  # chmod(0) leaves it readable there
+            legacy.chmod(0)
+    else:
+        legacy.write_bytes(b'{"multiplex_profiles":true}')
+    if case == "blocked-root":
+        # v1.0.2:gateway/run_bootstrap.py:693-705,959: the entire root launch is vetoed.
+        (tmp_path / "profiles_run_elsewhere").mkdir()
+        (tmp_path / "profiles_run_elsewhere/default.json").write_bytes(b"{}")
+        (tmp_path / "config.yaml").write_bytes(b"multiplex_profiles: true")
+    shared = tmp_path / "shared-state.db"
+    root_db, named_db = tmp_path / "state.db", named / "state.db"
+    for path in (root_db, named_db, shared):
+        create(path, "CREATE TABLE harmless(value)")
+    try:
+        _, result = execute(tmp_path, "1.0.2")
+    finally:
+        if case == "unreadable-legacy":
+            legacy.chmod(0o600)
+    assert not result.owed
+    check = "SELECT name FROM sqlite_schema WHERE name='hosted_rooms'"
+    assert bool(query(root_db, check)) == (case != "blocked-root")
+    assert bool(query(named_db, check)) == (case in ("named", "malformed-legacy"))
+    assert query(shared, "SELECT * FROM hosted_room_router_claims") == []
+
+# v1.0.2:gateway/run_runtime_listener.py:52-88: invalid private port vetoes boot.
+def test_managed_listener_veto(tmp_path):
+    gateway_witness(tmp_path)
+    path = tmp_path / "state.db"
+    create(path, "CREATE TABLE harmless(value)")
+    before = physical(path)
+    machine = replace(Machine.current(), managed_file=lambda key: b"gateway: {api_port: 70000}")
+    execute(tmp_path, "1.0.2", machine)
+    assert physical(path) == before

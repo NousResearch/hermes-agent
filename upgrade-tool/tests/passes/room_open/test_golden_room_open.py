@@ -139,6 +139,8 @@ def compare(root: Path, lineage: str, source: str, target: str) -> None:
         )
 
 
+
+
 @pytest.mark.parametrize("lineage,source,target", PAIRS)
 def test_golden(tmp_path, lineage, source, target):
     root = opener_input(lineage, source, target, tmp_path)

@@ -5,7 +5,8 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-from contextlib import closing
+from contextlib import closing, contextmanager
+from dataclasses import replace
 from pathlib import Path
 from stat import S_IMODE
 from unittest.mock import Mock
@@ -18,7 +19,8 @@ from hermes_upgrade.detect import detect
 from hermes_upgrade.engine.api import Migration, Reporter
 from hermes_upgrade.engine.home import View, discover
 from hermes_upgrade.engine.runner import MigrationRolledBackError, recover, run
-from hermes_upgrade.passes import registry
+from hermes_upgrade.passes import plan, registry, room_work
+from hermes_upgrade.passes.api import Group, Registry, Slot, Variant
 
 NAME = "room-work"
 SRC, PEND, INV = ("hosted_room_work_records_source", "hosted_room_work_records_pending",
@@ -95,6 +97,33 @@ def legacy_store(path):
                                 (rows["moved"], "t2", "acked"), (rows["orphan"], "t1", "pending")):
         sql(path, f"INSERT INTO {PEND} VALUES (?,?,?,?,?,?,?)", (*row, target, "g1", status))
     return rows
+
+
+@pytest.mark.parametrize("target", ["0.22.1", "1.0.0"])
+def test_source_only_work_survives_earlier_target_beside_old_work(tmp_path, target):
+    # v1.0.2:persistence/sqlite/gateway/_hosted_work.py:59-82,159-164
+    later = tmp_path / "shared-state.db"
+    sql(later, "CREATE TABLE hosted_rooms(room_id TEXT PRIMARY KEY, authority_gateway_id TEXT,"
+               " authority_epoch INTEGER, disbanded_at REAL)")
+    sql(later, f"CREATE TABLE {SRC}(room_id TEXT, revision INTEGER, digest TEXT, record_json TEXT,"
+               " producer_gateway_id TEXT, producer_epoch INTEGER, disposition TEXT,"
+               " PRIMARY KEY(room_id,producer_gateway_id,producer_epoch))")
+    sql(later, "CREATE TRIGGER trg_work_authority_transition_v3 AFTER UPDATE OF authority_gateway_id,"
+               f"authority_epoch ON hosted_rooms BEGIN UPDATE {SRC} SET disposition='historical'"
+               " WHERE room_id=NEW.room_id AND disposition='current' AND"
+               " (producer_gateway_id!=NEW.authority_gateway_id OR producer_epoch!=NEW.authority_epoch); END")
+    before = physical(later)
+    sibling = tmp_path / "state.db"
+    legacy_store(sibling)
+    # A later authority marker on this file must not veto its dormant work family at 0.22.1.
+    sql(sibling, "CREATE TABLE hosted_room_owed_revokes(room_id TEXT)")
+    evidence = detect(discover(tmp_path))
+    assert not execute(tmp_path, target).owed
+    assert physical(later) == before
+    assert evidence.level("root", f"shared-state.db:{SRC}") == "1.0.1"
+    assert evidence.level("root", "state.db") == "0.23.1"
+    assert sql(sibling, f"SELECT producer_gateway_id FROM {SRC} WHERE room_id='same'") == [(LOCAL,)]
+    assert sql(sibling, f"SELECT disposition FROM {PEND} WHERE room_id='same'") == [("current",)]
 
 
 def test_legacy_family_rebuilt_with_tagged_producers_and_dispositions(tmp_path):
@@ -178,7 +207,7 @@ def test_absent_and_complete_families_are_not_written(tmp_path, target):
 
 @pytest.mark.parametrize("target", ["0.22.1", "1.0.2"])
 def test_guarded_invalid_table_rolls_back_the_whole_initializer(tmp_path, target):
-    """The tagged orphan insert meets the release's own immutable-evidence guard and raises out."""
+    """The tagged orphan insert meets the release's own immutable-evidence guard."""
     path, sibling = tmp_path / "shared-state.db", tmp_path / "state.db"
     legacy_store(path)
     legacy_store(sibling)
@@ -190,10 +219,81 @@ def test_guarded_invalid_table_rolls_back_the_whole_initializer(tmp_path, target
               " BEGIN SELECT RAISE(ABORT, 'invalid work evidence is immutable'); END")
     before = physical(path)
     result = execute(tmp_path, target)
-    assert len(result.owed) == 1 and "shared-state.db" in result.owed[0].message
-    assert "invalid work evidence is immutable" in result.owed[0].message
+    assert len(result.owed) == 1
+    if target == "0.22.1":
+        assert "shared-state.db" in result.owed[0].message
+        assert "invalid work evidence is immutable" in result.owed[0].message
+    else:
+        assert "rooms-work-source-schema (IntegrityError)" in result.owed[0].message
+        assert "invalid work evidence is immutable" not in result.owed[0].message
     assert physical(path) == before
     assert sql(sibling, f"SELECT count(*) FROM {INV}") != [(0,)]
+
+
+@pytest.mark.parametrize("target", ["1.0.1", "1.0.2"])
+def test_caught_orphan_preservation_leaves_caller_facts_and_does_not_retry(tmp_path, target):
+    # v1.0.2:persistence/sqlite/gateway/_hosted_work.py:45-55,83-88,349-375
+    path = tmp_path / "shared-state.db"
+    legacy_store(path)
+    sql(path, f"CREATE TABLE {INV}(source_table, room_id, revision, digest, record_json, disposition)")
+    sql(path, f"CREATE TRIGGER refuse BEFORE INSERT ON {INV}"
+              " BEGIN SELECT RAISE(ABORT, 'private evidence'); END")
+    sql(path, "CREATE TABLE caller(facts INTEGER)")
+    sql(path, "INSERT INTO caller VALUES (0)")
+    before = catalog(path), sql(path, f"SELECT * FROM {SRC} ORDER BY room_id")
+    attempts = []
+
+    @contextmanager
+    def opener(ctx, member, write, machine):
+        with room_work.BINDING.open_work(ctx, member, write, machine) as (db, memory):
+            if write:
+                db.set_trace_callback(lambda statement: attempts.append(statement))
+            yield db, memory
+
+    # Like test_caught.py: force a fixed-point reopen with independent caller work.
+    def pending(db, state):
+        return db.execute("SELECT facts FROM caller").fetchone()[0] < 2
+
+    def advance(db, state):
+        if pending(db, state):
+            db.execute("UPDATE caller SET facts=facts+1")
+
+    slots = (*plan.PLANS[target][NAME], Slot("caller", None, target))
+    binding = replace(room_work.BINDING, open_work=opener, groups={
+        target: (Group(slots[0].name, "caller", "atomic", "fixture"),),
+    })
+    compiled = Registry({target: {NAME: slots}}, plan.PASSES, {NAME: binding}, (
+        *(v for v in room_work.VARIANTS if v.since == "1.0.1"),
+        Variant("caller", target, pending, run=advance),
+    ))
+    install = discover(tmp_path)
+    source = RELEASES[RELEASES.index(target) - 1]
+    result = run(install, [Migration(source, target, compiled.steps(target))],
+                 reporter=Mock(spec=Reporter), evidence=detect(install))
+    assert sql(path, "SELECT facts FROM caller") == [(2,)]
+    assert attempts.count(f"DROP TABLE {SRC}") == 1
+    assert (catalog(path), sql(path, f"SELECT * FROM {SRC} ORDER BY room_id")) == before
+    assert not sql(path, f"SELECT * FROM {INV}")
+    assert [(o.kind, o.message) for o in result.owed] == [
+        ("damaged", "room-work: Left unconverted, as the release leaves it: "
+         "rooms-work-source-schema (IntegrityError), rooms-work-authority-v3 (IntegrityError)"),
+    ]
+
+
+def test_late_authority_failure_unwinds_source_and_converts_sibling(tmp_path):
+    # v1.0.2:persistence/sqlite/gateway/_hosted_work.py:45-55,158-164,349-375
+    path, sibling = tmp_path / "shared-state.db", tmp_path / "state.db"
+    sql(path, f"CREATE TABLE {SRC}(room_id, revision, digest, record_json)")
+    # Empty source rebuild succeeds, but no hosted_rooms exists for CREATE TRIGGER.
+    legacy_store(sibling)
+    before = physical(path)
+    result = execute(tmp_path, "1.0.2")
+    assert physical(path) == before
+    assert sql(sibling, f"SELECT room_id FROM {INV}") == [("orphan",)]
+    assert [(o.kind, o.message) for o in result.owed] == [
+        ("damaged", "room-work: Left unconverted, as the release leaves it: "
+         "rooms-work-source-schema (OperationalError), rooms-work-authority-v3 (OperationalError)"),
+    ]
 
 
 def test_staging_failure_is_fatal_with_cause(tmp_path, monkeypatch):

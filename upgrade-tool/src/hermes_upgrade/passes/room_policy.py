@@ -7,12 +7,9 @@
 | 0.22.6 | v0.22.6:gateway/hosted_room_policy_checkpoint.py:30-64,116-132 |
 | 1.0.2 | v1.0.2:persistence/sqlite/gateway/hosted_room_policy.py:42-109,404-430 |
 
-Readers that now see the declarations: the target's checkpoint snapshot/sync and room-replay
-(`room_replay_memory.ready`), and at 1.0.2 `SQLiteHostedRoomPolicyRepository._prepare` and its
-snapshot. From 0.22.6 the capacity singleton receives the release constant 64 (the direct
-constructor's default and the floor of every caller's budget) through the tagged MAX upsert;
-a larger configured budget is a caller input (EAGER.md, G14) and is never guessed. No new file,
-journal setup, room, cursor or projection row.
+The target checkpoint snapshot/sync and room-replay see the declarations. From 0.22.6 use the
+scoped service budget for a proved canonical local use, otherwise only the direct constructor
+floor (EAGER.md, G14). No new file, journal setup, room, cursor or projection row.
 """
 
 from functools import partial

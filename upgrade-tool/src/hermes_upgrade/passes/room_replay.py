@@ -12,7 +12,6 @@ fixed tagged page bound. Caller-specific snapshot budgets, remote pages,
 router actions, acknowledgements and worker leases are outside the unit.
 """
 
-import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -22,18 +21,12 @@ from hermes_upgrade.lib.writers import since
 from hermes_upgrade.passes.api import Binding, Group, Member
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.plan import PLANS
+from hermes_upgrade.passes.room_policy_memory import local_gateway as _local
 from hermes_upgrade.passes.room_replay_memory import Room, exists, ready
 from hermes_upgrade.routines import rooms_policy_replay
 
 VARIANTS = rooms_policy_replay.VARIANTS
 
-
-def _local(ctx: StepContext) -> str | None:
-    try:
-        value = ctx.root.read_bytes("install_id").decode("utf-8-sig").strip().lower()
-    except OSError, UnicodeError, UpgradeError:
-        return None
-    return "install:" + value if re.fullmatch(r"[0-9a-f]{32}", value) else None
 
 
 def _rooms(db: sqlite3.Connection, local: str | None, canonical: bool) -> Iterator[str]:
@@ -68,7 +61,9 @@ def _members(ctx: StepContext) -> Iterator[Member]:
             seen.add(location)
             try:
                 db = home.store_reader(key)
-                if not ready(db) or not exists(db, "hosted_rooms") or not exists(db, "hosted_room_events"):
+                if not ready(db, ctx.target) or not all(
+                    exists(db, name) for name in ("hosted_rooms", "hosted_room_events")
+                ):
                     continue
                 canonical = key == "state.db" and since(ctx.target, "0.22.1")
                 for room in _rooms(db, local, canonical):
@@ -103,7 +98,7 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine):
             and db.execute("SELECT 1 FROM hosted_room_legacy_imports WHERE source='state.db'").fetchone()
         )
     )
-    yield db, Room(room, int(tip), str(gateway), int(epoch), blocked)
+    yield db, Room(room, int(tip), str(gateway), epoch, blocked)
 
 
 BINDING = Binding(

@@ -75,9 +75,9 @@ Named fatal mux guard (not merely a legacy JSON flag) |
     Middle: v0.23.4:hermes_cli/gateway_multiplex_mode.py:58-82
     Final: v1.0.2:gateway/run_bootstrap.py:638-669,979-986
          : hermes_cli/gateway_multiplex_mode.py:58-82
-Run-elsewhere veto, by marker name (not metadata) |
+Run-elsewhere veto, by marker name (not metadata), for the home as written and as resolved |
     First: v0.23.4:gateway/run_bootstrap.py:606-618
-         : hermes_cli/profiles_run_elsewhere.py:176-202
+         : hermes_cli/profiles_run_elsewhere.py:176-202,222-293
     Middle: v0.23.6:hermes_cli/profiles_run_elsewhere.py:176-202
     Final: v1.0.2:gateway/run_bootstrap.py:693-705,959
          : hermes_cli/profiles_run_elsewhere.py:194-211,281-293,391-396
@@ -179,13 +179,16 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from enum import Enum, auto
+from pathlib import PurePath
 from types import MappingProxyType
 from typing import Literal
 
 from hermes_upgrade import RELEASES
 from hermes_upgrade.engine.api import EntryInfo, HomeView
 from hermes_upgrade.lib import effective_config, envfile
+from hermes_upgrade.lib.writers import POSIX
 from hermes_upgrade.lib.writers import config as yaml_config
+from hermes_upgrade.passes import machine as _machine
 from hermes_upgrade.passes.machine import Machine
 
 __all__ = [
@@ -289,7 +292,49 @@ def _json(home: HomeView, rel: str, target: str, *, evidence: bool = False):
     return value if isinstance(value, dict) else _UNKNOWN
 
 
+def _legacy_gateway(home: HomeView, target: str):
+    """Legacy `gateway.json` as the gateway's loader reads it on every target: absent gives {};
+    content it reads but cannot decode or parse, or a falsy document, gives {} (`json.load(f) or {}`
+    under `except Exception`: `v2026.8.3:gateway/config.py:1262-1274`,
+    `v1.0.2:gateway/config_loader.py:27-39`). An entry this tool cannot read stays unknown, and so
+    does a truthy non-object document (the loader passes it on as its base layer)."""
+    raw = _bytes(home, 'gateway.json')
+    if raw is _ABSENT:
+        return {}
+    if not isinstance(raw, bytes):
+        return _UNKNOWN
+    try:
+        value = json.loads(raw.decode('utf-8-sig' if _since(target, '0.21.6') else 'utf-8')) or {}
+    except (ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else _UNKNOWN
+
+
+# Columns every carried tagged declaration of the ledger has (the intersection over 0.20.0-1.0.2;
+# CREATE TABLE at): executions v2026.8.3:cron/executions.py:40, v2026.9.7 same:43, v0.22.6 same:66,
+# v1.0.2 same:73; cron_incidents v2026.8.27:cron/incidents.py:89, v2026.9.21 same:74, v1.0.2 same:79;
+# delivery_obligations v2026.8.13:gateway/delivery_ledger.py:97, v2026.8.27 same:113 (adds
+# adapter_profile), v1.0.2:persistence/sqlite/gateway/_delivery_ledger.py:35. A table under the name
+# that lacks any of them was not created by a tagged declaration, so it is not that writer's ledger.
+# This is recognition only: types, constraints, indexes and later optional columns are not required.
+_LEDGER_SHAPES = MappingProxyType({
+    'executions': frozenset({
+        'id', 'job_id', 'source', 'process_id', 'pid', 'process_started_at', 'status', 'claimed_at',
+        'started_at', 'finished_at', 'error',
+    }),
+    'cron_incidents': frozenset({
+        'id', 'job_id', 'error_sig', 'state', 'failure_type', 'first_seen_at', 'last_seen_at', 'acked_at',
+        'closed_at', 'error', 'output_file',
+    }),
+    'delivery_obligations': frozenset({
+        'obligation_id', 'session_key', 'platform', 'chat_id', 'thread_id', 'content', 'state', 'attempts',
+        'created_at', 'updated_at', 'owner_pid', 'owner_started_at', 'last_error',
+    }),
+})
+
+
 def _tables(home: HomeView, rel: str, *, routing: bool = False):
+    """Ordinary tables of the store; a ledger name counts only with its tagged identifying columns."""
     header = _bytes(home, rel, prefix=16, evidence=True)
     if header is _ABSENT:
         return frozenset(), False
@@ -304,6 +349,11 @@ def _tables(home: HomeView, rel: str, *, routing: bool = False):
     try:
         db = home.store_reader(rel)
         tables = frozenset(r[1] for r in db.execute('PRAGMA main.table_list') if r[2] == 'table')
+        tables -= {
+            name for name, shape in _LEDGER_SHAPES.items() if name in tables and not shape <= {
+                r[0] for r in db.execute("SELECT name FROM pragma_table_info(?, 'main')", (name,))
+            }
+        }
         rows = routing and 'gateway_routing' in tables and db.execute(
             'SELECT 1 FROM main.gateway_routing LIMIT 1'
         ).fetchone() is not None
@@ -379,14 +429,62 @@ def _token(value: object) -> bool | None:
     return None
 
 
-class _UnknownEnvironment(dict):
-    def get(self, key, default=None):
-        return envfile.UNRESOLVED
+def _no_setting(name: str) -> None:
+    return None
+
+
+def _declared_settings(home: HomeView, target: str, machine: Machine | None):
+    """Per-name launch settings of home's processes at target: declared ones, else stock (none).
+
+    Owner ruling LAUNCH-ENV (2026-12-18) = A: the target starts with the STOCK environment unless
+    the user declares launch overrides (`--launch-overrides`, read through `Machine.scoped(home,
+    target).hermes_env` where the Machine has it). The upgrader's own process environment is
+    never a declaration. A setting the Machine refuses to answer without a scope is unknown.
+    """
+    if machine is None:
+        return _no_setting
+    scoped = getattr(machine, 'scoped', None)
+    if callable(scoped):
+        machine = scoped(home.id, target)
+    lookup = machine.hermes_env
+    if lookup is getattr(_machine, '_hermes_env', None):
+        return _no_setting  # the tool's own environment (pre-declaration Machine.current)
+
+    def setting(name: str):
+        try:
+            return lookup(name)
+        except ValueError:
+            return None  # not a setting the Machine declares: stock, absent
+        except LookupError:
+            return envfile.UNRESOLVED  # declared for some scope only, not answerable here
+
+    return setting
+
+
+class _DeclaredMachine:
+    """The Machine as the shared environment reader sees it, with declared settings only."""
+
+    def __init__(self, machine: Machine | None, setting):
+        self.hermes_env = setting
+        self.platform = machine.platform if machine is not None else POSIX
+        self.managed_file = machine.managed_file if machine is not None else _no_setting
 
 
 def _authored_env(home: HomeView, target: str, machine: Machine | None):
-    # Replace with the shared environment decision API when it can answer per name.
-    return _UnknownEnvironment()
+    """The launch home's process environment: declared (else stock) settings, then its `.env`
+    layer and the administrator's, as the shared reader layers them (catalogue gateway.md
+    "Topology for a selected launch"). A config reference to a name nothing declares or binds
+    stays unknown (ruling L2-9 / Q5); a direct setting that nothing declares is absent."""
+    if _bytes(home, '.env') is _UNKNOWN:
+        return _UNKNOWN
+    setting = _declared_settings(home, target, machine)
+    try:
+        env = effective_config.build_environment(target, home, _DeclaredMachine(machine, setting))
+    except RecursionError:
+        return _UNKNOWN  # a self-referencing config document; its references cannot be listed
+    if _ENV not in env and (value := setting(_ENV)) is not None:
+        env[_ENV] = value
+    return env
 
 
 def _standalone(home: HomeView, target: str) -> bool | None:
@@ -411,7 +509,7 @@ def _typed_mux_value(raw: dict, legacy: dict):
 
 def _config_layers(home: HomeView, target: str, machine: Machine | None):
     raw = _raw_config(home, target)
-    legacy = _json(home, 'gateway.json', target)
+    legacy = _legacy_gateway(home, target)
     if raw is _UNKNOWN or legacy is _UNKNOWN:
         return _UNKNOWN
     env = _authored_env(home, target, machine)
@@ -500,32 +598,100 @@ def _profile_flag(home: HomeView, rel: str) -> bool | None:
     return None if info is _UNKNOWN else info is not None
 
 
-def _elsewhere(home: HomeView, root: HomeView | None, target: str) -> bool | None:
+_ELSEWHERE = 'profiles_run_elsewhere'
+
+
+def _reading(path: PurePath) -> tuple[str, PurePath]:
+    # v0.23.4 and v1.0.2:hermes_cli/profiles_run_elsewhere.py:222-238 (`_home_readings`): a path
+    # <R>/profiles/<id> is profile <id> of R; any other home is the default profile of itself.
+    name = path.name.lower()
+    if path.parent.name == 'profiles' and name != 'default' and _PROFILE.fullmatch(name):
+        return name, path.parent.parent
+    return 'default', path
+
+
+def _marked(view: HomeView):
+    # v0.23.4:hermes_cli/profiles_run_elsewhere.py:176-191: names only, never metadata. A denied or
+    # damaged listing is unknown here (the tagged reader refuses or ignores by its own process's access).
+    folder = _entry(view, _ELSEWHERE)
+    if folder is None:
+        return frozenset()
+    if folder is _UNKNOWN or folder.kind != 'dir' or _listing_forbidden(folder):
+        return _UNKNOWN
+    names = (item.removeprefix(f'{_ELSEWHERE}/') for item in view.iterdir(_ELSEWHERE))
+    return frozenset(n.removesuffix('.json') for n in names
+                     if n.endswith('.json') and _PROFILE.fullmatch(n.removesuffix('.json')))
+
+
+def _directory(view: HomeView, rel: str):
+    # The (device, file id) one stat of the path gives, as `_home_target` compares them.
+    info = _entry(view, rel)
+    if info is None:
+        return None
+    if info is _UNKNOWN or info.dev is None or info.ino is None:
+        return _UNKNOWN
+    return info.dev, info.ino
+
+
+def _elsewhere(home: HomeView, homes: Sequence[HomeView], target: str) -> bool | None:
+    """Whether a stored run-elsewhere marker covers home, as `run_elsewhere_for_home` reads it.
+
+    v0.23.4:hermes_cli/profiles_run_elsewhere.py:222-293 (unchanged logic through v1.0.2): the home
+    is read as written (`<root>/profiles/<name>`, or the root itself) and as resolved; a marker under
+    either reading's name and root covers it, and so does a marker of any other name of those roots
+    whose home is the same directory (``default`` naming the root directory itself). A reading's root
+    is read through the admitted view at that location (the installation root or any admitted home,
+    e.g. a profile whose own `profiles/` holds the resolved directory). A reading whose marker folder
+    lies outside every admitted view, or cannot be read or compared, is unknown.
+    """
     if not _since(target, '0.23.4'):
         return False
-    root = home if home.is_root else root
+    root = home if home.is_root else next((h for h in homes if h.is_root), None)
     if root is None:
         return None
-    folder = _entry(root, 'profiles_run_elsewhere')
-    if folder is None:
-        return False
-    if folder is _UNKNOWN or folder.kind != 'dir' or _listing_forbidden(folder):
-        return None
-    name = home.profile or 'default'
-    for item in root.iterdir('profiles_run_elsewhere'):
-        marker = item.removeprefix('profiles_run_elsewhere/').removesuffix('.json')
-        if not item.endswith('.json') or not _PROFILE.fullmatch(marker):
+    base = PurePath(root.location())
+    places = {PurePath(home.location()): home, base: root}
+    for view in homes:  # every admitted home is a recorded view of its own directory
+        places.setdefault(PurePath(view.location()), view)
+    written = base if home.is_root else base / 'profiles' / home.profile
+    readings = list(dict.fromkeys((_reading(written), _reading(PurePath(home.location())))))
+    listings = {}
+    unknown = False
+    for name, owner in readings:
+        view = places.get(owner)
+        if view is None:
+            unknown = True  # e.g. a link to another installation's profile: its folder is not admitted
             continue
-        if marker == name:
+        if owner not in listings:
+            listings[owner] = view, _marked(view)
+        names = listings[owner][1]
+        if names is _UNKNOWN:
+            unknown = True
+        elif name in names:
             return True
-        if marker != 'default' and root.location(f'profiles/{marker}') == home.location():
-            return True
-    return False
+    own = None
+    for view, names in listings.values():
+        if names is _UNKNOWN:
+            continue
+        for name in sorted(names):
+            if own is None:
+                own = _directory(home, '')
+            if not isinstance(own, tuple):
+                return None
+            other = _directory(view, '' if name == 'default' else f'profiles/{name}')
+            if other is _UNKNOWN:
+                unknown = True
+            elif other == own:
+                return True
+    return None if unknown else False
 
 
-def _roster_member(home: HomeView, root: HomeView, target: str, *, count: bool = False) -> bool | None:
+def _roster_member(
+    home: HomeView, homes: Sequence[HomeView], target: str, *, count: bool = False,
+) -> bool | None:
     if home.is_root:
-        return True if count else _not(_elsewhere(home, root, target))
+        return True if count else _not(_elsewhere(home, homes, target))
+    root = next(h for h in homes if h.is_root)
     eligible = _named_eligible(home, root, target)
     if eligible is not True:
         return eligible
@@ -536,7 +702,7 @@ def _roster_member(home: HomeView, root: HomeView, target: str, *, count: bool =
     standalone = _standalone(home, target)
     if standalone is not False:
         return _not(standalone)
-    return True if count else _not(_elsewhere(home, root, target))
+    return True if count else _not(_elsewhere(home, homes, target))
 
 
 def _not(answer: bool | None) -> bool | None:
@@ -552,7 +718,7 @@ def _mux_enabled(settings, target, root, homes, facts):
     if not _since(target, '0.21.4') or facts.implicit_blocked is True:
         return False
     if root is not None:
-        eligible = [_roster_member(h, root, target, count=True) for h in homes]
+        eligible = [_roster_member(h, homes, target, count=True) for h in homes]
         if sum(x is not False for x in eligible) < 2:
             return False
         if facts.implicit_blocked is False and eligible.count(True) >= 2:
@@ -560,8 +726,8 @@ def _mux_enabled(settings, target, root, homes, facts):
     return None
 
 
-def _served_by_root(home, target, root, route):
-    member = _roster_member(home, root, target)
+def _served_by_root(home, target, homes, route):
+    member = _roster_member(home, homes, target)
     if member is not True:
         return member
     settings, enabled = route
@@ -725,7 +891,7 @@ def _gateway_local(home, target, homes, root, machine, facts):
         eligible = _named_eligible(home, root, target)
         if eligible is not True:
             return eligible
-    elsewhere = _elsewhere(home, root, target)
+    elsewhere = _elsewhere(home, homes, target)
     if elsewhere is not False:
         return _not(elsewhere)
     desired, intent = _intent(home, target)
@@ -754,7 +920,7 @@ def _gateway_local(home, target, homes, root, machine, facts):
 
 
 def _gateway_resolution(home, target, prepared) -> tuple[bool | None, HomeView | None]:
-    root, hidden, locals_, route = prepared
+    root, hidden, locals_, route, homes = prepared
     local, root_local = locals_[home.id], locals_[root.id]
     if home.is_root:
         return local, home if local is True else None
@@ -762,7 +928,7 @@ def _gateway_resolution(home, target, prepared) -> tuple[bool | None, HomeView |
         return (False if local is False else None), None
     if root_local is not True:
         return local, home if local is True else None
-    served = _served_by_root(home, target, root, route)
+    served = _served_by_root(home, target, homes, route)
     if served is True:
         # Root serves this profile; that does not prove a separate gateway is absent.
         return (None, None) if local is True else (local, root)
@@ -775,9 +941,11 @@ def gateway_start_established(
     home: HomeView, target: str, *, homes: Sequence[HomeView], machine: Machine | None = None,
     facts: LaunchFacts = _DEFAULT,
 ) -> bool | None:
-    """True for a represented gateway process over home; False for a proved veto or mux-only home.
+    """True for a represented gateway process over home; False only for a proved negative.
 
-    Do not use a False finding for a named profile as evidence that no gateway serves it.
+    False means a stored veto, a fatal startup check or a known selector rules out a gateway process
+    over this home; the mere absence of an independent launch fact is None, never False. Do not use a
+    False finding for a named profile as evidence that no gateway serves it (a root process may).
     Supply the installation's views for topology and supervised slot decisions. None never permits writes.
     """
     return _scope_for(home, target, homes, machine, facts).gateway_start_established(home)
@@ -799,7 +967,7 @@ def _execution_ledger(home: HomeView, target: str) -> bool:
     return 'executions' in tables or (_since(target, '0.20.6') and 'cron_incidents' in tables)
 
 
-def _ticker_marker(home: HomeView, name: str, target: str, latest: Decimal | None) -> bool:
+def _ticker_marker(home: HomeView, name: str, target: str, latest: Decimal | None, newline: str) -> bool:
     raw = _bytes(home, f'cron/{name}', evidence=True)
     if not isinstance(raw, bytes):
         return False
@@ -809,10 +977,21 @@ def _ticker_marker(home: HomeView, name: str, target: str, latest: Decimal | Non
         return False
     suffix = ''
     if name == 'ticker_last_error':
-        suffix = r'\n(?P<message>[^\r]+)\n'
+        # `<epoch>\n<diagnostic.strip()>\n`: the frame is the first and the last LF; the diagnostic
+        # between them is the writer's text as given, so it may itself hold CR or LF characters
+        # (v2026.8.13:cron/scheduler_provider.py:249-268; v1.0.2:cron/jobs.py:1348-1351). Only its
+        # ends are trimmed, which the check below keeps; a CR before a frame LF is not writer output.
+        suffix = r'\n(?P<message>.+)\n'
+        # The tagged writer is a text stream without newline= (v2026.8.13:cron/jobs.py:1005-1014;
+        # v1.0.2:cron/jobs.py:1272-1279,1348-1351 via utils/files.py:444-452): on a platform that
+        # translates, every LF it wrote is stored as that line ending and a CR it wrote stays a CR.
+        # Undo exactly that, nothing else (the round trip refuses a bare LF in translated text). An
+        # untranslated LF-only marker is still the writer's POSIX output and is read as such.
+        if newline != '\n' and (lf := text.replace(newline, '\n')).replace('\n', newline) == text:
+            text = lf
     elif name == 'ticker_heartbeat' and _since(target, '0.21.6'):
         suffix = r'(?: [1-9][0-9]*)?'
-    match = re.fullmatch(r'([0-9]+\.[0-9]+)' + suffix, text)
+    match = re.fullmatch(r'([0-9]+\.[0-9]+)' + suffix, text, re.DOTALL)
     if match is None:
         return False
     if name == 'ticker_last_error':
@@ -823,8 +1002,11 @@ def _ticker_marker(home: HomeView, name: str, target: str, latest: Decimal | Non
     return epoch > 0 and (latest is None or epoch <= latest)
 
 
-def _scheduler_proof(home: HomeView, target: str, root: HomeView, latest: Decimal | None) -> bool | None:
-    elsewhere = _elsewhere(home, root, target)
+def _scheduler_proof(
+    home: HomeView, target: str, homes: Sequence[HomeView], latest: Decimal | None, newline: str,
+) -> bool | None:
+    elsewhere = _elsewhere(home, homes, target)
+    root = next(h for h in homes if h.is_root)
     if elsewhere is not False:
         return _not(elsewhere)
     if not home.is_root:
@@ -832,7 +1014,7 @@ def _scheduler_proof(home: HomeView, target: str, root: HomeView, latest: Decima
         if live is not True:
             return live
     if _execution_ledger(home, target) and any(
-        _ticker_marker(home, name, target, latest)
+        _ticker_marker(home, name, target, latest, newline)
         for name in ('ticker_heartbeat', 'ticker_last_success', 'ticker_last_error')
     ):
         return True
@@ -984,12 +1166,12 @@ class LaunchScope:
         return self._for(home, target)[2][1]
 
 
-def _fleet(root, homes, target, desktop, hidden):
+def _fleet(homes, target, desktop, hidden):
     if desktop is None or not _since(target, '0.20.6'):
         return None
     if hidden:
         return {}, None
-    members = {h.id: _roster_member(h, root, target) for h in homes}
+    members = {h.id: _roster_member(h, homes, target) for h in homes}
     minimum = 1 if _since(target, '0.21.3') else 2
     if sum(v is True for v in members.values()) >= minimum:
         enabled = True
@@ -1027,16 +1209,18 @@ def resolve_launch_scope(
     if not hidden and locals_[root.id] is True and len(homes) > 1:
         settings = _mux_settings(root, target, machine)
         route = settings, _mux_enabled(settings, target, root, homes, facts)
-    gateway_context = root, hidden, locals_, route
+    gateway_context = root, hidden, locals_, route, homes
     gateways = {h.id: _gateway_resolution(h, target, gateway_context) for h in homes}
     now = machine.now() if machine is not None else None
     latest = Decimal(str(now.timestamp())) if now is not None and now.utcoffset() is not None else None
-    proofs = {h.id: _scheduler_proof(h, target, root, latest) for h in homes}
+    # Only a known translating platform admits the translated error framing; no Machine admits LF only.
+    newline = machine.platform.newline if machine is not None else '\n'
+    proofs = {h.id: _scheduler_proof(h, target, homes, latest, newline) for h in homes}
     desktop = next((h for h in homes if h.id == facts.desktop_home), None)
-    fleet = _fleet(root, homes, target, desktop, hidden) if any(v is True for v in proofs.values()) else None
+    fleet = _fleet(homes, target, desktop, hidden) if any(v is True for v in proofs.values()) else None
     root_members = {}
     if facts.gateway_ticker is True and not hidden and _since(target, '0.21.4'):
-        root_members = {h.id: _roster_member(h, root, target) for h in homes if not h.is_root}
+        root_members = {h.id: _roster_member(h, homes, target) for h in homes if not h.is_root}
     scheduler_context = desktop, gateways, fleet, root, root_members
     def original(pair):
         start, owner = pair

@@ -102,6 +102,84 @@ target release, which passes exist and which slots each has.
   WHICH STARTS COUNT for (a) (the project owner's decision, 2026-12-12): a gateway or scheduler
   start is modelled only where data stored in the installation establishes one (the launch
   premise of `docs/catalogue/gateway.md` and `cron.md`); never an assumed default-home boot.
+  THE SHARED LAUNCH RESOLVER (`passes/launch.py`) answers those starts; a pass never re-derives
+  them. ONE SCOPE PER STEP: resolve once with `resolve_launch_scope(homes, target,
+  machine=machine)` over the COMPLETE installation (root and every profile view; anything less is
+  refused, except that a `profiles/` folder whose stored mode forbids listing cannot be checked
+  for completeness: the roster-dependent answers, such as a named gateway's placement, the
+  supervised root slot and the Desktop fleet, then stay unknown) and reuse that scope for the step.
+  Before reusing a scope after anything may have changed, call
+  `scope.validate(target)`: it refuses another target and any changed recorded input (entries,
+  listings, resolved locations, including a run-elsewhere folder read through another admitted
+  home); unqualified queries do not check, and the scope does not fingerprint the injected clock
+  or other Machine callbacks. The four module functions are conveniences for one question
+  (`test_scope_rejects_wrong_target_and_changed_inputs`,
+  `test_scope_fingerprints_the_resolved_marker_folder`,
+  `test_marker_folder_of_another_admitted_home_is_fingerprinted`,
+  `test_resolver_rejects_missing_installation_members`).
+  ANSWERS: True means the service ran over this home OR over the home this one was copied from
+  whole (clone-all, export/import, restored backup: nothing stored tells them apart; accepted by
+  policy) (`test_owned_scheduler_evidence_survives_whole_home_copy`). False is a bare PROVED
+  negative (a stored veto, a fatal startup check, or a known selector that leaves the home down),
+  never a reason code, and never derived from the mere absence of a launch fact (that is None).
+  None is unknown. Neither False nor None authorises a start-dependent write or replaces the
+  pass's own and eager gates; a False for a named profile does not mean no gateway serves it (a
+  root process may) (`test_only_s6_selector_can_veto_from_desired_stop`,
+  `test_jobs_and_gateway_are_not_scheduler_proof`,
+  `test_root_placement_does_not_disprove_separate_gateway`).
+  EVIDENCE counts only in the shape and place the tagged producer writes it: a regular file of
+  this home, not followed through links; gateway routing rows never alone (on every target); a
+  delivery-obligations table alone only through 0.21.0; a recognisable local mirror always; and a
+  ledger table only when it has the columns every carried tagged declaration of it has (a table
+  merely carrying the name is not evidence; types, indexes and later optional columns are not
+  required) (`test_salvage_obligations_table_is_not_gateway_proof`,
+  `test_linked_evidence_does_not_credit_another_home`,
+  `test_execution_ledger_needs_tagged_identifying_columns`,
+  `test_incident_only_ledger_needs_tagged_identifying_columns`,
+  `test_obligations_ledger_needs_tagged_identifying_columns`). Ticker markers follow the tagged
+  text writer: the error marker is `<epoch>` LF `<diagnostic>` LF, where the diagnostic is
+  trimmed at its ends only and may itself hold CR or LF characters. On a Machine whose line ending
+  is CRLF the writer's translation (every LF stored as CRLF, a written CR kept) is undone exactly;
+  an untranslated LF-framed marker (e.g. a home copied from a POSIX machine) stays readable there
+  too. Without a Machine only the LF framing is admitted. Mixed framing, a CR before a frame LF,
+  truncation and an untrimmed diagnostic are not that writer's output
+  (`test_error_marker_honours_the_platform_text_line_ending`).
+  STORED VETOES (tombstone from 0.21.0, no identity file from 0.21.4, run elsewhere from 0.23.4)
+  beat every supplied fact (`test_stored_profile_veto_beats_gateway_launch_facts`). The
+  run-elsewhere veto is read as the release reads it: the home as written
+  (`<root>/profiles/<name>`) and as resolved, plus any marked name of those readings' roots that
+  is the same directory (`default` = that root directory itself). A reading's marker folder is
+  read through the admitted view at its root - the installation root or any admitted home, e.g.
+  a profile whose own `profiles/` holds the directory another profile links to; a folder outside
+  every admitted view, or one that cannot be listed, makes the answer unknown, never "no veto"
+  (`test_run_elsewhere_veto_follows_written_and_resolved_home`,
+  `test_run_elsewhere_marker_of_alias_vetoes_its_directory_under_any_name`,
+  `test_marker_folder_of_another_admitted_home_is_read`,
+  `test_unlistable_resolved_marker_folder_is_unknown`,
+  `test_elsewhere_listing_requires_read_and_search`). The four answers of one home never
+  contradict each other (`test_four_answers_of_one_home_agree`). Scheduler True is proof of past
+  ticking over this ledger only: it does not name the process that owns the ticker, promise a
+  particular sweep, or follow from the owner's premise that Desktop startup counts as a release
+  start; use `scheduler_launch_home` for placement, which stays None unless the supplied, proved
+  launch facts single out one process
+  (`test_scheduler_launch_home_history_does_not_establish_owner`).
+  LAUNCH ENVIRONMENT (the project owner's ruling LAUNCH-ENV = A, 2026-12-18): the target's
+  processes start with the STOCK environment - no overrides, known empty - unless the user
+  declares launch overrides (`--launch-overrides`, read per home and target through the
+  Machine). The launch home's `.env` layer and the administrator's managed `.env` then apply as
+  the shared environment reader layers them. The upgrader's own process environment is never a
+  declaration. A `${NAME}` / `${env:NAME}` reference inside configuration whose name nothing
+  declares or binds stays unknown (ruling L2-9, Q5); a direct setting nothing declares is absent
+  (`test_stock_launch_environment_establishes_root_gateway`,
+  `test_declared_launch_setting_decides_a_config_reference`,
+  `test_declared_multiplex_override_changes_the_named_placement`,
+  `test_launch_settings_are_read_for_the_home_and_target`,
+  `test_upgrader_process_environment_is_not_a_launch_declaration`). A stored mode that denies
+  reading or listing, or damaged input, is unknown; engine I/O failures and other SQLite errors
+  propagate (`test_elsewhere_listing_requires_read_and_search`,
+  `test_view_permission_error_is_fatal_with_readable_input`, `test_view_io_failure_propagates`).
+  Use default `LaunchFacts` unless the coordinator supplies proved launch facts; never facts
+  about the upgrader's own process.
 - FURTHER DECISIONS OF THE PROJECT OWNER (2026-12-12):
   A LIBRARY THE RELEASES PIN AT TWO VERSIONS (`croniter` 6.0.0 through 0.22.5, 6.2.4 from 0.22.6):
   BOTH versions are vendored in the tool (with what the older one needs), and each target computes

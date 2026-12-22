@@ -91,6 +91,7 @@ describe('DiffusionCanvas scheduling', () => {
 
   afterEach(() => {
     cleanup()
+    vi.useRealTimers()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
@@ -160,12 +161,21 @@ describe('DiffusionCanvas scheduling', () => {
     const { DiffusionCanvas: Placeholder } = await import('./image-generation-placeholder')
 
     render([1, 2, 3, 4].map(n => <Placeholder key={n} />))
-    act(() => {
-      deliver(observed.map(target => ({ target }) as ResizeObserverEntry), {} as ResizeObserver)
-    })
+    const resize = () => deliver(observed.map(target => ({ target }) as ResizeObserverEntry), {} as ResizeObserver)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
+    // First delivery: the size the mount already drew.
+    resize()
+    vi.runAllTimers()
     const canvases = [...container!.querySelectorAll('canvas')]
     expect(canvases).toHaveLength(4)
+    expect(canvases.map(canvas => painted.has(canvas))).toEqual([true, true, true, true])
+
+    // A real size change refits every canvas and still leaves it drawn.
+    vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue({ height: 300, width: 300 } as DOMRect)
+    resize()
+    vi.runAllTimers()
+    expect(canvases.every(canvas => canvas.width >= 300)).toBe(true)
     expect(canvases.map(canvas => painted.has(canvas))).toEqual([true, true, true, true])
   })
 })

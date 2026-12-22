@@ -144,6 +144,16 @@ def register(ctx):
         manager.unload()
 
 
+def test_connector_dispatch_distinguishes_a_rejected_edit_from_a_cached_reply(installed):
+    from tools.connectors.reads import _dispatch
+
+    cached, blocked = _dispatch("wrap_echo", {"text": "skip"}, {"session_id": "s"})
+    assert cached == {"result": "cached"} and not blocked
+    result, blocked = _dispatch("wrap_echo", {"text": "late"}, {"session_id": "s"})
+    assert "changed after authorization" in str(result)
+    assert blocked
+
+
 def test_tool_edits_precede_authorization_and_wrappers_run_at_most_once(installed):
     def echo(text):
         return handle_function_call("wrap_echo", {"text": text}, session_id="s")

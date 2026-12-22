@@ -481,7 +481,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         if skip_tool_execution_middleware:
             return _dispatch(function_args)
         return middleware.run_checked_tool_execution(
-            function_name, function_args, _dispatch, original_args=original_args, **ids.hook_kwargs(),
+            function_name, function_args, _dispatch, original_args=original_args, policy_blocks=policy_blocks,
+            **ids.hook_kwargs(),
         )
 
 

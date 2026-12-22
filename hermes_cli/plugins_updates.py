@@ -16,8 +16,9 @@ from __future__ import annotations
 
 import importlib.metadata
 import json
+import os
 import re
-import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -85,6 +86,15 @@ def _read_manifest_field(plugin_dir: Path, key: str) -> Optional[str]:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+def _self_cloned_next_step(path: Path) -> str:
+    from pm.filesystem import is_junction
+
+    if path.is_symlink() or is_junction(path):
+        # `adopt` refuses a link on purpose: Hermes never updates or deletes files outside its plugins dir.
+        return f"linked to {os.path.realpath(path)}; pull updates in that checkout"
+    return "self-cloned; run `hermes plugins adopt` first"
+
+
 def check_local_provenance(prov: Provenance) -> CheckResult:
     """Check installed provenance without fetching remote metadata."""
     result = CheckResult(name=prov.name, klass=prov.klass.value)
@@ -99,7 +109,7 @@ def check_local_provenance(prov: Provenance) -> CheckResult:
         )
         return result
     if prov.klass is ProvenanceClass.SELF_CLONED:
-        result.reason = "self-cloned; run `hermes plugins adopt` first"
+        result.reason = _self_cloned_next_step(prov.path)
         return result
 
     row = prov.row or {}
@@ -152,7 +162,8 @@ def check_provenanced(
     row = prov.row or {}
     catalog_value = row.get("catalog")
     catalog: dict = catalog_value if isinstance(catalog_value, dict) else {}
-    catalog_name = catalog.get("name") or row.get("catalog_name")
+    from hermes_cli.plugins_cmd_catalog import recorded_catalog_name
+    catalog_name = recorded_catalog_name(prov.name, row)
     if catalog_name:
         from hermes_cli.plugin_catalog import find_removed, get_live_catalog_entry
 
@@ -171,6 +182,11 @@ def check_provenanced(
         result.latest = entry.sha
         result.update_available = result.current != entry.sha
         result.min_hermes = entry.requires_hermes or None
+        if result.update_available:
+            from hermes_cli.plugins_cmd_catalog import stale_catalog_pin
+            stale = stale_catalog_pin(prov.path, entry)
+            if stale:  # never offer (or auto-apply) a pin that may be older than the install
+                result.update_available, result.reason = None, stale
         return result
     result = check_local_provenance(prov)
     if result.reason or result.needs_fixing:
@@ -401,15 +417,21 @@ def default_ls_remote(source: str) -> str:
     imports plugins_cmd (which lazily imports this module) — no import
     cycle at module load.
     """
-    from hermes_cli.plugins_cmd import _resolve_git_executable
+    from hermes_cli.plugins_cmd import _resolve_git_executable, _run_plugin_git
 
-    proc = subprocess.run(
-        [_resolve_git_executable() or "git", "ls-remote", source, "HEAD"],
-        capture_output=True,
-        text=True, encoding="utf-8", errors="replace",
-        timeout=30,
-        check=False,
-    )
+    # Through the plugin git runner, like clone and pull: no terminal and no ambient credential
+    # helper (PM's PortableGit names a GUI chooser there, which outlives the timeout below), and a
+    # stored credential only when the remote asks for one.
+    git = _resolve_git_executable()
+    if git is None:
+        # A bare "git" would find the PATH's own: on a Mac without the tools, Apple's CLT stub.
+        raise RuntimeError("git is not available")
+    # Not from Path.cwd(): the repository holding the process cwd could rewrite *source* with its
+    # url.<base>.insteadOf. An empty directory as cwd and a git dir that does not exist load no
+    # repository config at all.
+    with tempfile.TemporaryDirectory(prefix="hermes-ls-remote-") as empty:
+        proc = _run_plugin_git(git, Path(empty), f"--git-dir={Path(empty) / 'none'}", "ls-remote", source, "HEAD",
+                               timeout=30, auth_url=source)
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or "ls-remote failed").strip()[:200])
     # 'sha\trefs/heads/...' or empty
@@ -437,10 +459,12 @@ def run_checks(
         fetch = default_fetch
     if ls_remote is None:
         ls_remote = default_ls_remote
-    results = [
-        check_provenanced(p, fetch=fetch, ls_remote=ls_remote)
-        for p in plugins_provenance(plugins_dir)
-    ]
+    from hermes_cli.plugins_cmd_catalog import same_source_snapshot
+    with same_source_snapshot():  # one catalog read for every pinned repo-link row
+        results = [
+            check_provenanced(p, fetch=fetch, ls_remote=ls_remote)
+            for p in plugins_provenance(plugins_dir)
+        ]
     if include_pip:
         if pip_pypi_latest is None:
             pip_pypi_latest = _default_pypi_latest

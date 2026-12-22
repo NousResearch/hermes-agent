@@ -21,6 +21,8 @@ export const deNotices = {
   promptNotices: {
     legacySendUnconfirmed:
       'Dieser Server konnte das frühere Senden dieser Nachricht nicht bestätigen; sie wurde möglicherweise bereits ausgeführt. Prüfe die Unterhaltung, bevor du sie erneut sendest.',
+    restoredDraftAttachmentsDropped:
+      'Anhänge aus deiner nicht gesendeten Nachricht wurden nicht wiederhergestellt. Füge sie erneut hinzu, bevor du sie sendest.',
     mcpReloadDeferred:
       'Dieser Chat ist beschäftigt: Die MCP-Änderung gilt, sobald sein Durchlauf endet und MCP erneut geladen wird, oder wenn du den Chat wieder öffnest',
     mcpReloadUnavailable: servers => `Keine Verbindung: ${servers}`,
@@ -36,6 +38,18 @@ export const deNotices = {
       'Hermes kann den Computer wach halten, solange eine Aufgabe läuft. Der Bildschirm schaltet sich weiterhin aus, und im Akkubetrieb kann der Computer trotzdem einschlafen.',
     action: 'Während der Arbeit wach halten'
   },
+  freePlanLimit: {
+    title: 'Ihr kostenloses Kontingent ist aufgebraucht',
+    body: time =>
+      (time ? `Ihr kostenloses Kontingent wird um ${time} zurückgesetzt. ` : '') +
+      'Tarife ab 20 US-Dollar im Monat enthalten ein Kontingent für alle Modelle. Hermes arbeitet in der Cloud weiter, auch wenn Ihr Computer ausgeschaltet ist.',
+    status: time => (time ? `Gratis-Kontingent aufgebraucht · Zurücksetzung um ${time}` : 'Gratis-Kontingent aufgebraucht'),
+    viewPlans: 'Tarife ansehen',
+    sendWhenResets: 'Nach dem Zurücksetzen senden',
+    sendsAt: time => `Wird um ${time} gesendet`,
+    welcomeBack: 'Willkommen zurück! Soll ich Ihre vorherige Nachricht senden?',
+    sendPrompt: 'Vorherige Nachricht senden'
+  },
   billingBlock: {
     titleNous: 'Keine Nous-Credits mehr',
     titleProvider: provider => `Keine Credits mehr — ${provider}`,
@@ -46,5 +60,5 @@ export const deNotices = {
   }
 } satisfies Pick<
   TranslationOverrides,
-  'remoteDisplayBanner' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'billingBlock'
+  'remoteDisplayBanner' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'billingBlock' | 'freePlanLimit'
 >

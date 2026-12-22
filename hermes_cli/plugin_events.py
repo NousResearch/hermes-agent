@@ -29,9 +29,16 @@ has nobody to deliver to: the call is a logged no-op.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
-from typing import Any, Optional
+from dataclasses import dataclass
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Protocol
+
+if TYPE_CHECKING:
+    from fastapi import APIRouter
+    from hermes_cli.plugins import PluginManager
 
 logger = logging.getLogger(__name__)
 
@@ -46,9 +53,138 @@ _PLUGIN_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 # [A-Za-z0-9_-], so ``../x``, ``a..b``, a leading/trailing dot, slashes and whitespace are refused.
 _EVENT_RE = re.compile(r"^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$")
 
+# Set only inside a ``plugins.isolation: host`` process (``hermes_cli/plugin_host_child.py``): sessions
+# live in the gateway process, so a session event crosses the host channel to it.
+_session_event_forwarder: Optional[Callable[[str, str, str, dict], bool]] = None
 
-def plugin_event_name(plugin_id: str, event: str) -> str:
-    """The wire name for one plugin event: ``plugin.<plugin_id>.<event>``.
+
+@dataclass(frozen=True, slots=True)
+class SessionSummary:
+    session_id: str
+    title: str | None
+    source: str
+    message_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class DashboardServices:
+    plugin_id: str
+
+    def recent_sessions(self, limit: int = 20) -> tuple[SessionSummary, ...]:
+        """List visible sessions under the request's profile, not the profile that imported the router."""
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("Session limit must be between 1 and 100")
+        from persistence.conversation.sessions import (
+            INTERNAL_LISTING_SOURCES,
+            SessionOrder,
+            SessionQuery,
+            SessionWindow,
+        )
+        from persistence_assembly import open_persistence_reader, profile_scope, store_exists
+
+        scope = profile_scope()
+        if not store_exists(scope):
+            return ()
+        with open_persistence_reader(scope.profile_dir) as reader:
+            entries = reader.sessions.list_sessions(
+                SessionQuery(exclude_sources=INTERNAL_LISTING_SOURCES, order=SessionOrder.LAST_ACTIVE),
+                SessionWindow(limit),
+                compact_rows=True,
+                include_preview=False,
+            )
+            return tuple(SessionSummary(str(e.session.session_id), e.session.title, e.session.source,
+                                        e.session.message_count) for e in entries)
+
+
+class DashboardBackend(Protocol):
+    def build_router(self, services: DashboardServices) -> APIRouter: ...
+
+
+def dashboard_router(module: ModuleType, plugin_id: str) -> APIRouter:
+    """Accept a backend factory or a legacy router, never both."""
+    from fastapi import APIRouter
+
+    backend: DashboardBackend | None = vars(module).get("dashboard_backend")
+    router = vars(module).get("router")
+    if backend is not None:
+        if router is not None:
+            raise ValueError("Export either dashboard_backend or router")
+        router = backend.build_router(DashboardServices(plugin_id))
+    if not isinstance(router, APIRouter):
+        raise TypeError("Expected a dashboard APIRouter")
+    return router
+
+
+@dataclass(frozen=True, slots=True)
+class RegisteredTool:
+    """One registered tool and its toolset."""
+
+    name: str
+    toolset: str
+    description: str
+
+
+@dataclass(frozen=True, slots=True)
+class RegisteredPlugin:
+    """One discovered plugin and whether it is enabled."""
+
+    key: str
+    name: str
+    version: str
+    kind: str
+    enabled: bool
+
+
+@dataclass(frozen=True, slots=True)
+class PluginInventory:
+    """A point-in-time listing, not permission to invoke a tool."""
+
+    plugins: tuple[RegisteredPlugin, ...]
+    tools: tuple[RegisteredTool, ...]
+
+
+def _inventory(manager: PluginManager) -> PluginInventory:
+    from tools.registry import registry
+
+    plugins = sorted(manager._plugins.copy().items())
+    tools = registry.get_all_entries(scope=manager.scope_key)
+    return PluginInventory(
+        tuple(RegisteredPlugin(key, p.manifest.name, p.manifest.version, p.manifest.kind, p.enabled) for key, p in plugins),
+        tuple(RegisteredTool(t.name, t.toolset, t.description) for t in sorted(tools, key=lambda t: t.name)),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class SubagentEvent:
+    phase: Literal["start", "stop"]
+    parent_session_id: str | None
+    parent_turn_id: str
+    child_session_id: str | None
+    child_role: str | None
+    status: str | None = None
+    duration_ms: int | None = None
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _Observer:
+    notify: Callable[[SubagentEvent], None]
+
+    def attach(self, register: Callable[[str, Callable[..., None]], object]) -> None:
+        register("subagent_start", self.start)
+        register("subagent_stop", self.stop)
+
+    def start(self, *, parent_session_id: str | None, child_session_id: str | None,
+              parent_turn_id: str = "", child_role: str | None = None) -> None:
+        self.notify(SubagentEvent("start", parent_session_id, parent_turn_id, child_session_id, child_role))
+
+    def stop(self, *, parent_session_id: str | None, child_session_id: str | None, parent_turn_id: str = "",
+             child_role: str | None = None, child_status: str | None = None, duration_ms: int | None = None) -> None:
+        self.notify(SubagentEvent("stop", parent_session_id, parent_turn_id, child_session_id, child_role,
+                                  child_status, duration_ms))
+
+
+def plugin_event_name(plugin_id: str, event: str, *, kind: str = "event") -> str:
+    """The wire name for one plugin event (or RPC method, ``kind``): ``plugin.<plugin_id>.<event>``.
 
     Raises ``ValueError`` for an id or event that cannot form one — a silently
     mangled name would strand the desktop half waiting on a name nobody emits.
@@ -57,7 +193,7 @@ def plugin_event_name(plugin_id: str, event: str) -> str:
         raise ValueError(f"invalid plugin id {plugin_id!r}: expected [a-z0-9_-]{{1,64}}")
     if not isinstance(event, str) or len(event) > 128 or not _EVENT_RE.match(event):
         raise ValueError(
-            f"invalid plugin event {event!r}: expected dot-separated segments of [A-Za-z0-9_-] "
+            f"invalid plugin {kind} {event!r}: expected dot-separated segments of [A-Za-z0-9_-] "
             "(the plugin id already namespaces the name)"
         )
     return f"{PLUGIN_EVENT_PREFIX}{plugin_id}.{event}"
@@ -86,3 +222,31 @@ def broadcast_plugin_event(plugin_id: str, event: str, payload: Optional[dict[st
         return
 
     _broadcast_global_event(name, dict(payload or {}))
+
+
+def emit_plugin_session_event(plugin_id: str, session_id: str, event: str,
+                              payload: Optional[dict[str, Any]] = None) -> bool:
+    """Emit ``plugin.<plugin_id>.<event>`` to the viewers of ``session_id`` only, on that session's
+    event stream (so a viewer that reconnects replays it). True when a live viewer took it; False when
+    none did, or when this process holds no session authority with that session.
+
+    Under ``plugins.isolation: host`` the call is forwarded to the gateway process and looked up in the
+    host's profile, sent as the plugin whose code is running in that host request: False, and nothing
+    sent, when ``plugin_id`` is not that loaded plugin's own, when that code is from a load since
+    unloaded (a task left running across a reload), and, usually, from a thread the plugin started (it
+    carries no request the host can attribute). In-process ``plugin_id`` is taken as given, and the session is looked
+    up in the caller's profile scope: from a thread the plugin started (no scope), use
+    ``ctx.emit_to_session``, which knows the plugin's profile.
+    """
+    if not isinstance(session_id, str) or not session_id:
+        raise ValueError("plugin session event needs a session_id")
+    if payload is not None and not isinstance(payload, dict):
+        raise TypeError(f"plugin event payload must be a dict or None, got {type(payload).__name__}")
+    name = plugin_event_name(plugin_id, event)
+    # Encoded here, at the caller: a frame the viewer's socket cannot encode would end that connection,
+    # and NaN/Infinity are not JSON (a client's JSON.parse would drop the frame and its replay).
+    body = json.loads(json.dumps(payload or {}, allow_nan=False))
+    if _session_event_forwarder is not None:
+        return bool(_session_event_forwarder(plugin_id, session_id, event, body))
+    from gateway.session_plugin_rpc import publish_session_event
+    return publish_session_event(session_id, name, body)

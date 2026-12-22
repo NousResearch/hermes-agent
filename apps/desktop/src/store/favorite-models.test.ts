@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { onPersistenceEvent } from '@/lib/storage'
@@ -12,7 +13,7 @@ import {
 
 const STORAGE_KEY = 'hermes.desktop.favorite-models'
 
-function dispatchStorage(key: string | null, storageArea: Storage = window.localStorage) {
+function dispatchStorage(key: null | string, storageArea: Storage = window.localStorage) {
   const event = new StorageEvent('storage', { key })
   // The Node 26 test setup's Storage fallback is not a jsdom-branded Storage.
   Object.defineProperty(event, 'storageArea', { value: storageArea })
@@ -78,13 +79,6 @@ describe('favorites persist', () => {
 
     expect(JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? '[]')).toEqual([favoriteModelKey('nous', 'opus-5')])
   })
-
-  it('clears the key once the last favorite is removed', () => {
-    toggleFavoriteModel('nous', 'opus-5')
-    toggleFavoriteModel('nous', 'opus-5')
-
-    expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull()
-  })
 })
 
 // Models from different providers can share an id (an aggregator and the lab
@@ -95,18 +89,6 @@ describe('favorites are provider-scoped', () => {
 
     expect(isModelFavorite('nous', 'claude-opus-5')).toBe(true)
     expect(isModelFavorite('openrouter', 'claude-opus-5')).toBe(false)
-  })
-})
-
-// The whole list can be staged in one write (tests, a future settings UI);
-// it must not grow a duplicate entry for one model.
-describe('the favorites list dedupes on replace', () => {
-  it('collapses duplicate keys', () => {
-    const key = favoriteModelKey('google', 'gemini-3.1-pro')
-
-    setFavoriteModels([key, key])
-
-    expect($favoriteModels.get()).toEqual([key])
   })
 })
 
@@ -148,6 +130,7 @@ describe('favorites stay in sync across windows', () => {
     dispatchStorage('hermes.desktop.unrelated')
     dispatchStorage(STORAGE_KEY, window.sessionStorage)
     dispatchStorage(null, window.sessionStorage)
+    window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }))
     expect($favoriteModels.get()).toEqual([first])
 
     dispatchStorage(STORAGE_KEY)

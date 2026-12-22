@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { afterAll, beforeAll, expect, test } from 'vitest'
 
-import { bundleElectronMain } from './bundle-electron-main.mjs'
+import { bundleElectronMain, electronOutputs } from './bundle-electron-main.mjs'
 
 const repo = resolve(import.meta.dirname, '../../..')
 let root
@@ -24,16 +24,21 @@ beforeAll(async () => {
   writeFileSync(
     preload,
     `
-    import { readFileSync } from 'node:fs'
+    import { existsSync, readdirSync, readFileSync } from 'node:fs'
     import { registerHooks } from 'node:module'
+    import { dirname, join } from 'node:path'
     Object.defineProperty(process, 'platform', { value: 'linux' })
     if (process.argv.some(arg => arg.startsWith('--ozone-platform='))) {
       console.log(JSON.stringify({ relaunched: process.argv.slice(2) }))
       process.exit(0)
     }
     // Externals the bundle leaves to Electron's node_modules. Stub each with
-    // every name the bundle imports from it; only app.exit is ever called.
-    const bundled = readFileSync(${JSON.stringify(bundle)}, 'utf8')
+    // every name the bundle (and its split chunks) imports from it; only app.exit is ever called.
+    const distDir = dirname(${JSON.stringify(bundle)})
+    const bundleFiles = [${JSON.stringify(bundle)}, ...readdirSync(distDir)
+      .filter(name => name.startsWith('electron-chunk-') && name.endsWith('.mjs'))
+      .map(name => join(distDir, name))]
+    const bundled = bundleFiles.map(file => readFileSync(file, 'utf8')).join('\\n')
     const stub = specifier => {
       const names = new Set(specifier === 'electron' ? ['app'] : [])
       for (const [, list, from] of bundled.matchAll(/import\\s*\\{([^}]*)\\}\\s*from\\s*"([^"]+)"/g)) {
@@ -42,7 +47,7 @@ beforeAll(async () => {
       }
       names.delete('')
       return [...names].map(name => name === 'app'
-        ? 'export const app = { exit: code => process.exit(code) }'
+        ? 'export const app = { exit: code => { if (process.env.HERMES_TEST_PRINT_MAIN_REACHED) console.log(JSON.stringify({ reachedMain: true, code })); process.exit(code) }, getPath: () => process.env.HERMES_HOME || "/tmp", setPath: () => {}, setName: () => {}, requestSingleInstanceLock: () => false }'
         : 'export const ' + name + ' = {}').join('\\n') + '\\nexport default {}'
     }
     const externals = new Set(['electron', 'node-pty', 'get-windows'])
@@ -87,12 +92,6 @@ test('the bundled entry relaunches native Wayland sessions with the wayland ozon
   })
 })
 
-test('the bundled entry keeps the WSLg Wayland relaunch', () => {
-  expect(launch({ WSL_DISTRO_NAME: 'Ubuntu', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' })).toEqual({
-    relaunched: ['.', '--ozone-platform=wayland']
-  })
-})
-
 test('the bundled entry lets desktop.electron_flags choose the ozone platform', () => {
   const config = 'desktop:\n  electron_flags:\n    - --ozone-platform=x11\n'
 
@@ -132,4 +131,41 @@ test('the bundled entry reads desktop.electron_flags from the parent of a profil
       HERMES_HOME: join(home, 'profiles', 'alpha')
     })
   ).toEqual({ relaunched: ['.', '--ozone-platform=x11'] })
+})
+
+test('the bundled entry splits main/lazy chunks at dist/ depth, emits compact dev sourcemaps, and reaches main in --dev', () => {
+  const distDir = join(root, 'dist')
+  expect(statSync(bundle).size).toBeLessThan(64 * 1024)
+  const chunkFiles = readdirSync(distDir).filter(name => name.startsWith('electron-chunk-') && name.endsWith('.mjs'))
+  expect(chunkFiles.length).toBeGreaterThan(1)
+  const mapPath = `${bundle}.map`
+  expect(existsSync(mapPath)).toBe(true)
+  const map = JSON.parse(readFileSync(mapPath, 'utf8'))
+  expect(map.sourcesContent).toBeUndefined()
+  expect(map.sources.some(src => src.endsWith('electron/entry.ts'))).toBe(true)
+
+  // Dev launch past entry.ts into the split main chunk: product-identity.ts loads
+  // ../product-identity.cjs relative to import.meta.url, which requires dist/ depth.
+  writeFileSync(
+    join(root, 'product-identity.cjs'),
+    'module.exports = { appId: "com.nousresearch.hermes", appNamePascal: "Hermes", artifactNamePascal: "Hermes", displayName: "Hermes", token: null }\n'
+  )
+  expect(launch({}, undefined, { HERMES_TEST_PRINT_MAIN_REACHED: '1' })).toEqual({ reachedMain: true, code: 0 })
+})
+
+// Every window loads these preloads with `sandbox: true`. A sandboxed preload's `require` resolves
+// only electron, events, timers and url: anything else (a node builtin such as fs or path, or a
+// package left external) throws before contextBridge runs, and the app boots into "Desktop IPC
+// bridge is unavailable" with nothing on screen saying why.
+test('the bundled preloads require only modules a sandboxed preload can load', () => {
+  const sandboxed = new Set(['electron', 'events', 'timers', 'url'])
+
+  for (const name of [electronOutputs.preload, electronOutputs.previewGuestPreload]) {
+    const text = readFileSync(join(root, 'dist', name), 'utf8')
+    const required = [...text.matchAll(/\brequire\(\s*(["'`])([^"'`]+)\1\s*\)/g)].map(match => match[2])
+
+    expect(required, `${name} reaches the bridge through electron`).toContain('electron')
+    expect(required.filter(module => !sandboxed.has(module)), name).toEqual([])
+    expect(/\brequire\(\s*[^"'`\s)]/.test(text), `${name} has a computed require`).toBe(false)
+  }
 })

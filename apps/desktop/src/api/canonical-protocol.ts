@@ -1,7 +1,25 @@
-// Canonical local authority wire adapter. Remote legacy transports keep their
-// existing protocol; unsupported explicit semantics fail before network admission.
+// Canonical session authority wire adapter, for private native dials and remote owners
+// advertising session_authority in gateway.ready. Remote legacy servers keep their
+// existing protocol; wire negotiation never changes the transport's auth credentials.
+// Unsupported explicit semantics fail before network admission.
+
+import { randomUuid } from '@hermes/shared'
 
 export const CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
+
+/** Dial `/api/ws` or a sibling stream beside it. A local gateway's one-use ticket leaves the URL
+ *  for the gateway subprotocol; a remote route keeps its own query credential. */
+export function openGatewaySocket(url: string): WebSocket {
+  const parsed = new URL(url)
+
+  if (!parsed.searchParams.has('native_dial')) {return new WebSocket(url)}
+  const ticket = parsed.searchParams.get('ticket')
+
+  if (!ticket) {throw new Error('Native gateway requires a fresh private ticket')}
+  parsed.searchParams.delete('ticket')
+
+  return new WebSocket(parsed.toString(), [CANONICAL_GATEWAY_PROTOCOL, `hermes-gateway-ticket.${ticket}`])
+}
 
 export const canonicalProfile = (profile: unknown): string =>
   typeof profile === 'string' && profile ? profile : 'default'
@@ -9,11 +27,14 @@ export const canonicalProfile = (profile: unknown): string =>
 export const canonicalSessionKey = (sessionId: unknown, profile?: unknown): string =>
   JSON.stringify([canonicalProfile(profile), sessionId])
 
-const admissionObservers = new Set<(admissionId: string, status: string) => void>()
+type AdmissionObserver = (admissionId: string, status: string, submissionId?: string, sessionId?: string) => void
+
+const admissionObservers = new Set<AdmissionObserver>()
 
 /** Every `prompt.submit` this Desktop's canonical clients send (composer, edit and regenerate,
- *  Quick Entry, bots) reports its accepted admission here, whichever surface sent it. */
-export function observeCanonicalAdmissions(observer: (admissionId: string, status: string) => void): () => void {
+ *  Quick Entry, bots) reports its accepted admission here, whichever surface sent it, with the
+ *  `submission_id` the send chose (how a sender finds its own admission) and the session it went to. */
+export function observeCanonicalAdmissions(observer: AdmissionObserver): () => void {
   admissionObservers.add(observer)
 
   return () => admissionObservers.delete(observer)
@@ -27,7 +48,9 @@ export function canonicalPromptParams(kind: unknown, sessionId: string, prompt: 
     ? { session_id: sessionId, answers: prompt.answers,
         questions: Array.isArray(prompt.questions) ? prompt.questions : [{ qid: prompt.prompt_id, question: prompt.question, choices, multi_select: prompt.multi_select }] }
     : { session_id: sessionId, request_id: prompt.prompt_id, command: prompt.command, description: prompt.description, choices,
-        allow_permanent: choices.includes('always'), edit: prompt.edit }
+        allow_permanent: choices.includes('always'), edit: prompt.edit, why: prompt.why, effect: prompt.effect,
+        ...(typeof prompt.runs_on === 'string' ? { runs_on: prompt.runs_on } : {}),
+        ...(prompt.boundary && typeof prompt.boundary === 'object' ? { boundary: prompt.boundary } : {}) }
 }
 
 // Only the authenticated adapter can establish this renderer-side provenance;
@@ -38,18 +61,25 @@ export const canonicalOwnerProfile = (value: object): string | undefined => cano
 export const recordCanonicalOwner = (value: object, profile: string): void => { canonicalOwners.set(value, profile) }
 
 // Mirrors hermes_cli/gateway_mutations.slash_mutation: the typed directives
-// that are canonical mutations, not gateway-executed slash commands. Model
-// flags (--global/--once/--refresh) have no canonical mutation and stay on the
-// exec path so the authority refuses them explicitly.
+// that are canonical mutations, not gateway-executed slash commands. `--provider`
+// (and `--session`) map onto the model mutation like the picker's value; other
+// model flags (--global/--once/--refresh) have no canonical mutation and stay on
+// the exec path so the authority refuses them explicitly.
 export function slashMutation(command: string): { operation: string; payload: Record<string, unknown> } | null {
   const [name, ...rest] = command.trim().replace(/^\/+/, '').split(/\s+/)
   const arg = rest.join(' ').trim()
 
   if (name === 'model') {
-    if (!arg || arg.startsWith('-') || /(^|\s)--/.test(arg)) { return null }
-    const [model, ...flags] = arg.split(/\s+/)
+    // The server parses flags in any order, and `--session` is a no-op on the always
+    // session-scoped mutation; one that is `--provider`'s value stays for the parser to refuse.
+    const [model, ...flags] = rest.filter((token, i) => token !== '--session' || rest[i - 1] === '--provider')
 
-    return flags.length ? null : { operation: 'model', payload: { model } }
+    if (!model || model.startsWith('-')) { return null }
+
+    if (!flags.length) { return { operation: 'model', payload: { model } } }
+    const pick = pickerModelMutation([model, ...flags].join(' '))
+
+    return pick ? { operation: 'model', payload: pick } : null
   }
 
   const field = ({ branch: 'title', compress: 'focus' } as Record<string, string>)[name]
@@ -76,7 +106,10 @@ export function pickerModelMutation(value: unknown): { model: string; provider: 
 }
 
 function mutationSummary(operation: string, value: Record<string, unknown>): string {
-  if (operation === 'model') { return `model: ${value.model}${value.provider ? ` (${value.provider})` : ''}` }
+  if (operation === 'model') {
+    // `/model reset` already on the configured default answers with the owner's note.
+    return typeof value.note === 'string' ? value.note : `model: ${value.model}${value.provider ? ` (${value.provider})` : ''}`
+  }
 
   if (operation === 'branch') { return `branch: ${value.branched_session_id}` }
 
@@ -151,12 +184,6 @@ export function splitRewindSubmit(params: Record<string, unknown>): { rewind: Re
   return { rewind: null, submit }
 }
 
-// Session verbs only the legacy sidecar implements: it looks the session up in its own table,
-// which never holds an owner session, and answers `session not found` (read by the renderer as a
-// reaped runtime). Refused by name until the owner serves them.
-// `preview.restart` is served by the owner (gateway/session_tui_side.py).
-const SIDECAR_SESSION_VERBS = new Set(['handoff.request', 'handoff.state', 'handoff.fail'])
-
 // The manage_connections card's calls the owner serves for a session-owned operation (gateway/session_connections.py); any other session-owned connector call stays refused.
 const OWNER_CONNECTION_VERBS = new Set([
   'connection.respond',
@@ -169,7 +196,7 @@ const OWNER_CONNECTION_VERBS = new Set([
 // gateway/session_tui_config.py), with the keys that take a `scope` (`reasoning --global`, the
 // Shift+click global yolo zap).
 const CANONICAL_CONFIG_KEYS = new Set([
-  'busy', 'verbose', 'yolo', 'model', 'reasoning', 'fast', 'personality', 'approvals.mode', 'voice.voice_chat_mode',
+  'busy', 'verbose', 'yolo', 'model', 'reasoning', 'fast', 'daybreak', 'personality', 'approvals.mode', 'voice.voice_chat_mode',
   'display.message_reactions', 'display.in_app_tips', 'display.in_app_tours'
 ])
 
@@ -189,20 +216,44 @@ function canonicalProducerFrame(method: string, params: Record<string, unknown>)
     (params.owner as { type?: unknown } | undefined)?.type === 'session' &&
     !OWNER_CONNECTION_VERBS.has(method)
 
-  if (SIDECAR_SESSION_VERBS.has(method) || sessionConnector) {
+  if (sessionConnector) {
     throw new Error(`${method} is not available on the shared gateway yet`)
   }
 
   // The owner admits identified input only. An identityless producer (session tile, quick entry,
   // bot chats) is a fresh send on every call, which is what the legacy wire did with it.
-  if (method === 'prompt.submit' && !params.submission_id && !params.input_id) { return { ...params, submission_id: crypto.randomUUID() } }
+  if (method === 'prompt.submit' && !params.submission_id && !params.input_id) { return { ...params, submission_id: randomUuid() } }
 
   return method === 'bot_relay.deliver' ? canonicalBotDelivery(params) : params
 }
 
+type MutationFrame = { operation: string; payload: Record<string, unknown> }
+
+/** The metadata edits a method names (unfenced, retained until acknowledged). `voice_chat`: the chat
+ *  of a voice call the voice answered itself, named at derived authority and listed with no message. */
+const METADATA_MUTATIONS: Record<string, (params: Record<string, unknown>) => MutationFrame> = {
+  'session.archive': params => ({ operation: 'archive', payload: { archived: params.archived } }),
+  'session.title': params => ({
+    operation: 'rename',
+    payload: { title: params.title, ...(params.voice_chat === true && { voice_chat: true }) }
+  })
+}
+
 // The levels `hermes_constants.parse_reasoning_effort` accepts: a session `/reasoning <level>` is the
 // owner's `reasoning` mutation; the display words (show/hide/full/clamp) are config.yaml writes.
-const REASONING_EFFORTS = new Set(['none', 'false', 'disabled', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+const REASONING_EFFORTS = new Set([
+  'none',
+  'false',
+  'disabled',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'ultra',
+  'persistent'
+])
 
 // Frozen-policy edits: a session-scope `/reasoning <level>` (`--global` stays the named refusal, no
 // owner config-write verb) and Move to project, which re-homes the execution cwd and TERMINAL_CWD
@@ -218,6 +269,20 @@ function policyEdit(method: string, params: Record<string, unknown>): { session:
   if (method === 'session.cwd.set') { return { session: params.session_id, operation: 'workspace', payload: { cwd: params.cwd } } }
 
   return method === 'session.workspace.move' ? { session: params.session_key, operation: 'workspace', payload: { cwd: params.cwd } } : null
+}
+
+// The owner's typed refusal payload: its reason code and the fences it names. Anything may be thrown
+// (a transport error, the RPC error, the owner's refusal), so each field is narrowed, never cast.
+function refusalData(error: unknown): { reason?: unknown; revision?: unknown; execution_generation?: unknown } {
+  const data = error && typeof error === 'object' && 'data' in error ? error.data : undefined
+
+  if (!data || typeof data !== 'object') { return {} }
+
+  return {
+    reason: 'reason' in data ? data.reason : undefined,
+    revision: 'revision' in data ? data.revision : undefined,
+    execution_generation: 'execution_generation' in data ? data.execution_generation : undefined
+  }
 }
 
 // Desktop methods that become `session.mutate` once prepareMutation chose an operation.
@@ -238,7 +303,8 @@ export class CanonicalDesktopProtocol {
   // admission_id → generation of a turn the authority recovered as `unknown`
   // (owner died mid-turn). Only these rows may be acknowledged, and only with
   // the generation the authority stamped on them, never the live one.
-  private unknownAdmissions = new Map<string, { session_id: string; profile: string; generation: number }>()
+  private unknownAdmissions = new Map<string, { session_id: string; profile: string; generation: number; held: boolean }>()
+  private pendingWatermarks = new Map<string, { epoch: string; sequence: number }>()
   // [owner, model payload] → the owner's one-time token from a `confirmation_required` model
   // answer (a guarded target: cost / data policy / large context; nothing was written). The
   // dialog's resend (`confirm_expensive_model: true`, the legacy handshake every Desktop surface
@@ -249,8 +315,12 @@ export class CanonicalDesktopProtocol {
   // replaces it with an unsent token, so it is never auto-confirmed.
   private modelConfirmations = new Map<string, { token: string; sent: boolean }>()
 
+  executionGeneration(sessionId: unknown, profile?: unknown): number | undefined {
+    return this.generations.get(canonicalSessionKey(sessionId, profile))
+  }
+
   failure(params: Record<string, unknown>, error: unknown) {
-    const reason = (error as { data?: { reason?: string } })?.data?.reason
+    const { reason } = refusalData(error)
 
     // The owner answered (a typed refusal): the confirmed request's outcome is known. A transport
     // failure carries no reason; its outcome is unknown and the token stays for the exact retry.
@@ -260,33 +330,49 @@ export class CanonicalDesktopProtocol {
     // alone, so keeping the refused request would resend it for every later /undo instead of deriving.
     if (typeof reason === 'string' && params.operation === 'rewind') { this.forgetMutation(params) }
 
-    // A typed busy refusal of a rewind or a move wrote nothing either; the retry is a new request at the new revision.
-    if (reason !== 'revision_conflict' && reason !== 'stale_generation' && !(reason === 'session_busy' && ['rewind', 'workspace'].includes(params.operation as string))) { return }
+    // A typed busy refusal of a rewind, a move or a branch wrote nothing either; the retry is a new
+    // request at the new revision. A compression lock is the only busy a branch can still meet, and
+    // it must not pin the retained mutation.
+    if (reason !== 'revision_conflict' && reason !== 'stale_generation' && !(reason === 'session_busy' && ['rewind', 'workspace', 'branch'].includes(params.operation as string))) { return }
 
     // A confirmed fence refusal did not mutate. Ambiguous transport failures keep
     // the original revision/id so a retry cannot overwrite another user's edit.
     this.forgetMutation(params)
     // The owner names its current fences on the refusal: adopt them so the next attempt presents them.
-    const data = (error as { data?: { revision?: unknown; execution_generation?: unknown } })?.data
+    const { revision, execution_generation } = refusalData(error)
     const owner = canonicalSessionKey(params.session_id, params.profile)
 
     // An older request's refusal can arrive after a newer edit committed: never move the fences backwards.
-    if (typeof data?.revision === 'number' && data.revision > (this.revisions.get(owner) ?? -1)) { this.revisions.set(owner, data.revision) }
+    if (typeof revision === 'number' && revision > (this.revisions.get(owner) ?? -1)) { this.revisions.set(owner, revision) }
 
-    if (typeof data?.execution_generation === 'number' && data.execution_generation > (this.generations.get(owner) ?? -1)) {
-      this.generations.set(owner, data.execution_generation)
+    if (typeof execution_generation === 'number' && execution_generation > (this.generations.get(owner) ?? -1)) {
+      this.generations.set(owner, execution_generation)
     }
   }
 
-  // A fence refusal of a value pick (model / reasoning) that named fresh fences is retried once at them:
-  // re-applying the same value is harmless, unlike a CAS edit of shared metadata. Only while it is still the
-  // session's current retained request: a newer pick retired it, and re-preparing it would undo that pick.
+  // A fence refusal that named the owner's current fences is retried once at them: re-applying a value pick
+  // (model / reasoning) is harmless, and a refused mutation wrote nothing. A branch retries only on
+  // `revision_conflict` WHEN both fences agree it did not move: the owner's refusal names the same execution
+  // generation the request fenced and our cache still holds it, so no `/reset` or `/compress` re-pointed the
+  // transcript and the copied prefix still exists; a refused fence naming another generation (or none at all)
+  // means it may not.
+  // Only while it is still the session's current retained request: a newer pick retired it, and re-preparing
+  // it would undo that pick.
   retryableFence(params: Record<string, unknown>, error: unknown): boolean {
-    const data = (error as { data?: { reason?: unknown; revision?: unknown } })?.data
+    const { reason, revision, execution_generation } = refusalData(error)
     const current = [...this.mutations.values()].some(mutation => mutation.request_id === params.request_id)
 
-    return current && ['model', 'reasoning'].includes(params.operation as string) && typeof data?.revision === 'number'
-      && (data.reason === 'revision_conflict' || data.reason === 'stale_generation')
+    if (!current || typeof revision !== 'number') { return false }
+
+    if (params.operation === 'branch') {
+      const owner = canonicalSessionKey(params.session_id, params.profile)
+
+      return reason === 'revision_conflict' && typeof execution_generation === 'number'
+        && execution_generation === params.expected_generation && this.generations.get(owner) === execution_generation
+    }
+
+    return ['model', 'reasoning'].includes(params.operation as string)
+      && (reason === 'revision_conflict' || reason === 'stale_generation')
   }
 
   // Wire method for a prepared request: composer metadata, branch and the
@@ -321,7 +407,7 @@ export class CanonicalDesktopProtocol {
 
     if (withGeneration && generation === undefined) { throw new Error('Session execution identity unavailable; reconnect before this command') }
 
-    const mutation: Record<string, unknown> = { session_id: sessionId, request_id: crypto.randomUUID(), expected_revision: revision,
+    const mutation: Record<string, unknown> = { session_id: sessionId, request_id: randomUuid(), expected_revision: revision,
       ...(withGeneration ? { expected_generation: generation } : {}), operation, payload }
 
     this.mutations.set(key, mutation)
@@ -384,7 +470,12 @@ export class CanonicalDesktopProtocol {
     if (method === 'session.create') { return this.prepareCreate(params) }
 
     if (method === 'session.activate') {
-      return { session_id: params.session_id, source: 'desktop', ...(params.profile ? { profile: params.profile } : {}) }
+      return {
+        session_id: params.session_id,
+        source: 'desktop',
+        ...(typeof params.omit_messages === 'boolean' ? { omit_messages: params.omit_messages } : {}),
+        ...(params.profile ? { profile: params.profile } : {})
+      }
     }
 
     // N93: a watch window's legacy `lazy` attach is not in the owner's resume contract (the owner
@@ -403,12 +494,8 @@ export class CanonicalDesktopProtocol {
       return { ...params, session_id: params.session_id, execution_generation: generation }
     }
 
-    if (method === 'prompt.resolve_unknown') {
-      const lost = this.unknownAdmissions.get(canonicalSessionKey(params.admission_id, params.profile))
-
-      if (!lost || lost.session_id !== params.session_id || lost.profile !== canonicalProfile(params.profile)) { throw new Error('Admission is not an unknown lost turn; reopen the session before acknowledging') }
-
-      return { session_id: params.session_id, admission_id: params.admission_id, execution_generation: lost.generation }
+    if (method === 'prompt.resolve_unknown' || method === 'prompt.recheck_detached_hold') {
+      return this.prepareUnknownTurn(method, params)
     }
 
     if (method === 'approval.respond' || method === 'clarify.respond') { return this.preparePromptResponse(method, params) }
@@ -418,9 +505,9 @@ export class CanonicalDesktopProtocol {
 
   // Metadata, branch and typed slash directives that travel as canonical `session.mutate`; null otherwise.
   private prepareMutation(method: string, params: Record<string, unknown>): Record<string, unknown> | null {
-    const field = ({ 'session.title': 'title', 'session.archive': 'archived' } as Record<string, string>)[method]
+    const metadata = METADATA_MUTATIONS[method]?.(params)
 
-    if (field) { return this.retainedMutation(params.session_id, params.profile, field === 'title' ? 'rename' : 'archive', { [field]: params[field] }, false) }
+    if (metadata) { return this.retainedMutation(params.session_id, params.profile, metadata.operation, metadata.payload, false) }
 
     // Branch and compress fence the execution generation like the slash directives.
     const fenced = ({
@@ -503,8 +590,13 @@ export class CanonicalDesktopProtocol {
   // pins priority, Normal pins normal over a profile tier, omitted inherits); `cwd_explicit` is the
   // provenance that lets a named profile's own workspace beat an inherited cwd.
   private prepareCreate(input: Record<string, unknown>): Record<string, unknown> {
-    const { reasoning_effort: effort, fast, service_tier: picked, ...params } = input
+    // `room_plumbing` is the serve socket's flag for a room member session: it only skips the stored
+    // runtime overrides (serve's agent_factory), which the owner calls `follow_profile_config`. It
+    // does not imply hidden there, so `hidden` stays whatever the caller sent.
+    const { reasoning_effort: effort, fast, service_tier: picked, room_plumbing: roomPlumbing, ...params } = input
     const tier = typeof picked === 'string' && picked ? picked : fast === true ? 'priority' : fast === false ? 'normal' : undefined
+
+    if (roomPlumbing === true) { params.follow_profile_config = true }
 
     if (typeof effort === 'string' && effort) { params.reasoning = effort }
 
@@ -512,7 +604,9 @@ export class CanonicalDesktopProtocol {
 
     if (typeof params.cwd_explicit !== 'boolean') { delete params.cwd_explicit }
 
-    const allowed = new Set(['request_id', 'source', 'cwd', 'model', 'provider', 'toolsets', 'reasoning', 'profile', 'cols', 'title', 'hidden', 'follow_profile_config', 'service_tier', 'cwd_explicit'])
+    if (typeof params.project_id !== 'string' || !params.project_id.trim()) { delete params.project_id }
+
+    const allowed = new Set(['request_id', 'source', 'cwd', 'model', 'provider', 'toolsets', 'reasoning', 'profile', 'cols', 'title', 'hidden', 'follow_profile_config', 'service_tier', 'cwd_explicit', 'project_id'])
     const unsupported = Object.keys(params).filter(key => !allowed.has(key))
 
     if (unsupported.length) { throw new Error(`Canonical gateway does not support explicit session options: ${unsupported.join(', ')}`) }
@@ -520,10 +614,10 @@ export class CanonicalDesktopProtocol {
     // RT-26: the picked profile always rides, `default` included: a socket launched as a named
     // profile (active-profile.json) reads an omitted profile as its own launch profile.
     const result = Object.fromEntries(Object.entries(params).filter(([key, value]) =>
-      ['request_id', 'cwd', 'model', 'provider', 'toolsets', 'reasoning', 'title', 'hidden', 'follow_profile_config', 'service_tier', 'cwd_explicit'].includes(key) || (key === 'profile' && typeof value === 'string' && value !== '')))
+      ['request_id', 'cwd', 'model', 'provider', 'toolsets', 'reasoning', 'title', 'hidden', 'follow_profile_config', 'service_tier', 'cwd_explicit', 'project_id'].includes(key) || (key === 'profile' && typeof value === 'string' && value !== '')))
 
     const key = JSON.stringify(result)
-    const requestId = params.request_id ?? this.creates.get(key) ?? crypto.randomUUID()
+    const requestId = params.request_id ?? this.creates.get(key) ?? randomUuid()
     this.creates.set(key, String(requestId))
 
     return { ...result, request_id: requestId, source: 'gui' }
@@ -544,14 +638,37 @@ export class CanonicalDesktopProtocol {
     return { session_id: sessionId, execution_generation: prompt.execution_generation, prompt_id: id, [field]: params[field] }
   }
 
-  private reconcileUnknownAdmissions(sid: string, profile: string, pending: Array<Record<string, unknown>>): void {
+  private prepareUnknownTurn(method: string, params: Record<string, unknown>): Record<string, unknown> {
+    const lost = this.unknownAdmissions.get(canonicalSessionKey(params.admission_id, params.profile))
+
+    if (!lost || lost.session_id !== params.session_id || lost.profile !== canonicalProfile(params.profile)) {
+      throw new Error('Admission is not an unknown lost turn; reopen the session before acknowledging')
+    }
+    if (lost.held !== (method === 'prompt.recheck_detached_hold')) { throw new Error('The unknown turn changed; reopen the chat') }
+
+    return { session_id: params.session_id, admission_id: params.admission_id, execution_generation: lost.generation }
+  }
+
+  private reconcileUnknownAdmissions(sid: string, profile: string, pending: Array<Record<string, unknown>>, epoch: unknown, sequence: unknown): void {
+    // Releasing a hold does not bump the turn's generation. Order resume answers and
+    // live pending frames just as the queue does, so a replay cannot swap its action.
+    if (typeof epoch === 'string' && epoch && typeof sequence === 'number' && Number.isFinite(sequence)) {
+      const owner = canonicalSessionKey(sid, profile)
+      const latest = this.pendingWatermarks.get(owner)
+
+      if (latest?.epoch === epoch && sequence < latest.sequence) { return }
+      this.pendingWatermarks.set(owner, { epoch, sequence })
+    }
+
     for (const [id, lost] of this.unknownAdmissions) {
       if (lost.session_id === sid && lost.profile === profile) { this.unknownAdmissions.delete(id) }
     }
 
     for (const row of pending) {
       if (row?.status === 'unknown' && typeof row.admission_id === 'string' && typeof row.execution_generation === 'number') {
-        this.unknownAdmissions.set(canonicalSessionKey(row.admission_id, profile), { session_id: sid, profile, generation: row.execution_generation })
+        this.unknownAdmissions.set(canonicalSessionKey(row.admission_id, profile), {
+          session_id: sid, profile, generation: row.execution_generation, held: Boolean(row.detached_hold)
+        })
       }
     }
   }
@@ -574,7 +691,7 @@ export class CanonicalDesktopProtocol {
     }
   }
 
-  event(event: { type: string; session_id?: string; profile?: string; execution_generation?: unknown; payload?: unknown }) {
+  event(event: { type: string; session_id?: string; profile?: string; execution_generation?: unknown; payload?: unknown; replay_epoch?: unknown; seq?: unknown }) {
     const payload = event.payload as Record<string, unknown> | undefined
 
     if (!payload || !event.session_id) { return }
@@ -594,7 +711,9 @@ export class CanonicalDesktopProtocol {
     }
 
     // C20: only a frame that passed the generation fence may retire a live Discard action.
-    if (Array.isArray(payload.pending)) { this.reconcileUnknownAdmissions(sid, profile, payload.pending) }
+    if (Array.isArray(payload.pending)) {
+      this.reconcileUnknownAdmissions(sid, profile, payload.pending, event.replay_epoch, event.seq)
+    }
 
     this.adoptEventRevision(event.type, sid, profile, payload)
 
@@ -660,7 +779,16 @@ export class CanonicalDesktopProtocol {
         throw new Error('Canonical admission receipt destination mismatch')
       }
 
-      for (const observe of admissionObservers) { observe(value.admission_id, String(value.status ?? '')) }
+      const submission = params.submission_id ?? params.input_id
+
+      for (const observe of admissionObservers) {
+        observe(
+          value.admission_id,
+          String(value.status ?? ''),
+          typeof submission === 'string' ? submission : undefined,
+          value.ref.session_id
+        )
+      }
 
       return { ...value, session_id: value.ref.session_id, submission_id: params.submission_id ?? params.input_id }
     }
@@ -674,12 +802,30 @@ export class CanonicalDesktopProtocol {
     return { ...value, session_id: value.ref.session_id }
   }
 
+  // A committed policy mutation raises the session's execution generation (the owner fences the
+  // next one on it). The receipt names the value it reached; adopt it monotonically so this client
+  // never trails its own write. The `session.updated` broadcast carries the same value, but a
+  // viewer that misses that frame would otherwise send the pre-mutation generation on the next
+  // edit and be refused `stale_generation`.
+  private adoptGeneration(params: Record<string, unknown>, value: any): void {
+    if (typeof value.session_id !== 'string' || typeof value.execution_generation !== 'number') {
+      return
+    }
+
+    const owner = canonicalSessionKey(value.session_id, params.profile)
+
+    if (value.execution_generation > (this.generations.get(owner) ?? -1)) {
+      this.generations.set(owner, value.execution_generation)
+    }
+  }
+
   private mutationReceipt(method: string, params: Record<string, unknown>, value: any): any {
     if (value.session_id !== params.session_id) { throw new Error('Metadata receipt destination mismatch') }
 
     this.forgetMutation(params)
     this.settleModelConfirmation(params)
     this.retireSupersededMutations(params, value.revision)
+    this.adoptGeneration(params, value)
 
     if (params.operation === 'model' && value.status === 'confirmation_required' && typeof value.confirm === 'string') {
       // The owner wrote nothing: answer in the legacy handshake (`confirm_required` +
@@ -724,7 +870,7 @@ export class CanonicalDesktopProtocol {
   private snapshotResult(value: any, route: unknown): any {
     const sid = value.session_id
     const profile = canonicalProfile(route)
-    this.event({ type: 'session.info', session_id: sid, profile, payload: value })
+    this.event({ type: 'session.info', session_id: sid, profile, payload: value, replay_epoch: value.replay_epoch, seq: value.last_sequence })
 
     const prompts = (value.prompts ?? []).map((prompt: Record<string, unknown>) => {
       const projected = { ...prompt, request_id: prompt.prompt_id }
@@ -733,11 +879,12 @@ export class CanonicalDesktopProtocol {
       return projected
     })
 
-    const open_requests = prompts.map((prompt: Record<string, unknown>) => ({
+    // The owner's server requests (setup cards, batch clarify, sudo) ride beside the projected prompts.
+    const open_requests = [...(value.open_requests ?? []), ...prompts.map((prompt: Record<string, unknown>) => ({
       id: prompt.prompt_id, method: prompt.kind, params: canonicalPromptParams(prompt.kind, sid, prompt)
-    }))
+    }))]
 
-    return { ...value, open_requests, pending_approval: prompts.find((p: any) => p.kind === 'approval'), pending_clarify: prompts.find((p: any) => p.kind === 'clarify'), info: { ...value.info, stored_session_id: value.stored_session_id, pending_submissions: value.pending_submissions, replay_epoch: value.replay_epoch, last_sequence: value.last_sequence, execution_generation: value.execution_generation, running: value.running } }
+    return { ...value, open_requests, pending_approval: prompts.find((p: any) => p.kind === 'approval'), pending_clarify: prompts.find((p: any) => p.kind === 'clarify'), info: { ...value.info, stored_session_id: value.stored_session_id, pending_submissions: value.pending_submissions, ...(typeof value.queue_held === 'boolean' ? { queue_held: value.queue_held } : {}), replay_epoch: value.replay_epoch, last_sequence: value.last_sequence, execution_generation: value.execution_generation, running: value.running, ...(typeof value.revision === 'number' ? { revision: value.revision } : {}) } }
   }
 
   // The canonical compress receipt carries counts, not the retained transcript;

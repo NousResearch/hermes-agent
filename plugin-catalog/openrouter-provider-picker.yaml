@@ -1,0 +1,23 @@
+name: openrouter-provider-picker
+repo: https://github.com/PotatoWareGit/hermes-openrouter-provider
+sha: d39df36e1987c1ca5a7c62f4dc1d5140e813d45f
+description: "Pick which upstream providers serve each OpenRouter model, per model, from a desktop UI (Settings › Plugins › Provider Routing) or an agent tool. Writes provider_routing and provider_routing.models.<id> into the active profile's config.yaml — the keys Hermes already sends as OpenRouter's `provider` request field, and which `hermes config set` cannot address because model ids contain dots. The UI lists each model's real upstream providers in a table shaped like OpenRouter's own provider list — context window, quantization, input, cache-read and output price per million tokens, 30-minute uptime, and p50 throughput/latency — sortable both ways (a column header flips ascending/descending), filterable by name, quantization and data policy (no training, no training or retention, zero retention only), and supports a whitelist, a blacklist, and a per-model sort override. A pinned provider OpenRouter no longer serves for that model stays visible as \"not available now\" instead of lingering invisibly, and providers whose endpoints train on or keep prompts are badged. The agent tool exposes the same thing as list / providers / set / clear. OpenRouter only: Nous Portal decides routing centrally and ignores caller-supplied preferences. Disclosure — network calls to public, unauthenticated openrouter.ai endpoints (/api/v1/models, /api/v1/providers, /api/v1/models/<id>/endpoints, and the model page's /api/frontend/v1/stats/endpoint feed for throughput, latency and data policy, best-effort) to build the model and provider lists, cached in-process; reads and rewrites the provider_routing block of config.yaml in the active profile via the comment-preserving atomic replace, from the Desktop settings page or from the agent tool, which the model can call without an approval prompt to change per-model or default routing (including data_collection and allow/deny lists); no telemetry, no credentials, no self-update, no other third party."
+maintainer: PotatoWareGit
+tier: community
+category: models
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/PotatoWareGit/hermes-openrouter-provider#readme
+version: "1.3.0"
+image: https://raw.githubusercontent.com/PotatoWareGit/hermes-openrouter-provider/d39df36e1987c1ca5a7c62f4dc1d5140e813d45f/assets/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/PotatoWareGit/hermes-openrouter-provider/d39df36e1987c1ca5a7c62f4dc1d5140e813d45f/assets/screenshot-routing.png
+title: "OpenRouter Provider Picker"
+platforms: []
+readme: true
+capabilities:
+  provides_tools:
+    - openrouter_provider_routing
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+

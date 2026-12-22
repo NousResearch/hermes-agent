@@ -1,5 +1,6 @@
+import { shellCopy } from '@/lib/shell-copy'
 import { requestGatewayForAgent, requestGatewayForProfile, type SpawnPriority } from '@/store/gateway'
-import { $profiles } from '@/store/profile'
+import { $profiles, refreshProfiles } from '@/store/profile'
 
 /** Plugin-facing profile routing for `host.requestProfile` and friends. */
 
@@ -80,6 +81,13 @@ export async function requestPluginProfile<T>(
   )
 }
 
+/** Why a retry stopped: the route `pluginRouteStillRegistered` re-read is gone. */
+export const pluginRouteGoneMessage = (profile: string) =>
+  shellCopy({
+    classic: `The ${profile} gateway is no longer available.`,
+    redesign: `The machine running ${profile} is no longer available.`
+  })
+
 /** Re-read Electron's current registry before retrying an exact-owner wake.
  *  A route that was removed or replaced while the first hydration wait ran is
  *  no longer authority to touch that backend, even when its labels still look
@@ -103,4 +111,29 @@ export async function pluginRouteStillRegistered(route: PluginProfileRoute): Pro
   } catch {
     return false
   }
+}
+
+/** Credential-free route discovery, optionally limited to one captured connection. */
+export async function pluginProfileRoutes(connectionId?: string) {
+  const desktop = window.hermesDesktop
+  const getProfileRoutes = desktop?.getProfileRoutes
+
+  if (!getProfileRoutes) {
+    throw new Error('Hermes Desktop connection routing unavailable')
+  }
+
+  let profiles = $profiles.get()
+
+  if (!connectionId) {
+    try {
+      profiles = await refreshProfiles()
+    } catch {
+      // Route inventory is a read: a transient backend failure falls back to
+      // the last cache. Electron always adds the primary Desktop profile.
+    }
+  }
+
+  const names = profiles.map(profile => profile.name)
+
+  return connectionId ? getProfileRoutes(names, connectionId) : getProfileRoutes(names)
 }

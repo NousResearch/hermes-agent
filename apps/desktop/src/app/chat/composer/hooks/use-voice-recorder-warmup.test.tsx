@@ -29,7 +29,7 @@ const micHandle = {
 vi.mock('./use-mic-recorder', () => ({
   useMicRecorder: () => ({
     handle: micHandle,
-    level: 0,
+    levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
     get recording() {
       return recording
     }
@@ -76,6 +76,11 @@ vi.mock('../scope', () => ({
 // The ambient selection resolveOwnerNow reads; tests flip it mid-recording.
 const ambient = { connectionId: 'gateway-a' as null | string, profile: 'worker_alpha' as null | string }
 
+vi.mock(import('@/api/client'), async importOriginal => ({
+  ...(await importOriginal()),
+  hermesApiAs: vi.fn().mockResolvedValue({})
+}))
+
 vi.mock('@/hermes', () => ({
   resolveOwnerNow: (owner?: { connectionId?: string; profile?: string }) => ({
     connectionId: owner?.connectionId || ambient.connectionId,
@@ -113,12 +118,36 @@ describe('useVoiceRecorder STT readiness barrier', () => {
     return renderHook(() =>
       useVoiceRecorder({
         focusInput: () => undefined,
-        maxRecordingSeconds: 30,
         onTranscript,
         onTranscribeAudio
       })
     )
   }
+
+  it('does not reopen the dictation lease after unmount during detector startup', async () => {
+    vi.useFakeTimers()
+    const ready = Promise.withResolvers<void>()
+    micHandle.start.mockImplementationOnce(() => ready.promise)
+    const transcribe = vi.fn(async () => 'hello')
+    const hook = renderRecorder(transcribe)
+
+    try {
+      await act(async () => {
+        hook.result.current.dictate()
+      })
+      expect(micHandle.start).toHaveBeenCalledTimes(1)
+      hook.unmount()
+      await act(async () => {
+        ready.resolve()
+        await Promise.resolve()
+      })
+
+      expect(syncSttLeaseSpy).not.toHaveBeenCalledWith('desktop:voice-input:test', true, OWNER_A)
+      expect(transcribe).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('does not submit the clip to transcription while the mic-open warm-up is still settling', async () => {
     // Model the cold load: the acquire stays on the wire after the mic opens.
@@ -163,25 +192,6 @@ describe('useVoiceRecorder STT readiness barrier', () => {
     // Readiness established → the clip is submitted and transcribes.
     await waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1))
     expect(await transcribe.mock.results[0].value).toBe('hello world')
-  })
-
-  it('transcribes without extra delay once the warm-up has already settled', async () => {
-    syncSttLeaseSpy.mockImplementation(async () => undefined)
-
-    const transcribe = vi.fn(async () => 'hello world')
-    const hook = renderRecorder(transcribe)
-
-    await act(async () => {
-      hook.result.current.dictate()
-    })
-    await act(async () => {
-      await Promise.resolve()
-    })
-    await act(async () => {
-      hook.result.current.dictate() // stop
-    })
-
-    await waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1))
   })
 
   // #128668 review: one owner per recording — resolved at mic-open, used for

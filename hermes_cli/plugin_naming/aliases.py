@@ -95,6 +95,20 @@ def _parse_items(raw: object, written: object, *, field_name: str, pattern: re.P
     return tuple(kept), findings
 
 
+def _unusable_name(manifest: Mapping[str, Any], as_written: Mapping[str, Any], where: str) -> Finding | None:
+    """Why the manifest's ``name`` cannot carry aliases: YAML reads it as something other than text, or it is blank.
+    No plugin list entry can name such a plugin, so an old name must not either. Without a ``name`` the folder
+    name counts, which is text."""
+    name = manifest.get("name", "folder")
+    if isinstance(name, str):
+        return None if name.strip() else Finding(
+            "not-a-string", f"{where}: name {name!r} is empty. Give the plugin a name", "name", name)
+    text = as_written.get("name")
+    text = text if isinstance(text, str) and text else json.dumps(name, default=str).strip('"')
+    return Finding("not-a-string", f"{where}: name {name!r} is a {_type_word(name)}, not text. "
+                   f'Put it in quotes: "{text}"', "name", text)
+
+
 def _parse_mapping(raw: object, written: object, *, own: object, where: str) -> ParsedAliases:
     """The ``aliases`` mapping of a manifest whose name is *own*."""
     if not isinstance(raw, Mapping):
@@ -114,10 +128,14 @@ def _parse_mapping(raw: object, written: object, *, own: object, where: str) -> 
 def parse_native_aliases(manifest: Mapping[str, Any], *, where: str = "plugin.yaml",
                          as_written: Mapping[str, Any] | None = None) -> ParsedAliases:
     """``aliases`` of a parsed ``plugin.yaml``. *as_written* is the same file read with ``hermes_yaml.text_load``,
-    so that a message can quote ``001`` where the data holds the number 1."""
+    so that a message can quote ``001`` where the data holds the number 1. A manifest whose own ``name`` is not
+    text declares no aliases at all."""
     if "aliases" not in manifest:
         return ParsedAliases(PluginAliases())
-    return _parse_mapping(manifest["aliases"], (as_written or {}).get("aliases"), own=manifest.get("name"), where=where)
+    texts = as_written or {}
+    if (wrong_name := _unusable_name(manifest, texts, where)) is not None:
+        return ParsedAliases(PluginAliases(), (wrong_name,))
+    return _parse_mapping(manifest["aliases"], texts.get("aliases"), own=manifest.get("name"), where=where)
 
 
 def parse_portable_aliases(manifest: Mapping[str, Any], *, where: str = "plugin.json") -> ParsedAliases:
@@ -126,6 +144,8 @@ def parse_portable_aliases(manifest: Mapping[str, Any], *, where: str = "plugin.
     extension = extensions.get(_EXTENSION) if isinstance(extensions, Mapping) else None
     if not isinstance(extension, Mapping) or "aliases" not in extension:
         return ParsedAliases(PluginAliases())
+    if (wrong_name := _unusable_name(manifest, {}, where)) is not None:
+        return ParsedAliases(PluginAliases(), (wrong_name,))
     return _parse_mapping(extension["aliases"], None, own=manifest.get("name"), where=where)
 
 

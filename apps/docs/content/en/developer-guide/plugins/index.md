@@ -921,7 +921,7 @@ process which name to use instead. `hermes plugins enable|disable|show foo.bar`,
 - **`desktop_ids` is a record only.** Hermes shows it in `hermes plugins show` and does not act on it yet.
 - Each list holds up to 16 texts. An old name is up to 64 letters, digits, `.`, `_` and `-`. Put a value such as `on`,
   `1.10` or `001` in quotes, because YAML reads it as something other than text. A wrong item is ignored with a
-  warning, and the plugin still loads.
+  warning, and the plugin still loads. The same goes for `name`: if it is not text, all aliases are ignored.
 - A Hermes version that does not know the field ignores it, so users of that version have to change the name themselves.
 
 :::note[Shared dependency admission]

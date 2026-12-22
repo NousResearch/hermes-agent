@@ -63,6 +63,16 @@ def _plugin(root: Path, rel: str, name: str, *names: str, body: str = "def regis
     return tree
 
 
+def _loaded() -> dict:
+    """Registry key -> (enabled, error) after a real discovery."""
+    manager = PluginManager()
+    manager.discover_and_load()
+    try:
+        return {key: (plugin.enabled, plugin.error) for key, plugin in manager._plugins.items()}
+    finally:
+        manager.unload()
+
+
 def _gates(home: Path, enabled=(), disabled=()) -> dict[str, str]:
     """Registry key -> the loader's action, ``disabled`` for one a list turns off."""
     winners = resolve_manifest_winners(collect_directory_manifests(home))
@@ -111,6 +121,26 @@ def test_a_wrong_declaration_is_reported_once_and_the_plugin_still_loads(home, c
     assert manifest.aliases.names == ("old",)
     assert [r.getMessage() for r in caplog.records] == [
         'Plugin p: plugin.yaml: aliases.names 7 is a number, not text. Put it in quotes: "007" (ignored)']
+
+
+@pytest.mark.parametrize("name, key", [("2048", 2048), ("on", True), ("''", "")])
+def test_a_plugin_whose_name_is_not_text_stays_as_inert_as_without_old_names(home, capsys, name, key):
+    from pm.workspace import enabled_plugin_entries
+    _plugin(home / "plugins", "good", "good")
+    tree = _plugin(home / "plugins", "p", "p")
+    enabled = ["old", "2048", "good"]
+    _lists(home, enabled)
+    (tree / "plugin.yaml").write_text(f"name: {name}\n", encoding="utf-8")
+    without = _loaded()
+    (tree / "plugin.yaml").write_text(f"name: {name}\naliases: {{names: ['2048', old]}}\n", encoding="utf-8")
+    assert _loaded() == without
+    assert without["good"] == (True, None) and without[key][0] is False
+    assert (tree, "old") not in [(plugin_dir, entry) for _home, entry, plugin_dir in enabled_plugin_entries()]
+    for command in (plugins_cmd.cmd_enable, plugins_cmd.cmd_show):
+        with pytest.raises(SystemExit):
+            command("old")
+        assert "No plugin named 'old'" in capsys.readouterr().out
+    assert _saved() == (set(enabled), set())
 
 
 def test_config_keys_and_a_platform_retry_follow_the_gate(home):

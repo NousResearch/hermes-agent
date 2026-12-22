@@ -91,13 +91,14 @@ def _valid_aliases(parsed: ParsedAliases, key: str, plugin_dir: Path) -> PluginA
     for finding in parsed.findings:
         if (str(plugin_dir), finding.message) not in _warned_aliases:
             _warned_aliases.add((str(plugin_dir), finding.message))
-            logger.warning("Plugin %s: %s (ignored)", key, finding.message)
+            logger.warning("Plugin %s: %s (%s)", key, finding.message,
+                           "its aliases are ignored" if finding.field == "name" else "ignored")
     return parsed.aliases
 
 
 def _native_aliases(data: Mapping, text: str, key: str, manifest_file: Path) -> PluginAliases:
-    """``aliases`` of a parsed native manifest. Only a non-text item needs the file's own spelling, so only then
-    is *text* read again."""
+    """``aliases`` of a parsed native manifest. Only a value that is not text needs the file's own spelling, so only
+    then is *text* read again."""
     parsed = parse_native_aliases(data, where=manifest_file.name)
     if any(finding.code == "not-a-string" for finding in parsed.findings):
         parsed = parse_native_aliases(data, where=manifest_file.name,

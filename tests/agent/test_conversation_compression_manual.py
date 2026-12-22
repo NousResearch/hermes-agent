@@ -216,6 +216,61 @@ def test_rotated_here_n_publishes_the_kept_exchanges(session_db):
     assert _live(durable[-4:]) == _live(history[-4:])
 
 
+@pytest.mark.parametrize("shape", ["plain", "late turn", "repeated text", "merged tail"])
+def test_rotated_here_n_stores_each_kept_and_late_row_once(session_db, shape):
+    """``here N`` hands rotation only the head, so the durable parent always looks grown and is adopted whole:
+    unless it is cut where the kept tail starts, the kept exchanges are summarized and then rejoined, stored twice.
+    Late appends by another surface stay once, after the tail; text the user really repeated keeps every copy;
+    a resume-merged tail row is found by its absorbed ids."""
+    history = _exchanges(10)
+    if shape == "repeated text":
+        history[2:4] = history[-4:-2] = [{"role": "user", "content": "say it again"},
+                                         {"role": "assistant", "content": "same answer " + "lorem " * 300}]
+    agent, _ = _stored_agent(session_db, history)
+    if shape == "merged tail":
+        seed_messages(session_db, "sid", {"role": "user", "content": "first half of a split prompt"},
+                      {"role": "user", "content": "second half 9931"})
+    held = _resume(session_db, "sid")[0]
+    if shape == "late turn":
+        for role, content in FOREIGN_TURN:
+            seed_messages(session_db, "sid", {"role": role, "content": content})
+    agent.compression_in_place = False
+    stored = [m["content"] for m in conversation(session_db, "sid")]
+    kept = stored[-4 - 2 * (shape == "late turn"):]  # the kept exchanges (merged: two stored rows), then late rows
+
+    assert _compress_here(agent, held, 2).status == "compressed" and agent.session_id != "sid"
+
+    child = "\x00".join(m["content"] for m in conversation(session_db, agent.session_id))
+    for content in set(kept):  # every kept or late row survives, and never in more copies than were stored
+        assert kept.count(content) <= child.count(content) <= stored.count(content), (shape, content[:40])
+    assert child.endswith(kept[-1]) and child.find(kept[0]) < child.find(kept[-1])
+
+
+def test_rolled_back_rotated_here_n_returns_the_parent_once(session_db, tmp_path):
+    """A failed publication keeps the parent live and hands back what it holds: the adopted transcript, late row
+    included, with no second copy of the kept exchanges (60 held + 1 late = 61 rows, not 65)."""
+    import sqlite3
+    agent, _ = _stored_agent(session_db, _exchanges(30))
+    held = _resume(session_db, "sid")[0]
+    seed_messages(session_db, "sid", {"role": "user", "content": "late row 5150"})
+    agent.compression_in_place = False
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute("CREATE TRIGGER no_child BEFORE INSERT ON sessions WHEN NEW.parent_session_id IS NOT NULL "
+                 "BEGIN SELECT RAISE(ABORT, 'publication refused'); END")
+    conn.commit()
+    try:
+        result = _compress_here(agent, held, 2)
+    finally:
+        conn.execute("DROP TRIGGER no_child")
+        conn.commit()
+        conn.close()
+
+    assert agent.session_id == "sid" and len(held) == 60
+    stored = [m["content"] for m in conversation(session_db, "sid")]
+    assert (len(result.after_messages), len(stored)) == (61, 61)
+    assert [m["content"] for m in result.after_messages] == stored
+
+
 def test_in_place_here_n_folds_the_seam_once(session_db):
     """A head ending on a user turn folds the tail's first message into it; the stored transcript carries the
     same fold, and the tail is not rejoined a second time."""

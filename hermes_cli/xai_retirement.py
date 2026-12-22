@@ -93,7 +93,18 @@ def find_retired_xai_refs(config: dict[str, Any]) -> list[RetirementIssue]:
         if not isinstance(provider, str) or not provider.strip():
             return False
         from hermes_cli.providers import normalize_provider
-        return normalize_provider(provider) in ("xai", "xai-oauth")
+        canonical = normalize_provider(provider)
+        if canonical not in ("xai", "xai-oauth"):
+            return False
+        # A user-defined endpoint under this name wins at runtime (as in is_builtin_xai_route):
+        # it is xAI's model only when that endpoint is api.x.ai itself.
+        from hermes_cli.runtime_provider_custom import _get_named_custom_provider
+        from utils import base_url_hostname
+        for name in dict.fromkeys((provider, canonical)):
+            entry = _get_named_custom_provider(name, config=config, resolve_credentials=False)
+            if entry:
+                return base_url_hostname(entry.get("base_url") or "") == "api.x.ai"
+        return True
 
     main_model = config.get("model")
     if isinstance(main_model, str):

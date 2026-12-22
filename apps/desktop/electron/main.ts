@@ -2482,17 +2482,9 @@ function broadcastBootstrapEvent(ev) {
     resetBootstrapSnapshot()
   }
 
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    return
-  }
-
-  const { webContents } = mainWindow
-
-  if (!webContents || webContents.isDestroyed()) {
-    return
-  }
-
-  webContents.send('hermes:bootstrap:event', ev)
+  // Setup starts in the main window, but a second Light window can be showing it too.
+  const windows = ev.type === 'dismissed' ? BrowserWindow.getAllWindows() : mainWindow ? [mainWindow] : []
+  sendToEveryWindow(windows, 'hermes:bootstrap:event', ev)
 }
 
 function getBootstrapState() {

@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { DialogPortalContainerContext } from '@/components/ui/dialog-portal-context'
 import { useI18n } from '@/i18n'
 import { Loader2 } from '@/lib/icons'
+import { isMainWindow, reloadWithoutLaunchRoute } from '@/store/windows'
 
 import { RemoteSetupFields } from './fields'
 import { LightPortalConnect } from './light-portal-connect'
@@ -18,6 +19,9 @@ interface FirstRunRemoteSetupProps {
   onBack: () => void
 }
 
+// Electron reconnects only the main window after an apply; any other still names its old gateway.
+const finishFor = (close: () => void) => (isMainWindow() ? close : reloadWithoutLaunchRoute)
+
 export function FirstRunRemoteSetup({ allowPortal, lightWelcome, onBack }: FirstRunRemoteSetupProps): ReactElement {
   const { locale, t } = useI18n()
   const copy = t.install
@@ -25,6 +29,8 @@ export function FirstRunRemoteSetup({ allowPortal, lightWelcome, onBack }: First
   const [applying, setApplying] = useState<boolean>(false)
   const [error, setError] = useState<string | null>(null)
   const [stage, setStage] = useState<HTMLDivElement | null>(null)
+
+  const finish = finishFor(onBack)
 
   const apply = async (): Promise<void> => {
     if (!setup.canCommit || applying) {
@@ -36,7 +42,7 @@ export function FirstRunRemoteSetup({ allowPortal, lightWelcome, onBack }: First
 
     try {
       await window.hermesDesktop.applyConnectionConfig(setup.payload)
-      onBack()
+      finish()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err || t.settings.gateway.applyFailed))
     } finally {
@@ -104,7 +110,7 @@ export function FirstRunRemoteSetup({ allowPortal, lightWelcome, onBack }: First
         <div className="mt-6">
           {allowPortal && window.hermesDesktop?.remoteOnlyBackend ? (
             <DialogPortalContainerContext.Provider value={stage}>
-              <LightPortalConnect disabled={applying || setup.testing || setup.signingIn} onApplied={onBack}>
+              <LightPortalConnect disabled={applying || setup.testing || setup.signingIn} onApplied={finish}>
                 {fields}
               </LightPortalConnect>
             </DialogPortalContainerContext.Provider>

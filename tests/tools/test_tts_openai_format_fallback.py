@@ -1,12 +1,12 @@
-"""OpenAI-compatible TTS: fall back to mp3 when a backend rejects the format.
+"""OpenAI-compatible TTS: fall back to WAV when a backend rejects the format.
 
 `_generate_openai_tts` derives ``response_format`` from the output extension,
 so a ``.ogg`` target requests ``opus``. Self-hosted OpenAI-compatible speech
-servers (Speaches/Kokoro, …) that implement only mp3/wav/flac/pcm reject that
+servers (Speaches/Kokoro, …) that implement only wav/pcm reject that
 request with an HTTP 400/422 *before any bytes exist*, so the post-synthesis
 ``_repair_ogg_container`` hook (which only rescues backends that silently
 *ignore* the parameter) never runs and every voice reply fails. The fallback
-retries once as mp3 and lets the existing repair step rebuild the Ogg/Opus
+retries once as WAV and lets the existing repair step rebuild the Ogg/Opus
 container. See issue #73470 (follow-up to #57184).
 """
 
@@ -40,16 +40,16 @@ class _FakeResponse:
 
 
 class _FakeSpeech:
-    """Rejects any non-mp3 response_format once, then succeeds on mp3."""
+    """Rejects any non-WAV response_format once, then succeeds on WAV."""
 
     def __init__(self, calls: list):
         self._calls = calls
 
     def create(self, **kwargs):
         self._calls.append(kwargs)
-        if kwargs.get("response_format") != "mp3":
+        if kwargs.get("response_format") != "wav":
             raise _RejectResponseFormat()
-        return _FakeResponse(b"ID3mp3-bytes")
+        return _FakeResponse(b"RIFFwav-bytes")
 
 
 class _FakeAudio:
@@ -96,7 +96,7 @@ class TestIsResponseFormatRejection:
 # _openai_speech_create_with_format_fallback
 # --------------------------------------------------------------------------
 class TestSpeechCreateFallback:
-    def test_opus_rejection_retries_as_mp3(self):
+    def test_opus_rejection_retries_as_wav(self):
         calls: list = []
         client = _FakeClient(calls)
         create_kwargs = {
@@ -110,7 +110,7 @@ class TestSpeechCreateFallback:
         resp = tts_tool_openai._openai_speech_create_with_format_fallback(client, create_kwargs)
 
         assert isinstance(resp, _FakeResponse)
-        assert [c["response_format"] for c in calls] == ["opus", "mp3"]
+        assert [c["response_format"] for c in calls] == ["opus", "wav"]
         # Retry is a distinct request → a fresh idempotency key.
         assert calls[1]["extra_headers"]["x-idempotency-key"] != "original"
         # Non-format kwargs are carried through unchanged.
@@ -163,7 +163,7 @@ class TestSpeechCreateFallback:
         client = _FakeClient(calls)
         client.audio.speech = _RejectSpeech()
 
-        # Already mp3 → nothing safer to fall back to; propagate.
+        # A non-opus target must not be relabeled; propagate.
         with pytest.raises(_RejectResponseFormat):
             tts_tool_openai._openai_speech_create_with_format_fallback(
                 client, {"response_format": "mp3"}
@@ -171,9 +171,9 @@ class TestSpeechCreateFallback:
         assert len(calls) == 1
 
     @pytest.mark.parametrize("requested", ["wav", "flac", "pcm"])
-    def test_non_opus_rejection_is_not_retried_as_mp3(self, requested):
+    def test_non_opus_rejection_is_not_retried_as_wav(self, requested):
         """Only opus has a post-synthesis container repair. Retrying a rejected
-        wav/flac/pcm request as mp3 would write mp3 bytes under a .wav/.flac/.pcm
+        wav/flac/pcm request as WAV would write WAV bytes under a .wav/.flac/.pcm
         path, so those rejections must propagate untouched (#73470 review)."""
         calls: list = []
 
@@ -189,12 +189,12 @@ class TestSpeechCreateFallback:
             tts_tool_openai._openai_speech_create_with_format_fallback(
                 client, {"response_format": requested}
             )
-        # No mp3 retry — the single failed call is the only one.
+        # No WAV retry — the single failed call is the only one.
         assert [c["response_format"] for c in calls] == [requested]
 
 
 # --------------------------------------------------------------------------
-# End-to-end through _generate_openai_tts (opus .ogg target recovers to mp3)
+# End-to-end through _generate_openai_tts (opus .ogg target recovers to WAV)
 # --------------------------------------------------------------------------
 def test_generate_openai_tts_recovers_from_opus_rejection(tmp_path, monkeypatch):
     calls: list = []
@@ -215,7 +215,7 @@ def test_generate_openai_tts_recovers_from_opus_rejection(tmp_path, monkeypatch)
     )
 
     assert result == str(out)
-    # opus requested first (from the .ogg extension), then mp3 after rejection.
-    assert [c["response_format"] for c in calls] == ["opus", "mp3"]
-    assert out.read_bytes() == b"ID3mp3-bytes"
+    # opus requested first (from the .ogg extension), then WAV after rejection.
+    assert [c["response_format"] for c in calls] == ["opus", "wav"]
+    assert out.read_bytes() == b"RIFFwav-bytes"
     assert client.closed is True

@@ -8,6 +8,7 @@ import threading
 from collections import OrderedDict
 from typing import Optional
 
+from tools import deferral
 from tools.user_device.schema import apply_device_parameter
 
 logger = logging.getLogger("tools.mcp.client")
@@ -84,12 +85,11 @@ def _frozen_tool_names(registered: set) -> frozenset:
     refuses it as directly-listed, so holding it back after a config change would leave no way to
     call it. Arbitrary names in keep_visible (core or bridge tools) never alter the freeze."""
     from session_rules.recovery import BRIDGE_TOOL_NAMES
-    from tools.deferral import is_deferrable_tool_name, load_config_readonly
-    cfg = load_config_readonly()
+    cfg = deferral.load_config_readonly()
     keep_visible = {
         name for name in getattr(cfg, "effective_keep_visible", frozenset())
         if name not in BRIDGE_TOOL_NAMES
-        and is_deferrable_tool_name(name, getattr(cfg, "effective_defer_tools", None))
+        and deferral.is_deferrable_tool_name(name, getattr(cfg, "effective_defer_tools", None))
     }
     return (frozenset(registered) | frozenset(BRIDGE_TOOL_NAMES)) - keep_visible
 

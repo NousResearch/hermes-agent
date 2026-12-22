@@ -343,6 +343,15 @@ class TestKeepVisible:
             from tools.registry import registry
             registry.deregister(name)
 
+    @pytest.mark.parametrize(("enabled", "direct"), [("auto", True), ("on", False), (True, False)])
+    def test_core_pin_overrides_explicit_defer_only_in_auto(self, enabled, direct):
+        from tools.deferral import ToolSearchConfig, assemble_tool_defs
+
+        name = "session_search"
+        cfg = ToolSearchConfig.from_raw({"enabled": enabled, "defer": [name], "keep_visible": [name]})
+        result = assemble_tool_defs([_td(name)], context_length=200_000, config=cfg)
+        assert (name in {td["function"]["name"] for td in result.tool_defs}) is direct
+
     def test_empty_keep_visible_keeps_default_assembly_behavior(self):
         from tools import deferral
         from tools.deferral import ToolSearchConfig, assemble_tool_defs
@@ -432,6 +441,11 @@ class TestKeepVisible:
                 {"queries": ["lookup"]}, current_tool_defs=raw, config=cfg))
             assert search["total_available"] == 1
             assert lookup not in search["tools"]
+
+            described = json.loads(deferral.dispatch_tool_describe(
+                {"names": [lookup, other]}, current_tool_defs=raw, config=cfg))
+            assert set(described["tools"]) == {other}
+            assert "directly-listed tool" in described["errors"][lookup]
 
             bridge = json.loads(handle_function_call(
                 "tool_call",

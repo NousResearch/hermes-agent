@@ -1947,15 +1947,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
             # Absolute cap on the embedded listing in tokens (chars/4), regardless of context size.
             # Range 200..60000.
             "listing_max_tokens": 4000,
-            # Tool names kept directly visible in the model-facing tools array in "auto" mode
-            # instead of being deferred behind the bridge (e.g. a frequently used MCP tool).
-            # Empty by default; unknown or currently unavailable names are ignored, and a pin
-            # never enables a disabled or refused tool. If a name appears in both defer and
-            # keep_visible, keep_visible wins in auto mode. Ignored when enabled is "on"/"off".
+            # Exact names override defer in auto only; pins never enable unavailable tools.
             "keep_visible": [],
-            # Tools replaced by the bridge by default. This list intentionally includes cold,
-            # event-triggered built-ins; an explicit list replaces it wholesale and [] keeps every
-            # tool eager. The runtime fallback in tools/deferral.py derives from this value.
+            # Cold built-ins. An explicit list replaces these defaults; [] clears this list,
+            # not automatic MCP/plugin deferral. tools/deferral.py derives its fallback here.
             "defer": [
                 "computer_use", "session_search", "image_generate",
                 "todo_list", "process_manage", "cronjob_manage", "browser_vault", "text_to_speech",

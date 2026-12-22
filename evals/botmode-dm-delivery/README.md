@@ -2,7 +2,7 @@
 
 > The harness this probe runs on (`apps/desktop/e2e/fixtures.ts`, `e2e/test.ts` and the root
 > `apps/desktop/playwright.config.ts`) was removed with the legacy Desktop browser suite. Run it
-> from a checkout that still has those files.
+> from a checkout of `722ffa4bc4c8a`, which still has those files.
 
 Real Electron, production Python backend and tool execution, disposable HOME/HERMES_HOME,
 loopback scripted inference (no paid model). Linux seat fixture; run from repository root:

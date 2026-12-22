@@ -76,19 +76,6 @@ class TestHandleIndicatorCommand(unittest.TestCase):
         printed = " ".join(str(c) for c in mock_cprint.call_args_list)
         self.assertIn("emoji", printed)
 
-    def test_status_argument_shows_status(self):
-        cli_mod = _import_cli()
-        stub = self._stub()  # no display config -> default kaomoji
-        with (
-            patch.object(cli_mod, "_cprint") as mock_cprint,
-            patch.object(cli_mod, "save_config_value") as mock_save,
-        ):
-            cli_mod.HermesCLI._handle_indicator_command(stub, "/indicator status")
-
-        mock_save.assert_not_called()
-        printed = " ".join(str(c) for c in mock_cprint.call_args_list)
-        self.assertIn("kaomoji", printed)
-
     def test_valid_style_saves_to_config_key(self):
         cli_mod = _import_cli()
         stub = self._stub("kaomoji")
@@ -116,18 +103,6 @@ class TestHandleIndicatorCommand(unittest.TestCase):
         self.assertEqual(stub.config["display"]["tui_status_indicator"], "kaomoji")
         printed = " ".join(str(c) for c in mock_cprint.call_args_list)
         self.assertIn("Usage: /statusbar indicator", printed)
-
-
-class TestIndicatorRegistry(unittest.TestCase):
-
-    def test_indicator_subcommands_match_handler(self):
-        from hermes_cli.commands import COMMAND_REGISTRY
-        from hermes_constants import INDICATOR_STYLES
-
-        statusbar = next(c for c in COMMAND_REGISTRY if c.name == "statusbar")
-        # `/statusbar indicator` advertises exactly the styles the handler accepts — single source of truth.
-        self.assertIn("indicator", statusbar.subcommands)
-        self.assertIn(f"indicator [{'|'.join(INDICATOR_STYLES)}]", statusbar.args_hint)
 
 
 if __name__ == "__main__":

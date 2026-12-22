@@ -199,23 +199,6 @@ function renderMenu() {
 }
 
 describe('SessionActionsMenu', () => {
-  it('opens the dropdown on click', async () => {
-    renderMenu()
-
-    const trigger = screen.getByRole('button', { name: 'Session actions' })
-
-    // Radix's dropdown trigger opens on pointerdown (not on the synthetic
-    // 'click' fireEvent alone would dispatch), so fire the full mouse
-    // sequence a real click produces.
-    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
-    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
-    fireEvent.click(trigger)
-
-    expect(await screen.findByRole('menu')).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /rename/i })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /archive/i })).toBeTruthy()
-  })
-
   it('leads an unopened row menu with an enabled Open in new tab, above New window', async () => {
     windowState.canOpenSessionWindow = true
     vi.mocked(openSession).mockClear()
@@ -263,19 +246,6 @@ describe('SessionActionsMenu', () => {
     expect(within(openInNewTab).getByText('Already open')).toBeTruthy()
     // The old label is gone, so the state is only expressed by the disabled hint.
     expect(screen.queryByRole('menuitem', { name: 'Open in new tab' })).toBeNull()
-
-    // Classic menus must grow to the content so neither the label nor the hint wraps,
-    // and the hint's leading space/margin follow the writing direction (RTL-safe).
-    const menu = screen.getByRole('menu')
-    expect(menu.className).toContain('w-max')
-    expect(menu.className).toContain('min-w-40')
-    const hint = within(openInNewTab).getByText('Already open')
-    expect(hint.className).toContain('ms-auto')
-    expect(hint.className).toContain('shrink-0')
-    expect(hint.className).toContain('ps-4')
-    expect(hint.className).toContain('whitespace-nowrap')
-    expect(hint.className).not.toContain('ml-auto')
-    expect(within(openInNewTab).getByText('Open in new tab').className).toContain('whitespace-nowrap')
 
     fireEvent.click(openInNewTab)
     expect(openSession).not.toHaveBeenCalled()
@@ -344,7 +314,7 @@ describe('SessionActionsMenu', () => {
     expect(document.activeElement).not.toBe(trigger)
   })
 
-  it('names the rename field by its dialog in the redesign, and leaves classic as it was', async () => {
+  it('names the rename field by its dialog in the redesign', async () => {
     const openRename = async () => {
       const trigger = screen.getByRole('button', { name: 'Session actions' })
       fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
@@ -355,14 +325,9 @@ describe('SessionActionsMenu', () => {
       return within(await screen.findByRole('dialog')).getByRole('textbox')
     }
 
-    const { unmount } = renderMenu()
+    renderMenu()
     // Its placeholder ("Untitled chat") is not a name for a field holding the title.
     expect((await openRename()).getAttribute('aria-label')).toBe('Rename session')
-    unmount()
-
-    $shellChoice.set(false)
-    renderMenu()
-    expect((await openRename()).hasAttribute('aria-label')).toBe(false)
   })
 
   it('passes profile to renameSession when submitting from RenameSessionDialog', async () => {

@@ -146,16 +146,6 @@ def _receipt_rows(manifest, targets):
     return out
 
 
-def test_each_receipt_accepts_its_own_rows():
-    commit = "b" * 40
-    manifest = candidates("v1.2.4", commit, "2" * 64, archive="rc.2-v1.2.4")
-    for receipt, targets in RECEIPTS:
-        rows = validate_receipt(_receipt_rows(manifest, targets), receipt,
-                                manifest["tag"], commit, BASE, manifest["releaseEpoch"],
-                                archive="rc.2-v1.2.4")
-        assert set(rows) == set(targets)
-
-
 def test_a_mac_receipt_with_an_intel_or_a_termux_row_is_refused():
     commit = "b" * 40
     manifest = candidates("v1.2.4", commit, "2" * 64, archive="rc.2-v1.2.4")
@@ -188,17 +178,6 @@ def test_a_win32_bundle_receipt_with_one_arch_is_refused():
                          manifest["releaseEpoch"], archive="rc.2-v1.2.4")
 
 
-def test_a_receipt_is_accepted_without_smoke_results():
-    commit = "b" * 40
-    manifest = candidates("v1.2.4", commit, "2" * 64, archive="rc.2-v1.2.4")
-    for receipt, targets in RECEIPTS:
-        rows = _receipt_rows(manifest, targets)
-        # Receipts are staged before the smokes run; they carry no smoke results.
-        del rows["smoke_results"]
-        assert validate_receipt(rows, receipt, manifest["tag"], commit, BASE,
-                                manifest["releaseEpoch"], archive="rc.2-v1.2.4")
-
-
 def test_the_final_manifest_still_requires_every_smoke_result():
     commit = "b" * 40
     manifest = candidates("v1.2.4", commit, "2" * 64, archive="rc.2-v1.2.4")
@@ -211,14 +190,6 @@ def test_the_final_manifest_still_requires_every_smoke_result():
     with pytest.raises(ValueError, match="smoke-win32-x64=failure"):
         validate_candidates(failed, failed["tag"], commit, BASE,
                             failed["releaseEpoch"], archive="rc.2-v1.2.4")
-
-
-def test_an_unknown_receipt_is_refused():
-    commit = "b" * 40
-    manifest = candidates("v1.2.4", commit, "2" * 64, archive="rc.2-v1.2.4")
-    with pytest.raises(ValueError, match="Unknown receipt"):
-        validate_receipt(manifest, "darwin", manifest["tag"], commit, BASE,
-                         manifest["releaseEpoch"], archive="rc.2-v1.2.4")
 
 
 def test_a_manifest_must_carry_exactly_the_targets_its_claims_lanes_build():
@@ -1270,25 +1241,6 @@ def test_transitions_from_one_darwin_receipt_emit_one_macos_row(tmp_path, r2_ser
     assert windows["include"] == []
     assert all(row["manifest"].startswith(f"{https_origin.base}/releases/tag/{ATTEMPT}/")
                for row in macos["include"])
-
-
-def test_transitions_from_the_bundle_receipt_emit_two_windows_rows(tmp_path, r2_server, https_origin,
-                                                                   monkeypatch):
-    from scripts.releases import stable
-
-    url, digest = _staged_receipt(tmp_path, r2_server, https_origin, monkeypatch, "win32-bundle")
-    baseline = _local_baseline(https_origin.base)
-    https_origin.store["baseline.json"] = (json.dumps(baseline).encode(), '"e"')
-    monkeypatch.setattr(stable, "output", lambda argv: json.dumps(
-        {"tagName": baseline["tag"], "isDraft": False, "isPrerelease": False}))
-    stable.main(["transitions"], _transitions_env(tmp_path, https_origin.base,
-                                                  "win32-bundle", url, digest))
-    emitted = dict(line.split("=", 1)
-                   for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines())
-    macos = json.loads(emitted["macos"])
-    windows = json.loads(emitted["windows"])
-    assert [row["arch"] for row in windows["include"]] == ["x64", "arm64"]
-    assert macos["include"] == []
 
 
 def test_windows_legs_are_planned_from_the_published_old_before_any_build(

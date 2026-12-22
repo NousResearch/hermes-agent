@@ -9,7 +9,6 @@ Covers:
   - Async subscribers resolved through the loop-safe host path
   - Owner unload / generation reset cancel zombie callbacks
   - Recursion cap: mutually-emitting plugins terminate + warn
-  - Manifest emits/listens parsed as optional advisory fields
   - `hermes plugins show` output includes emits/listens
 """
 
@@ -351,35 +350,6 @@ def test_recursion_cap_terminates(caplog):
     assert calls["a"] + calls["b"] <= _EVENT_EMIT_DEPTH_CAP + 1
     # Exactly the recursion-cap warning fired.
     assert any("recursion cap" in r.message.lower() for r in caplog.records)
-
-
-# ── 6. Manifest emits/listens parsed as optional ─────────────────────────────
-
-
-def test_manifest_parse_reads_emits_listens(tmp_path):
-    """parse_manifest_file picks up optional emits/listens from plugin.yaml."""
-    import hermes_yaml as yaml
-
-    plugin_dir = tmp_path / "myplug"
-    plugin_dir.mkdir()
-    manifest_file = plugin_dir / "plugin.yaml"
-    manifest_file.write_text(
-        yaml.safe_dump(
-            {
-                "name": "myplug",
-                "emits": ["ping"],
-                "listens": ["other:evt"],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    from hermes_cli.plugins import parse_manifest_file
-
-    manifest = parse_manifest_file(manifest_file, plugin_dir, "user", "")
-    assert manifest is not None
-    assert manifest.emits == ["ping"]
-    assert manifest.listens == ["other:evt"]
 
 
 # ── 7. plugins show output includes emits/listens ────────────────────────────

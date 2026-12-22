@@ -11,6 +11,8 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class Attachment:
+    """A received file saved on this machine."""
+
     path: str
     mime_type: str
     text_inlined: bool | None = None
@@ -18,6 +20,8 @@ class Attachment:
 
 @dataclass(frozen=True, slots=True)
 class Inbound:
+    """A message the transport received."""
+
     chat_id: str
     user_id: str
     text: str
@@ -34,6 +38,8 @@ class Inbound:
 
 @dataclass(frozen=True, slots=True)
 class Media:
+    """A file or URL to send. `source` is a path unless `kind` ends in `_url`."""
+
     kind: Literal["image", "image_url", "voice", "video", "document", "animation_url"]
     source: str
     filename: str | None = None
@@ -41,6 +47,8 @@ class Media:
 
 @dataclass(frozen=True, slots=True)
 class ApprovalCard:
+    """Approval buttons to render. Each action is `(label, choice, style)`."""
+
     session_key: str
     request_id: str | None
     actions: tuple[tuple[str, str, str], ...]
@@ -48,6 +56,8 @@ class ApprovalCard:
 
 @dataclass(frozen=True, slots=True)
 class ClarifyCard:
+    """A clarify question's choices to render as buttons."""
+
     session_key: str
     clarify_id: str
     choices: tuple[str, ...]
@@ -56,6 +66,8 @@ class ClarifyCard:
 
 @dataclass(frozen=True, slots=True)
 class Outbound:
+    """A message for the transport to send."""
+
     chat_id: str
     text: str
     reply_to: str | None = None
@@ -75,23 +87,43 @@ class Receipt:
 
 @dataclass(frozen=True, slots=True)
 class ChatInfo:
+    """A chat's display name and kind."""
+
     name: str
     kind: Literal["dm", "group", "channel"]
 
 
 Dispatch = Callable[[Inbound], Awaitable[None]]
+"""Passes one inbound message to the gateway. Raises `RuntimeError` after its connection closes."""
 
 
 class ReportFailure(Protocol):
-    async def __call__(self, reason: str, *, retryable: bool) -> None: ...
+    """Tells the gateway that the listener stopped."""
+
+    async def __call__(self, reason: str, *, retryable: bool) -> None:
+        """Report why the listener stopped. `retryable` lets the gateway reconnect."""
+        ...
 
 
 @runtime_checkable
 class PlatformAdapter(Protocol):
-    async def connect(self, dispatch: Dispatch, *, report_failure: ReportFailure, is_reconnect: bool) -> bool: ...
-    async def disconnect(self) -> None: ...
-    async def send(self, message: Outbound) -> Receipt: ...
-    async def get_chat_info(self, chat_id: str) -> ChatInfo: ...
+    """The transport a messaging platform plugin implements."""
+
+    async def connect(self, dispatch: Dispatch, *, report_failure: ReportFailure, is_reconnect: bool) -> bool:
+        """Open the connection and start listening. Return whether it succeeded."""
+        ...
+
+    async def disconnect(self) -> None:
+        """Stop listening and close the connection."""
+        ...
+
+    async def send(self, message: Outbound) -> Receipt:
+        """Deliver one message and return its receipt."""
+        ...
+
+    async def get_chat_info(self, chat_id: str) -> ChatInfo:
+        """Look up a chat's name and kind."""
+        ...
 
 
 @runtime_checkable
@@ -102,9 +134,17 @@ class VoiceTransport(PlatformAdapter, Protocol):
     Hermes calls `end_voice` once per stream and never writes to a stream after that.
     """
 
-    async def begin_voice(self, chat_id: str, sample_rate: int, channels: int) -> str | None: ...
-    async def write_voice(self, stream_id: str, chunk: bytes) -> None: ...
-    async def end_voice(self, stream_id: str, *, interrupted: bool, error: str | None) -> None: ...
+    async def begin_voice(self, chat_id: str, sample_rate: int, channels: int) -> str | None:
+        """Open a voice stream and return its ID, or `None` to receive an audio file instead."""
+        ...
+
+    async def write_voice(self, stream_id: str, chunk: bytes) -> None:
+        """Play one chunk of PCM audio."""
+        ...
+
+    async def end_voice(self, stream_id: str, *, interrupted: bool, error: str | None) -> None:
+        """Close the stream. `error` is set when synthesis failed."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +173,8 @@ class RouteRequest:
 
 @dataclass(frozen=True, slots=True)
 class RouteResponse:
+    """A plugin route's reply."""
+
     status: int = 200
     body: str | bytes = ""
     content_type: str = "text/plain"

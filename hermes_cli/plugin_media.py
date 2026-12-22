@@ -14,6 +14,8 @@ from tools.context import is_interrupted, require_host_feature
 
 @dataclass(frozen=True, slots=True)
 class SpeechSettings:
+    """The profile's effective speech choices, without credentials."""
+
     transcription_enabled: bool
     transcription_provider: str
     language: str | None
@@ -25,12 +27,16 @@ class SpeechSettings:
 
 @dataclass(frozen=True, slots=True)
 class Transcript:
+    """Transcribed text and the provider that produced it."""
+
     text: str
     provider: str
 
 
 @dataclass(frozen=True, slots=True)
 class SpeechAudio:
+    """Synthesized audio files. A long reply can produce several."""
+
     paths: tuple[str, ...]
     provider: str
     voice_compatible: bool
@@ -38,6 +44,8 @@ class SpeechAudio:
 
 @dataclass(frozen=True, slots=True)
 class NativeImage:
+    """An inline image for the model, with a text summary as fallback."""
+
     text: str
     data_url: str
     summary: str

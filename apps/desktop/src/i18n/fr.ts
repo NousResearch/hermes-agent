@@ -495,6 +495,7 @@ export const frOverrides = {
       methodNotAllowed:
         'Le backend du desktop a rejeté cette requête (405 Method Not Allowed). Essayez de redémarrer Hermes Desktop.',
       microphonePermission: "L'autorisation du microphone a été refusée.",
+      tooLarge: "Le message d'erreur était trop volumineux pour être affiché.",
       errorPage: (status: null | number) =>
         status === null
           ? 'Le serveur a renvoyé une erreur. Réessayez.'

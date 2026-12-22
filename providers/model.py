@@ -29,7 +29,9 @@ class ApiEndpoint:
 class Completions(Protocol):
     """``client.chat.completions`` of a process client. ``create(stream=True)`` returns an iterator of chunks."""
 
-    def create(self, **kwargs: object) -> object: ...
+    def create(self, **kwargs: object) -> object:
+        """Send one chat completion request."""
+        ...
 
 
 class AsyncCompletions(Completions, Protocol):
@@ -42,7 +44,9 @@ class AsyncCompletions(Completions, Protocol):
     refused, since a live client cannot cross the plugin host.
     """
 
-    async def acreate(self, **kwargs: object) -> object: ...
+    async def acreate(self, **kwargs: object) -> object:
+        """Send one chat completion request without blocking the event loop."""
+        ...
 
 
 class Chat(Protocol):
@@ -51,13 +55,21 @@ class Chat(Protocol):
 
 
 class ProcessClient(Protocol):
-    @property
-    def chat(self) -> Chat: ...
+    """The client an `ExternalProcess` factory returns."""
 
-    def close(self) -> None: ...
+    @property
+    def chat(self) -> Chat:
+        """The object that holds `completions`."""
+        ...
+
+    def close(self) -> None:
+        """Release the client's process and connections."""
+        ...
 
 
 class ClientOptions(TypedDict, total=False):
+    """Keyword arguments Hermes can pass to a client factory."""
+
     api_key: str | None
     base_url: str | None
     default_headers: dict[str, str] | None
@@ -73,7 +85,11 @@ EnvBuilder = Callable[[tuple[str, ...]], dict[str, str]]
 
 
 class ClientFactory(Protocol):
-    def __call__(self, **kwargs: Unpack[ClientOptions]) -> ProcessClient: ...
+    """Builds a `ProcessClient` for an `ExternalProcess`."""
+
+    def __call__(self, **kwargs: Unpack[ClientOptions]) -> ProcessClient:
+        """Build a client. Hermes supplies only the options that apply."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)

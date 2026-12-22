@@ -11,6 +11,8 @@ No minimum Hermes Agent version has been announced.
 
 Part of the [Python plugin SDK reference](./index.md).
 
+Every event except `ModelOutput` also has `present` and `empty_ids`. See [`Event`](./hook-types.md#event).
+
 ## ModelOutput [#model-output]
 
 The assistant reply before Hermes stores it for the turn.
@@ -29,6 +31,8 @@ ModelOutput(
 
 ## AddContext [#add-context]
 
+Append `text` to this turn's user message. The system prompt stays unchanged.
+
 `from hermes_sdk.hooks import AddContext`
 
 ```python
@@ -37,13 +41,13 @@ AddContext(text: str)
 
 ## Admitted [#admitted]
 
+An authorized message about to start an agent turn.
+
 `from hermes_sdk.hooks import Admitted`
 
 ```python
 Admitted(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_key: SessionKey,
     platform: str,
     source_view: Arguments,
@@ -56,6 +60,8 @@ See [`SessionKey`](./hook-types.md#session-key), [`Arguments`](./hook-types.md#a
 
 ## Allow [#allow]
 
+Let the incoming message through to the normal authorization checks.
+
 `from hermes_sdk.hooks import Allow`
 
 ```python
@@ -64,13 +70,13 @@ Allow()
 
 ## ApiFailed [#api-failed]
 
+A failed model attempt with its error and retry state.
+
 `from hermes_sdk.hooks import ApiFailed`
 
 ```python
 ApiFailed(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     task_id: TaskId | None = None,
     turn_id: TurnId | None = None,
@@ -98,13 +104,13 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 
 ## ApiReceived [#api-received]
 
+A model response with timing, usage and cost.
+
 `from hermes_sdk.hooks import ApiReceived`
 
 ```python
 ApiReceived(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     task_id: TaskId | None = None,
     turn_id: TurnId | None = None,
@@ -137,6 +143,8 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 
 ## ApiRequestId [#api-request-id]
 
+Identifies one model request within a turn.
+
 `from hermes_sdk.hooks import ApiRequestId`
 
 ```python
@@ -145,13 +153,13 @@ ApiRequestId = NewType('ApiRequestId', str)
 
 ## ApiSending [#api-sending]
 
+A model request about to be sent. Prefer `request_preview`, which is sanitized, to the raw messages.
+
 `from hermes_sdk.hooks import ApiSending`
 
 ```python
 ApiSending(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     task_id: TaskId | None = None,
     turn_id: TurnId | None = None,
@@ -182,13 +190,13 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 
 ## Approval [#approval]
 
+Fields shared by approval events.
+
 `from hermes_sdk.hooks import Approval`
 
 ```python
 Approval(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_key: SessionKey | None = None,
     surface: str,
     command: str,
@@ -208,13 +216,13 @@ See [`SessionKey`](./hook-types.md#session-key), [`SessionId`](./hook-types.md#s
 
 ## ApprovalReported [#approval-reported]
 
+How an approval ended. `choice` holds the decision or a failure such as `timeout`.
+
 `from hermes_sdk.hooks import ApprovalReported`
 
 ```python
 ApprovalReported(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_key: SessionKey | None = None,
     surface: str,
     command: str,
@@ -237,13 +245,13 @@ See [`SessionKey`](./hook-types.md#session-key), [`SessionId`](./hook-types.md#s
 
 ## ApprovalRequested [#approval-requested]
 
+An approval Hermes is about to request.
+
 `from hermes_sdk.hooks import ApprovalRequested`
 
 ```python
 ApprovalRequested(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_key: SessionKey | None = None,
     surface: str,
     command: str,
@@ -263,6 +271,8 @@ See [`SessionKey`](./hook-types.md#session-key), [`SessionId`](./hook-types.md#s
 
 ## Arguments [#arguments]
 
+A JSON object, such as a tool's arguments.
+
 `from hermes_sdk.hooks import Arguments`
 
 ```python
@@ -280,8 +290,6 @@ A model attempt. Only local model routes expose a base URL, without query or fra
 ```python
 Attempt(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     task_id: TaskId | None = None,
     turn_id: TurnId | None = None,
@@ -300,13 +308,13 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 
 ## Aux [#aux]
 
+Fields shared by auxiliary model events. `aux_task` names the side task.
+
 `from hermes_sdk.hooks import Aux`
 
 ```python
 Aux(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     task_id: TaskId | None = None,
     turn_id: TurnId | None = None,
@@ -330,13 +338,13 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 
 ## AuxFinished [#aux-finished]
 
+An auxiliary model attempt that returned or raised.
+
 `from hermes_sdk.hooks import AuxFinished`
 
 ```python
 AuxFinished(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     task_id: TaskId | None = None,
     turn_id: TurnId | None = None,
@@ -371,13 +379,13 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 
 ## AuxSending [#aux-sending]
 
+An auxiliary model request about to be sent.
+
 `from hermes_sdk.hooks import AuxSending`
 
 ```python
 AuxSending(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     task_id: TaskId | None = None,
     turn_id: TurnId | None = None,
@@ -408,13 +416,13 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 
 ## BackgroundReview [#background-review]
 
+An automatic review about to run, with its own model and the parent's.
+
 `from hermes_sdk.hooks import BackgroundReview`
 
 ```python
 BackgroundReview(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     model: str | None,
     provider: str | None,
     routed: bool,
@@ -430,6 +438,8 @@ See [`SessionId`](./hook-types.md#session-id).
 
 ## BlockTurn [#block-turn]
 
+End the turn before any model request and show `message` as the reply.
+
 `from hermes_sdk.hooks import BlockTurn`
 
 ```python
@@ -438,13 +448,13 @@ BlockTurn(message: str)
 
 ## Call [#call]
 
+Fields shared by tool call events.
+
 `from hermes_sdk.hooks import Call`
 
 ```python
 Call(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     tool_name: str,
     args: Arguments,
     task_id: TaskId | None = None,
@@ -460,13 +470,13 @@ See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id
 
 ## Child [#child]
 
+Fields shared by subagent events.
+
 `from hermes_sdk.hooks import Child`
 
 ```python
 Child(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     parent_session_id: SessionId | None = None,
     parent_turn_id: TurnId | None = None,
     child_session_id: SessionId | None = None,
@@ -478,13 +488,13 @@ See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-i
 
 ## ChildFinished [#child-finished]
 
+A finished child agent's summary, status and tool calls.
+
 `from hermes_sdk.hooks import ChildFinished`
 
 ```python
 ChildFinished(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     parent_session_id: SessionId | None = None,
     parent_turn_id: TurnId | None = None,
     child_session_id: SessionId | None = None,
@@ -500,13 +510,13 @@ See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-i
 
 ## ChildRequested [#child-requested]
 
+A child agent about to run its goal.
+
 `from hermes_sdk.hooks import ChildRequested`
 
 ```python
 ChildRequested(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     parent_session_id: SessionId | None = None,
     parent_turn_id: TurnId | None = None,
     child_session_id: SessionId | None = None,
@@ -535,6 +545,8 @@ class ClarifyQuestion(TypedDict):
 
 ## Classification [#classification]
 
+Claim a failed model call and override how Hermes recovers. `None` keeps the default for a field.
+
 `from hermes_sdk.hooks import Classification`
 
 ```python
@@ -553,13 +565,13 @@ See [`FailoverReason`](./hook-types.md#failover-reason), [`InputJson`](./hook-ty
 
 ## ClassifyFailure [#classify-failure]
 
+The parsed error of a failed model call. The message and body can contain unredacted provider data.
+
 `from hermes_sdk.hooks import ClassifyFailure`
 
 ```python
 ClassifyFailure(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     provider: str,
     model: str,
     status_code: int | None = None,
@@ -589,13 +601,13 @@ CloseReason: TypeAlias = Literal['shutdown', 'new_session', 'expired', 'closed']
 
 ## CommandSeen [#command-seen]
 
+A recognized slash command and its raw arguments.
+
 `from hermes_sdk.hooks import CommandSeen`
 
 ```python
 CommandSeen(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     surface: str,
     command: str,
     alias_used: str,
@@ -609,13 +621,13 @@ See [`SessionKey`](./hook-types.md#session-key).
 
 ## Compacted [#compacted]
 
+A committed compaction with its token counts, where known.
+
 `from hermes_sdk.hooks import Compacted`
 
 ```python
 Compacted(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId,
     old_session_id: SessionId | None = None,
     kind: str | None = None,
@@ -630,6 +642,8 @@ See [`SessionId`](./hook-types.md#session-id).
 
 ## ContinueTurn [#continue-turn]
 
+Keep the turn going with `message` as its next instruction.
+
 `from hermes_sdk.hooks import ContinueTurn`
 
 ```python
@@ -637,6 +651,8 @@ ContinueTurn(message: str)
 ```
 
 ## ConversationId [#conversation-id]
+
+The conversation's first session ID. It survives compaction and is shared with delegated children.
 
 `from hermes_sdk.hooks import ConversationId`
 
@@ -646,26 +662,23 @@ ConversationId = NewType('ConversationId', str)
 
 ## CuratorFinished [#curator-finished]
 
+A finished curator pass.
+
 `from hermes_sdk.hooks import CuratorFinished`
 
 ```python
-CuratorFinished(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    dry_run: bool,
-)
+CuratorFinished(*, dry_run: bool)
 ```
 
 ## DispatchTick [#dispatch-tick]
+
+One dispatcher pass. `outcome` is `ok`, `idle` or `skipped_locked`.
 
 `from hermes_sdk.hooks import DispatchTick`
 
 ```python
 DispatchTick(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     profile_name: str,
     board: str | None = None,
     dry_run: bool,
@@ -678,6 +691,11 @@ See [`Arguments`](./hook-types.md#arguments).
 
 ## Event [#event]
 
+Base of hook events other than `ModelOutput`.
+
+`present` names the fields the host supplied, so an omitted field differs from a null one.
+`empty_ids` names the ID fields that arrived as empty strings and read as `None`.
+
 `from hermes_sdk.hooks import Event`
 
 ```python
@@ -685,6 +703,8 @@ Event(*, present: frozenset[str] = frozenset(), empty_ids: frozenset[str] = froz
 ```
 
 ## FailoverReason [#failover-reason]
+
+Why a model call failed. Hermes uses it to choose retry, compression, rotation or fallback.
 
 `from hermes_sdk.hooks import FailoverReason`
 
@@ -727,6 +747,8 @@ class FailoverReason(StrEnum):
 
 ## GatewayAction [#gateway-action]
 
+Answers accepted by `gateway.before_dispatch`.
+
 `from hermes_sdk.hooks import GatewayAction`
 
 ```python
@@ -736,6 +758,8 @@ GatewayAction: TypeAlias = Skip | RewriteText | Allow
 See [`Skip`](./hook-types.md#skip), [`RewriteText`](./hook-types.md#rewrite-text), [`Allow`](./hook-types.md#allow).
 
 ## Handled [#handled]
+
+Consume the message without an agent turn. `reply` is sent when it is not empty.
 
 `from hermes_sdk.hooks import Handled`
 
@@ -760,6 +784,8 @@ Hook(
 
 ### Hook.snapshot [#hook-snapshot]
 
+Build the typed event from the host's native hook payload.
+
 ```python
 Hook.snapshot(payload: dict[str, object]) -> _E_co
 ```
@@ -774,13 +800,13 @@ Hook.restore(data: dict[str, object]) -> _E_co
 
 ## HumanWaitEnded [#human-wait-ended]
 
+A finished wait and its `outcome`. Never carries what the person typed.
+
 `from hermes_sdk.hooks import HumanWaitEnded`
 
 ```python
 HumanWaitEnded(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     request_id: RequestId,
     kind: str,
     session_id: SessionId | None = None,
@@ -796,13 +822,13 @@ See [`RequestId`](./hook-types.md#request-id), [`SessionId`](./hook-types.md#ses
 
 ## HumanWaitStarted [#human-wait-started]
 
+A wait for a person that is about to begin.
+
 `from hermes_sdk.hooks import HumanWaitStarted`
 
 ```python
 HumanWaitStarted(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     request_id: RequestId,
     kind: str,
     session_id: SessionId | None = None,
@@ -817,13 +843,13 @@ See [`RequestId`](./hook-types.md#request-id), [`SessionId`](./hook-types.md#ses
 
 ## Inbound [#inbound]
 
+A message arriving at the gateway, before admission.
+
 `from hermes_sdk.hooks import Inbound`
 
 ```python
 Inbound(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     ingress_variant: Literal['messaging', 'producer', 'unknown'],
     source_view: Arguments,
     message_id: str | int | None = None,
@@ -838,6 +864,8 @@ See [`Arguments`](./hook-types.md#arguments).
 
 ## InputJson [#input-json]
 
+A JSON value a plugin may return. Also accepts tuples and read-only mappings.
+
 `from hermes_sdk.hooks import InputJson`
 
 ```python
@@ -846,13 +874,13 @@ InputJson: TypeAlias = bool | int | float | str | None | list['InputJson'] | tup
 
 ## InterimMessage [#interim-message]
 
+Assistant text shown before the final reply.
+
 `from hermes_sdk.hooks import InterimMessage`
 
 ```python
 InterimMessage(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     turn_id: TurnId | None = None,
     iteration: int,
@@ -868,13 +896,13 @@ See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-i
 
 ## InterruptedCleanup [#interrupted-cleanup]
 
+A `TurnEnded` from an interrupted exit that supplied no turn ID or exit reason.
+
 `from hermes_sdk.hooks import InterruptedCleanup`
 
 ```python
 InterruptedCleanup(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     task_id: TaskId | None = None,
     turn_id: TurnId | None = None,
@@ -906,13 +934,13 @@ class InvalidResult(TypeError): ...
 
 ## Job [#job]
 
+Fields shared by Kanban task events.
+
 `from hermes_sdk.hooks import Job`
 
 ```python
 Job(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     profile_name: str,
     board: str | None = None,
     task_id: TaskId,
@@ -925,6 +953,8 @@ See [`TaskId`](./hook-types.md#task-id).
 
 ## Json [#json]
 
+A JSON value in plain Python containers.
+
 `from hermes_sdk.hooks import Json`
 
 ```python
@@ -933,13 +963,13 @@ Json: TypeAlias = bool | int | float | str | None | list['Json'] | dict[str, 'Js
 
 ## LoopStopped [#loop-stopped]
 
+A running turn that was interrupted.
+
 `from hermes_sdk.hooks import LoopStopped`
 
 ```python
 LoopStopped(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_key: SessionKey,
     platform: str,
     reason: str,
@@ -951,6 +981,8 @@ See [`SessionKey`](./hook-types.md#session-key).
 
 ## MemberId [#member-id]
 
+Identifies one member of a Group Chat room.
+
 `from hermes_sdk.hooks import MemberId`
 
 ```python
@@ -958,6 +990,8 @@ MemberId = NewType('MemberId', str)
 ```
 
 ## ModifyArgs [#modify-args]
+
+Merge `patch` into the tool's arguments.
 
 `from hermes_sdk.hooks import ModifyArgs`
 
@@ -968,6 +1002,8 @@ ModifyArgs(patch: Mapping[str, InputJson])
 See [`InputJson`](./hook-types.md#input-json).
 
 ## Notice [#notice]
+
+Show `text` to the user when the session closes. It never becomes a model turn.
 
 `from hermes_sdk.hooks import Notice`
 
@@ -992,6 +1028,8 @@ OutputHook(
 
 ### OutputHook.snapshot [#output-hook-snapshot]
 
+Build the typed event from the host's native hook payload.
+
 ```python
 OutputHook.snapshot(payload: dict[str, object]) -> _E_co
 ```
@@ -1006,13 +1044,13 @@ OutputHook.restore(data: dict[str, object]) -> _E_co
 
 ## PlatformEvent [#platform-event]
 
+A platform event other than a message, in a normalized form.
+
 `from hermes_sdk.hooks import PlatformEvent`
 
 ```python
 PlatformEvent(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     platform: str,
     event_type: str,
     payload_view: Arguments,
@@ -1023,6 +1061,8 @@ See [`Arguments`](./hook-types.md#arguments).
 
 ## PluginId [#plugin-id]
 
+Identifies an installed plugin.
+
 `from hermes_sdk.hooks import PluginId`
 
 ```python
@@ -1031,13 +1071,13 @@ PluginId = NewType('PluginId', str)
 
 ## Prompt [#prompt]
 
+Fields shared by session prompt events. `prompt_id` is the ID that answers the prompt.
+
 `from hermes_sdk.hooks import Prompt`
 
 ```python
 Prompt(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId,
     kind: str,
     prompt_id: str | int,
@@ -1049,13 +1089,13 @@ See [`SessionId`](./hook-types.md#session-id).
 
 ## PromptOpened [#prompt-opened]
 
+A prompt shown to a session's viewers, with secrets redacted.
+
 `from hermes_sdk.hooks import PromptOpened`
 
 ```python
 PromptOpened(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId,
     kind: str,
     prompt_id: str | int,
@@ -1068,13 +1108,13 @@ See [`SessionId`](./hook-types.md#session-id), [`Arguments`](./hook-types.md#arg
 
 ## PromptSettled [#prompt-settled]
 
+A prompt that is no longer open, and why.
+
 `from hermes_sdk.hooks import PromptSettled`
 
 ```python
 PromptSettled(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId,
     kind: str,
     prompt_id: str | int,
@@ -1087,6 +1127,8 @@ See [`SessionId`](./hook-types.md#session-id).
 
 ## ReplaceOutput [#replace-output]
 
+Replace the captured terminal output.
+
 `from hermes_sdk.hooks import ReplaceOutput`
 
 ```python
@@ -1094,6 +1136,8 @@ ReplaceOutput(text: str)
 ```
 
 ## ReplaceResult [#replace-result]
+
+Replace the tool result the model receives.
 
 `from hermes_sdk.hooks import ReplaceResult`
 
@@ -1103,6 +1147,8 @@ ReplaceResult(text: str)
 
 ## RequestApproval [#request-approval]
 
+Ask the user to approve the tool call. `rule_key` sets what an "always" answer covers.
+
 `from hermes_sdk.hooks import RequestApproval`
 
 ```python
@@ -1110,6 +1156,8 @@ RequestApproval(message: str | None = None, rule_key: str | None = None)
 ```
 
 ## RequestId [#request-id]
+
+Pairs an approval or input request with its outcome.
 
 `from hermes_sdk.hooks import RequestId`
 
@@ -1119,6 +1167,8 @@ RequestId = NewType('RequestId', str)
 
 ## RewriteText [#rewrite-text]
 
+Replace the incoming message's text and continue.
+
 `from hermes_sdk.hooks import RewriteText`
 
 ```python
@@ -1127,13 +1177,13 @@ RewriteText(text: str)
 
 ## RoomActivity [#room-activity]
 
+One runtime event from a Group Chat member's turn.
+
 `from hermes_sdk.hooks import RoomActivity`
 
 ```python
 RoomActivity(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     room_id: RoomId,
     thread_id: ThreadId,
     member_id: MemberId,
@@ -1150,6 +1200,8 @@ See [`RoomId`](./hook-types.md#room-id), [`ThreadId`](./hook-types.md#thread-id)
 
 ## RoomId [#room-id]
 
+Identifies a Group Chat room.
+
 `from hermes_sdk.hooks import RoomId`
 
 ```python
@@ -1157,6 +1209,8 @@ RoomId = NewType('RoomId', str)
 ```
 
 ## SenderId [#sender-id]
+
+Identifies the user who sent the message, as the platform reports it.
 
 `from hermes_sdk.hooks import SenderId`
 
@@ -1166,13 +1220,13 @@ SenderId = NewType('SenderId', str)
 
 ## SessionClosing [#session-closing]
 
+The conversation being torn down and why.
+
 `from hermes_sdk.hooks import SessionClosing`
 
 ```python
 SessionClosing(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     platform: str = '',
     reason: CloseReason | None = None,
@@ -1183,6 +1237,8 @@ See [`SessionId`](./hook-types.md#session-id), [`CloseReason`](./hook-types.md#c
 
 ## SessionId [#session-id]
 
+Identifies one stored session. Compaction can replace it.
+
 `from hermes_sdk.hooks import SessionId`
 
 ```python
@@ -1190,6 +1246,8 @@ SessionId = NewType('SessionId', str)
 ```
 
 ## SessionKey [#session-key]
+
+Identifies the chat or client a session is routed to.
 
 `from hermes_sdk.hooks import SessionKey`
 
@@ -1199,13 +1257,13 @@ SessionKey = NewType('SessionKey', str)
 
 ## SessionOpened [#session-opened]
 
+A session a client created or resumed.
+
 `from hermes_sdk.hooks import SessionOpened`
 
 ```python
 SessionOpened(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId,
     platform: str,
     reason: Literal['create', 'resume'],
@@ -1216,13 +1274,13 @@ See [`SessionId`](./hook-types.md#session-id).
 
 ## SessionReset [#session-reset]
 
+The old and new session IDs of a reset chat.
+
 `from hermes_sdk.hooks import SessionReset`
 
 ```python
 SessionReset(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     platform: str = '',
     reason: CloseReason | None = None,
@@ -1235,13 +1293,13 @@ See [`SessionId`](./hook-types.md#session-id), [`CloseReason`](./hook-types.md#c
 
 ## SessionStarted [#session-started]
 
+A new session's first turn.
+
 `from hermes_sdk.hooks import SessionStarted`
 
 ```python
 SessionStarted(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     model: str,
     platform: str,
@@ -1252,13 +1310,13 @@ See [`SessionId`](./hook-types.md#session-id).
 
 ## SessionsDeleted [#sessions-deleted]
 
+The deleted or archived session and the IDs removed with it.
+
 `from hermes_sdk.hooks import SessionsDeleted`
 
 ```python
 SessionsDeleted(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId,
     reason: str,
     profile: str | None = None,
@@ -1270,13 +1328,13 @@ See [`SessionId`](./hook-types.md#session-id).
 
 ## SkillChanged [#skill-changed]
 
+A recorded change in one skill's usage.
+
 `from hermes_sdk.hooks import SkillChanged`
 
 ```python
 SkillChanged(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     action: str,
     skill_name: str,
     provenance: Json,
@@ -1291,6 +1349,8 @@ SkillChanged(
 See [`Json`](./hook-types.md#json), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id).
 
 ## Skip [#skip]
+
+Drop the incoming message without a reply or a turn.
 
 `from hermes_sdk.hooks import Skip`
 
@@ -1310,13 +1370,13 @@ SkipSkills()
 
 ## StaleClaim [#stale-claim]
 
+A task reclaimed after its claim expired.
+
 `from hermes_sdk.hooks import StaleClaim`
 
 ```python
 StaleClaim(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     profile_name: str,
     board: str | None = None,
     task_id: TaskId,
@@ -1340,8 +1400,6 @@ Steer text the running turn just took in as a user row, before its next model re
 ```python
 SteerDrained(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     turn_id: TurnId | None = None,
     platform: str | None = None,
@@ -1354,13 +1412,13 @@ See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-i
 
 ## Stream [#stream]
 
+Fields shared by streaming events.
+
 `from hermes_sdk.hooks import Stream`
 
 ```python
 Stream(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     turn_id: TurnId | None = None,
     iteration: int,
@@ -1374,13 +1432,13 @@ See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-i
 
 ## StreamDelta [#stream-delta]
 
+One piece of streamed text or reasoning.
+
 `from hermes_sdk.hooks import StreamDelta`
 
 ```python
 StreamDelta(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     turn_id: TurnId | None = None,
     iteration: int,
@@ -1396,13 +1454,13 @@ See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-i
 
 ## StreamEnded [#stream-ended]
 
+The full text of a streamed response, or the error that ended it.
+
 `from hermes_sdk.hooks import StreamEnded`
 
 ```python
 StreamEnded(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     turn_id: TurnId | None = None,
     iteration: int,
@@ -1419,13 +1477,13 @@ See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-i
 
 ## StreamStarted [#stream-started]
 
+A streamed model response began.
+
 `from hermes_sdk.hooks import StreamStarted`
 
 ```python
 StreamStarted(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     turn_id: TurnId | None = None,
     iteration: int,
@@ -1439,6 +1497,8 @@ See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-i
 
 ## SubagentId [#subagent-id]
 
+Identifies one delegated child agent.
+
 `from hermes_sdk.hooks import SubagentId`
 
 ```python
@@ -1447,13 +1507,13 @@ SubagentId = NewType('SubagentId', str)
 
 ## TaskBlocked [#task-blocked]
 
+A blocked task and the reason.
+
 `from hermes_sdk.hooks import TaskBlocked`
 
 ```python
 TaskBlocked(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     profile_name: str,
     board: str | None = None,
     task_id: TaskId,
@@ -1467,13 +1527,13 @@ See [`TaskId`](./hook-types.md#task-id).
 
 ## TaskClaimed [#task-claimed]
 
+A task claimed by the dispatcher.
+
 `from hermes_sdk.hooks import TaskClaimed`
 
 ```python
 TaskClaimed(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     profile_name: str,
     board: str | None = None,
     task_id: TaskId,
@@ -1486,13 +1546,13 @@ See [`TaskId`](./hook-types.md#task-id).
 
 ## TaskCompleted [#task-completed]
 
+A completed task and its summary.
+
 `from hermes_sdk.hooks import TaskCompleted`
 
 ```python
 TaskCompleted(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     profile_name: str,
     board: str | None = None,
     task_id: TaskId,
@@ -1506,6 +1566,8 @@ See [`TaskId`](./hook-types.md#task-id).
 
 ## TaskId [#task-id]
 
+Identifies a unit of work: a tool's task, a room task or a Kanban task.
+
 `from hermes_sdk.hooks import TaskId`
 
 ```python
@@ -1514,13 +1576,13 @@ TaskId = NewType('TaskId', str)
 
 ## TaskUpdated [#task-updated]
 
+A changed task. `changed_fields` lists names only.
+
 `from hermes_sdk.hooks import TaskUpdated`
 
 ```python
 TaskUpdated(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     profile_name: str,
     board: str | None = None,
     task_id: TaskId,
@@ -1534,13 +1596,13 @@ See [`TaskId`](./hook-types.md#task-id).
 
 ## TerminalOutput [#terminal-output]
 
+Captured command output. `returncode` is `None` while a background process still runs.
+
 `from hermes_sdk.hooks import TerminalOutput`
 
 ```python
 TerminalOutput(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     command: str,
     output: str,
     returncode: int | None = None,
@@ -1554,6 +1616,8 @@ See [`TaskId`](./hook-types.md#task-id), [`ToolCallId`](./hook-types.md#tool-cal
 
 ## ThreadId [#thread-id]
 
+Identifies a thread within a Group Chat room.
+
 `from hermes_sdk.hooks import ThreadId`
 
 ```python
@@ -1561,6 +1625,8 @@ ThreadId = NewType('ThreadId', str)
 ```
 
 ## ToolBlock [#tool-block]
+
+Refuse the tool call. The model receives `message`.
 
 `from hermes_sdk.hooks import ToolBlock`
 
@@ -1570,6 +1636,8 @@ ToolBlock(message: str)
 
 ## ToolCallId [#tool-call-id]
 
+Identifies one tool call from the model.
+
 `from hermes_sdk.hooks import ToolCallId`
 
 ```python
@@ -1577,6 +1645,8 @@ ToolCallId = NewType('ToolCallId', str)
 ```
 
 ## ToolDecision [#tool-decision]
+
+Answers accepted by `tool.before_call`.
 
 `from hermes_sdk.hooks import ToolDecision`
 
@@ -1588,13 +1658,13 @@ See [`ToolBlock`](./hook-types.md#tool-block), [`RequestApproval`](./hook-types.
 
 ## ToolFinished [#tool-finished]
 
+A completed, failed or blocked tool call with its result.
+
 `from hermes_sdk.hooks import ToolFinished`
 
 ```python
 ToolFinished(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     tool_name: str,
     args: Arguments,
     task_id: TaskId | None = None,
@@ -1616,13 +1686,13 @@ See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id
 
 ## ToolProposed [#tool-proposed]
 
+A tool call the model asked for, before it runs.
+
 `from hermes_sdk.hooks import ToolProposed`
 
 ```python
 ToolProposed(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     tool_name: str,
     args: Arguments,
     task_id: TaskId | None = None,
@@ -1639,13 +1709,13 @@ See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id
 
 ## ToolResultReady [#tool-result-ready]
 
+A tool result before it joins the conversation.
+
 `from hermes_sdk.hooks import ToolResultReady`
 
 ```python
 ToolResultReady(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     tool_name: str,
     args: Arguments,
     task_id: TaskId | None = None,
@@ -1666,13 +1736,13 @@ See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id
 
 ## ToolStarted [#tool-started]
 
+A tool call that passed its checks and is about to run.
+
 `from hermes_sdk.hooks import ToolStarted`
 
 ```python
 ToolStarted(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     tool_name: str,
     args: Arguments,
     task_id: TaskId | None = None,
@@ -1689,13 +1759,13 @@ See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id
 
 ## TracedCall [#traced-call]
 
+A tool call with the middleware edits applied to it.
+
 `from hermes_sdk.hooks import TracedCall`
 
 ```python
 TracedCall(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     tool_name: str,
     args: Arguments,
     task_id: TaskId | None = None,
@@ -1712,13 +1782,13 @@ See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id
 
 ## Transcribing [#transcribing]
 
+A speech-to-text request about to run.
+
 `from hermes_sdk.hooks import Transcribing`
 
 ```python
 Transcribing(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     provider: str,
     model: str | None = None,
     language: str | None = None,
@@ -1729,6 +1799,8 @@ Transcribing(
 
 ## TranscriptionOverrides [#transcription-overrides]
 
+Change the model, language or prompt of one transcription. `None` keeps the current value.
+
 `from hermes_sdk.hooks import TranscriptionOverrides`
 
 ```python
@@ -1737,13 +1809,13 @@ TranscriptionOverrides(model: str | None = None, language: str | None = None, pr
 
 ## Turn [#turn]
 
+Fields shared by turn events.
+
 `from hermes_sdk.hooks import Turn`
 
 ```python
 Turn(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     task_id: TaskId | None = None,
     turn_id: TurnId | None = None,
@@ -1756,6 +1828,8 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 
 ## TurnAction [#turn-action]
 
+Answers accepted by `turn.before_start`.
+
 `from hermes_sdk.hooks import TurnAction`
 
 ```python
@@ -1766,13 +1840,13 @@ See [`BlockTurn`](./hook-types.md#block-turn), [`AddContext`](./hook-types.md#ad
 
 ## TurnEnded [#turn-ended]
 
+How a turn ended: completed, failed or interrupted.
+
 `from hermes_sdk.hooks import TurnEnded`
 
 ```python
 TurnEnded(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     task_id: TaskId | None = None,
     turn_id: TurnId | None = None,
@@ -1794,6 +1868,8 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 
 ## TurnId [#turn-id]
 
+Identifies one turn within a session.
+
 `from hermes_sdk.hooks import TurnId`
 
 ```python
@@ -1802,13 +1878,13 @@ TurnId = NewType('TurnId', str)
 
 ## TurnInput [#turn-input]
 
+The user's message and history at the start of a turn.
+
 `from hermes_sdk.hooks import TurnInput`
 
 ```python
 TurnInput(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     task_id: TaskId | None = None,
     turn_id: TurnId | None = None,
@@ -1826,13 +1902,13 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 
 ## TurnReply [#turn-reply]
 
+The user's message and the assistant's final reply.
+
 `from hermes_sdk.hooks import TurnReply`
 
 ```python
 TurnReply(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     task_id: TaskId | None = None,
     turn_id: TurnId | None = None,
@@ -1849,13 +1925,13 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 
 ## VerifyStop [#verify-stop]
 
+A turn that edited files and is about to finish. `attempt` counts earlier continuations.
+
 `from hermes_sdk.hooks import VerifyStop`
 
 ```python
 VerifyStop(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     platform: str | None = None,
     model: str | None = None,
@@ -1870,13 +1946,14 @@ See [`SessionId`](./hook-types.md#session-id).
 
 ## Wait [#wait]
 
+Fields shared by human input events. `kind` is `sudo`, `clarify` or `approval`; ignore kinds you do
+not handle.
+
 `from hermes_sdk.hooks import Wait`
 
 ```python
 Wait(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     request_id: RequestId,
     kind: str,
     session_id: SessionId | None = None,
@@ -1891,13 +1968,13 @@ See [`RequestId`](./hook-types.md#request-id), [`SessionId`](./hook-types.md#ses
 
 ## WorkerExited [#worker-exited]
 
+A worker whose process is gone, and what happens to its task.
+
 `from hermes_sdk.hooks import WorkerExited`
 
 ```python
 WorkerExited(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     profile_name: str,
     board: str | None = None,
     task_id: TaskId,
@@ -1915,13 +1992,13 @@ See [`TaskId`](./hook-types.md#task-id).
 
 ## WorkerSpawned [#worker-spawned]
 
+A worker that started on a task.
+
 `from hermes_sdk.hooks import WorkerSpawned`
 
 ```python
 WorkerSpawned(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     profile_name: str,
     board: str | None = None,
     task_id: TaskId,

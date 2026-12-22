@@ -27,11 +27,14 @@ def _inflated(chunks: Iterable[bytes], coding: str, limit: int) -> Iterator[byte
 
     decoder = zlib.decompressobj(zlib.MAX_WBITS if coding == "deflate" else zlib.MAX_WBITS | 16)
     raw_deflate_possible = coding == "deflate"  # some servers send it without the zlib header
+    prefix = bytearray()  # what the zlib decoder took before its first output, replayed if it is raw deflate
     received = 0
     for data in chunks:
         received += len(data)
         if received > limit + _ENCODING_SLACK:
             raise HttpError(f"Response body exceeds the {limit}-byte limit", "refused")
+        if raw_deflate_possible:
+            prefix += data
         while True:
             if decoder.eof:
                 data = data.lstrip(b"\0") if coding != "deflate" else b""  # gzip allows zero padding after a member
@@ -45,8 +48,12 @@ def _inflated(chunks: Iterable[bytes], coding: str, limit: int) -> Iterator[byte
                     raise httpx.DecodingError(str(exc)) from exc
                 raw_deflate_possible = False
                 decoder = zlib.decompressobj(-zlib.MAX_WBITS)
+                data = bytes(prefix)
+                prefix.clear()
                 continue
-            raw_deflate_possible = False
+            if raw_deflate_possible and (piece or decoder.eof):
+                raw_deflate_possible = False
+                prefix.clear()
             yield piece
             data = decoder.unused_data if decoder.eof else decoder.unconsumed_tail
             if not data and len(piece) < _INFLATE_STEP:

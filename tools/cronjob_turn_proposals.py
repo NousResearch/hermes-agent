@@ -62,6 +62,8 @@ def turn_job_proposals(agent: Any) -> Iterator[TurnProposals]:
     while the turn's approval context is still bound, show their one card (``finish``). A turn that
     raised or ended interrupted or failed shows none."""
     turn = TurnProposals()
+    if getattr(agent, "_job_card_settling", False) is True:
+        agent._job_card_settling = False  # a cached agent's new loop reads steers again
     token = _turn.set(turn)
     try:
         yield turn
@@ -184,6 +186,10 @@ def finish(turn: TurnProposals, session_id: str, interrupted: bool, agent: Any =
         return
     if _defer_past_turn(proposals, session_id):
         return
+    if agent is not None:
+        # The loop is over and its result built: until the turn returns, nothing reads a steer or redirect
+        # (gateway/session_authority.py::steer_agent hands the text back). Set before the buffer is read.
+        agent._job_card_settling = True
     if _unread_steer(agent, turn.result):
         logger.info("cronjob proposals dropped, the user already wrote again: %s", _names(proposals))
         add_session_note(session_id, f"[Schedule] The user sent a new message before the card for the jobs you "

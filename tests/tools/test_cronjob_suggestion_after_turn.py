@@ -259,6 +259,72 @@ async def test_typing_past_a_turn_end_card_returns_the_message_for_readmission(t
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("verb", ["redirect", "steer"])
+async def test_a_second_message_before_the_dismissed_cards_turn_returns_is_handed_back_too(tmp_path, monkeypatch, verb):
+    """The first message closed the card, but the turn is still writing its outcome: its loop is over, so no
+    drain will read a steer and no request is left to redirect. The second message comes back for
+    readmission as well, and the same cached agent takes a correction again in its next turn."""
+    import asyncio
+    from approval import gate
+    from approval.context import reset_current_session_key, set_current_session_key
+    from gateway.session_busy_controls import correct
+    from tests.agent.test_steer import _bare_agent
+    from tests.gateway.test_session_authority_cancel_settlement import ACTOR, REF, _authority
+    from tests.waiting import async_wait_until
+    from tools.cronjob_turn_proposals import turn_job_proposals
+    from tools.registry import registry
+
+    gen = cron_store_env(tmp_path / "cron", monkeypatch)
+    store = next(gen)
+    monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "desktop")
+    db, authority = _authority(tmp_path, monkeypatch)
+    settling, let_return = threading.Event(), threading.Event()
+    agent = _bare_agent()
+    agent.session_id = "s"
+    agent._emit_status_kind = lambda *_a, **_k: (settling.set(), let_return.wait(30))
+    authority.executing["s"] = 1
+    authority.adopt_agent("s", 1, agent)
+    gate.register_gateway_notify("route", lambda data: authority.register_approval("s", 1, "route", data))
+
+    def turn():
+        token = set_current_session_key("route")
+        try:
+            with turn_job_proposals(agent) as proposals:
+                registry.dispatch("cronjob_manage", _TWO[0])
+                proposals.result = {"completed": True, "final_response": "Here is your trip plan."}
+        finally:
+            reset_current_session_key(token)
+
+    def send(text, generation, how=verb):
+        return correct(SimpleNamespace(authority=authority, actor=ACTOR), REF,
+                       {"text": text, "execution_generation": generation}, verb=how)
+    worker = threading.Thread(target=contextvars.copy_context().run, args=(turn,), daemon=True)
+    try:
+        with db:
+            worker.start()
+            await async_wait_until(lambda: authority.sessions["s"].controls.pending, what="the turn-end card")
+            first = await send("and book a taxi", 1)
+            assert await asyncio.to_thread(settling.wait, 10), "the dismissed card did not settle"
+            assert gate.list_gateway_approvals("route") == [] and worker.is_alive()
+            second = await send("for two people", 1)
+            assert [(r["status"], r.get("delivered"), r["text"]) for r in (first, second)] == [
+                ("rejected", False, "and book a taxi"), ("rejected", False, "for two people")]
+            assert agent._pending_steer is None  # not also buffered: readmitting it runs it once
+            let_return.set()
+            await asyncio.to_thread(worker.join, 10)
+            authority.executing["s"] = 2  # the next turn reuses the cached agent
+            authority.adopt_agent("s", 2, agent)
+            assert (await send("window seat", 2, "steer"))["status"] == "queued"
+            assert agent._pending_steer == "window seat" and store.load_jobs() == []
+    finally:
+        let_return.set()
+        gate.unregister_gateway_notify("route")
+        gate.clear_session("route")
+        next(gen, None)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("queued_by, dismissed", [("person", True), ("automation", False)])
 async def test_a_follow_up_queued_before_the_card_opens_dismisses_the_suggestion(
         tmp_path, monkeypatch, queued_by, dismissed):

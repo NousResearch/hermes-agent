@@ -40,6 +40,7 @@ LITERAL = {
     "id after an id that refers to a missing property": (
         "const META = { v: 1 }\nexport default { id: META.nope, id: 'hello' }"),
     "export list before the declaration": "export { p as default }\nconst p = { id: 'hello' }",
+    "export list before the declaration of a var": "export {p as default}; var p={id:'hello'}",
     "id after a constant that is read before its declaration": (
         "var b = { ...a, id: 'hello' }\nvar a = { id: 'x' }\nexport default b"),
     "repeated key, the last one counts": "export default { id: 'first', id: 'hello' }",
@@ -84,6 +85,11 @@ LITERAL = {
         "const p = { id: 'hello' }\nfunction s() { const a = 1\n function p() {}\n fix(p) }\ns()\nexport default p"),
     "constant declared after a choice that starts with an arrow block": (
         "const g = DEV ? () => { }\n  : 0, ID = 'hello'\nexport default { id: ID }"),
+    "parameter with that name after a pattern": (
+        "let ID = 'hello'\nfunction f([a], ID) { ID = 'x' }\nf([1], 2)\nexport default { id: ID }"),
+    "var that is the body of a branch that is taken": (
+        "if (true) var a = { id: 'hello' }\nexport default { id: 'y', ...a }"),
+    "var with a label": "l: var a = { id: 'hello' }\nexport default { id: 'y', ...a }",
 }
 
 UNRESOLVED = {
@@ -104,6 +110,8 @@ UNRESOLVED = {
     "string read before its declaration": ("var s = t\nvar t = 'x'\nexport default { id: s }", Unresolved.COMPUTED),
     "export before the declaration of what it spreads": (
         "export default { id: 'y', ...b }\nvar b = { id: 'x' }", Unresolved.COMPUTED),
+    "string read by the export before its declaration": (
+        "export default {id: ID}; var ID='late'", Unresolved.COMPUTED),
     "constant read before its declaration": (
         "const s = t\nconst t = 'x'\nexport default { id: s }", Unresolved.COMPUTED),
     "constants that read one another in a circle": (
@@ -127,6 +135,10 @@ UNRESOLVED = {
     "re-export under a name that also exists here": (
         "const plugin = { id: 'hello' }\nexport { plugin as default } from './main.js'", Unresolved.COMPUTED),
     "function made from Object.freeze": ("export default Object.freeze.bind({ id: 'a' })", Unresolved.COMPUTED),
+    "freeze of another object": (
+        "const o = { freeze: () => ({ id: 'b' }) }\nexport default o.freeze({ id: 'a' })", Unresolved.COMPUTED),
+    "freeze that is not read from Object": (
+        "const freeze = () => ({ id: 'b' })\nexport default Object && freeze({ id: 'a' })", Unresolved.COMPUTED),
     "class instance": ("export default new Plugin()", Unresolved.COMPUTED),
     "template with expressions": ("const P = 'he'\nexport default { id: `${P}llo` }", Unresolved.TEMPLATE),
     "constant built from a template": (
@@ -451,11 +463,23 @@ def _at_depth(calls, function, *args):
     return _at_depth(calls - 1, function, *args) if calls else function(*args)
 
 
-@pytest.mark.parametrize(("links", "expected"), [
-    (90, ("hello", None)), (150, (None, Unresolved.UNREADABLE)), (200, (None, Unresolved.UNREADABLE))])
-def test_how_deep_values_may_be_nested_does_not_depend_on_the_caller(links, expected):
-    source = "const o0 = { id: 'hello' }\n" + "".join(
-        f"const o{i + 1} = {{ ...o{i} }}\n" for i in range(links)) + f"export default o{links}"
+@pytest.mark.parametrize(("link", "links", "expected"), [
+    ("{ ...LAST }", 90, ("hello", None)),
+    ("{ ...LAST }", 150, (None, Unresolved.UNREADABLE)),
+    ("{ ...LAST }", 200, (None, Unresolved.UNREADABLE)),
+    ("{ id: LAST.id }", 80, (None, Unresolved.UNREADABLE)),
+])
+def test_how_deep_values_may_be_nested_does_not_depend_on_the_caller(link, links, expected):
+    _check_depth_from_two_callers("const o0 = { id: 'hello' }\n" + "".join(
+        f"const o{i + 1} = {link.replace('LAST', f'o{i}')}\n" for i in range(links)) + f"export default o{links}", expected)
+
+
+def test_a_long_chain_of_aliases_is_too_deep_for_every_caller():
+    _check_depth_from_two_callers("const s0 = 'hello'\n" + "".join(
+        f"const s{i + 1} = s{i}\n" for i in range(250)) + "export default { id: s250 }", (None, Unresolved.UNREADABLE))
+
+
+def _check_depth_from_two_callers(source, expected):
     for calls in (0, 400):
         found = _at_depth(calls, read_desktop_id, source)
         assert (found.id, found.unresolved) == expected
@@ -466,9 +490,10 @@ def test_how_deep_values_may_be_nested_does_not_depend_on_the_caller(links, expe
     "export default { id: NAME }", "var NAME = NAME\nexport default { id: NAME }",
     "let NAME = 'a'\nNAME = 'b'\nexport default { id: NAME }", "const NAME = { id: 'a' }\nf(NAME)\nexport default NAME",
     "export default { id: [NAME, NAME, NAME, NAME] }", r"export default { NAME\u0069: 1 }", r"export default { id: NAME\u0069 }",
+    r"export default { id: '\u{NAME}' }",
 ])
 def test_a_reason_quotes_only_the_start_of_a_long_text(source):
-    assert 0 < len(read_desktop_id(source.replace("NAME", "n" * 5_000)).detail) < 300
+    assert 0 < len(read_desktop_id(source.replace("NAME", "a" * 5_000)).detail) < 300
 
 
 FRAGMENTS = ("export", "default", "const", "let", "var", "function", "class", "import", "from", "as", "id", "x",

@@ -72,6 +72,7 @@ import json
 import logging
 import os
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -386,6 +387,23 @@ def keys_note_for_this_home() -> str | None:
     home = get_hermes_home()
     entry = run_elsewhere_for_home(home) if home_runs_elsewhere(home) else None
     return None if entry is None else entry.keys_note()
+
+
+def profiles_run_by_plugin(names: Collection[str], home: str | Path, *, whole_root: bool) -> list[str]:
+    """The marked profiles, sorted, whose marker names a plugin known as one of *names*.
+
+    With *whole_root*, or when *home* is the default profile's, every profile of *home*'s root is
+    asked about; else only the profile whose home *home* is. A marker that cannot be read names no
+    plugin, so it is no plugin's here.
+    """
+    home = Path(os.path.expanduser(home))
+    entries = [run_elsewhere_for_home(home)]
+    for profile, root in _home_readings(home):
+        if whole_root or profile == "default":
+            folder = run_elsewhere_dir(root)
+            entries += [_read_entry(folder, name) for name in _read_folder(folder).names]
+    return sorted({entry.profile for entry in entries
+                   if entry is not None and entry.plugin is not None and entry.plugin.strip() in names})
 
 
 def without_profiles_run_elsewhere(profiles: list[tuple[str, Path]]) -> list[tuple[str, Path]]:

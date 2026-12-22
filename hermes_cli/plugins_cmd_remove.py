@@ -106,13 +106,15 @@ def _remove_plugin_core(target: Path) -> None:
     _discard_tree(staging)
 
 
-def cmd_remove(name: str) -> None:
-    """Remove an installed plugin by name."""
+def cmd_remove(name: str, *, force: bool = False) -> None:
+    """Remove an installed plugin by name; *force* even while it runs a profile elsewhere."""
     console = _pc()._console()
     plugins_dir = _pc()._plugins_dir()
     target = _pc()._require_installed_plugin(name, plugins_dir, console)
     try:
-        result = _remove_user_plugin(plugins_dir, name, target)
+        result = _remove_user_plugin(plugins_dir, name, target, force=force)
+    except _pc().PluginRunsProfile as exc:
+        _pc()._fail(console, _literal("Error:", "red").append(f" {exc}"))
     except (OSError, _pc().PluginOperationError) as exc:
         _pc()._fail(console, _literal("Error:", "red").append(f" Could not remove plugin '{name}': {exc}"))
     console.print()
@@ -123,20 +125,37 @@ def cmd_remove(name: str) -> None:
     console.print()
 
 
-def _remove_user_plugin(plugins_dir: Path, name: str, target: Path) -> dict[str, Any]:
+def _refuse_remove_while_running(name: str, path: Path, entries: list) -> None:
+    """``PluginRunsProfile`` when a marker names *path* (a plugin, a category folder or a link to either) or
+    any plugin in it. Paths are compared resolved: a linked home or plugin has two spellings."""
+    root = path.resolve()
+    _pc()._refuse_while_running_profiles(name, _pc()._marker_folder_names(path), action="remove")
+    for entry in entries:
+        if entry[3] == "entrypoint":  # no folder
+            continue
+        folder = Path(str(entry[4])).resolve()
+        if folder.is_relative_to(root):
+            _pc()._refuse_while_running_profiles(
+                name if folder == root else entry[5], _pc()._marker_names(entry[5], entries), action="remove")
+
+
+def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bool = False) -> dict[str, Any]:
     """Shared ``remove`` tail for the CLI, the dashboard and the ``plugins.manage`` RPC.
 
     *target* is the resolved directory; when ``plugins_dir/name`` itself is a symlink only the link
     goes — the tree it points at may be another installed plugin (a dev alias to a sibling checkout),
     and following it deleted that plugin plus its install metadata while the alias stayed dangling.
-    Config bookkeeping (aliases, toolset) is gathered before the tree disappears.
+    Config bookkeeping (aliases, toolset) is gathered before the tree disappears. Raises
+    ``PluginRunsProfile`` with nothing changed while the plugin runs a profile elsewhere, unless *force*.
     """
     link = plugins_dir / name.strip("/")
+    entries = _pc()._discover_all_plugins(for_maintenance=True)
+    if not force:
+        _refuse_remove_while_running(name, link if link.is_symlink() else target, entries)
     if link.is_symlink():
         link.unlink()
         return {"ok": True, "name": name, **_pc()._forget_plugin_config({link.name})}
-    entries = _pc()._discover_all_plugins(for_maintenance=True)
-    entry = next((e for e in entries if Path(str(e[4])) == target), None)
+    entry = next((e for e in entries if e[3] != "entrypoint" and Path(str(e[4])).resolve() == target.resolve()), None)
     key = entry[5] if entry else target.name
     aliases = _pc()._plugin_aliases(key, entries) | {target.name}
     from hermes_cli.agent_plugins import load_agent_plugin
@@ -164,8 +183,8 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path) -> dict[str,
     return {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases, mcp_servers=owned_mcp_servers)}
 
 
-def dashboard_remove_user_plugin(name: str) -> dict[str, Any]:
-    """Delete a plugin tree under ``~/.hermes/plugins/`` only."""
+def dashboard_remove_user_plugin(name: str, *, force: bool = False) -> dict[str, Any]:
+    """Delete a plugin tree under ``~/.hermes/plugins/`` only; *force* even while it runs a profile elsewhere."""
     plugins_dir = _pc()._plugins_dir()
     entries = _pc()._discover_all_plugins()
     target = _pc()._user_installed_plugin_dir(name)
@@ -180,6 +199,8 @@ def dashboard_remove_user_plugin(name: str) -> dict[str, Any]:
     if target is None:
         return {"ok": False, "error": f"Plugin '{name}' was not found under {plugins_dir}."}
     try:
-        return _remove_user_plugin(plugins_dir, name, target)
+        return _remove_user_plugin(plugins_dir, name, target, force=force)
+    except _pc().PluginRunsProfile as exc:
+        return {"ok": False, "error": str(exc)}
     except (OSError, _pc().PluginOperationError) as exc:
         return {"ok": False, "error": f"Could not remove plugin '{name}': {exc}"}

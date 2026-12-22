@@ -128,6 +128,45 @@ class PluginScanBlocked(PluginOperationError):
         self.scan_result = scan_result
 
 
+class PluginRunsProfile(PluginOperationError):
+    """The plugin runs a profile elsewhere, so it is not disabled or removed; the message is complete."""
+
+
+def _refuse_while_running_profiles(name: str, aliases: set, *, action: str) -> None:
+    """:class:`PluginRunsProfile` when a ``profiles_run_elsewhere`` marker names this plugin: only the
+    plugin's own turn-off clears the marker, and until then no host process runs that profile.
+
+    The enable list and the ``plugins/`` tree are per profile. A disable in a named profile is refused
+    for that profile's marker; in the default profile, whose plugins the host runs, for any profile's.
+    A marker does not say which profile's copy of the plugin wrote it, so a remove, which deletes the
+    copy, is refused for any profile's marker wherever it is asked.
+    """
+    from hermes_cli.profiles_run_elsewhere import profiles_run_by_plugin
+    marked = profiles_run_by_plugin(aliases, get_hermes_home(), whole_root=action == "remove")
+    if marked:
+        which = f"profile{'s' if len(marked) > 1 else ''} {', '.join(map(repr, marked))}"
+        raise PluginRunsProfile(f"Cannot {action} plugin '{name}' while it is running {which} elsewhere. "
+                                f"Turn it off for {which} first, or pass --force.")
+
+
+def _marker_folder_names(path) -> set:
+    """What a marker may call the plugin at *path* because of where it is installed: the folder's name, the
+    link's when it is one, and the catalog entry it was installed as. Reads only."""
+    from hermes_cli.plugins_cmd_catalog import installed_catalog_name
+    folders = (Path(path), Path(path).resolve())
+    return {name for folder in folders for name in (folder.name, installed_catalog_name(folder)) if name}
+
+
+def _marker_names(key: str, entries: list) -> set:
+    """Every name a marker may hold for the plugin *key*. Wider than :func:`_plugin_aliases`, whose names
+    are deleted from config lists, where another plugin's entry could share a folder or catalog name."""
+    names = _plugin_aliases(key, entries)
+    for entry in entries:
+        if entry[5] == key and entry[3] != "entrypoint":  # an entry point has no folder
+            names |= _marker_folder_names(entry[4])
+    return names
+
+
 def _console():
     """A fresh Rich console (rich is imported lazily)."""
     from rich.console import Console
@@ -631,19 +670,28 @@ def _plugin_aliases(key: str, entries: Optional[list] = None) -> set:
     return names
 
 
-def _activate_key(key: str, *, enable: bool, console=None) -> bool:
+def _activate_key(key: str, *, enable: bool, console=None, force: bool = False) -> bool:
     """Transactionally persist canonical *key*, purging aliases from the opposing list.
 
     False when the lists already say so (nothing written). PM owns the selection and dependency
     publication together, so every CLI/dashboard activation surface goes through the same admission
-    transaction instead of writing ``config.yaml`` directly."""
+    transaction instead of writing ``config.yaml`` directly. A disable also drops the plugin's toolset from
+    the saved lists, and raises :class:`PluginRunsProfile` while the plugin runs a profile elsewhere, unless
+    *force*."""
     enabled, disabled = _get_enabled_set(), _get_disabled_set()
-    aliases = _plugin_aliases(key)
+    entries = _discover_all_plugins()
+    aliases = _plugin_aliases(key, entries)
     target, other = (enabled, disabled) if enable else (disabled, enabled)
     # A plugin an update disabled is retried by later updates; disabling it yourself stops that.
     if key in target and not (aliases & other) and not (not enable and _disabled_by_update(key, aliases)):
         return False
+    if not enable and not force:
+        _refuse_while_running_profiles(key, _marker_names(key, entries), action="disable")
+    # Loads the plugin, whose registration may write config: after the refusal, while it still loads.
+    toolset_key = None if enable else _saved_list_toolset_key(key)
     _set_plugin_enabled(key, enable=enable, aliases=aliases, console=console)
+    if not enable:
+        _toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)
     return True
 
 
@@ -772,14 +820,14 @@ def _catalog_installed_dir(name: str) -> Optional[Path]:
     """Install dir whose installer-owned record names catalog entry *name* (``hermes-memory-wiki`` is
     installed as ``plugins/memory-wiki``), else None (also when two dirs claim it). Read through
     :func:`catalog_install_record` (``.install-metadata.json``), never the tree, so a URL-installed
-    repo cannot claim a catalog entry's name."""
-    from hermes_cli.plugins_cmd_catalog import catalog_install_record
+    repo cannot claim a catalog entry's name. A name the record already holds is read without migrating it."""
+    from hermes_cli.plugins_cmd_catalog import catalog_install_record, installed_catalog_name
     try:
         keys = list(_read_install_metadata())
     except PluginOperationError:
         return None
     hits = [target for key in keys if (target := _plugins_dir() / key).is_dir()
-            and (record := catalog_install_record(target)) and record["catalog_name"] == name]
+            and (installed_catalog_name(target) or (catalog_install_record(target) or {}).get("catalog_name")) == name]
     return hits[0] if len(hits) == 1 else None
 
 
@@ -901,17 +949,20 @@ def _enable_consent(console, key: str, allow_tool_override: Optional[bool]) -> N
         _resolve_tool_override_grant(console, key, allow_tool_override)
 
 
-def cmd_disable(name: str) -> None:
-    """Remove a plugin from the enabled allow-list (and add to disabled)."""
+def cmd_disable(name: str, *, force: bool = False) -> None:
+    """Remove a plugin from the enabled allow-list (and add to disabled). *force* disables it even while
+    it runs a profile elsewhere."""
     console = _console()
     key = _resolve_plugin_key(name)
     if key is None:
         _fail(console, _unknown_plugin_message(name))
-    toolset_key = _saved_list_toolset_key(key)  # resolve while the plugin still loads
-    if not _activate_key(key, enable=False, console=console):
+    try:
+        changed = _activate_key(key, enable=False, console=console, force=force)
+    except PluginRunsProfile as exc:
+        _fail(console, _literal("Error:", "red").append(f" {exc}"))
+    if not changed:
         console.print(_literal(f"Plugin '{key}' is already disabled.", "dim"))
         return
-    _toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)
     from hermes_cli.plugins_activation import gateway_reload_hint, reload_running_gateway
     console.print("[yellow]⊘[/yellow] Plugin", _literal(key, "bold"), "disabled.")
     console.print(_literal(gateway_reload_hint(reload_running_gateway(), key), "dim"))
@@ -1204,19 +1255,19 @@ def _toggle_plugin_toolset(name: str, *, enable: bool, toolset_key: Optional[str
         save_config(config)
 
 
-def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool) -> dict[str, Any]:
+def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool, force: bool = False) -> dict[str, Any]:
     """Enable or disable a plugin in ``config.yaml`` (runtime allow/deny lists). *name* may be the
     canonical key, the manifest name or a unique bare leaf; the canonical key is what gets written
     (the loader never matches a bare leaf, and a stale key in ``disabled`` outranks a manifest-name
-    entry in ``enabled`` — so writing the raw identifier reported success while the plugin stayed off)."""
+    entry in ``enabled`` — so writing the raw identifier reported success while the plugin stayed off).
+    *force* disables it even while it runs a profile elsewhere."""
     key = _resolve_plugin_key(name)
     if key is None:
         return {"ok": False, "error": f"Plugin '{name}' is not installed or bundled."}
     from hermes_cli.plugins_admission import AdmissionRefused
 
-    toolset_key = None if enabled else _saved_list_toolset_key(key)
     try:
-        changed = _activate_key(key, enable=enabled)
+        changed = _activate_key(key, enable=enabled, force=force)
     except (AdmissionRefused, PluginOperationError) as exc:
         return {
             "ok": False,
@@ -1234,8 +1285,6 @@ def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool) -> dict[str,
         # while the plugin was off held a placeholder and the toolset was never re-added.
         _toggle_plugin_toolset(key, enable=True)
         return result
-    if changed:
-        _toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)
     # Disable is config-only: there is no un-wire primitive, so a running gateway keeps the plugin's
     # handlers until restart and every UI says so — #71595/#54941.
     return {"ok": True, "name": key, "unchanged": not changed, "restart_required": changed}
@@ -1347,13 +1396,13 @@ _PLUGIN_ACTIONS = {
     "trust-update-url": lambda args: cmd_trust_update_url(args.name),
     "check-updates": lambda args: cmd_check_updates(args),
     "check": lambda args: cmd_check_updates(args),
-    "remove": lambda args: cmd_remove(args.name),
-    "rm": lambda args: cmd_remove(args.name),
-    "uninstall": lambda args: cmd_remove(args.name),
+    "remove": lambda args: cmd_remove(args.name, force=getattr(args, "force", False)),
+    "rm": lambda args: cmd_remove(args.name, force=getattr(args, "force", False)),
+    "uninstall": lambda args: cmd_remove(args.name, force=getattr(args, "force", False)),
     "enable": lambda args: cmd_enable(
         args.name,
         allow_tool_override=_tri_state_flag(args, "allow_tool_override", "no_allow_tool_override")),
-    "disable": lambda args: cmd_disable(args.name),
+    "disable": lambda args: cmd_disable(args.name, force=getattr(args, "force", False)),
     "capabilities": lambda args: cmd_capabilities(getattr(args, "name", None)),
     "idle-tasks": _action_idle_tasks,
     "list": lambda args: cmd_list(args),

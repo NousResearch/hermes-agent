@@ -326,9 +326,11 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
         if entry is not None:
             legacy = deepcopy(payload)
             legacy['native_text_v1'].pop('provenance')
+            legacy_without_reply_anchor = deepcopy(legacy)
+            legacy_without_reply_anchor['native_text_v1']['event'].pop('reply_to_context_explicit', None)
             for row in authority_persistence(authority).admissions.list(session_id=entry.session_id, pending_only=False):
-                if row.request_id == event.message_id and row.payload == legacy:
-                    return legacy
+                if row.request_id == event.message_id and row.payload in (legacy, legacy_without_reply_anchor):
+                    return row.payload
     return payload
 
 

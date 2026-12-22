@@ -202,6 +202,21 @@ async def probe(mode, peer):
     assert retried.admission_id == old_row['admission_id'] and retried.status == 'terminal'
     assert rows(ref.session_id)[0]['payload'] == legacy
 
+    # A pre-upgrade Slack/Telegram anchor row omitted the false-only context field. The
+    # upgraded event must still match that committed retry identity.
+    anchor_event = MessageEvent(text='legacy topic reply', source=source, message_id='legacy-anchor',
+                                reply_to_message_id='topic-7', reply_to_context_explicit=False)
+    anchor_legacy = snapshot_native(runner, replace(anchor_event, reply_to_context_explicit=True))
+    anchor_legacy['native_text_v1'].pop('provenance', None)
+    anchor_legacy['native_text_v1']['event'].pop('reply_to_context_explicit', None)
+    anchor_ref = authority.register(source)
+    anchor_row = admission_row(authority.persistence.admissions.admit(
+        epoch=authority.epoch, principal_id=principal, session_id=anchor_ref.session_id,
+        request_id=anchor_event.message_id, payload=anchor_legacy)[0])
+    authority.persistence.admissions.cancel(epoch=authority.epoch, admission_id=anchor_row['admission_id'])
+    anchor_retry = await authority.admit_native(anchor_event)
+    assert anchor_retry.admission_id == anchor_row['admission_id'] and anchor_retry.status == 'terminal'
+
     # Closed owner context: lists are copied, public source codec never carries trust.
     event = MessageEvent(text='context', source=source, auto_skill=['first', 'second'],
                          channel_prompt='channel policy', channel_context='backfilled history')

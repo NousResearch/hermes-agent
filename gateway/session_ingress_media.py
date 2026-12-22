@@ -297,6 +297,13 @@ def reconcile_native_retry(store, *, principal_id, session_id, request_id, paylo
                                                  'timestamp': retained['native_text_v1']['timestamp']}}
     if row is not None and 'native_text_v1' in retained and 'native_text_v1' in payload:
         payload = _committed_arrival_context(payload, retained)
+        retained_event = retained['native_text_v1'].get('event', {})
+        incoming_event = payload['native_text_v1'].get('event', {})
+        if (incoming_event.get('reply_to_context_explicit') is False
+                and 'reply_to_context_explicit' not in retained_event):
+            incoming_event = {key: value for key, value in incoming_event.items()
+                              if key != 'reply_to_context_explicit'}
+            payload = {**payload, 'native_text_v1': {**payload['native_text_v1'], 'event': incoming_event}}
     recorded = retained.get('native_text_v1', {}).get('ingress_sha256')
     if recorded is not None and recorded == ingress_fingerprint(payload, raw):
         resolved = retained

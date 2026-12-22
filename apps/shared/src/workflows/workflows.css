@@ -62,6 +62,15 @@
   border: 1px solid var(--dt-border);
   border-radius: var(--radius-sm, 0);
 }
+.workflows-channel-field {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.workflows-channel-field legend {
+  padding-inline: 0.25rem;
+  font-size: 0.875rem;
+}
 .workflows-page fieldset label {
   margin-bottom: 0.5rem;
 }

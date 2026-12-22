@@ -128,6 +128,28 @@ before opening a gateway connection. The destination gateway owns the session,
 its tools, and its credential scope. Workflow history keeps the session
 reference and a signal when the chat needs input.
 
+## Sending a message from a workflow
+
+Add a **Channel** step and connect the branch that should send a message.
+For a single report after a list loop, connect the loop's **Done** output.
+Connecting **Item** sends a message for each item.
+
+Choose a messaging channel configured on the workflow owner's profile.
+Email takes one address, an optional subject and a plain-text message.
+SMS (Twilio) takes an international phone number such as `+12025550123`
+and a message. Other adapters use their normal chat, room or recipient ID.
+
+Each field accepts a **Fixed value** or a **From workflow** path. For example,
+set a fixed address and select `inputs.summary.text` for the message from
+a directly connected Summary step with ID `summary`. Use a trusted source for
+dynamic recipients. Anyone who controls that field can direct the message.
+Missing recipients fail the step without falling back to a home channel.
+
+Editor tests check the resolved fields and channel availability without sending.
+Live runs use the existing outbound adapter and treat the body as text, including
+any `MEDIA:` lines. The step returns `platform` and `sent`. If delivery is
+unconfirmed, check the destination before starting another run.
+
 ## Tests
 
 - `tests/hermes_cli/test_workflows.py` covers graph behavior, script execution,

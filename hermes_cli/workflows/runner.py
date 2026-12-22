@@ -8,7 +8,7 @@ import time
 from agent.memory_provider import spawn_context_thread
 from gateway.status import _try_acquire_file_lock
 from hermes_constants import get_hermes_home
-from . import blocks, steps
+from . import blocks, channels, steps
 from .graph import TRIGGERS, json_text, matches, parse
 from .loops import ancestor_outputs, begin_loop, occurrence_id, settle_loops
 from .store import Store
@@ -143,6 +143,8 @@ def _execute(home, state, step, data, cancelled, checkpoint):
         return next(
             (case["id"] for case in config["cases"] if matches(case, data)), "default"
         ), None
+    if kind == "channel":
+        return "out", channels.execute(home, config, data, test="test" in state)
     if kind == "script":
         return "out", steps.script(home, config, data, cancelled)
     if kind == "agent":
@@ -229,7 +231,7 @@ def _run_one(home, store, state, step, data, cancelled):
     completed_execution = False
     try:
         port, output = _execute(home, state, step, data, cancelled, checkpoint)
-        completed_execution = step["kind"] in ("agent", "script", "plugin_action")
+        completed_execution = step["kind"] in ("agent", "script", "plugin_action", "channel")
         json_text(output)
         result = {"status": "done", "port": port, "output": output}
     except (ValueError, OSError, RuntimeError) as exc:

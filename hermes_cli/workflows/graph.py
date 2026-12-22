@@ -17,7 +17,7 @@ PLUGIN_KINDS = frozenset({"plugin_trigger", "plugin_action", "plugin_condition"}
 KINDS = (
     TRIGGERS
     | PLUGIN_KINDS
-    | {"script", "if", "switch", "agent", "approval", "wait", "loop"}
+    | {"script", "if", "switch", "agent", "channel", "approval", "wait", "loop"}
 )
 MAX_LOOP_ITEMS = 100
 MAX_PAYLOAD_BYTES = 1024 * 1024
@@ -221,6 +221,12 @@ def plugin_source(config: dict, workflow: str) -> str:
 
 def _ports(kind: str, config: dict) -> set[str]:
     """Validate config for the step kind and return the output handles its edges can use."""
+    if kind == "channel":
+        from .channels import validate
+
+        _fields(config, {"platform", "recipient", "body", "subject"})
+        validate(config)
+        return {"out"}
     if kind in PLUGIN_KINDS:
         _fields(config, {"block", "version"})
         if (

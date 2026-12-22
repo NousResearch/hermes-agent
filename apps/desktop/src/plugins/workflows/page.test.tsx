@@ -1,18 +1,17 @@
 import { syntaxTree } from '@codemirror/language'
 import { EditorView } from '@codemirror/view'
+import type { Run, Workflow } from '@hermes/shared/workflows/model'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
-
-import type { Run, Workflow } from '@hermes/shared/workflows/model'
 
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import { WorkflowPage } from './page'
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }))
-vi.mock('@/api/client', async importOriginal => ({
-  ...(await importOriginal<typeof import('@/api/client')>()),
+vi.mock(import('@/api/client'), async importOriginal => ({
+  ...(await importOriginal()),
   hermesApi: request
 }))
 
@@ -32,7 +31,9 @@ it('tests an unsaved graph through the selected approval, then saves it', async 
   request.mockImplementation(async ({ path, method, body }) => {
     const route = path.split('?')[0]
     if (route === '/api/workflows') {
-      if (method === 'PUT') saved = body
+      if (method === 'PUT') {
+        saved = body
+      }
       return method === 'PUT' ? saved : saved ? [saved] : []
     }
     if (method === 'POST' && route.endsWith('/test-runs')) {
@@ -64,7 +65,7 @@ it('tests an unsaved graph through the selected approval, then saves it', async 
   })
   const view = render(
     <QueryClientProvider client={query}>
-      <WorkflowPage profile="career" connection="local" />
+      <WorkflowPage connection="local" profile="career" />
     </QueryClientProvider>
   )
   try {
@@ -140,12 +141,14 @@ it('offers captured upstream fields in If and Switch without selecting the run i
   }
   request.mockImplementation(async ({ path }) => {
     const route = path.split('?')[0]
-    if (route === '/api/workflows') return [graph]
+    if (route === '/api/workflows') {
+      return [graph]
+    }
     return route.endsWith(`/${run.id}`) ? run : [run]
   })
   const view = render(
     <QueryClientProvider client={query}>
-      <WorkflowPage profile="career" connection="local" />
+      <WorkflowPage connection="local" profile="career" />
     </QueryClientProvider>
   )
   try {
@@ -189,7 +192,7 @@ it('offers keyboard undo and redo while leaving focused text fields to native ed
   request.mockImplementation(async ({ path }) => (path.split('?')[0] === '/api/workflows' ? [graph] : []))
   const view = render(
     <QueryClientProvider client={query}>
-      <WorkflowPage profile="career" connection="local" />
+      <WorkflowPage connection="local" profile="career" />
     </QueryClientProvider>
   )
   try {
@@ -228,15 +231,19 @@ it('configures triggers from their nodes and starts a test at the requested entr
   request.mockImplementation(async ({ path, method, body }) => {
     const route = path.split('?')[0]
     if (route === '/api/workflows') {
-      if (method === 'PUT') saved = body
+      if (method === 'PUT') {
+        saved = body
+      }
       return method === 'PUT' ? saved : saved ? [saved] : []
     }
-    if (route.includes('/schedule/')) return null
+    if (route.includes('/schedule/')) {
+      return null
+    }
     return route.endsWith('/test-runs') ? { id: 'test-run' } : []
   })
   const view = render(
     <QueryClientProvider client={query}>
-      <WorkflowPage profile="career" connection="local" />
+      <WorkflowPage connection="local" profile="career" />
     </QueryClientProvider>
   )
   try {
@@ -331,12 +338,14 @@ it('distinguishes the archived and cancelled items of a loop in run history', as
   }
   request.mockImplementation(async ({ path }) => {
     const route = path.split('?')[0]
-    if (route === '/api/workflows') return [graph]
+    if (route === '/api/workflows') {
+      return [graph]
+    }
     return route.endsWith(`/runs/${run.id}`) ? run : [run]
   })
   const view = render(
     <QueryClientProvider client={query}>
-      <WorkflowPage profile="career" connection="local" />
+      <WorkflowPage connection="local" profile="career" />
     </QueryClientProvider>
   )
   try {
@@ -365,7 +374,7 @@ it('adds an item loop and suggests array paths from the test payload', async () 
   request.mockResolvedValue([])
   const view = render(
     <QueryClientProvider client={query}>
-      <WorkflowPage profile="career" connection="local" />
+      <WorkflowPage connection="local" profile="career" />
     </QueryClientProvider>
   )
   try {
@@ -395,7 +404,7 @@ it('configures a bounded retry without an array and shows its completion ports',
   request.mockResolvedValue([])
   const view = render(
     <QueryClientProvider client={query}>
-      <WorkflowPage profile="career" connection="local" />
+      <WorkflowPage connection="local" profile="career" />
     </QueryClientProvider>
   )
   try {
@@ -431,7 +440,7 @@ it('formats the unsaved editor buffer and lets the user undo it without saving',
   request.mockResolvedValue([])
   const view = render(
     <QueryClientProvider client={query}>
-      <WorkflowPage profile="career" connection="local" />
+      <WorkflowPage connection="local" profile="career" />
     </QueryClientProvider>
   )
 
@@ -466,8 +475,11 @@ it('formats the unsaved editor buffer and lets the user undo it without saving',
     view.unmount()
     query.clear()
     for (const key of ['getClientRects', 'getBoundingClientRect']) {
-      if (descriptors[key]) Object.defineProperty(Range.prototype, key, descriptors[key])
-      else Reflect.deleteProperty(Range.prototype, key)
+      if (descriptors[key]) {
+        Object.defineProperty(Range.prototype, key, descriptors[key])
+      } else {
+        Reflect.deleteProperty(Range.prototype, key)
+      }
     }
   }
 })
@@ -477,7 +489,7 @@ it('expands the same script editor and restores the inspector on Escape', async 
   request.mockResolvedValue([])
   const view = render(
     <QueryClientProvider client={query}>
-      <WorkflowPage profile="career" connection="local" />
+      <WorkflowPage connection="local" profile="career" />
     </QueryClientProvider>
   )
   try {
@@ -504,7 +516,9 @@ it('expands the same script editor and restores the inspector on Escape', async 
     fireEvent(panel, new Event('cancel', { cancelable: true }))
     expect(panel.show).toHaveBeenCalledOnce()
     expect(screen.getByLabelText('Script source')).toBe(editor)
-    expect(screen.getByRole('button', { name: 'Full-screen script editor' })).toBe(document.activeElement)
+    expect(screen.getByRole('button', { name: 'Full-screen script editor' })).toBe(
+      view.container.ownerDocument.activeElement
+    )
   } finally {
     view.unmount()
     query.clear()
@@ -517,7 +531,7 @@ it('highlights a Markdown prompt and preserves edits across full screen and work
   request.mockImplementation(async ({ method, body }) => (method === 'PUT' ? body : []))
   const view = render(
     <QueryClientProvider client={query}>
-      <WorkflowPage profile="career" connection="local" />
+      <WorkflowPage connection="local" profile="career" />
     </QueryClientProvider>
   )
   try {
@@ -637,6 +651,60 @@ it('adds a trigger by click and a node by drag using only the current plugin cat
       kind: 'plugin_action',
       config: { block: 'mail:flag', version: 1 }
     })
+  } finally {
+    view.unmount()
+    query.clear()
+  }
+})
+
+it('configures fixed and upstream Channel inputs without carrying email destinations into SMS', async () => {
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  let saved: Workflow | undefined
+  request.mockImplementation(async ({ path, method, body }) => {
+    if (path === '/api/workflows/channels?profile=career') {
+      return [
+        { value: 'email', label: 'Email' },
+        { value: 'sms', label: 'SMS (Twilio)' }
+      ]
+    }
+    if (method === 'PUT') {
+      saved = body
+      return saved
+    }
+    return saved && path === '/api/workflows?profile=career' ? [saved] : []
+  })
+  const view = render(
+    <QueryClientProvider client={query}>
+      <WorkflowPage connection="local" profile="career" />
+    </QueryClientProvider>
+  )
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    fireEvent.change(screen.getByLabelText('Workflow name'), { target: { value: 'Send report' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add Channel step' }))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Channel' }).hasAttribute('disabled')).toBe(false))
+    await chooseOption('Channel', 'Email')
+    fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'reader@example.org' } })
+    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'Summary' } })
+    await chooseOption('Message source', 'From workflow')
+    fireEvent.change(screen.getByLabelText('Message path'), { target: { value: 'outputs.trigger.report' } })
+    await chooseOption('Channel', 'SMS (Twilio)')
+    expect(screen.queryByLabelText('Subject')).toBeNull()
+    expect((screen.getByLabelText('Phone number') as HTMLInputElement).value).toBe('')
+    await chooseOption('Phone number source', 'From workflow')
+    fireEvent.change(screen.getByLabelText('Phone number path'), { target: { value: 'inputs.trigger.number' } })
+    fireEvent.click(screen.getByRole('button', { name: /trigger · trigger/i }))
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Connections' }), { button: 0 })
+    await chooseOption('Target step', /Channel · channel-/i)
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(saved?.scenario.steps[1].config).toEqual({
+        platform: 'sms',
+        recipient: { path: 'inputs.trigger.number' },
+        body: { path: 'outputs.trigger.report' }
+      })
+    )
   } finally {
     view.unmount()
     query.clear()

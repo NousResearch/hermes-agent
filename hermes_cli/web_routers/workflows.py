@@ -15,6 +15,7 @@ from hermes_cli.web_server_cron import (
 from hermes_cli.active_sessions import _FileLock
 from hermes_cli.web_server_profiles import _resolve_profile_dir
 from hermes_cli.workflows.blocks import catalog
+from hermes_cli.workflows.channels import channel_catalog
 from hermes_cli.workflows.graph import PLUGIN_KINDS, parse
 from hermes_cli.workflows.runner import dispatch, start
 from hermes_cli.workflows.schedule import launcher_name, prepare
@@ -100,8 +101,14 @@ def _refuse_script_author() -> None:
     """Explain how to open the editor from a session with host execution access."""
     raise HTTPException(
         403,
-        "Editing scripts or plugin blocks requires a local Desktop connection or an authorized browser editor",
+        "Editing scripts, channels or plugin blocks requires a local Desktop connection or an authorized browser editor",
     )
+
+
+@router.get("/channels")
+def workflow_channels(profile: str | None = None):
+    """List configured messaging platforms without exposing addresses or credentials."""
+    return channel_catalog(_store(profile).root.parent)
 
 
 @router.get("/blocks")
@@ -123,7 +130,7 @@ def save(document: dict, request: Request, profile: str | None = None):
         if not _can_author_scripts(request):
             graph = parse(document)
             if any(
-                step["kind"] in PLUGIN_KINDS
+                step["kind"] in PLUGIN_KINDS | {"channel"}
                 or (step["kind"] == "script" and "source" in step.get("config", {}))
                 for step in graph.steps.values()
             ):

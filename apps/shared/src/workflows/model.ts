@@ -7,6 +7,7 @@ export type StepKind =
   | 'if'
   | 'switch'
   | 'agent'
+  | 'channel'
   | 'approval'
   | 'wait'
   | 'loop'
@@ -38,6 +39,8 @@ export interface SwitchCase extends Predicate {
   id: string
 }
 
+export type ChannelInput = string | { path: string }
+
 export type StepConfig = Partial<Predicate & ScriptSource> & {
   block?: string
   version?: number
@@ -47,6 +50,10 @@ export type StepConfig = Partial<Predicate & ScriptSource> & {
   model?: string
   provider?: string
   prompt?: string
+  platform?: string
+  recipient?: ChannelInput
+  subject?: ChannelInput
+  body?: ChannelInput
   message?: string
   seconds?: number
   cases?: SwitchCase[]
@@ -211,6 +218,7 @@ export const KIND_LABEL: Record<StepKind, string> = {
   if: 'If',
   switch: 'Switch',
   agent: 'Agent',
+  channel: 'Channel',
   approval: 'Approval',
   wait: 'Wait',
   loop: 'Loop'
@@ -228,6 +236,7 @@ const CONFIG: Record<StepKind, (profile: string) => StepConfig> = {
   script: () => ({ language: 'python', source: SCRIPT_STARTERS.python }),
   if: () => ({ ...PREDICATE }),
   switch: () => ({ cases: [{ ...PREDICATE, id: 'case-1' }] }),
+  channel: () => ({}),
   agent: profile => ({ profile, prompt: '' }),
   approval: () => ({ message: '' }),
   wait: () => ({ seconds: 60 }),

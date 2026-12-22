@@ -1,7 +1,9 @@
-import { type ReactNode, useEffect, useId, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
 
 import { AgentSettings } from './agent-settings'
+import { ChannelSettings } from './channel-settings'
 import { conditionPaths } from './condition-paths'
+import { DataPath, type PathOptions } from './data-path'
 import { useWorkflowHost } from './host'
 import {
   type Edge,
@@ -33,45 +35,6 @@ interface InspectorProps {
   save: () => void
   busy: boolean
   sourceRevision: number
-}
-
-type PathOptions = { paths: string[]; types: Map<string, string> }
-
-/** Offer example paths while leaving expressions editable as plain text. */
-function DataPath({
-  value,
-  change,
-  options,
-  label = 'Data path'
-}: {
-  value: string
-  change: (next: string) => void
-  options: PathOptions
-  label?: string
-}) {
-  const { Combobox: ComboboxInput } = useWorkflowHost()
-  const field = useId()
-  return (
-    <div className="workflows-path-field">
-      <label htmlFor={field}>{label}</label>
-      <ComboboxInput
-        browseOnFocus
-        id={field}
-        onChange={change}
-        options={options.paths}
-        placeholder="inputs.step-id.field"
-        renderOption={path => (
-          <span className="flex min-w-0 items-center gap-2">
-            <code className="truncate" title={path}>
-              {path}
-            </code>
-            <span className="shrink-0 text-(--ui-text-tertiary)">{options.types.get(path)}</span>
-          </span>
-        )}
-        value={value}
-      />
-    </div>
-  )
 }
 
 /** Keep intermediate typing in the field and pass parsed JSON values to the draft. */
@@ -342,7 +305,7 @@ export function Inspector({
   const conditionalLoop = step.kind === 'loop' && !listLoop && Boolean(config.condition)
   const options = useMemo(() => {
     const types =
-      step.kind === 'if' || step.kind === 'switch' || step.kind === 'loop'
+      step.kind === 'if' || step.kind === 'switch' || step.kind === 'loop' || step.kind === 'channel'
         ? conditionPaths(edges, step.id, testPayload, pins, exampleRun, listLoop, conditionalLoop, schemas)
         : new Map<string, string>()
     return { types, paths: [...types.keys()] }
@@ -372,6 +335,9 @@ export function Inspector({
       <Condition change={predicate => change({ ...config, ...predicate })} options={options} predicate={config} />
     ),
     switch: () => <Cases cases={config.cases ?? []} change={cases => change({ ...config, cases })} options={options} />,
+    channel: () => (
+      <ChannelSettings change={change} config={config} connection={connection} options={options} profile={profile} />
+    ),
     agent: () => (
       <AgentSettings
         busy={busy}

@@ -7,7 +7,7 @@ import { type PluginBlock, PluginBlocks } from './plugin-blocks'
 
 export const STEP_DRAG_TYPE = 'application/x-hermes-workflow-step'
 const TRIGGERS = ['schedule', 'webhook'] as const
-const NODES = ['script', 'if', 'switch', 'agent', 'approval', 'wait', 'loop'] as const
+const NODES = ['script', 'if', 'switch', 'agent', 'channel', 'approval', 'wait', 'loop'] as const
 const STEP_TYPES = [...TRIGGERS, ...NODES] as const satisfies readonly StepKind[]
 export type AddableStep = (typeof STEP_TYPES)[number]
 type Item = AddableStep | PluginBlock
@@ -19,6 +19,7 @@ const STEP_ICON: Record<AddableStep, string> = {
   if: 'git-branch',
   switch: 'type-hierarchy-sub',
   agent: 'hubot',
+  channel: 'send',
   approval: 'pass',
   wait: 'watch',
   loop: 'sync'
@@ -35,7 +36,6 @@ const PLUGIN_ICONS = new Set([
   'git-pull-request',
   'globe',
   'link',
-  'send',
   'tools',
   'zap',
   'play'

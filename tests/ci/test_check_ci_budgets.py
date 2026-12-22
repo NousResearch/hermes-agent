@@ -33,6 +33,7 @@ EXEMPT_CI_JOBS: tuple[str, ...] = (
     "Desktop core E2E (Linux, */*)",
     "Desktop core E2E deflake (Linux)",
     "Desktop install/update E2E (Linux, *)",
+    "Desktop perf (base vs head, same VM)",
 )
 
 

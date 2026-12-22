@@ -273,6 +273,10 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
     # it was meant for ('' = main Hermes's chat), and the run that last handed it to the scheduler.
     for column in ("deliver", "route", "attempt", "attempt_job"):
         add_column_if_missing(conn, "awareness_posts", column, f"{column} TEXT NOT NULL DEFAULT ''")
+    # How many of its sends provably delivered nothing in a row, and the time (epoch seconds) before
+    # which no run hands it over again: the next run retries a first failure, later ones back off.
+    add_column_if_missing(conn, "awareness_posts", "failures", "failures INTEGER NOT NULL DEFAULT 0")
+    add_column_if_missing(conn, "awareness_posts", "retry_at", "retry_at REAL NOT NULL DEFAULT 0")
 
 
 def post_target(post_id: str) -> str:

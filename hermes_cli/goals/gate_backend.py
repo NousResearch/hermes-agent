@@ -25,6 +25,10 @@ _UNSEEN = ("frozen paths are checked on the Hermes host, which cannot see {where
            "gates there work without --freeze")
 
 
+class GateNotRun(Exception):
+    """The gate's command said nothing about the work: it never started, or a stop request ended it."""
+
+
 @dataclass(frozen=True)
 class GateSandbox:
     """The session's non-local environment and the directory its gates start in."""
@@ -41,9 +45,17 @@ class GateSandbox:
         script = f"(\n{_PRIVATE_PYCACHE if private_pycache else ''}{command}\n)"
         try:
             with _call_in_flight(*self.keys):
-                result = self.acquire().execute(script, self.cwd, timeout=timeout, bounded_capture=True)
+                env = self.acquire()
+                result = env.execute(script, self.cwd, timeout=timeout, bounded_capture=True)
+                # 126 is also what the shell wrapper answers when it cannot enter the directory.
+                missing = (result.get("returncode") == 126
+                           and env.execute(":", self.cwd, timeout=30).get("returncode") == 126)
         except Exception as exc:  # health: allow BLE001 -- any backend's transport failure is a failed gate the loop reports
             return False, -1, f"[gate could not run: {type(exc).__name__}: {exc}]"
+        if missing:
+            raise GateNotRun(f"the {self.env_type} terminal backend has no usable directory {self.cwd}")
+        if result.get("hermes_interrupted"):
+            raise GateNotRun("a stop request interrupted the gate")
         code = -1 if result.get("hermes_timed_out") else int(result.get("returncode", -1))
         output = str(result.get("output") or "")
         if code != 0:
@@ -138,6 +150,7 @@ def gate_target(session_id: str, *, frozen: Iterable[str]) -> GateTarget:
     """Resolve where *session_id*'s gates run. A backend that cannot be resolved or started is a
     refusal: the host is never its stand-in, and no agent turn can fix it."""
     from terminal_backends.config import translate_mounted_host_path
+    from tools.context import clear_current_thread_interrupt
     from tools.terminal_tool import (_acquire_env, _plan_execution, _redact_terminal_error_text,
                                      _session_workspace_mount_source, resolve_task_overrides)
 
@@ -146,6 +159,8 @@ def gate_target(session_id: str, *, frozen: Iterable[str]) -> GateTarget:
         plan = _plan_execution("", task_id=session_id, timeout=None, background=True, _host_local=False)
         if plan.env_type == "local":
             return _local_workspace()
+        # Once per check: a stop left on this thread by an earlier turn is not for these gates.
+        clear_current_thread_interrupt()
         env = _acquire_env(plan, session_id)
     except Exception as exc:  # health: allow BLE001 -- any backend's config or connect failure
         reason = _redact_terminal_error_text(f"{type(exc).__name__}: {exc}")

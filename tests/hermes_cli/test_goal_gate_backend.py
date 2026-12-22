@@ -251,6 +251,49 @@ def test_gate_starts_in_the_sessions_own_folder_of_a_wider_mount(docker_session)
     assert [cwd for _, cwd in box.calls] == ["/workspace/project"]
 
 
+def test_a_stop_request_is_not_a_failed_gate(docker_session, monkeypatch):
+    from tools.context import is_interrupted, set_interrupt
+    _, box = docker_session()
+    run = box.execute
+    stop_during = []
+
+    def execute(command, cwd="", **kwargs):
+        if stop_during:
+            set_interrupt(True)
+        if is_interrupted():
+            return {"output": "[Command interrupted]", "returncode": 130, "hermes_interrupted": True}
+        return run(command, cwd, **kwargs)
+    monkeypatch.setattr(box, "execute", execute)
+    try:
+        set_interrupt(True)  # left on this thread by an earlier turn
+        assert _check(_goal("gate-stale-stop", "true"))["verdict"] == "done"
+        stop_during.append(True)
+        mgr = _goal("gate-stop", "true")
+        decision = _check(mgr)
+    finally:
+        set_interrupt(False)
+    assert decision["status"] == "paused" and "stop request" in decision["message"]
+    assert not decision["should_continue"] and mgr.state.gates[0].attempts == 0
+
+
+def test_missing_start_directory_pauses_without_using_a_retry(docker_session, monkeypatch):
+    """The shell wrapper answers 126 for a folder it cannot enter; a gate's own 126 stays a failed gate."""
+    _, box = docker_session(mount=False)
+    box.env_type, box.missing = "ssh", True
+    run = box.execute
+    monkeypatch.setattr(box, "execute", lambda command, cwd="", **kw: (
+        {"output": f"cd: {cwd}: No such file or directory", "returncode": 126} if box.missing else run(command, cwd, **kw)))
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    monkeypatch.setenv("TERMINAL_CWD", "/srv/gone")
+    mgr = _goal("gate-no-dir", "true")
+    decision = _check(mgr)
+    assert decision["status"] == "paused" and "/srv/gone" in decision["message"]
+    assert mgr.state.gates[0].attempts == 0
+    box.missing = False
+    mgr = _goal("gate-own-126", "exit 126")
+    assert _check(mgr)["verdict"] == "gate_failed" and mgr.state.gates[0].attempts == 1
+
+
 @pytest.mark.parametrize("raw, mount, expected", [
     ("/srv/app", None, "/srv/app"),         # an in-container path the user configured
     ("/home/me/app", None, "/root"),        # a host path nothing mounts

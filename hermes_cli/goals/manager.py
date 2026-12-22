@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
 from hermes_cli.goals import rotation
-from hermes_cli.goals.gate_backend import GateSandbox, freeze_workspace, gate_target
+from hermes_cli.goals.gate_backend import GateNotRun, GateSandbox, freeze_workspace, gate_target
 from hermes_cli.goals.progress import PROGRESS_RULES, _truncate, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
 from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
@@ -1518,6 +1518,13 @@ class GoalManager:
             lines.append(f"- {i}. $ {g.command}{lock}{status}")
         return "\n".join(lines)
 
+    def _pause_gates_not_run(self, why: str) -> dict[str, Any]:
+        return self._pause_decision(
+            f"quality gates not run: {why}", "gate_failed", f"gates not run: {why}",
+            f"⏸ Goal paused — quality gates not run: {why}. Fix the workspace or "
+            f"/goal gate remove the gates, then /goal resume.",
+        )
+
     def _check_gates(self) -> Optional[dict[str, Any]]:
         """Run quality gates in order; return a decision dict on failure.
 
@@ -1533,11 +1540,7 @@ class GoalManager:
 
         gate_cwd, refusal, sandbox = gate_target(self.session_id, frozen=[p for g in state.gates for p in g.frozen])
         if refusal:
-            return self._pause_decision(
-                f"quality gates not run: {refusal}", "gate_failed", f"gates not run: {refusal}",
-                f"⏸ Goal paused — quality gates not run: {refusal}. Fix the workspace or "
-                f"/goal gate remove the gates, then /goal resume.",
-            )
+            return self._pause_gates_not_run(refusal)
         for gate in state.gates:
             changed = gate.changed_frozen_paths(gate_cwd)
             if changed:
@@ -1547,7 +1550,10 @@ class GoalManager:
                     "Restore them exactly (for example `git checkout -- <path>`); this gate cannot pass "
                     "while a file it freezes differs. Fix the code under test, not the check.]")
             else:
-                passed, exit_code, tail = run_gate(gate, cwd=gate_cwd, sandbox=sandbox)
+                try:
+                    passed, exit_code, tail = run_gate(gate, cwd=gate_cwd, sandbox=sandbox)
+                except GateNotRun as exc:  # no verdict on the work: no retry used, no agent turn asked for
+                    return self._pause_gates_not_run(str(exc))
                 # Re-check after the run: catches a frozen file left changed by the time the
                 # command exits. A swap restored before exit is not caught (that needs a snapshot).
                 changed = gate.changed_frozen_paths(gate_cwd) if passed else []

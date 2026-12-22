@@ -494,7 +494,7 @@ def test_middleware_fail_closed_owned_by_and_safe_fingerprint(tmp_path: Path, mo
     assert nan_err["error_type"] == "invalid_arguments"
 
     legacy_mut = lambda next_call, args, **kw: next_call({"x": float("nan")})
-    sdk_hook = sdk_delivery.SdkCallback(lambda _e, _s: None, descriptor("pre_tool_call", "observe"))
+    sdk_hook = sdk_delivery.SdkCallback(lambda _e, _s: None, descriptor("pre_tool_call", "decide"))
     mgr._hooks["pre_tool_call"] = [sdk_hook]
     bad_prop = json.loads(middleware.run_checked_tool_execution("t", {"x": 1}, terminal, wrappers=[legacy_mut]))
     assert "changed after authorization" in bad_prop["error"]
@@ -524,7 +524,7 @@ def test_delivery_isolate_args_and_held_transform_non_holder(tmp_path: Path) -> 
         cb(**kw)
     assert payload["args"] == {"a": 1, "mut": True}
 
-    sdk_cb = sdk_delivery.SdkCallback(lambda _e, _s: None, descriptor("pre_tool_call", "observe"))
+    sdk_cb = sdk_delivery.SdkCallback(lambda _e, _s: None, descriptor("pre_tool_call", "decide"))
     payload2 = {"tool_name": "t", "args": {"a": 1}}
     d_mixed = sdk_delivery.Delivery("pre_tool_call", [legacy_cb, sdk_cb], payload2)
     assert d_mixed.isolate_args is True

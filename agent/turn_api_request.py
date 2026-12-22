@@ -250,9 +250,13 @@ def refund_unsent_api_attempt(agent: Any, state: Any) -> None:
 
 
 def handle_refused_api_attempt(agent: Any, state: Any, exc: BaseException) -> dict[str, Any] | None:
-    """Withhold the first blocked user prompt, refund the unsent attempt, and end the turn."""
+    """Withhold the first blocked user prompt, refund the unsent attempt, and end the turn.
+    A policy veto is a completed turn; a crashed plugin wrapper is a failed one."""
     from agent.conversation_loop import _turn_without_loop
-    from hermes_cli.middleware import RequestBlocked
+    from hermes_cli.middleware import RequestBlocked, SdkMiddlewareError
+
+    if isinstance(exc, SdkMiddlewareError):
+        state.failed = True
 
     if isinstance(exc, RequestBlocked) and state.api_call_count <= 1 and state.retry_count == 0:
         from agent.turn_context import _withhold_blocked_prompt

@@ -19,6 +19,11 @@ class SdkCallback:
     hook: "Hook"
     hold_stream: bool = False
 
+    @property
+    def is_policy(self) -> bool:
+        """Whether this subscriber can change or refuse the call; an observer only watches it."""
+        return self.hook.phase != "observe"
+
     def __call__(self, **kwargs: Any) -> Any:
         # Project before the host wire turns live provider and gateway objects into opaque values.
         from hermes_sdk.projection import UnrepresentableValue
@@ -63,8 +68,8 @@ class Delivery:
         self.field = _TRANSFORM_FIELDS.get(name)
         if held and not any(isinstance(cb, SdkCallback) and cb.hold_stream for cb in self.callbacks):
             self.field = None
-        self.isolate_args = name in ("pre_tool_call", "on_tool_start") and any(
-            isinstance(cb, SdkCallback) for cb in self.callbacks
+        self.isolate_args = name == "pre_tool_call" and any(
+            isinstance(cb, SdkCallback) and cb.is_policy for cb in self.callbacks
         )
 
     def calls(self) -> Iterator[tuple[Callable, dict[str, Any]]]:
@@ -133,8 +138,10 @@ class Delivery:
             yield callback, {**payload, "args": isolated}
 
     def _validate(self) -> bool:
+        # A block without a message is not a veto to the caller, so the policies must still run.
         if any(
-            isinstance(r, dict) and r.get("action") == "block" for r in self.results
+            isinstance(r, dict) and r.get("action") == "block" and isinstance(r.get("message"), str) and r["message"]
+            for r in self.results
         ):
             return False
         from tools.arg_validation import check_tool_args

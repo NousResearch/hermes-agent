@@ -68,7 +68,7 @@ import { useSidebarMessagingViewMetric } from '../use-sidebar-messaging'
 import { agentKey, agentOwner, sessionAgentKey, sessionAgentLabeler, type SimplifiedAgent } from '../use-simplified-agents'
 
 import { AGENT_CHAT_CAP, computeAgentChatLimits } from './agent-chat-cap'
-import type { TurnActivity, TurnRank } from './agent-chat-order'
+import type { TurnActivity } from './agent-chat-order'
 import { CreateAccountCard } from './create-account-card'
 import { AgentSessions, isOwnerSessionPinned } from './portal-agent-sessions'
 import { PortalBotAgentDialogs } from './portal-bot-agent-items'
@@ -128,11 +128,11 @@ function pagesByAgent<Page>(
 
 /** The running chats each agent ranks by their turn. */
 function turnsByAgent(turns: TurnActivity | undefined, owner: null | string) {
-  const byAgent = new Map<string, Map<SessionInfo, TurnRank>>()
+  const byAgent = new Map<string, Map<SessionInfo, number>>()
 
-  for (const [row, rank] of turns ?? NO_TURNS) {
+  for (const [row, activity] of turns ?? NO_TURNS) {
     const key = sessionAgentKey(row, owner)
-    byAgent.set(key, (byAgent.get(key) ?? new Map<SessionInfo, TurnRank>()).set(row, rank))
+    byAgent.set(key, (byAgent.get(key) ?? new Map<SessionInfo, number>()).set(row, activity))
   }
 
   return byAgent
@@ -519,7 +519,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const selectedStoredSessionId = useStoreSelector($selectedStoredSessionId, id => (pendingProjectNewChat ? id : null))
   const keepOwners = useMapKeeper<string, string>()
   const keepResolved = useMapKeeper<string, string | null>()
-  const keepTurns = useMapKeeper<SessionInfo, TurnRank>()
+  const keepTurns = useMapKeeper<SessionInfo, number>()
   const keepPages = useObjectKeeper<Record<string, PortalProjectBackendSessions>>()
   const keepLocalPages = useObjectKeeper<Record<string, PortalLocalProjectReads>>()
   const keepIds = useListKeeper<string>()

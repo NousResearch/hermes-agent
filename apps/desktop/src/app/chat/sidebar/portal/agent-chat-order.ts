@@ -2,17 +2,13 @@ import type { SessionInfo } from '@/hermes'
 import type { AgentChatOrder } from '@/store/agent-sidebar-preferences'
 import { sessionPinId } from '@/store/session'
 
-export interface TurnRank {
-  activity: number
-  projectPage: boolean
-}
-
-export type TurnActivity = ReadonlyMap<SessionInfo, TurnRank>
+/** The activity a live chat is ranked by, where it differs from the row's own clock. */
+export type TurnActivity = ReadonlyMap<SessionInfo, number>
 
 const activity = (row: SessionInfo) => (row.last_active ?? row.started_at) * 1000
 
 function orderingActivity(row: SessionInfo, turns?: TurnActivity) {
-  const at = turns?.get(row)?.activity
+  const at = turns?.get(row)
 
   return at === undefined ? activity(row) : at * 1000
 }
@@ -25,25 +21,10 @@ export function byChatActivity(turns?: TurnActivity) {
     (turns ? b.started_at - a.started_at || sessionPinId(a).localeCompare(sessionPinId(b)) : 0)
 }
 
-/** A tool delta can copy a paged chat into recents. Keep it with its page until the turn
- *  finishes, without disturbing the already ordered main window or changing membership. */
-export function orderProjectPage(rows: SessionInfo[], listed: ReadonlyMap<string, SessionInfo>, turns?: TurnActivity) {
-  if (!turns) {
-    return rows
-  }
-
-  const page: SessionInfo[] = []
-  const main: SessionInfo[] = []
-
-  for (const row of rows) {
-    if (listed.get(row.id) !== row || turns.get(row)?.projectPage) {
-      page.push(row)
-    } else {
-      main.push(row)
-    }
-  }
-
-  return page.length ? [...main, ...page.sort(byChatActivity(turns))] : rows
+/** A project's chats, most recent first. They come from the main list and from the project's own
+ *  pages, and neither holds the newer ones: a new chat can reach the project before the main list. */
+export function orderProjectChats(rows: SessionInfo[], turns?: TurnActivity) {
+  return turns ? rows.toSorted(byChatActivity(turns)) : rows
 }
 
 /** An agent's chats in the order the user arranged them. The arrangement holds for the chats it

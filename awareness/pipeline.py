@@ -31,6 +31,7 @@ from typing import Any, Callable, Iterator, Optional, Sequence
 
 from awareness import people, queue
 from awareness.choices import footer, without_footer
+from awareness.consent import watch_change_lock
 from awareness.people_signals import refresh as refresh_people
 from awareness.posts import Home, Post, enqueue_in, home_output, waiting_count
 from awareness.posts import flush as flush_waiting
@@ -611,10 +612,29 @@ def _route(job: Optional[dict], target: Target) -> Target:
 
 
 def _job(runner: str) -> Optional[dict]:
+    jobs = owned_jobs(builtin_script(runner, ""))
+    return jobs[0] if jobs else None
+
+
+def owned_jobs(script: str) -> list[dict]:
+    """Every job running exactly the built-in ``script``, oldest first. Only Hermes creates these (the
+    reserved ``hermes-builtin:`` name), so they are this feature's own jobs, never a user's."""
     from cron.jobs import list_jobs
 
-    script = builtin_script(runner, "")
-    return next((job for job in list_jobs(include_disabled=True) if job.get("script") == script), None)
+    return [job for job in list_jobs(include_disabled=True) if job.get("script") == script]
+
+
+def single_job(script: str) -> Optional[dict]:
+    """The one job running ``script``: the oldest, which every reader already treats as the job (it keeps
+    its pause state and history). Extra copies, left by two opt-ins that raced before job creation was
+    under ``watch_change_lock``, are removed: each would run the same read or send the same paid digest.
+    Call under that lock."""
+    from cron.jobs import remove_job
+
+    first, *extra = owned_jobs(script) or [None]
+    for job in extra:
+        remove_job(job["id"])
+    return first
 
 
 def _deliver_value() -> str:
@@ -645,10 +665,13 @@ def ensure_pipeline_jobs() -> None:
     specs = ((TICK_RUNNER, "Awareness", TICK_SCHEDULE),
              (DIGEST_RUNNER, "Awareness digest", awareness_settings().digest_schedule()),
              (CHECKIN_RUNNER, "Awareness check-in", CHECKIN_SCHEDULE))
-    for runner, name, schedule in specs:
-        if _job(runner) is None:
-            create_job(prompt=None, schedule=schedule, name=name, script=builtin_script(runner, ""),
-                       no_agent=True, deliver=deliver)
+    # Checked and created under the consent lock (every process of the profile): two opt-ins at once
+    # never both find a job missing and each create it.
+    with watch_change_lock():
+        for runner, name, schedule in specs:
+            if single_job(builtin_script(runner, "")) is None:
+                create_job(prompt=None, schedule=schedule, name=name, script=builtin_script(runner, ""),
+                           no_agent=True, deliver=deliver)
 
 
 def ensure_retry_job() -> None:
@@ -656,9 +679,10 @@ def ensure_retry_job() -> None:
     a watch request or an unwatch the Portal has not settled (``run_tick_job``), then removes itself."""
     from cron.jobs import create_job
 
-    if _job(TICK_RUNNER) is None:
-        create_job(prompt=None, schedule=TICK_SCHEDULE, name="Awareness", script=builtin_script(TICK_RUNNER, ""),
-                   no_agent=True, deliver=_deliver_value())
+    with watch_change_lock():
+        if single_job(builtin_script(TICK_RUNNER, "")) is None:
+            create_job(prompt=None, schedule=TICK_SCHEDULE, name="Awareness",
+                       script=builtin_script(TICK_RUNNER, ""), no_agent=True, deliver=_deliver_value())
 
 
 def remove_pipeline_jobs() -> None:
@@ -666,7 +690,7 @@ def remove_pipeline_jobs() -> None:
 
     from awareness.checkin import CHECKIN_RUNNER
 
-    for runner in (TICK_RUNNER, DIGEST_RUNNER, CHECKIN_RUNNER):
-        job = _job(runner)
-        if job is not None:
-            remove_job(job["id"])
+    with watch_change_lock():
+        for runner in (TICK_RUNNER, DIGEST_RUNNER, CHECKIN_RUNNER):
+            for job in owned_jobs(builtin_script(runner, "")):  # every copy, never only the first
+                remove_job(job["id"])

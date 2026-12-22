@@ -91,14 +91,15 @@ def ensure_watcher_job(account: WatchAccount) -> dict[str, Any]:
     """The account's watcher job, created when missing (an existing one keeps its pause state)."""
     from cron.jobs import create_job
 
-    from awareness.pipeline import ensure_pipeline_jobs
+    from awareness.pipeline import ensure_pipeline_jobs, single_job
 
-    ensure_pipeline_jobs()
-    existing = watcher_job(account)
-    if existing is not None:
-        return existing
-    return create_job(prompt=None, schedule=WATCH_SCHEDULE, name=f"Watch {account.label}",
-                      script=builtin_script(WATCH_RUNNER, account.key), no_agent=True, deliver="local")
+    with watch_change_lock():  # checked and created as one step: concurrent opt-ins never make two
+        ensure_pipeline_jobs()
+        existing = single_job(builtin_script(WATCH_RUNNER, account.key))
+        if existing is not None:
+            return existing
+        return create_job(prompt=None, schedule=WATCH_SCHEDULE, name=f"Watch {account.label}",
+                          script=builtin_script(WATCH_RUNNER, account.key), no_agent=True, deliver="local")
 
 
 def start_watching(account: WatchAccount) -> tuple[dict[str, Any], Optional[str]]:
@@ -115,13 +116,17 @@ def start_watching(account: WatchAccount) -> tuple[dict[str, Any], Optional[str]
     for replaced in _replaced_by(account):
         # Exactly that entry: by label it would also match the account being watched (same name).
         stop_watching(replaced, exact=True)  # the user chose the new connection under this name; the gone one stops
-    with watch_change_lock():
-        set_watching(account, True)
-        cancel_withdrawal(account)  # watched again before the Portal confirmed the stop: the new choice wins
     from awareness.comeback import seed_last_seen
 
     seed_last_seen()
-    job = ensure_watcher_job(account)
+    # Consent and its local jobs as one step under the lock every process of the profile takes: two
+    # opt-ins at once (the same account or two) never both find a shared job missing and each create it,
+    # and a stop's cleanup sees the watch and its jobs together or not at all. The Portal request
+    # (``mirror_watch``) stays outside the lock; it saves its own intent under it.
+    with watch_change_lock():
+        set_watching(account, True)
+        cancel_withdrawal(account)  # watched again before the Portal confirmed the stop: the new choice wins
+        job = ensure_watcher_job(account)
     return job, mirror_watch(account, True)
 
 
@@ -158,7 +163,7 @@ def stop_watching(account: WatchAccount, *, report: bool = False, exact: bool = 
     from cron.jobs import remove_job
 
     from awareness.consent import set_watching
-    from awareness.pipeline import ensure_retry_job, remove_pipeline_jobs
+    from awareness.pipeline import ensure_retry_job, owned_jobs, remove_pipeline_jobs
     from awareness.push import CLEANUP_PENDING
     from awareness.queue import end_watch_generation, retire_account
 
@@ -191,8 +196,8 @@ def stop_watching(account: WatchAccount, *, report: bool = False, exact: bool = 
             cleaned = True
             forget_mirror(gone.key)
             retire_account(gone.key)  # its cursor too: watching it again starts from a fresh baseline
-            job = watcher_job(gone)
-            removed = (bool(job) and remove_job(job["id"])) or removed
+            for job in owned_jobs(builtin_script(WATCH_RUNNER, gone.key)):  # every copy, never only the first
+                removed = bool(remove_job(job["id"])) or removed
         if cleaned:
             if not watched_accounts() and not outstanding():
                 remove_pipeline_jobs()  # else the Awareness tick keeps retrying until the Portal settles

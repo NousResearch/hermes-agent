@@ -1357,11 +1357,11 @@ class SessionAuthority:
             # Latches are written under event_stream.lock BEFORE calling the agent so adoption consumes them.
             with live.event_stream.lock:
                 adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
-                if adopted_generation != generation:
-                    # Its execution returned and only the settlement is left: nothing to stop, and the route's
-                    # agent may already be the NEXT turn's (own-agent runs install it before their claim).
-                    returned = (live.event_stream.execution.get('execution_generation') == generation
-                                and self.executing.get(ref.session_id) != generation)
+                # Its execution returned and only the settlement is left (adopted or not): nothing to stop, and
+                # the route's agent may already be the NEXT turn's (own-agent runs install it before their claim).
+                returned = (live.event_stream.execution.get('execution_generation') == generation
+                            and self.executing.get(ref.session_id) != generation)
+                if returned or adopted_generation != generation:
                     agent = None if returned else self.agent(ref)
                     if not returned and not self._runs_own_agent(ref):
                         # Accepted for this exact claim before its turn adopted an agent: whatever agent

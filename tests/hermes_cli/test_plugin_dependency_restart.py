@@ -109,7 +109,7 @@ def test_an_importable_dependency_is_not_reported(home, monkeypatch):
 
 def _gateway_answers(monkeypatch, activations):
     monkeypatch.setattr("gateway.control_socket.reload_gateway_plugins",
-                        lambda target, *, profile_home=None, timeout=30.0:
+                        lambda target, *, profile_home=None, timeout=30.0, **_kw:
                         {"reloaded": True, "plugins": ["depprobe"], "activations": activations})
     monkeypatch.setattr(plugins_activation, "notify_serve_backend", lambda name, home: None)
 
@@ -200,7 +200,7 @@ def test_a_plugin_importing_its_new_dependency_at_load_still_asks_for_a_restart(
         loop.call_soon_threadsafe(loop.stop)
         plugins._reset_plugin_managers_for_tests()
     monkeypatch.setattr("gateway.control_socket.reload_gateway_plugins",
-                        lambda target, *, profile_home=None, timeout=30.0: answer)
+                        lambda target, *, profile_home=None, timeout=30.0, **_kw: answer)
     monkeypatch.setattr(plugins_activation, "notify_serve_backend", lambda name, home: None)
 
     result = plugins_activation.activate_plugin_now("depprobe", in_process=False)

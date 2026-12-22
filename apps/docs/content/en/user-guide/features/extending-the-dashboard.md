@@ -964,7 +964,7 @@ The `sidebar` slot only renders when the active theme has `layoutVariant: cockpi
 
 **Plugin backend routes return 404.**
 1. Confirm the manifest has `"api": "plugin_api.py"` pointing to an existing file inside `dashboard/`.
-2. Confirm the plugin is enabled (`hermes plugins enable <name>`). `hermes plugins update` and `hermes plugins install --force` reload the profile's plugin API routes exactly as a restart would: an update whose API fails to import serves no routes, as after a restart, and the command prints the import error. A file you edit in place is picked up on the next plugin change or restart, **not** on rescan.
+2. Confirm the plugin is enabled (`hermes plugins enable <name>`). `hermes plugins update` and `hermes plugins install --force` reload that plugin's API routes exactly as a restart would, and leave every other plugin's running: an update whose API fails to import serves no routes, as after a restart, and the command prints the import error. A file you edit in place is picked up on that plugin's next update, install or enable, or a restart, **not** on rescan; a secondary profile's own copy, which runs in that profile's plugin host, is imported again on its next request.
 3. Check that `plugin_api.py` exports a module-level `router = APIRouter()`. Other export names are not picked up.
 4. Tail `~/.hermes/logs/errors.log` for `Failed to load plugin <name> API routes` — import errors are logged there.
 

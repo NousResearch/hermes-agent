@@ -1378,10 +1378,11 @@ def _mount_plugin_api_routes():
     _register_plugin_api_fallback(app)
 
 
-def _mount_discovered_plugin_apis(app) -> None:
+def _mount_discovered_plugin_apis(app, only: Optional[set] = None) -> None:
     """The startup sweep: mount every discovered plugin API the launch profile's lists allow, in
     discovery order, ahead of the hot-mount fallback (and so of the SPA catch-all) once those exist.
-    Caller holds ``_plugin_api_mount_lock``; a reload (``web_server_plugin_remount``) runs it again."""
+    Caller holds ``_plugin_api_mount_lock``; a reload (``web_server_plugin_remount``) runs it again
+    for the plugins it reloads (``only``, dashboard names)."""
     from hermes_cli.web_server import _get_dashboard_plugins
     try:
         from hermes_cli.plugins_cmd import _get_enabled_set, _get_disabled_set
@@ -1392,7 +1393,8 @@ def _mount_discovered_plugin_apis(app) -> None:
         disabled_set = set()
     before = len(app.router.routes)
     for plugin in _get_dashboard_plugins():
-        _mount_one_plugin_api(app, plugin, enabled_set, disabled_set)
+        if only is None or plugin.get("name") in only:
+            _mount_one_plugin_api(app, plugin, enabled_set, disabled_set)
     _splice_new_routes(app, before)
 
 

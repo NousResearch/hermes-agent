@@ -4,10 +4,10 @@ A plugin's ``dashboard/plugin_api.py`` is imported once per process: after ``her
 ``install --force`` its routes kept answering from the old code (or not at all, after a rename) until the
 server restarted, because nothing the gateway's ``reload-plugins`` verb ran remounted them.
 
-The verb now drops the requested profile's plugin API routes and modules (and, for
-``plugins.isolation: host`` and secondary profiles, the APIs its plugin host imported) and mounts them
-again through the startup sweep. The property test compares every reload with a cold start on the
-same files.
+The verb now drops the changed plugin's API routes and modules in the requested profile (and, for
+``plugins.isolation: host`` and secondary profiles, the API its plugin host imported) and mounts it
+again through the startup sweep; every other plugin keeps running. The property test compares every
+reload with a cold start on the same files.
 """
 from __future__ import annotations
 
@@ -168,7 +168,7 @@ def _gateway_verb(monkeypatch, runner=None):
     verb = reload_plugins_verb(runner or SimpleNamespace(adapters={}), loop)
     monkeypatch.setattr("gateway.control_socket.reload_gateway_plugins",
                         lambda home, *_a, **kw: contextvars.Context().run(
-                            verb, {"home": str(kw.get("profile_home") or home)}))
+                            verb, {"home": str(kw.get("profile_home") or home), "plugins": kw.get("plugins")}))
     monkeypatch.setattr(plugins_activation, "notify_serve_backend", lambda name, home: None)
 
     def stop():
@@ -289,6 +289,60 @@ def test_a_reload_serves_what_a_cold_start_serves(daemon, monkeypatch, tmp_path,
             sys.modules.pop(name, None)
 
 
+@pytest.mark.platforms("posix")  # the plugin host is a real child process
+@pytest.mark.parametrize("mode", ["in_process", "host launch", "host secondary"])
+def test_a_reload_leaves_every_other_plugin_running(daemon, monkeypatch, mode):
+    """Updating one plugin reloads only its API: another plugin's in-memory state (a counter) lives on."""
+    monkeypatch.setattr(PluginHost, "asgi_request", _REAL_ASGI_REQUEST)
+    secondary = mode == "host secondary"
+    home = daemon.beta if secondary else daemon.launch
+    isolation = "host" if mode == "host launch" else "in_process"
+    if secondary:
+        consent_gate._plugins(daemon.launch)
+    _write_connector(home, "v1")
+    _write_plugin(home, "steady", {"plugin_api.py": _STEADY_API})
+    consent_gate._plugins(home, enabled=["connector", "steady"], isolation=isolation)
+    headers = daemon.beta_ticket if secondary else lambda: daemon.owner
+    runner = SimpleNamespace(adapters={}, _served_profile_homes={"beta": daemon.beta}, _primary_profile_name="default")
+    stop = _gateway_verb(monkeypatch, runner)
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    token = set_hermes_home_override(home if secondary else None)
+    try:
+        assert daemon.client.get("/api/plugins/steady/count", headers=headers()).json() == {"calls": 1}
+        _write_connector(home, "v2", _NEW_ROUTE)
+        result = plugins_activation.activate_plugin_now("connector", in_process=False)
+        assert daemon.client.get(_VERSION, headers=headers()).json()["version"] == "v2"
+        assert result["activation"]["live_now"]["dashboard_apis"] == ["connector"], result
+        assert daemon.client.get("/api/plugins/steady/count", headers=headers()).json() == {"calls": 2}
+    finally:
+        reset_hermes_home_override(token)
+        stop()
+        _shutdown_hosts()
+
+
+@pytest.mark.platforms("posix")  # the host is a real child process
+def test_a_secondary_profiles_edited_copy_is_served_by_its_next_request(daemon, monkeypatch):
+    """A secondary profile's own copy is forwarded to that profile's plugin host and never mounted
+    here: the forwarder sends the copy's revision with each request, so an edit on disk is served by
+    the next request with no reload, and a broken one leaves the loaded version serving."""
+    monkeypatch.setattr(PluginHost, "asgi_request", _REAL_ASGI_REQUEST)
+    _write_connector(daemon.beta, "v1")
+    consent_gate._plugins(daemon.beta, enabled=["connector"])
+    consent_gate._plugins(daemon.launch)
+    version = lambda: daemon.client.get(_VERSION, headers=daemon.beta_ticket())
+    try:
+        assert version().json()["version"] == "v1"
+        _write_connector(daemon.beta, "v2", _NEW_ROUTE)
+        assert version().json()["version"] == "v2"
+        devices = daemon.client.get("/api/plugins/connector/push/devices", headers=daemon.beta_ticket())
+        assert devices.json() == {"devices": []}
+        _write_connector(daemon.beta, "v3", _BROKEN)
+        assert version().json()["version"] == "v2"
+        assert "hermes_dashboard_plugin_connector" not in sys.modules
+    finally:
+        _shutdown_hosts()
+
+
 @pytest.mark.parametrize("case, hint", [
     ("good update", "dashboard API reloaded: connector"),
     ("broken update", "The dashboard API of connector failed to load: RuntimeError: broken update"),
@@ -398,7 +452,7 @@ def _update_through_the_cli(client, home, monkeypatch) -> dict:
 def test_an_updated_plugin_serves_its_new_dashboard_api_without_a_restart(backend, monkeypatch, update):
     client, home = backend
     # A gateway that reloaded its plugins and rebuilt the plugin's platform adapter answers the nudge.
-    monkeypatch.setattr(plugins_activation, "reload_running_gateway", lambda: {
+    monkeypatch.setattr(plugins_activation, "reload_running_gateway", lambda *_a: {
         "reloaded": True, "activations": [], "platforms_restarted": ["push"]})
     old_sibling = sys.modules["hermes_dashboard_plugin_connector_push"]
     assert client.get("/api/plugins/connector/push/devices").status_code == 404
@@ -410,8 +464,8 @@ def test_an_updated_plugin_serves_its_new_dashboard_api_without_a_restart(backen
     assert client.get("/api/plugins/connector/push/devices").json() == {"devices": []}
     assert sys.modules["hermes_dashboard_plugin_connector_push"] is not old_sibling
     assert result["activation"]["live_now"]["dashboard_apis"] == ["connector"], result
-    # As after a restart, every plugin API of the profile was loaded again: the other one starts afresh.
-    assert client.get("/api/plugins/steady/count").json() == {"calls": 1}
+    # Only the updated plugin's API was loaded again: the other one keeps its state.
+    assert client.get("/api/plugins/steady/count").json() == {"calls": 2}
     # One generation of the routes, still ahead of the SPA catch-all.
     paths = [getattr(r, "path", "") for r in web_server.app.router.routes]
     assert paths.count("/api/plugins/connector/push/version") == 1
@@ -423,7 +477,7 @@ def test_an_updated_plugin_serves_its_new_dashboard_api_without_a_restart(backen
 
 def test_no_gateway_answering_still_asks_for_a_restart(backend, monkeypatch):
     client, home = backend
-    monkeypatch.setattr(plugins_activation, "reload_running_gateway", lambda: None)
+    monkeypatch.setattr(plugins_activation, "reload_running_gateway", lambda *_a: None)
     result = _update_through_the_dashboard(client, home, monkeypatch)
     assert client.get("/api/plugins/connector/push/version").json()["version"] == "v2"
     assert result["restart_required"] is True and "platforms_restarted" not in result, result
@@ -431,14 +485,16 @@ def test_no_gateway_answering_still_asks_for_a_restart(backend, monkeypatch):
 
 def test_an_updated_plugin_that_is_now_disabled_is_not_imported_again(backend):
     client, home = backend
+    module = sys.modules["hermes_dashboard_plugin_connector"]
     _write_connector(home, "v2", "\nraise SystemExit('imported a disabled plugin')\n")
     _enable("steady", disabled=("connector",))
 
     response = client.post(ACTIVATE, json={"name": "steady", "home": str(home)})
 
     assert response.json()["ok"] is True
-    assert "hermes_dashboard_plugin_connector" not in sys.modules
-    assert client.get("/api/plugins/connector/push/version").status_code == 404
+    assert "dashboard_api_failed" not in response.json()["activation"]
+    assert sys.modules["hermes_dashboard_plugin_connector"] is module  # another plugin's change
+    assert client.get("/api/plugins/connector/push/version").status_code == 404  # the runtime gate
 
 
 def test_install_force_without_enable_of_an_active_plugin_serves_the_new_api(backend, monkeypatch):

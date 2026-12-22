@@ -800,12 +800,15 @@ def purge_gateway_profile_identity(home: Path, name: str, *,
     return query_gateway_control(home, "purge-profile-identity", params={"name": name}, timeout=timeout)
 
 
-def reload_gateway_plugins(home: Path, *, profile_home: Optional[Path] = None,
+def reload_gateway_plugins(home: Path, *, profile_home: Optional[Path] = None, plugins: Optional[list[str]] = None,
                            timeout: float = 60.0) -> Optional[dict[str, Any]]:
     """Ask the gateway serving ``home`` to force plugin re-discovery for ``profile_home`` (default: ``home``)
     and re-wire its live adapters' plugin handlers now (#87770). Returns ``{"reloaded", "plugins",
     "adapters_rewired", "platforms_restarted", ...}`` or None when no gateway answers / it predates the
     verb — callers then fall back to the restart hint. Tools and prompt sections of the reloaded plugin still apply next
-    session; only handlers go live."""
-    params = {"home": str(profile_home or home)}
+    session; only handlers go live. ``plugins``: the plugins the caller changed, whose dashboard APIs
+    the gateway reloads too (no others)."""
+    params: dict[str, Any] = {"home": str(profile_home or home)}
+    if plugins:
+        params["plugins"] = list(plugins)
     return query_gateway_control(home, "reload-plugins", params=params, timeout=timeout)

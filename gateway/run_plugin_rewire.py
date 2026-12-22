@@ -123,8 +123,9 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
     installed/enabled by another process (CLI, Desktop, ``plugins.manage``) loads now; the loaded event
     then re-wires that profile's adapters. Only the gateway home and served profile homes are accepted.
     A platform plugin whose code changed on disk (an update) has its adapter rebuilt from the reloaded
-    module before the answer goes out (:func:`_settle_platforms`), and the profile's dashboard plugin APIs,
-    which this process serves to Desktop and the Webapp, are reloaded as a restart loads them.
+    module before the answer goes out (:func:`_settle_platforms`), and the dashboard APIs of the plugins
+    ``params["plugins"]`` names (the ones the caller changed), which this process serves to Desktop and
+    the Webapp, are reloaded as a restart loads them; other plugins' APIs keep running untouched.
     Answer: ``{"reloaded", "home", "plugins", "activations", "dashboard_apis", "adapters_rewired",
     "platforms_restarted", "platforms_pending"}``. Runs on the socket executor thread (discovery is blocking); the count is read
     on the loop AFTER the re-wire callback (FIFO), so a truthful "active now" reaches the caller."""
@@ -158,7 +159,7 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
             activations = activation_summaries(manager) + dependency_blocked_summaries(manager)
         _reconcile_plugin_mcp_servers(runner, requested)
         return {"reloaded": True, "home": str(requested), "plugins": names, "activations": activations,
-                **_reload_dashboard_apis(requested if profile_name else None),
+                **_reload_dashboard_apis(params.get("plugins"), requested if profile_name else None),
                 **_settle_platforms(runner, loop, profile_name, before)}
 
     return _handler
@@ -365,19 +366,23 @@ def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
 _DASHBOARD_RELOAD_WAIT_S = 15.0
 
 
-def _reload_dashboard_apis(profile_home: Optional[Path] = None) -> dict:
-    """:func:`hermes_cli.plugins_activation.reload_dashboard_apis` for the requested profile (the launch
-    profile, or ``profile_home``, a served secondary one, in its scope) on its own thread, so slow
-    plugin code cannot outlast the caller's socket timeout. ``{"dashboard_apis": outcomes}``, plus
-    ``"dashboard_apis_pending": True`` when it is still running."""
+def _reload_dashboard_apis(plugins: Any, profile_home: Optional[Path] = None) -> dict:
+    """:func:`hermes_cli.plugins_activation.reload_dashboard_apis` of ``plugins`` for the requested
+    profile (the launch profile, or ``profile_home``, a served secondary one, in its scope) on its own
+    thread, so slow plugin code cannot outlast the caller's socket timeout. ``{"dashboard_apis":
+    outcomes}``, plus ``"dashboard_apis_pending": True`` when it is still running; ``{}`` when the
+    caller named no plugin (its change touches no dashboard API)."""
     from hermes_cli.plugins_activation import reload_dashboard_apis
+    names = [str(n) for n in plugins if n] if isinstance(plugins, list) else []
+    if not names:
+        return {}
 
     def reload() -> None:
         from gateway.run import _profile_runtime_scope
         scope = (_profile_runtime_scope(profile_home, hydrate_secrets=False) if profile_home is not None
                  else contextlib.nullcontext())
         with scope:
-            result.update(reload_dashboard_apis())
+            result.update(reload_dashboard_apis(names))
 
     result: dict = {}
     thread = threading.Thread(target=reload, name="reload-plugins-dashboard-apis", daemon=True)

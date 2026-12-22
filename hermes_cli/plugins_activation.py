@@ -167,7 +167,7 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
     if not in_process:
         backend = notify_serve_backend(name, Path(get_hermes_home()))
         activation = (backend or {}).get("activation")
-    answer = reload_running_gateway()
+    answer = reload_running_gateway([name])
     reloaded = bool(answer and answer.get("reloaded"))
     gateway_activation = find_activation((answer or {}).get("activations"), name) if reloaded else None
     gaps = {"gateway": (gateway_activation or {}).get("missing_dependencies") or [],
@@ -195,19 +195,20 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
     return result
 
 
-def reload_running_gateway() -> Optional[dict[str, Any]]:
+def reload_running_gateway(plugins: Optional[list[str]] = None) -> Optional[dict[str, Any]]:
     """Ask the gateway serving this profile (its own socket, else the multiplexer's for a served
     secondary) to force plugin re-discovery, so an enable loads and a disable unloads in the running
-    gateway now. The ``reload-plugins`` answer, or None when no gateway answered."""
+    gateway now; the dashboard APIs of ``plugins`` (the ones the caller changed) are reloaded too.
+    The ``reload-plugins`` answer, or None when no gateway answered."""
     try:
         from gateway.control_socket import reload_gateway_plugins
         from hermes_constants import get_default_hermes_root, get_hermes_home
         home = Path(get_hermes_home())
-        answer = reload_gateway_plugins(home)
+        answer = reload_gateway_plugins(home, plugins=plugins)
         if answer is None:
             root = Path(get_default_hermes_root())
             if root.resolve() != home.resolve():  # a served secondary: the multiplexer's socket
-                answer = reload_gateway_plugins(root, profile_home=home)
+                answer = reload_gateway_plugins(root, profile_home=home, plugins=plugins)
         return answer
     except Exception:
         logger.debug("gateway reload-plugins nudge failed", exc_info=True)
@@ -270,7 +271,7 @@ def _go_live(name: str) -> tuple[Optional[dict[str, Any]], bool]:
     except Exception:
         logger.debug("in-process plugin reload after change to %r failed", name, exc_info=True)
         return None, True
-    outcomes = reload_dashboard_apis()
+    outcomes = reload_dashboard_apis([name])
     if activation is None:
         return blocked, failed
     servers = connect_plugin_mcp(activation, portable)
@@ -289,16 +290,17 @@ def _go_live(name: str) -> tuple[Optional[dict[str, Any]], bool]:
     return activation, False
 
 
-def reload_dashboard_apis() -> dict[str, dict[str, str]]:
-    """In the process hosting the dashboard app: reload the active profile's ``/api/plugins/<name>/``
-    APIs as a restart would (:func:`hermes_cli.web_server_plugin_remount.reload_plugin_apis`), so an
-    updated plugin serves its new code now. ``{plugin: {"status", "error"}}``; empty anywhere else.
+def reload_dashboard_apis(names: list[str]) -> dict[str, dict[str, str]]:
+    """In the process hosting the dashboard app: reload the ``/api/plugins/<name>/`` APIs of plugins
+    ``names`` in the active profile as a restart would
+    (:func:`hermes_cli.web_server_plugin_remount.reload_plugin_apis`), so an updated plugin serves its
+    new code now; other plugins keep theirs. ``{plugin: {"status", "error"}}``; empty anywhere else.
     Never raises."""
     import sys
     if "hermes_cli.web_server" not in sys.modules:
         return {}
     from hermes_cli.web_server_plugin_remount import reload_plugin_apis
-    return reload_plugin_apis()
+    return reload_plugin_apis(names)
 
 
 def _with_dashboard_api(activation: Optional[dict[str, Any]], name: str, outcomes: Optional[dict[str, Any]], *,

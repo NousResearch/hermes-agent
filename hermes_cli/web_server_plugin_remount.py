@@ -1,4 +1,4 @@
-"""Reload a profile's dashboard plugin APIs exactly as a restart loads them.
+"""Reload a plugin's dashboard API exactly as a restart loads it, leaving every other plugin's alone.
 
 A plugin's ``dashboard/plugin_api.py`` is imported once and its router mounted under
 ``/api/plugins/<name>/``; the module (and the sibling modules it loads itself) then stay in
@@ -6,15 +6,17 @@ A plugin's ``dashboard/plugin_api.py`` is imported once and its router mounted u
 
 After a plugin change (:func:`hermes_cli.plugins_activation.load_and_go_live` in this process, or the
 gateway's ``reload-plugins`` verb when a CLI changed the plugin) :func:`reload_plugin_apis` does for the
-active profile what a cold start does: the launch profile's plugin routes are dropped with every module
-loaded from those plugins' own code, discovery runs again, and the startup sweep
+plugins that change named, in the active profile, what a cold start does: their routes are dropped with
+every module loaded from their own code, discovery runs again, and the startup sweep
 (``web_server_dashboard._mount_discovered_plugin_apis``) mounts them through the same trust gates. A
 plugin whose new code does not import then fails as it would at startup (its routes answer 404, or its
-plugin host's error) and the outcome says so. Requests already running finish on the old routes.
+plugin host's error) and the outcome says so. Requests already running finish on the old routes. Every
+other plugin keeps its routes, its modules and their state.
 
 ``plugins.isolation: host`` and a secondary profile's plugins run in that profile's plugin host: it is
-told to forget every API it imported (:meth:`hermes_cli.plugin_host.PluginHost.asgi_reset`), so the next
-import is fresh, as in a host that just started.
+told to forget those plugins' APIs (:meth:`hermes_cli.plugin_host.PluginHost.asgi_reset`), so their next
+import is fresh, as in a host that just started. A secondary profile's forwarder also sends its copy's
+code revision with each request, so its host imports an API edited on disk on the next request.
 """
 
 from __future__ import annotations
@@ -91,25 +93,37 @@ def _plugin_route_name(route: Any) -> str:
 _HOSTED_LOAD_TIMEOUT_SECS = 30.0
 
 
-def _host_load(plugin: dict) -> Optional[str]:
-    """Have the active profile's plugin host import ``plugin``'s dashboard API now: None when it did,
-    else the error. Call after the trust gates passed: it runs the code."""
+def _host_load(plugin: dict, revision: str = "") -> Optional[str]:
+    """Have the active profile's plugin host import ``plugin``'s dashboard API now (labelled with the
+    ``revision`` its requests will carry): None when it did, else the error. Call after the trust gates
+    passed: it runs the code."""
     from hermes_cli.plugin_isolation import requested_plugin_host
     try:
         requested_plugin_host().asgi_load(plugin["name"], str(plugin["_dir"]), str(plugin["_api_file"]),
-                                          timeout=_HOSTED_LOAD_TIMEOUT_SECS)
+                                          revision=revision, timeout=_HOSTED_LOAD_TIMEOUT_SECS)
     except Exception as exc:  # health: allow BLE001 -- the host runs third-party code; reported, not raised
         _log.warning("Plugin %s: its plugin host could not load the dashboard API", plugin["name"], exc_info=True)
         return str(exc) or type(exc).__name__
     return None
 
 
-def _reset_host() -> None:
-    """The active profile's plugin host forgets every dashboard API it imported, when it is running."""
+def _reset_host(names: set) -> None:
+    """The active profile's plugin host forgets the dashboard APIs of ``names``, when it is running."""
     from hermes_cli.plugins import get_plugin_manager
     host = getattr(get_plugin_manager(), "_plugin_host_instance", None)
     if host is not None and host.alive:
-        host.asgi_reset()
+        host.asgi_reset(sorted(names))
+
+
+def _touched(requested: set, *listings: list) -> set:
+    """Dashboard names of the plugins ``requested`` names (any name the plugin loader accepts for one,
+    so its directory, its ``plugin.yaml`` name or its dashboard name), in either listing, plus
+    ``requested`` itself: a plugin whose dashboard name changed has routes under both."""
+    found = set(requested)
+    for plugin in (p for listing in listings for p in listing):
+        if requested & {plugin.get("name", ""), *(plugin.get("_spellings") or ())}:
+            found.add(plugin.get("name", ""))
+    return found - {""}
 
 
 def _outcomes(before: set, served: set, errors: dict) -> dict[str, dict[str, str]]:
@@ -119,29 +133,31 @@ def _outcomes(before: set, served: set, errors: dict) -> dict[str, dict[str, str
     return out
 
 
-def _reload_launch_profile() -> dict[str, dict[str, str]]:
+def _reload_launch_profile(requested: set) -> dict[str, dict[str, str]]:
     from hermes_cli import web_server_dashboard as dashboard
     from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
     from hermes_cli.web_server import _get_dashboard_plugins, app
     with dashboard._launch_profile_scope():
-        old_dirs = {p.get("name", ""): Path(p["_dir"]).parent for p in _get_dashboard_plugins()}
-        discovered = {p.get("name", ""): p for p in _get_dashboard_plugins(force_rescan=True)}
+        old = _get_dashboard_plugins()
+        new = _get_dashboard_plugins(force_rescan=True)
+        names = _touched(requested, old, new)
+        discovered = {p.get("name", ""): p for p in new if p.get("name") in names}
         hosted = isolation_mode() == ISOLATION_HOST
         if hosted:
-            _reset_host()
+            _reset_host(names)
         with dashboard._plugin_api_mount_lock:
             routes = app.router.routes
-            before = {n for n in map(_plugin_route_name, routes) if n}
+            before = {n for n in map(_plugin_route_name, routes) if n in names}
             # One slice assignment: a request iterating the list on the loop thread never skips a route.
-            routes[:] = [r for r in routes if not _plugin_route_name(r)]
+            routes[:] = [r for r in routes if _plugin_route_name(r) not in names]
             app.openapi_schema = None
-            # Every plugin's code, mounted or not: a failed import leaves the siblings it loaded behind.
-            forget_plugin_code({*before, *old_dirs, *discovered},
-                               {*old_dirs.values(), *(Path(p["_dir"]).parent for p in discovered.values())})
-            dashboard._plugin_api_load_errors.clear()
-            dashboard._mount_discovered_plugin_apis(app)
-            served = {n for n in map(_plugin_route_name, app.router.routes) if n}
-            errors = dict(dashboard._plugin_api_load_errors)
+            # Mounted or not: a failed import leaves the siblings it loaded behind.
+            forget_plugin_code(names, {Path(p["_dir"]).parent for p in (*old, *new) if p.get("name") in names})
+            for name in names:
+                dashboard._plugin_api_load_errors.pop(name, None)
+            dashboard._mount_discovered_plugin_apis(app, only=names)
+            served = {n for n in map(_plugin_route_name, app.router.routes) if n in names}
+            errors = {n: e for n, e in dashboard._plugin_api_load_errors.items() if n in names}
         for name in served if hosted else ():
             plugin = discovered.get(name)
             if plugin is not None and plugin.get("source") == "user" and (error := _host_load(plugin)):
@@ -149,39 +165,48 @@ def _reload_launch_profile() -> dict[str, dict[str, str]]:
     return _outcomes(before, served, errors)
 
 
-def _reload_profile(home: Path) -> dict[str, dict[str, str]]:
-    """A secondary profile's plugins (the active scope): its plugin host forgets every API it imported
-    and its plugin list is scanned again, so its next request imports as a cold host would."""
+def _reload_profile(home: Path, requested: set) -> dict[str, dict[str, str]]:
+    """A secondary profile's plugins (the active scope): its plugin host forgets the requested plugins'
+    APIs and its plugin list is scanned again, so their next request imports as a cold host would."""
+    from hermes_cli.plugins_revision import source_digest
     from hermes_cli.web_server_dashboard import _plugin_api_mount_skip_reason, _plugin_enable_sets_here
     from hermes_cli.web_server_plugin_profiles import _runs_in_process, profile_dashboard_plugins
 
     def hosted(plugins: list) -> dict:
-        return {p["name"]: p for p in plugins if p.get("_api_file") and not _runs_in_process(p)
-                and not _plugin_api_mount_skip_reason(p, enabled, disabled)}
+        return {p["name"]: p for p in plugins if p.get("name") in names and p.get("_api_file")
+                and not _runs_in_process(p) and not _plugin_api_mount_skip_reason(p, enabled, disabled)}
 
     enabled, disabled = _plugin_enable_sets_here()
-    before = set(hosted(profile_dashboard_plugins(home)))
-    _reset_host()
-    served = hosted(profile_dashboard_plugins(home, force_rescan=True))
-    errors = {name: error for name, plugin in served.items() if (error := _host_load(plugin))}
+    old = profile_dashboard_plugins(home)
+    new = profile_dashboard_plugins(home, force_rescan=True)
+    names = _touched(requested, old, new)
+    before = set(hosted(old))
+    _reset_host(names)
+    served = hosted(new)
+    # Labelled with the revision its forwarder sends (``forward_secondary_plugin_request``): the first
+    # request then uses this import instead of importing the same code again.
+    errors = {name: error for name, plugin in served.items()
+              if (error := _host_load(plugin, source_digest(plugin["_dir"])))}
     return _outcomes(before, set(served), errors)
 
 
-def reload_plugin_apis() -> dict[str, dict[str, str]]:
-    """Reload the active profile's dashboard plugin APIs as a restart would (module docstring).
+def reload_plugin_apis(names: Iterable[str]) -> dict[str, dict[str, str]]:
+    """Reload the dashboard APIs of plugins ``names`` in the active profile as a restart would (module
+    docstring); every other plugin's API is left as it is.
 
-    ``{plugin: {"status": "reloaded" | "failed" | "removed", "error": str}}`` for every plugin that served
+    ``{plugin: {"status": "reloaded" | "failed" | "removed", "error": str}}`` for each of them that served
     an API before or serves one now: ``failed`` did not load (``error`` says why) and does not serve, as
     after a restart; ``removed`` served one and no longer does (its API is gone, or it was disabled).
-    Empty in a process that does not host the dashboard app. Never raises. Blocking: rescans the plugin
-    directories and imports plugin code."""
-    if "hermes_cli.web_server" not in sys.modules:
+    Empty in a process that does not host the dashboard app, or for no names. Never raises. Blocking:
+    rescans the plugin directories and imports plugin code."""
+    requested = {str(n) for n in names if n}
+    if "hermes_cli.web_server" not in sys.modules or not requested:
         return {}
     from hermes_cli.web_server_plugin_profiles import secondary_profile_home
     with _reload_lock:
         home = secondary_profile_home()
         try:
-            return _reload_launch_profile() if home is None else _reload_profile(home)
+            return _reload_launch_profile(requested) if home is None else _reload_profile(home, requested)
         except Exception:  # health: allow BLE001 -- best-effort after an update; the update itself succeeded
             _log.warning("Dashboard plugin API reload failed", exc_info=True)
             return {}

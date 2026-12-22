@@ -176,15 +176,28 @@ class RemotePluginContext:
 
 @dataclass
 class _ApiCache:
-    """One dashboard API file's app, imported on first use and kept until ``asgi_reset``."""
+    """One dashboard API file's app, imported on first use and kept until ``asgi_reset`` forgets it.
+    ``revision`` is the code revision it was imported at; ``previous`` the app (and revision) it
+    replaced when a request carried another one, for a request sent before that change."""
     lock: threading.Lock = field(default_factory=threading.Lock)
     app: Any = None
     params: dict = field(default_factory=dict)
+    revision: str = ""
+    previous: Optional[tuple[str, Any]] = None
+
+
+def _api_modules(params: dict) -> list[str]:
+    from hermes_cli.web_server_plugin_remount import plugin_code_modules
+    return plugin_code_modules([str(params["plugin"])], [Path(str(params["dashboard_dir"])).parent])
 
 
 def _forget_api_modules(params: dict) -> None:
-    from hermes_cli.web_server_plugin_remount import forget_plugin_code
-    forget_plugin_code([str(params["plugin"])], [Path(str(params["dashboard_dir"])).parent])
+    for name in _api_modules(params):
+        sys.modules.pop(name, None)
+
+
+def _take_api_modules(params: dict) -> dict:
+    return {name: sys.modules.pop(name) for name in _api_modules(params) if name in sys.modules}
 
 
 class HostRuntime:
@@ -447,11 +460,15 @@ class HostRuntime:
 
     def _asgi_app(self, params: dict[str, Any]) -> Any:
         """The app of the API file ``params`` name, imported on its first request (once, whatever
-        races it). An import that fails is not kept: the next request tries again, as at startup."""
+        races it). An import that fails is not kept: the next request tries again, as at startup.
+        A request carrying another ``revision`` than the app's imports the API again
+        (:meth:`_update_asgi_app`)."""
         key = str(Path(str(params["dashboard_dir"])) / str(params["api_file"]))
+        revision = str(params.get("revision") or "")
         cache = self.asgi_apps.get(key) or self.asgi_apps.setdefault(key, _ApiCache())
-        if cache.app is not None:
-            return cache.app
+        app = cache.app
+        if app is not None and (not revision or revision == cache.revision):
+            return app
         with cache.lock:
             if cache.app is None:
                 try:
@@ -459,8 +476,30 @@ class HostRuntime:
                 except BaseException:
                     _forget_api_modules(params)  # whatever the failed import left behind
                     raise
-                cache.params = params
+                cache.params, cache.revision = params, revision
+                return cache.app
+            if not revision or revision == cache.revision:
+                return cache.app
+            if cache.previous is not None and cache.previous[0] == revision:
+                return cache.previous[1]
+            return self._update_asgi_app(cache, params, revision)
+
+    def _update_asgi_app(self, cache: _ApiCache, params: dict[str, Any], revision: str) -> Any:
+        """The API's code changed on disk (a secondary profile's forwarder sends it as it is now):
+        import it afresh; when that fails the loaded app keeps serving, with its modules. Caller holds
+        ``cache.lock``."""
+        held = _take_api_modules(params)
+        try:
+            app = self._import_asgi_app(params)
+        except Exception:  # health: allow BLE001 -- third-party plugin code; the loaded version keeps serving
+            _forget_api_modules(params)
+            sys.modules.update(held)
+            logger.warning("Updated dashboard api %s failed to load; keeping previous app",
+                           params.get("plugin"), exc_info=True)
             return cache.app
+        cache.previous = (cache.revision, cache.app)
+        cache.app, cache.params, cache.revision = app, params, revision
+        return app
 
     def _import_asgi_app(self, params: dict[str, Any]) -> Any:
         """Import the API file afresh and wrap its router."""
@@ -486,11 +525,13 @@ class HostRuntime:
         return encode(True)
 
     def op_asgi_reset(self, params: dict[str, Any]) -> Any:
-        """Forget every dashboard API imported here and its modules: the next request imports afresh.
-        Requests already running keep the app they hold."""
-        caches, self.asgi_apps = list(self.asgi_apps.values()), {}
-        for cache in caches:
-            if cache.params:
+        """Forget the dashboard APIs of ``params["plugins"]`` imported here and their modules: their
+        next request imports afresh. Other plugins' APIs are kept; requests already running keep the
+        app they hold."""
+        names = {str(n) for n in params.get("plugins") or ()}
+        for key, cache in list(self.asgi_apps.items()):
+            if cache.params.get("plugin") in names:
+                self.asgi_apps.pop(key, None)
                 _forget_api_modules(cache.params)
         return encode(True)
 

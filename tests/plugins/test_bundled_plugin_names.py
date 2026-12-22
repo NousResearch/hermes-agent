@@ -15,6 +15,7 @@ import pytest
 
 import hermes_yaml as yaml
 from hermes_cli import plugins_cmd
+from hermes_cli.config import load_config, save_config
 from hermes_cli.plugin_identity import bundled_plugins_dir
 from hermes_cli.plugins import PluginManager
 from hermes_cli.plugins_context import PluginContext
@@ -163,6 +164,40 @@ def test_the_old_name_still_means_only_the_users_own_plugin_of_that_name(observe
     assert now == observe("before", own, **config)
     assert now["loaded"][own][0] == (which == "enabled")
     assert now["loaded"]["image_gen/fal"][0] and now["loaded"]["video_gen/fal"][0] and _cron_provider() == "chronos"
+
+
+@pytest.fixture
+def saved_lists(monkeypatch):
+    """The two lists as a command left them, without the dependency build that follows a real one."""
+    def admit(enabled, disabled, **_kwargs):
+        config = load_config()
+        config.setdefault("plugins", {}).update(enabled=sorted(enabled), disabled=sorted(disabled))
+        save_config(config)
+
+    monkeypatch.setattr("hermes_cli.plugins_admission.admit_plugin_set_change", admit)
+    return lambda: (plugins_cmd._get_enabled_set(), plugins_cmd._get_disabled_set())
+
+
+def test_a_nested_plugin_of_the_user_shares_a_new_name_with_the_bundled_one(observe, saved_lists, capsys):
+    loaded = observe("now", "team/fal-image", plugins={"disabled": ["fal-image"]})["loaded"]
+    assert not loaded["team/fal-image"][0] and not loaded["image_gen/fal"][0] and loaded["video_gen/fal"][0]
+    for command in (plugins_cmd.cmd_enable, plugins_cmd.cmd_disable):
+        with pytest.raises(SystemExit):
+            command("fal-image")
+        printed = "".join(capsys.readouterr().out.split())
+        assert "Ambiguouspluginname'fal-image'" in printed and "team/fal-image(" in printed and "image_gen/fal(" in printed
+    assert saved_lists() == (set(), {"fal-image"})
+
+
+@pytest.mark.parametrize("command,which,left", [
+    ("cmd_disable", "enabled", (set(), {"image_gen/fal"})), ("cmd_enable", "disabled", ({"image_gen/fal"}, set()))])
+def test_a_command_on_the_bundled_plugin_drops_the_entry_of_the_users_plugin_with_its_new_name(
+        observe, saved_lists, command, which, left):
+    loaded = observe("now", "fal-image", plugins={which: ["fal-image"]})["loaded"]
+    assert loaded["fal-image"][0] == (which == "enabled")  # the entry is the key of the user's plugin ...
+    assert loaded["image_gen/fal"][0]  # ... and means that one alone
+    getattr(plugins_cmd, command)("image_gen/fal")
+    assert saved_lists() == left
 
 
 def test_the_bundled_cron_provider_is_not_shown_as_the_catalog_plugin_chronos(monkeypatch):

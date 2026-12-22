@@ -1219,8 +1219,9 @@ class CLIModalMixin:
     def _approval_callback(self, command: str, description: str,
                            *, allow_permanent: bool = True,
                            allow_session: bool = True,
-                           smart_denied: bool = False, why: str | None = None) -> str:
-        """Dangerous-command approval through the prompt_toolkit UI (agent thread).
+                           smart_denied: bool = False, title: str | None = None, why: str | None = None) -> str:
+        """Dangerous-command approval through the prompt_toolkit UI (agent thread); ``title`` replaces
+        the dangerous-command header for other approvals (a full-scope tool-call prompt).
 
         ``why`` (which policy asked, what saved choices already cover) is shown under the
         description, the panel's truncatable tail, so it never pushes the command or choices off.
@@ -1237,6 +1238,7 @@ class CLIModalMixin:
             self._approval_state = {
                 "command": command,
                 "description": f"{description}\n{why}" if why else description,
+                "title": title or "",
                 "choices": self._approval_choices(
                     command,
                     allow_permanent=allow_permanent,

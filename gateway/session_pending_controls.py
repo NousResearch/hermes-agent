@@ -61,6 +61,8 @@ class PendingControls:
                       'command': _redact_approval_command(data.get('command', '')),
                       'description': _redact_approval_command(data.get('description', '')),
                       'choices': choices}
+            if data.get('title'):
+                prompt['title'] = str(data['title'])
             if isinstance(data.get('runs_on'), str):  # the machine the command runs on (approval/gate.py)
                 prompt['runs_on'] = data['runs_on']
                 if isinstance(data.get('boundary'), dict):  # approval/boundary.py facts for that machine

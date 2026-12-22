@@ -24,8 +24,9 @@ from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
 from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
-from agent.message_metadata import stamp_message_timestamp
+from agent.message_metadata import stamp_approval, stamp_data_use, stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
+from tools.approval_gate import pop_record as pop_approval_record
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.context import acting_for_tid
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
@@ -216,8 +217,8 @@ def _blocked_tool_result(agent, ref: Any, *, block_body: dict[str, Any] | None, 
     (``block_body``, the JSON the model sees) or by guardrail policy (``guardrail_decision``) and emit its terminal
     post_tool_call, unless the runner already reported the call as timed out or cancelled."""
     if block_body is not None:
-        result = json.dumps(block_body, ensure_ascii=False)
-        error_type, error_message = block_error_type, block_body.get("message") or block_body["error"]
+        result, error_message = blocked_body_result(agent.tool_progress_callback, ref.name, ref.args, block_body)
+        error_type = block_error_type
     else:
         result = agent._guardrail_block_result(guardrail_decision)
         error_type = "guardrail_block"
@@ -817,6 +818,43 @@ __all__ = [
     "_should_parallelize_tool_batch",
     "_trajectory_normalize_msg",
     "_worker_abandoned",
+    "blocked_body_result",
     "make_tool_result_message",
+    "stamp_tool_metadata",
     "untrusted_bridge_entry",
 ]
+
+
+def emit_blocked_progress(callback, tool_name: str, args: Any, message: str) -> None:
+    """A blocked call never starts, but the tool line (CLI/TUI) and a subagent's live transcript
+    must still show it: one started/completed pair whose ``user_summary`` renders as the reason."""
+    if not callback:
+        return
+    from agent.display import build_tool_preview, redact_tool_args_for_display
+    display_args = redact_tool_args_for_display(tool_name, args) or args
+    try:
+        preview = build_tool_preview(tool_name, display_args)
+    except Exception:  # health: allow BLE001 -- display only; the block itself stands
+        preview = None
+    summary = (message.splitlines() or ["BLOCKED"])[0]
+    try:
+        callback("tool.started", tool_name, preview, display_args)
+        callback("tool.completed", tool_name, None, None, duration=0.0, is_error=True,
+                 result=json.dumps({"error": message, "user_summary": summary}, ensure_ascii=False))
+    except Exception as callback_error:  # health: allow BLE001 -- a UI callback failure is never fatal
+        logger.debug("Tool progress callback error: %s", callback_error)
+
+
+def blocked_body_result(callback, tool_name: str, args: Any, block_body: dict) -> tuple[str, str]:
+    """``(result_json, message)`` for a call blocked before it started; the tool line shows the
+    block too (:func:`emit_blocked_progress`)."""
+    message = block_body.get("message") or block_body["error"]
+    emit_blocked_progress(callback, tool_name, args, str(message))
+    return json.dumps(block_body, ensure_ascii=False), message
+
+
+def stamp_tool_metadata(message: dict, data_use, tool_name: str, tool_call_id: str | None) -> None:
+    """The durable-only metadata of a tool result row (never sent to a model): its data-use
+    requirement and this call's approval decision."""
+    stamp_data_use(message, sorted(data_use))
+    stamp_approval(message, pop_approval_record(tool_name, tool_call_id))

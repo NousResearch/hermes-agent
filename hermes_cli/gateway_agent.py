@@ -1379,10 +1379,12 @@ class GatewayAgent:
         choices = list(payload.get("choices") or [])
         choice = "deny"
         if callback is not None:
+            title = payload.get("title")
             try:
                 choice = callback(payload.get("command") or "", payload.get("description") or "",
                                   allow_permanent="always" in choices, allow_session="session" in choices,
                                   smart_denied=False,
+                                  **({"title": title} if title and callback_accepts(callback, "title") else {}),
                                   **({"why": payload["why"]}
                                      if payload.get("why") and callback_accepts(callback, "why") else {}))
             except TypeError:

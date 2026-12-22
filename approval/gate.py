@@ -13,9 +13,9 @@ call time; sibling-defined names are imported from their defining module.
 
 from dataclasses import dataclass
 import hashlib
-import importlib
 import logging
 import os
+import sys
 import threading
 from copy import deepcopy
 from typing import Any, Callable, Iterable, Optional
@@ -430,11 +430,12 @@ def clear_session(session_key: str) -> None:
     _forget_expired_rules(session_key)
     _release_permission_mode_dependents(session_key)
     # Session-persistent code kernels (local and remote) share this owner key and die at the same boundary so a
-    # finished conversation cannot leak a live interpreter.
+    # finished conversation cannot leak a live interpreter. A kernel module never imported holds none (KeyError), and
+    # importing it would load the tool registry and plugins into processes that must not run plugin code (classic CLI).
     for module, shutdown in (("tools.code_kernel", "shutdown_kernels_for_owner"),
                              ("tools.code_kernel_remote", "shutdown_remote_kernels_for_owner")):
         try:
-            getattr(importlib.import_module(module), shutdown)(session_key)
+            getattr(sys.modules[module], shutdown)(session_key)
         except Exception:
             pass
 
@@ -1333,7 +1334,7 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
 def _gateway_command_prompt(command: str, description: str, pattern_key: str, pattern_keys: list[str],
                             *, one_shot: bool, allow_permanent: bool, runs_on: str | None,
                             smart_denied: bool, why: str | None = None, boundary: dict | None = None,
-                            effect: dict | None = None) -> dict:
+                            effect: dict | None = None, title: str | None = None) -> dict:
     """Build display fields from already-redacted command and description."""
     # Smart DENY overrides are one-operation decisions, so the UI must not offer a
     # permanent or session scope.
@@ -1342,7 +1343,7 @@ def _gateway_command_prompt(command: str, description: str, pattern_key: str, pa
         "pattern_keys": pattern_keys, "description": description,
         "allow_permanent": allow_permanent,
         "allow_session": not one_shot,
-        "why": why, "effect": effect,  # effect: what a connector call will do (tools/connectors/effects.py)
+        "why": why, "effect": effect, "title": title,  # effect: what a connector call will do (tools/connectors/effects.py)
     }
     if runs_on:
         data["runs_on"] = runs_on
@@ -1357,7 +1358,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                pattern_key: str, pattern_keys: list[str],
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
                is_ask: bool, smart: bool = False, pending_body=None, runs_on: str | None = None,
-               why=None, boundary=None, effect=None, once_only: bool = False) -> dict:
+               why=None, boundary=None, effect=None, once_only: bool = False, title: str | None = None) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``runs_on`` is the terminal backend the command will execute under (``device`` = the user's own
@@ -1431,9 +1432,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             choice = "session"  # an older client or typed `always` never writes the durable tier
         if not one_shot:
             _persist_choice(session_key, choice, pattern_keys)
-        if spec.user_approved:
-            return _user_approved(session_key, description)
-        return _approved()
+        result = _user_approved(session_key, description) if spec.user_approved else _approved()
+        return {**result, "choice": choice}
 
     if spec.transport:
         attempt = _present_with_selected_transport(
@@ -1463,7 +1463,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 display_command, display_description, pattern_key, pattern_keys,
                 one_shot=one_shot, allow_permanent=allow_permanent, runs_on=runs_on, smart_denied=smart_denied,
                 boundary=boundary() if boundary and runs_on else None,
-                why=redact_approval_display(why_text), effect=effect.to_wire() if effect is not None else None,
+                why=redact_approval_display(why_text), effect=effect.to_wire() if effect is not None else None, title=title,
             )
             # Typed rule an expired card may still save for next time (approval/expired_rules.py).
             data.update(rule_proposal_field(pattern_keys, allow_permanent=allow_permanent, kind=spec.noun))
@@ -1517,7 +1517,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
     choice = prompt_dangerous_approval(prompt_command, prompt_description, allow_permanent=allow_permanent,
                                        allow_session=not one_shot, smart_denied=smart_denied,
-                                       approval_callback=approval_callback, why=why_text)
+                                       approval_callback=approval_callback, why=why_text, title=title)
     approval_context._fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
     if choice == "timeout":
         return deny(spec.cli_timeout, "timeout")
@@ -1577,7 +1577,7 @@ def _run_approval_gate(
     advice: str = "Find an alternative approach that avoids this action.",
     cron_deny_message: str = "", single_query_deny_message: str = "", unattended_deny_message: str = "",
     autoapprove_log_prefix: str, fail_closed_when_no_human: bool = False, no_human_block_message: str = "",
-    pattern_keys: list[str] | None = None, require_human: bool = False, effect=None, once_only=False,
+    pattern_keys: list[str] | None = None, require_human: bool = False, effect=None, once_only=False, title=None,
 ) -> dict:
     """Shared human-approval gate for a flagged action (tool call or write): decision core for
     :func:`request_tool_approval` and the file-tool write gates.
@@ -1594,7 +1594,7 @@ def _run_approval_gate(
     (default ``[pattern_key]``) are what a session/always answer persists. ``require_human`` (an
     explicit ``approvals.tools: ask`` rule): neither yolo / mode=off nor an unattended approve-mode
     answers it, nor an automated callback marked ``_is_auto_approve``; only a person does, else it blocks.
-    ``once_only`` skips the session-cache short-circuit and offers neither session nor always.
+    ``once_only`` skips the session-cache short-circuit and offers neither session nor always; ``title`` heads the card.
     """
     # Hardline blocks are the caller's job BEFORE this gate, so yolo here only skips the recoverable approval layer.
     # ``approvals.mode: off`` is the third bypass source (the Desktop "Approvals: off" toggle writes it); the shell
@@ -1653,7 +1653,7 @@ def _run_approval_gate(
         _ACTION_GATE, command=display_target, description=description, pattern_key=pattern_key,
         pattern_keys=pattern_keys or [pattern_key], session_key=session_key,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
-        effect=effect, once_only=once_only,
+        effect=effect, once_only=once_only, title=title,
     )
 
 

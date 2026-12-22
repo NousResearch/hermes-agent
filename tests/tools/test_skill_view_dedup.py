@@ -91,8 +91,9 @@ class TestSkillViewDedup:
         guide.write_text("short", encoding="utf-8")
         assert _view(name, path)["content"] == _view(name, "./" + path)["content"] == "short"
 
-    @pytest.mark.skipif(os.name == "nt", reason="symlink privilege required")
-    def test_link_retarget_back_cannot_reuse_stale_delivery(self, skills_home):
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("middle", ["references/link", "./references/link", "references//link"])
+    def test_link_retarget_back_cannot_reuse_stale_delivery(self, skills_home, middle):
         name = "demo-dedup-skill"
         refs = skills_home / "skills" / name / "references"
         link = refs / "link"
@@ -101,7 +102,7 @@ class TestSkillViewDedup:
             dest.write_text(letter * 1024, encoding="utf-8")
             link.unlink(missing_ok=True)
             link.symlink_to(dest)
-            assert _view(name, "references/link").get("content") == letter * 1024
+            assert _view(name, middle if letter == "B" else "references/link").get("content") == letter * 1024
         alias = _view(name, "references/A.md")
         assert "Earlier view: demo-dedup-skill / references/link" in alias["message"]
         from approval.context import _approval_tool_call_id

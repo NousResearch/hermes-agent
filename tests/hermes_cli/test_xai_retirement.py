@@ -74,6 +74,10 @@ class TestFindRetiredPerSlot:
         ({"provider": "xai", "default": "grok-3", "model": "grok-4.3"}, "model.default"),
         ({"provider": "x.ai", "default": "grok-3"}, "model.default"),  # provider alias
         ({"provider": "grok-oauth", "default": "grok-3"}, "model.default"),  # xAI OAuth route
+        ({"provider": "grok", "default": "grok-3", "_providers": {"grok": {"base_url": "http://localhost:8000/v1"}}},
+         None),  # user-defined endpoint owns the name
+        ({"provider": "xai", "default": "grok-3", "_providers": {"xai": {"base_url": "https://api.x.ai/v1"}}},
+         "model.default"),  # user entry that is xAI itself
         ({"provider": "custom", "base_url": "http://localhost:8000/v1", "default": "grok-3"}, None),  # served elsewhere
         ({"default": "grok-3"}, None),  # no xAI provider named: may be served by another route
         ({"default": "grok-4.3", "model": "grok-3"}, None),  # inactive alias: runtime never reads it
@@ -81,7 +85,11 @@ class TestFindRetiredPerSlot:
     ])
     def test_main_model_scanned_at_the_slot_runtime_reads(self, main_model, path):
         """The main model lives where runtime_provider._get_model_config reads it."""
-        assert _paths(find_retired_xai_refs({"model": main_model})) == ([path] if path else [])
+        cfg: dict = {"model": main_model}
+        if isinstance(main_model, dict) and "_providers" in main_model:
+            main_model = dict(main_model)
+            cfg = {"providers": main_model.pop("_providers"), "model": main_model}
+        assert _paths(find_retired_xai_refs(cfg)) == ([path] if path else [])
 
 # ---------------------------------------------------------------------------
 # Migration semantics

@@ -54,7 +54,7 @@ def test_extraction_cache_skips_a_deleted_or_renamed_profile_home(tmp_path, monk
     plugin_dir = tmp_path / "plugin-src" / "deadprobe"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "__init__.py").write_text("", encoding="utf-8")
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: home)
+    monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(plugin_host_profiles, "_extract", lambda *_a: {"profiles": []})
     assert plugin_host_profiles._cached_extraction(plugin_dir, "_hermes_test_deadprobe") == {"profiles": []}
     assert not home.exists()

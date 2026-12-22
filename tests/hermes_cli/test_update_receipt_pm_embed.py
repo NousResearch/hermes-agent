@@ -20,7 +20,7 @@ import hermes_cli.update_receipt as ur
 def homed(tmp_path, monkeypatch):
     import hermes_constants
 
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     import pm.receipt as pm_receipt_mod
 
     monkeypatch.setattr(pm_receipt_mod, "_receipt_dir", lambda: tmp_path / "logs" / "update_receipts")

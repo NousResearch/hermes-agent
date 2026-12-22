@@ -308,9 +308,7 @@ class TestConsentWindows:
         # constructing the store — the constructor creates directories), so
         # the probe and the store must agree the way they do in production.
         home = tmp_path / "home"
-        monkeypatch.setattr(
-            "hermes_constants.get_hermes_home", lambda: home
-        )
+        monkeypatch.setenv("HERMES_HOME", str(home))
         root = home / "telemetry" / "shared_metrics"
         store = SharedMetricsStore(
             database_path=root / "metrics.sqlite3",

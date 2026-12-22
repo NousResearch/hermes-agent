@@ -28,7 +28,7 @@ def homed(tmp_path, monkeypatch):
     """Receipt dir inside a temp hermes home."""
     import hermes_constants
 
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     return tmp_path
 
 

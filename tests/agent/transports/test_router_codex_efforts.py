@@ -243,6 +243,6 @@ def test_catalog_mirror_skips_a_deleted_or_renamed_profile_home(tmp_path, monkey
 
     _profile, mod = _router_plugin_module()
     home = dead_named_home(tmp_path, move)
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: home)
+    monkeypatch.setenv("HERMES_HOME", str(home))
     mod._save_disk({"m": ["low"]})  # never raises
     assert not home.exists()

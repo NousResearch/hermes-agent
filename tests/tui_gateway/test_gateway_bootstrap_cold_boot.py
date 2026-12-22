@@ -54,7 +54,7 @@ def test_first_launch_waits_out_a_cold_boot_within_the_client_budget(monkeypatch
             return gateway_runtime.GatewayDiscovery("ready", endpoint=endpoint)
         return gateway_runtime.GatewayDiscovery("starting")
 
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: home)
+    monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(gateway_runtime, "_observe_replacing_stale", owner)
     monkeypatch.setattr(gateway_runtime_attach, "mint_ticket", lambda h, ep: "grant")
 

@@ -504,7 +504,7 @@ def test_save_auth_refuses_a_deleted_or_renamed_profile_home(tmp_path, monkeypat
     from tests.fixtures.dead_profile_home import dead_named_home
 
     home = dead_named_home(tmp_path, move)
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: home)
+    monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(photon_auth, "get_hermes_home", lambda: home)
     monkeypatch.setattr("hermes_cli.auth._auth_file_path", lambda: home / "auth.json")
     with pytest.raises(FileNotFoundError, match="Named profile home does not exist"):

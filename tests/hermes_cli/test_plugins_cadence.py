@@ -12,10 +12,13 @@ import hermes_cli.plugins_cadence as cad
 
 @pytest.fixture
 def homed(tmp_path, monkeypatch):
-    """Cadence state (markers) inside a temp hermes home."""
-    import hermes_constants
+    """Cadence state (markers) inside a temp hermes home.
 
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+    Through ``HERMES_HOME``, never by patching ``hermes_constants.get_hermes_home``: a module these
+    tests import for the first time (``hermes_cli.plugins_cmd``) binds ``get_hermes_home`` by name,
+    so a patched function stays bound to this test's temp home after teardown and later files in
+    the same pytest process read and write plugin metadata there."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     return tmp_path
 
 
@@ -144,7 +147,7 @@ def test_marker_write_skips_a_deleted_or_renamed_profile_home(tmp_path, monkeypa
     from tests.fixtures.dead_profile_home import dead_named_home
 
     home = dead_named_home(tmp_path, move)
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: home)
+    monkeypatch.setenv("HERMES_HOME", str(home))
     with pytest.raises(FileNotFoundError, match="Named profile home does not exist"):
         cad._markers_dir()
     cad.record_check_results([], {})  # its writer catches OSError: the write is skipped, not raised

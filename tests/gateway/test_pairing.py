@@ -720,7 +720,7 @@ class TestProfileScopedStorage:
         """PairingStore() (no profile) keeps the legacy global path so the
         ``hermes pairing`` CLI continues to work without a profile context."""
         from hermes_constants import get_hermes_home
-        monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         # Re-import PAIRING_DIR (it's a module-level constant resolved at
         # import time) so the test exercises the right path. We patch it
         # rather than re-importing so the assertion is unambiguous.
@@ -747,11 +747,11 @@ class TestProfileScopedStorage:
         first_home = tmp_path / "first"
         second_home = tmp_path / "second"
 
-        monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: first_home)
+        monkeypatch.setenv("HERMES_HOME", str(first_home))
         first_store = PairingStore()
         assert first_store._dir == first_home / "platforms" / "pairing"
 
-        monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: second_home)
+        monkeypatch.setenv("HERMES_HOME", str(second_home))
         second_store = PairingStore()
         assert second_store._dir == second_home / "platforms" / "pairing"
 

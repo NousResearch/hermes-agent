@@ -1,6 +1,7 @@
 """Requests Hermes sends for one plugin: profile network policy, no redirects, credentials kept in Hermes."""
 
-from collections.abc import Callable, Mapping
+import zlib
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -11,6 +12,56 @@ if TYPE_CHECKING:
     from hermes_sdk.services import HttpResponse
     from .activation import Registrar
     from .policy import HostPolicy
+
+
+_INFLATE_STEP = 64 * 1024
+_ENCODING_SLACK = 64 * 1024  # gzip framing around a body that does not compress
+
+
+def _inflated(chunks: Iterable[bytes], coding: str, limit: int) -> Iterator[bytes]:
+    """Decode ``gzip``/``deflate`` *chunks* in pieces of at most ``_INFLATE_STEP`` bytes. httpx inflates a
+    whole network chunk at once, which lets a few kilobytes allocate hundreds of megabytes."""
+    import httpx
+    from hermes_sdk.services import HttpError
+
+    decoder = zlib.decompressobj(zlib.MAX_WBITS if coding == "deflate" else zlib.MAX_WBITS | 16)
+    raw_deflate_possible = coding == "deflate"  # some servers send it without the zlib header
+    received = 0
+    for data in chunks:
+        received += len(data)
+        if received > limit + _ENCODING_SLACK:
+            raise HttpError(f"Response body exceeds the {limit}-byte limit", "refused")
+        while not decoder.eof:
+            try:
+                piece = decoder.decompress(data, _INFLATE_STEP)
+            except zlib.error as exc:
+                if not raw_deflate_possible:
+                    raise httpx.DecodingError(str(exc)) from exc
+                raw_deflate_possible = False
+                decoder = zlib.decompressobj(-zlib.MAX_WBITS)
+                continue
+            raw_deflate_possible = False
+            yield piece
+            data = decoder.unconsumed_tail
+            if not data and len(piece) < _INFLATE_STEP:
+                break
+
+
+def _body_chunks(response: Any, limit: int, *, no_body: bool) -> Iterable[bytes]:
+    """The decoded body; refuses a content encoding that cannot be decoded within bounds."""
+    from hermes_sdk.services import HttpError
+
+    if response.is_stream_consumed:  # already read and decoded
+        return response.iter_bytes()
+    if no_body:  # its headers describe the body another request would get
+        return response.iter_raw()
+    listed = (item.strip().lower() for item in response.headers.get("content-encoding", "").split(","))
+    codings = [item for item in listed if item and item != "identity"]
+    if len(codings) > 1:
+        raise HttpError("Stacked content encodings are not supported", "refused")
+    if codings and codings[0] not in {"gzip", "x-gzip", "deflate"}:
+        raise HttpError("The response uses an unsupported content encoding", "refused")
+    return _inflated(response.iter_raw(), codings[0], limit) if codings else response.iter_raw()
 
 
 def _read_bounded_body(response: Any, limit: int, *, method: str = "") -> bytes:
@@ -33,7 +84,7 @@ def _read_bounded_body(response: Any, limit: int, *, method: str = "") -> bytes:
                 "refused",
             )
     chunks = bytearray()
-    for chunk in response.iter_bytes():
+    for chunk in _body_chunks(response, limit, no_body=no_body):
         chunks.extend(chunk)
         if len(chunks) > limit:
             raise HttpError(f"Response body exceeds the {limit}-byte limit", "refused")
@@ -114,6 +165,8 @@ class PluginHttp:
         if refusal is not None:
             raise HttpError(refusal, "refused")
         limit = self._max_response_bytes
+        sent = httpx.Headers(dict(headers or {}))
+        sent.setdefault("Accept-Encoding", "gzip, deflate")  # what _body_chunks decodes
         failure: HttpError
         with _plugin_home_scope(self._home()):
             try:
@@ -121,7 +174,7 @@ class PluginHttp:
                     with client.stream(
                         method,
                         normalize_url_for_request(url),
-                        headers=dict(headers or {}),
+                        headers=sent,
                         json=payload,
                         content=content,
                     ) as response:
@@ -129,6 +182,8 @@ class PluginHttp:
                         return HttpResponse(response.status_code, dict(response.headers), body)
             except SSRFConnectionBlocked as exc:
                 failure = HttpError(str(exc), "refused")
+            except httpx.InvalidURL:
+                failure = HttpError("Blocked: invalid URL", "refused")
             except httpx.HTTPError as exc:
                 failure = HttpError(f"The request failed ({type(exc).__name__})", "failed")
         raise failure

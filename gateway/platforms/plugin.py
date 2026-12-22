@@ -265,7 +265,11 @@ class _TelegramUpdate(Protocol):
 
 
 class _TelegramApplication(Protocol):
+    handlers: dict[int, list[Any]]
+
     def add_handler(self, handler: object) -> object: ...
+
+    def remove_handler(self, handler: object) -> object: ...
 
 
 class _ButtonGate(Protocol):
@@ -290,8 +294,17 @@ class TelegramButtons:
         self.active = False
 
     def __call__(self, native: _TelegramApplication, adapter: _ButtonGate) -> None:
-        pattern = f"^{re.escape(self.prefix)}:"
-        native.add_handler(adapter.button_handler(functools.partial(self.tap, adapter), pattern))
+        # Telegram runs only the first match in a group, so an earlier handler for this prefix would keep the taps.
+        # The new handler exists before the old one goes: the gateway tells handlers apart by ``id``.
+        handler = adapter.button_handler(functools.partial(self.tap, adapter), f"^{re.escape(self.prefix)}:")
+        for mounted in [item for item in native.handlers.get(0, ()) if self._replaces(item)]:
+            native.remove_handler(mounted)
+        native.add_handler(handler)
+
+    def _replaces(self, handler: object) -> bool:
+        tap = getattr(getattr(handler, "callback", None), "func", None)
+        owner = getattr(tap, "__self__", None)
+        return isinstance(owner, TelegramButtons) and owner.prefix == self.prefix
 
     async def tap(self, adapter: _ButtonGate, update: _TelegramUpdate, _context: object) -> None:
         query = update.callback_query
@@ -400,4 +413,6 @@ class ApiRoute:
             request.method, request.path, params, dict(request.query), await request.read(), request.content_type,
         ))
         body = reply.body.encode() if isinstance(reply.body, str) else reply.body
-        return web.Response(status=reply.status, body=body, content_type=reply.content_type)
+        # As a header: aiohttp's ``content_type`` argument refuses parameters such as ``; charset=utf-8``.
+        headers = {"Content-Type": reply.content_type} if reply.content_type else None
+        return web.Response(status=reply.status, body=body, headers=headers)

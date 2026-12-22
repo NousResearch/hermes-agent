@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from hermes_sdk.services import HostSetting, SkillInfo
     from .activation import Registrar
 
+_INVALID_URL = "Blocked: invalid URL"
 HOST_SETTINGS = ("display.language", "terminal.backend")
 
 _Value = TypeVar("_Value")
@@ -138,7 +139,10 @@ class HostPolicy:
                 "Secrets must not be sent in URLs."
             )
         with _plugin_home_scope(self._home()):
-            denied = check_website_access(target)
+            try:
+                denied = check_website_access(target)
+            except ValueError:  # urllib refuses the URL, e.g. an unclosed IPv6 bracket
+                return _INVALID_URL
             if denied:
                 return denied["message"]
             if not is_safe_url(target):
@@ -201,8 +205,12 @@ class HostPolicy:
         elif is_always_blocked_url(target):
             result["error"] = "Blocked: URL targets a cloud metadata endpoint"
         else:
-            with _plugin_home_scope(self._home()):
-                denied = check_website_access(target)
+            try:
+                with _plugin_home_scope(self._home()):
+                    denied = check_website_access(target)
+            except ValueError:
+                result["error"] = _INVALID_URL
+                return result
             if denied:
                 result.update(
                     error=denied["message"],

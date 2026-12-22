@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 
-from hermes_cli.plugin_host_wire import PluginHostUnavailable, decode, signature_from
+from hermes_cli.plugin_host_wire import Opaque, PluginHostUnavailable, decode, signature_from
 from hermes_cli._startup_fast import project_root_str
 
 logger = logging.getLogger(__name__)
@@ -218,6 +218,11 @@ def _profile_proxy(base: type, plugin_dir: str, module_name: str, entry: dict[st
     namespace: dict[str, Any] = {"__module__": __name__,
                                  "__repr__": lambda self_: f"<plugin-host profile {name!r}>"}
     fields = {key: decode(value) for key, value in (entry.get("fields") or {}).items()}
+    temperature = fields.get("fixed_temperature")
+    if isinstance(temperature, Opaque) and temperature.type_name == "object":
+        from providers.base import OMIT_TEMPERATURE
+
+        fields["fixed_temperature"] = OMIT_TEMPERATURE  # a bare ``object()``: callers compare it by identity
     if fields.get("acp_options") is not None:
         from hermes_cli.plugin_sdk.services import ProfileModelHost, model_manifest
         from providers.model import AcpOptions

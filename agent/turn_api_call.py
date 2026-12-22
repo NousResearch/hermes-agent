@@ -135,8 +135,8 @@ def perform_api_call(
     with _bracket:
         if _model_request_active is not None:
             _model_request_active.set()
-    # Past here the request may reach the provider: no steer row it carries can be handed back.
-    note_model_dispatch(agent)
+        # Past here the request may reach the provider: no steer row it carries can be handed back.
+        note_model_dispatch(agent)
     _call_start = time.monotonic()
     try:
         response = run_llm_execution_middleware(
@@ -160,6 +160,8 @@ def perform_api_call(
         # discarding it; billing failures must never drop the pending redirect.
         thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
         if response is not None:
+            from agent.interrupt_control import note_model_response
+            note_model_response(agent)
             try:
                 record_response_usage(
                     agent, response, messages=[], api_call_count=api_call_count,
@@ -294,6 +296,8 @@ def nous_rate_limit_guard(
                     compression_attempts = 0
                     return _verdict("break")
                 # No fallback — surface the buffered rate-limit context that led here.
+                from agent.interrupt_control import take_back_undispatched_steers
+                take_back_undispatched_steers(agent, messages)
                 agent._flush_status_buffer()
                 agent._persist_session(messages, conversation_history)
                 # The free tier's sentence already says what to do (wait, or sign in); the

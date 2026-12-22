@@ -41,6 +41,17 @@ export type ReceiptRecheckWake = 'changed' | 'reconnected' | 'settled'
  *  after a possible commit) leaves delivery open, and only the owner's receipt can close it. */
 const NEVER_LANDED = new Set(['not_found', 'permission_denied', 'session_idle', 'steer_unavailable', 'unsupported_control'])
 
+/** Explicit gateway refusals that answer definitively before steering without implying a dropped
+ *  connection (e.g., the queued prompt already started running on its own, or the route/epoch
+ *  rejected the request). Rethrown immediately so the composer surfaces the refusal promptly. */
+const EXPLICIT_REFUSALS = new Set([
+  'admission_started',
+  'profile_mismatch',
+  'runtime_draining',
+  'runtime_retired',
+  'stale_epoch'
+])
+
 /** Reads per lost acknowledgement, the first included. Past the cap delivery is reported
  *  unconfirmed, never as not sent. */
 export const MAX_RECEIPT_READS = 8
@@ -329,7 +340,9 @@ export function steerQueuedPromptReconciled(
     (steerError: unknown) => {
       steerAnswered = true
 
-      if (isSessionOwnerResolutionError(steerError)) {
+      const reason = jsonRpcErrorReason(steerError)
+
+      if (isSessionOwnerResolutionError(steerError) || (typeof reason === 'string' && EXPLICIT_REFUSALS.has(reason))) {
         throw steerError
       }
 

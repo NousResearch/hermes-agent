@@ -174,8 +174,15 @@ def _resolve_budget_fallback(
                     "— requesting summary...", diagnostic=True,
                 )
             _summary_start = time.time()
+            _pre_summary_len = len(messages)
             try:
+                from agent.interrupt_control import note_model_dispatch, note_model_response
+                # The summary request carries ``messages`` (including any staged steer) directly through
+                # ``_interruptible_api_call`` without ``perform_api_call``: close staging before dispatch.
+                note_model_dispatch(agent)
                 final_response = agent._handle_max_iterations(messages, api_call_count)
+                if len(messages) > _pre_summary_len and messages[-1].get("role") == "assistant":
+                    note_model_response(agent)
             except InterruptedError:
                 # The turn ends interrupted, so the pending interrupt message is returned
                 # for requeue instead of being cleared behind a fallback summary. A redirect
@@ -697,12 +704,11 @@ def _settle_leftover_steer(agent, result) -> bool:
 
 
 def _restore_unsubmitted_corrections(agent, messages, interrupted) -> None:
-    if interrupted:
-        # An interrupt that landed after the post-tool drain ends the turn before the request that
-        # would carry a queued correction: it was never sent, so it goes back unread (its owner's
-        # settlement runs it once, as the liveness watchdog told the user) and leaves the transcript.
-        from agent.interrupt_control import take_back_undispatched_steers
-        take_back_undispatched_steers(agent, messages)
+    # Any turn exit (interrupt, budget, preflight break, or normal finish) that lands after a steer
+    # or redirect drain but before a model request carries it must return the correction unread so
+    # the owner's settlement runs it once and it never stays orphaned in the transcript.
+    from agent.interrupt_control import take_back_undispatched_steers
+    take_back_undispatched_steers(agent, messages)
 
 
 def finalize_turn(

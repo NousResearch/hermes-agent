@@ -316,3 +316,31 @@ async def test_replace_queued_carries_a_new_reply_target_the_edit_supplies(tmp_p
         assert replaced.payload['display_v1']['reply_to'] == newer
 
 
+@pytest.mark.asyncio
+async def test_slash_command_queued_row_is_not_offered_steer_and_refuses_steer(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+    with db:
+        await _submit(authority, 'head')
+        slash = await authority.submit(
+            ACTOR, Submission(request_id='slash', ref=REF, payload={'text': '  /status'}, intent='queue')
+        )
+        await authority.submit(
+            ACTOR, Submission(request_id='plain', ref=REF, payload={'text': 'follow up'}, intent='queue')
+        )
+        await authority.submit(
+            ACTOR, Submission(request_id='path', ref=REF, payload={'text': '/home/me/app.py is the wrong file'}, intent='queue')
+        )
+        pending = {row['input_id']: row for row in
+                   (asdict(authority._pending_receipt(r)) for r in authority._pending_rows(REF))}
+        assert pending['slash'].get('controls') == ['replace']
+        assert pending['plain'].get('controls') == ['steer', 'replace']
+        assert pending['path'].get('controls') == ['steer', 'replace']
+
+        steer = await _call(_connection(authority), 'prompt.steer_queued',
+                            admission_id=slash.admission_id)
+        assert steer['error']['data']['reason'] == 'unsupported_control', steer
+        assert authority.persistence.admissions.get(admission_id=slash.admission_id).status == 'queued'
+
+

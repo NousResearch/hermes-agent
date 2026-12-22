@@ -770,6 +770,17 @@ class TestDirFileCount:
         assert _dir_file_count(work_dir) == 6
         assert mgr.ensure_checkpoint(work_dir, "before_edit") is False
 
+    def test_refused_root_never_registers_or_owns_nested_writes(self, mgr, work_dir, monkeypatch):
+        monkeypatch.setattr("agent.checkpoints.manager._MAX_FILES", 1)
+        project = work_dir / "nested"
+        target = project / "src" / "main.py"
+        target.parent.mkdir(parents=True)
+        target.touch()
+        (project / "pyproject.toml").touch()
+
+        assert mgr.ensure_checkpoint(str(work_dir)) is False
+        assert mgr.get_working_dir_for_path(str(target)) == str(project)
+
 
 class TestSnapshotScopeGuards:
     def test_home_ancestors_are_never_snapshotted(self, mgr, fake_home, monkeypatch):

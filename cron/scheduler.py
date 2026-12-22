@@ -527,7 +527,7 @@ from cron.jobs import (
     clear_run_claim, get_due_jobs, heartbeat_fire_claim, heartbeat_run_claim, mark_job_run,
     save_job_output, self_removal_delivery_allowed, self_removal_delivery_scope, use_cron_store)
 from cron import job_args as _job_args, store_health
-from cron.builtin_jobs import hand_over_output, is_builtin_job
+from cron.builtin_jobs import hand_over_output
 from cron.execution_identity import enter_cron_execution, exit_cron_execution
 from cron.executions import (
     FIRER_FINISHED_STATES, _TERMINAL_STATES, HANDOFF_ADOPTION_GRACE_SECONDS, create_execution, finish_execution,
@@ -1464,32 +1464,7 @@ def _run_no_agent_job(
         logger.exception("Job '%s': script execution raised unexpectedly", job_id)
         ok, output = False, f"Script execution failed: {exc}"
 
-    now_iso = _hermes_now().strftime("%Y-%m-%d %H:%M:%S")
-    header = _job_doc_header(job_name, job_id, now_iso, "no_agent (script)")
-
-    if not ok:
-        # Deliver the error: a silently broken watchdog is the worst-case outcome.
-        alert = (
-            f"⚠ Cron watchdog '{job_name}' script failed\n\n"
-            f"{output}\n\n"
-            f"Time: {now_iso}"
-        )
-        return False, f"{header}**Status:** script failed\n\n{output}\n", alert, output
-
-    # wakeAgent=false is a silent signal, same as empty stdout. Not for a built-in job: its output is
-    # messages (mail subjects, model replies), so only empty output is its silence (``verbatim``).
-    verbatim = is_builtin_job(job)
-    if not verbatim and not _parse_wake_gate(output):
-        logger.info("Job '%s' (no_agent): wakeAgent=false gate — silent run", job_id)
-        return True, f"{header}**Status:** silent (wakeAgent=false)\n", SILENT_MARKER, None
-
-    if not output.strip():
-        logger.info("Job '%s' (no_agent): empty stdout — silent run", job_id)
-        return True, f"{header}**Status:** silent (empty output)\n", SILENT_MARKER, None
-
-    if verbatim:
-        job["_verbatim_output"] = True  # read by _save_compose_deliver: no [SILENT] reading either
-    return True, f"{header}\n---\n\n{output}\n", output, None
+    return no_agent_result(job, job_id, job_name, ok, output)
 
 
 def _apply_monitor_gate(
@@ -4192,7 +4167,7 @@ from cron.scheduler_delivery import (
     _resolve_delivery_target, _resolve_delivery_targets,
 )
 from cron.scheduler_script import (
-    _get_session_db_timeout, _run_job_script_with_claim_heartbeat, _start_heartbeat_thread,
+    _get_session_db_timeout, _run_job_script_with_claim_heartbeat, _start_heartbeat_thread, no_agent_result,
 )
 from cron.scheduler_prompt import (
     _PROMPT_FRAME, _PROMPT_HEADING, _PROMPT_SEPARATOR, _RESPONSE_FRAME, _RESPONSE_HEADING,

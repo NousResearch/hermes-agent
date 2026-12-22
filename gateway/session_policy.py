@@ -113,6 +113,10 @@ _TURN_PROFILE: ContextVar = ContextVar('follow_profile_read', default=None)  # (
 # ``oneshot`` (finite ``chat -q`` / ``-z`` runs) run as the CLI but keep their own stored label, so human
 # pickers hide them (INTERNAL_LISTING_SOURCES).
 SURFACES = {'cli': 'cli', 'tui': 'tui', 'gui': 'desktop', 'acp': 'acp', 'tool': 'cli', 'oneshot': 'cli'}
+# Other names wire clients send on ``session.create`` for the ``gui`` surface: ``desktop`` is its platform
+# name (SURFACE_GROUPS) and ``webui`` the dashboard chat's label that shipped mobile clients send (#143653).
+# Both are created as ``gui``, so they grant nothing ``gui`` does not; any other label is still refused.
+CREATE_SOURCE_ALIASES = {'desktop': 'gui', 'webui': 'gui'}
 # ``tool`` and ``oneshot`` stay stored under their own labels so pickers can hide them.
 # Creation labels of the owner's own chats: the only LOCAL routes that carry OpenAI Daybreak (agent.daybreak),
 # the approved account's own access (no third-party or downstream use). Not ``tool`` (third-party
@@ -468,7 +472,7 @@ def present_sections(config):
 
 
 def build_policy(params, config, *, private_secrets=None, profile_terminal=True, workspace_posture=False,
-                 client_local=False):
+                 client_local=False, inferred_provider=None):
     from agent.runtime_cwd import resolve_agent_cwd
     from terminal_backends.terminal_scope import build_profile_terminal_scope, default_terminal_scope
     from hermes_constants import get_hermes_home
@@ -523,7 +527,9 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
         # launch route folds in: it holds while the profile still targets this, and a later profile edit
         # supersedes it. Without it the first turn's followed route replaces the pick.
         config.setdefault('model', {})['selection_profile'] = list(profile_target(config))
-    _apply_launch_overrides(params, config)
+    # Freeze an inferred provider only in the route. Exact retries compare the original request,
+    # even when the catalog has since warmed, changed, or lost the match entirely.
+    _apply_launch_overrides(dict(params, provider=inferred_provider) if inferred_provider else params, config)
     # The posture is opt-in (``session.create`` only) and needs a folder the client named: the daemon's own
     # directory (the fallback above) is no workspace, and ``tool`` is a third-party integration. An explicit
     # pick wins anyway; skipping it here also spares the probe.
@@ -668,6 +674,23 @@ def _drop_replaced_route_pins(params, config):
             config.setdefault('model', {}).pop(stale, None)
 
 
+class _ReasoningRefusal(AuthorityRefusal):
+    model_reasoning_effort: str | None = None
+
+
+def _reasoning_refusal(detail, model, config):
+    """Offer only the destination model's own choice, never a global effort that may clamp up."""
+    from hermes_constants import VALID_REASONING_EFFORTS, resolve_per_model_reasoning_effort
+
+    exc = _ReasoningRefusal('invalid_params', field='reasoning', detail=detail)
+    agent = config.get('agent') if isinstance(config.get('agent'), dict) else {}
+    override = resolve_per_model_reasoning_effort(model, agent.get('reasoning_overrides')) or {}
+    effort = 'none' if override.get('enabled') is False else override.get('effort')
+    if effort == 'none' or (effort in VALID_REASONING_EFFORTS and effort != 'persistent'):
+        exc.model_reasoning_effort = effort
+    return exc
+
+
 def _apply_launch_overrides(params, config):
     """Validate the explicit model/agent launch overrides and fold them into *config*."""
     from urllib.parse import urlsplit
@@ -726,11 +749,11 @@ def _apply_launch_overrides(params, config):
             _refuse('reasoning', f"not a known effort level: {params['reasoning']!r}")
         from hermes_cli.reasoning_persistent import persistent_rejection
         block = config.get('model') if isinstance(config.get('model'), dict) else {}
-        refusal = persistent_rejection(params['reasoning'], block.get('provider'),
-                                       params.get('model') or block.get('default') or block.get('model'),
+        model = params.get('model') or block.get('default') or block.get('model')
+        refusal = persistent_rejection(params['reasoning'], block.get('provider'), model,
                                        block.get('base_url'), block.get('api_mode'))
         if refusal is not None:  # the launch's resolved route, not just the vocabulary
-            _refuse('reasoning', refusal)
+            raise _reasoning_refusal(refusal, model, config)
         pin_reasoning_effort(config, params['reasoning'])
 
 

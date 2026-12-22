@@ -17,6 +17,7 @@ from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.config import Platform
+from gateway.run_compression_hold import compression_active_for_decision, note_turn_hold_observed
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent
@@ -221,14 +222,13 @@ class GatewayTurnHygieneMixin:
                     )
                     _needs_compress = False
 
-        if _needs_compress and await self._session_has_compression_in_flight(session_key):
-            # A prior compression still holds the durable lock (e.g. a shielded worker left by /stop):
-            # another attempt would wait up to 600s behind a commit the fence will refuse.
-            logger.info(
-                "Session hygiene: skipping compression for %s; "
-                "another compression is already in flight", session_entry.session_id,
-            )
-            _needs_compress = False
+        if _needs_compress:
+            # Only a clear lock permits another attempt: a prior worker can outlive /stop.
+            active = await compression_active_for_decision(self, session_key)
+            if active is not False:
+                reason = "another compression is already in flight" if active else "compression check timed out"
+                logger.info("Session hygiene: skipping compression for %s; %s", session_entry.session_id, reason)
+                _needs_compress = False
 
         if _needs_compress:
             logger.info(
@@ -367,6 +367,13 @@ class GatewayTurnHygieneMixin:
         _hyg_keep_admission = bool(getattr(fence, "commit_watermark_fenced", False)) and not fence.is_cancelled
         if _hyg_keep_admission:
             self._hmwa_hygiene_defer_cleanup(attempt, "session hygiene turn-hold")
+            # Charge the attempt only for the time this turn waited while it held the lock (from its
+            # acquisition, not from the worker launch), so the next fresh turn waits just the rest.
+            _hyg_holder = getattr(attempt.agent, "_active_compression_lock_holder", None)
+            _hyg_since = getattr(attempt.agent, "_active_compression_lock_acquired_at", None)
+            if isinstance(_hyg_since, (int, float)) and not isinstance(_hyg_since, bool):
+                _hyg_since = max(_hyg_since, attempt.wait_started)
+            note_turn_hold_observed(self, session_key, _hyg_holder, _hyg_since, time.monotonic())
             # NO retry-after here (it would also block the agent-side preflight compressor); spacing
             # comes from the durable compression lock. The done-callback records the flat retry-after
             # ONLY if the worker ends without committing anything.

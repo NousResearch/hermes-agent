@@ -8,7 +8,6 @@ Extracted from ``hermes_cli.web_server``; app state and helpers are late-bound t
 import concurrent.futures
 import importlib
 import logging
-import re
 import asyncio
 import os
 import sys
@@ -24,6 +23,11 @@ from gateway.status import (
     profile_platforms_from_multiplexer, resolve_gateway_liveness,
     retained_gateway_state,
     runtime_status_heartbeat_age_s, runtime_status_is_stale)
+from gateway.status_report.public import (
+    is_profile_platform_status_key as _is_profile_platform_status_key,
+    merge_profile_gateway_platforms as _merge_profile_gateway_platforms,
+    project_gateway_platforms as _project_gateway_platforms,
+)
 from gateway.status_served import local_liveness_pid
 from hermes_cli import __release_date__
 from hermes_cli.browser_connect import real_profile_blocker
@@ -229,72 +233,6 @@ async def post_health_retirement(request: Request):
     return getattr(retirement, action)(token)
 
 
-# Platform segment mirrors the Platform enum's normalized values: built-in members plus plugin
-# directory names (lowercased), which allow hyphens as well as underscores (``reviewer:foo-bar``).
-_STATUS_KEY_PLATFORM_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
-
-
-def _is_profile_platform_status_key(key: object) -> bool:
-    """Accept only the runner's public ``<profile>:<platform>`` key grammar."""
-    from hermes_constants import PROFILE_ID_RE
-
-    if not isinstance(key, str):
-        return False
-    profile, sep, platform = key.partition(":")
-    return bool(sep and PROFILE_ID_RE.fullmatch(profile) and _STATUS_KEY_PLATFORM_RE.fullmatch(platform))
-
-
-def _status_platform_key_allowed(key: object, configured: set[str] | None) -> bool:
-    """Whether a runtime-status platform key may appear publicly: namespaced
-    ``<profile>:<platform>`` keys are validated against the grammar *unconditionally* (a
-    failed config-set load must not fail open into projecting arbitrary keys from a
-    process-local JSON file); plain keys are checked against the configured set when it
-    loaded, passed through when it did not."""
-    if not isinstance(key, str):
-        return False
-    if ":" in key:
-        return _is_profile_platform_status_key(key)
-    return configured is None or key in configured
-
-
-# Per-entry writer-identity stamps (added by gateway.status.write_runtime_status for the
-# aggregation ownership check) are process recon — the same class of detail as the
-# auth-gated top-level ``gateway_pid`` — and must not project onto the public endpoint.
-_PRIVATE_PLATFORM_ENTRY_KEYS = frozenset({"writer_pid", "writer_start_time"})
-
-
-def _public_platform_entry(value: Any) -> Any:
-    """Strip writer-identity stamps from a platform entry before projection."""
-    if not isinstance(value, dict):
-        return value
-    return {k: v for k, v in value.items() if k not in _PRIVATE_PLATFORM_ENTRY_KEYS}
-
-
-def _merge_profile_gateway_platforms(gateway_platforms: dict, profile_platforms: dict) -> dict:
-    """Merge independent per-profile gateway platform states: hosts running separate gateway
-    services per profile (``gateway_mode == "multiple"``) persist each profile's platform
-    failures in its own ``gateway_state.json``, invisible to the machine-level probe NAS
-    reads unless folded in under the validated ``<profile>:<platform>`` grammar. The active
-    profile's own map is skipped (already present); existing keys are never overwritten."""
-    try:
-        from hermes_cli.profiles import get_active_profile_name
-        active = get_active_profile_name()
-    except Exception:
-        active = "default"
-    merged = dict(gateway_platforms)
-    for prof, plats in (profile_platforms or {}).items():
-        if prof == active or not isinstance(plats, dict):
-            continue
-        for key, value in plats.items():
-            if not isinstance(key, str) or ":" in key or not isinstance(value, dict):
-                continue
-            namespaced = f"{prof}:{key}"
-            if not _is_profile_platform_status_key(namespaced):
-                continue
-            merged.setdefault(namespaced, _public_platform_entry(value))
-    return merged
-
-
 # --- Gateway liveness detection --- Delegated to the single shared ladder in gateway.status so this
 # endpoint and /api/messaging/platforms can never disagree about whether the gateway is up (they used to:
 # sidebar "running" while the Channels page rendered "The gateway is not running"). When ?profile=<name> was
@@ -318,24 +256,6 @@ def _bounded_health_probe():
             return False, None
         except Exception:
             return False, None
-
-
-def _project_gateway_platforms(gateway_platforms: dict, configured: set[str] | None,
-                               gateway_running: bool, gateway_state) -> dict:
-    """Public projection of a runtime's platform map (see ``_status_platform_key_allowed``
-    for the key rules). A cleanly stopped gateway's platform states are stale noise and are
-    cleared so a dead process can't report "connected"; a startup_failed gateway's FATAL
-    entries are the diagnosis (credential collisions, auth failures) that the single
-    exit_reason string can't express, so they are kept — upstream writer-identity/freshness
-    filtering already dropped other processes' entries."""
-    platforms = {key: _public_platform_entry(value) for key, value in gateway_platforms.items()
-                 if _status_platform_key_allowed(key, configured)}
-    if gateway_running:
-        return platforms
-    if gateway_state == "startup_failed":
-        return {key: value for key, value in platforms.items()
-                if isinstance(value, dict) and value.get("state") == "fatal"}
-    return {}
 
 
 async def _resolve_gateway_status(profile_dir: Optional[Path], health_url) -> dict[str, Any]:
@@ -717,6 +637,8 @@ async def get_status(profile: Optional[str] = None,
             # One import at a time, action ids with request keys, per-import status and undo
             # ordering (web_routers/import_ops.py).
             "import_operations": 1,
+            # /api/ops/transfer/profiles: a computer's agents added beside this machine's own.
+            "profile_import": 1,
             "config_version": local["config_version"], "latest_config_version": local["latest_config_version"],
             "can_update_hermes": local["can_update_hermes"],
             "gateway_running": gateway_running, "gateway_state": gateway_state,

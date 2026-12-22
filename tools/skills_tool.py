@@ -279,14 +279,18 @@ def check_skills_requirements() -> bool:
     return True  # always available: the directory is created on first use
 
 
-def _get_category_from_path(skill_path: Path) -> Optional[str]:
-    """``~/.hermes/skills/mlops/axolotl/SKILL.md`` -> ``"mlops"``; active profile dir first
-    (respects test monkeypatching), then skills.external_dirs."""
+def _category_search_dirs() -> list[Path]:
+    """Category roots in precedence order, captured once for each catalog scan."""
     dirs_to_check = [_skills_dir()]
     with suppress(Exception):
-        from agent.skill_utils import get_external_skills_dirs
-        dirs_to_check.extend(get_external_skills_dirs())
-    for skills_dir in dirs_to_check:
+        dirs_to_check.extend(skill_utils.get_external_skills_dirs())
+    return dirs_to_check
+
+
+def _get_category_from_path(skill_path: Path, *, roots: list[Path] | None = None) -> Optional[str]:
+    """``~/.hermes/skills/mlops/axolotl/SKILL.md`` -> ``"mlops"``; active profile dir first
+    (respects test monkeypatching), then skills.external_dirs."""
+    for skills_dir in _category_search_dirs() if roots is None else roots:
         with suppress(ValueError):
             if len(parts := skill_path.relative_to(skills_dir).parts) >= 3:
                 return parts[0]
@@ -413,6 +417,7 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
         and len(signature[0]) == len(roots)
         else None
     )
+    category_roots = _category_search_dirs()
     scanned = []
     for idx, (tier, scan_dir) in enumerate(roots):  # project dirs go through the quarantine chokepoint
         root_sig = root_sigs[idx] if (root_sigs is not None and tier != TIER_PROJECT) else None
@@ -450,7 +455,7 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
             scanned.append({
                 "name": name,
                 "description": description,
-                "category": _get_category_from_path(skill_md), "tier": tier, "root": scan_dir,
+                "category": _get_category_from_path(skill_md, roots=category_roots), "tier": tier, "root": scan_dir,
                 "path": skill_md, "visible": bool(skill_matches_platform(frontmatter)
                                                   and skill_matches_environment(frontmatter)
                                                   and skill_matches_apps(frontmatter))})
@@ -617,6 +622,46 @@ def _is_package_owned_markdown(path: Path, search_root: Path) -> bool:
     )
 
 
+def _iter_legacy_flat_md(search_root: Path, filename: str):
+    """``search_root.rglob(filename)`` that never enters a directory skill below the root.
+
+    Every match at or under a directory holding ``SKILL.md`` is package-owned
+    (``_is_package_owned_markdown``) and rejected anyway. On Python 3.13+, this matches CPython
+    3.13+'s ``rglob`` walk for a literal name: per directory an ``lexists`` probe (the filesystem's
+    own case rule, so case-insensitive on Windows/macOS; directories and dangling links
+    match), a LIFO stack in scandir order, directory symlinks never entered. On Python <3.13, or
+    for anything other than a plain single-component name (glob metacharacters, ``/`` or ``\\``
+    separators, drive colons, NUL, a leading dot), this delegates to ``rglob`` itself, so matches,
+    order, duplicates, case rules and errors stay exactly ``rglob``'s on every supported Python
+    version. Read fresh on every call.
+    """
+    if (sys.version_info < (3, 13) or not filename or filename.startswith(".")
+            or any(ch in filename for ch in "*?[/\\:\0")):
+        yield from search_root.rglob(filename)
+        return
+    root = str(search_root)
+    if os.path.lexists(os.path.join(root, filename)):
+        yield Path(root, filename)
+    stack = [root]
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            if os.path.isfile(os.path.join(entry.path, "SKILL.md")):
+                continue  # a directory skill: everything inside it is package-owned
+            if os.path.lexists(found := os.path.join(entry.path, filename)):
+                yield Path(found)
+            stack.append(entry.path)
+
+
 def _collect_skill_candidates(name, local_category_name, all_dirs):
     """ALL (skill_dir, skill_md) candidates across every dir and lookup strategy (direct path,
     recursive by dir / frontmatter name, legacy flat <name>.md), deduped by resolved path.
@@ -653,7 +698,7 @@ def _collect_skill_candidates(name, local_category_name, all_dirs):
                 _record(found_skill_md.parent, found_skill_md)
         # Legacy flat <name>.md anywhere under the dir. Markdown owned by an ancestor
         # directory skill loads through file_path and must not shadow a real skill.
-        for found_md in search_dir.rglob(f"{name}.md"):
+        for found_md in _iter_legacy_flat_md(search_dir, f"{name}.md"):
             if (found_md.name != "SKILL.md" and not _is_skill_support_path(found_md)
                     and not _is_package_owned_markdown(found_md, search_dir)):
                 _record(None, found_md)

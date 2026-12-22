@@ -467,6 +467,23 @@ def _drop_journal_if_clean(root: Path, entries: list[str], suffixes=(".hermes-up
     (root / ZIP_SWAP_JOURNAL).unlink(missing_ok=True)
 
 
+def _refuse_incompatible_zip_tree(extracted: str, staged: list, root: Path, entries: list[str], target_sha) -> None:
+    from hermes_cli.update_cmd import _m
+    from hermes_cli.update_state_compat import check_state_compat_for_tree, state_compat_refusal
+
+    report = check_state_compat_for_tree(Path(extracted))
+    label = str(target_sha)[:12] if target_sha else "ZIP archive"
+    refused = state_compat_refusal(report, target_label=label)
+    if refused is None:
+        return
+    stop_class, reason = refused
+    _discard_staged(staged)
+    _drop_journal_if_clean(root, entries)
+    print(reason)
+    _record_stop(stop_class)
+    _m().sys.exit(1)
+
+
 def _journaled_stage_and_swap(extracted: str, entries: list[str], root: Path, target_sha) -> list:
     """Stage + swap under the ZIP swap journal and its owner lock (``_early_recovery``), so a kill at
     any point is finished or rolled back by the next launch and no staging/backup sibling leaks."""
@@ -524,6 +541,7 @@ def _journaled_stage_and_swap(extracted: str, entries: list[str], root: Path, ta
         # under the interpreter the target admits (``startup_syntax_error``, review N15).
         if broken := _commit.tree_syntax_error(Path(extracted), _UPDATE_CRITICAL_FILES):
             raise SyntaxError(f"{broken[0]}: {broken[1]}")
+        _refuse_incompatible_zip_tree(extracted, staged, root, entries, target_sha)
         # Shared atomic pre-commit cancel gate: abort untouched if Cancel won while downloading/staging.
         if refused := _commit.claim_commit_gate_or_refuse():
             _discard_staged(staged)

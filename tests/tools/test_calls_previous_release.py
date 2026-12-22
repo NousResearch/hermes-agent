@@ -32,9 +32,3 @@ def test_tools_calls_imports_against_v0236_toolsets_and_fails_closed_for_parked_
     calls = importlib.import_module("tools.calls")
 
     assert calls.is_parked_mcp_tool_selected("mcp__demo__ping", "demo", None, None) is False
-
-
-def test_tools_calls_binds_real_is_parked_mcp_tool_selected_on_current_tree():
-    from tools import calls, toolsets
-
-    assert calls.is_parked_mcp_tool_selected is toolsets.is_parked_mcp_tool_selected

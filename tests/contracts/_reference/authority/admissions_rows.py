@@ -12,7 +12,7 @@ import sqlite3
 from dataclasses import fields
 from typing import Any, Mapping
 
-from persistence.authority.admissions import AdmissionRecord, ClaimedAdmission
+from persistence.authority.admissions import AdmissionRecord, ClaimedAdmission, SteerTransfers
 from persistence.authority.vocabulary import STEERING, admission_fingerprint, retry_input
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, FenceStale, StaleFenceKind, UnknownExecution
@@ -39,6 +39,11 @@ def _identity_key(principal_id: str, session_id: str, request_id: str) -> tuple[
 def _terminal_key(admission_id: str) -> tuple[str, str]:
     """Meta key of a terminal admission tombstone; session retirement writes it."""
     return ("terminal_admission", "" + admission_id)
+
+
+def _wait_key(admission_id: str) -> tuple[str, str]:
+    """Meta key of a claim's recorded wait (``record_wait``)."""
+    return ("admission_wait", admission_id)
 
 
 def _result_key(admission_id: str) -> tuple[str, str]:
@@ -146,6 +151,23 @@ def require_session(tables: Mapping[str, Any], session_id: Any) -> dict[str, Any
     return row
 
 
+def current_claim(authority: Mapping[str, Any], tables: Mapping[str, Any], epoch: int, admission_id: Any, generation: Any) -> dict[str, Any]:
+    """The admission row while ``(epoch, generation)`` is its live claim (``settle``'s fence), else a stale-generation refusal."""
+    row = admission(authority, admission_id)
+    target = row["target_session_id"]
+    require_session(tables, target)
+    if (row["status"] != "started" or row["owner_epoch"] != epoch or type(generation) is not int or row["generation"] != generation
+            or session_runtime(authority, target)["generation"] != generation):
+        raise stale("admission", admission_id)
+    return row
+
+
+def drop_wait(authority: dict[str, Any], *admission_ids: str) -> None:
+    """Drop each admission's recorded wait (``record_wait``), if any."""
+    for admission_id in admission_ids:
+        authority["meta"].pop(_wait_key(admission_id), None)
+
+
 def rows_by_seq(authority: Mapping[str, Any]) -> list[dict[str, Any]]:
     return sorted(authority["admissions"].values(), key=lambda row: row["seq"])
 
@@ -204,7 +226,7 @@ def requeue_transfer(authority: dict[str, Any], admission_id: Any, epoch: int, g
     return True
 
 
-def settle_transfers(authority: dict[str, Any], *, epoch: int, generation: Any, transfers: Mapping[str, bool] | None, outcome: str) -> None:
+def settle_transfers(authority: dict[str, Any], *, epoch: int, generation: Any, transfers: SteerTransfers | None, outcome: str) -> None:
     """Settle steering transfers: an undelivered one is requeued, a delivered one's outcome becomes ``steered`` when the turn completed, else ``interrupted``."""
     for admission_id, delivered in (transfers or {}).items():
         if not delivered:
@@ -213,6 +235,14 @@ def settle_transfers(authority: dict[str, Any], *, epoch: int, generation: Any, 
         row = authority["admissions"].get(_bound_id(admission_id))
         if row is not None and row["status"] == "terminal" and row["outcome"] == STEERING and row["owner_epoch"] == epoch and row["generation"] == generation:
             row["outcome"] = "steered" if outcome == "completed" else "interrupted"
+            if outcome != "completed":
+                authority["meta"][_evidence_key(row["admission_id"])] = (
+                    delivered if delivered in ("consumed", "needs_confirmation", "unknown") else "unknown")
+
+
+def _evidence_key(admission_id: str) -> tuple[str, str]:
+    """Meta key of an interrupted transfer's delivery evidence."""
+    return ("steer_evidence", admission_id)
 
 
 def now() -> float:

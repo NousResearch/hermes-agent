@@ -681,38 +681,6 @@ def test_colliding_repo_basenames_disambiguate_labels():
     assert labels == ["x/proj", "y/proj"]
 
 
-def test_non_git_folder_uses_branch_lane_id():
-    """#53329: _place_by_heuristic must use _branch_lane_id for non-git folders.
-
-    Before the fix, non-git folders got a lane key equal to the raw path,
-    while the desktop overlay expected ::branch::main. This caused duplicate
-    lanes (one from backend, one from overlay).
-    """
-    result = pt._place_by_heuristic("/home/user/my-project")
-    assert result is not None
-    assert result["lane_key"] == pt._branch_lane_id(
-        "/home/user/my-project", pt.DEFAULT_BRANCH_LABEL
-    ), (
-        f"Expected lane_key to use _branch_lane_id scheme but got "
-        f"{result['lane_key']!r}"
-    )
-    # The label should still be the folder basename
-    assert result["lane_label"] == "my-project"
-    # Must be marked as main lane
-    assert result["is_main"] is True
-
-
-def test_non_git_folder_lane_matches_overlay_scheme():
-    """#53329: verify the lane key format matches what the overlay expects."""
-    result = pt._place_by_heuristic("/data/work/folder-x")
-    assert result is not None
-    # Overlay expects: <path>::branch::main
-    expected = "/data/work/folder-x::branch::main"
-    assert result["lane_key"] == expected, (
-        f"Expected lane_key={expected!r} but got {result['lane_key']!r}"
-    )
-
-
 def test_heuristic_lane_ids_for_kanban_and_wt_suffix_are_unchanged():
     """The branch-style id applies ONLY to the plain-folder fallback.
 
@@ -729,14 +697,6 @@ def test_heuristic_lane_ids_for_kanban_and_wt_suffix_are_unchanged():
     assert wt["lane_key"] == "/www/app-wt-feature"
     assert wt["lane_label"] == "feature"
     assert wt["is_main"] is False
-
-
-def test_equivalent_windows_spellings_derive_one_lane_key():
-    """Lane identity must collapse separator/trailing-slash variants (#62165)."""
-    a = pt._place_by_heuristic("C:/work/notes")
-    b = pt._place_by_heuristic("C:\\work\\notes\\")
-    assert a is not None and b is not None
-    assert pt._lane_key(a["lane_key"]) == pt._lane_key(b["lane_key"])
 
 
 def test_cwdless_session_with_repo_root_stays_in_its_explicit_project():

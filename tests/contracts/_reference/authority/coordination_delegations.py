@@ -44,6 +44,8 @@ logger = logging.getLogger(__name__)
 __all__ = ["DelegationLedger"]
 
 _IN_FLIGHT = ("running",)
+# The states whose owner may still be working (``list_active_delegation_owners``).
+_LIVE = ("running", "stalling", "finalizing")
 
 
 def _json_value(value: Any) -> Any:
@@ -238,6 +240,10 @@ class DelegationLedger:
             dispatched_at=row["dispatched_at"], owner_pid=row.get("owner_pid"), owner_started_at=row.get("owner_birth"),
             task=copy.deepcopy(row["task"]), origin_session_id=row["origin_session_id"], result=copy.deepcopy(row["result"]),
             state=row["state"], updated_at=row["updated_at"]) for row in self._ledger().values() if row["state"] in _IN_FLIGHT)
+
+    def list_active_delegation_owners(self) -> Optional[tuple[RecordedOwner, ...]]:
+        # The reference store always has its ledger, so the answer is never None.
+        return tuple(_owner(row) for row in self._ledger().values() if row["state"] in _LIVE)
 
     # ── delivery claims ──────────────────────────────────────────────────
 

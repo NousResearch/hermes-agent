@@ -4,6 +4,7 @@ import logging
 
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn
+from persistence.authority.admissions import SteerTransfers
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
 from storage_errors import is_disk_full_error
 
@@ -17,7 +18,7 @@ def _mark_unknown(authority, row):
         epoch=authority.epoch, admission_id=row['admission_id'], generation=row['generation'], transfers=transfers)
 
 
-def _transfers(authority, live, row):
+def _transfers(authority, live, row) -> SteerTransfers | None:
     """The steers handed to this claim (``prompt.steer_queued``), read once its execution returned."""
     if live is None:
         return None

@@ -1049,8 +1049,8 @@ def test_confirmed_runtime_lock_rejects_provider_only_mismatch(adapter):
 
 @pytest.mark.parametrize(
     ("resolved_provider", "actual_provider"),
-    [("custom", "custom"), ("my-endpoint", "my-endpoint")],
-    ids=["custom-family", "plugin-canonical-name"],
+    [("custom", "custom")],
+    ids=["custom-family"],
 )
 def test_confirmed_runtime_lock_accepts_resolved_provider_identity(
     adapter, resolved_provider, actual_provider

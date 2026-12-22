@@ -15,6 +15,8 @@ import logging
 from dataclasses import asdict, replace
 from functools import partial
 
+from persistence.core.answering import awaited_task, to_thread
+
 logger = logging.getLogger(__name__)
 
 
@@ -193,12 +195,16 @@ def _in_flight(authority):
     return found
 
 
+def pending_refresh(authority, session_id):
+    running = _in_flight(authority).get(session_id)
+    return running if running is not None and not running.done() else None
+
+
 async def refresh_settled(authority, session_id):
     """Wait out a refresh of *session_id* in flight. Its commit lands before its terminal cleanup (a sandbox
     teardown can take 10-15 s) and its publication; an attach meanwhile would find the stored policy ahead
     of the live one, which restore_local_session refuses."""
-    refreshes = _in_flight(authority)
-    while (running := refreshes.get(session_id)) is not None and not running.done():
+    while (running := pending_refresh(authority, session_id)) is not None:
         logger.debug('Session %s waits for its policy refresh to publish', session_id)
         await asyncio.wait({running})  # its outcome is its caller's; a cancelled waiter leaves it running
 
@@ -211,7 +217,8 @@ async def commit_refresh(authority, ref, *, mcp_only=False, adopt_only=False):
     from gateway.session_runtime_workers import track_mutation
     await refresh_settled(authority, ref.session_id)
     refreshes = _in_flight(authority)
-    task = refreshes[ref.session_id] = track_mutation(authority, _commit_refresh(authority, ref, mcp_only, adopt_only))
+    task = refreshes[ref.session_id] = track_mutation(
+        authority, awaited_task(_commit_refresh(authority, ref, mcp_only, adopt_only)))
     task.add_done_callback(lambda done: refreshes.pop(ref.session_id, None) if refreshes.get(ref.session_id)
                            is done else None)
     return await asyncio.shield(task)
@@ -220,7 +227,7 @@ async def commit_refresh(authority, ref, *, mcp_only=False, adopt_only=False):
 async def _commit_refresh(authority, ref, mcp_only, adopt_only=False):
     from gateway.session_persistence import authority_persistence
     from gateway.session_runtime_workers import tracked_write
-    prepared = await asyncio.to_thread(_prepare, authority, ref.session_id, mcp_only, adopt_only)
+    prepared = await to_thread(_prepare, authority, ref.session_id, mcp_only, adopt_only)
     # An MCP-only refresh never runs follow_bot_chat: it neither settles nor commits an adoption, so it
     # leaves a pending one for the next open.
     pending = _pending_adoptions(authority) if not mcp_only else set()
@@ -289,7 +296,6 @@ def drop_session_terminal(authority, ref):
 
 
 async def _publish(authority, ref, moved=False):
-    from gateway.session_local import publish_local_policy, publish_local_session_info
     if moved:  # before the drain can run a turn on the new binding with the old environment
         try:
             await asyncio.to_thread(drop_session_terminal, authority, ref)
@@ -297,6 +303,12 @@ async def _publish(authority, ref, moved=False):
             # Unpublished, restore refuses the stored/live pair and a retry sees nothing moved.
             logger.warning('Session %s refreshed without dropping its terminal environment', ref.session_id,
                            exc_info=True)
+    publish_committed_policy(authority, ref)
+
+
+def publish_committed_policy(authority, ref):
+    """Project the saved policy, including the generation stamp for already-attached viewers."""
+    from gateway.session_local import publish_local_policy, publish_local_session_info
     publish_local_policy(authority, ref.session_id)
     # A drain that ran during the off-loop commit saw the new stored policy beside the old live one and
     # paused; with both equal again, anything admitted meanwhile runs.

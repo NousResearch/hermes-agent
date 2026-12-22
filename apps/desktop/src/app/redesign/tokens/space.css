@@ -131,6 +131,11 @@
   /* The developer tool panel's default width (Files, Terminal, Review and Browser share one width,
      redesign/developer-tool-panel.ts): room for an 80-column terminal beside the conversation. */
   --portal-tool-panel-width: 23.75rem;
+  /* Dragging the panel's sash this far under its minimum (the Overview tab's 17.5rem floor)
+     folds the panel away — the right side's mirror of --sessions-pane-collapse-width — as the
+     ⌘\ toggle does; a drag that stops short rests at the minimum. Classic has no such width,
+     so its sash never folds. */
+  --developer-tool-panel-collapse-width: calc(17.5rem - 4.5rem);
   /* The least a page's column keeps clear of its stage's sides, when the stage is narrower than the
      column. */
   --page-content-inset: 1.5rem;

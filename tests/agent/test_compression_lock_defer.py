@@ -26,7 +26,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.conversation_compression import compression_skipped_due_to_lock
 from run_agent import AIAgent
 
 
@@ -81,14 +80,6 @@ def _make_413_error(message="Request entity too large"):
     return err
 
 
-def _make_overflow_error():
-    return Exception(
-        "Error code: 400 - {'type': 'error', 'error': {'type': "
-        "'invalid_request_error', 'message': 'prompt is too long: "
-        "233153 tokens > 200000 maximum'}}"
-    )
-
-
 @pytest.fixture()
 def agent():
     with (
@@ -130,41 +121,6 @@ def _lock_skipping_compress(agent, *, holder=LOCK_HOLDER):
         return messages, "You are helpful."
 
     return _compress
-
-
-def _plain_noop_compress(agent):
-    """A compress double that no-ops WITHOUT lock contention (real no-progress)."""
-
-    def _compress(messages, _system_message, **_kwargs):
-        agent._compression_skipped_due_to_lock = None
-        return messages, "You are helpful."
-
-    return _compress
-
-
-# ---------------------------------------------------------------------------
-# Type-pinned signal read (MagicMock test-double immunity)
-# ---------------------------------------------------------------------------
-
-
-class TestLockSkipSignalTypePin:
-    def test_true_and_holder_string_are_lock_skips(self):
-        a = SimpleNamespace(_compression_skipped_due_to_lock=True)
-        assert compression_skipped_due_to_lock(a) is True
-        a = SimpleNamespace(_compression_skipped_due_to_lock=LOCK_HOLDER)
-        assert compression_skipped_due_to_lock(a) is True
-
-    def test_none_and_missing_are_not_lock_skips(self):
-        assert compression_skipped_due_to_lock(
-            SimpleNamespace(_compression_skipped_due_to_lock=None)
-        ) is False
-        assert compression_skipped_due_to_lock(SimpleNamespace()) is False
-
-
-    def test_truthy_non_true_non_str_values_are_not_lock_skips(self):
-        for junk in (1, 1.0, ["holder"], {"holder": True}, object(), MagicMock()):
-            a = SimpleNamespace(_compression_skipped_due_to_lock=junk)
-            assert compression_skipped_due_to_lock(a) is False, junk
 
 
 # ---------------------------------------------------------------------------

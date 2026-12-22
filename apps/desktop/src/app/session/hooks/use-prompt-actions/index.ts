@@ -795,7 +795,9 @@ export function usePromptActions({
         return true
       }
 
-      if (isSlashCommandText(visibleText)) {
+      // A hidden submit is machine text (an inline preview widget's `hermes.send`, a goal kickoff):
+      // a turn for the agent, never a command, since nobody typed it and no bubble shows it.
+      if (options?.displayKind !== 'hidden' && isSlashCommandText(visibleText)) {
         if (attachments.length && rejectsSlashAttachments(visibleText)) {
           notify({
             kind: 'warning',

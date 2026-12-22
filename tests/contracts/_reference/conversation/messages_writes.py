@@ -373,20 +373,35 @@ class MessageWritesMixin(MessageBase):
         self._bump_transcript_revision(scope, session_id)
         return True
 
-    def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str, display_kind: str,
+    def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str, display_kind: Optional[str],
                                                  display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
         scope = self._backend.scope
         transcript = self._transcript(scope, session_id)
-        if transcript is None or not session_id or not content or not display_kind:
+        if transcript is None or not session_id or not content or not (display_kind or display_metadata):
             return False
         stored = _payload(NewMessage(role=role, content=content)).content
         for row in reversed(transcript.active()):
             if row.message.role == role and row.message.content == stored:
                 metadata = copy.deepcopy(dict(display_metadata)) if display_metadata else None
-                row.message = replace(row.message, display_kind=display_kind, display_metadata=metadata)
+                row.message = replace(row.message, display_kind=display_kind or row.message.display_kind,
+                                      display_metadata=metadata)
                 self._bump_transcript_revision(scope, session_id)
                 return True
         return False
+
+    def merge_message_display_metadata(self, session_id: SessionId, message_id: MessageId, *,
+                                       display_kind: Optional[str],
+                                       display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
+        scope = self._backend.scope
+        row = self._active_row(scope, session_id, message_id)
+        if row is None or not (display_kind or display_metadata):
+            return False
+        merged = _merge_patch(row.message.display_metadata or {}, display_metadata or {})
+        stored = _payload(replace(row.message, display_metadata=merged or None))
+        row.message = replace(row.message, display_kind=display_kind or row.message.display_kind,
+                              display_metadata=stored.display_metadata)
+        self._bump_transcript_revision(scope, session_id)
+        return True
 
     def set_latest_user_api_content(self, session_id: SessionId, content: JsonValue, api_content: str) -> bool:
         scope = self._backend.scope

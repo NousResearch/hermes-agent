@@ -18,6 +18,7 @@ from hermes_cli.observability.shared_metrics_loop import begin_delegation_run, f
 from agent.subagents.background import ADMISSION_FAILED, REPORTS_FULL, RETIRING, _new_delegation_id, record_unit_child
 from agent.subagents.child_run import _attach_child, _close_child, _detach_child, _fabricated_entry, _signal_child_stop
 from agent.subagents.config import _get_max_async_children
+from agent.subagents.live_log import show_transcript_paths
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _print_completion_line, _quiet, describe_subagent_failure, format_batch_tag,
 )
@@ -59,6 +60,8 @@ class _Batch:
     # The delegation.auto_resume scheduler's continue: refused instead of run inline when it cannot detach (its
     # caller is not a turn, so a joined result would never reach the parent).
     detached_only: bool = False
+    # Optional dispatch-receipt admission handle; notified once a unit is positively submitted.
+    admission: Any = None
 
     def owner_kwargs(self) -> dict[str, Any]:
         """Steer/stop authority of the originating session, passed to every child run."""
@@ -235,6 +238,9 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
     children) so each group JOINS only on itself. Live transcripts are finalized but retained as the full-fidelity
     record (retention pruning happens on future dispatches)."""
     from agent.subagents.live_log import update_manifest_statuses
+    if batch.live_paths and not show_transcript_paths():
+        # Suppress paths for early notices and final results, retaining the host writers.
+        batch = replace(batch, live_paths=[])
     results: list = []
     if len(batch.children) == 1:
         results.append(batch.run_child(*batch.children[0]))
@@ -439,7 +445,7 @@ def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
         payload["control_hint"] = _BACKGROUND_NOTES["control_hint"]
     if batch.refused:
         payload["refused"] = batch.refused
-    if batch.live_paths:
+    if batch.live_paths and show_transcript_paths():
         payload["live_transcripts"] = list(batch.live_paths)
         payload["live_transcripts_hint"] = _BACKGROUND_NOTES["live_transcripts_hint"]
     return payload
@@ -578,10 +584,23 @@ def _submit_units(batch: _Batch, units: list[_Batch], start: int,
     failure or, in a later registration round, a full pool, a retiring backend or a closed session), which the caller
     runs inline once this registration closed, before the units after it are offered."""
     dispatched: list[tuple[_Batch, str]] = []
+    if len(units) > 1 and batch.admission is not None:
+        try:
+            batch.admission.note_split_batch()
+        except Exception as exc:
+            _refuse_unlaunched(batch, units[start:], str(exc), completed=(start == 0))
+            raise
     for k in range(start, len(units)):
         unit = units[k]
         dispatch = hand_off(unit)
         if dispatch.get("status") == "dispatched":
+            if batch.admission is not None:
+                try:
+                    batch.admission.note_submitted(partial=(k + 1 < len(units)))
+                except Exception as exc:
+                    if k + 1 < len(units):
+                        _refuse_unlaunched(batch, units[k + 1:], str(exc), completed=False)
+                    raise
             dispatched.append((unit, dispatch["delegation_id"]))
             continue
         # This unit and every one after it stay with the parent: reattaching replays a stop that arrived

@@ -364,7 +364,12 @@ def _publish_approval_mode(connection, mode):
 def _set_approval_mode(connection, value):
     """``/approvals <mode>``'s own write (``hermes_cli.approval_mode``) for this profile."""
     from gateway.run import _profile_runtime_scope
-    from hermes_cli.approval_mode import run_approval_mode_command
+    from hermes_cli.approval_mode import CHAT_APPROVAL_MODE, run_approval_mode_command
+    if _word(value) == CHAT_APPROVAL_MODE:
+        # A per-chat mode, not a profile value: this write is profile-wide and repaints every open chat,
+        # so it is refused here rather than reported as a bad value. Classic CLI and messaging chats
+        # offer it.
+        raise AuthorityRefusal('unsupported_control')
     with _profile_runtime_scope(Path(connection.authority.profile_id)), _WRITE_LOCK:
         result = run_approval_mode_command(_word(value) or None)
     if not result.ok:

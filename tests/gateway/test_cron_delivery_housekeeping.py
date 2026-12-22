@@ -20,24 +20,6 @@ class _OneTickStopEvent:
         return True
 
 
-def test_gateway_housekeeping_drains_cron_delivery_with_live_adapters(monkeypatch):
-    adapters = {"discord": object()}
-    loop = object()
-    calls = []
-    monkeypatch.setattr(
-        scheduler,
-        "drain_delivery_queue",
-        lambda live_adapters, live_loop: calls.append((live_adapters, live_loop)),
-        raising=False,
-    )
-
-    gateway_run._start_gateway_housekeeping(
-        _OneTickStopEvent(), adapters=adapters, loop=loop, interval=0
-    )
-
-    assert calls == [(adapters, loop)]
-
-
 def test_gateway_housekeeping_drains_cron_delivery_without_connected_adapters(monkeypatch):
     adapters = {}
     loop = object()

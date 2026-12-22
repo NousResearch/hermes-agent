@@ -65,6 +65,8 @@ class TodoStore:
         """Update existing items only in the fields provided; append new ones (validated)."""
         existing = {item["id"]: item for item in self._items}
         for t in self._dedupe_by_id(todos):
+            if not isinstance(t, dict):
+                raise ValueError("Each todo item in a merge must be an object.")
             item_id = str(t.get("id", "")).strip()
             if not item_id:
                 continue  # can't merge without an id

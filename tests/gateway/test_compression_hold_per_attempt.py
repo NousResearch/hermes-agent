@@ -77,6 +77,8 @@ def vt(monkeypatch):
 class _Runner:
     """Fake runner whose probe reports the holder the way the real probe does (one read)."""
 
+    _compression_hold_spent: dict  # populated lazily by the gateway
+
     def __init__(self, lock, budget=BUDGET, report_holder=True):
         self._lock = lock
         self.generation = 1
@@ -335,6 +337,25 @@ def _proven(entry):
     return entry.seconds + (entry.pending_to - entry.until)
 
 
+def test_unknown_last_read_commits_no_pending_tail(vt):
+    """A, A, A, then every read unknown until expiry: the tail after A's last sighting is unobserved."""
+    runner = _Runner({"holder": "attempt-A"})
+    t0 = vt.clock.now
+    at = _script_reads(vt, runner, {1: "attempt-A", 2: "attempt-A", 3: "attempt-A", 4: None})
+    ok1, w1 = _hold(vt, runner)
+    first = runner._compression_hold_spent["k"]
+    assert ok1 and w1 == pytest.approx(BUDGET)
+    assert first.holder == "attempt-A"
+    assert first.pending_to == 0.0, first  # the unobserved tail must not be pending
+    assert first.seconds == pytest.approx(at[3] - t0) and first.seconds < BUDGET
+    # Turn 2 sees A again at once: that read must not prove the unknown tail of turn 1.
+    runner.report_holder = True
+    ok2, w2 = _hold(vt, runner)
+    assert ok2 and w2 == pytest.approx(BUDGET - first.seconds), (w2, first)
+    _, w3 = _hold(vt, runner)
+    assert w3 == 0.0
+
+
 def test_unknown_read_keeps_same_holder_spans_without_the_gap(vt):
     """A, unknown, A: A's span before the failed read stays counted; the gap around it does not."""
     runner = _Runner({"holder": "attempt-A"})
@@ -440,7 +461,8 @@ def test_outstanding_handoff_read_is_not_bypassed_by_stale_holder(vt, monkeypatc
     assert vt.run(scenario()) is True
 
 
-def test_settings_arriving_after_an_observation_require_a_fresh_read(vt, monkeypatch):
+@pytest.mark.parametrize("report_holder", [True, False])
+def test_settings_arriving_after_an_observation_require_a_fresh_read(vt, monkeypatch, report_holder):
     """Settings arrive between reads, after A was seen and then handed off to B."""
     runner = _a_spent(vt)
     settings = _gated_settings(monkeypatch)
@@ -451,6 +473,7 @@ def test_settings_arriving_after_an_observation_require_a_fresh_read(vt, monkeyp
         await _ticks()  # read 1 returned A; the hold waits on settings
         assert runner.reads == 1
         runner._lock["holder"] = "attempt-B"
+        runner.report_holder = report_holder  # an unreadable handoff cannot use A’s credit either
         settings.set()
         await _ticks()
         assert runner.reads == 2, "hold decided on A's observation without re-reading"

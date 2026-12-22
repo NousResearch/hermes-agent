@@ -152,7 +152,9 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
         return settings.result() if settings.done() else None
 
     def charged() -> float:
-        return observed().seconds if run[0] is not None else 0.0
+        # Early release needs the current holder positively identified: while broken, the lock may
+        # have passed to another attempt, so proven spans stay recorded but authorize nothing.
+        return observed().seconds if run[0] is not None and not broken else 0.0
 
     def observed() -> _Observed:
         entry = _entry(runner, session_key, run[0])

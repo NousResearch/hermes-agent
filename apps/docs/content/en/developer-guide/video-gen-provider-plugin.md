@@ -20,7 +20,7 @@ The `video_generate` tool selects an operation from the media you provide:
 - **Image-to-video** — call with `prompt` + `image_url`. The provider routes to its image-to-video endpoint.
 
 - **Reference-to-video** — supply one or more reference lists. Unlike a first frame, these can guide identity, style, motion, or sound without fixing the opening composition.
-- **Edit or extend** — pass `video_url` with `model_options.operation` on supported families. Seedance 2.5 and 2.6 instead use a reference clip and `model_options.task` (see below).
+- **Edit or extend** — pass `video_url` with `model_options.operation` on supported families. Seedance 2.5 and 2.6 instead use a reference clip and `model_options.task` (see below). Muse Video 2 edits the first clip in `reference_video_urls`.
 - **Talking avatar** — pass an image and a speech track on an avatar model.
 
 ## How discovery works
@@ -195,7 +195,7 @@ By default, local image paths never reach your `generate()`: the tool layer read
 
 Return `"aspect_ratio_follows_input": True` when a start image sets your model's framing, or the model picks a ratio itself beside a reference clip. `generate()` then receives no `aspect_ratio` when the caller omits it, rather than the tool's 16:9 default.
 
-Return `"strict_duration": True` to have `video_generate` refuse a duration that is not a whole number of seconds within `min_duration`–`max_duration`, and any seed, audio, upscale or text setting it cannot read (including an empty string), instead of adjusting or dropping it.
+By default the tool rounds or drops a control it cannot read. Return `"strict_duration": True` to refuse a `duration` that is not a whole number, such as `30.9` or `"4.5"`, or falls outside your `min_duration`–`max_duration`, before any file is read; integer strings and omissions still work. `"strict_controls": True` does the same for an `audio`, `upscale`, `seed`, `aspect_ratio`, `resolution` or `negative_prompt` it cannot read. A blank string counts as unreadable, except a blank `negative_prompt`, which asks for nothing; only an absent or null setting is an omission. Repeat the range check and check choices in `generate()`, which callers can use directly; `agent.video_gen_provider.whole_number(name, value)` reads a raw number the same way.
 
 Advertise the end frame and camera moves with `"supports_end_image": True` and `"camera_motions": [...]`, and reference lists with `"max_reference_images"`, `"max_reference_videos"` and `"max_reference_audios"` (0 or absent = not taken) in `capabilities()`. Repeat them per model in `list_models()` entries when support differs by model, as callers like the media studio read those. `video_generate` refuses an input the configured model does not advertise, or a list longer than its limit, before calling `generate()`; a provider that still receives one it cannot honour returns an error instead of dropping it. Reference videos and audio reach `generate()` as given (HTTPS URL, `data:` URL or a local path, which the tool layer confines under a sandboxed terminal backend), so a provider advertising them resolves local files itself.
 
@@ -212,6 +212,7 @@ Both direct FAL and Nous pass native reference fields to the selected endpoint. 
 | `happy-wan`, `happy-wan-prime` | 50 / 10 / 10 | |
 | `minimax-h3`, `minimax-h3-max`, `minimax-h3-max-turbo` | 9 / 3 / 3 | 12 total |
 | `gemini-omni-flash` | 10 / 3 / 0 | |
+| `muse-video-2` | 20 / 5 / 5 | Any kind works alone, including audio; clips at least 4 s each, 30 s combined |
 | `kling-o3` | 7 / 0 / 0 | For character elements see below |
 | `grok-imagine`, `grok-imagine-1.5` | 7 / 0 / 0 | At least one image; 480p or 720p |
 | `happy-horse` | 9 / 0 / 0 | At least one image |
@@ -236,6 +237,28 @@ Use local files, data URLs or fetchable HTTPS URLs. Local files are staged toget
 `editing` follows the source framing and duration. Use `extension` to continue a clip, `reference` for visual guidance, or `auto` for model selection of the task. Ordinary reference clips are MP4/MOV, 1.8–30.2 s each, up to 200 MB each and 30.2 s combined. A single extension source may run up to 120 s; only the last 30.2 s guide generation. Both input and output video count toward the charge. Current limits and pricing: [2.5](https://fal.ai/models/bytedance/seedance-2.5/reference-to-video/api), [2.6](https://fal.ai/models/bytedance/seedance-2.6/reference-to-video/api).
 
 For Seedance 2.5 `draft` omit resolution or specify 480p. Seedance 2.6 runs at 720p, 1080p or 4k and has no drafts. It refuses a setting it cannot run as given (480p, 45 seconds, a seed without references) rather than adjusting it. Its `aspect_ratio` also takes `auto`; a start image always sets the framing, and with ordinary reference clips an omitted ratio means `auto`: the model decides, which may not match the clip. Omit duration for editing and aspect ratio for both editing and extension. `codec`, `output_format` and `bitrate_mode` select the encoding. When available, the result includes `last_frame_url`, `draft_id` and `seed`.
+
+#### Edit, restyle or swap in a clip (Muse Video 2)
+
+```json
+{
+  "prompt": "Replace the person in @Video1 with the woman in @Image1, speaking with the voice in @Audio1. Keep the camera move.",
+  "reference_video_urls": ["street.mp4"],
+  "reference_image_urls": ["woman.png"],
+  "reference_audio_urls": ["voice.mp3"],
+  "duration": 8
+}
+```
+
+Put the clip to edit first. `@Image1`, `@Video1` and `@Audio1` number each list in order, and further clips act as references. There is no task switch: the prompt says what changes, and the same call covers object swaps, person swaps and style edits. Any `reference_video_urls` entry selects the video-to-video endpoint; images or audio without a clip select reference-to-video.
+
+- **Length:** 4–30 whole seconds. When omitted, fal renders 5 seconds, not the source length.
+- **Framing:** when `aspect_ratio` is omitted, fal uses the supported ratio closest to the start image or first clip. Without either it is 16:9.
+- **Output:** 720p with generated audio, always. There is no seed, negative prompt, end frame or audio switch. Hermes refuses these, and out-of-range values, instead of adjusting them.
+- **Audio references:** the first 30 seconds of each are used.
+- **Price:** $0.08 per output second, plus $0.08 per second of every input clip. [Current limits and pricing](https://fal.ai/models/meta/muse-video-2/video-to-video/api).
+
+Hermes does not measure clip length, so fal reports clips that are too short or too long.
 
 #### Reuse a character and direct the shots (Kling O3)
 

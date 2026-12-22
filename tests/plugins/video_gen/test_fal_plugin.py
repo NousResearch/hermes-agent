@@ -317,6 +317,10 @@ class TestFamilyRouting:
         ("bytedance/seedance-2.6/reference-to-video", "seedance-2.6"),
         ("bytedance/seedance-2.5/reference-to-video/", "seedance-2.5"),
         ("bytedance/seedance-2.7/reference-to-video", None),
+        ("meta/muse-video-2", "muse-video-2"),
+        ("meta/muse-video-2/reference-to-video", "muse-video-2"),
+        ("meta/muse-video-2/video-to-video/", "muse-video-2"),
+        ("meta/muse-video-3/video-to-video", None),
         ("  ", "fallback"),
     ])
     def test_selected_family_never_silently_substitutes(

@@ -7,13 +7,21 @@ import logging
 
 import hermes_yaml as yaml
 from hermes_cli import config as _hermes_config
+from hermes_cli.config_read_errors import FailedConfigRead
 from hermes_cli.config_worker_save import ABSENT as _ABSENT
+from approval.unverified_grants import FallbackAllowlist, MalformedAllowlist
 
 logger = logging.getLogger(__name__)
 
 
 def allowlist_of(config: dict) -> set:
-    """*config*'s ``command_allowlist`` as a set: a legacy string recovered, any other malformed value empty."""
+    """*config*'s ``command_allowlist`` as a set: a legacy string recovered, any other malformed value an empty
+    :class:`MalformedAllowlist`. From a fail-open fallback (``FailedConfigRead``) it is a :class:`FallbackAllowlist`."""
+    found = _allowlist_value(config)
+    return FallbackAllowlist(found) if isinstance(config, FailedConfigRead) else found
+
+
+def _allowlist_value(config: dict) -> set:
     raw = config.get("command_allowlist")
     legacy = isinstance(raw, str)
     if legacy:
@@ -26,7 +34,7 @@ def allowlist_of(config: dict) -> set:
         raw = []
     if not isinstance(raw, list) or any(not isinstance(item, str) for item in raw):
         logger.warning("Ignoring malformed command_allowlist; configure a list of strings.")
-        return set()
+        return MalformedAllowlist()
     if legacy:
         logger.warning("Recovered legacy string command_allowlist; re-save it as a list of strings.")
     return set(raw)
@@ -35,10 +43,10 @@ def allowlist_of(config: dict) -> set:
 def roll_back_allowlist(config: dict, live: dict | None, prior, written: list[str]) -> None:
     """Best-effort: put back the ``command_allowlist`` (*prior*, ``_ABSENT`` = no key) a save replaced
     with *written*, for a write whose read-back failed. Callers hold ``gate._allowlist_write_lock``."""
-    if prior is _ABSENT:
+    if prior is _ABSENT and live is None:
         config.pop("command_allowlist", None)
-    else:
-        config["command_allowlist"] = prior
+    else:  # a frozen worker's save keeps a key it is not given: an empty list takes back what was written
+        config["command_allowlist"] = [] if prior is _ABSENT else prior
     try:
         if live is None:
             _hermes_config.save_config(config)

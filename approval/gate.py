@@ -32,6 +32,7 @@ from hermes_cli.config_worker_save import ABSENT as _ABSENT
 from hermes_cli.config_strict_read import require_readable_strict_config
 from approval import context as approval_context
 from approval.allowlist_file import allowlist_of, roll_back_allowlist
+from approval import unverified_grants as unverified
 from approval.boundary import boundary_facts
 from approval.context import (
     _get_session_platform, _is_cron_approval_context,
@@ -492,15 +493,14 @@ def _governing_set() -> tuple[set, str]:
 
 
 def _sync_permanent_from_disk(approved: set, key: str, on_disk: Optional[set] = None) -> None:
-    """Apply hand edits to ``command_allowlist`` made since the last sync. The gateway daemon
-    outlives any one session, so an entry the operator removed must stop being honoured now, not
-    at restart. Only the on-disk delta is applied: approvals this process made but could not save
-    survive. The config read is cached on the file signature; *on_disk* is a list the caller
-    already read. Callers hold ``_lock``."""
-    if on_disk is None:
-        on_disk = _read_permanent_allowlist_logged(key)
+    """Apply hand edits to ``command_allowlist`` since the last sync: the gateway outlives any session, so a removed
+    entry stops being honoured now. Only the on-disk delta applies: unsaved approvals survive, and keys a save has
+    not verified (``approval.unverified_grants``) are not taken from the file. *on_disk*: a list the caller already
+    read (else a read cached on the file signature). Callers hold ``_lock``."""
+    on_disk = _read_permanent_allowlist_logged(key) if on_disk is None else on_disk
     if on_disk is None:
         return
+    on_disk = unverified.visible(unverified.file_key(), on_disk)
     baseline = _permanent_baseline_by_home.get(key, set())
     if on_disk == baseline:
         return
@@ -509,10 +509,10 @@ def _sync_permanent_from_disk(approved: set, key: str, on_disk: Optional[set] = 
     _permanent_baseline_by_home[key] = on_disk
 
 
-def _read_permanent_allowlist_logged(key: str) -> Optional[set]:
+def _read_permanent_allowlist_logged(key: str, durable: bool = False) -> Optional[set]:
     """:func:`_read_permanent_allowlist`, or None when it raised (each distinct failure logged once)."""
     try:
-        on_disk = _read_permanent_allowlist()
+        on_disk = _read_permanent_allowlist(durable)
     except Exception as e:
         # Every approval check lands here while the file stays broken: log each distinct failure once.
         if _permanent_read_failure.get(key) != repr(e):
@@ -578,20 +578,19 @@ def approve_permanent(pattern_key: str):
 
 
 def permanently_covers(pattern_keys: list[str]) -> bool:
-    """True when the active profile's permanent allowlist already approves every key.
-
-    The config read runs under ``_allowlist_write_lock`` alone, as a save's does: ``_lock`` is taken
-    only for the in-memory sync and lookup, so a stalled read never blocks ``has_pending_request``
-    (an expired-rule save's first step), and no concurrent save lands between the read and the sync."""
+    """True when a successful config read finds every key saved (and verified); a memory-only grant governs but
+    is no saved rule. The read runs under ``_allowlist_write_lock`` alone, as a save's: ``_lock`` only covers the
+    sync, so a stalled read never blocks ``has_pending_request``, and no save lands between read and sync."""
     if _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys:
         return False
     with _allowlist_write_lock:
-        on_disk = _read_permanent_allowlist_logged(_baseline_key())
+        on_disk = _read_permanent_allowlist_logged(_baseline_key(), durable=True)
+        if on_disk is None:
+            return False
         with _lock:
-            approved, key = _governing_set()
-            if on_disk is not None:
-                _sync_permanent_from_disk(approved, key, on_disk)
-            return all(any(alias in approved for alias in _approval_key_aliases(k)) for k in pattern_keys)
+            _sync_permanent_from_disk(*_governing_set(), on_disk)
+            on_disk = on_disk - unverified.hidden(unverified.file_key())
+        return all(any(alias in on_disk for alias in _approval_key_aliases(k)) for k in pattern_keys)
 
 
 def save_permanent_grants(pattern_keys: list[str]) -> bool:
@@ -682,84 +681,71 @@ _worker_live_cache: dict[str, tuple[Any, dict]] = {}
 _permanent_read_failure: dict[str, str] = {}
 
 
-def _read_permanent_allowlist() -> set:
-    """``command_allowlist`` of the active profile's config as a set (empty on a malformed value).
-    In an ordinary managed worker an unreadable live file raises; callers keep their state."""
+def _read_permanent_allowlist(durable: bool = False) -> set:
+    """``command_allowlist`` of the active profile's config as a set (empty on a malformed value). An unreadable
+    live file in a managed worker raises (callers keep their state), and so does, if *durable*, a fallback read."""
     config = _worker_live_config()
     if config is None:
         from hermes_cli.config import load_config_readonly
         config = load_config_readonly()
+    if durable and isinstance(config, FailedConfigRead):
+        raise config.read_error
     return allowlist_of(config)
 
 
-# What ``command_allowlist`` held the last time this process synchronised with the
-# file, per profile home ("" = the unscoped launch profile). Everything in the
-# governing permanent set beyond it is an approval THIS process made, and is the
-# only thing a save is entitled to add: the difference separates "the operator
-# granted this here" from "this was on disk when we started, and may since have
-# been revoked".
+# What ``command_allowlist`` held at this process's last sync, per profile home ("" = unscoped launch profile).
+# The governing set beyond it is what THIS process approved, the only thing a save may add: "granted here"
+# versus "on disk when we started, and may since have been revoked".
 _permanent_baseline_by_home: dict[str, set] = {}
 _unsaved_permanent_by_home: dict[str, set] = {}
 
 
 def _baseline_key() -> str:
-    from hermes_constants import get_hermes_home_override, hermes_home_key
     return "" if get_hermes_home_override() is None else hermes_home_key()
 
 
 def load_permanent_allowlist() -> set:
-    """Load ``command_allowlist`` from config and sync it into the approval state
-    so is_approved() honors 'always' choices from previous sessions."""
-    try:
-        patterns = _read_permanent_allowlist()
-        with _lock:
-            approved, key = _governing_set()
-            unsaved = _unsaved_permanent_by_home.get(key, set()) & approved
-            load_permanent(patterns | unsaved)
-            _permanent_baseline_by_home[key] = set(patterns)
-        return patterns
+    """Load ``command_allowlist`` into the approval state so is_approved() honours earlier 'always' choices."""
+    try:  # a read that spans a save's marker change is redone with saves held off (``unverified.reload``)
+        return unverified.reload(unverified.file_key(), _read_permanent_allowlist, _lock, _allowlist_write_lock,
+                                 _publish_reload)
     except Exception as e:
         logger.warning("Failed to load permanent allowlist: %s", e)
         return set()
 
 
+def _publish_reload(patterns: set) -> set:
+    approved, key = _governing_set()  # under ``_lock``
+    load_permanent(patterns | (_unsaved_permanent_by_home.get(key, set()) & approved))
+    _permanent_baseline_by_home[key] = set(patterns)
+    return patterns
+
+
 def save_permanent_allowlist(patterns: set, *, require_written: bool = False) -> bool:
     """Save permanently allowed command patterns to config, reconciling with the file.
 
-    ``command_allowlist`` is a file an operator edits by hand; removing an entry
-    there is the documented way to withdraw a standing approval. Returns whether the
-    write landed; on failure the governing set is left as it was. This process read
-    it once at import and ``load_permanent`` only ever unions, so writing the
-    in-memory set straight back deleted entries added on disk since import and
-    resurrected the ones removed. The result written is ``what is on disk now``
-    plus ``what this process approved since its own baseline``; revoked entries are
-    also dropped from the governing permanent set so ``is_approved()`` stops
-    honouring them (``_sync_permanent_from_disk`` does the same on every check).
+    ``command_allowlist`` is a file an operator edits by hand; removing an entry there is the documented
+    way to withdraw a standing approval. Returns whether the write landed; on failure the governing set is
+    left as it was. The result written is ``what is on disk now`` plus ``what this process approved since
+    its own baseline`` (writing the in-memory set straight back would resurrect removed entries and drop
+    ones added since); revoked entries also leave the governing set, as on every check. ``patterns`` may
+    only ADD: an entry left out of it is not removed, because the on-disk list wins for anything this
+    process did not approve itself. The re-read after a write is authoritative. A grant whose write failed
+    or was refused (managed ``save_config`` prints and returns) stays in memory only, outside the baseline.
 
-    ``patterns`` may only ADD: an entry left out of it is not removed, because the
-    on-disk list wins for anything this process did not approve itself. Remove
-    entries by editing ``command_allowlist`` in config.yaml.
-
-    After a write, the file is re-read and is authoritative: an entry removed between the write
-    and that read stops being honoured. A grant whose write failed or was refused (a managed
-    install's ``save_config`` prints an error and returns) stays in memory only, outside the
-    baseline, so the next check keeps honouring it instead of reading it as a removal.
-
-    ``require_written`` is for a rule saved on purpose outside a live answer (an expired prompt's
-    rule): every key in *patterns* is written even if an earlier sync had it, none governs before
-    the re-read file holds every one of them, and the result is True only then. A write whose
-    re-read raises is rolled back (best-effort) to the prior list, so False never leaves on disk a
-    grant the next check would honour.
-    The whole read-merge-write-reread runs under ``_allowlist_write_lock``, so a live **Always**
-    and such a save cannot drop each other's entry; ``_lock`` is never held across that disk I/O.
+    ``require_written`` (a rule saved outside a live answer, e.g. an expired prompt's): every key is written,
+    a ``FailedConfigRead`` refuses the save, and none governs (True) before the re-read holds all of them; a
+    failed re-read rolls back (best-effort). What such a save may have left unverified on disk stays hidden
+    (``approval.unverified_grants``). Disk I/O runs under ``_allowlist_write_lock`` alone; ``_lock`` only
+    guards the in-memory sets, so a stalled write never blocks an approval check or a pending-request lookup.
     """
-    saved = False
-    grants = set(patterns)
-    try:
-        # Disk reads and writes run under ``_allowlist_write_lock`` alone; ``_lock`` is taken only around the
-        # in-memory sets, so a stalled config write never blocks an approval check or a pending-request lookup.
-        with _allowlist_write_lock:
+    saved, ok, grants, hidden, present = False, False, set(patterns), set(), None
+    ident = unverified.file_key()  # the file, whichever scope bucket reached it
+    with _allowlist_write_lock:  # held through the cleanup, so no later save's markers are dropped
+        try:
             config = _hermes_config.load_config()
+            if require_written and isinstance(config, FailedConfigRead):  # a fallback cannot show it is saved
+                raise config.read_error
             # A frozen worker's load_config() is its creation snapshot; the list comes from the live file.
             live = _worker_live_config()
             on_disk = allowlist_of(live if live is not None else config)
@@ -767,10 +753,13 @@ def save_permanent_allowlist(patterns: set, *, require_written: bool = False) ->
                 governing, key = _governing_set()
                 if not require_written:
                     grants = set(patterns) - _permanent_baseline_by_home.get(key, set())
+                    if not isinstance(on_disk, unverified.FallbackAllowlist):  # approved now, and on disk
+                        unverified.verified(ident, grants & on_disk)
                 _sync_permanent_from_disk(governing, key, on_disk)
+                shown = on_disk - unverified.hidden(ident) if require_written else on_disk
                 if not require_written:
                     governing.update(grants)
-            if not grants - on_disk:
+            if not grants - shown:
                 return True
             if _hermes_config.is_managed():  # save_config would refuse (print, return); keep the grants out of the baseline
                 if not require_written:
@@ -783,6 +772,9 @@ def save_permanent_allowlist(patterns: set, *, require_written: bool = False) ->
             raw_prior = (live if live is not None else config).get("command_allowlist", _ABSENT)
             prior = deepcopy(raw_prior) if raw_prior is not _ABSENT else _ABSENT  # a copied sentinel reads as a value
             config["command_allowlist"] = sorted(merged)
+            hidden = grants - shown if require_written else set()  # written, unverified: no check honours them
+            with _lock:
+                unverified.mark_pending(ident, hidden)
             # Tell a frozen worker's save that this edit was made against the LIVE list, so a grant the
             # operator withdrew after the snapshot was taken can be granted (and written) again.
             if live is None:
@@ -794,44 +786,51 @@ def save_permanent_allowlist(patterns: set, *, require_written: bool = False) ->
             if live is None and _current_policy() is not None:
                 with _lock:
                     governing.update(grants)
+                ok = True
                 return True  # bypass worker: it reads its frozen snapshot, which the write leaves as the baseline
             if not require_written:
                 with _lock:
                     _unsaved_permanent_by_home.get(key, set()).difference_update(merged)
-                    _permanent_baseline_by_home[key] = merged
+                    _permanent_baseline_by_home[key] = merged - unverified.hidden(ident)
             try:
                 after = _worker_live_config()
                 loaded = after if after is not None else _hermes_config.load_config()
+                if require_written and isinstance(loaded, FailedConfigRead):  # a fallback is not the file
+                    raise loaded.read_error
             except Exception:
                 # Unverified is unsaved: a rule reported ``not_saved`` must not activate on the next check.
                 if require_written:
                     roll_back_allowlist(config, live, prior, sorted(merged))
                 raise
-            # A fail-open fallback (last-known-good) is not the file: it cannot verify the write.
-            if require_written and isinstance(loaded, FailedConfigRead):
-                logger.warning("Allowlist not saved: config.yaml could not be re-read: %s", loaded.read_error)
-                roll_back_allowlist(config, live, prior, sorted(merged))
-                return False
             written = allowlist_of(loaded)
             with _lock:
-                # A require_written grant governs only once the re-read holds every key; until then (and when
-                # the re-read raises) memory is left as it was.
+                # A require_written grant governs only once the re-read holds every key (else memory is unchanged).
                 if require_written:
                     if not grants <= written:
+                        present = written  # partly saved: what it did write stays hidden (stale)
                         return False
+                    ok = True
+                    unverified.verified(ident, grants)
                     _unsaved_permanent_by_home.get(key, set()).difference_update(merged)
                     _permanent_baseline_by_home[key] = merged
                     governing.update(grants)
+                elif not isinstance(written, unverified.FallbackAllowlist):
+                    unverified.verified(ident, grants & written)
                 # The re-read decides: a key save_config dropped (a managed-layer pin such as
                 # ``command_allowlist: []``) leaves the governing set here and is reported unsaved.
                 _sync_permanent_from_disk(governing, key, written)
                 return grants <= written
-    except Exception as e:
-        if not saved and grants and not require_written:
-            with _lock:
-                _unsaved_permanent_by_home.setdefault(_baseline_key(), set()).update(grants)
-        logger.warning("Could not save allowlist: %s", e)
-        return False
+        except Exception as e:
+            if not saved and grants and not require_written:
+                with _lock:
+                    _unsaved_permanent_by_home.setdefault(_baseline_key(), set()).update(grants)
+            logger.warning("Could not save allowlist: %s", e)
+            return False
+        finally:
+            if hidden and not ok and present is None:  # the write (or its rollback) may have landed: look
+                present = _read_permanent_allowlist_logged(_baseline_key(), durable=True)
+            with _lock:  # verified stops hiding; else what may be on disk stays hidden until confirmed either way
+                (unverified.verified(ident, hidden) if ok else unverified.settle(ident, hidden, present))
     return True
 
 

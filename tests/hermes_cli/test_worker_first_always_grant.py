@@ -23,6 +23,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 KEY = "recursive delete"
+OTHER_KEY = "world writable"
 
 
 def _snapshot(home, monkeypatch):
@@ -123,6 +124,50 @@ def _always_in_worker(tmp_path, monkeypatch, live_yaml, bind=True, *, safe_mode=
                 cfg_path.write_text("model:\\n  default: m\\ncommand_allowlist:\\n- other\\n", encoding="utf-8")
                 recovered = perm(key)
                 print(json.dumps({"before": before, "corrupt_1": corrupt_1, "corrupt_2": corrupt_2, "recovered": recovered}))
+            elif os.environ["GRANT_ACTION"] == "concurrent_first":
+                import subprocess, sys
+                from pathlib import Path
+                from approval import gate as approval
+                from hermes_cli import config as cfg
+                if os.environ["GRANT_REMOVED_YAML"]:  # the operator deleted the list after the snapshot
+                    (Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text(
+                        os.environ["GRANT_REMOVED_YAML"], encoding="utf-8")
+                key, other, real_save = os.environ["GRANT_KEY"], os.environ["GRANT_OTHER_KEY"], cfg.save_config
+                def save_after_the_other_worker(*args, **kwargs):
+                    # This worker has read the live list (absent); another worker that read it absent
+                    # too saves its own first grant before this save takes the config write lock.
+                    cfg.save_config = real_save
+                    other_env = dict(os.environ, GRANT_ACTION="always", GRANT_KEY=other)
+                    subprocess.run([sys.executable, sys.argv[0]], env=other_env, stdin=subprocess.DEVNULL,
+                                   capture_output=True, check=True, timeout=90)
+                    return real_save(*args, **kwargs)
+                cfg.save_config = save_after_the_other_worker
+                approval._persist_choice("route-1", "always", [key])
+                print(json.dumps({"key": approval._is_permanently_approved(key),
+                                  "other": approval._is_permanently_approved(other),
+                                  "revoked": approval._is_permanently_approved("old *")}))
+            elif os.environ["GRANT_ACTION"] in ("rollback", "rollback_concurrent"):
+                from pathlib import Path
+                import hermes_yaml
+                from approval import gate as approval
+                key, real_live, reads = os.environ["GRANT_KEY"], approval._worker_live_config, []
+                cfg_path = Path(os.environ["HERMES_HOME"]) / "config.yaml"
+                def read_back_fails():
+                    reads.append(1)
+                    if len(reads) > 1:  # the save's re-read of what it wrote
+                        if os.environ["GRANT_ACTION"] == "rollback_concurrent" and len(reads) == 2:
+                            # Another process grants an unrelated key between the write and the rollback.
+                            doc = hermes_yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+                            doc["command_allowlist"] = doc["command_allowlist"] + [os.environ["GRANT_OTHER_KEY"]]
+                            cfg_path.write_text(hermes_yaml.safe_dump(doc), encoding="utf-8")
+                        raise OSError(5, "Input/output error")
+                    return real_live()
+                approval._worker_live_config = read_back_fails
+                saved = approval.save_permanent_grants([key])
+                approval._worker_live_config = real_live
+                print(json.dumps({"saved": saved, "key": approval._is_permanently_approved(key),
+                                  "other": approval._is_permanently_approved("other"),
+                                  "concurrent": approval._is_permanently_approved(os.environ["GRANT_OTHER_KEY"])}))
             elif os.environ["GRANT_ACTION"] == "transient":
                 from pathlib import Path
                 from approval import gate as approval
@@ -154,6 +199,7 @@ def _always_in_worker(tmp_path, monkeypatch, live_yaml, bind=True, *, safe_mode=
         HOME=str(home), USERPROFILE=str(home), HERMES_HOME=str(home), GRANT_KEY=KEY,
         GRANT_SNAPSHOT=json.dumps(snapshot), GRANT_BIND=bind_mode,
         GRANT_SAFE="1" if safe_mode else "0", GRANT_ACTION=action, GRANT_REMOVED_YAML=removed_yaml,
+        GRANT_OTHER_KEY=OTHER_KEY,
         HERMES_DISABLE_LAZY_INSTALLS="1",
     )
     proc = subprocess.run(
@@ -213,6 +259,56 @@ def test_always_again_after_a_hand_removal_in_frozen_worker_persists(tmp_path, m
     assert KEY in snapshot["command_allowlist"]
     assert receipt == {"before": True, "revoked": True, "in_memory": True}
     _assert_saved(on_disk, expected)
+
+
+@pytest.mark.parametrize(
+    "live_yaml, removed_yaml",
+    [
+        ("model:\n  default: m\n", ""),
+        ("model:\n  default: m\ncommand_allowlist:\n- old *\n", "model:\n  default: m\n"),
+    ],
+    ids=["fresh-profile", "list-revoked-after-snapshot"],
+)
+def test_concurrent_first_always_grants_in_frozen_workers_both_persist(tmp_path, monkeypatch, live_yaml,
+                                                                       removed_yaml):
+    """Two frozen workers both read ``command_allowlist`` absent before either saves. The second save
+    adds its grant to the list the first one created instead of replacing it, and a list the
+    operator deleted after the snapshot was taken stays revoked."""
+    receipt, on_disk, snapshot = _always_in_worker(
+        tmp_path, monkeypatch, live_yaml, action="concurrent_first", removed_yaml=removed_yaml,
+    )
+    assert snapshot.get("command_allowlist", []) == ([] if not removed_yaml else ["old *"])
+    assert receipt == {"key": True, "other": True, "revoked": False}
+    _assert_saved(on_disk, [OTHER_KEY, KEY])
+
+
+@pytest.mark.parametrize(
+    "live_yaml, expected",
+    [("model:\n  default: m\n", []), ("model:\n  default: m\ncommand_allowlist:\n- other\n", ["other"])],
+    ids=["list-absent", "list-present"],
+)
+def test_unverified_rule_save_in_frozen_worker_rolls_back(tmp_path, monkeypatch, live_yaml, expected):
+    """A rule save whose read-back fails in a frozen worker puts the live list back: an absent list
+    leaves no written key behind for the next check to honour, a present one is restored as it was."""
+    receipt, on_disk, _snapshot = _always_in_worker(tmp_path, monkeypatch, live_yaml, action="rollback")
+    assert receipt == {"saved": False, "key": False, "other": bool(expected), "concurrent": False}
+    assert (on_disk.get("command_allowlist") or []) == expected, on_disk
+    assert on_disk.get("model") == {"default": "m"}, on_disk
+
+
+@pytest.mark.parametrize(
+    "live_yaml, expected",
+    [("model:\n  default: m\n", [OTHER_KEY]),
+     ("model:\n  default: m\ncommand_allowlist:\n- other\n", ["other", OTHER_KEY])],
+    ids=["list-absent", "list-present"],
+)
+def test_frozen_worker_rollback_keeps_a_concurrent_unrelated_grant(tmp_path, monkeypatch, live_yaml, expected):
+    """Another process adds an unrelated grant between the unverified write and its rollback: the
+    rollback takes back only the key it wrote, and the concurrent grant stays on disk and governs."""
+    receipt, on_disk, _snapshot = _always_in_worker(tmp_path, monkeypatch, live_yaml, action="rollback_concurrent")
+    assert receipt == {"saved": False, "key": False, "other": "other" in expected, "concurrent": True}
+    assert (on_disk.get("command_allowlist") or []) == expected, on_disk
+    assert on_disk.get("model") == {"default": "m"}, on_disk
 
 
 def test_malformed_live_config_preserves_grant_and_recovers_on_fix(tmp_path, monkeypatch):
@@ -370,6 +466,29 @@ def test_rebase_keeps_an_explicit_empty_list_the_operator_deleted(monkeypatch):
     desired["command_allowlist"] = ["recursive delete"]
     saved = rebase_for_save(desired, {"model": {"default": "m"}}, False)
     assert "command_allowlist" not in saved
+
+
+@pytest.mark.parametrize(
+    "snapshot_list, live, expected",
+    [
+        (None, {"command_allowlist": ["a *"]}, ["a *", "b *"]),  # a concurrent first grant created the list
+        (["old *"], {"command_allowlist": ["a *"]}, ["a *", "b *"]),  # ... after the operator deleted it
+        (["old *"], {"command_allowlist": []}, ["b *"]),  # the concurrent grant was revoked again
+        (None, {}, ["b *"]),  # control: still absent
+    ],
+    ids=["fresh", "revoked-list", "revoked-concurrent-grant", "still-absent"],
+)
+def test_rebase_adds_to_a_list_created_since_it_was_read_absent(monkeypatch, snapshot_list, live, expected):
+    from hermes_cli.config_worker_save import ABSENT, rebase_for_save
+    snapshot = {"model": {"default": "m"}}
+    if snapshot_list is not None:
+        snapshot["command_allowlist"] = snapshot_list
+    cfg = _bind_snapshot(monkeypatch, snapshot)
+    desired = cfg.load_config()
+    desired["command_allowlist"] = ["b *"]
+    saved = rebase_for_save(desired, {"model": {"default": "m"}, **live}, False,
+                            edit_base={"command_allowlist": ABSENT})
+    assert saved["command_allowlist"] == expected
 
 
 def test_rebase_keeps_a_nested_list_the_snapshot_carried_and_the_operator_deleted(monkeypatch):

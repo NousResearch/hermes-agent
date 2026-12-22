@@ -41,7 +41,9 @@ def rebase_for_save(config: dict[str, Any], live_raw: dict[str, Any], merge_exis
     In a frozen worker the caller's edits are taken relative to ``load_config()`` (the snapshot),
     except for the top-level keys in *edit_base*: the caller read those from the LIVE file
     (``ABSENT`` = not there), so that value is their base. Without it, re-adding an entry the
-    snapshot carried but the operator has since removed looks like no edit and is dropped."""
+    snapshot carried but the operator has since removed looks like no edit and is dropped. A list
+    read ``ABSENT`` that *live_raw* now has (another worker's concurrent first grant) is edited
+    from an empty base, so the caller's items are added to it instead of replacing it."""
     from hermes_cli import config as _config
 
     snapshot = _config._worker_config_snapshot()
@@ -51,8 +53,11 @@ def rebase_for_save(config: dict[str, Any], live_raw: dict[str, Any], merge_exis
             frozen = dict(frozen) if isinstance(frozen, dict) else {}
             for key, value in edit_base.items():
                 if value is ABSENT:
-                    base.pop(key, None)
                     frozen.pop(key, None)
+                    if isinstance(config.get(key), list) and isinstance((live_raw or {}).get(key), list):
+                        base[key] = []
+                    else:
+                        base.pop(key, None)
                 else:
                     base[key] = frozen[key] = copy.deepcopy(value)
         return _three_way(live_raw or {}, config, base, frozen)

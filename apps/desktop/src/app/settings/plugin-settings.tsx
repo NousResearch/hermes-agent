@@ -37,6 +37,7 @@ import { notify, notifyError } from '@/store/notifications'
 import { $settingsRequestProfile, setSettingsScope } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { PluginDescription } from '../capabilities/plugins/plugin-description'
 import { desktopPackageName } from '../capabilities/plugins/plugin-packages'
 import type { OverlayNavLink } from '../overlays/overlay-split-layout'
 import { CAPABILITIES_ROUTE } from '../routes'
@@ -425,7 +426,7 @@ function PluginSchemaSettingsPage({ agentKey, owner }: { agentKey: string; owner
         disabled={busy}
         fields={row.settings_schema}
         idPrefix={`plugin-settings-${agentKey}`}
-        intro={row.description ? <p className={BLURB_CLASS}>{row.description}</p> : undefined}
+        intro={row.description ? <PluginDescription className={BLURB_CLASS} text={row.description} /> : undefined}
         onSave={async changes => {
           // Belt and braces: the key remount already discards a draft when
           // the scope moves, but a submit must never write a profile other

@@ -109,6 +109,23 @@ describe('Settings ▸ Plugins', () => {
     expect(screen.queryByText('Weather home')).toBeNull()
   })
 
+  it('renders Markdown in the plugin description and field help', async () => {
+    const plugin: AgentPluginRow = {
+      ...notesRow,
+      description: '**Daily notes**\n[Setup guide](https://example.com/guide)',
+      settings_schema: notesRow.settings_schema?.map(field => ({ ...field, description: 'Try `us-east` first.' }))
+    }
+    requestGateway.mockResolvedValueOnce({ plugins: [plugin] })
+    render(<Harness />)
+
+    fireEvent.click(await screen.findByTestId('plugin-settings-row-agent:notes'))
+
+    const guide = screen.getByRole('link', { name: 'Setup guide' })
+    expect(guide.getAttribute('href')).toBe('https://example.com/guide')
+    expect(guide.closest('p')?.textContent).toBe('Daily notes\nSetup guide')
+    expect(screen.getByText('us-east', { selector: 'code' })).toBeTruthy()
+  })
+
   it('renders a config_schema page that saves through plugins.manage settings', async () => {
     render(<Harness />)
 

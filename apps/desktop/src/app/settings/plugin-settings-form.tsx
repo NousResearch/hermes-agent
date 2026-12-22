@@ -10,6 +10,8 @@ import { Loader2, Save, SlidersHorizontal } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import type { PluginSettingField, PluginSettingFieldType } from '@/store/agent-plugins'
 
+import { PluginDescription } from '../capabilities/plugins/plugin-description'
+
 import { CONTROL_TEXT } from './constants'
 import { ListRow, Pill, SectionHeading } from './primitives'
 import { SettingsCard } from './settings-card'
@@ -385,9 +387,11 @@ export function PluginSettingsForm({
             />
           )
 
-          const description =
-            joinSentences(field.description, field.type === 'secret' && field.env ? s.secretStoredAs(field.env) : '') ||
-            undefined
+          const help = joinSentences(
+            field.description,
+            field.type === 'secret' && field.env ? s.secretStoredAs(field.env) : ''
+          )
+          const description = help ? <PluginDescription text={help} /> : undefined
 
           const rowTitle = (
             <span className="inline-flex flex-wrap items-center gap-2">

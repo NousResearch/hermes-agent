@@ -1071,7 +1071,7 @@ function AgentCatalog({
             {shown.map(entry => (
               <AgentCapabilityRow
                 controls={renderAction(entry)}
-                description={entry.description}
+                description={entry.descriptionPreview ?? entry.description}
                 entryId={entry.id}
                 key={entry.id}
                 name={entry.name}

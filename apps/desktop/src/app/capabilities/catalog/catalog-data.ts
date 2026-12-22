@@ -1,5 +1,7 @@
 import { skillCatalogInstallIdentifier } from '@hermes/shared'
 import { queryOptions, useQuery } from '@tanstack/react-query'
+import remarkParse from 'remark-parse'
+import { unified } from 'unified'
 
 import { CATALOG_ORIGIN } from '@/lib/plugin-catalog'
 import { queryClient } from '@/lib/query-client'
@@ -13,6 +15,8 @@ export interface CatalogEntry {
   id: string
   name: string
   description: string
+  /** Non-interactive text for buttons and clamped previews. */
+  descriptionPreview?: string
   overview: string
   category: string
   categoryLabel: string
@@ -154,6 +158,20 @@ function catalogSignals(kind: CatalogKind, row: any) {
   }
 }
 
+const markdown = unified().use(remarkParse)
+type DescriptionNode = ReturnType<typeof markdown.parse>['children'][number]
+
+function previewText(node: DescriptionNode): string {
+  if ('children' in node) {
+    return node.children.map(previewText).join(node.type === 'list' || node.type === 'listItem' ? ' ' : '')
+  }
+  if (node.type === 'image' || node.type === 'imageReference') {
+    return node.alt ?? ''
+  }
+
+  return 'value' in node ? node.value : ' '
+}
+
 function catalogEntry(kind: CatalogKind, row: any): CatalogEntry {
   const rawName = text(row.name)
   // Registry rows occasionally carry a stray front-matter delimiter ("---")
@@ -179,6 +197,10 @@ function catalogEntry(kind: CatalogKind, row: any): CatalogEntry {
     id: row.provider ? identifier : `${source}:${identifier}`,
     name,
     description,
+    // Parse only likely Markdown in plugin summaries, once, off the search/render path.
+    ...(kind === 'plugins' && /[*_`[#>]/.test(description)
+      ? { descriptionPreview: markdown.parse(description).children.map(previewText).join(' ') }
+      : {}),
     overview: text(row.overview),
     category,
     categoryLabel,

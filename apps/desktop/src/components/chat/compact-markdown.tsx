@@ -100,14 +100,22 @@ const COMPONENTS = {
 
 export const CompactMarkdown = memo(function CompactMarkdown({
   className,
+  disallowedElements,
   text
 }: {
   className?: string
+  disallowedElements?: readonly string[]
   text: string
 }) {
   return (
     <div className={cn('max-w-full text-xs leading-relaxed text-muted-foreground/90 wrap-anywhere', className)}>
-      <Streamdown components={COMPONENTS} controls={false} mode="static" parseIncompleteMarkdown={false}>
+      <Streamdown
+        components={COMPONENTS}
+        controls={false}
+        disallowedElements={disallowedElements}
+        mode="static"
+        parseIncompleteMarkdown={false}
+      >
         {text}
       </Streamdown>
     </div>

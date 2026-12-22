@@ -146,10 +146,10 @@ def _query_osc11_background() -> str | None:
     observed on VPS and container terminals under load (#40250).
 
     Never flushes the tty (``TCSAFLUSH``): what the user typed since launch is in the same queue, so
-    everything read here goes to ``keep_typeahead``, which drops only the terminal's replies.
+    everything read here goes to ``end_probe``, and only the terminal's replies are dropped later.
     """
     from cli import _DA1_REPLY_RE
-    from hermes_cli.cli_typeahead import keep_typeahead
+    from hermes_cli.cli_typeahead import end_probe
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         return None
     if any(os.environ.get(v) for v in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")):
@@ -211,9 +211,7 @@ def _query_osc11_background() -> str | None:
         except Exception:
             pass
         finally:  # also on Ctrl-C in the drain, or the shell is left without echo and line editing
-            with suppress(Exception):
-                termios.tcsetattr(fd, termios.TCSANOW, old)
-        keep_typeahead(buf)
+            end_probe(fd, old, buf)
 
 
 def _heal_cooked_mode_drift(fd: int) -> bool:

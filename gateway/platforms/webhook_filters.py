@@ -117,7 +117,8 @@ class WebhookRouteProcessor:
         parts = [part for part in field.strip().split(".") if part]
         if not parts:
             return _MISSING
-        context = {"payload": payload.get("payload", payload), "event": event_type, "event_type": event_type, "headers": dict(headers or {})}
+        inner = payload.get("payload", payload) if isinstance(payload, dict) else payload  # JSON-array bodies (Alertmanager)
+        context = {"payload": inner, "event": event_type, "event_type": event_type, "headers": dict(headers or {})}
         value: Any = context[parts.pop(0)] if parts[0] in context else payload
         for part in parts:
             if isinstance(value, dict):
@@ -218,7 +219,8 @@ class WebhookRouteProcessor:
         try:
             transformed = json.loads(stdout)
         except json.JSONDecodeError:
-            transformed = {**payload, "script_output": stdout}
+            base = payload if isinstance(payload, dict) else {"payload": payload}  # a list body cannot be **-merged
+            transformed = {**base, "script_output": stdout}
         if not isinstance(transformed, dict):
             logger.warning("[webhook] script stdout must be a JSON object or text")
             return False, None

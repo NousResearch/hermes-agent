@@ -29,7 +29,7 @@ from agent.skill_utils import (
     EXCLUDED_SKILL_DIRS, SKILL_PROMPT_DESC_LIMIT, SKILL_SUPPORT_DIRS,
     TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
     get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
-    iter_skill_index_files, parse_frontmatter, skill_matches_apps, skill_matches_environment,
+    iter_skill_index_files, parse_frontmatter, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
     skill_matches_platform, skill_matches_platform_list,
 )
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
@@ -1319,21 +1319,6 @@ def _read_skill_text(skill_file: Path, read: Optional[dict]) -> str:
     return data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _scan_matches_manifest(root: Path, manifest: dict, read: dict, tier: Optional[int] = None) -> bool:
-    """True when the scan read exactly the SKILL.md bytes *manifest* lists for *root*. Rows cached under a
-    manifest must come from those bytes: a directory moved out (or in) after the manifest and restored
-    after the scan leaves the same manifest over rows that do not match it."""
-    from agent.skill_utils import TIER_PROJECT, known_project_skill_quarantine
-    real = os.path.realpath
-    want = {real(os.path.join(root, rel)): version[-1] for rel, version in manifest.items()
-            if os.path.basename(rel) == "SKILL.md"}
-    got = {real(path): digest for path, digest in read.items()}
-    unread = want.keys() - got.keys()
-    if tier == TIER_PROJECT:  # quarantined project skills are listed but deliberately never read
-        unread = {p for p in unread if not known_project_skill_quarantine(p)}
-    return not unread and got.keys() <= want.keys() and all(want[p] == d for p, d in got.items())
-
-
 def _parse_skill_file(skill_file: Path, prepared: Optional[tuple[bytes, dict]] = None,
                       read: Optional[dict] = None) -> tuple[bool, dict, str]:
     """Read a SKILL.md once -> (is_compatible, frontmatter, description); errors yield (True, {}, "")."""
@@ -1626,8 +1611,8 @@ def _build_skills_system_prompt_inner(
         for skill_file in iter_skill_index_files(skills_dir, "SKILL.md"):
             is_compatible, frontmatter, desc = _parse_skill_file(skill_file, headers.get(skill_file), read)
             candidates.append((_build_snapshot_entry(skill_file, skills_dir, frontmatter, desc), is_compatible))
-    # Cache only rows read from the bytes the key's manifests list (see _scan_matches_manifest).
-    local_consistent = snapshot is not None or _scan_matches_manifest(skills_dir, manifest, read)
+    # Cache only rows read from the bytes the key's manifests list (see scan_matches_manifest).
+    local_consistent = snapshot is not None or scan_matches_manifest(skills_dir, manifest, read)
     consistent = local_consistent
     # Every tier is resolved together, exactly as skill_view resolves names (agent.skill_utils precedence:
     # project > local > create_dir > external_dirs; same-tier duplicates listed by exact path). Hidden and
@@ -1641,7 +1626,7 @@ def _build_skills_system_prompt_inner(
         else:
             found = _scan_extra_root(root, iter_skill_index_files(root, "SKILL.md"), tier,
                                      "Error reading external skill %s: %s", read)
-        consistent = _scan_matches_manifest(root, root_manifest, read, tier) and consistent
+        consistent = scan_matches_manifest(root, root_manifest, read, tier) and consistent
         return found
 
     rows: list[tuple[dict, bool]] = []

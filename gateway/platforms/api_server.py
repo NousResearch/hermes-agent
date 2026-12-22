@@ -126,10 +126,9 @@ from agent.i18n import t
 from agent.redact import redact_sensitive_text
 from agent.interrupt_compat import request_hard_interrupt
 from gateway.readiness import collect_runtime_readiness
-
 from gateway.parked_route_refusal import ParkedRouteRefused
-from gateway.platforms._shared import coerce_port as _coerce_port, get_scoped_secret as _get_scoped_secret
-from gateway.platforms._shared import bearer_token, secrets_match
+from gateway.platforms._shared import bearer_token, coerce_port as _coerce_port, get_scoped_secret as _get_scoped_secret, secrets_match
+from gateway.platforms.plugin import install_plugin_route_dispatcher
 from gateway.platforms.tcp_site import start_tcp_site
 from persistence import RetiredSessionError, SessionWriteGuarded
 from persistence.conversation.messages import ConversationRequest, NewMessage, ReplaceMode, TranscriptRead, TranscriptView
@@ -3875,6 +3874,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
             # Plugin-registered native handlers, wired before AppRunner.setup() freezes the router.
             self._wire_plugin_handlers(self._app)
+            install_plugin_route_dispatcher(self._app, self)  # routes of plugins loaded later
             self._runner = web.AppRunner(self._app)
             await self._runner.setup()
 # Bind directly instead of probing 127.0.0.1 first — the old single-family pre-probe raced the

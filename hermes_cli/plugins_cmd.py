@@ -1308,6 +1308,11 @@ def _action_auto_update(args):
     console.print(f"Plugin auto-update: {word} ({cadence}; updates load in new sessions)")
 
 
+def _action_manifest(args):
+    from hermes_cli.plugin_sdk.manifest import manifest_command
+    manifest_command(Path(args.path), check=args.check)
+
+
 def _action_pack(args):
     from hermes_cli.plugin_packs import pack_command
     pack_command(args)
@@ -1331,9 +1336,10 @@ _PLUGIN_ACTIONS = {
     "search": lambda args: _catalog().cmd_search(
         getattr(args, "term", "") or "", json_output=getattr(args, "json", False)),
     "browse": lambda args: _catalog().cmd_search(""),
+    "manifest": _action_manifest,
     "validate": lambda args: _catalog().cmd_validate(
         args.path, as_json=getattr(args, "json", False), install_deps=getattr(args, "install_deps", False),
-        catalog_entry=getattr(args, "catalog_entry", None)),
+        catalog_entry=getattr(args, "catalog_entry", None), require_sdk=getattr(args, "require_sdk", False)),
     "update": _action_update,
     "auto-update": _action_auto_update,
     "autoupdate": _action_auto_update,

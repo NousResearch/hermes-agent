@@ -85,3 +85,23 @@ def test_a_paint_never_opens_the_session_reader_itself(owner, monkeypatch):
     assert repaint.wait(30)
     assert cli._get_status_bar_session_title() == "weekly digest"
     assert len(opened_on) == 1
+
+
+def test_a_closed_reader_never_lends_a_replacement_session_the_old_title(owner, monkeypatch):
+    """A snapshot restore closes the reader and can move the chat to a new session. Until the reader is
+    back only the same session may keep showing its last title."""
+    import persistence_assembly
+    cli = _cli(owner.client())
+    cli._app = None
+    owner.persistence.sessions.set_title(cli.session_id, "old chat")
+    assert cli._session_db.get_session_title(cli.session_id) == "old chat"
+    assert cli._get_status_bar_session_title() == "old chat"
+
+    def unavailable(_home):
+        raise OSError("state.db is being replaced")
+    monkeypatch.setattr(persistence_assembly, "open_persistence_reader", unavailable)
+    cli._session_db.close_reader()
+    cli._status_bar_title_checked_at = 0.0
+    assert cli._get_status_bar_session_title() == "old chat"
+    cli.session_id = "replacement"
+    assert cli._get_status_bar_session_title() == ""

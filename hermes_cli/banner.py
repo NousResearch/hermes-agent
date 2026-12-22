@@ -128,8 +128,8 @@ def _memo(cache_name: str, compute):
 def get_available_skills() -> dict[str, list[str]]:
     """Return skills grouped by category, filtered by platform and disabled state.
 
-    Cached per-process (the skills-tree walk costs ~100ms and feeds only the startup banner);
-    ``prefetch_banner_data()`` pays it off-thread. A failed scan yields ``{}`` and is not cached.
+    Cached per-process (the skills-tree walk costs ~100ms). A chat's banner lists its gateway session's
+    skills, which the gateway computes here. A failed scan yields ``{}`` and is not cached.
     """
     def _scan():
         from tools.skills_tool import find_all_skills

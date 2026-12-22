@@ -388,15 +388,12 @@ class GatewayGoalsMixin:
         elif mgr.awaiting_user() and not mgr.state.accepts_reply_at(turn_received_at):
             user_message = ""
 
-        runner = cast("GatewayRunner", self)
-
         # judge_goal() is a synchronous aux-LLM HTTP call (10-40 s; would block Discord heartbeats).
         # _run_in_executor_with_context carries the profile secret scope / aux runtime contextvars
         # without which aux credential resolution fails under multiplexing.
         def judge():  # a goal replaced while the judge ran keeps its row: no stale save or continuation
             from gateway.session_commands import goal_workspace
-            route = runner._session_key_for_source(source) if source is not None else ""
-            with goal_workspace(self, source, route, mgr.session_id), mgr.unless_replaced():
+            with goal_workspace(self, source, mgr.session_id), mgr.unless_replaced():
                 result = mgr.evaluate_after_turn(
                     final_response or "", user_initiated=bool(user_message), user_message=user_message,
                 )

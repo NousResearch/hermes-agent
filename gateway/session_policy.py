@@ -1449,6 +1449,18 @@ def refused_turn_result(policy, exc) -> dict | None:
     return result
 
 
+def turn_terminal(policy, authority, live):
+    """The ``TERMINAL_*`` policy *policy*'s turns run under: the frozen one plus its private values
+    (``docker_env``, ...), which the policy itself never stores. *live* is ``read_profile``'s answer."""
+    terminal = json.loads(policy.terminal_json)
+    if policy.config_secret_ref is not None:
+        from gateway.session_policy_credentials import recover_config_secrets
+        for path, value in recover_config_secrets(authority, policy, skip=secret_skip(policy, live)).items():
+            if path[0] is None:
+                terminal[path[1]] = value
+    return terminal
+
+
 @contextmanager
 def policy_scope(policy, *, authority=None, home=None):
     """Bind a session's frozen policy for a turn. *home* is the profile that owns the session (its
@@ -1461,13 +1473,8 @@ def policy_scope(policy, *, authority=None, home=None):
     from agent.runtime_cwd import set_session_cwd
     from agent.runtime_scope import bind_terminal_policy
     from terminal_backends.terminal_scope import reset_terminal_scope
-    terminal = json.loads(policy.terminal_json)
     live = policy.read_profile(authority, for_turn=True)
-    if policy.config_secret_ref is not None:
-        from gateway.session_policy_credentials import recover_config_secrets
-        for path, value in recover_config_secrets(authority, policy, skip=secret_skip(policy, live)).items():
-            if path[0] is None:
-                terminal[path[1]] = value
+    terminal = turn_terminal(policy, authority, live)
     # A following session's turn reads its profile once; every resolution in the turn uses that read.
     profile_token = _TURN_PROFILE.set((policy, live))
     active = policy

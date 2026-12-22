@@ -234,3 +234,114 @@ async def test_gates_run_in_the_backend_the_session_was_created_with(owner, monk
     [(backend, key, mounted)] = built
     assert (backend, mounted) == ('docker', policy.cwd)
     assert ':ws:' in key, "the session's own workspace container, not the profile's shared one"
+
+
+def _docker(monkeypatch, *, persistent='true'):
+    """Docker stand-ins for ``terminal_tool``; returns the ``(key, host_cwd, docker_env)`` of each one created."""
+    from hermes_cli.goals import manager as goals
+    from tools import terminal_tool
+    built = []
+
+    def create(config, env_type, *, task_id, host_cwd, **_):
+        built.append((task_id, host_cwd, config['docker_env']))
+        return SimpleNamespace(env_type='docker', cwd='/workspace', host_cwd=host_cwd,
+                               host_cwd_mount='/workspace' if host_cwd else None,
+                               execute=lambda *a, **k: {'output': '', 'returncode': 0}, cleanup=lambda: None)
+    monkeypatch.setattr(terminal_tool, '_create_configured_env', create)
+    monkeypatch.setattr(terminal_tool, '_start_cleanup_thread', lambda: None)
+    monkeypatch.setattr(terminal_tool, '_active_environments', {})
+    monkeypatch.setattr(terminal_tool, '_task_env_overrides', {})
+    monkeypatch.setattr(goals, 'judge_goal', lambda *a, **k: ('done', 'ok', False, None, False))
+    return built
+
+
+def _freeze_docker_policy(owner, **changes):
+    """The session was created with Docker mounting its folder, whatever this process is set to."""
+    from dataclasses import replace
+    live = owner.authority.sessions[owner.ref.session_id]
+    policies = owner.authority.runner._adapter_for_source(live.source).policies
+    policy = policies[live.source.chat_id]
+    terminal = {**json.loads(policy.terminal_json), 'TERMINAL_ENV': 'docker', 'TERMINAL_CWD': policy.cwd,
+                'TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE': 'true', **changes.pop('terminal', {})}
+    policies[live.source.chat_id] = replace(policy, terminal_json=json.dumps(terminal), **changes)
+    return live
+
+
+@pytest.mark.asyncio
+async def test_a_sandbox_a_gate_starts_has_the_sessions_private_settings(owner, monkeypatch):
+    """``docker_env`` is stored outside the policy; a turn restores it, so a gate that starts the sandbox does too."""
+    built = _docker(monkeypatch)
+    _freeze_docker_policy(owner, config_secret_ref='held')
+    owner.authority._local_config_secrets = {'held': {(None, 'TERMINAL_DOCKER_ENV'): '{"APP_MODE": "ci"}'}}
+    await owner.call('goal', 'set', 'ship it')
+    await owner.call('goal', 'add_gate', 'true')
+    assert (await owner.call('goal', 'evaluate_after_turn', 'finished'))['value']['verdict'] == 'done'
+    assert [env for _, _, env in built] == [{'APP_MODE': 'ci'}]
+
+    # Where the turn itself is refused, the check pauses with the reason, and other goal calls still work.
+    built.clear()
+    owner.authority._local_config_secrets = {}
+    await owner.call('goal', 'set', 'ship it again')
+    await owner.call('goal', 'add_gate', 'true')
+    from tools import terminal_tool
+    terminal_tool._active_environments.clear()
+    value = (await owner.call('goal', 'evaluate_after_turn', 'finished'))['value']
+    assert value['status'] == 'paused' and 'launch_credentials_unavailable' in value['message']
+    assert 'error' not in await owner.call('goal', 'clear')
+    assert built == []
+
+
+@pytest.mark.asyncio
+async def test_goal_command_can_freeze_before_the_first_docker_turn(owner, monkeypatch, tmp_path):
+    from gateway.platforms.event import MessageEvent
+    from gateway.run import GatewayRunner
+    from hermes_cli.goals import GoalManager
+    _docker(monkeypatch)
+    live = _freeze_docker_policy(owner, terminal={'TERMINAL_CONTAINER_PERSISTENT': 'false'})
+    (tmp_path / 'check.sh').write_text('true\n', encoding='utf-8')
+    await owner.call('goal', 'set', 'ship it')
+    from tools import terminal_tool
+    terminal_tool._task_env_overrides.clear()  # no turn and no viewer call bound this session's folder yet
+    runner = object.__new__(GatewayRunner)
+    runner.__dict__.update(vars(owner.authority.runner))
+
+    async def manager(event):
+        return GoalManager(session_id=owner.target), None
+    runner._get_goal_manager_for_event = manager
+    reply = await runner._handle_goal_command(
+        MessageEvent(text='/goal gate add --freeze check.sh sh check.sh', source=live.source))
+    assert 'Frozen: check.sh' in reply
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('profile', [None, 'work'])
+async def test_gate_uses_the_persistent_container_of_the_sessions_profile(owner, monkeypatch, profile):
+    from gateway.config import Platform
+    from gateway.run import GatewayRunner
+    from gateway.session import SessionSource
+    from gateway.session_context import clear_session_vars
+    from hermes_cli.goals import GoalManager
+    from tools import terminal_tool
+    built = _docker(monkeypatch)
+    monkeypatch.setenv('TERMINAL_ENV', 'docker')
+    monkeypatch.setattr(terminal_tool, '_terminal_config_bridge_attempted', True)
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id='1', user_id='u', chat_type='dm', profile=profile)
+    runner = object.__new__(GatewayRunner)
+    runner.__dict__.update(vars(owner.authority.runner))
+    route = runner._session_key_for_source(source)
+    context = SimpleNamespace(source=source, session_key=route, session_id='s1', actor_user_id=None,
+                              actor_user_name=None, turn_event=None)
+    tokens = runner._set_session_env(context)
+    turn_key = terminal_tool._resolve_container_task_id('s1')
+    clear_session_vars(tokens)
+
+    async def quiet(*_a, **_k):
+        return None
+    runner._defer_goal_status_notice_after_delivery = quiet
+    mgr = GoalManager(session_id='s1')
+    mgr.set('ship it')
+    mgr.add_gate('true')
+    await runner._post_turn_goal_continuation(session_entry=SimpleNamespace(session_id='s1', session_key=route),
+                                              source=source, final_response='finished')
+    assert [key for key, _, _ in built] == [turn_key]
+    assert (turn_key == 'profile:work') is (profile == 'work')

@@ -429,22 +429,26 @@ def _accepting(before):
 
 
 @contextmanager
-def _session_workspace(runner, source):
+def _session_workspace(runner, source, *, private=False):
     """The session's frozen terminal policy (``TERMINAL_CWD`` = its launch cwd), so ``/diff``
-    reads the caller's checkout instead of the gateway process's configured directory."""
+    reads the caller's checkout instead of the gateway process's configured directory. *private* adds
+    the values only a turn restores, for a call that may start the session's sandbox."""
     import json
     from agent.runtime_cwd import reset_session_cwd, set_session_cwd
     from gateway.session_policy import policy_for_source
     from agent.runtime_scope import bind_terminal_policy
-    from terminal_backends.terminal_scope import reset_terminal_scope
+    from terminal_backends.terminal_scope import DeferredTerminalPolicy, reset_terminal_scope
     policy = policy_for_source(runner, source)
     if policy is None:
         yield
         return
     from gateway.session_authorities import active_authority
     cwd_token = set_session_cwd(policy.cwd)
-    owner = getattr(active_authority(runner), 'profile_id', None)
-    terminal_token = bind_terminal_policy(json.loads(policy.terminal_json), profile_home=owner)
+    authority = active_authority(runner)
+    # Deferred: only a call that reaches the terminal needs the private values, or is refused without them.
+    terminal = (DeferredTerminalPolicy(lambda: _turn_terminal(policy, authority)) if private
+                else json.loads(policy.terminal_json))
+    terminal_token = bind_terminal_policy(terminal, profile_home=getattr(authority, 'profile_id', None))
     try:
         yield
     finally:
@@ -452,14 +456,28 @@ def _session_workspace(runner, source):
         reset_session_cwd(cwd_token)
 
 
+def _turn_terminal(policy, authority):
+    """:func:`~gateway.session_policy.turn_terminal`, or the refusal scope where the turn itself is refused."""
+    from gateway.session_policy import turn_terminal
+    from terminal_backends.terminal_scope import TerminalPolicyRefusal
+    try:
+        return turn_terminal(policy, authority, policy.read_profile(authority, for_turn=True))
+    except AuthorityRefusal as exc:
+        return TerminalPolicyRefusal(f'{exc.reason}: {exc.detail or exc.field or "restart the session"}')
+
+
 @contextmanager
-def goal_workspace(runner, source, session_key, session_id):
-    """:func:`_session_workspace` for a post-turn goal check, plus the terminal identity the session's turns
-    had: quality gates run in the session's own terminal backend, and its environment is keyed by the
-    route key and the workspace bound under ``session_id`` (new after a mid-turn compression)."""
+def goal_workspace(runner, source, session_id, route=None):
+    """:func:`_session_workspace` for a goal command or check, plus the terminal identity the session's turns
+    have: quality gates run in the session's own terminal backend, and its environment is keyed by the route
+    key, profile and workspace bound under ``session_id`` (new after a mid-turn compression)."""
     from gateway.session_context import scoped_session_key
+    from gateway.session_detached import session_env_source
     from gateway.session_policy import bind_turn_workspace, policy_for_source
-    with _session_workspace(runner, source), scoped_session_key(session_key):
+    if route is None:
+        route = '' if source is None else runner._session_key_for_source(source)
+    profile = '' if source is None else getattr(session_env_source(runner, source), 'profile', '') or ''
+    with _session_workspace(runner, source, private=True), scoped_session_key(route, profile=profile):
         bind_turn_workspace(policy_for_source(runner, source), session_id)
         yield
 

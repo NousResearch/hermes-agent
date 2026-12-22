@@ -28,6 +28,10 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 
+import type { CloudMachineLink } from './cloud-machines-types'
+import { type AdvertisedAuthProvider, oauthGuardMayHardFail } from './native-auth-decisions'
+import { CLOUD_AGENT_TOKEN_PROVIDER, PORTAL_TOKEN_PROVIDER } from './portal-oauth'
+
 // The gateway status field that lists supported auth flows. See
 // hermes_cli/web_server.py status handler.
 const NATIVE_FLOW_ID = 'native_pkce'
@@ -38,12 +42,20 @@ export interface NativePkcePair {
   method: 'S256'
 }
 
+// Keep a local fingerprint through legacy rotations, never a gateway-issued identity.
+export const nativeLoginKey = (tokens?: NativeTokenSet | null) =>
+  tokens?.loginId ? `login:${tokens.loginId}` : tokens ? tokens.legacyKey ?? createHash('sha256').update(tokens.accessToken).digest('hex') : ''
+
 export interface NativeTokenSet {
+  legacyKey?: string
+  loginId?: string
   accessToken: string
   refreshToken: string
   expiresAt: number
   provider: string
   userId: string
+  /** Absent on older machine passes; a Desktop Portal login is independent of the gateway. */
+  machinePassSource?: CloudMachineLink | 'portal'
 }
 
 /** base64url without `=` padding (RFC 7636 §4). */
@@ -78,16 +90,30 @@ export function statusSupportsNativeFlow(statusBody: any): boolean {
 }
 
 /**
- * Decide the login strategy for a gated gateway from its status body.
- * Returns 'native' when the gateway can do RFC 8252 AND we're not forced to
- * the legacy path; 'embedded' otherwise (older gateway ⇒ webview fallback).
+ * Decide the login strategy for a gated gateway from its status body and
+ * advertised provider capabilities.
+ *
+ * Returns 'native' when the gateway advertises native_pkce AND at least one
+ * non-password provider is available; 'embedded' when all providers are
+ * password-only, the gateway lacks native_pkce, or forceEmbedded is set.
+ *
+ * Provider metadata is discovered from /api/auth/providers (separate from
+ * /api/status). When absent (older gateway), the decision falls through to
+ * the auth_flows check — existing compatibility is preserved.
  *
  * `forceEmbedded` lets a user/setting or an env override pin the legacy flow
  * (e.g. a corporate proxy that blocks loopback). Precedence written down here,
  * in one place, as a pure function — per the desktop "observable ladder" rule.
  */
-export function resolveLoginStrategy(statusBody: any, opts: { forceEmbedded?: boolean } = {}): 'native' | 'embedded' {
+export function resolveLoginStrategy(
+  statusBody: any,
+  opts: { forceEmbedded?: boolean; providers?: AdvertisedAuthProvider[] } = {}
+): 'native' | 'embedded' {
   if (opts.forceEmbedded) {
+    return 'embedded'
+  }
+
+  if (!oauthGuardMayHardFail(opts.providers)) {
     return 'embedded'
   }
 
@@ -138,10 +164,34 @@ export function nativeRefreshUrl(baseUrl: string): string {
 }
 
 /**
+ * The user backed out of a loopback sign-in: pressed Deny on the
+ * authorization server's page (RFC 6749 §4.1.2.1 `error=access_denied`) or
+ * cancelled the pending flow from the app. A clean cancel, not a failure —
+ * both the Hermes Cloud login and the gateway `oauth-login` IPC report
+ * "not signed in" without an error toast.
+ */
+export class NativeLoginCancelledError extends Error {
+  readonly cancelled = true
+
+  constructor(detail = 'access_denied') {
+    super(`Sign-in was cancelled in the browser (${detail}).`)
+    this.name = 'NativeLoginCancelledError'
+  }
+}
+
+/** True when a loopback request carries exactly the state we generated. */
+export function loopbackStateMatches(requestUrl: string, expectedState: string): boolean {
+  const state = new URL(requestUrl, 'http://127.0.0.1').searchParams.get('state')
+
+  return Boolean(expectedState) && state === expectedState
+}
+
+/**
  * Parse the loopback redirect the gateway sends the browser to. Returns the
  * `code` + `state`, or throws with the gateway's `error` if the flow failed.
- * `expectedState` MUST match (CSRF defense — RFC 6749 §10.12); a mismatch
- * throws rather than proceeding.
+ * `expectedState` MUST match (CSRF defense — RFC 6749 §10.12) for a code AND
+ * for an error redirect: any page can make the browser hit the loopback, so a
+ * stateless or foreign error must never be able to fake a Deny.
  */
 export function parseLoopbackCallback(requestUrl: string, expectedState: string): { code: string } {
   // requestUrl is the path+query the loopback server received, e.g.
@@ -150,7 +200,16 @@ export function parseLoopbackCallback(requestUrl: string, expectedState: string)
   const error = parsed.searchParams.get('error')
 
   if (error) {
+    if (!loopbackStateMatches(requestUrl, expectedState)) {
+      throw new Error('Loopback callback state mismatch (possible CSRF)')
+    }
+
     const desc = parsed.searchParams.get('error_description') || ''
+
+    if (error === 'access_denied') {
+      throw new NativeLoginCancelledError(desc ? `${error}: ${desc}` : error)
+    }
+
     throw new Error(`Gateway rejected native login: ${error}${desc ? ` (${desc})` : ''}`)
   }
 
@@ -170,10 +229,15 @@ export function parseLoopbackCallback(requestUrl: string, expectedState: string)
   return { code }
 }
 
+// Provider markers only the desktop itself assigns (portal-oauth.ts). A
+// remote gateway is untrusted, so its token responses may never carry them.
+const DESKTOP_RESERVED_PROVIDERS = new Set([CLOUD_AGENT_TOKEN_PROVIDER, PORTAL_TOKEN_PROVIDER])
+
 /**
  * Normalize a `/auth/native/token` (or refresh) JSON response into a
  * NativeTokenSet, validating the shape. Throws on a missing/short access
  * token so a malformed response fails loudly rather than storing junk.
+ * A desktop-reserved `provider` value from the gateway is dropped.
  */
 export function parseTokenResponse(body: any): NativeTokenSet {
   const accessToken = String(body?.access_token || '')
@@ -183,12 +247,14 @@ export function parseTokenResponse(body: any): NativeTokenSet {
   }
 
   const expiresAt = Number(body?.expires_at)
+  const provider = String(body?.provider || '')
 
   return {
     accessToken,
     refreshToken: String(body?.refresh_token || ''),
+    ...(body?.login_id && { loginId: String(body.login_id) }),
     expiresAt: Number.isFinite(expiresAt) ? expiresAt : 0,
-    provider: String(body?.provider || ''),
+    provider: DESKTOP_RESERVED_PROVIDERS.has(provider) ? '' : provider,
     userId: String(body?.user_id || '')
   }
 }
@@ -212,9 +278,12 @@ export function parseStoredTokenSet(body: any): NativeTokenSet {
   return {
     accessToken,
     refreshToken: String(body?.refreshToken || ''),
+    ...(body?.loginId && { loginId: String(body.loginId) }),
+    ...(body?.legacyKey && { legacyKey: String(body.legacyKey) }),
     expiresAt: Number.isFinite(expiresAt) ? expiresAt : 0,
     provider: String(body?.provider || ''),
-    userId: String(body?.userId || '')
+    userId: String(body?.userId || ''),
+    ...(body.machinePassSource !== undefined && { machinePassSource: body.machinePassSource })
   }
 }
 

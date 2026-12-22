@@ -9,16 +9,17 @@ hosted agents don't expose). It must:
     the JWT verifier runs,
   - reject a bad/missing NAS-JWT with 401 (the JWT is the real gate),
   - 400 on missing job_id,
-  - on a valid token, FORWARD the fire to the gateway api_server (which owns
-    cron execution and the live delivery adapters) and pass its response
-    through — 503 when the gateway is unreachable so NAS retries.
+  - on a valid token, hand the fire to the gateway (which owns cron execution
+    and the live delivery adapters) and pass its answer through — 503 when the
+    gateway is unreachable so NAS retries.
 """
 
-import pytest
 from starlette.testclient import TestClient
 
 from hermes_cli import web_server
-from hermes_cli.dashboard_auth.public_paths import PUBLIC_API_PATHS
+import hermes_cli.config as _cfg_mod
+import hermes_cli.web_server_cron as _web_server_cron
+from tests.chronos_fixtures import ROOT_CHRONOS, enter_stale_profile
 
 
 def _client(auth_required: bool):
@@ -45,10 +46,6 @@ def _restore(prev_auth, prev_host):
 
 
 
-def test_fire_path_is_public():
-    """Must bypass the dashboard cookie gate so the NAS bearer-JWT callback
-    reaches the verifier (the JWT is the real auth)."""
-    assert "/api/cron/fire" in PUBLIC_API_PATHS
 
 
 def test_bad_token_401(monkeypatch):
@@ -60,8 +57,8 @@ def test_bad_token_401(monkeypatch):
         "plugins.cron_providers.chronos.verify.get_fire_verifier",
         lambda: (lambda **kw: None),  # verification fails
     )
-    monkeypatch.setattr(web_server, "_find_cron_job_profile", lambda jid: "default")
-    monkeypatch.setattr(web_server, "_fire_cron_job_for_profile",
+    monkeypatch.setattr(_web_server_cron, "_find_cron_job_profile", lambda jid: "default")
+    monkeypatch.setattr(_web_server_cron, "_fire_cron_job_for_profile",
                         lambda p, j: fired.append((p, j)))
 
     client, pa, ph = _client(auth_required=True)
@@ -74,6 +71,38 @@ def test_bad_token_401(monkeypatch):
     finally:
         _restore(pa, ph)
         client.close()
+
+
+def test_profile_dashboard_verifies_fires_against_the_root_chronos_keys(monkeypatch, tmp_path):
+    """A dashboard launched as a profile whose config.yaml holds another agent's Chronos keys must
+    check THIS machine's audience, JWKS and issuer, which NAS seeds into the root config only."""
+    enter_stale_profile(tmp_path, monkeypatch)
+    seen = {}
+
+    def recording_verifier(**kw):  # records what it was asked to check, then rejects (None)
+        seen.update(kw)
+
+    monkeypatch.setattr(
+        "plugins.cron_providers.chronos.verify.get_fire_verifier",
+        lambda: recording_verifier,
+    )
+
+    client, pa, ph = _client(auth_required=False)
+    try:
+        resp = client.post("/api/cron/fire",
+                           headers={"Authorization": "Bearer tok"},
+                           json={"job_id": "abc"})
+        assert resp.status_code == 401
+    finally:
+        _restore(pa, ph)
+        client.close()
+
+    assert seen == {
+        "token": "tok",
+        "expected_audience": ROOT_CHRONOS["expected_audience"],
+        "jwks_or_key": ROOT_CHRONOS["nas_jwks_url"],
+        "issuer": ROOT_CHRONOS["portal_url"],
+    }
 
 
 def test_missing_job_id_400(monkeypatch):
@@ -99,7 +128,7 @@ def test_unknown_job_200_gone(monkeypatch):
         "plugins.cron_providers.chronos.verify.get_fire_verifier",
         lambda: (lambda **kw: {"purpose": "cron_fire"}),
     )
-    monkeypatch.setattr(web_server, "_find_cron_job_profile", lambda jid: None)
+    monkeypatch.setattr(_web_server_cron, "_find_cron_job_profile", lambda jid: None)
     client, pa, ph = _client(auth_required=False)
     try:
         resp = client.post("/api/cron/fire",
@@ -128,12 +157,12 @@ def test_valid_fire_forwards_to_gateway(monkeypatch):
         "plugins.cron_providers.chronos.verify.get_fire_verifier",
         lambda: (lambda **kw: {"purpose": "cron_fire"}),
     )
-    monkeypatch.setattr(web_server, "_find_cron_job_profile", lambda jid: "default")
-    monkeypatch.setattr(web_server, "_forward_cron_fire_to_gateway", fake_forward)
-    monkeypatch.setattr(web_server, "_fire_cron_job_for_profile",
+    monkeypatch.setattr(_web_server_cron, "_find_cron_job_profile", lambda jid: "default")
+    monkeypatch.setattr(_web_server_cron, "_forward_cron_fire_to_gateway", fake_forward)
+    monkeypatch.setattr(_web_server_cron, "_fire_cron_job_for_profile",
                         lambda p, j: executed.append((p, j)))
 
-    client, pa, ph = _client(auth_required=False)
+    client, pa, ph = _client(auth_required=True)  # the NAS JWT, not the cookie gate, admits it
     try:
         resp = client.post("/api/cron/fire",
                            headers={"Authorization": "Bearer nas-jwt"},
@@ -142,6 +171,32 @@ def test_valid_fire_forwards_to_gateway(monkeypatch):
         assert resp.json().get("status") == "accepted"
         assert forwarded == [("default", "j1", "Bearer nas-jwt")]
         assert executed == []  # no local execution — gateway owns cron
+    finally:
+        _restore(pa, ph)
+        client.close()
+
+
+def test_forwarded_fire_names_the_slot_nas_armed(monkeypatch):
+    """The gateway can only refuse a redelivered slot it is told about: the dashboard route hands
+    NAS's ``fire_at`` to the gateway hand-off together with the job id and bearer."""
+    forwarded = []
+
+    async def fake_forward(profile, job_id, authorization, **kwargs):
+        forwarded.append((job_id, kwargs))
+        return 200, {"status": "duplicate", "job_id": job_id}
+
+    monkeypatch.setattr(
+        "plugins.cron_providers.chronos.verify.get_fire_verifier",
+        lambda: (lambda **kw: {"purpose": "cron_fire"}),
+    )
+    monkeypatch.setattr(_web_server_cron, "_find_cron_job_profile", lambda jid: "default")
+    monkeypatch.setattr(_web_server_cron, "_forward_cron_fire_to_gateway", fake_forward)
+    client, pa, ph = _client(auth_required=True)
+    try:
+        resp = client.post("/api/cron/fire", headers={"Authorization": "Bearer nas-jwt"},
+                           json={"job_id": "j1", "fire_at": "2026-12-01T09:00:00+00:00"})
+        assert (resp.status_code, resp.json().get("status")) == (200, "duplicate")
+        assert forwarded == [("j1", {"fire_at": "2026-12-01T09:00:00+00:00"})]
     finally:
         _restore(pa, ph)
         client.close()
@@ -161,9 +216,9 @@ def test_gateway_unreachable_503_for_nas_retry(monkeypatch):
         "plugins.cron_providers.chronos.verify.get_fire_verifier",
         lambda: (lambda **kw: {"purpose": "cron_fire"}),
     )
-    monkeypatch.setattr(web_server, "_find_cron_job_profile", lambda jid: "default")
-    monkeypatch.setattr(web_server, "_forward_cron_fire_to_gateway", fake_forward)
-    monkeypatch.setattr(web_server, "_fire_cron_job_for_profile",
+    monkeypatch.setattr(_web_server_cron, "_find_cron_job_profile", lambda jid: "default")
+    monkeypatch.setattr(_web_server_cron, "_forward_cron_fire_to_gateway", fake_forward)
+    monkeypatch.setattr(_web_server_cron, "_fire_cron_job_for_profile",
                         lambda p, j: executed.append((p, j)))
 
     client, pa, ph = _client(auth_required=False)
@@ -189,8 +244,8 @@ def test_gateway_error_status_passes_through(monkeypatch):
         "plugins.cron_providers.chronos.verify.get_fire_verifier",
         lambda: (lambda **kw: {"purpose": "cron_fire"}),
     )
-    monkeypatch.setattr(web_server, "_find_cron_job_profile", lambda jid: "default")
-    monkeypatch.setattr(web_server, "_forward_cron_fire_to_gateway", fake_forward)
+    monkeypatch.setattr(_web_server_cron, "_find_cron_job_profile", lambda jid: "default")
+    monkeypatch.setattr(_web_server_cron, "_forward_cron_fire_to_gateway", fake_forward)
 
     client, pa, ph = _client(auth_required=False)
     try:
@@ -203,15 +258,46 @@ def test_gateway_error_status_passes_through(monkeypatch):
         client.close()
 
 
-# ── _gateway_fire_endpoint URL resolution ────────────────────────────────
+# ── gateway listener URL resolution (_gateway_api_target, the peer forwarder's target) ──
+
+
+def _listener_url(profile, home):
+    return _web_server_cron._gateway_api_target(profile, home)[0]
 
 
 def test_fire_endpoint_default_port(tmp_path, monkeypatch):
     monkeypatch.delenv("API_SERVER_PORT", raising=False)
     monkeypatch.delenv("GATEWAY_MULTIPLEX_PROFILES", raising=False)
-    monkeypatch.setattr(web_server, "load_config", lambda: {})
-    url = web_server._gateway_fire_endpoint("default", tmp_path)
-    assert url == "http://127.0.0.1:8642/api/cron/fire"
+    monkeypatch.setattr(_cfg_mod, "load_config", dict)
+    assert _listener_url("default", tmp_path) == "http://127.0.0.1:8642"
+
+
+def test_fire_handoff_runs_off_the_dashboard_loop(tmp_path, monkeypatch):
+    """The hand-off reads config/.env and dials a socket: it must run off the dashboard loop."""
+    import asyncio
+    import threading
+    import time
+
+    released = threading.Event()
+
+    def _blocking_handoff(_profile, _home, _job_id, _authorization, _fire_at):
+        released.wait(3)
+
+    monkeypatch.setattr(_web_server_cron, "_hand_fire_to_gateway", _blocking_handoff)
+    monkeypatch.setattr(_web_server_cron, "_cron_profile_home", lambda p: ("default", tmp_path))
+
+    async def _heartbeat_while_resolving():
+        forward = asyncio.ensure_future(
+            _web_server_cron._forward_cron_fire_to_gateway("default", "j1", "Bearer x"))
+        start = time.monotonic()
+        try:
+            await asyncio.sleep(0.05)
+            assert time.monotonic() - start < 1.0 and not forward.done()
+        finally:
+            released.set()
+        return await forward
+
+    assert asyncio.run(_heartbeat_while_resolving()) is None
 
 
 def test_fire_endpoint_config_yaml_port_wins(tmp_path, monkeypatch):
@@ -220,12 +306,12 @@ def test_fire_endpoint_config_yaml_port_wins(tmp_path, monkeypatch):
     monkeypatch.setenv("API_SERVER_PORT", "9999")
     monkeypatch.delenv("GATEWAY_MULTIPLEX_PROFILES", raising=False)
     monkeypatch.setattr(
-        web_server,
+        _cfg_mod,
         "load_config",
         lambda: {"platforms": {"api_server": {"extra": {"port": 8700}}}},
     )
-    url = web_server._gateway_fire_endpoint("default", tmp_path)
-    assert url == "http://127.0.0.1:8700/api/cron/fire"
+    url = _listener_url("default", tmp_path)
+    assert url == "http://127.0.0.1:8700"
 
 
 def test_fire_endpoint_profile_env_port(tmp_path, monkeypatch):
@@ -233,11 +319,21 @@ def test_fire_endpoint_profile_env_port(tmp_path, monkeypatch):
     dashboard process env (per-profile-gateway topology)."""
     monkeypatch.setenv("API_SERVER_PORT", "9999")  # dashboard process env
     monkeypatch.delenv("GATEWAY_MULTIPLEX_PROFILES", raising=False)
-    monkeypatch.setattr(web_server, "load_config", lambda: {})
-    monkeypatch.setattr(web_server, "_cron_default_profile", lambda: "default")
+    monkeypatch.setattr(_cfg_mod, "load_config", dict)
+    monkeypatch.setattr(_web_server_cron, "_cron_default_profile", lambda: "default")
     (tmp_path / ".env").write_text("API_SERVER_PORT=8701\n", encoding="utf-8")
-    url = web_server._gateway_fire_endpoint("worker_alpha", tmp_path)
-    assert url == "http://127.0.0.1:8701/api/cron/fire"
+    url = _listener_url("worker_alpha", tmp_path)
+    assert url == "http://127.0.0.1:8701"
+
+
+def test_fire_endpoint_profile_env_port_expands_references(tmp_path, monkeypatch):
+    """The other profile's .env is read the way its own gateway reads it: ${VAR} expanded."""
+    monkeypatch.delenv("GATEWAY_MULTIPLEX_PROFILES", raising=False)
+    monkeypatch.setattr(_cfg_mod, "load_config", dict)
+    monkeypatch.setattr(_web_server_cron, "_cron_default_profile", lambda: "default")
+    (tmp_path / ".env").write_text("WORKER_PORT=8702\nAPI_SERVER_PORT=${WORKER_PORT}\n", encoding="utf-8")
+    url = _listener_url("worker_alpha", tmp_path)
+    assert url == "http://127.0.0.1:8702"
 
 
 def test_fire_endpoint_multiplex_profile_prefix(tmp_path, monkeypatch):
@@ -245,9 +341,45 @@ def test_fire_endpoint_multiplex_profile_prefix(tmp_path, monkeypatch):
     gateway's port with the /p/<profile>/ prefix mirror."""
     monkeypatch.delenv("API_SERVER_PORT", raising=False)
     monkeypatch.setenv("GATEWAY_MULTIPLEX_PROFILES", "1")
-    monkeypatch.setattr(web_server, "load_config", lambda: {})
-    url = web_server._gateway_fire_endpoint("worker_alpha", tmp_path)
-    assert url == "http://127.0.0.1:8642/p/worker_alpha/api/cron/fire"
+    monkeypatch.setattr(_cfg_mod, "load_config", dict)
+    url = _listener_url("worker_alpha", tmp_path)
+    assert url == "http://127.0.0.1:8642/p/worker_alpha"
+
+
+def test_fire_endpoint_multiplex_reads_port_from_default_listener(tmp_path, monkeypatch):
+    """Multiplex mode: only the DEFAULT profile's api_server is bound, so a
+    secondary's fire URL must use the default home's port — not the
+    secondary's own config.yaml/.env port, which nothing listens on
+    (PR #84755). Real config files, real load_config()."""
+    default_home = tmp_path / "root"
+    worker_home = default_home / "profiles" / "worker_alpha"
+    default_home.mkdir()
+    worker_home.mkdir(parents=True)
+    (default_home / "config.yaml").write_text(
+        "gateway:\n  multiplex_profiles: true\n"
+        "platforms:\n  api_server:\n    extra:\n      port: 8650\n",
+        encoding="utf-8",
+    )
+    (worker_home / "config.yaml").write_text(
+        "platforms:\n  api_server:\n    enabled: false\n    extra:\n      port: 8702\n",
+        encoding="utf-8",
+    )
+    (worker_home / ".env").write_text("API_SERVER_PORT=8701\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(default_home))
+    monkeypatch.delenv("API_SERVER_PORT", raising=False)
+    monkeypatch.delenv("GATEWAY_MULTIPLEX_PROFILES", raising=False)
+    monkeypatch.setattr(_web_server_cron, "_cron_default_profile", lambda: "default")
+
+    url = _listener_url("worker_alpha", worker_home)
+
+    assert url == "http://127.0.0.1:8650/p/worker_alpha"
+    # Forcing the retired opt-out off no longer restores per-profile routing: multiplex-only
+    # means the secondary has no listener of its own, so a fire URL aimed at its port would
+    # reach nothing. The /p/<profile>/ mirror on the default listener is the only live target.
+    monkeypatch.setenv("GATEWAY_MULTIPLEX_PROFILES", "0")
+    assert _listener_url("worker_alpha", worker_home) == (
+        "http://127.0.0.1:8650/p/worker_alpha"
+    )
 
 
 # ── OOF-266: intentional-stop drop + Retry-After on transient 503 ─────────
@@ -265,10 +397,10 @@ def test_gateway_unreachable_503_carries_retry_after(monkeypatch):
         "plugins.cron_providers.chronos.verify.get_fire_verifier",
         lambda: (lambda **kw: {"purpose": "cron_fire"}),
     )
-    monkeypatch.setattr(web_server, "_find_cron_job_profile", lambda jid: "default")
-    monkeypatch.setattr(web_server, "_forward_cron_fire_to_gateway", fake_forward)
+    monkeypatch.setattr(_web_server_cron, "_find_cron_job_profile", lambda jid: "default")
+    monkeypatch.setattr(_web_server_cron, "_forward_cron_fire_to_gateway", fake_forward)
     monkeypatch.setattr(
-        web_server, "_gateway_intentionally_stopped", lambda p: False
+        _web_server_cron, "_gateway_intentionally_stopped", lambda p: False
     )
 
     client, pa, ph = _client(auth_required=False)
@@ -298,12 +430,12 @@ def test_gateway_intentionally_stopped_drops_with_200(monkeypatch):
         "plugins.cron_providers.chronos.verify.get_fire_verifier",
         lambda: (lambda **kw: {"purpose": "cron_fire"}),
     )
-    monkeypatch.setattr(web_server, "_find_cron_job_profile", lambda jid: "default")
-    monkeypatch.setattr(web_server, "_forward_cron_fire_to_gateway", fake_forward)
+    monkeypatch.setattr(_web_server_cron, "_find_cron_job_profile", lambda jid: "default")
+    monkeypatch.setattr(_web_server_cron, "_forward_cron_fire_to_gateway", fake_forward)
     monkeypatch.setattr(
-        web_server, "_gateway_intentionally_stopped", lambda p: True
+        _web_server_cron, "_gateway_intentionally_stopped", lambda p: True
     )
-    monkeypatch.setattr(web_server, "_fire_cron_job_for_profile",
+    monkeypatch.setattr(_web_server_cron, "_fire_cron_job_for_profile",
                         lambda p, j: executed.append((p, j)))
 
     client, pa, ph = _client(auth_required=False)
@@ -336,9 +468,9 @@ def test_stopped_check_only_consulted_when_gateway_unreachable(monkeypatch):
         "plugins.cron_providers.chronos.verify.get_fire_verifier",
         lambda: (lambda **kw: {"purpose": "cron_fire"}),
     )
-    monkeypatch.setattr(web_server, "_find_cron_job_profile", lambda jid: "default")
-    monkeypatch.setattr(web_server, "_forward_cron_fire_to_gateway", fake_forward)
-    monkeypatch.setattr(web_server, "_gateway_intentionally_stopped", fake_stopped)
+    monkeypatch.setattr(_web_server_cron, "_find_cron_job_profile", lambda jid: "default")
+    monkeypatch.setattr(_web_server_cron, "_forward_cron_fire_to_gateway", fake_forward)
+    monkeypatch.setattr(_web_server_cron, "_gateway_intentionally_stopped", fake_stopped)
 
     client, pa, ph = _client(auth_required=False)
     try:
@@ -364,8 +496,8 @@ def test_gateway_own_503_also_carries_retry_after(monkeypatch):
         "plugins.cron_providers.chronos.verify.get_fire_verifier",
         lambda: (lambda **kw: {"purpose": "cron_fire"}),
     )
-    monkeypatch.setattr(web_server, "_find_cron_job_profile", lambda jid: "default")
-    monkeypatch.setattr(web_server, "_forward_cron_fire_to_gateway", fake_forward)
+    monkeypatch.setattr(_web_server_cron, "_find_cron_job_profile", lambda jid: "default")
+    monkeypatch.setattr(_web_server_cron, "_forward_cron_fire_to_gateway", fake_forward)
 
     client, pa, ph = _client(auth_required=False)
     try:
@@ -385,7 +517,7 @@ def test_gateway_own_503_also_carries_retry_after(monkeypatch):
 def _stopped_check_home(monkeypatch, tmp_path):
     """Point the profile resolver at tmp_path so the check reads our file."""
     monkeypatch.setattr(
-        web_server, "_cron_profile_home", lambda p: ("default", tmp_path)
+        _web_server_cron, "_cron_profile_home", lambda p: ("default", tmp_path)
     )
 
 
@@ -394,7 +526,7 @@ def test_intentionally_stopped_true_on_desired_state_stopped(tmp_path, monkeypat
     (tmp_path / "gateway_state.json").write_text(
         '{"gateway_state":"stopped","desired_state":"stopped"}', encoding="utf-8"
     )
-    assert web_server._gateway_intentionally_stopped("default") is True
+    assert _web_server_cron._gateway_intentionally_stopped("default") is True
 
 
 def test_intentionally_stopped_false_when_desired_running(tmp_path, monkeypatch):
@@ -405,7 +537,7 @@ def test_intentionally_stopped_false_when_desired_running(tmp_path, monkeypatch)
         '{"gateway_state":"startup_failed","desired_state":"running"}',
         encoding="utf-8",
     )
-    assert web_server._gateway_intentionally_stopped("default") is False
+    assert _web_server_cron._gateway_intentionally_stopped("default") is False
 
 
 def test_intentionally_stopped_false_on_legacy_file_without_desired_state(
@@ -418,16 +550,16 @@ def test_intentionally_stopped_false_on_legacy_file_without_desired_state(
     (tmp_path / "gateway_state.json").write_text(
         '{"gateway_state":"stopped"}', encoding="utf-8"
     )
-    assert web_server._gateway_intentionally_stopped("default") is False
+    assert _web_server_cron._gateway_intentionally_stopped("default") is False
 
 
 def test_intentionally_stopped_false_on_missing_or_bad_file(tmp_path, monkeypatch):
     _stopped_check_home(monkeypatch, tmp_path)
-    assert web_server._gateway_intentionally_stopped("default") is False
+    assert _web_server_cron._gateway_intentionally_stopped("default") is False
     (tmp_path / "gateway_state.json").write_text("{not json", encoding="utf-8")
-    assert web_server._gateway_intentionally_stopped("default") is False
+    assert _web_server_cron._gateway_intentionally_stopped("default") is False
     (tmp_path / "gateway_state.json").write_text('["list"]', encoding="utf-8")
-    assert web_server._gateway_intentionally_stopped("default") is False
+    assert _web_server_cron._gateway_intentionally_stopped("default") is False
 
 
 def test_intentionally_stopped_false_when_profile_resolution_fails(monkeypatch):
@@ -436,8 +568,8 @@ def test_intentionally_stopped_false_when_profile_resolution_fails(monkeypatch):
     def boom(profile):
         raise RuntimeError("no such profile")
 
-    monkeypatch.setattr(web_server, "_cron_profile_home", boom)
-    assert web_server._gateway_intentionally_stopped("ghost") is False
+    monkeypatch.setattr(_web_server_cron, "_cron_profile_home", boom)
+    assert _web_server_cron._gateway_intentionally_stopped("ghost") is False
 
 
 # ── last_fire_error stamp on forward failure (missed-fire visibility) ─────
@@ -460,10 +592,10 @@ def test_forward_failure_stamps_last_fire_error(monkeypatch):
         "plugins.cron_providers.chronos.verify.get_fire_verifier",
         lambda: (lambda **kw: {"purpose": "cron_fire"}),
     )
-    monkeypatch.setattr(web_server, "_find_cron_job_profile", lambda jid: "default")
-    monkeypatch.setattr(web_server, "_forward_cron_fire_to_gateway", fake_forward)
-    monkeypatch.setattr(web_server, "_gateway_intentionally_stopped", lambda p: False)
-    monkeypatch.setattr(web_server, "_call_cron_for_profile", fake_call_cron)
+    monkeypatch.setattr(_web_server_cron, "_find_cron_job_profile", lambda jid: "default")
+    monkeypatch.setattr(_web_server_cron, "_forward_cron_fire_to_gateway", fake_forward)
+    monkeypatch.setattr(_web_server_cron, "_gateway_intentionally_stopped", lambda p: False)
+    monkeypatch.setattr(_web_server_cron, "_call_cron_for_profile", fake_call_cron)
 
     client, pa, ph = _client(auth_required=False)
     try:
@@ -476,7 +608,7 @@ def test_forward_failure_stamps_last_fire_error(monkeypatch):
         assert profile == "default"
         assert func_name == "note_fire_forward_failure"
         assert args[0] == "j8"
-        assert "api_server" in args[1]  # detail names the dead hop
+        assert "control socket" in args[1]  # detail names the dead hop
     finally:
         _restore(pa, ph)
         client.close()
@@ -496,10 +628,10 @@ def test_forward_failure_stamp_error_never_breaks_retry_contract(monkeypatch):
         "plugins.cron_providers.chronos.verify.get_fire_verifier",
         lambda: (lambda **kw: {"purpose": "cron_fire"}),
     )
-    monkeypatch.setattr(web_server, "_find_cron_job_profile", lambda jid: "default")
-    monkeypatch.setattr(web_server, "_forward_cron_fire_to_gateway", fake_forward)
-    monkeypatch.setattr(web_server, "_gateway_intentionally_stopped", lambda p: False)
-    monkeypatch.setattr(web_server, "_call_cron_for_profile", boom)
+    monkeypatch.setattr(_web_server_cron, "_find_cron_job_profile", lambda jid: "default")
+    monkeypatch.setattr(_web_server_cron, "_forward_cron_fire_to_gateway", fake_forward)
+    monkeypatch.setattr(_web_server_cron, "_gateway_intentionally_stopped", lambda p: False)
+    monkeypatch.setattr(_web_server_cron, "_call_cron_for_profile", boom)
 
     client, pa, ph = _client(auth_required=False)
     try:
@@ -524,10 +656,10 @@ def test_reachable_gateway_does_not_stamp(monkeypatch):
         "plugins.cron_providers.chronos.verify.get_fire_verifier",
         lambda: (lambda **kw: {"purpose": "cron_fire"}),
     )
-    monkeypatch.setattr(web_server, "_find_cron_job_profile", lambda jid: "default")
-    monkeypatch.setattr(web_server, "_forward_cron_fire_to_gateway", fake_forward)
+    monkeypatch.setattr(_web_server_cron, "_find_cron_job_profile", lambda jid: "default")
+    monkeypatch.setattr(_web_server_cron, "_forward_cron_fire_to_gateway", fake_forward)
     monkeypatch.setattr(
-        web_server, "_call_cron_for_profile",
+        _web_server_cron, "_call_cron_for_profile",
         lambda *a, **k: stamped.append(a),
     )
 

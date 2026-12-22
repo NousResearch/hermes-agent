@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
@@ -18,6 +19,10 @@ import {
 vi.mock('@/store/notifications', () => ({ notify: vi.fn() }))
 
 import { notify } from '@/store/notifications'
+import { $shellChoice } from '@/store/shell-variant'
+
+// These contracts pin the classic shell's layout keys; the redesign keeps its own (`.portal`).
+$shellChoice.set(false)
 
 const disposers: (() => void)[] = []
 
@@ -50,6 +55,20 @@ afterEach(() => {
 })
 
 describe('hide-only strip tabs', () => {
+  it('labels the zone menu rows from the pane string localizer, not the register-time title', () => {
+    registerPane('sessions', { placement: 'left', hideOnly: true, tabTitleText: () => 'Сеансы' })
+    registerPane('hermes-bots:pane', { placement: 'left', hideOnly: true })
+    registerPane('workspace', { placement: 'main', uncloseable: true })
+    $layoutTree.set(
+      split('row', [
+        group(['sessions', 'hermes-bots:pane'], { active: 'sessions', id: 'g-side' }),
+        group(['workspace'], { active: 'workspace', id: 'g-main' })
+      ])
+    )
+
+    expect(hideOnlyZoneTabs('g-side').map(tab => tab.title)).toEqual(['Сеансы', 'hermes-bots:pane'])
+  })
+
   it('hides and shows a chrome tab, keeping the pane in the tree', () => {
     sessionsBotsTree()
 

@@ -64,10 +64,10 @@ def _reset_mcp_startup_state():
     """Ensure each test starts with a clean discovery thread state."""
     saved_started = mcp_startup._mcp_discovery_started
     saved_thread = mcp_startup._mcp_discovery_thread
-    mcp_startup._mcp_discovery_started = False
-    mcp_startup._mcp_discovery_thread = None
+    mcp_startup._mcp_discovery_started = set()
+    mcp_startup._mcp_discovery_thread = {}
     yield
-    thread = mcp_startup._mcp_discovery_thread
+    thread = mcp_startup._current_home_thread()
     if thread is not None and thread.is_alive():
         thread.join(timeout=2.0)
     mcp_startup._mcp_discovery_started = saved_started
@@ -96,13 +96,13 @@ def test_acp_background_discovery_does_not_block_startup(monkeypatch):
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_oauth",
-        _mod("tools.mcp_oauth", suppress_interactive_oauth=lambda: nullcontext()),
+        "tools.mcp.auth",
+        _mod("tools.mcp.auth", suppress_interactive_oauth=lambda: nullcontext()),
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_tool",
-        _mod("tools.mcp_tool", discover_mcp_tools=_blocking_discover),
+        "tools.mcp.manager",
+        _mod("tools.mcp.manager", discover_mcp_tools=_blocking_discover),
     )
 
     start = time.monotonic()
@@ -112,11 +112,12 @@ def test_acp_background_discovery_does_not_block_startup(monkeypatch):
     )
     elapsed = time.monotonic() - start
 
-    assert elapsed < 0.2, "start_background_mcp_discovery blocked for {:.3f}s".format(elapsed)
-    assert mcp_startup._mcp_discovery_thread is not None
-    assert mcp_startup._mcp_discovery_thread.is_alive()
+    assert elapsed < 0.2, f"start_background_mcp_discovery blocked for {elapsed:.3f}s"
+    thread = mcp_startup._current_home_thread()
+    assert thread is not None
+    assert thread.is_alive()
     block.set()
-    mcp_startup._mcp_discovery_thread.join(timeout=2.0)
+    thread.join(timeout=2.0)
 
 
 # ---------------------------------------------------------------------------
@@ -144,13 +145,13 @@ def test_acp_late_refresh_adds_tools_when_discovery_lands_after_build(monkeypatc
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_oauth",
-        _mod("tools.mcp_oauth", suppress_interactive_oauth=lambda: nullcontext()),
+        "tools.mcp.auth",
+        _mod("tools.mcp.auth", suppress_interactive_oauth=lambda: nullcontext()),
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_tool",
-        _mod("tools.mcp_tool", discover_mcp_tools=_slow_discover),
+        "tools.mcp.manager",
+        _mod("tools.mcp.manager", discover_mcp_tools=_slow_discover),
     )
 
     mcp_startup.start_background_mcp_discovery(
@@ -178,8 +179,8 @@ def test_acp_late_refresh_adds_tools_when_discovery_lands_after_build(monkeypatc
 
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_tool",
-        _mod("tools.mcp_tool", refresh_agent_mcp_tools=_fake_refresh),
+        "agent.tool_snapshot",
+        _mod("agent.tool_snapshot", refresh_agent_mcp_tools=_fake_refresh),
     )
 
     # Trigger late-refresh.
@@ -221,13 +222,13 @@ def test_acp_late_refresh_skips_after_first_turn(monkeypatch):
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_oauth",
-        _mod("tools.mcp_oauth", suppress_interactive_oauth=lambda: nullcontext()),
+        "tools.mcp.auth",
+        _mod("tools.mcp.auth", suppress_interactive_oauth=lambda: nullcontext()),
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_tool",
-        _mod("tools.mcp_tool", discover_mcp_tools=_slow_discover),
+        "tools.mcp.manager",
+        _mod("tools.mcp.manager", discover_mcp_tools=_slow_discover),
     )
 
     mcp_startup.start_background_mcp_discovery(
@@ -249,8 +250,8 @@ def test_acp_late_refresh_skips_after_first_turn(monkeypatch):
 
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_tool",
-        _mod("tools.mcp_tool", refresh_agent_mcp_tools=_fake_refresh),
+        "agent.tool_snapshot",
+        _mod("agent.tool_snapshot", refresh_agent_mcp_tools=_fake_refresh),
     )
 
     acp_agent._schedule_mcp_late_refresh(state)
@@ -288,13 +289,13 @@ def test_acp_late_refresh_skips_while_turn_running(monkeypatch):
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_oauth",
-        _mod("tools.mcp_oauth", suppress_interactive_oauth=lambda: nullcontext()),
+        "tools.mcp.auth",
+        _mod("tools.mcp.auth", suppress_interactive_oauth=lambda: nullcontext()),
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_tool",
-        _mod("tools.mcp_tool", discover_mcp_tools=_slow_discover),
+        "tools.mcp.manager",
+        _mod("tools.mcp.manager", discover_mcp_tools=_slow_discover),
     )
 
     mcp_startup.start_background_mcp_discovery(
@@ -316,8 +317,8 @@ def test_acp_late_refresh_skips_while_turn_running(monkeypatch):
 
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_tool",
-        _mod("tools.mcp_tool", refresh_agent_mcp_tools=_fake_refresh),
+        "agent.tool_snapshot",
+        _mod("agent.tool_snapshot", refresh_agent_mcp_tools=_fake_refresh),
     )
 
     acp_agent._schedule_mcp_late_refresh(state)

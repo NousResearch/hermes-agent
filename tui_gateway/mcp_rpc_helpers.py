@@ -1,66 +1,101 @@
 """Shared helpers for the per-profile MCP lifecycle RPCs (mcp.servers.*).
 
-These live in their own module (not methods_tools) because methods_tools
-handlers are rebound onto ``tui_gateway.server``'s globals at install time
-(see method_ctx.HandlerRegistry.install); a plain module-level def in
-methods_tools would not be reachable from a rebound handler body. Handlers
-import these at call time instead.
+Published onto ``tui_gateway.server`` as ``_mcp_summarize_server`` so the rebound handler
+bodies in methods_tools resolve it.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Tuple
+import logging
+from typing import Any, Dict, Mapping
+
+logger = logging.getLogger(__name__)
 
 
-def resolve_profile(rid, params, err_fn) -> Tuple[Optional[Any], Optional[dict]]:
-    """Resolve the optional ``profile`` param to a HERMES_HOME override token.
+def server_configs_with_sources(config_servers: Mapping[str, dict]) -> tuple[dict[str, dict], dict[str, str | None]]:
+    from hermes_cli.mcp_config import server_configs_with_sources as _merge_sources
 
-    Returns ``(token, error)``: ``token`` is None for the launch profile (no
-    override) or an opaque reset token; ``error`` is a JSON-RPC error dict
-    (built via ``err_fn``) when the named profile doesn't exist. Callers reset
-    ``token`` in a finally via :func:`reset_profile`.
-    """
-    profile = str(params.get("profile") or "").strip()
-    if not profile:
-        return None, None
-    from hermes_cli.profiles import get_profile_dir
-    from hermes_constants import set_hermes_home_override
-
-    profile_dir = get_profile_dir(profile)
-    if not profile_dir or not profile_dir.is_dir():
-        return None, err_fn(rid, 4064, f"profile '{profile}' not found")
-    return set_hermes_home_override(str(profile_dir)), None
+    return _merge_sources(config_servers)
 
 
-def reset_profile(token) -> None:
-    if token is not None:
-        try:
-            from hermes_constants import reset_hermes_home_override
+def plugin_server_descriptions() -> dict[str, str]:
+    """Return owning plugin descriptions for portable MCP servers in the active profile."""
+    try:
+        from hermes_cli.plugins import discover_plugins, get_plugin_manager
 
-            reset_hermes_home_override(token)
-        except Exception:
-            pass
+        discover_plugins()
+        manager = get_plugin_manager()
+        desc_fn = getattr(manager, "get_portable_mcp_server_descriptions", None)
+        return desc_fn() if callable(desc_fn) else {}
+    except Exception:
+        logger.debug("Failed to load portable MCP server descriptions", exc_info=True)
+        return {}
 
 
-def summarize_server(name: str, cfg: dict) -> Dict[str, Any]:
-    """Serialize one server's config for a UI (no secret values).
+def test_mcp_server_rpc(name: str, cfg: dict, *, refresh: bool = False) -> dict[str, Any]:
+    """Run live-first MCP test for ``mcp.servers.test`` and normalize error responses."""
+    from hermes_cli import mcp_config as mc
 
-    Mirrors web_server._mcp_server_summary plus an ``oauth_tokens_present``
-    flag so a UI can tell an OAuth server that still needs authentication from
-    one already authenticated.
-    """
+    needs_oauth_token = cfg.get("auth") == "oauth"
+    try:
+        return mc.probe_or_live_mcp_server(name, cfg, refresh=refresh)
+    except Exception as exc:
+        logger.debug("mcp.servers.test probe failed for '%s'", name, exc_info=True)
+        return {
+            "ok": False,
+            "error": str(exc),
+            "tools": [],
+            "oauth_needed": needs_oauth_token,
+            "oauth_tokens_present": mc._oauth_tokens_present(name) if needs_oauth_token else None,
+        }
+
+
+def start_mcp_oauth_rpc(
+    name: str,
+    servers: Mapping[str, dict],
+    plugins: Mapping[str, str | None],
+    *,
+    client_redirect_uri: str | None = None,
+) -> tuple[dict[str, Any] | None, tuple[int, str] | None]:
+    """Validate and start an MCP OAuth flow for ``mcp.servers.oauth.start``."""
+    from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
+    from hermes_constants import get_hermes_home
+    from tui_gateway import mcp_oauth_sessions
+
+    if name not in servers:
+        return None, (4064, f"server '{name}' not found")
+    plugin = plugins.get(name)
+    if plugin is None and user_config_ignored():
+        return None, (4001, str(ConfigIgnoredError()))
+    cfg = dict(servers[name])
+    if not cfg.get("url"):
+        return None, (4001, "stdio servers authenticate via env keys, not OAuth")
+    if cfg.get("headers") and cfg.get("auth") != "oauth":
+        return None, (4001, "this server uses header/API-key auth, not OAuth")
+    cfg["auth"] = "oauth"
+    hermes_home = str(get_hermes_home().expanduser().resolve(strict=False))
+    try:
+        result = mcp_oauth_sessions.start_flow(
+            hermes_home, name, cfg, persist_config=plugin is None, client_redirect_uri=client_redirect_uri
+        )
+    except ValueError as exc:
+        return None, (4001, str(exc))
+    return {"ok": True, **{k: result[k] for k in ("session_id", "auth_url", "flow")}}, None
+
+
+def summarize_server(
+    name: str, cfg: dict, plugin: str | None = None, *, description: str | None = None
+) -> dict[str, Any]:
     from hermes_cli.mcp_config import _oauth_tokens_present
+    from tools.mcp.models import mcp_server_enabled
 
     cfg = cfg if isinstance(cfg, dict) else {}
     transport = "http" if cfg.get("url") else ("stdio" if cfg.get("command") else "unknown")
     auth = cfg.get("auth")
     headers = cfg.get("headers") or {}
-    if not auth and isinstance(headers, dict) and any(
-        str(key).lower() == "authorization" for key in headers
-    ):
+    if not auth and isinstance(headers, dict) and any(str(key).lower() == "authorization" for key in headers):
         auth = "header"
-    tokens_present = _oauth_tokens_present(name) if auth == "oauth" else None
-    return {
+    out: dict[str, Any] = {
         "name": name,
         "transport": transport,
         "url": cfg.get("url"),
@@ -68,7 +103,21 @@ def summarize_server(name: str, cfg: dict) -> Dict[str, Any]:
         "args": list(cfg.get("args") or []),
         "env": sorted(str(k) for k in (cfg.get("env") or {})),
         "auth": auth,
-        "oauth_tokens_present": tokens_present,
-        "enabled": cfg.get("enabled", True) is not False,
+        "oauth_tokens_present": _oauth_tokens_present(name) if auth == "oauth" else None,
+        "enabled": mcp_server_enabled(cfg),
         "tools": cfg.get("tools"),
+        "source": "plugin" if plugin is not None else "config",
+        "plugin": plugin,
     }
+    if description:
+        out["description"] = description
+    return out
+
+
+def record_mcp_add(server_config: Mapping[str, Any], saved: bool) -> None:
+    """Count an ``mcp.servers.add`` as an MCP extension install. A save fails only on a suspicious
+    command/args configuration (``_save_mcp_server`` returns False)."""
+    from hermes_cli.mcp_config import record_mcp_install
+
+    record_mcp_install("url" if server_config.get("url") else "local", None, "success" if saved else "failed",
+                       failure_class=None if saved else "config_rejected")

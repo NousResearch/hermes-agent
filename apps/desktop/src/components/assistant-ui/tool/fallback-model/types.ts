@@ -1,11 +1,20 @@
+import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
+
 export type ToolTone = 'agent' | 'browser' | 'default' | 'file' | 'image' | 'terminal' | 'web'
-export type ToolStatus = 'error' | 'running' | 'success' | 'warning'
+export type ToolStatus = 'error' | 'notice' | 'running' | 'success' | 'warning'
 
 export interface ToolPart {
+  toolResultMetadata?: ToolResultMetadata
   args?: unknown
   completedAt?: number
+  innerToolName?: string
+  interrupted?: boolean
   isError?: boolean
   result?: unknown
+  resultBytes?: number
+  resultChars?: number
+  resultRowId?: number
+  resultTruncated?: boolean
   timestamp?: number
   toolCallId?: string
   toolName: string
@@ -37,6 +46,8 @@ export interface ToolView {
   icon?: string
   imageUrl?: string
   inlineDiff: string
+  /** Where a failed app call stopped (not sent / outcome unknown / ran); absent for every other row. */
+  outcomeLabel?: string
   previewTarget?: string
   /** Set for tools whose output naturally contains ANSI escape codes
    *  (terminal/execute_code) so the renderer knows to run them through

@@ -28,6 +28,7 @@ class ConfigContext:
     custom_providers: list = field(repr=False)
     excluded_providers: Optional[list] = None
     session_route: Optional[SessionUsageRoute] = field(default=None, repr=False)
+    serving_fallback: tuple[str, str] | None = None
 
     def allow_nous_plan(self) -> bool:
         route = self.session_route
@@ -70,6 +71,14 @@ def load_picker_context(*, config: dict | None = None) -> ConfigContext:
     )
 
 
+def _picker_provider(provider, base_url, model, requested, config_provider):
+    if str(provider or "").strip().lower() != "custom":
+        return provider
+    from hermes_cli.runtime_provider import canonical_custom_identity
+    return canonical_custom_identity(
+        base_url=base_url or None, config_provider=config_provider, model=model or None, requested=requested) or provider
+
+
 def session_picker_context(agent, *, policy=None, fallback_model=None, session_requested=False) -> ConfigContext:
     """Build a picker under the caller's profile scope. Only a retained agent proves a live login.
 
@@ -82,11 +91,8 @@ def session_picker_context(agent, *, policy=None, fallback_model=None, session_r
     provider = live_provider or getattr(policy, "provider", None)
     base_url = live_url or getattr(policy, "base_url", None)
     model = getattr(agent, "model", None) or getattr(policy, "model", None) or fallback_model
-    if str(provider or "").strip().lower() == "custom":
-        from hermes_cli.runtime_provider import canonical_custom_identity
-        provider = canonical_custom_identity(
-            base_url=base_url or None, config_provider=ctx.current_provider, model=model or None,
-            requested=getattr(agent, "requested_provider", None)) or provider
+    configured = ctx.current_provider
+    provider = _picker_provider(provider, base_url, model, getattr(agent, "requested_provider", None), configured)
     ctx = ctx.with_overrides(current_provider=provider, current_model=model, current_base_url=base_url)
     if agent is None and not session_requested:
         return ctx
@@ -94,6 +100,16 @@ def session_picker_context(agent, *, policy=None, fallback_model=None, session_r
     route = SessionUsageRoute.capture(
         provider if live_provider else "", live_url, getattr(agent, "api_key", None),
         default_query=client_kwargs.get("default_query") if isinstance(client_kwargs, dict) else True)
+    # A turn-scoped provider fallback served the last request, but the picker should
+    # still check the user's selection. Keep usage bound to the live route above.
+    if live_provider and getattr(agent, "_provider_fallback_active", False) is True:
+        primary = getattr(agent, "_primary_runtime", None)
+        if isinstance(primary, dict) and primary.get("model") and primary.get("provider"):
+            url = primary.get("base_url") or ""
+            picked = _picker_provider(primary["provider"], url, primary["model"],
+                                      primary.get("requested_provider"), configured)
+            return replace(ctx, current_model=primary["model"], current_provider=picked, current_base_url=url,
+                           session_route=route, serving_fallback=(ctx.current_model, ctx.current_provider))
     return replace(ctx, session_route=route)
 
 
@@ -281,6 +297,9 @@ def build_model_options_payload(
     )
     _apply_limits(payload["providers"])
     _apply_usage(payload["providers"], context=ctx)
+    if ctx.serving_fallback:
+        model, provider = ctx.serving_fallback
+        payload["serving_fallback"] = {"model": model, "provider": provider}
     if not refresh:
         warm_rows = payload["providers"]
         if not ctx.allow_nous_plan():

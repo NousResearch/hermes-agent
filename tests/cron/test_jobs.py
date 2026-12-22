@@ -1506,8 +1506,8 @@ class TestLateEnvRepointScopesStore:
     def test_heartbeat_does_not_recreate_deleted_named_profile(self, tmp_path):
         from cron import jobs
 
-        profiles_dir = tmp_path / "profiles"
-        profiles_dir.mkdir()
+        profiles_dir = tmp_path / ".hermes" / "profiles"
+        profiles_dir.mkdir(parents=True)
         deleted_home = profiles_dir / "deleted"
 
         with jobs.use_cron_store(deleted_home):
@@ -1958,8 +1958,8 @@ class TestEnsureCronDirWidened:
         """A subdir under a deleted named profile's cron/ must not recreate it."""
         from cron import jobs
 
-        profiles_dir = tmp_path / "profiles"
-        profiles_dir.mkdir()
+        profiles_dir = tmp_path / ".hermes" / "profiles"
+        profiles_dir.mkdir(parents=True)
         deleted_home = profiles_dir / "deleted"
         # cron_dir doesn't exist because the profile was deleted
         output_dir = deleted_home / "cron" / "output" / "job_123"
@@ -1984,8 +1984,8 @@ class TestEnsureCronDirWidened:
         """The cron dir of a deleted named profile must not be recreated."""
         from cron import jobs
 
-        profiles_dir = tmp_path / "profiles"
-        profiles_dir.mkdir()
+        profiles_dir = tmp_path / ".hermes" / "profiles"
+        profiles_dir.mkdir(parents=True)
         deleted_home = profiles_dir / "deleted"
         cron_dir = deleted_home / "cron"
 
@@ -2010,8 +2010,8 @@ class TestEnsureCronDirWidened:
         """A scripts dir under a deleted named profile must not be recreated."""
         from cron import jobs
 
-        profiles_dir = tmp_path / "profiles"
-        profiles_dir.mkdir()
+        profiles_dir = tmp_path / ".hermes" / "profiles"
+        profiles_dir.mkdir(parents=True)
         deleted_home = profiles_dir / "deleted"
         scripts_dir = deleted_home / "scripts"
 

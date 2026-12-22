@@ -1197,10 +1197,10 @@ def _manifest_file_version(path: str, st: os.stat_result, known: dict, seen: dic
     return version
 
 
-def _build_skills_manifest(skills_dir: Path) -> dict[str, list[int]]:
+def _build_skills_manifest(skills_dir: Path) -> dict[str, list[int | str]]:
     """File-signature manifest of every SKILL.md and DESCRIPTION.md, listed by the walk the index scan uses.
     A listed file that cannot be statted (a dangling link) has only the error name the scan's read records."""
-    manifest: dict[str, list[int]] = {}
+    manifest: dict[str, list[int | str]] = {}
     skills_dir_str = str(skills_dir)
     prefix_len = len(str(skills_dir / "_")) - 1
     with _MANIFEST_DIGESTS_LOCK:

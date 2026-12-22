@@ -470,12 +470,13 @@ def _explain_abnormal_exit(agent, final_response, _turn_exit_reason, preserved_v
             return final_response
         _stripped = (final_response or "").strip()
         _is_empty_terminal = _stripped in ("", "(empty)")
-        # A short fragment not from a text_response exit and lacking sentence-ending
-        # punctuation is treated as a truncated partial (#34452).
+        # The iteration cap can yield a separate summary (e.g. a short verdict or
+        # JSON). Preserve it like a text response. Empty replies still get the
+        # explanation, and the exhausted turn stays incomplete.
         _is_partial_fragment = (
             not _is_empty_terminal
             and not preserved_verification_fallback
-            and not str(_turn_exit_reason).startswith("text_response")
+            and not str(_turn_exit_reason).startswith(("text_response", "max_iterations_reached("))
             and _turn_exit_reason != "fallback_prior_turn_content"
             and len(_stripped) <= 24
             and _stripped[-1:] not in _SENTENCE_END

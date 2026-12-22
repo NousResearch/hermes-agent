@@ -154,6 +154,7 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
     async def wait_until_clear():
         nonlocal held
         while True:
+            limit = budget()
             before = time.monotonic()
             active, seen = await _probe_lock(runner, session_key)
             after = time.monotonic()
@@ -169,25 +170,16 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
             else:
                 _confirm_pending(runner, session_key, seen, before)
                 run[:] = [seen, after, after]
-            # Re-read as soon as the observed total could reach the budget, so a carried-over turn
-            # waits only the observed shortfall, not a whole poll (settings arriving re-evaluates).
-            next_read = after + _POLL_SECONDS
-            while True:
-                limit = budget()
-                deficit = None if limit is None or run[0] is None else limit - charged()
-                if deficit is not None and deficit <= 0:
-                    return _SPENT
-                wait = next_read - time.monotonic()
-                if deficit is not None:
-                    wait = min(wait, deficit)
-                if wait <= 0:
-                    break
-                if settings.done():
-                    await asyncio.sleep(wait)
-                    break
-                await asyncio.wait({settings}, timeout=wait)
+            # Only a probe started with the budget known may release a turn early. If
+            # settings arrived during a read or between polls, recheck the holder.
+            if limit is None:
                 if not settings.done():
-                    break
+                    await asyncio.wait({settings}, timeout=_POLL_SECONDS)
+            else:
+                deficit = limit - charged()
+                if deficit <= 0:
+                    return _SPENT
+                await asyncio.sleep(min(_POLL_SECONDS, deficit))
             if not runner._is_session_run_current(session_key, run_generation):
                 return None
 
@@ -213,7 +205,7 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
                 break
             timeout = _POLL_SECONDS
             if limit is not None:
-                if probe.done() or (run[0] is not None and charged() >= limit):
+                if probe.done():
                     logger.info("Compression hold budget already observed behind this attempt; proceeding "
                                 "(session=%s)", hash_for_log(session_key))
                     commit = True

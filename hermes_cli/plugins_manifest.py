@@ -31,12 +31,13 @@ _VALID_PLUGIN_KINDS: set[str] = {"standalone", "backend", "exclusive", "platform
 # and continue loading. ``capabilities``/``emits``/``listens``/``hermes``/``depends`` are reserved.
 # ── Manifest v2 (#64165) parsing helpers ──────────────────────────────────
 _KNOWN_MANIFEST_FIELDS: set[str] = {
-    "name", "version", "description", "author", "requires_env", "provides_tools", "provides_hooks",
+    "name", "version", "description", "author", "requires_env", "provides_tools", "provides_hooks", "provides_middleware",
     "kind", "hooks", "label", "optional_env", "platforms", "external_dependencies",
     "pip_dependencies", "provides_browser_providers", "provides_web_providers",
     "manifest_version", "api_version", "requires_plugins", "python_dependencies", "config_schema",
     "license", "homepage", "tags", "capabilities", "emits", "listens", "hermes", "depends",
-    "requires_hermes", "python_runtime", "provides_locales", "requires_auth", "oauth", "config_keys",
+    "requires_hermes", "python_runtime", "telemetry_namespace", "provides_locales", "requires_auth", "oauth", "config_keys",
+    "provides_model_providers",
 }
 
 # Highest manifest schema version this Hermes understands.
@@ -167,7 +168,7 @@ def _parse_manifest_v2_fields(data: Mapping, key: str) -> dict[str, Any]:
     """
     # manifest_version — absent means v1 (supported forever); api_version is the independent API generation.
     mv = _manifest_int(data.get("manifest_version", 1), key,
-                       "Plugin %s: manifest_version %r is not an integer; treating as 1", 1)
+                       "Plugin %s: manifest_version %r is not an integer; treating as 1", 1) or 1
     if mv > SUPPORTED_MANIFEST_VERSION:
         logger.warning(
             "Plugin %s: manifest_version %d is newer than this Hermes "
@@ -292,6 +293,7 @@ def _detect_kind_from_source(source_text: str) -> Optional[str]:
     of the general manager's eager import (its PluginContext has no ``register_cron_scheduler``, #62951)."""
     if any(marker in source_text for marker in (
             "register_memory_provider", "MemoryProvider", "register_cron_scheduler", "CronScheduler",
+            "register_secret_store", "SecretStoreProvider",
             "register_computer_use_provider", "ComputerUseProvider")):
         return "exclusive"
     if "register_provider" in source_text and "ProviderProfile" in source_text:
@@ -351,6 +353,12 @@ def resolve_module_origin(module_name: str) -> Optional[str]:
 def _resolve_module_source(module_name: str, limit: int = 8192) -> str:
     """First ``limit`` chars of a module's source without importing it ("" when unresolvable)."""
     return _read_source_from_origin(resolve_module_origin(module_name), limit)
+
+
+def require_declared_env(manifest: PluginManifest, name: str) -> None:
+    entries = manifest.requires_env + manifest.optional_env
+    if not name or not any(name == (v.get("name") if isinstance(v, dict) else v) for v in entries):
+        raise ValueError(f"{manifest_key(manifest)}: declare {name} in requires_env or optional_env")
 
 
 def manifest_key(manifest: PluginManifest) -> str:
@@ -419,6 +427,34 @@ class PluginManifest:
     # Dotted paths in Hermes' own config sections the plugin reads (``memory.mem0``), so
     # ``hermes config get/set`` recognizes them while the plugin is active (hermes_cli/config_runtime_keys.py).
     config_keys: list[str] = field(default_factory=list)
+    provides_middleware: list[str] = field(default_factory=list)
+    # Directories directly inside the plugin, each a ``kind: model-provider`` package that provider discovery
+    # loads from there only while this plugin passes its own load gate.
+    provides_model_providers: list[str] = field(default_factory=list)
+    telemetry_namespace: str = ""
+
+
+def companion_providers(raw: object, parent: Path) -> list[str]:
+    """Only direct model-provider packages inside the declaring plugin can be loaded."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("provides_model_providers must be a list of directory names")
+    from pm.plugin_declarations import native_manifest_file, read_native_manifest
+
+    names: list[str] = []
+    for name in raw:
+        if (not isinstance(name, str) or not name or name.startswith((".", "_"))
+                or "/" in name or "\\" in name or Path(name).drive or name in names):
+            raise ValueError(f"Invalid or repeated provides_model_providers directory: {name!r}")
+        folder = parent / name
+        if folder.is_symlink() or not (folder / "__init__.py").is_file():
+            raise ValueError(f"Expected a local Python package at {name!r}")
+        manifest = native_manifest_file(folder)
+        if not manifest or read_native_manifest(manifest).get("kind") != "model-provider":
+            raise ValueError(f"Companion {name!r} must declare kind: model-provider")
+        names.append(name)
+    return names
 
 
 def parse_provides_locales(raw: Any, key: str = "") -> tuple[list[str], dict[str, dict[str, Any]]]:
@@ -474,7 +510,7 @@ def _version_tuple(v: str) -> Optional[tuple]:
     """``v1.2.3-rc1`` / ``1.2.3rc1`` / ``1.2.3.post1`` → ``(1, 2, 3)``; ``None`` when a segment has no
     leading digits. PEP 440 pre/post/dev suffixes glued to a segment (``0rc1``) are dropped so an rc
     *target* still gates and an rc *running* version does not disable every gate."""
-    parts = re.split(r"[-+]", str(v).strip().lstrip("v"), 1)[0].split(".")
+    parts = re.split(r"[-+]", str(v).strip().lstrip("v"), maxsplit=1)[0].split(".")
     parts += ["0"] * (3 - len(parts))
     out = []
     for x in parts[:3]:
@@ -556,6 +592,36 @@ def _env_name_list(value: Any) -> list:
     return value if isinstance(value, list) else []
 
 
+MANIFEST_FILES = ("plugin.yaml", "plugin.yml", "plugin.json")
+
+
+def declared_version(text: str) -> str:
+    """The ``version`` a manifest's text declares, spelled as written: ``version: 1.10`` is ``1.10``, not
+    the float ``1.1``. JSON is YAML, so ``plugin.json`` reads here too. The agent row and the app's
+    desktop-half marker both read versions here; Electron's marker writer parses the same text with
+    YAML's failsafe schema (``packageVersion`` in ``desktop-plugins-root.ts``)."""
+    data = yaml.text_load(text) if yaml is not None else None
+    version = data.get("version") if isinstance(data, Mapping) else None
+    return version.strip() if isinstance(version, str) else ""
+
+
+def package_manifest_version(package_dir: Path) -> str:
+    """:func:`declared_version` of the package's first manifest (:data:`MANIFEST_FILES` order); ``""``
+    when it has none or it does not parse (the inventory warns about a broken one)."""
+    if yaml is None:
+        return ""
+    for name in MANIFEST_FILES:
+        try:
+            text = (package_dir / name).read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):  # One unreadable manifest must not break a listing that reads every one.
+            continue
+        try:
+            return declared_version(text)
+        except yaml.YAMLError:
+            return ""
+    return ""
+
+
 def parse_manifest_file(
     manifest_file: Path, plugin_dir: Path, source: str, prefix: str
 ) -> Optional[PluginManifest]:
@@ -564,7 +630,8 @@ def parse_manifest_file(
         if yaml is None:
             logger.warning("ruamel.yaml not installed – cannot load %s", manifest_file)
             return None
-        data = fast_safe_load(manifest_file.read_text(encoding="utf-8-sig")) or {}
+        text = manifest_file.read_text(encoding="utf-8-sig")
+        data = fast_safe_load(text) or {}
         if not isinstance(data, Mapping):
             logger.warning("Failed to parse %s: top level must be a mapping, got %s (#14066)",
                            manifest_file, type(data).__name__)
@@ -576,11 +643,14 @@ def parse_manifest_file(
             "Parsed manifest: key=%s name=%s kind=%s source=%s path=%s", key, name, kind, source, plugin_dir)
         provides_locales, locale_metadata = parse_provides_locales(data.get("provides_locales"), key)
         return PluginManifest(
-            name=name, version=str(data.get("version", "")),
+            name=name, version=declared_version(text),
             description=data.get("description", ""), author=_display_author(data.get("author", "")),
             requires_env=_env_name_list(data.get("requires_env")),
             optional_env=_env_name_list(data.get("optional_env")),
             provides_tools=data.get("provides_tools", []),
+            provides_middleware=data.get("provides_middleware", []),
+            telemetry_namespace=data.get("telemetry_namespace", ""),
+            provides_model_providers=companion_providers(data.get("provides_model_providers"), plugin_dir),
             # ``hooks:`` is the spelling the bundled manifests carried for months; external copies of it
             # must keep declaring the same thing (#108371).
             provides_hooks=data.get("provides_hooks", data.get("hooks", [])), source=source, path=str(plugin_dir),

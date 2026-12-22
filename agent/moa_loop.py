@@ -25,7 +25,7 @@ from session_rules.turns import flatten_message_text
 from agent.message_metadata import DATA_USE
 from agent.moa_alternation import destination_key, is_role_alternation_rejection, merge_same_role_messages
 from agent.transports import get_transport
-from agent.usage_pricing import CanonicalUsage
+from agent.usage_pricing import CanonicalUsage, positive_finite_usd
 
 logger = logging.getLogger(__name__)
 
@@ -561,28 +561,25 @@ def _trim_messages_for_reference(
     """
     if not messages or not slot.get("model"):
         return messages
-    from agent.model_metadata import estimate_messages_tokens_rough
+    from agent.model_metadata import message_token_weights
 
     context_length = _reference_context_length(slot, runtime, context_length_cache)
     if not isinstance(context_length, int) or context_length <= 0:
         return messages
     reserve = reserve_output_tokens if isinstance(reserve_output_tokens, int) and reserve_output_tokens > 0 else _REFERENCE_DEFAULT_OUTPUT_RESERVE
     budget = int(context_length * (1.0 - _REFERENCE_TRIM_SAFETY_FRACTION)) - reserve
-    estimated = estimate_messages_tokens_rough(messages)
-    if budget <= 0 or estimated <= budget:
+    if budget <= 0:
+        return messages
+    weights = list(message_token_weights(messages))
+    estimated = sum(weights)
+    if estimated <= budget:
         return messages
 
     has_system = bool(messages) and messages[0].get("role") == "system"
     head_count = 1 if has_system else 0
 
-    # estimate_messages_tokens_rough is a pure sum of per-message weights,
-    # so weigh each message once and track a running total while popping
-    # instead of re-estimating head + body after every pop. The naive form
-    # paid one full memo walk per dropped frame (quadratic on long
-    # histories). The pop sequence is unchanged, so the trim result is
-    # identical to the naive loop.
-    weights = [estimate_messages_tokens_rough([m]) for m in messages]
-    total = sum(weights)
+    # Reuse the initial walk rather than re-pricing each frame during trim.
+    total = estimated
 
     # Keep the trailing user turn plus at least one preceding turn.
     start = head_count
@@ -920,16 +917,28 @@ def _join_reference_outputs(outputs: list[tuple[str, str, Any]], degraded: str =
     return joined
 
 
+@dataclass(frozen=True)
+class PendingReferenceSpend:
+    """Ownership-bearing MoA advisor fan-out spend awaiting settlement."""
+
+    session_id: Any
+    task: str | None
+    reset_epoch: Any
+    usage: CanonicalUsage
+    cost_usd: float | None
+
+
 def _sum_reference_accounting(outputs: list[tuple[str, str, Any]]) -> tuple[Any, Any]:
-    """Sum fan-out usage AND cost in dollars (each advisor priced at its OWN rate)."""
+    """Sum fan-out usage AND valid finite positive cost in dollars (each advisor priced at its OWN rate)."""
     usage = CanonicalUsage()
     cost: Any = None
     for _lbl, _txt, acct in outputs:
         if isinstance(acct, _RefAccounting):
             if isinstance(acct.usage, CanonicalUsage):
                 usage = usage + acct.usage
-            if acct.cost_usd is not None:
-                cost = (cost or 0) + acct.cost_usd
+            parsed = positive_finite_usd(acct.cost_usd)
+            if parsed is not None:
+                cost = (cost or 0.0) + parsed
     return usage, cost
 
 
@@ -937,10 +946,6 @@ def _degraded_notice(failed_labels: list[str], policy: str) -> str:
     if not failed_labels or policy.strip().lower() == "silent":
         return ""
     return f"[Reference models unavailable: {', '.join(failed_labels)}]"
-
-
-def _slot_labels(slots: list[dict[str, Any]]) -> str:
-    return ", ".join(_slot_label(slot) for slot in slots)
 
 
 def _guidance_inputs(
@@ -955,83 +960,6 @@ def _guidance_inputs(
     failed_labels = [label for label, text, _acct in reference_outputs if _is_failed_reference(text)]
     agg_refs = _redact_reference_outputs(successful) if privacy_full else successful
     return agg_refs, _degraded_notice(failed_labels, policy), bool(reference_outputs) and not successful
-
-
-def aggregate_moa_context(
-    *, user_prompt: str, api_messages: list[dict[str, Any]], reference_models: list[dict[str, Any]],
-    aggregator: dict[str, Any], temperature: float | None = None, aggregator_temperature: float | None = None,
-    reference_max_tokens: int | None = None, reference_timeout: float | None = None,
-    degraded_reference_policy: str = "loud", agent: Any = None,
-) -> str:
-    """Run configured reference models and synthesize their advice (one-shot /moa).
-
-    Failures become model-specific notes instead of aborting the loop.
-    ``reference_max_tokens`` caps ONLY the fan-out (capping the aggregator truncated
-    long syntheses). ``agent`` makes the fan-out interruptible.
-
-    ``reference_max_tokens`` applies ONLY to the reference fan-out — the aggregator's own synthesis call is
-    not given an advisor budget. Omission uses provider-specific defaults; native protocols may
-    still require an internal wire limit.
-    A hardcoded cap on the aggregator call previously truncated long aggregator syntheses (#53580) — passing
-    ``reference_max_tokens`` to both calls here would silently reintroduce that regression.
-    """
-    reference_models = [slot for slot in reference_models if slot.get("enabled", True)]
-    reference_outputs = _run_references_parallel(
-        reference_models, _reference_messages(api_messages), temperature=temperature,
-        max_tokens=reference_max_tokens, reference_timeout=reference_timeout, agent=agent,
-    )
-    privacy_full = False
-    try:
-        from hermes_cli.config import load_config as _load_config
-        privacy_full = _moa_privacy_mode((_load_config() or {}).get("moa")) == "full"
-    except Exception:  # pragma: no cover - privacy filter must never break a turn
-        logger.debug("MoA privacy filter check failed", exc_info=True)
-    agg_refs, degraded, all_failed = _guidance_inputs(reference_outputs, privacy_full, degraded_reference_policy)
-    joined = _join_reference_outputs(agg_refs, degraded)
-    if all_failed:
-        # Skip the aggregator: synthesizing over nothing can block for the full provider timeout.
-        logger.warning("MoA: all %d reference(s) failed — skipping aggregator synthesis", len(reference_outputs))
-        return (
-            "[Mixture of Agents context — all reference models failed. "
-            "Proceeding without aggregated guidance.]\n"
-            f"References: {_slot_labels(reference_models)}\n\n"
-            f"{degraded or '[Reference models unavailable]'}"
-        )
-
-    synth_prompt = (
-        "You are the aggregator in a Mixture of Agents process. Synthesize the "
-        "reference responses into concise, actionable guidance for the main "
-        "Hermes agent. Focus on next steps, tool-use strategy, risks, and any "
-        "disagreements. Do not answer the user directly unless that is all that "
-        "is needed; produce context the main agent should use in its normal loop.\n\n"
-        f"Original user prompt:\n{user_prompt}\n\n"
-        f"Reference responses:\n{joined}"
-    )
-
-    agg_label = _slot_label(aggregator)
-    agg_runtime = _slot_runtime(aggregator)
-    _touch_fanout_progress(
-        agent, f"MoA: synthesizing aggregator guidance ({agg_label})"
-    )
-    try:
-        # Undecorated: the prompt embeds this call's reference outputs, so no later call
-        # reads it back and a marker would only pay a cache write (is_one_shot_request).
-        synthesis = _extract_text(call_llm(
-            task="moa_aggregator", messages=[{"role": "user", "content": synth_prompt}], temperature=aggregator_temperature,
-            reasoning_config=_aggregator_reasoning_config(aggregator), **_call_runtime(agg_runtime),
-        ))
-    except Exception as exc:
-        logger.warning("MoA aggregator model %s failed: %s", agg_label, exc)
-        synthesis = ""
-
-    return (
-        "[Mixture of Agents context — use this as private guidance for the "
-        "normal Hermes agent loop. You may call tools, continue reasoning, or "
-        "finish normally.]\n"
-        f"Aggregator: {agg_label}\n"
-        f"References: {_slot_labels(reference_models)}\n\n"
-        f"{(synthesis or joined).strip()}"
-    )
 
 
 def _completed_response_as_stream_chunk(response: Any) -> Any:
@@ -1120,6 +1048,9 @@ class MoAChatCompletions:
         # spend counts once); the lock guards late-accounting callbacks on worker threads.
         self._pending_reference_usage: Any = CanonicalUsage()
         self._pending_reference_cost: Any = None
+        self._pending_entries: list[PendingReferenceSpend] = []
+        self._retired: bool = False
+        self._interrupt_generation: int = 0
         self._accounting_lock = threading.Lock()
         # Real aggregator slot so cost accounting prices the acting turn at its model.
         self.last_aggregator_slot: Any = None
@@ -1141,33 +1072,100 @@ class MoAChatCompletions:
         # cache-stable shape (agent/moa_alternation.py).
         self._merge_same_role_destinations: set[tuple[str, str]] = set()
 
-    def consume_reference_usage(self) -> tuple[Any, Any]:
-        """Pop pending fan-out ``(CanonicalUsage, cost_usd_or_None)`` and reset both
-        (so a streaming retry re-entering accounting cannot double-count)."""
+    def consume_reference_entries(
+        self, *, retire: bool = False, interrupt: bool = False,
+    ) -> list[PendingReferenceSpend]:
+        """Atomically pop ownership-bearing pending entries. When ``retire=True``, marks this
+        facade retired; when ``interrupt=True``, bumps ``_interrupt_generation`` so any still-
+        unwinding fan-out from the interrupted request settles directly instead of stranding."""
         with self._accounting_lock:
-            usage = self._pending_reference_usage or CanonicalUsage()
-            cost = self._pending_reference_cost
+            entries = list(self._pending_entries)
+            self._pending_entries.clear()
+            legacy_usage = self._pending_reference_usage or CanonicalUsage()
+            legacy_cost = positive_finite_usd(self._pending_reference_cost)
             self._pending_reference_usage = CanonicalUsage()
             self._pending_reference_cost = None
+            if retire:
+                self._retired = True
+            if interrupt:
+                self._interrupt_generation += 1
+        if legacy_usage.has_tokens or legacy_cost is not None:
+            entries.append(PendingReferenceSpend(None, None, None, legacy_usage, legacy_cost))
+        return entries
+
+    def consume_reference_usage(self, *, retire: bool = False) -> tuple[Any, Any]:
+        """Pop pending fan-out ``(CanonicalUsage, cost_usd_or_None)`` and reset both
+        (so a streaming retry re-entering accounting cannot double-count)."""
+        entries = self.consume_reference_entries(retire=retire)
+        usage = CanonicalUsage()
+        cost: Any = None
+        for entry in entries:
+            usage = usage + entry.usage
+            if entry.cost_usd is not None:
+                cost = (cost or 0.0) + entry.cost_usd
         return usage, cost
 
     def last_reference_metrics(self) -> Any:
         """Per-advisor metrics from the most recent fan-out, or None (read-only)."""
         return self._last_reference_metrics
 
-    def _record_late_reference_accounting(self, label: str, accounting: Any) -> None:
-        """Done-callback for abandoned (still billing) futures: fold their real spend in."""
+    def _record_late_reference_accounting(
+        self, label: str, accounting: Any, *,
+        origin_session_id: Any = None, origin_task: Any = None, origin_epoch: Any = None,
+    ) -> None:
+        """Done-callback for abandoned (still billing) futures: settle immediately onto the
+        originating session/epoch so spend is never stranded on an idle or switched session."""
         if not isinstance(accounting, _RefAccounting):
             return
-        self._fold_pending_accounting(*_sum_reference_accounting([(label, "", accounting)]))
+        usage, cost = _sum_reference_accounting([(label, "", accounting)])
+        agent = getattr(self, "_agent", None)
+        if agent is not None:
+            from agent.turn_usage import book_moa_advisor_usage
+            book_moa_advisor_usage(
+                agent, usage, cost, model=self.preset_name,
+                session_id=origin_session_id, task=origin_task, reset_epoch=origin_epoch,
+            )
+            logger.debug("MoA: booked late accounting for abandoned reference %s", label)
+            return
+        self._fold_pending_accounting(usage, cost, session_id=origin_session_id, task=origin_task, reset_epoch=origin_epoch)
         logger.debug("MoA: recorded late accounting for interrupted reference %s", label)
 
-    def _fold_pending_accounting(self, usage: Any, cost: Any) -> None:
-        """Add (never overwrite) fan-out spend so late interrupted-reference deposits survive."""
+    def _fold_pending_accounting(
+        self, usage: Any, cost: Any, *,
+        session_id: Any = None, task: Any = None, reset_epoch: Any = None, interrupt_gen: Any = None,
+    ) -> None:
+        """Store ownership-bearing fan-out spend under ``_accounting_lock``, or book directly onto
+        the owning agent when this facade has been retired or superseded by an interrupt."""
+        parsed_cost = positive_finite_usd(cost)
+        has_tokens = isinstance(usage, CanonicalUsage) and usage.has_tokens
+        if not has_tokens and parsed_cost is None:
+            return
+        entry_usage = usage if has_tokens else CanonicalUsage()
         with self._accounting_lock:
-            self._pending_reference_usage = (self._pending_reference_usage or CanonicalUsage()) + usage
-            if cost is not None:
-                self._pending_reference_cost = (self._pending_reference_cost or 0) + cost
+            superseded_by_interrupt = interrupt_gen is not None and interrupt_gen != self._interrupt_generation
+            if not self._retired and not superseded_by_interrupt:
+                for idx, prev in enumerate(self._pending_entries):
+                    if prev.session_id == session_id and prev.task == task and prev.reset_epoch == reset_epoch:
+                        merged_cost = (
+                            (prev.cost_usd or 0.0) + parsed_cost
+                            if parsed_cost is not None
+                            else prev.cost_usd
+                        )
+                        self._pending_entries[idx] = replace(
+                            prev, usage=prev.usage + entry_usage, cost_usd=merged_cost,
+                        )
+                        return
+                self._pending_entries.append(
+                    PendingReferenceSpend(session_id, task, reset_epoch, entry_usage, parsed_cost)
+                )
+                return
+        agent = getattr(self, "_agent", None)
+        if agent is not None:
+            from agent.turn_usage import book_moa_advisor_usage
+            book_moa_advisor_usage(
+                agent, entry_usage, parsed_cost, model=self.preset_name,
+                session_id=session_id, task=task, reset_epoch=reset_epoch,
+            )
 
     def consume_and_save_trace(self, session_id: Any = None, aggregator_output_fallback: Any = None) -> None:
         """Flush the pending full-turn trace to disk (no-op when nothing is pending).
@@ -1387,7 +1385,7 @@ class MoAChatCompletions:
                 self._fanout_last_state_sig = state_sig
                 self._fanout_iteration_count += 1
             # Iteration 1 is on-cadence; then every Nth iteration after it.
-            if (self._fanout_iteration_count - 1) % every_n != 0 and self._ref_cache_outputs:
+            if (self._fanout_iteration_count - 1) % every_n != 0 and self._ref_cache_outputs and self._ref_cache_key is not None:
                 return self._ref_cache_key
 
         return (self.preset_name, _hash_messages(sig_messages), tuple(_slot_label(s) for s in reference_models))
@@ -1402,12 +1400,23 @@ class MoAChatCompletions:
         is never capped. None timeout = inherit auxiliary.moa_reference.timeout.
         """
         raw_reference_timeout = preset.get("reference_timeout")
+        origin_session_id = getattr(self._agent, "session_id", None)
+        origin_task = getattr(self._agent, "_turn_route_task", "") or ""
+        origin_epoch = getattr(self._agent, "_session_reset_epoch", 0)
+        with self._accounting_lock:
+            origin_interrupt_gen = self._interrupt_generation
+        late_sink = functools.partial(
+            self._record_late_reference_accounting,
+            origin_session_id=origin_session_id,
+            origin_task=origin_task,
+            origin_epoch=origin_epoch,
+        )
         reference_outputs = _run_references_parallel(
             reference_models, ref_messages, temperature=_preset_temperature(preset, "reference_temperature"),
 
             progress_callback=lambda done, total, label: self._emit("moa.progress", refs_done=done, refs_total=total, label=label),
             reference_timeout=float(raw_reference_timeout) if raw_reference_timeout else None,
-            agent=self._agent, late_accounting_sink=self._record_late_reference_accounting,
+            agent=self._agent, late_accounting_sink=late_sink,
         )
         # An interrupted fan-out is a partial snapshot: never cache it (a HIT would
         # replay placeholder notes every iteration).
@@ -1415,7 +1424,13 @@ class MoAChatCompletions:
         self._ref_cache_key = None if interrupted else cache_key
         self._ref_cache_outputs = [] if interrupted else list(reference_outputs)
         # Fold advisor spend into accounting exactly once per turn.
-        self._fold_pending_accounting(*_sum_reference_accounting(reference_outputs))
+        self._fold_pending_accounting(
+            *_sum_reference_accounting(reference_outputs),
+            session_id=origin_session_id,
+            task=origin_task,
+            reset_epoch=origin_epoch,
+            interrupt_gen=origin_interrupt_gen,
+        )
         # Stash the fan-out for trace persistence (aggregator parts filled in later).
         # Traces are persisted, so ANY active privacy mode redacts them.
         privacy_mode = self._privacy_mode
@@ -1544,11 +1559,16 @@ class MoAClient:
     the accounting/trace surface below is delegated to that facade."""
 
     def __init__(self, preset_name: str, reference_callback: Any = None, agent: Any = None):
-        self.chat = type("_MoAChat", (), {})()
-        self.chat.completions = MoAChatCompletions(preset_name, reference_callback=reference_callback, agent=agent)
+        self.preset_name = preset_name
+        self._completions = MoAChatCompletions(preset_name, reference_callback=reference_callback, agent=agent)
+        self.chat: Any = type("_MoAChat", (), {})()
+        self.chat.completions = self._completions
 
-    def consume_reference_usage(self) -> Any:
-        return self.chat.completions.consume_reference_usage()
+    def consume_reference_entries(self, *, retire: bool = False, interrupt: bool = False) -> Any:
+        return self._completions.consume_reference_entries(retire=retire, interrupt=interrupt)
+
+    def consume_reference_usage(self, *, retire: bool = False) -> Any:
+        return self._completions.consume_reference_usage(retire=retire)
 
     @property
     def last_aggregator_slot(self) -> Any:
@@ -1611,7 +1631,7 @@ def build_moa_facade(agent, preset_name: Any = None) -> MoAClient:
     return MoAClient(resolved_preset, reference_callback=_moa_reference_relay, agent=agent)
 
 
-def bind_moa_runtime(agent, preset_name: Any, api_key: Any = None) -> None:
+def bind_moa_runtime(agent, preset_name: Any, api_key: Any = None, *, retire_previous: bool = True) -> None:
     """Make ``agent`` act as the MoA preset: pin the virtual runtime fields and install the facade.
 
     Every site that puts an agent onto ``provider: moa`` (init, ``/model`` switch, fallback
@@ -1619,6 +1639,8 @@ def bind_moa_runtime(agent, preset_name: Any, api_key: Any = None) -> None:
     endpoint and no OpenAI client kwargs — or the next dispatch/rebuild reaches a real wire with a
     virtual identity (``moa://local`` 404, or the preset name sent as a model id).
     """
+    old_client = getattr(agent, "client", None)
+    old_model = getattr(agent, "model", None)
     agent.model = str(preset_name or "default")
     agent.provider = agent.requested_provider = "moa"
     agent.api_mode = "chat_completions"
@@ -1626,3 +1648,6 @@ def bind_moa_runtime(agent, preset_name: Any, api_key: Any = None) -> None:
     agent.base_url = "moa://local"
     agent._client_kwargs = {}
     agent.client = build_moa_facade(agent, agent.model)
+    if retire_previous:
+        from agent.turn_usage import retire_moa_facade
+        retire_moa_facade(agent, old_client, agent.client, model=old_model)

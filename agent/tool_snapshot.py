@@ -8,6 +8,8 @@ import threading
 from collections import OrderedDict
 from typing import Optional
 
+from tools.user_device.schema import apply_device_parameter
+
 logger = logging.getLogger("tools.mcp.client")
 
 # Serializes in-place swaps of ``agent.tools`` / ``agent.valid_tool_names`` by
@@ -78,7 +80,7 @@ def _drop_session_tools(agent, new_defs: list, new_names: set) -> tuple:
 def _frozen_tool_names(registered: set) -> frozenset:
     """Names the tools[] freeze holds back: every name availability alone can bring into a build,
     the registered tools and the Tool Search bridge ``assemble_tool_defs`` adds once anything defers."""
-    from tools.tool_search_catalog import BRIDGE_TOOL_NAMES
+    from session_rules.recovery import BRIDGE_TOOL_NAMES
     return frozenset(registered) | frozenset(BRIDGE_TOOL_NAMES)
 
 
@@ -377,7 +379,7 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     carried &= _config_permitted_names(agent) if carried else set()
     pinned_here, held = _pin_restore_held(agent, registered_names)
     if pinned_here:  # same conversation: the synthesized bridge keeps its slot, as in _merge_preserving_prefix
-        from tools.tool_search_catalog import BRIDGE_TOOL_NAMES
+        from session_rules.recovery import BRIDGE_TOOL_NAMES
         carried |= {_def_name(d) for d in pinned_defs if _def_name(d) in BRIDGE_TOOL_NAMES}
     merged = [d for d in pinned_defs if _def_name(d) in fresh or _def_name(d) in carried]
     pinned_names = {_def_name(d) for d in merged}
@@ -387,6 +389,8 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     _reinject_authorized_dynamic_tools(agent, merged, merged_names)
     merged, merged_names = _drop_session_tools(agent, merged, merged_names)
     merged = _refresh_name_dependent_defs(merged, {_def_name(d) for d in pinned_defs} - merged_names, fresh)
+    # A pin keeps its bytes, except the ``device`` parameter, which follows the device this agent was built for.
+    merged = apply_device_parameter(agent, merged)
     changed = merged != fresh_defs
     if changed:
         with _agent_tools_lock:
@@ -422,7 +426,7 @@ def _merge_preserving_prefix(current_defs: list, new_defs: list, registered_name
     The bridge tools are synthesized by ``assemble_tool_defs``, never registered, and a fresh
     snapshot omits them when the deferred set shrinks under the activation threshold: they
     keep their slot regardless (search reads the live catalog at dispatch)."""
-    from tools.tool_search_catalog import BRIDGE_TOOL_NAMES
+    from session_rules.recovery import BRIDGE_TOOL_NAMES
     fresh = {_def_name(entry): entry for entry in new_defs if _def_name(entry)}
     merged = []
     for entry in current_defs:

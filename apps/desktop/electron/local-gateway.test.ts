@@ -3,6 +3,7 @@ import path from 'node:path'
 import { expect, test, vi } from 'vitest'
 
 import { createBackendJsonFetcher } from './backend-json-fetch'
+import { resolveProfileApiRequest } from './connection-config'
 import { createLocalGatewayDials, ensureLocalGateway, nativeGrantRoute, routedGatewayEndpoint, runGatewayEnsure } from './local-gateway'
 import { shortSocketTmpDir } from './local-gateway.test-helpers'
 
@@ -609,7 +610,7 @@ test('shared descriptor transport forwards configured headers and gatewayDescrip
   })
 
   const fetchJsonViaOauthSession = vi.fn(async () => ({ via: 'cookie' }))
-  const ensureNativeAccessToken = vi.fn(async () => null)
+  const ensureNativeAccessToken = vi.fn(async (): Promise<string | null> => null)
 
   const fetchForBackend = createBackendJsonFetcher({
     ensureNativeAccessToken,
@@ -647,6 +648,30 @@ test('shared descriptor transport forwards configured headers and gatewayDescrip
     null,
     expect.objectContaining({ bearer: 'bearer-xyz', headers })
   )
+})
+
+test('a paused save rechecks the actual routed profile and machine before sending the POST body', async () => {
+  const fetchJson = vi.fn(async (_url: string, _token: unknown, opts: { method?: string }) =>
+    opts.method === 'POST' ? { id: 'one' } : { install_id: 'machine', profile: 'ops' }
+  )
+  const send = createBackendJsonFetcher({
+    ensureNativeAccessToken: async () => null,
+    fetchJson,
+    fetchJsonViaOauthSession: vi.fn()
+  })
+  const path = '/api/cron/jobs/paused/9aa637eb-a515-472d-a6e1-48bc2047d077?profile=gris&expected_profile=ops&expected_install=machine'
+  const route = (backendProfile: string) => resolveProfileApiRequest('gris', path, {
+    backendProfile, profileRemoteOverride: true, requestMethod: 'POST'
+  }).requestPath
+  const descriptor = { baseUrl: 'https://example.invalid' }
+  const opts = { method: 'POST', body: { paused: true } }
+  await expect(send(descriptor, route('default'), opts)).rejects.toThrow()
+  expect(fetchJson).not.toHaveBeenCalled()
+  fetchJson.mockResolvedValueOnce({ install_id: 'another', profile: 'ops' })
+  await expect(send(descriptor, route('ops'), opts)).rejects.toThrow()
+  expect(fetchJson.mock.calls.every(([, , request]) => request.method !== 'POST')).toBe(true)
+  await expect(send(descriptor, route('ops'), opts)).resolves.toEqual({ id: 'one' })
+  expect(fetchJson.mock.calls.filter(([, , request]) => request.method === 'POST')).toHaveLength(1)
 })
 
 // A token-auth remote (the #112072 primary shape) keeps its access-proxy headers and session token,
@@ -711,6 +736,43 @@ test.skipIf(process.platform === 'win32')('a group-writable home mints through t
     configurePythonGatewayTicketClient(undefined as never)
     await fs.chmod(home, 0o700)
     await fs.rm(home, { recursive: true, force: true })
+  }
+})
+
+// The runtime ticket client mints every Windows ticket and a group-writable POSIX home's. Its refusal
+// of a profile the owner does not serve (parked, standalone) is that profile's answer, as on the
+// socket path: the redial keeps the shared primary, and its served profiles keep minting.
+test('a Python-minted refusal of an unserved profile is named and keeps the shared primary', async () => {
+  const fs = await import('node:fs/promises')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const { configurePythonGatewayTicketClient, isStaleLocalGatewayError, mintLocalGatewayTicket, redialLocalGateway } = await import('./local-gateway')
+  const [primary, parked] = await Promise.all(['desktop-primary-', 'desktop-parked-'].map(async prefix => fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)))))
+  const endpointFor = (profile_id: string) => ({ profile_id, instance_id: 'owner', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none' })
+  let forgets = 0
+
+  configurePythonGatewayTicketClient(async ep => {
+    if (ep.profile_id === parked) {throw Object.assign(new Error('Gateway ticket bootstrap failed'), { reason: 'ticket_binding_rejected' })}
+
+    return 'python-grant'
+  })
+
+  const dial = (home: string) => redialLocalGateway({
+    ensure: async () => endpointFor(primary),
+    forget: () => { forgets += 1 },
+    use: () => mintLocalGatewayTicket(endpointFor(home))
+  })
+
+  try {
+    // POSIX: group write routes the mint through the runtime client; Windows always mints there.
+    await Promise.all([primary, parked].map(dir => fs.chmod(dir, 0o775)))
+    const refused = await dial(parked).catch(error => error)
+    expect([refused.message, isStaleLocalGatewayError(refused), forgets]).toEqual([`The gateway does not serve profile '${path.basename(parked)}' (${parked})`, false, 0])
+    expect(await dial(primary)).toBe('python-grant')
+    expect(forgets).toBe(0)
+  } finally {
+    configurePythonGatewayTicketClient(undefined as never)
+    await Promise.all([primary, parked].map(dir => fs.rm(dir, { recursive: true, force: true })))
   }
 })
 

@@ -19,8 +19,72 @@ import {
   gatewayActivationEpoch,
   isActivePrimary
 } from '@/store/gateway'
+import { type PrimaryGatewayRecoveryResult, recoverRegisteredPrimaryGateway } from '@/store/gateway-reconnect'
 import { probeLauncherTransition } from '@/store/launcher-transition'
 import { $gatewayState, setConnection } from '@/store/session'
+
+type DesktopConnection = Awaited<ReturnType<NonNullable<typeof window.hermesDesktop>['getConnection']>>
+
+const fallbackRecoveries = new WeakMap<HermesGateway, Promise<PrimaryGatewayRecoveryResult>>()
+
+async function recoverUnregisteredPrimaryGateway(existing: HermesGateway): Promise<PrimaryGatewayRecoveryResult> {
+  const desktop = window.hermesDesktop
+
+  if (!desktop) {
+    return { gateway: null, reauthError: null }
+  }
+
+  // Main resolves the profile-less lookup through the window's CURRENT
+  // route. If another source took the foreground meanwhile, the answer may
+  // describe that source, and either outcome is no longer ours to publish
+  // over the newer descriptor. The boot hook's own-route reconnect loop
+  // still restores the primary socket.
+  const activationEpoch = gatewayActivationEpoch()
+  const ownsForeground = () => isActivePrimary() && gatewayActivationEpoch() === activationEpoch
+
+  try {
+    // This path recovers only the window primary (requestGateway routes
+    // secondaries to ensureActiveGatewayOpen). Call getConnection() with no
+    // profile so main resolves the sender's full route — passing the
+    // profile name would look it up in the LOCAL pool, which fails for a
+    // profile that exists only on a remote gateway (peer windows).
+    // Both awaits below are IPC round-trips into the main process with no
+    // timeout of their own (#93454) — bound them like use-gateway-boot.ts.
+    const conn = await withTimeout(
+      desktop.getConnection(),
+      RECONNECT_ATTEMPT_TIMEOUT_MS,
+      'Timed out reconnecting to Hermes backend'
+    )
+
+    if (!ownsForeground()) {
+      return { gateway: null, reauthError: null }
+    }
+
+    setConnection(conn)
+
+    const wsUrl = await withTimeout(
+      resolveDesktopGatewayWsUrl(desktop, conn),
+      RECONNECT_ATTEMPT_TIMEOUT_MS,
+      'Timed out re-minting the gateway WebSocket URL'
+    )
+
+    if (!ownsForeground()) {
+      return { gateway: null, reauthError: null }
+    }
+
+    await existing.connect(wsUrl)
+
+    return { gateway: existing, reauthError: null }
+  } catch (error) {
+    const reauthError = isGatewayReauthRequired(error) ? error : null
+
+    if (ownsForeground()) {
+      setConnection(null)
+    }
+
+    return { gateway: null, reauthError }
+  }
+}
 
 export function useGatewayRequest() {
   const gatewayState = useStore($gatewayState)
@@ -33,17 +97,8 @@ export function useGatewayRequest() {
   // the gateway as a render-time VALUE (props, memo deps) must use this.
   const gateway = useStore($gateway) as HermesGateway | null
   const gatewayRef = useRef<HermesGateway | null>(null)
-
-  const connectionRef = useRef<Awaited<ReturnType<NonNullable<typeof window.hermesDesktop>['getConnection']>> | null>(
-    null
-  )
-
+  const connectionRef = useRef<DesktopConnection | null>(null)
   const gatewayStateRef = useRef(gatewayState)
-  const reconnectingRef = useRef<Promise<HermesGateway | null> | null>(null)
-  // Holds the reauth error from the most recent failed reconnect so
-  // requestGateway can surface the gateway's "session expired, sign in again"
-  // message instead of the opaque "connection closed" that triggered the retry.
-  const reauthErrorRef = useRef<unknown>(null)
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
@@ -60,13 +115,13 @@ export function useGatewayRequest() {
     []
   )
 
-  const ensureGatewayOpen = useCallback(async () => {
+  const ensureGatewayOpen = useCallback(async (): Promise<PrimaryGatewayRecoveryResult> => {
     // The ref is populated by the subscription effect after first render; the
     // registry is the source of truth when it has not caught up yet.
     const existing = gatewayRef.current ?? activeGateway()
 
     if (!existing) {
-      return null
+      return { gateway: null, reauthError: null }
     }
 
     // gatewayStateRef mirrors $gatewayState through a render + effect, so it
@@ -75,91 +130,27 @@ export function useGatewayRequest() {
     // on the dead socket ("Hermes gateway is not connected", #121680). Ask the
     // socket itself.
     if (gatewayStateRef.current === 'open' && existing.connectionState === 'open') {
-      return existing
+      return { gateway: existing, reauthError: null }
     }
 
-    if (reconnectingRef.current) {
-      return reconnectingRef.current
+    const registered = recoverRegisteredPrimaryGateway(existing)
+
+    if (registered) {
+      return registered
     }
 
-    reconnectingRef.current = (async () => {
-      const desktop = window.hermesDesktop
+    let pending = fallbackRecoveries.get(existing)
 
-      if (!desktop) {
-        return null
-      }
-
-      reauthErrorRef.current = null
-
-      // Main resolves the profile-less lookup through the window's CURRENT
-      // route. If another source took the foreground meanwhile, the answer may
-      // describe that source, and either outcome is no longer ours to publish
-      // over the newer descriptor. The boot hook's own-route reconnect loop
-      // still restores the primary socket.
-      const activationEpoch = gatewayActivationEpoch()
-      const ownsForeground = () => isActivePrimary() && gatewayActivationEpoch() === activationEpoch
-
-      try {
-        // This path recovers only the window primary (requestGateway routes
-        // secondaries to ensureActiveGatewayOpen). Call getConnection() with no
-        // profile so main resolves the sender's full route — passing the
-        // profile name would look it up in the LOCAL pool, which fails for a
-        // profile that exists only on a remote gateway (peer windows).
-        // Both awaits below are IPC round-trips into the main process with no
-        // timeout of their own (#93454) — a wedged main-process round-trip
-        // otherwise hangs this await forever, latching reconnectingRef.current
-        // so every later requestGateway() call returns the same never-settling
-        // promise. Bound the same way use-gateway-boot.ts bounds the primary
-        // boot/soft-switch equivalents.
-        const conn = await withTimeout(
-          desktop.getConnection(),
-          RECONNECT_ATTEMPT_TIMEOUT_MS,
-          'Timed out reconnecting to Hermes backend'
-        )
-
-        if (!ownsForeground()) {
-          return null
+    if (!pending) {
+      pending = recoverUnregisteredPrimaryGateway(existing).finally(() => {
+        if (fallbackRecoveries.get(existing) === pending) {
+          fallbackRecoveries.delete(existing)
         }
+      })
+      fallbackRecoveries.set(existing, pending)
+    }
 
-        connectionRef.current = conn
-        setConnection(conn)
-
-        // Re-mint the WS URL before reconnecting. OAuth tickets are single-use
-        // and short-lived, so the cached conn.wsUrl ticket is dead here;
-        // resolveGatewayWsUrl() never connects with a stale ticket. An explicit
-        // auth rejection becomes a reauth error; transport failures remain
-        // retryable. Stash only the former so requestGateway can show the
-        // actionable "sign in again" message.
-        const wsUrl = await withTimeout(
-          resolveDesktopGatewayWsUrl(desktop, conn),
-          RECONNECT_ATTEMPT_TIMEOUT_MS,
-          'Timed out re-minting the gateway WebSocket URL'
-        )
-
-        if (!ownsForeground()) {
-          return null
-        }
-
-        await existing.connect(wsUrl)
-
-        return existing
-      } catch (error) {
-        if (isGatewayReauthRequired(error)) {
-          reauthErrorRef.current = error
-        }
-
-        if (ownsForeground()) {
-          connectionRef.current = null
-          setConnection(null)
-        }
-
-        return null
-      } finally {
-        reconnectingRef.current = null
-      }
-    })()
-
-    return reconnectingRef.current
+    return pending
   }, [])
 
   const requestGateway = useCallback(
@@ -201,7 +192,8 @@ export function useGatewayRequest() {
         // single-use ticket). Background profiles stay on the registry's
         // connection-owned reconnect path, including composite remote/SSH
         // sources.
-        const recovered = isActivePrimary() ? await ensureGatewayOpen() : await ensureActiveGatewayOpen()
+        const primaryRecovery = isActivePrimary() ? await ensureGatewayOpen() : null
+        const recovered = primaryRecovery ? primaryRecovery.gateway : await ensureActiveGatewayOpen()
 
         // Recovery follows the CURRENT route (ensureGatewayOpen resolves
         // profile-less through main's foreground route, unlike the boot hook's
@@ -213,11 +205,8 @@ export function useGatewayRequest() {
         if (!recovered) {
           // Prefer the reauth error from the failed reconnect (OAuth session
           // expired) over the generic transport error that triggered the retry.
-          const reauthError = reauthErrorRef.current
-          reauthErrorRef.current = null
-
-          if (reauthError) {
-            throw reauthError
+          if (primaryRecovery?.reauthError) {
+            throw primaryRecovery.reauthError
           }
 
           throw error
@@ -255,7 +244,7 @@ function errorCode(value: unknown): string | null {
   return typeof code === 'string' ? code.toUpperCase() : null
 }
 
-const HEARTBEAT_TIMEOUT_RE = /heartbeat acknowledgement timed out/i
+const HEARTBEAT_TIMEOUT_RE = /heartbeat acknowledgement timed out|WebSocket stalled: liveness probe failed/i
 
 /**
  * The requests sent again after a planned transition although the backend may

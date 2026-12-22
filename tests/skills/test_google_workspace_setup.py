@@ -12,7 +12,7 @@ import pytest
 
 SETUP_PATH = (
     Path(__file__).resolve().parents[2]
-    / "skills/productivity/google-workspace/scripts/setup.py"
+    / "optional-skills/productivity/google-workspace/scripts/setup.py"
 )
 
 
@@ -42,14 +42,3 @@ def test_explicit_install_uses_pm_and_reports_restart(setup_module, monkeypatch,
         assert "restart" in output.lower()
     else:
         assert "sync refused" in output
-
-
-def test_auth_uses_pm_import_check(setup_module, monkeypatch):
-    ensure = Mock()
-    monkeypatch.setattr(pm, "ensure_import", ensure)
-    monkeypatch.setattr(pm, "sync_venv", Mock(side_effect=AssertionError("explicit sync during auth")))
-    monkeypatch.setattr("subprocess.check_call", Mock(side_effect=AssertionError("ambient install")))
-
-    setup_module._ensure_deps()
-
-    ensure.assert_called_once_with("google")

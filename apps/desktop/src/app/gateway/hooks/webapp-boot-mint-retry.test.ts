@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { GatewayReauthRequiredError } from '@hermes/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 

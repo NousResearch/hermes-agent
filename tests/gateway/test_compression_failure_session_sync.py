@@ -26,6 +26,14 @@ class _SessionStore:
     def _save(self):
         self.save_calls += 1
 
+    def adopt_compression_child(self, session_key, parent_session_id, child_session_id):
+        entry = self._entries.get(session_key)
+        if entry is None or entry.session_id != parent_session_id:
+            return False
+        entry.session_id = child_session_id
+        self._save()
+        return True
+
     def _record_gateway_session_peer(self, session_id, session_key, source):
         # #55300 records the child's gateway peer metadata after a compression
         # split; the fake tracks the call so tests can assert it fired.
@@ -179,22 +187,6 @@ def test_failed_turn_still_syncs_compression_session_split(monkeypatch):
     )
 
 
-class _RateLimitFailureAgent(_CompressionThenFailureAgent):
-    def run_conversation(self, user_message, conversation_history=None, task_id=None, **_kwargs):
-        return {
-            "final_response": "API call failed after 3 retries: 429 Too Many Requests",
-            "failed": True,
-            "completed": False,
-            "error": "429 Too Many Requests",
-            "failure_reason": "rate_limit",
-            "messages": [
-                *(conversation_history or []),
-                {"role": "user", "content": user_message},
-            ],
-            "api_calls": 3,
-        }
-
-
 class _EmptyRateLimitFailureAgent(_CompressionThenFailureAgent):
     def run_conversation(self, user_message, conversation_history=None, task_id=None, **_kwargs):
         return {
@@ -232,52 +224,3 @@ def test_empty_rate_limit_response_preserves_failure_metadata(monkeypatch):
     assert result["failed"] is True
     assert result["failure_reason"] == "rate_limit"
     assert result["completed"] is False
-
-class _ProviderSwitchAgent(_CompressionThenFailureAgent):
-    created_providers = []
-    second_turn_history = None
-
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.provider = kwargs.get("provider")
-        self.base_url = kwargs.get("base_url")
-        self.api_key = kwargs.get("api_key")
-        self.api_mode = kwargs.get("api_mode")
-        type(self).created_providers.append(self.provider)
-
-    def run_conversation(
-        self, user_message, conversation_history=None, task_id=None, **_kwargs
-    ):
-        history = list(conversation_history or [])
-
-        if self.provider == "provider-a":
-            return {
-                "final_response": (
-                    "API call failed after 3 retries: 429 Too Many Requests"
-                ),
-                "failed": True,
-                "completed": False,
-                "error": "429 Too Many Requests",
-                "failure_reason": "rate_limit",
-                "messages": [
-                    *history,
-                    {"role": "user", "content": user_message},
-                ],
-                "api_calls": 3,
-            }
-
-        type(self).second_turn_history = history
-        response = "Provider B completed the next turn"
-        return {
-            "final_response": response,
-            "failed": False,
-            "completed": True,
-            "messages": [
-                *history,
-                {"role": "user", "content": user_message},
-                {"role": "assistant", "content": response},
-            ],
-            "api_calls": 1,
-        }
-
-

@@ -1,4 +1,5 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 import { ar, ja, ru, zh, zhHant } from './connections-copy-intl'
@@ -17,11 +18,10 @@ export type ConnectionBadge = ToolFacet | 'off'
 export interface ConnectionsCopy {
   badges: Record<ConnectionBadge, string>
   bulk: {
-    discard: string
-    save: string
     someOn: string
     turnAllOff: string
     turnAllOn: string
+    undo: string
   }
   card: {
     add: string
@@ -42,9 +42,20 @@ export interface ConnectionsCopy {
   }
   categories: Record<ConnectionCategoryId, { name: string; subtitle: string }>
   disconnect: {
+    /** The accounts an app-level disconnect signs out, by name. */
+    accounts: (names: string) => string
     body: (name: string) => string
     cancel: string
+    /** The accounts changed under an open confirmation: it shows the new set and asks again. */
+    changed: string
+    chooseOne: string
+    /** The accounts are still loading; nothing can be confirmed yet. */
+    loading: string
+    /** A connected app whose account list could not be read: nothing was disconnected. */
+    unavailable: (app: string) => string
     confirm: string
+    /** What disconnecting leaves behind: nothing in Hermes is deleted, and the app's own grant list. */
+    keeps: (name: string) => string
     title: (name: string) => string
   }
   errors: {
@@ -85,6 +96,16 @@ export interface ConnectionsCopy {
     title: string
   }
   page: { appsTab: string; subtitle: string; title: string }
+  /** A model provider's app (ChatGPT): signing in adds its models to the model picker. */
+  provider: {
+    account: (name: string) => string
+    chooseMainModel: string
+    /** A provider app's one-line row description, by Connections slug. */
+    descriptions: Readonly<Record<string, string>>
+    disconnectBody: (name: string) => string
+    models: string
+    modelsBody: (name: string) => string
+  }
   removeAccount: {
     body: (name: string) => string
     cancel: string
@@ -96,6 +117,7 @@ export interface ConnectionsCopy {
     connected: string
     other: string
     seeAll: (count: number) => string
+    shownAbove: string
     suggested: string
   }
   sheet: {
@@ -112,6 +134,8 @@ export interface ConnectionsCopy {
     close: string
     connected: string
     connectedOn: (date: string) => string
+    /** An account name several accounts share, numbered in list order. */
+    numberedAccount: (name: string, n: number) => string
     disconnectFailed: (app: string) => string
     facetDescriptions: Record<ToolFacet, string>
     finishSignIn: string
@@ -143,6 +167,8 @@ export interface ConnectionsCopy {
     disconnected: (name: string) => string
     removed: (name: string) => string
     renamed: (name: string) => string
+    toolsOff: (count: number) => string
+    toolsOn: (count: number) => string
   }
   toolFilters: {
     all: string
@@ -158,7 +184,6 @@ export interface ConnectionsCopy {
   tools: {
     allAreas: string
     areaChipLabel: string
-    back: string
     emptyBody: string
     emptyTitle: string
     errorBody: string
@@ -181,7 +206,6 @@ export interface ConnectionsCopy {
     summary: (on: number, total: number) => string
     title: string
     toolNamePrefix: string
-    unsavedChanges: (count: number) => string
     whatItDoes: string
     whatItDoesHint: string
   }
@@ -190,11 +214,10 @@ export interface ConnectionsCopy {
 export const en: ConnectionsCopy = {
   badges: { destructive: 'Destructive', off: 'Off', read: 'Read', write: 'Write' },
   bulk: {
-    discard: 'Discard',
-    save: 'Save',
     someOn: 'Some on',
     turnAllOff: 'Turn all off',
-    turnAllOn: 'Turn all on'
+    turnAllOn: 'Turn all on',
+    undo: 'Undo'
   },
   card: {
     add: 'Add',
@@ -214,6 +237,14 @@ export const en: ConnectionsCopy = {
     waiting: 'Waiting for sign-in'
   },
   categories: {
+    google: {
+      name: 'Google',
+      subtitle: 'Gmail, Calendar, Drive and the rest of your Google account.'
+    },
+    'model-providers': {
+      name: 'Model providers',
+      subtitle: 'Sign in to an AI subscription and use its models in Hermes.'
+    },
     'customers-growth': {
       name: 'Customers & growth',
       subtitle: 'Marketing, sales and support.'
@@ -248,9 +279,16 @@ export const en: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Accounts that stop working: ${names}.`,
     body: name => `Every agent loses access to ${name}. You can connect again anytime.`,
     cancel: 'Cancel',
+    chooseOne: 'Remove one account instead',
+    changed: 'The accounts changed since you opened this. Check the list, then confirm again.',
+    loading: 'Loading the accounts this disconnect signs out…',
+    unavailable: app => `Couldn’t load the ${app} accounts, so nothing was disconnected.`,
     confirm: 'Disconnect',
+    keeps: name =>
+      `Disconnecting deletes nothing in Hermes: chats and files that already used ${name} stay until you delete them. To make sure ${name} no longer lists Hermes, check the security settings of your ${name} account.`,
     title: name => `Disconnect ${name}?`
   },
   errors: {
@@ -299,6 +337,15 @@ export const en: ConnectionsCopy = {
     subtitle: 'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
     title: 'Connections'
   },
+  provider: {
+    account: name => `${name} account`,
+    chooseMainModel: 'Choose main model',
+    descriptions: { chatgpt: 'Use the models in your ChatGPT Plus or Pro plan' },
+    disconnectBody: name =>
+      `This signs out every ${name} account saved for this agent on this machine, and its models leave the model picker. Agents that share this agent's ${name} login lose it too. You can connect again anytime.`,
+    models: 'Models',
+    modelsBody: name => `${name} models are in the model picker. Pick one for any chat, or make one your main model.`
+  },
   removeAccount: {
     body: name => `${name} will be removed from this connection. The app stays connected with your other accounts.`,
     cancel: 'Cancel',
@@ -310,6 +357,7 @@ export const en: ConnectionsCopy = {
     connected: 'Connected',
     other: 'Other apps',
     seeAll: count => `See all ${count}`,
+    shownAbove: 'Already listed above',
     suggested: 'Suggested for you'
   },
   sheet: {
@@ -319,13 +367,14 @@ export const en: ConnectionsCopy = {
     addAnotherAccount: '+ Add another account',
     availableLocalSubtitle: "When off, this agent stops seeing the server's tools. It stays installed and configured.",
     availableLocalTitle: 'Available to this agent',
-    availableSubtitle: "When off, agents signed into this account stop seeing the app's tools. The account stays connected.",
-    availableToAgents: 'Available to agents',
+    availableSubtitle: "When off, this agent stops seeing and using the app's tools. The account stays connected and other agents keep it.",
+    availableToAgents: 'Available to this agent',
     cancelConnection: 'Cancel connection',
     changeAfterConnect: 'You can change these after you connect.',
     close: 'Close',
     connected: 'Connected',
     connectedOn: date => `Connected ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `Couldn’t disconnect ${app}. Check your connection and `,
     facetDescriptions: {
       destructive: 'Permanent deletion',
@@ -352,11 +401,13 @@ export const en: ConnectionsCopy = {
     startsOn: 'Starts on',
     toolPermissions: 'Tool permissions',
     tools: 'Tools',
-    toolsCount: count => `${count} tools`,
+    toolsCount: count => `${count} ${count === 1 ? 'tool' : 'tools'}`,
     waiting: 'Waiting for sign-in',
     waitingFor: app => `Waiting for ${app}…`
   },
   subgroups: {
+    'google-workspace': 'Google Workspace',
+    'ai-subscriptions': 'AI subscriptions',
     'ai-media-presentations': 'AI, media & presentations',
     'automation-ai-apis': 'Automation, AI & APIs',
     'bi-search-warehouses': 'BI, search & warehouses',
@@ -384,7 +435,9 @@ export const en: ConnectionsCopy = {
     connected: name => `${name} is connected.`,
     disconnected: name => `${name} is disconnected.`,
     removed: name => `${name} was removed.`,
-    renamed: name => `Renamed to ${name}.`
+    renamed: name => `Renamed to ${name}.`,
+    toolsOff: count => `${count} ${count === 1 ? 'tool' : 'tools'} turned off.`,
+    toolsOn: count => `${count} ${count === 1 ? 'tool' : 'tools'} turned on.`
   },
   toolFilters: {
     all: 'All',
@@ -400,7 +453,6 @@ export const en: ConnectionsCopy = {
   tools: {
     allAreas: 'All areas',
     areaChipLabel: 'Area',
-    back: 'Back to connections',
     emptyBody: 'This app has not shared any tools.',
     emptyTitle: 'No tools yet',
     errorBody: 'The tool list could not be read. Try again.',
@@ -414,17 +466,16 @@ export const en: ConnectionsCopy = {
     off: 'Off',
     on: 'On',
     pageSummary: (on, total, app) =>
-      `${on} of ${total} tools on. Changes save together and apply to every agent that uses ${app}.`,
+      `${on} of ${total} ${total === 1 ? 'tool' : 'tools'} on. Changes apply to every agent that uses ${app}.`,
     pageTitle: app => `${app} Tools`,
     permissionChipLabel: 'Permission',
     searchAppTools: app => `Search ${app} tools`,
     searchPlaceholder: 'Search tools',
-    showTools: count => `Show ${count} tools`,
+    showTools: count => `Show ${count} ${count === 1 ? 'tool' : 'tools'}`,
     subtitle: name => `Choose what ${name} can do.`,
     summary: (on, total) => `${on} of ${total} on`,
     title: 'All tools',
     toolNamePrefix: 'Tool name:',
-    unsavedChanges: count => `${count} unsaved changes`,
     whatItDoes: 'What it does',
     whatItDoesHint: 'Choose one or more. All clears other choices.'
   }
@@ -442,19 +493,18 @@ const COPY: Record<BundledLocale, ConnectionsCopy> = {
   'zh-hant': zhHant
 }
 
-/** Figma names the locale `zhHant`; the i18n catalog spells it `zh-hant`. */
-function bundledLocaleOf(locale: string): BundledLocale {
+/** Figma names the locale `zhHant`; the i18n catalog spells it `zh-hant`. Any other id passes
+ *  through, so a language pack for it still reaches this page. */
+function catalogLocaleOf(locale: string): string {
   const normalized = locale.toLowerCase()
 
-  if (isBundledLocale(normalized)) {
-    return normalized
-  }
-
-  return normalized === 'zhhant' || normalized === 'zh_hant' ? 'zh-hant' : 'en'
+  return normalized === 'zhhant' || normalized === 'zh_hant' ? 'zh-hant' : normalized
 }
 
+export const connectionsCopyResolver = redesignCopy('connections', COPY)
+
 export function connectionsCopy(locale: string): ConnectionsCopy {
-  return COPY[bundledLocaleOf(locale)]
+  return connectionsCopyResolver(catalogLocaleOf(locale))
 }
 
 export function useConnectionsCopy(): ConnectionsCopy {

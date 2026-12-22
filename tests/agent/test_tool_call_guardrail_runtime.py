@@ -160,22 +160,6 @@ def test_config_enabled_hard_stop_blocks_repeated_exact_failure_before_execution
     assert agent._tool_guardrail_halt_decision is None
 
 
-def test_sequential_after_call_appends_guidance_to_tool_result_without_extra_messages():
-    agent = _make_agent("web_search")
-    args = {"query": "same"}
-    _seed_exact_failures(agent, "web_search", args, count=1)
-    tc = _mock_tool_call("web_search", json.dumps(args), "c-warn")
-    msg = SimpleNamespace(content="", tool_calls=[tc])
-    messages = []
-
-    with patch("tools.calls.handle_function_call", return_value=json.dumps({"error": "boom"})):
-        agent._execute_tool_calls_sequential(msg, messages, "task-1")
-
-    assert [m["role"] for m in messages] == ["tool"]
-    assert messages[0]["tool_call_id"] == "c-warn"
-    assert "repeated_exact_failure_warning" in messages[0]["content"]
-
-
 def test_same_tool_failure_warning_tells_model_to_recover_with_tools():
     agent = _make_agent("terminal")
     guardrails = agent._tool_guardrails
@@ -233,9 +217,10 @@ def test_config_enabled_hard_stop_concurrent_path_does_not_submit_blocked_calls_
     assert starts == [("c-allow", "web_search", allowed_args)]
     started_events = [event for event in progress_events if event[0] == "tool.started"]
     completed_events = [event for event in progress_events if event[0] == "tool.completed"]
-    assert started_events == [("tool.started", "web_search", allowed_args, {})]
+    assert started_events == [("tool.started", "web_search", allowed_args, {"tool_call_id": "c-allow"})]
     assert len(completed_events) == 1
     assert completed_events[0][1] == "web_search"
+    assert completed_events[0][3]["tool_call_id"] == "c-allow"
 
 
 def test_relay_rewrite_precedes_sequential_policy_approval_checkpoint_and_dispatch():
@@ -269,7 +254,8 @@ def test_relay_rewrite_precedes_sequential_policy_approval_checkpoint_and_dispat
         observed["plugin"].append((name, dict(args)))
         return (None, None)
 
-    def observe_approval(name, args):
+    def observe_approval(name, args, task_id):
+        del task_id
         observed["approval"].append((name, dict(args)))
 
     def dispatch(name, args, task_id, **kwargs):

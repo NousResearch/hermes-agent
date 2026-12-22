@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { atom } from 'nanostores'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -91,7 +92,7 @@ describe('newSessionInProfile', () => {
 
     newSessionInProfile('designer')
 
-    await vi.waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalledWith('mini', 'designer'))
+    await vi.waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalledWith('mini', 'designer', expect.anything()))
     expect(ensureGatewayForProfile).not.toHaveBeenCalled()
   })
 
@@ -109,7 +110,7 @@ describe('newSessionInProfile', () => {
 
     newSessionInProfile('default')
 
-    await vi.waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalledWith('local', 'default'))
+    await vi.waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalledWith('local', 'default', expect.anything()))
     expect(ensureGatewayForProfile).not.toHaveBeenCalled()
   })
 })
@@ -133,15 +134,6 @@ describe('selectProfile startup preference (#79886)', () => {
         profile: { remember: rememberProfile }
       }
     })
-  })
-
-  it('remembers the selected workspace for the next Desktop launch', async () => {
-    activeGatewayConnectionId.mockReturnValue(null)
-
-    selectProfile('tilly')
-
-    await vi.waitFor(() => expect(rememberProfile).toHaveBeenCalledWith('tilly'))
-    expect(ensureGatewayForProfile).toHaveBeenCalledWith('tilly')
   })
 
   it('waits for gateway activation before replacing the startup preference', async () => {

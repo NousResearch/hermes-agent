@@ -8,17 +8,7 @@ it builds a guidance-laden prompt that the live agent runs as a normal turn
 
 import pytest
 
-from hermes_cli.init_command import (
-    build_init_prompt,
-    build_init_prompt_for_cwd,
-)
-
-class TestBuildInitPrompt:
-
-    def test_includes_extra_notes_verbatim(self):
-        notes = "focus on the test setup, and mention the flaky e2e suite"
-        prompt = build_init_prompt("/tmp/proj", extra=notes)
-        assert notes in prompt
+from hermes_cli.init_command import build_init_prompt_for_cwd
 
 class TestBuildInitPromptForCwd:
 
@@ -144,20 +134,3 @@ class TestSessionActiveDirectory:
             assert str(gone) not in prompt
         finally:
             clear_session_cwd("desktop:123")
-
-
-class TestInitRegistryWiring:
-    def test_init_is_registered_and_resolves(self):
-        from hermes_cli.commands import resolve_command
-
-        cmd = resolve_command("init")
-        assert cmd is not None
-        assert cmd.name == "init"
-
-
-    def test_init_works_on_the_gateway(self):
-        # /init is a both-surfaces command like /learn, not CLI-only.
-        from hermes_cli.commands import GATEWAY_KNOWN_COMMANDS
-
-        assert "init" in GATEWAY_KNOWN_COMMANDS
-

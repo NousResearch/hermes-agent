@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useNavigate } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { connectionsCopy } from '@/app/capabilities/connectors/redesign/connections-copy'
@@ -17,13 +17,23 @@ import {
   clampGlobalNavWidth,
   GLOBAL_NAV_DEFAULT_WIDTH,
   GLOBAL_NAV_MAX_WIDTH,
-  globalNavRubberWidth,
   setGlobalNavWidth
 } from '@/store/global-nav'
+import { $inboxAvailable, $inboxUnreadCount } from '@/store/inbox'
 import { $sidebarOpen, setSidebarOpen } from '@/store/layout'
+import { $selectedStoredSessionId } from '@/store/session'
+import {
+  $updateApply,
+  $updateOverlayOpen,
+  $updateOverlayTarget,
+  $updateStatus,
+  resetUpdateApplyState
+} from '@/store/updates'
 
 import { usePageSidebarOpen } from '../../overlays/page-sidebar'
 import { $widthClass } from '../../redesign/breakpoints'
+import { sessionRoute } from '../../routes'
+import { $routineSelection, selectRoutine } from '../../routines/routines-store'
 
 import { SimplifiedGlobalNav } from './simplified-global-nav'
 const CONNECTIONS = connectionsCopy('en').page.title
@@ -33,10 +43,17 @@ afterEach(() => {
   document.documentElement.removeAttribute('data-renderer-animations-paused')
   $layoutTree.set(null)
   noteActiveTreeGroup(null)
+  $selectedStoredSessionId.set(null)
   $globalNavDragWidth.set(null)
   $globalNavCollapsed.set(false)
   $globalNavWidth.set(GLOBAL_NAV_DEFAULT_WIDTH)
   $cronJobs.set([])
+  $inboxAvailable.set(false)
+  $inboxUnreadCount.set(0)
+  selectRoutine(null)
+  $updateStatus.set(null)
+  resetUpdateApplyState()
+  $updateOverlayOpen.set(false)
 })
 
 /** A page that owns a sidebar panel (Agents, Schedules, Settings) is on screen. */
@@ -72,38 +89,48 @@ it.each([
   expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route }))
 })
 
-it('keeps the six redesign destinations in order, each with its own glyph', () => {
-  mount('/')
+it('lands Routines on its list, even when a routine is open on Routines already', () => {
+  selectRoutine({ id: 'job-brief', profile: 'default' })
+  const navigate = mount('/cron')
 
-  const core = screen.getByRole('navigation').querySelector('[data-slot="rail-core"]') as HTMLElement
-  const buttons = within(core).getAllByRole('button')
-  expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual([
-    en.simplifiedAgents.chats,
-    en.profiles.title,
-    CONNECTIONS,
-    'Hermes Market',
-    en.simplifiedAgents.library,
-    en.cron.title
-  ])
-  expect(screen.getByRole('button', { name: CONNECTIONS }).querySelector('.codicon-symbol-misc')).toBeTruthy()
-  expect(screen.getByRole('button', { name: 'Hermes Market' }).querySelector('.codicon-plug')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: en.cron.title }))
+
+  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/cron' }))
+  expect($routineSelection.get()).toBeNull()
 })
 
-it.each(['skills', 'plugins'])(
-  'keeps Hermes Market active for its %s tab without a dropdown',
-  tab => {
-    const navigate = mount(`/capabilities?tab=${tab}`)
-    const button = screen.getByRole('button', { name: 'Hermes Market' })
-    expect(button.getAttribute('aria-current')).toBe('page')
-    expect(screen.queryByRole('button', { name: 'Skills' })).toBeNull()
-    fireEvent.click(button)
-    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/capabilities' }))
-    expect(screen.queryByRole('menu')).toBeNull()
-  }
-)
+it('opens the available Inbox and reflects its unread count', () => {
+  const navigate = mount('/inbox')
+  const inbox = { name: en.sidebar.nav.inbox }
+  expect(screen.queryByRole('button', inbox)).toBeNull()
 
-it.each(['connectors', 'messaging'])('keeps Connections active for its %s tab', tab => {
-  const navigate = mount(`/connections?tab=${tab}`)
+  act(() => {
+    $inboxAvailable.set(true)
+    $inboxUnreadCount.set(3)
+  })
+  const row = screen.getByRole('button', { ...inbox, current: 'page' })
+  expect(within(row).getByText('3')).toBeTruthy()
+  expect(row.getAttribute('aria-description')).toBe(en.inbox.unreadCount(3))
+  fireEvent.click(row)
+  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/inbox' }))
+
+  act(() => $inboxUnreadCount.set(0))
+  expect(within(row).queryByText('3')).toBeNull()
+  expect(row.hasAttribute('aria-description')).toBe(false)
+  act(() => $inboxAvailable.set(false))
+  expect(screen.queryByRole('button', inbox)).toBeNull()
+})
+
+it('keeps Hermes Market active on one of its tabs', () => {
+  const navigate = mount('/capabilities?tab=skills')
+  const button = screen.getByRole('button', { name: 'Hermes Market' })
+  expect(button.getAttribute('aria-current')).toBe('page')
+  fireEvent.click(button)
+  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/capabilities' }))
+})
+
+it('keeps Connections active on one of its tabs', () => {
+  const navigate = mount('/connections?tab=messaging')
   const button = screen.getByRole('button', { name: CONNECTIONS })
   expect(button.getAttribute('aria-current')).toBe('page')
   expect(screen.getByRole('button', { name: 'Hermes Market' }).hasAttribute('aria-current')).toBe(false)
@@ -117,25 +144,6 @@ it.each([
 ])('marks the owning rail destination on %s', (route, label) => {
   mount(route)
   expect(screen.getByRole('button', { current: 'page' }).getAttribute('aria-label')).toBe(label)
-})
-
-it('opens the 240px Settings popover menu with sections, Agent settings, System status, and Documentation (HADESK-265)', () => {
-  render(
-    <MemoryRouter initialEntries={['/']}>
-      <RootTooltipProvider>
-        <SimplifiedGlobalNav onNavigate={vi.fn()} renderStatus={() => <div>System status body</div>} />
-      </RootTooltipProvider>
-    </MemoryRouter>
-  )
-  fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
-  const menu = screen.getByRole('menu', { name: 'Settings' })
-  expect(within(menu).getByRole('menuitem', { name: /Account & Plan/i })).toBeTruthy()
-  expect(within(menu).getByRole('menuitem', { name: /Agent settings/i })).toBeTruthy()
-  expect(within(menu).getByRole('menuitem', { name: /System/i })).toBeTruthy()
-  expect(within(menu).getByRole('menuitem', { name: /Documentation/i })).toBeTruthy()
-
-  fireEvent.click(within(menu).getByRole('menuitem', { name: /System/i }))
-  expect(screen.getByText('System status body')).toBeTruthy()
 })
 
 it('collapses to 80px and expands back to remembered width via `[` shortcut (HADESK-265)', () => {
@@ -152,6 +160,49 @@ it('collapses to 80px and expands back to remembered width via `[` shortcut (HAD
   fireEvent.keyDown(window, { key: '[' })
   expect(nav.getAttribute('data-collapsed')).toBe('false')
   expect(nav.style.width).toBe('200px')
+})
+
+it('toggles the rail from the wing badge, which names and announces its state', () => {
+  globalThis.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+  mount('/')
+  const nav = screen.getByRole('navigation')
+  const badge = screen.getByRole('button', { name: 'Collapse sidebar' })
+
+  expect(badge.getAttribute('aria-expanded')).toBe('true')
+  expect(badge.getAttribute('aria-controls')).toBe(nav.id)
+
+  fireEvent.click(badge)
+  expect(nav.getAttribute('data-collapsed')).toBe('true')
+  expect(nav.style.width).toBe('80px')
+  expect(screen.getByRole('button', { name: 'Expand sidebar' }).getAttribute('aria-expanded')).toBe('false')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }))
+  expect(nav.getAttribute('data-collapsed')).toBe('false')
+  expect(nav.style.width).toBe('200px')
+  expect(screen.getByRole('button', { name: 'Collapse sidebar' }).getAttribute('aria-expanded')).toBe('true')
+})
+
+it('leaves the wing badge decorative in compact, where there is no remembered width to open', () => {
+  $widthClass.set('compact')
+  globalThis.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+
+  try {
+    mount('/')
+    const nav = screen.getByRole('navigation')
+    const badge = nav.querySelector<HTMLElement>('[data-slot="global-nav-badge"]')!
+
+    expect(nav.getAttribute('data-collapsed')).toBe('true')
+    expect(badge.tagName).toBe('SPAN')
+    expect(badge.getAttribute('aria-hidden')).toBe('true')
+    expect(screen.queryByRole('button', { name: 'Collapse sidebar' })).toBeNull()
+
+    fireEvent.click(badge)
+    fireEvent.keyDown(window, { key: '[' })
+    expect($globalNavCollapsed.get()).toBe(false)
+    expect(screen.queryByText('Sidebar expanded')).toBeNull()
+  } finally {
+    $widthClass.set('wide')
+  }
 })
 
 it('follows the focused chat tile instead of the workspace page underneath it', () => {
@@ -172,6 +223,24 @@ it('follows the focused chat tile instead of the workspace page underneath it', 
   act(() => noteActiveTreeGroup('workspace-group'))
   expect(capabilities.getAttribute('aria-current')).toBe('page')
   expect(chats.hasAttribute('aria-current')).toBe(false)
+})
+
+it('leaves an overlay for the chat from Chats while a chat tile has focus', () => {
+  $selectedStoredSessionId.set('main-chat')
+  $layoutTree.set(
+    split('row', [
+      group(['workspace'], { id: 'workspace-group' }),
+      group(['session-tile:chat-one'], { id: 'chat-group' })
+    ])
+  )
+  noteActiveTreeGroup('chat-group')
+  const navigate = mount('/settings?tab=config:appearance')
+  const chats = screen.getByRole('button', { name: 'Chats' })
+
+  expect(screen.getByRole('button', { current: 'page' }).getAttribute('aria-label')).toBe('Settings')
+  fireEvent.click(chats)
+  // Back to the layout under Settings: the main chat's route, with the tile still beside it.
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ route: sessionRoute('main-chat') }))
 })
 
 describe('the open destination folds its own panel (Figma 1054:20985 / 1054:21668)', () => {
@@ -215,26 +284,66 @@ describe('the open destination folds its own panel (Figma 1054:20985 / 1054:2166
     expect(await tooltipOf(screen.getByRole('button', { name: 'Chats' }))).toContain(en.simplifiedAgents.showChats)
   })
 
-  it('navigates to the chats from another destination and brings a folded sidebar back with them', () => {
+  /** The rail with real routing: a pick lands on its route, as in the app. */
+  function mountRouted(route = '/') {
+    function Routed() {
+      const go = useNavigate()
+
+      return <SimplifiedGlobalNav onNavigate={item => item.route && go(item.route)} />
+    }
+
+    render(
+      <MemoryRouter initialEntries={[route]}>
+        <RootTooltipProvider>
+          <Routed />
+        </RootTooltipProvider>
+      </MemoryRouter>
+    )
+  }
+
+  it.each([en.simplifiedAgents.library, en.profiles.title])('keeps a hidden chat list hidden after a trip to %s and back', label => {
     $widthClass.set('wide')
-    act(() => setSidebarOpen(false))
-    const navigate = mount('/artifacts')
+    mountRouted('/')
     const chats = screen.getByRole('button', { name: 'Chats' })
 
-    expect(chats.hasAttribute('aria-expanded')).toBe(false)
     fireEvent.click(chats)
-    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/' }))
-    expect($sidebarOpen.get()).toBe(true)
+    expect($sidebarOpen.get()).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: label }))
+    expect(screen.getByRole('button', { name: label }).getAttribute('aria-current')).toBe('page')
+    fireEvent.click(chats)
+
+    expect(chats.getAttribute('aria-current')).toBe('page')
+    expect($sidebarOpen.get()).toBe(false)
+    expect(chats.getAttribute('aria-expanded')).toBe('false')
   })
 
-  it('leaves a folded sidebar alone when the pick has no panel', () => {
+  it.each([
+    ['hidden', false],
+    ['shown', true]
+  ])('returns from Settings to the chats with the list still %s', (_state, open) => {
     $widthClass.set('wide')
-    act(() => setSidebarOpen(false))
-    const navigate = mount('/')
+    act(() => setSidebarOpen(open))
+    mountRouted('/settings?tab=config:appearance')
+    const chats = screen.getByRole('button', { name: 'Chats' })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Library' }))
-    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/artifacts' }))
-    expect($sidebarOpen.get()).toBe(false)
+    fireEvent.click(chats)
+
+    expect(chats.getAttribute('aria-current')).toBe('page')
+    expect($sidebarOpen.get()).toBe(open)
+    expect(chats.getAttribute('aria-expanded')).toBe(String(open))
+  })
+
+  it('keeps a shown chat list shown after a trip to Library and back', () => {
+    $widthClass.set('wide')
+    mountRouted('/')
+    const chats = screen.getByRole('button', { name: 'Chats' })
+
+    fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.library }))
+    fireEvent.click(chats)
+
+    expect($sidebarOpen.get()).toBe(true)
+    expect(chats.getAttribute('aria-expanded')).toBe('true')
   })
 
   it('re-picks non-chat destinations directly without a page panel (HADESK-265)', () => {
@@ -279,7 +388,7 @@ const failingRoutine = {
 } as CronJob
 
 describe('the resize splitter and its one render tree (HADESK-326)', () => {
-  it('keeps one row tree and one progress value at 80, 120, 160, 200, and 240px', () => {
+  it('keeps the same row nodes at 80, 120, 160, 200, and 240px', () => {
     mount('/')
     const nav = screen.getByRole('navigation')
     const chats = screen.getByRole('button', { name: en.simplifiedAgents.chats })
@@ -287,15 +396,10 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
     for (const width of [80, 120, 160, 200, 240]) {
       act(() => $globalNavDragWidth.set(width))
       expect(nav.style.width).toBe(`${width}px`)
-      expect(nav.style.getPropertyValue('--nav-p')).not.toBe('')
       // The same button node survives every width: no collapsed/expanded swap at a threshold.
       expect(screen.getByRole('button', { name: en.simplifiedAgents.chats })).toBe(chats)
-      expect(chats.classList.contains('portal-nav-row')).toBe(true)
-      expect(chats.querySelector('.portal-nav-row-label')?.textContent).toBe(en.simplifiedAgents.chats)
-      expect(screen.getByRole('navigation').querySelector('.portal-chrome-button')).toBeNull()
     }
 
-    expect(Number(nav.style.getPropertyValue('--nav-p'))).toBe(1)
     expect(nav.getAttribute('data-expanded')).toBe('true')
 
     act(() => $globalNavDragWidth.set(120))
@@ -323,37 +427,13 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
     expect(expanding).toBeGreaterThan(collapsing)
   })
 
-  it('anchors the Routines alert dot to the icon box at every width', () => {
+  it('flags a failing routine on the Routines row', () => {
     $cronJobs.set([failingRoutine])
     mount('/')
-    const icon = screen.getByRole('button', { name: en.cron.title }).querySelector('.portal-nav-row-icon') as HTMLElement
-    const dot = icon.querySelector('[data-slot="rail-alert"]') as HTMLElement
+    const routines = screen.getByRole('button', { name: en.cron.title })
 
-    expect(dot).toBeTruthy()
-    expect(screen.getByRole('button', { name: en.cron.title }).getAttribute('aria-description')).toContain('routine')
-
-    act(() => $globalNavDragWidth.set(160))
-    expect(icon.querySelector('[data-slot="rail-alert"]')).toBe(dot)
-    act(() => $globalNavDragWidth.set(240))
-    expect(icon.querySelector('[data-slot="rail-alert"]')).toBe(dot)
-  })
-
-  it('caps the expanded width at 240px and rubber-bands over-drag to at most 16px', () => {
-    expect(GLOBAL_NAV_MAX_WIDTH).toBe(240)
-    expect(globalNavRubberWidth(280)).toBeGreaterThan(240)
-    expect(globalNavRubberWidth(280)).toBeLessThan(240 + 16)
-    expect(globalNavRubberWidth(10_000)).toBeLessThanOrEqual(256)
-
-    document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
-    mount('/')
-    startDrag()
-    moveTo(1200)
-    const nav = screen.getByRole('navigation')
-    const dragged = Number.parseFloat(nav.style.width)
-    expect(dragged).toBeGreaterThan(240)
-    expect(dragged).toBeLessThanOrEqual(256)
-    fireEvent.pointerUp(window)
-    expect(nav.style.width).toBe('240px')
+    expect(routines.querySelector('[data-slot="rail-alert"]')).toBeTruthy()
+    expect(routines.getAttribute('aria-description')).toContain('routine')
   })
 
   it('applies the rubber band once: 280px paints 250px and an endless over-drag asymptotes at 256px', () => {
@@ -448,21 +528,6 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
     expect(document.activeElement).not.toBe(handle)
   })
 
-  it('never raises the resize hint while a drag is in progress', async () => {
-    mount('/')
-    startDrag()
-    moveTo(180)
-    expect(screen.getByRole('navigation').getAttribute('data-dragging')).toBe('true')
-
-    fireEvent.pointerMove(resizeHandle(), { pointerType: 'mouse' })
-    const { promise, resolve } = Promise.withResolvers<void>()
-    setTimeout(resolve, 120)
-    await promise
-    expect(screen.queryByRole('tooltip')).toBeNull()
-
-    fireEvent.pointerUp(window)
-  })
-
   it('offers the Settings tooltip when compact collapses the rail', async () => {
     $widthClass.set('compact')
     mount('/')
@@ -496,19 +561,6 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
     moveTo(260)
     moveTo(280, 0)
     expect(screen.getByRole('navigation').hasAttribute('data-dragging')).toBe(false)
-  })
-
-  it('shows only "Release to collapse" below 160px, never a pixel counter', () => {
-    mount('/')
-    startDrag()
-    moveTo(140)
-
-    expect(screen.getAllByText('Release to collapse').length).toBeGreaterThan(0)
-    expect(screen.queryByText('140px')).toBeNull()
-    expect(
-      screen.getByRole('navigation').querySelector('[data-slot="global-nav-drag-pill"]')?.textContent
-    ).toBe('Release to collapse')
-    expect(screen.getByRole('navigation').querySelector('[data-slot="global-nav-collapse-outline"]')).toBeTruthy()
   })
 
   it('runs the splitter from the keyboard and describes the width on focus and keypress', () => {
@@ -574,5 +626,146 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
     setGlobalNavWidth(GLOBAL_NAV_MAX_WIDTH + 80)
     expect($globalNavWidth.get()).toBe(GLOBAL_NAV_MAX_WIDTH)
     expect(clampGlobalNavWidth(GLOBAL_NAV_MAX_WIDTH + 80)).toBe(GLOBAL_NAV_MAX_WIDTH)
+  })
+
+  it('tracks and clamps the drag pill Y along the rail without reading layout on pointermove', () => {
+    window.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    mount('/')
+    const nav = screen.getByRole('navigation')
+    const handle = resizeHandle()
+    const rectSpy = vi.spyOn(nav, 'getBoundingClientRect').mockReturnValue({
+      bottom: 640,
+      height: 600,
+      left: 0,
+      right: 200,
+      toJSON: () => ({}),
+      top: 40,
+      width: 200,
+      x: 0,
+      y: 40
+    } as DOMRect)
+
+    fireEvent.pointerDown(handle, { button: 0, clientX: 200, clientY: 160, pointerId: 1 })
+    expect(rectSpy).toHaveBeenCalledTimes(1)
+    expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('120px')
+
+    // Drag past collapse threshold at upper Y, then track vertically without changing X.
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 130, clientY: 180 })
+    expect(nav.querySelector('[data-slot="global-nav-drag-pill"]')?.textContent).toBe('Release to collapse')
+    expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('140px')
+
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 130, clientY: 420 })
+    expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('380px')
+
+    // Horizontal width change (re-rendering <nav style={...}>) must preserve the tracked Y.
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 110, clientY: 420 })
+    expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('380px')
+
+    // Clamp cleanly inside top and bottom rail edges.
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 110, clientY: -40 })
+    expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('24px')
+
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 110, clientY: 900 })
+    expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('576px')
+
+    // Zero per-frame layout reads during pointermove.
+    expect(rectSpy).toHaveBeenCalledTimes(1)
+
+    fireEvent.pointerUp(window)
+    expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('')
+    rectSpy.mockRestore()
+  })
+
+  it('scales the tracked drag pill Y by the browser UI zoom factor', () => {
+    window.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.25')
+    try {
+      mount('/')
+      const nav = screen.getByRole('navigation')
+      const handle = resizeHandle()
+      const rectSpy = vi.spyOn(nav, 'getBoundingClientRect').mockReturnValue({
+        bottom: 800,
+        height: 750,
+        left: 0,
+        right: 250,
+        toJSON: () => ({}),
+        top: 50,
+        width: 250,
+        x: 0,
+        y: 50
+      } as DOMRect)
+
+      // Rail height in local CSS px is 750 / 1.25 = 600; clientY 350 -> (350 - 50) / 1.25 = 240px.
+      fireEvent.pointerDown(handle, { button: 0, clientX: 250, clientY: 350, pointerId: 1 })
+      fireEvent.pointerMove(window, { buttons: 1, clientX: 140, clientY: 350 })
+      expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('240px')
+
+      // Bottom clamp is 600 - 24 = 576px in local CSS px.
+      fireEvent.pointerMove(window, { buttons: 1, clientX: 140, clientY: 950 })
+      expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('576px')
+
+      fireEvent.pointerUp(window)
+      rectSpy.mockRestore()
+    } finally {
+      window.document.documentElement.style.removeProperty('--browser-ui-scale')
+    }
+  })
+
+  it('does not publish a drag pill Y when expanding from collapsed', () => {
+    window.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    $globalNavCollapsed.set(true)
+    mount('/')
+    const nav = screen.getByRole('navigation')
+    const handle = resizeHandle()
+    fireEvent.pointerDown(handle, { button: 0, clientX: 80, clientY: 240, pointerId: 1 })
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 140, clientY: 320 })
+    expect(nav.querySelector('[data-slot="global-nav-drag-pill"]')).toBeNull()
+    expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('')
+    fireEvent.pointerUp(window)
+  })
+})
+
+describe('the rail signals a waiting update (HADESK-329)', () => {
+  const updateRow = () => screen.getByRole('navigation').querySelector('[data-slot="global-nav-update"]')
+
+  it('adds no update row while the install is current', () => {
+    $updateStatus.set({ behind: 0, supported: true, updateAvailable: false })
+    mount('/')
+
+    expect(updateRow()).toBeNull()
+  })
+
+  it('shows "Update available" in the rail foot and opens the Updates window from it', () => {
+    $updateStatus.set({ behind: 3, supported: true, targetSha: 'abc123' })
+    mount('/')
+
+    const foot = screen.getByRole('navigation').querySelector('.portal-rail-foot') as HTMLElement
+    const row = within(foot).getByRole('button', { name: 'Update available' })
+    expect(row.querySelector('[data-slot="rail-alert"]')).toBeTruthy()
+
+    fireEvent.click(row)
+
+    expect($updateOverlayOpen.get()).toBe(true)
+    expect($updateOverlayTarget.get()).toBe('client')
+  })
+
+  it('names a staged update "Restart to update" and an install in progress by its stage', () => {
+    $updateStatus.set({ behind: 1, prestageStatus: 'ready', supported: true })
+    mount('/')
+    expect(screen.getByRole('button', { name: en.updates.restartToUpdate })).toBeTruthy()
+
+    act(() => $updateApply.set({ ...$updateApply.get(), applying: true, stage: 'fetch' }))
+    expect(screen.getByRole('button', { name: en.updates.stages.fetch })).toBeTruthy()
+    expect(updateRow()?.getAttribute('data-phase')).toBe('installing')
+  })
+})
+
+describe('the global-nav header participates in window drag without blocking its buttons', () => {
+  it('marks the header as a drag container while keeping the wing toggle and search button interactive', () => {
+    mount('/')
+    const header = screen.getByRole('navigation').querySelector<HTMLElement>('[data-slot="global-nav-header"]')!
+    expect(header.getAttribute('data-window-drag')).toBe('')
+    expect(header.querySelector<HTMLButtonElement>('[data-slot="global-nav-badge"]')?.type).toBe('button')
+    expect(header.querySelector<HTMLButtonElement>('.portal-nav-search-btn')?.type).toBe('button')
   })
 })

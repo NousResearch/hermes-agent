@@ -85,27 +85,42 @@
   gap: calc(var(--spacing) * 3);
 }
 
+/* Every card fills its row, so a short description never leaves a card (or its footer) floating
+   above its neighbours' baseline. */
+.catalog-grid > [data-catalog-card] {
+  height: 100%;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-catalog-card] {
     transition: none;
   }
 }
 
-/* The redesign has no pointer aura: its cards are flat collection surfaces with one hairline, and
-   hover only steps the edge (library-card's rule). Classic keeps the gradient and the sweep. */
+/* The redesign has no pointer aura and no card border (HADESK-379): flat fill only, hover lifts
+   the surface softly. Classic keeps the gradient and the sweep. */
 :root[data-shell='portal'] [data-catalog-card] {
-  border-color: var(--portal-stroke-hairline);
-  background: var(--portal-surface-card);
+  border: 0;
+  background: var(--ui-bg-card);
   transition: none;
 }
 /* Editorial artwork keeps its brand wash, on the redesign's card surface instead of Classic's. */
 :root[data-shell='portal'] [data-catalog-card][data-catalog-editorial-art] {
-  background: color-mix(in srgb, var(--color-primary) 28%, var(--portal-surface-card));
+  background: color-mix(in srgb, var(--color-primary) 28%, var(--ui-bg-card));
 }
 :root[data-shell='portal'] [data-catalog-card]:is(:hover, :focus-within) {
-  border-color: var(--portal-stroke-control);
+  background:
+    linear-gradient(var(--portal-surface-row-hover), var(--portal-surface-row-hover)),
+    var(--ui-bg-card);
   box-shadow: none;
 }
 :root[data-shell='portal'] [data-catalog-card]::after {
   content: none;
+}
+
+/* portal-controls' page-scale button radius (3px) out-specifies the disc's rounded-full; the
+   catalog's artwork close is a true circle in the redesign too. */
+:root[data-shell='portal']
+  [data-catalog-detail-close][data-size][data-variant]:not([data-variant='grip']) {
+  border-radius: var(--portal-radius-round);
 }

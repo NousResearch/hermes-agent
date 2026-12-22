@@ -44,6 +44,29 @@ def denied_store_entry(exc: BaseException, root: Path) -> Optional[Path]:
 
 
 _POWERSHELL_SINGLE_QUOTES = "'\u2018\u2019\u201a\u201b"
+_NTSTATUS_CODE_INTEGRITY_BLOCKED = 0xC0E90002
+_NTSTATUS_CODE_INTEGRITY_BLOCKED_SIGNED = _NTSTATUS_CODE_INTEGRITY_BLOCKED - (1 << 32)
+_APP_CONTROL_REMEDY = (
+    "Windows Smart App Control or an Application Control policy blocked this executable "
+    "or one of its DLLs; update to a Hermes release that ships a signed runtime instead "
+    "of retrying the same download (see https://aka.ms/smartappcontrol)"
+)
+
+
+def application_control_remedy(target: str, reason: str) -> str:
+    """Actionable remedy when Windows Smart App Control blocks a staged binary or DLL."""
+    if not target.startswith("win32-"):
+        return ""
+    lower = reason.lower()
+    if any(marker in lower for marker in (
+        "winerror 4551",
+        "os error 4551",
+        "0xc0e90002",
+        f"exited {_NTSTATUS_CODE_INTEGRITY_BLOCKED}",
+        f"exited {_NTSTATUS_CODE_INTEGRITY_BLOCKED_SIGNED}",
+    )):
+        return _APP_CONTROL_REMEDY
+    return ""
 
 
 def denied_entry_remedy(entry: Path) -> str:
@@ -64,6 +87,15 @@ class InstallError(RuntimeError):
         self.cause = cause
         self.remedy = remedy or "retry, or run `hermes pm doctor`"
         super().__init__(f"{package}: {cause} — {self.remedy}")
+
+
+def probe_base_env() -> dict[str, str]:
+    """Native version checks need host paths and locale, not the calling session."""
+    names = (
+        "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
+        "SYSTEMROOT", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "COMSPEC", "PATHEXT",
+    )
+    return {name: os.environ[name] for name in names if name in os.environ}
 
 
 def compose_env(diffs: list[dict], base: Optional[dict] = None) -> dict[str, str]:
@@ -115,6 +147,9 @@ class Package:
         (upstream ships no artifact). Everything else is available.
     on_demand: targets where a package that is otherwise required is optional,
         with the reason. It stays available there; nothing requires it up front.
+    build_only: a build-stage tool the sealed runtime images deliberately ship
+        without: optional on a sealed install, so drift, doctor and the
+        tool-publish step before a venv sync never owe it there.
     """
 
     name: str = ""
@@ -126,6 +161,7 @@ class Package:
     url: str = ""
     gaps: dict[str, str] = {}
     on_demand: dict[str, str] = {}
+    build_only: bool = False
     # How the lockfile `version` field labels this package for `pm update`:
     #   "semver" — one shared version across targets (node 26.7.0, uv 0.12.3).
     #   "minor"  — the version label is major.minor; each target's exact
@@ -165,7 +201,9 @@ class Package:
         return self.gaps.get(target)
 
     def is_optional(self, target: str) -> bool:
-        return self.optional or target in self.on_demand
+        from pm.install import sealed  # install imports this module
+
+        return self.optional or target in self.on_demand or (self.build_only and sealed())
 
     def latest_versions(self, target: str, locked: Optional[str] = None) -> list[str]:
         """Newest-first candidate versions for `target` — the "how do I find
@@ -238,7 +276,7 @@ class Package:
         Return (remaining reason, remedy): an empty reason when remediation
         made the staged entry usable; an empty remedy keeps InstallError's.
         """
-        return reason, ""
+        return reason, application_control_remedy(target, reason)
 
     def _binary_reason(self, binary: Path, entry: Path, target: str) -> str:
         """'' when the binary is present and arch-plausible on target."""
@@ -463,7 +501,12 @@ def _probe_reason(binary: Path, proc: subprocess.CompletedProcess) -> str:
     """Why a --version probe failed: the exit code plus output tail."""
     out = (proc.stdout or b"") + (proc.stderr or b"")
     tail = out.decode(errors="replace").strip()[-300:]
-    return f"{native(binary)} --version exited {proc.returncode}" + (f": {tail}" if tail else "")
+    hint = (
+        " (0xC0E90002: blocked by Windows Smart App Control / Application Control)"
+        if proc.returncode in (_NTSTATUS_CODE_INTEGRITY_BLOCKED, _NTSTATUS_CODE_INTEGRITY_BLOCKED_SIGNED)
+        else ""
+    )
+    return f"{native(binary)} --version exited {proc.returncode}{hint}" + (f": {tail}" if tail else "")
 
 
 class Runner:

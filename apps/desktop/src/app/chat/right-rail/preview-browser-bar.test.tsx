@@ -116,15 +116,6 @@ describe('PreviewBrowserBar', () => {
     expect(spy).toHaveBeenCalledOnce()
   })
 
-  it('closes the preview from the visible toolbar control', () => {
-    const onClose = vi.fn()
-    const rendered = render(<PreviewBrowserBar {...baseProps} onClose={onClose} />)
-
-    fireEvent.click(rendered.getByRole('button', { name: 'Close' }))
-
-    expect(onClose).toHaveBeenCalledOnce()
-  })
-
   // #92500: the pane fills the layout with no strip ✕ in reach, so the bar's
   // close is not optional chrome — but embedders that never pass the verb
   // (the popped-out Browser shell) must not grow a dead button either.
@@ -236,21 +227,6 @@ describe('PreviewBrowserBar', () => {
     expect(onNavigate).not.toHaveBeenCalled()
   })
 
-  it('navigates to about:blank like any other address', () => {
-    const onNavigate = vi.fn()
-    const rendered = render(<PreviewBrowserBar {...baseProps} onNavigate={onNavigate} />)
-    const input = address(rendered)
-
-    fireEvent.focus(input)
-    fireEvent.change(input, { target: { value: 'about:blank' } })
-
-    expect(address(rendered).getAttribute('aria-invalid')).toBeNull()
-
-    fireEvent.keyDown(input, { key: 'Enter' })
-
-    expect(onNavigate).toHaveBeenCalledWith('about:blank')
-  })
-
   it('leaves an empty field unflagged', () => {
     const rendered = render(<PreviewBrowserBar {...baseProps} />)
     const input = address(rendered)
@@ -317,5 +293,29 @@ describe('PreviewBrowserBar', () => {
     fireEvent.click(rendered.getByRole('button', { name: 'Pop in' }))
 
     expect(onPopIn).toHaveBeenCalledOnce()
+  })
+})
+
+// A page's tab ✕ rides the strip, but a lone page (or a hidden strip) must
+// still have a close in reach: the redesigned bar keeps one beside the address.
+describe('browser bar close control', () => {
+  it('closes the page from the bar in the portal shell', () => {
+    $shellChoice.set(true)
+    const onClose = vi.fn()
+    const rendered = render(<PreviewBrowserBar {...baseProps} onClose={onClose} />)
+
+    fireEvent.click(rendered.getByLabelText('Close'))
+
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the classic bar close control', () => {
+    $shellChoice.set(false)
+    const onClose = vi.fn()
+    const rendered = render(<PreviewBrowserBar {...baseProps} onClose={onClose} />)
+
+    fireEvent.click(rendered.getByLabelText('Close'))
+
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })

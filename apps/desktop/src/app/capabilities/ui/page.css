@@ -22,6 +22,42 @@
   padding-inline: 24px;
 }
 
+/* Bot Mode's Advanced section embeds the whole Capabilities view in the dialog's bordered,
+   scrolling frame (plugins/hermes-bots/dialog-parts.tsx, data-slot="capabilities-frame").
+   The Portal card primitive bleeds --portal-settings-inset outward and pads it straight back,
+   which assumes a page text edge; the frame has none, so bleed and padding cancelled and every
+   section head, row and switch landed on the frame border. Give the frame the page inset (and one
+   block step): text, tags and switches keep the standalone Plugins/Skills rhythm, and the card
+   fill reaches the frame edge cleanly. The standalone page never renders this class. */
+:root[data-shell='portal'] .capabilities-frame {
+  padding-block: var(--portal-settings-card-pad, 1rem);
+  padding-inline: var(--page-content-inset, 1.5rem);
+}
+
+/* The dialog frame is the ONE scroller (CapabilitiesFrame in the bot dialogs); inside it the
+   embedded PageSearchShell must grow to its content like the agent-settings body does, or its
+   own `h-full` / `overflow-hidden` frame clips the --portal-settings-inset card bleed. */
+:root[data-shell='portal'] .capabilities-frame > section {
+  height: auto;
+  min-height: auto;
+  overflow: visible;
+  background: transparent;
+}
+
+:root[data-shell='portal'] .capabilities-frame .page-search-body {
+  flex: none;
+  overflow: visible;
+  background: transparent;
+}
+
+/* The embedded shell has no window titlebar and no page gutter of its own: the frame already
+   supplies --page-content-inset, so ClassicPageHeader's px-6/pt-titlebar would double both and
+   knock the tab strip off the section headers' text edge. */
+:root[data-shell='portal'] .capabilities-frame > section > .shrink-0 > div {
+  padding-inline: 0;
+  padding-top: 0;
+}
+
 /* Scrollers reserve the gutter on both sides so the column stays centred on
    the same axis as the chrome above it. */
 .capabilities-scroll {
@@ -131,34 +167,17 @@
   line-height: 1.4;
 }
 
-.agent-capability-rows {
-  overflow: hidden;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-card);
-  background: var(--portal-surface-card);
-}
 .agent-capability-rows > * + * {
-  border-top: 1px solid var(--ui-stroke-tertiary);
+  border-top: 1px solid var(--portal-stroke-divider);
 }
 
-/* The redesign's card role (1036:7576) and its row divider. */
-:root[data-shell='portal'] .agent-capability-rows {
-  border-color: var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-card);
-  background: var(--portal-surface-card);
-}
-
-:root[data-shell='portal'] .agent-capability-rows > * + * {
-  border-top-color: var(--portal-stroke-divider);
-}
-
-/* Row (895:14754): 64px, 12/16 padding, text column then controls. */
+/* Row (HADESK-379): 12px vertical padding, zero side padding (PageCard supplies inset). */
 .agent-capability-row {
   display: flex;
-  min-height: 64px;
+  min-height: 0;
   align-items: center;
   gap: 20px;
-  padding: 12px 16px;
+  padding: var(--portal-settings-row-pad) 0;
 }
 
 .agent-capability-row[data-expanded] {
@@ -297,7 +316,7 @@
 .agent-capability-show-all {
   display: block;
   width: 100%;
-  padding: 12px 16px;
+  padding: var(--portal-settings-row-pad) 0;
   font-size: var(--portal-type-ui-size);
   font-weight: var(--portal-weight-medium);
   line-height: 1.4;
@@ -319,8 +338,9 @@
 
 /* Connector cards keep their content (logo, state, verb, switch) but sit as rows of the card. */
 .agent-capability-rows > [data-slot='connector-row-card'] {
-  min-height: 64px;
-  padding: 12px 16px;
+  min-height: 0;
+  padding-block: var(--portal-settings-row-pad);
+  padding-inline: 0;
   border-width: 0;
   border-radius: 0;
   background: transparent;

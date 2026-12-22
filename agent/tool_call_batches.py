@@ -8,8 +8,7 @@ from session_rules.turns import coalesce_tool_call_id
 from agent.transports.types import ToolCall
 from tools.connectors import is_connector_name
 from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
-from tools.tool_search_catalog import TOOL_CALL_NAME
-from tools.deferral import normalize_tool_call_entries
+from session_rules.recovery import TOOL_CALL_NAME, normalize_tool_call_entries
 
 
 def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = None) -> list:
@@ -55,10 +54,41 @@ def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = 
             expanded.append(child)
             children.append(child)
         replacements[parent_id] = children
-    uniquify_tool_call_ids(expanded)
     if provider_data and replacements:
         replace_native_tool_blocks(provider_data, replacements)
+    before = [coalesce_tool_call_id(tc) for tc in expanded]
+    uniquify_tool_call_ids(expanded)
+    if provider_data and replacements:
+        # Uniquifying may rename a sibling, not just a child: keep every block paired.
+        sync_native_tool_ids(provider_data, before, expanded)
     return expanded
+
+
+def sync_native_tool_ids(provider_data: dict, original: list[str], calls: list) -> None:
+    """Match the complete pre-repair sequence, including repeated ids, before updating replay."""
+    final = [coalesce_tool_call_id(tc) for tc in calls]
+    if final == original:
+        return
+    from agent.anthropic_message_convert import _sanitize_tool_id
+    for key, tool_id in (("anthropic_content_blocks", _anthropic_tool_id),
+                         ("bedrock_content_blocks", _bedrock_tool_id)):
+        blocks = provider_data.get(key)
+        if not isinstance(blocks, list):
+            continue
+        positions = [i for i, block in enumerate(blocks) if tool_id(block) is not None]
+        seen = [tool_id(blocks[i]) for i in positions]
+        # Anthropic capture stores sanitized ids ([a-zA-Z0-9_-]); calls keep the raw ones.
+        if seen != original and seen != [_sanitize_tool_id(i) for i in original]:
+            continue
+        updated = blocks.copy()
+        for i, new_id in zip(positions, final):
+            block = blocks[i]
+            if tool_id(block) != new_id:
+                if key == "anthropic_content_blocks":
+                    updated[i] = {**block, "id": new_id}
+                else:
+                    updated[i] = {**block, "toolUse": {**block["toolUse"], "toolUseId": new_id}}
+        provider_data[key] = updated
 
 
 def replace_native_tool_blocks(provider_data: dict, replacements: dict) -> None:

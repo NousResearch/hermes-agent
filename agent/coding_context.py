@@ -17,6 +17,7 @@ import os
 import re
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -179,12 +180,12 @@ def _model_family(model: Optional[str]) -> Optional[str]:
     return None
 
 
-def _agent_config_value(config: Optional[dict[str, Any]], key: str, default: Any, *, readonly: bool) -> Any:
-    """``config["agent"][key]``, loading config when none was passed."""
+def _agent_config_value(config: Optional[dict[str, Any]], key: str, default: Any) -> Any:
+    """``config["agent"][key]``, loading the read-only config when none was passed (callers only read it)."""
     if config is None:
         try:
-            from hermes_cli.config import load_config, load_config_readonly
-            config = load_config_readonly() if readonly else load_config()
+            from hermes_cli.config import load_config_readonly
+            config = load_config_readonly()
         except Exception:
             config = {}
     return ((config or {}).get("agent", {}) or {}).get(key, default)
@@ -192,7 +193,7 @@ def _agent_config_value(config: Optional[dict[str, Any]], key: str, default: Any
 
 def _coding_mode(config: Optional[dict[str, Any]]) -> str:
     """Normalized ``agent.coding_context`` mode (auto/focus/on/off)."""
-    raw = _agent_config_value(config, "coding_context", "auto", readonly=True)
+    raw = _agent_config_value(config, "coding_context", "auto")
     return _MODE_ALIASES.get(str(raw).strip().lower(), "auto")
 
 
@@ -382,7 +383,7 @@ def resolve_runtime_mode(
     the trailing block so a user can pin workflow rules without editing the shipped brief."""
     resolved_cwd = _resolve_cwd(cwd)
     mode = _coding_mode(config)
-    raw = _agent_config_value(config, "coding_instructions", "", readonly=False)
+    raw = _agent_config_value(config, "coding_instructions", "")
     items = raw if isinstance(raw, (list, tuple)) else [raw or ""]
     instructions = "\n".join(str(item).strip() for item in items if str(item).strip())
     return RuntimeMode(
@@ -427,6 +428,8 @@ def coding_system_prompt_parts(
 
 def coding_compact_skill_categories(*, platform: Optional[str] = None, cwd: Optional[str | Path] = None, config: Optional[dict[str, Any]] = None) -> frozenset[str]:
     """Skill categories the active posture demotes to names-only (empty outside ``focus``)."""
+    if _coding_mode(config) != "focus":  # checked every turn: skip the workspace probe when it cannot apply
+        return frozenset()
     return resolve_runtime_mode(platform=platform, cwd=cwd, config=config).compact_skill_categories()
 
 
@@ -552,16 +555,20 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
     if git_root is not None:
         # ``status`` hashes re-timestamped files through the repo-named clean filter; skip it when
         # the filter overrides cannot be discovered rather than run it half-hardened.
-        from hermes_cli._subprocess_compat import noninteractive_repo_git_env
-        # The probes are independent, and a git spawn is ~80 ms on Windows: the two that need no
-        # filter discovery run beside discovery + status instead of after them.
+        from hermes_cli._subprocess_compat import workspace_git
+        guarded = workspace_git(root)
+
+        def probe(*args: str) -> str:
+            return "" if guarded is None else bounded_git_probe(
+                [guarded[0], "-C", str(root), *args], timeout=_GIT_TIMEOUT, env=guarded[1])
+
+        # The gate above comes first; the reads behind it are independent, and a git spawn is ~80 ms
+        # on Windows, so they run side by side.
         with ThreadPoolExecutor(max_workers=2, thread_name_prefix="workspace-git") as pool:
             # One spawn for both paths: rev-parse answers each flag on its own line.
-            git_dirs_probe = pool.submit(_git, root, "rev-parse", "--git-dir", "--git-common-dir")
-            recent_probe = pool.submit(_git, root, "log", "-3", "--pretty=%h %s")
-            status_env = noninteractive_repo_git_env(root)
-            status = "" if status_env is None else bounded_git_probe(
-                ["git", "-C", str(root), "status", "--porcelain=2", "--branch"], timeout=_GIT_TIMEOUT, env=status_env)
+            git_dirs_probe = pool.submit(copy_context().run, _git, root, "rev-parse", "--git-dir", "--git-common-dir")
+            recent_probe = pool.submit(copy_context().run, probe, "log", "--no-show-signature", "-3", "--pretty=%h %s")
+            status = probe("status", "--porcelain=2", "--branch")
         branch, counts = _parse_status(status)
         head = branch.get("head", "")
         if head == "(detached)":
@@ -585,7 +592,8 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
                 " PR if appropriate.")
 
         dirty = [f"{n} {label}" for label, n in counts.items() if n]
-        lines.append(f"- Status: {', '.join(dirty) if dirty else 'clean'}")
+        # No porcelain output at all (refused, failed or timed out) is not a clean tree.
+        lines.append(f"- Status: {', '.join(dirty) if dirty else 'clean'}" if status else "- Status: unavailable")
 
         recent = recent_probe.result()
         if recent:

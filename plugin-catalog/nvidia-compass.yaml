@@ -5,7 +5,7 @@
 # PyPI as a declared Python dependency, installed by Hermes at plugin install time.
 name: nvidia-compass
 repo: https://github.com/NVIDIA-NeMo/nemo-compass
-sha: "e8a157436710f98fdbed2e2c6390dbbc3599f99e"
+sha: "953ed34d464a751bd3cc0712b2a77d111e1d7b10"
 subdir: integrations/hermes
 title: NeMo Compass Trace Insights (Research Preview)
 description: >-
@@ -19,7 +19,7 @@ description: >-
   if Hermes exits; stores each run's session text and report in <HERMES_HOME>/plugin-data/nvidia-compass/;
   reads COMPASS_API_KEY only through get_secret and passes it to the child; `hermes compass report` opens
   the browser. No telemetry.
-docs_url: https://github.com/NVIDIA-NeMo/nemo-compass/blob/e8a157436710f98fdbed2e2c6390dbbc3599f99e/integrations/hermes/README.md
+docs_url: https://github.com/NVIDIA-NeMo/nemo-compass/blob/953ed34d464a751bd3cc0712b2a77d111e1d7b10/integrations/hermes/README.md
 maintainer: NVIDIA
 tier: verified
 category: tools

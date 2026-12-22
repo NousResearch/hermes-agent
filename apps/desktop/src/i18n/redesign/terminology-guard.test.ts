@@ -1,9 +1,9 @@
+// @vitest-environment jsdom
 import { isRecord } from '@hermes/shared/i18n'
 import { renderHook } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import { useAgentSettingsCopy } from '@/app/agent-settings/copy'
-import { useHistoryCopy } from '@/app/agent-settings/history-copy'
 import { useOverviewActionsCopy } from '@/app/agent-settings/overview-actions-copy'
 import { useAgentSettingsEditorCopy } from '@/app/agent-settings/settings-copy'
 import { useAgentSettingsLayoutCopy } from '@/app/agent-settings/settings-layout-copy'
@@ -21,6 +21,7 @@ import { routinesCopy } from '@/app/routines/routines-copy'
 import { appearanceAdvancedCopy } from '@/app/settings/appearance-advanced-copy'
 import { appearanceOverviewCopy } from '@/app/settings/appearance-overview-copy'
 import { redesignNavigationCopy } from '@/app/settings/redesign-navigation-copy'
+import { settingsHomeCopy } from '@/app/settings/settings-home-copy'
 import { settingsPagesCopy } from '@/app/settings/settings-pages-copy'
 
 import { TRANSLATIONS } from '../catalog'
@@ -71,11 +72,11 @@ const REDESIGN_KEEPS: Record<string, string> = {
   // A sign-in / auth "session" (and its token), not a Hermes conversation.
   ...keep(
     'sign-in session',
+    'shell.modelMenu.sessionExpired',
+    'shell.modelMenu.sessionExpiredDetail',
     'boot.failure.remoteDescription',
     'boot.failure.remoteSignInHint',
     'settings.gateway.remoteAuthHint',
-    'settings.gateway.cloudSignedInDesc',
-    'settings.gateway.cloudSignedOutMessage',
     'settings.gateway.authSignedInPassword',
     'settings.gateway.authSignedInOauth',
     'settings.gateway.tokenTitle',
@@ -130,6 +131,8 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.toolsets.browserRealProfile.prompt.body',
     'settings.toolsets.browserRealProfile.prompt.bulletLiveProfile',
     'settings.toolsets.browserRealProfile.prompt.enable',
+    'settings.toolsets.browserRealProfile.unavailable',
+    'settings.toolsets.browserRealProfile.unavailableNoProfile',
     'commandCenter.maintenance.userFile',
     'commandCenter.maintenance.resetUser'
   ),
@@ -143,8 +146,7 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.gateway.webappOauthPaste.placeholder',
     'messaging.relayLink.title',
     'messaging.relayLink.managed',
-    'messaging.relayLink.managedNote',
-    'settings.backup.gatewayDown'
+    'messaging.relayLink.managedNote'
   ),
   // A routine HAS a schedule; "cron" names the expression syntax its input accepts.
   ...keep(
@@ -160,7 +162,6 @@ const REDESIGN_KEEPS: Record<string, string> = {
 const COPY_KEEPS: Record<string, string> = {
   ...keep(
     'browser or user profile',
-    'agentSettingsLayout.summaries.browser',
     'agentSettingsLayout.rows.memory.user_profile_enabled.0',
     'agentSettingsLayout.rows.memory.user_profile_enabled.1'
   ),
@@ -195,12 +196,12 @@ function redesignCopyModules(): Record<string, unknown> {
     discovery: discoveryCopy('en'),
     firstTime: firstTimeCopy('en'),
     hiddenAgent: hook(useHiddenAgentCopy),
-    history: hook(useHistoryCopy),
     newSession: hook(useNewSessionCopy),
     overviewActions: hook(useOverviewActionsCopy),
     pageFrame: hook(usePageFrameCopy),
     redesignNavigation: redesignNavigationCopy('en'),
     routines: routinesCopy('en'),
+    settingsHome: settingsHomeCopy('en'),
     settingsPages: settingsPagesCopy('en'),
     simplifiedAgents: TRANSLATIONS.en.simplifiedAgents,
     usageStats: usageStatsCopy('en')
@@ -254,6 +255,9 @@ const CLASSIC_KEEPS: Record<string, string> = {
     'settings.localModels.browseHint',
     'settings.toolsets.postSetupHint',
     'settings.toolsets.browserRealProfile.signinsRemote',
+    'settings.toolsets.browserRealProfile.unavailable',
+    'settings.toolsets.browserRealProfile.unavailableNoProfile',
+    'settings.backup.unavailableHere',
     'skills.plugins.desktopHalfRemoteTip',
     'updates.versionDetailsRuntimeExternal',
     'install.activeDesc',
@@ -262,7 +266,26 @@ const CLASSIC_KEEPS: Record<string, string> = {
     'preview.web.remoteLoopback',
     'prompts.vaultUnlockDesc',
     'prompts.vaultSaveDesc'
-  )
+  ),
+  // Hermes Cloud calls what it hosts "machines" in both shells: the product's own noun.
+  ...keep(
+    'a Hermes Cloud machine, the product noun',
+    'settings.connections.kindCloudDesc',
+    'settings.connections.cloudAddHint',
+    'shell.gatewayMenu.cloudMachine',
+    'settings.backup.intro',
+    'settings.backup.transferHelp',
+    'settings.backup.chooseAgent',
+    'settings.backup.newAgentTitle',
+    'settings.backup.machinesNotListed',
+    'settings.backup.noAgentsTitle',
+    'settings.backup.allowAccessTitle',
+    'settings.backup.allowAccessHelp',
+    'settings.backup.allowAccess'
+  ),
+
+  // The login-service line is product-wide: the CLI installer and Hermes-Setup print the same words.
+  'gatewayAutostart.tooltip': 'the shared "run in the background" copy, worded the same in every installer'
 }
 
 describe('redesign terminology', () => {

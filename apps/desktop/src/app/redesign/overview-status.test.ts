@@ -1,9 +1,8 @@
+// @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
-  OVERVIEW_STATUS_LABELS,
-  OVERVIEW_STATUS_PRIORITY,
   overviewStatus,
   type OverviewStatusInputs,
   useDebouncedOverviewStatus
@@ -21,19 +20,9 @@ const quiet: OverviewStatusInputs = {
 describe('overviewStatus', () => {
   it('shows Ready when nothing is running', () => {
     expect(overviewStatus(quiet)).toBe('ready')
-    expect(OVERVIEW_STATUS_LABELS.ready).toBe('Ready')
   })
 
   it('applies the M6 priority order exactly', () => {
-    expect(OVERVIEW_STATUS_PRIORITY).toEqual([
-      'offline',
-      'needs-you',
-      'working',
-      'thinking',
-      'still-working',
-      'background',
-      'ready'
-    ])
     expect(overviewStatus({ ...quiet, background: true, needsInput: true, reachable: false, stalled: true, working: true })).toBe(
       'offline'
     )
@@ -44,18 +33,6 @@ describe('overviewStatus', () => {
     expect(overviewStatus({ ...quiet, background: true, stalled: true, thinking: true })).toBe('thinking')
     expect(overviewStatus({ ...quiet, background: true, stalled: true })).toBe('still-working')
     expect(overviewStatus({ ...quiet, background: true })).toBe('background')
-  })
-
-  it('uses the sentence-case labels from the spec', () => {
-    expect(OVERVIEW_STATUS_LABELS).toEqual({
-      background: 'Running in background',
-      'needs-you': 'Needs you',
-      offline: 'Offline',
-      ready: 'Ready',
-      'still-working': 'Still working',
-      thinking: 'Thinking',
-      working: 'Working'
-    })
   })
 })
 

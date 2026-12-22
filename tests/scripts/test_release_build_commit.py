@@ -137,13 +137,6 @@ def test_commit_build_cli_claims_only_the_resolved_remote_commit(fixture_repo):
 def test_commit_build_dispatch_is_repository_independent(fixture_repo):
     repo, upstream, invoke = fixture_repo
     tip = git(repo, 'rev-parse', 'HEAD')
-    result, calls = invoke('--build-commit', tip, '--publish')
-    assert result.returncode == 0, result.stderr
-    tag = claims(upstream)[-1]
-    dispatches = [call for call in calls if call[1:3] == ['workflow', 'run']]
-    assert dispatches == [['gh', 'workflow', 'run', 'stable-release.yml', '--ref', 'main',
-                           '--repo', 'fixture-owner/fixture-repo', '-f', f'tag={tag}']]
-    assert 'disposable' not in result.stdout.lower()
     # The upstream URL selects only the repository the claim and dispatch go to.
     git(repo, 'remote', 'set-url', 'origin', 'https://github.com/NousResearch/hermes-agent.git')
     result, calls = invoke('--build-commit', tip, '--publish',

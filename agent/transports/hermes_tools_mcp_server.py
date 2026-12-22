@@ -83,6 +83,8 @@ def _build_server() -> Any:
     except ImportError as exc:  # pragma: no cover - install hint
         raise ImportError(f"hermes-tools MCP server requires the 'mcp' package: {exc}") from exc
 
+    from agent.skill_utils import parse_config_string_list
+    from hermes_cli.config import load_config_readonly
     from tools.schemas import get_tool_definitions
     from tools.calls import handle_function_call
 
@@ -97,10 +99,13 @@ def _build_server() -> Any:
         ),
     )
 
-    # Authoritative Hermes schemas so MCP clients see the same parameter docs the model does.
+    # Authoritative Hermes schemas so MCP clients see the same parameter docs the model does. A tool in
+    # agent.disabled_toolsets is never registered, so it is neither listed nor callable (#165766).
+    agent_cfg = load_config_readonly().get("agent") or {}
+    disabled = parse_config_string_list(agent_cfg.get("disabled_toolsets")) or None
     all_defs = {
         td["function"]["name"]: td["function"]
-        for td in (get_tool_definitions(quiet_mode=True) or [])
+        for td in (get_tool_definitions(disabled_toolsets=disabled, quiet_mode=True) or [])
         if isinstance(td, dict) and td.get("type") == "function"
     }
 

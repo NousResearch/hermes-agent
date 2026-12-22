@@ -1,8 +1,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { HermesConnection } from '@/global'
 import type { SessionInfo } from '@/types/hermes'
 
-const patch = vi.fn<(id: string, pinned: boolean, profile?: null | string) => Promise<{ ok: boolean }>>(() =>
+const patch = vi.fn<(id: string, pinned: boolean, scope?: unknown) => Promise<{ ok: boolean }>>(() =>
   Promise.resolve({ ok: true })
 )
 
@@ -10,17 +11,55 @@ vi.mock('@/hermes', () => ({
   // The layout store reaches the profile store, which sets the request profile
   // at import time; this suite only cares about the pin call.
   setApiRequestProfile: () => {},
-  setSessionPinnedRemote: (id: string, pinned: boolean, profile?: null | string) => patch(id, pinned, profile)
+  setSessionPinnedRemote: (id: string, pinned: boolean, scope?: unknown) => patch(id, pinned, scope)
 }))
 
-import { $pinnedSessionIds } from '@/store/layout'
+import { simplifiedPins } from '@/app/chat/sidebar/simplified-session-model'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { $pinnedSessionIds, unpinSession } from '@/store/layout'
+import { $portalNonExplicitShelfSessions, $portalProjectSessions } from '@/store/portal-projects'
+import { $portalCarriedSessions, $portalNoProjectPreviewSessions } from '@/store/portal-projects-carried'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $cronSessions, $messagingSessions, $sessions, applySessionTitle, touchSessionActivity } from '@/store/session'
+import {
+  $cronSessions,
+  $messagingSessions,
+  $sessions,
+  applySessionTitle,
+  mergeSessionPage,
+  setConnection,
+  touchSessionActivity
+} from '@/store/session'
+import {
+  $removedSessionIds,
+  beginSessionMutation,
+  captureSessionTombstoneGenerations,
+  endSessionMutation,
+  tombstoneSessions
+} from '@/store/session-removal'
 
-import { $unconfirmedPinWrites, forgetPinSyncState, resetSessionPinMirror, watchSessionPins } from './session-pin-sync'
+import { readPinIntents, updatePinIntent, withoutPinIntent } from './pinned-sessions'
+import {
+  $unconfirmedPinWrites,
+  capturePinEdits,
+  forgetPinSyncState,
+  localPinToggleCount,
+  resetSessionPinMirror,
+  settleRemotePinWrite,
+  watchSessionPins
+} from './session-pin-sync'
 
 const row = (id: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
   ({ id, message_count: 1, source: 'cli', started_at: 0, title: id, ...extra }) as SessionInfo
+
+const remote = (connectionId: string): HermesConnection =>
+  ({
+    baseUrl: 'https://gw.example:8443',
+    connectionId,
+    mode: 'remote',
+    profile: 'default',
+    token: 't',
+    wsUrl: 'ws://x'
+  }) as unknown as HermesConnection
 
 const flush = () => Promise.resolve()
 
@@ -36,6 +75,15 @@ beforeEach(() => {
   $cronSessions.set([])
   $messagingSessions.set([])
   $pinnedSessionIds.set([])
+  $portalProjectSessions.set({})
+  $portalNonExplicitShelfSessions.set({})
+  $portalCarriedSessions.set({})
+  $portalNoProjectPreviewSessions.set({})
+  $primaryGatewayRoute.set({ connectionId: null, mode: null })
+  $removedSessionIds.set(new Set())
+  // Pin sync only reconciles for a published connection whose scope the
+  // connection-scoped stores are on; the local connection is the bare key.
+  setConnection({ mode: 'local' } as unknown as HermesConnection)
   // The mirror/pending/unconfirmed maps are module-global, so one test's
   // bookkeeping would otherwise suppress the next test's PATCH (or fence out
   // its page). Same reset the gateway switch uses.
@@ -48,6 +96,13 @@ afterEach(() => {
   $cronSessions.set([])
   $messagingSessions.set([])
   $pinnedSessionIds.set([])
+  $portalProjectSessions.set({})
+  $portalNonExplicitShelfSessions.set({})
+  $portalCarriedSessions.set({})
+  $portalNoProjectPreviewSessions.set({})
+  $primaryGatewayRoute.set({ connectionId: null, mode: null })
+  $removedSessionIds.set(new Set())
+  setConnection(null)
 })
 
 describe('watchSessionPins', () => {
@@ -119,6 +174,307 @@ describe('watchSessionPins', () => {
 
     expect(patch).not.toHaveBeenCalled()
   })
+
+  describe('forgetPinSyncState with a pre-request pin snapshot', () => {
+    const shared = { connectionId: 'local', pinned: true }
+
+    beforeEach(() => updatePinIntent('shared', null))
+    afterEach(() => updatePinIntent('shared', null))
+
+    it('keeps an edit journaled for another profile on the same id', () => {
+      updatePinIntent('shared', { ...shared, profile: 'work', rev: 1 })
+      const captured = capturePinEdits(row('shared', { connection_id: 'local', profile: 'default' }))
+
+      forgetPinSyncState('shared', captured)
+
+      expect(readPinIntents().shared).toEqual({ ...shared, profile: 'work', rev: 1 })
+    })
+
+    it('keeps a newer revision written after the snapshot, and clears an unchanged one', () => {
+      updatePinIntent('shared', { ...shared, profile: 'default', rev: 1 })
+      const captured = capturePinEdits(row('shared', { connection_id: 'local', profile: 'default' }))
+      updatePinIntent('shared', { ...shared, profile: 'default', rev: 2 })
+
+      forgetPinSyncState('shared', captured)
+
+      expect(readPinIntents().shared?.rev).toBe(2)
+
+      const unchanged = capturePinEdits(row('shared', { connection_id: 'local', profile: 'default' }))
+      forgetPinSyncState('shared', unchanged)
+
+      expect(readPinIntents().shared).toBeUndefined()
+    })
+
+    it('leaves the pin set and write guard alone for another profile’s edit', () => {
+      const owner = row('shared', { connection_id: 'local', profile: 'default' })
+      $pinnedSessionIds.set(['shared'])
+      updatePinIntent('shared', { ...shared, profile: 'work', rev: 1 })
+      settleRemotePinWrite(owner, true)
+      const captured = capturePinEdits(owner)
+
+      forgetPinSyncState('shared', captured)
+
+      expect(readPinIntents().shared).toEqual({ ...shared, profile: 'work', rev: 1 })
+      expect($pinnedSessionIds.get()).toEqual(['shared'])
+      expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+    })
+
+    it('settles only the captured gateway’s journal after a scope switch', () => {
+      const ownerA = row('shared', { connection_id: 'local', profile: 'default' })
+      const ownerB = row('shared', { connection_id: 'remote-b', profile: 'default' })
+      updatePinIntent('shared', { ...shared, profile: 'default', rev: 1 })
+      const captured = capturePinEdits(ownerA)
+
+      setConnection(remote('remote-b'))
+      resetSessionPinMirror()
+      withoutPinIntent(() => $pinnedSessionIds.set(['shared']))
+      settleRemotePinWrite(ownerB, true)
+      expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+
+      forgetPinSyncState('shared', captured)
+
+      expect($pinnedSessionIds.get()).toEqual(['shared'])
+      expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+      expect(readPinIntents('')['shared']).toBeUndefined()
+    })
+
+    it('never drops the active gateway’s pin for an unowned secondary row', () => {
+      const secondary = row('shared', { connection_id: 'remote-b', profile: 'default' })
+      withoutPinIntent(() => $pinnedSessionIds.set(['shared']))
+      const captured = capturePinEdits(secondary)
+
+      forgetPinSyncState('shared', captured)
+
+      expect($pinnedSessionIds.get()).toEqual(['shared'])
+    })
+
+    it('leaves the pin set and write guard alone when a newer revision superseded the snapshot', () => {
+      const owner = row('shared', { connection_id: 'local', profile: 'default' })
+      $pinnedSessionIds.set(['shared'])
+      updatePinIntent('shared', { ...shared, profile: 'default', rev: 1 })
+      const captured = capturePinEdits(owner)
+      settleRemotePinWrite(owner, true)
+      updatePinIntent('shared', { ...shared, profile: 'default', rev: 2 })
+
+      forgetPinSyncState('shared', captured)
+
+      expect(readPinIntents().shared?.rev).toBe(2)
+      expect($pinnedSessionIds.get()).toEqual(['shared'])
+      expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+    })
+  })
+
+  it('does not re-pin an older chat unpinned elsewhere once its row loads', async () => {
+    // A local pin for a chat outside the loaded window waits, pending, for its row.
+    $pinnedSessionIds.set(['old'])
+    await flush()
+    expect(patch).not.toHaveBeenCalled()
+
+    // The sidebar unpinned it on the backend directly.
+    settleRemotePinWrite(row('old', { pinned: false }), false)
+    await flush()
+    expect($pinnedSessionIds.get()).not.toContain('old')
+    expect(patch).not.toHaveBeenCalled()
+
+    // The chat loads later (opened, or back in the recents window).
+    $sessions.set([row('old', { pinned: false })])
+    await flush()
+
+    expect(patch).not.toHaveBeenCalled()
+    expect($pinnedSessionIds.get()).not.toContain('old')
+  })
+
+  it('keeps a settled unpin when the loaded row, or a late page, still says pinned', async () => {
+    $sessions.set([row('stale', { pinned: true })])
+    await flush()
+    expect($pinnedSessionIds.get()).toContain('stale')
+    patch.mockClear()
+
+    settleRemotePinWrite(row('stale', { pinned: false }), false)
+    await flush()
+    expect($pinnedSessionIds.get()).not.toContain('stale')
+    expect($sessions.get()[0].pinned).toBe(false)
+
+    // A page requested before the sidebar's PATCH lands after it.
+    $sessions.set([row('stale', { pinned: true })])
+    await flush()
+
+    expect($pinnedSessionIds.get()).not.toContain('stale')
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('settles an unpin under an older tip of the lineage the pin set holds', async () => {
+    // Held under an earlier tip, from before a compression rotated the id.
+    $pinnedSessionIds.set(['tip1'])
+    await flush()
+    const current = { _lineage_ids: ['root', 'tip1', 'tip2'], _lineage_root_id: 'root' }
+
+    settleRemotePinWrite(row('tip2', { ...current, pinned: false }), false)
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual([])
+
+    // The chat loads; a page from before the write still says pinned.
+    $sessions.set([row('tip2', { ...current, pinned: true })])
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it("keeps an older tip's pin when that id is a same-id chat in the active profile", async () => {
+    $activeGatewayProfile.set('work')
+    // 'tip1' is both an older tip of home's chat and a pinned chat of its own in work.
+    $sessions.set([row('tip1', { profile: 'work', pinned: true })])
+    await flush()
+    $pinnedSessionIds.set(['tip1', 'root'])
+    await flush()
+
+    settleRemotePinWrite(
+      row('tip2', { _lineage_ids: ['root', 'tip1', 'tip2'], _lineage_root_id: 'root', profile: 'home', pinned: false }),
+      false
+    )
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual(['tip1'])
+    $activeGatewayProfile.set('default')
+  })
+
+  it('settles an unpin under the lineage root the pin set holds', async () => {
+    $pinnedSessionIds.set(['root'])
+    await flush()
+
+    settleRemotePinWrite(row('tip', { _lineage_root_id: 'root', pinned: false }), false)
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('fences a late pinned page for a chat the pin set does not hold', async () => {
+    $sessions.set([row('recent', { pinned: false })])
+    await flush()
+
+    settleRemotePinWrite(row('recent', { pinned: false }), false)
+    await flush()
+
+    // A page requested before the sidebar's PATCH lands after it.
+    $sessions.set([row('recent', { pinned: true })])
+    await flush()
+
+    expect($pinnedSessionIds.get()).not.toContain('recent')
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('lets a sidebar pin right after a sidebar unpin show, without a PATCH from here', async () => {
+    $sessions.set([row('again', { pinned: true })])
+    await flush()
+    patch.mockClear()
+
+    settleRemotePinWrite(row('again', { pinned: false }), false)
+    await flush()
+    settleRemotePinWrite(row('again', { pinned: true }), true)
+    await flush()
+
+    // A page from between the two writes still says unpinned.
+    $sessions.set([row('again', { pinned: false })])
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual(['again'])
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('takes a sidebar pin of a chat that is not loaded without PATCHing it again', async () => {
+    settleRemotePinWrite(row('unloaded', { pinned: true }), true)
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual(['unloaded'])
+
+    $sessions.set([row('unloaded', { pinned: true })])
+    await flush()
+
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('makes no pin PATCH when a sidebar unpin settles over a failed pin', async () => {
+    $sessions.set([row('failed', { pinned: false })])
+    await flush()
+    patch.mockRejectedValueOnce(new Error('offline'))
+    $pinnedSessionIds.set(['failed'])
+    await flush()
+    await flush()
+    expect(patch).toHaveBeenCalledWith('failed', true, undefined)
+    patch.mockClear()
+
+    // The pin waits, pending, for a retry; the sidebar unpins the chat meanwhile.
+    settleRemotePinWrite(row('failed', { pinned: false }), false)
+    await flush()
+
+    expect(patch).not.toHaveBeenCalled()
+    expect($pinnedSessionIds.get()).not.toContain('failed')
+  })
+
+  it('counts pins made in the app, not ones adopted from a page or settled from the sidebar', async () => {
+    const count = localPinToggleCount
+    const before = { mine: count('mine'), theirs: count('theirs'), side: count('side') }
+
+    $pinnedSessionIds.set(['mine'])
+    await flush()
+    $sessions.set([row('theirs', { pinned: true })])
+    await flush()
+    settleRemotePinWrite(row('side', { pinned: true }), true)
+    await flush()
+    $pinnedSessionIds.set($pinnedSessionIds.get().filter(id => id !== 'mine'))
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual(['theirs', 'side'])
+    expect(count('mine') - before.mine).toBe(2)
+    expect(count('theirs') - before.theirs).toBe(0)
+    expect(count('side') - before.side).toBe(0)
+  })
+
+  it('does not take a row cached before the sidebar re-pin as its confirmation', async () => {
+    $sessions.set([row('flip', { pinned: false })])
+    await flush()
+    settleRemotePinWrite(row('flip', { pinned: false }), false)
+    await flush()
+    // A page from before that unpin lands: fenced, but now cached as pinned.
+    $sessions.set([row('flip', { pinned: true })])
+    await flush()
+    patch.mockClear()
+
+    settleRemotePinWrite(row('flip', { pinned: true }), true)
+    await flush()
+    // An unrelated update reconciles against the cached row.
+    $pinnedSessionIds.set([...$pinnedSessionIds.get(), 'unrelated'])
+    await flush()
+    // A still older page, from before both writes.
+    $sessions.set([row('flip', { pinned: false })])
+    await flush()
+
+    expect($pinnedSessionIds.get()).toContain('flip')
+  })
+
+  it("leaves the pin set alone for another gateway's row", async () => {
+    $pinnedSessionIds.set(['shared'])
+    await flush()
+
+    settleRemotePinWrite(row('shared', { connection_id: 'other-gateway', pinned: false }), false)
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual(['shared'])
+  })
+
+  it('keeps the pin when the id resolves to a same-id chat in the active profile', async () => {
+    $activeGatewayProfile.set('work')
+    $sessions.set([row('twin', { profile: 'work', pinned: true }), row('twin', { profile: 'home', pinned: false })])
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual(['twin'])
+
+    settleRemotePinWrite(row('twin', { profile: 'home', pinned: false }), false)
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual(['twin'])
+    $activeGatewayProfile.set('default')
+  })
 })
 
 describe('watchSessionPins remote pull', () => {
@@ -165,13 +521,6 @@ describe('watchSessionPins remote pull', () => {
     } finally {
       $activeGatewayProfile.set('default')
     }
-  })
-
-  it('adopts a pin another app made', async () => {
-    $sessions.set([row('remote', { pinned: true })])
-    await flush()
-
-    expect($pinnedSessionIds.get()).toContain('remote')
   })
 
   it('adopts a remote pin on the durable lineage root, not the live tip', async () => {
@@ -238,19 +587,6 @@ describe('watchSessionPins remote pull', () => {
 
     expect($pinnedSessionIds.get()).not.toContain('sticky')
     expect(patch).toHaveBeenCalledWith('sticky', false, undefined)
-  })
-
-  it('keeps a deferred pin (row not yet loaded) when a stale page finally arrives', async () => {
-    $pinnedSessionIds.set(['deferred'])
-    await flush()
-    expect(patch).not.toHaveBeenCalled()
-
-    // The page that loads the row still predates our intent.
-    $sessions.set([row('deferred', { pinned: false })])
-    await flush()
-
-    expect($pinnedSessionIds.get()).toContain('deferred')
-    expect(patch).toHaveBeenCalledWith('deferred', true, undefined)
   })
 
   it('ignores a stale page that contradicts a write still in flight', async () => {
@@ -394,30 +730,6 @@ describe('watchSessionPins remote pull', () => {
     }
   })
 
-  it('does not resurrect a batch of shift-click unpins after the guard', async () => {
-    vi.useFakeTimers()
-
-    try {
-      $sessions.set([row('s1', { pinned: true }), row('s2', { pinned: true }), row('s3', { pinned: true })])
-      await flush()
-      expect($pinnedSessionIds.get()).toEqual(['s1', 's2', 's3'])
-
-      // Rapid, one-at-a-time unpins (shift+click each row).
-      $pinnedSessionIds.set(['s2', 's3'])
-      $pinnedSessionIds.set(['s3'])
-      $pinnedSessionIds.set([])
-      await flush()
-
-      vi.advanceTimersByTime(11_000)
-      $sessions.set([...$sessions.get()])
-      await flush()
-
-      expect($pinnedSessionIds.get()).toEqual([])
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
   it('does not let a value-copied painted row confirm the guard while the PATCH is in flight', async () => {
     // applyRowPinned paints the local intent onto a row object, but SessionInfo
     // rows are re-spread by value on ordinary user paths (touchSessionActivity on
@@ -501,7 +813,7 @@ describe('watchSessionPins remote pull', () => {
     await flush()
 
     expect($pinnedSessionIds.get()).toContain('failed')
-    expect(patch).toHaveBeenCalledWith('failed', true, undefined)
+    expect(patch).toHaveBeenCalledWith('failed', true, { connectionId: null, pinnedRoute: true, profile: 'default' })
   })
 
   it('does not oscillate when two profiles share a session id with conflicting pins', async () => {
@@ -564,5 +876,262 @@ describe('watchSessionPins remote pull', () => {
     // The active profile's row is authoritative, so the pin is dropped.
     expect($pinnedSessionIds.get()).toEqual([])
     $activeGatewayProfile.set('default')
+  })
+})
+
+describe('Portal session caches', () => {
+  // A pinned chat that fell past the `$sessions` page limit: the Portal sidebar
+  // keeps rendering it from its own caches, which no `$sessions` page replaces.
+  const portalRow = () => row('portal-only', { pinned: true, profile: 'research' })
+
+  it('repaints every Portal cache on unpin so the chat never returns to Pinned', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const cached = portalRow()
+      $portalProjectSessions.set({
+        'owner::project': {
+          failed: false,
+          loading: false,
+          sessionCount: 1,
+          sessionIds: [cached.id],
+          sessions: [cached],
+          shelfSessions: [cached]
+        }
+      })
+      $portalNonExplicitShelfSessions.set({ owner: [cached] })
+      $portalCarriedSessions.set({
+        'owner\u0000portal-only': { agent: 'owner', carriedAt: 1, row: cached, tombstones: new Map() }
+      })
+      $portalNoProjectPreviewSessions.set({ owner: [cached] })
+      await flush()
+
+      // The pull adopts the cache's pin; now unpin it outside the sidebar.
+      expect($pinnedSessionIds.get()).toEqual(['portal-only'])
+      unpinSession('portal-only')
+      await flush()
+      // The untagged cache row resolves to its key's machine, so the write names `local`
+      // explicitly instead of falling back to the ambient profile alone.
+      expect(patch).toHaveBeenCalledWith('portal-only', false, { connectionId: 'local', profile: 'research' })
+
+      expect($portalProjectSessions.get()['owner::project'].sessions?.[0].pinned).toBe(false)
+      expect($portalProjectSessions.get()['owner::project'].shelfSessions?.[0].pinned).toBe(false)
+      expect($portalNonExplicitShelfSessions.get().owner[0].pinned).toBe(false)
+      expect(Object.values($portalCarriedSessions.get())[0].row.pinned).toBe(false)
+      expect($portalNoProjectPreviewSessions.get().owner[0].pinned).toBe(false)
+
+      // The 10 s guard lapses and an unrelated refresh reconciles the caches.
+      vi.advanceTimersByTime(11_000)
+      $sessions.set([row('unrelated')])
+      await flush()
+
+      expect($pinnedSessionIds.get()).toEqual([])
+      expect(
+        simplifiedPins($portalNoProjectPreviewSessions.get().owner, $pinnedSessionIds.get(), $unconfirmedPinWrites.get())
+      ).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('resolves a Portal-only row owner for a non-sidebar unpin', async () => {
+    setConnection({
+      baseUrl: 'https://gw-b.example',
+      connectionId: 'gateway-b',
+      mode: 'remote',
+      profile: 'default',
+      token: 't',
+      wsUrl: 'ws://x'
+    } as unknown as HermesConnection)
+    $portalProjectSessions.set({
+      'owner::project': {
+        failed: false,
+        loading: false,
+        sessionCount: 1,
+        sessionIds: ['older-portal'],
+        sessions: [row('older-portal', { connection_id: 'gateway-b', pinned: true, profile: 'research' })]
+      }
+    })
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual(['older-portal'])
+
+    unpinSession('older-portal')
+    await flush()
+
+    // Not the ambient active profile: the portal row names the owner to PATCH.
+    expect(patch).toHaveBeenCalledWith('older-portal', false, {
+      connectionId: 'gateway-b',
+      profile: 'research'
+    })
+  })
+
+  it('does not re-pin a Portal row the user just archived', async () => {
+    const cached = row('portal-archived', { pinned: true, profile: 'research' })
+    $portalProjectSessions.set({
+      '["local","research"]::project': {
+        failed: false,
+        loading: false,
+        sessionCount: 1,
+        sessionIds: [cached.id],
+        sessions: [cached],
+        shelfSessions: [cached]
+      }
+    })
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual(['portal-archived'])
+
+    // archiveSession/removeSession: tombstones the row, claims the mutation and
+    // clears the pin, without touching the Portal caches. Their stale
+    // `pinned: true` copy is what the very next pull pass reads.
+    tombstoneSessions([cached.id], cached)
+    const lease = beginSessionMutation([cached.id])
+    unpinSession(cached.id)
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect(patch).not.toHaveBeenCalledWith('portal-archived', false, expect.anything())
+
+    // The RPC settles while the cache still holds the row: the tombstone alone
+    // keeps it out until a refresh replaces the cache.
+    endSessionMutation([cached.id], lease)
+    $sessions.set([row('unrelated')])
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+  })
+
+  it('does not re-pin a carried Portal row archived after it was carried', async () => {
+    const cached = row('carried-archived', { pinned: true, profile: 'research' })
+    const tombstones = captureSessionTombstoneGenerations()
+    $portalCarriedSessions.set({
+      '["local","research"]\u0000carried-archived': {
+        agent: '["local","research"]',
+        carriedAt: 1,
+        row: cached,
+        tombstones
+      }
+    })
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual(['carried-archived'])
+
+    tombstoneSessions([cached.id], cached)
+    unpinSession(cached.id)
+    await flush()
+
+    // A later tree refresh prunes the tombstone; the entry's own snapshot still
+    // hides the stale copy.
+    $removedSessionIds.set(new Set())
+    $sessions.set([row('unrelated')])
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+  })
+
+  it('does not adopt a leftover local Portal row into a newly-fronted remote primary', async () => {
+    // The primary switch never clears the Portal caches, and the local rows they
+    // hold are bare (`connection_id` unset) because that is how the Portal
+    // writes this machine's rows.
+    $primaryGatewayRoute.set({ connectionId: 'gw-b', mode: 'remote' })
+    setConnection(remote('gw-b'))
+    $portalNoProjectPreviewSessions.set({
+      '[null,"default"]': [row('shared', { pinned: true, profile: 'default' })],
+      '["gw-b","default"]': [row('shared', { connection_id: 'gw-b', pinned: false, profile: 'default' })]
+    })
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+  })
+
+  it("leaves a local Portal copy alone when another gateway's same-id row is unpinned", async () => {
+    $primaryGatewayRoute.set({ connectionId: 'gw-b', mode: 'remote' })
+    setConnection(remote('gw-b'))
+    $portalNoProjectPreviewSessions.set({
+      '[null,"default"]': [row('shared', { pinned: true, profile: 'default' })]
+    })
+    $sessions.set([row('shared', { connection_id: 'gw-b', pinned: true, profile: 'default' })])
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual(['shared'])
+
+    unpinSession('shared')
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    // Same (profile, id), different machine: the gw-b write must not flip the
+    // [null, profile] local cache entry.
+    expect($portalNoProjectPreviewSessions.get()['[null,"default"]'][0].pinned).toBe(true)
+  })
+
+  it("paints a secondary gateway's Portal cache on settle without touching this window's pins", async () => {
+    setConnection(remote('gateway-a'))
+    const secondary = row('older', { connection_id: 'gateway-b', pinned: true, profile: 'research' })
+    const localTwin = row('older', { pinned: true, profile: 'research' })
+    $portalProjectSessions.set({
+      '["gateway-b","research"]::project': {
+        failed: false,
+        loading: false,
+        sessionCount: 1,
+        sessionIds: ['older'],
+        sessions: [secondary]
+      }
+    })
+    $portalNonExplicitShelfSessions.set({ '[null,"research"]': [localTwin] })
+    expect($pinnedSessionIds.get()).toEqual([])
+
+    // A direct sidebar unpin of the kept gateway's row settled on this window.
+    settleRemotePinWrite(secondary, false)
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect($unconfirmedPinWrites.get().has('older')).toBe(false)
+    expect(patch).not.toHaveBeenCalled()
+    expect($portalProjectSessions.get()['["gateway-b","research"]::project'].sessions?.[0].pinned).toBe(false)
+    expect($portalNonExplicitShelfSessions.get()['[null,"research"]'][0].pinned).toBe(true)
+  })
+
+  it.each(['remote', 'confirmed local'])('keeps a %s unpin when the row leaves recents', async source => {
+    // A pinned chat the Portal shelf caches: the pull adopts the pin from recents.
+    const cached = row('falls-off', { pinned: true, profile: 'research' })
+    $sessions.set([cached])
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual(['falls-off'])
+
+    if (source === 'remote') {
+      // The shelf caches the pinned chat, then recents reports a remote unpin.
+      $portalNonExplicitShelfSessions.set({ '["local","research"]': [cached] })
+      await flush()
+      $sessions.set([row('falls-off', { pinned: false, profile: 'research' })])
+      await flush()
+      // Adopting the unpin is not a write: the server already holds `false`.
+      expect(patch).not.toHaveBeenCalled()
+    } else {
+      // Unpinning here paints the rows loaded now. A shelf read issued before
+      // the write lands afterwards carrying the stale flag; the write guard
+      // fences it until a real page confirms the value this window wrote.
+      unpinSession('falls-off')
+      await flush()
+      expect(patch).toHaveBeenCalledWith('falls-off', false, 'research')
+      $portalNonExplicitShelfSessions.set({ '["local","research"]': [cached] })
+      await flush()
+      expect($portalNonExplicitShelfSessions.get()['["local","research"]'][0].pinned).toBe(true)
+      $sessions.set([row('falls-off', { pinned: false, profile: 'research' })])
+      await flush()
+    }
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    // The accepted unpin is carried onto the shelf copy while that copy is
+    // still identifiable as the row recents just confirmed.
+    expect($portalNonExplicitShelfSessions.get()['["local","research"]'][0].pinned).toBe(false)
+
+    const calls = patch.mock.calls.length
+    // The next recents page omits the chat. With the pin gone it is no
+    // survivor, so `$sessions` drops it and the shelf copy is the only row
+    // left to reconcile — a stale `pinned: true` here puts the chat back.
+    $sessions.set(mergeSessionPage($sessions.get(), [], $pinnedSessionIds.get()))
+    await flush()
+
+    expect($sessions.get()).toEqual([])
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect($portalNonExplicitShelfSessions.get()['["local","research"]'][0].pinned).toBe(false)
+    // Clearing the cached copy is a repaint, never another PATCH.
+    expect(patch.mock.calls.length).toBe(calls)
   })
 })

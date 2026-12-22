@@ -512,8 +512,8 @@ def has_aws_credentials(env: Optional[dict[str, str]] = None, *, instance_metada
 
 def resolve_bedrock_region(env: Optional[dict[str, str]] = None) -> str:
     """AWS_REGION → AWS_DEFAULT_REGION → botocore configured region (~/.aws/config profiles) → us-east-1."""
-    env = env if env is not None else os.environ
-    explicit = env.get("AWS_REGION", "").strip() or env.get("AWS_DEFAULT_REGION", "").strip()
+    env_map = env if env is not None else os.environ
+    explicit = env_map.get("AWS_REGION", "").strip() or env_map.get("AWS_DEFAULT_REGION", "").strip()
     if explicit:
         return explicit
     with suppress(Exception):

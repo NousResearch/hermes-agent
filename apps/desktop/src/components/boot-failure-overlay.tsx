@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import { type ComponentProps, lazy, type ReactNode, Suspense, useEffect, useState } from 'react'
 
+import { CloudSignInPendingStrip } from '@/app/settings/cloud-sign-in-pending'
 import { Button } from '@/components/ui/button'
 import { DialogCloseButton } from '@/components/ui/dialog'
 import { ErrorIcon } from '@/components/ui/error-state'
@@ -28,7 +29,7 @@ import {
   isRemoteConfig,
   isRemoteReauthFailure,
   signInLabel,
-  sshFailureMessage
+  sshBootFailureHeadline
 } from './boot-failure-reauth'
 
 // The recovery "Gateway settings" view embeds the real Settings → Gateway panel
@@ -234,6 +235,8 @@ export function BootFailureOverlay() {
   // to the full Settings page (keeps the user on the recovery surface, no z-index
   // juggling, no second connection form to maintain).
   const [view, setView] = useState<RecoveryView>('recovery')
+  // A Hermes Cloud browser sign-in started from this card is pending.
+  const [cloudBrowserPending, setCloudBrowserPending] = useState(false)
   // Dismissal hides the modal only. The latched boot error stays so recovery
   // can return, and a later clear or a different error shows the overlay again.
   const [dismissedError, setDismissedError] = useState<string | null>(null)
@@ -407,8 +410,9 @@ export function BootFailureOverlay() {
   }
 
   // Clear this gateway's stale auth first, then re-establish it through the
-  // connection's owning login flow. Hermes Cloud must reuse its portal session
-  // and per-agent cascade; generic remote gateways use native/embedded OAuth.
+  // connection's owning login flow. Hermes Cloud reuses its desktop session
+  // (browser sign-in only when absent) and the per-agent token exchange;
+  // generic remote gateways use native/embedded OAuth.
   // Reload after success so boot mints a fresh ticket against the new session.
   // The cloud ladder is shared with Settings (reestablishCloudAgentSession) so
   // the boot recovery and the in-Settings recovery cannot drift apart.
@@ -429,15 +433,23 @@ export function BootFailureOverlay() {
       let error: string | undefined
 
       if (connectionConfig?.mode === 'cloud' && desktop?.cloud) {
-        // The ladder drops this gateway's lapsed cookies itself — logging out
+        // The ladder drops this gateway's lapsed bearer itself — logging out
         // here as well would fire the IPC twice for the cloud path.
-        const outcome = await reestablishCloudAgentSession(desktop, remoteReauth.url)
+        const outcome = await reestablishCloudAgentSession(desktop, remoteReauth.url, {
+          onBrowserSignIn: setCloudBrowserPending
+        })
+
+        // A Deny in the browser or Cancel sign-in is the user's choice: quiet.
+        if (outcome === 'cancelled') {
+          return
+        }
 
         if (outcome === 'portal-incomplete') {
+          // The Cloud sign-in happens in the default browser, not a window.
           notify({
             kind: 'warning',
             title: t.boot.failure.signInIncompleteTitle,
-            message: t.boot.failure.signInIncompleteMessage
+            message: t.boot.failure.browserSignInIncompleteMessage
           })
 
           return
@@ -450,6 +462,12 @@ export function BootFailureOverlay() {
         clearAllSidebarSnapshots()
 
         const result: DesktopOauthLoginResult | undefined = await desktop?.oauthLoginConnectionConfig(remoteReauth.url)
+
+        // A Deny in the browser is the user's choice: quiet.
+        if (result?.cancelled) {
+          return
+        }
+
         connected = result?.connected === true
         error = result?.error
       }
@@ -487,7 +505,7 @@ export function BootFailureOverlay() {
   // into one plain sentence, raw output collapsed underneath (desktop-05).
   const failureCopy: LocalBootFailureCopy =
     connectionConfig?.mode === 'ssh'
-      ? { headline: sshFailureMessage(connectionConfig, boot.error, t.settings.gateway), rawDetail: null }
+      ? { headline: sshBootFailureHeadline(connectionConfig, boot.error, t.settings.gateway, boot.errorKind), rawDetail: null }
       : localBootFailureCopy(boot.error, t.boot.causes)
 
   const label = signInLabel(remoteReauth, {
@@ -593,6 +611,8 @@ export function BootFailureOverlay() {
             {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
           </div>
 
+          <CloudSignInPendingStrip copy={t.settings.gateway} pending={cloudBrowserPending} />
+
           {logs.length > 0 ? (
             <div className="grid gap-2">
               <Button
@@ -604,7 +624,14 @@ export function BootFailureOverlay() {
               >
                 {showLogs ? copy.hideRecentLogs : copy.showRecentLogs}
               </Button>
-              {showLogs ? <LogView className="max-h-48">{logs.slice(-40).join('')}</LogView> : null}
+              {showLogs ? (
+                <LogView className="max-h-48">
+                  {logs
+                    .slice(-40)
+                    .map(line => line.replace(/\r?\n$/, ''))
+                    .join('\n')}
+                </LogView>
+              ) : null}
             </div>
           ) : null}
         </div>

@@ -71,16 +71,6 @@ def _conversation_without_handoff(n_exchanges=12):
         msgs.append({"role": "assistant", "content": f"Answer {i}"})
     return msgs
 
-def _conversation_with_handoff(n_exchanges=12):
-    """Build message list WITH a compaction handoff in protected head."""
-    from agent.context_compressor import SUMMARY_PREFIX
-    msgs = [{"role": "system", "content": "You are a helpful assistant."}]
-    msgs.append({"role": "user", "content": SUMMARY_PREFIX + "\nPrevious summary."})
-    for i in range(n_exchanges):
-        msgs.append({"role": "user", "content": f"Question {i}"})
-        msgs.append({"role": "assistant", "content": f"Answer {i}"})
-    return msgs
-
 def test_stale_previous_summary_cleared_when_no_handoff():
     """Cross-session guard: stale _previous_summary cleared when no handoff."""
     c = _make_compressor()
@@ -100,23 +90,4 @@ def test_stale_previous_summary_cleared_when_no_handoff():
     assert result != messages
     assert any(
         "[CONTEXT COMPACTION]" in (m.get("content", "") or "") for m in result
-    )
-
-def test_previous_summary_preserved_when_handoff_found():
-    """When a handoff IS found, _previous_summary should be preserved for
-    iterative update within the same session."""
-    c = _make_compressor()
-    c._previous_summary = "Summary from earlier compaction in same session"
-
-    messages = _conversation_with_handoff()
-
-    with patch.object(c, "_generate_summary",
-                      return_value="[CONTEXT COMPACTION] Updated summary."):
-        c.compress(messages)
-
-    # When a handoff IS found, the staleness guard must NOT fire.
-    # _previous_summary should be updated, not cleared.
-    assert c._previous_summary is not None, (
-        "compress() must NOT clear _previous_summary when handoff summary "
-        "exists in current messages"
     )

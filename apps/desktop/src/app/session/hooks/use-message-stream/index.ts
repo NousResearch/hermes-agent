@@ -87,7 +87,7 @@ function shouldHydrateCompletedTurn({
   unresolvedUserTail
 }: {
   adoptedRunningTurn: boolean
-  completionError: string | undefined
+  completionError: string | null | undefined
   finalText: string
   hasInlineError: boolean
   localVisibleText: string

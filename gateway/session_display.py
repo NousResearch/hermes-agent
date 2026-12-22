@@ -142,25 +142,30 @@ def _media_refs_from_payload(payload: dict) -> list[str]:
     att = payload.get('attachments_v1')
     if isinstance(att, dict):
         media = att.get('media')
-        types = att.get('media_types') if isinstance(att.get('media_types'), list) else []
+        raw_att_types = att.get('media_types')
+        att_types: list[object] = raw_att_types if isinstance(raw_att_types, list) else []
         if isinstance(media, list):
             for idx, item in enumerate(media):
-                mime = types[idx] if idx < len(types) else None
+                mime = att_types[idx] if idx < len(att_types) else None
                 _add(item.get('path') if isinstance(item, dict) else item, mime)
 
     native = payload.get('native_text_v1')
     if isinstance(native, dict):
-        event = native.get('event') if isinstance(native.get('event'), dict) else {}
-        types = event.get('media_types') if isinstance(event.get('media_types'), list) else []
+        raw_event = native.get('event')
+        event: dict[str, object] = raw_event if isinstance(raw_event, dict) else {}
+        raw_native_types = event.get('media_types')
+        native_types: list[object] = raw_native_types if isinstance(raw_native_types, list) else []
         media = native.get('media')
         if isinstance(media, list) and media:
             for idx, item in enumerate(media):
-                mime = types[idx] if idx < len(types) else None
+                mime = native_types[idx] if idx < len(native_types) else None
                 _add(item.get('path') if isinstance(item, dict) else item, mime)
-        elif isinstance(event.get('media_urls'), list):
-            for idx, url in enumerate(event['media_urls']):
-                mime = types[idx] if idx < len(types) else None
-                _add(url, mime)
+        else:
+            media_urls = event.get('media_urls')
+            if isinstance(media_urls, list):
+                for idx, url in enumerate(media_urls):
+                    mime = native_types[idx] if idx < len(native_types) else None
+                    _add(url, mime)
     return refs
 
 

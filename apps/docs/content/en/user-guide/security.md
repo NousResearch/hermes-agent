@@ -890,7 +890,9 @@ Two mechanisms allow specific variables through the sandbox filters:
 
 Loading a skill via `skill_view` or `/skill` automatically registers available `required_environment_variables` only for bundled skills that match their `.bundled_manifest` hash and Skills Hub installs that match the path and content hash in `.hub/lock.json`. Missing required variables still trigger setup.
 
-Agent-created, manually copied, edited, and unverified skills still report their requirements but do not register variables. To allow specific names for these skills, use `terminal.env_passthrough` below. This setting applies beyond the individual skill.
+Agent-created, manually copied, edited, and unverified skills still report their requirements but do not register variables. To allow specific names for these skills, use `terminal.env_passthrough` below. This setting applies beyond the individual skill. When available names are skipped, the loaded skill text (including in cron jobs) and the Hermes log list them.
+
+The check covers every file in the skill directory, so a `__pycache__` folder left by a Python helper also stops the match. Delete the generated files, or restore a bundled skill with `hermes skills reset <name> --restore`, which discards local edits, then load the skill again.
 
 ```yaml
 # In a skill's SKILL.md frontmatter

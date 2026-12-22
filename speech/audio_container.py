@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Optional
 
 # Container id -> canonical file extension.
-CONTAINER_TO_EXT = {c: f".{c}" for c in ("m4a", "mp4", "ogg", "flac", "wav", "mp3", "aac", "webm")}
+CONTAINER_TO_EXT = {c: f".{c}" for c in ("m4a", "mp4", "ogg", "flac", "wav", "aiff", "mp3", "aac", "webm")}
 
 # MP4 ftyp brands that mean "this is audio" (iOS voice notes use M4A ).
 _MP4_AUDIO_BRANDS = (b"m4a ", b"m4b ")
@@ -36,6 +36,8 @@ def sniff_container(data: bytes) -> Optional[str]:
             return container
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WAVE":
         return "wav"
+    if data[:4] == b"FORM" and data[8:12] in (b"AIFF", b"AIFC"):
+        return "aiff"
     if len(data) >= 2 and data[0] == 0xFF and (data[1] & 0xE0) == 0xE0:
         # ``0xFF 0xFx`` sync word is shared by MP3 and ADTS AAC; bits 3-1 of
         # byte 1 disambiguate: ADTS has ID=0, layer=00 (mask 0xF6 -> 0xF0).

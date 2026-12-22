@@ -486,6 +486,16 @@ def _idle_web_build_lock(root: Path) -> bool:
         os.close(fd)
 
 
+def _matches_bytecode_compiled(root: Path, commit: str, branch: str | None) -> bool:
+    """Validate ``.bytecode-compiled`` as ``<cache_tag>:git:<ref>:<commit>``."""
+    compiled = root / ".bytecode-compiled"
+    ref = f"refs/heads/{branch}" if branch else "HEAD"
+    if not _regular_output(root, compiled):
+        return False
+    tag, sep, rest = compiled.read_text(encoding="utf-8-sig").partition(":")
+    return bool(sep) and bool(re.fullmatch(r"[A-Za-z0-9._-]+", tag)) and rest == f"git:{ref}:{commit}"
+
+
 def _only_installer_outputs(root: Path, status: str, commit: str | None, branch: str | None) -> bool:
     """Allow verified installer artifacts for handoff only, never for deletion."""
     from hermes_cli.source_stamp import BOOTSTRAP_RECEIPT
@@ -496,7 +506,8 @@ def _only_installer_outputs(root: Path, status: str, commit: str | None, branch:
     }
     release = "apps/desktop/release"
     frontends = {"hermes_cli/web_dist": "web", "apps/desktop/dist-webapp": "webapp"}
-    known = {".hermes", release, "install-stamp.json", ".bytecode-fingerprint", ".web_ui_build.lock", *frontends}
+    known = {".hermes", release, "install-stamp.json", ".bytecode-fingerprint", ".bytecode-compiled",
+             ".web_ui_build.lock", *frontends}
     if ".hermes" not in ignored or ignored - known:
         return False
     local = root / ".hermes"
@@ -523,6 +534,8 @@ def _only_installer_outputs(root: Path, status: str, commit: str | None, branch:
                 return False
             if fingerprint.read_text(encoding="utf-8-sig") != f"git:{ref}:{commit}":
                 return False
+        if ".bytecode-compiled" in ignored and not _matches_bytecode_compiled(root, commit, branch):
+            return False
         if release in ignored and not _installer_desktop_output(root, root / release, commit):
             return False
         if ".web_ui_build.lock" in ignored and not _idle_web_build_lock(root):

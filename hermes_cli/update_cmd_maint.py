@@ -1012,19 +1012,23 @@ def _refresh_checkout_bytecode(root: Path) -> None:
     )
 
 
-def _sweep_bytecode_after_update(branch: str) -> None:
+def _sweep_bytecode_after_update(branch: str, *, bytecode_ready: bool = False) -> None:
     """Clear stale ``__pycache__`` (else gateway restart ImportErrors on names absent from old
     bytecode), re-stamp the fingerprint, precompile checkout bytecode, refresh bootstrap scripts.
+
+    When ``bytecode_ready`` is True (pre-sweep already ran in ``update_completion._prepare``),
+    only bootstrap cache scripts are refreshed so dirty trees are never compiled twice.
 
     Never fails the committed update: a failed sweep is a ``bytecode_sweep`` follow-up and the
     fingerprint stays un-stamped, so the launch-time sweep (fingerprint mismatch) retries it.
     """
     from hermes_cli.update_cmd import _m
     from hermes_cli.update_receipt import record_followup
-    try:
-        _refresh_checkout_bytecode(_m().PROJECT_ROOT)
-    except Exception as exc:  # health: allow BLE001 -- owed to the next launch's fingerprint sweep
-        record_followup("bytecode_sweep", str(exc) or type(exc).__name__)
+    if not bytecode_ready:
+        try:
+            _refresh_checkout_bytecode(_m().PROJECT_ROOT)
+        except Exception as exc:  # health: allow BLE001 -- owed to the next launch's fingerprint sweep
+            record_followup("bytecode_sweep", str(exc) or type(exc).__name__)
     try:
         _m()._refresh_bootstrap_cache_scripts(branch)
     except Exception as exc:  # health: allow BLE001 -- refreshed again by the next update

@@ -152,7 +152,7 @@ def transition(tmp_path):
     (package / "update_cmd.py").write_text(
         "from hermes_cli.probe import event\n"
         "_invalidate_update_cache = lambda: event('cache')\n"
-        "_sweep_bytecode_after_update = lambda branch: event('bytecode')\n"
+        "_sweep_bytecode_after_update = lambda branch, *, bytecode_ready=False: event('bytecode', bytecode_ready=bytecode_ready)\n"
         "_write_fleet_restart_pending_marker = lambda **kw: event('pending')\n"
         "_write_gateway_update_exit_code = lambda ok: event('exit_marker', ok=ok)\n"
         "_fleet_restart_skip_reason = lambda plan: None\n"
@@ -997,9 +997,54 @@ def test_prepare_precompiles_checkout_and_omits_pycache_prefix_when_sweep_succee
     assert response["exit_code"] == 0
     events = [json.loads(line) for line in (root / "events.jsonl").read_text(encoding="utf-8").splitlines()]
     build_event = next(e for e in events if e["name"] == "build")
+    bytecode_event = next(e for e in events if e["name"] == "bytecode")
     if sweep_ok:
         assert build_event["pycache_prefix"] is None
+        assert bytecode_event["bytecode_ready"] is True
         assert (root / ".bytecode-compiled").is_file()
         assert list((root / "hermes_cli" / "__pycache__").glob("probe.*.pyc"))
     else:
         assert build_event["pycache_prefix"] is not None
+        assert bytecode_event["bytecode_ready"] is False
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("sweep_ok", [True, False])
+def test_dirty_tree_compiles_once_when_presweep_succeeds_and_retries_on_failure(transition, sweep_ok):
+    """R2-3: dirty ``.py`` trees must not compile twice when pre-sweep succeeds, but still retry if it fails."""
+    root, git, _old, _new, request = transition
+    shutil.copy2(update_completion.__file__, root / "hermes_cli/update_completion.py")
+    if sweep_ok:
+        shutil.copy2(
+            Path(update_completion.__file__).with_name("_bytecode_sweep.py"),
+            root / "hermes_cli/_bytecode_sweep.py",
+        )
+    else:
+        (root / "hermes_cli/_bytecode_sweep.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+    # Wire a real _sweep_bytecode_after_update gate that logs whether in-child refresh ran vs bootstrap scripts.
+    (root / "hermes_cli/update_cmd.py").write_text(
+        (root / "hermes_cli/update_cmd.py").read_text(encoding="utf-8").replace(
+            "_sweep_bytecode_after_update = lambda branch, *, bytecode_ready=False: event('bytecode', bytecode_ready=bytecode_ready)",
+            "def _sweep_bytecode_after_update(branch, *, bytecode_ready=False):\n"
+            "    if not bytecode_ready:\n"
+            "        event('in_child_refresh')\n"
+            "    event('bootstrap_scripts', branch=branch, bytecode_ready=bytecode_ready)",
+        ),
+        encoding="utf-8",
+    )
+    git("add", ".")
+    git("-c", "commit.gpgsign=false", "commit", "-m", "wire dirty tree probe")
+    # Introduce an uncommitted local .py edit (dirty working tree).
+    (root / "hermes_cli" / "local_patch.py").write_text("LOCAL = 1\n", encoding="utf-8")
+
+    response = update_completion.run_completion(request)
+
+    assert response["exit_code"] == 0
+    events = [json.loads(line) for line in (root / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+    names = [e["name"] for e in events]
+    assert "bootstrap_scripts" in names
+    if sweep_ok:
+        assert "in_child_refresh" not in names
+        assert list((root / "hermes_cli" / "__pycache__").glob("local_patch.*.pyc"))
+    else:
+        assert "in_child_refresh" in names

@@ -409,6 +409,8 @@ def _prepare(request: dict, request_path: Path, result_path: Path) -> int:
             precompiled = sweep_result.returncode == 0
         except (OSError, subprocess.SubprocessError):
             precompiled = False
+    request["bytecode_ready"] = precompiled
+    _write_json(request_path, request)
     # -X utf8 like the bootstrap child: -I ignores PYTHONIOENCODING, and this child prints ✓/⚠
     # (the follow-up protocol) into the parent's pipe, whatever the console code page.
     command = [selected_python, "-I", "-S", "-u", "-X", "utf8",
@@ -451,7 +453,10 @@ def _complete_selected(request: dict) -> bool:
     plan_data = request["plan"]
     plan = None if plan_data is None else UpdatePlan(**{
         **plan_data, "runtimes": [RuntimeRecord(**row) for row in plan_data.get("runtimes", [])]})
-    update_cmd._sweep_bytecode_after_update(request["branch"])
+    if request.get("bytecode_ready"):
+        update_cmd._sweep_bytecode_after_update(request["branch"], bytecode_ready=True)
+    else:
+        update_cmd._sweep_bytecode_after_update(request["branch"])
     # Launchers, products and post-build maintenance live in one place so an
     # install and an update cannot end in different states.
     followups: list[tuple[str, str]] = []

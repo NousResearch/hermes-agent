@@ -428,3 +428,123 @@ def test_alternating_interpreter_cache_tags_do_not_wipe_pycache_at_launch(tmp_pa
     hermes_main._sweep_stale_bytecode_if_checkout_changed()
 
     assert (cache / "main.cpython-311.pyc").is_file()
+
+
+@pytest.mark.platforms("posix")
+def test_bytecode_compiled_stamp_is_gitignored_by_repo_gitignore(tmp_path, monkeypatch):
+    """R2-1: a sweep using the real repo ``.gitignore`` leaves ``git status --porcelain`` clean."""
+    import shutil
+    import subprocess
+    from hermes_cli import _bytecode_sweep as sweep
+    from hermes_cli import update_cmd_maint as maint
+
+    repo_gitignore = Path(__file__).resolve().parents[2] / ".gitignore"
+    shutil.copy2(repo_gitignore, tmp_path / ".gitignore")
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "mod.py").write_text("X = 1\n", encoding="utf-8")
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+            cwd=tmp_path, check=True, capture_output=True, text=True,
+        ).stdout
+
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-qm", "initial")
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", tmp_path)
+
+    maint._refresh_checkout_bytecode(tmp_path)
+
+    assert (tmp_path / sweep.BYTECODE_FINGERPRINT_FILE).is_file()
+    assert (tmp_path / sweep.BYTECODE_COMPILED_FILE).is_file()
+    assert git("status", "--porcelain") == ""
+
+
+@pytest.mark.platforms("posix")
+def test_unresolved_fingerprint_always_full_sweeps_and_never_stamps_compiled(tmp_path, monkeypatch):
+    """R2-2: reftable/unresolved fingerprints (``git:<ref>:unresolved``) must not early-return."""
+    import importlib.util
+    import os
+    from hermes_cli import _bytecode_sweep as sweep
+    from hermes_cli import update_cmd_maint as maint
+
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    mod = pkg / "mod.py"
+    mod.write_text("Y = 1\n", encoding="utf-8")
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(main_web_build, "_bytecode_fingerprint", lambda _root: "git:refs/heads/.invalid:unresolved")
+
+    maint._refresh_checkout_bytecode(tmp_path)
+    pyc = Path(importlib.util.cache_from_source(str(mod)))
+    assert pyc.is_file()
+    assert not (tmp_path / sweep.BYTECODE_COMPILED_FILE).exists()
+
+    # Same-size edit with preserved mtime: a skipped sweep would leave stale bytecode behind.
+    st = mod.stat()
+    mod.write_text("Y = 2\n", encoding="utf-8")
+    os.utime(mod, ns=(st.st_atime_ns, st.st_mtime_ns))
+    clear_calls: list[Path] = []
+    real_clear = hermes_main._clear_bytecode_cache
+    monkeypatch.setattr(hermes_main, "_clear_bytecode_cache", lambda r: (clear_calls.append(r), real_clear(r))[1])
+
+    maint._refresh_checkout_bytecode(tmp_path)
+
+    assert clear_calls == [tmp_path]
+    assert not (tmp_path / sweep.BYTECODE_COMPILED_FILE).exists()
+    spec = importlib.util.spec_from_file_location("unresolved_mod_probe", str(mod))
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    assert loaded.Y == 2
+
+
+@pytest.mark.platforms("posix")
+def test_launch_sweep_clears_compiled_stamp_so_checkout_roundtrip_recompiles(tmp_path, monkeypatch):
+    """R2-4: clearing __pycache__ at launch drops ``.bytecode-compiled`` so A -> X -> A recompiles."""
+    import importlib.util
+    import subprocess
+    from hermes_cli import _bytecode_sweep as sweep
+    from hermes_cli import update_cmd_maint as maint
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+            cwd=tmp_path, check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    mod = pkg / "mod.py"
+    mod.write_text("V = 1\n", encoding="utf-8")
+    git("init", "-q", "-b", "main")
+    git("add", ".")
+    git("commit", "-qm", "commit A")
+    sha_a = git("rev-parse", "HEAD")
+    mod.write_text("V = 2\n", encoding="utf-8")
+    git("commit", "-qam", "commit X")
+    sha_x = git("rev-parse", "HEAD")
+
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", tmp_path)
+    git("checkout", "-q", sha_a)
+    maint._refresh_checkout_bytecode(tmp_path)
+    pyc = Path(importlib.util.cache_from_source(str(mod)))
+    assert pyc.is_file()
+    assert (tmp_path / sweep.BYTECODE_COMPILED_FILE).is_file()
+
+    # Check out X and launch (clears cache + drops .bytecode-compiled), then back to A and launch.
+    git("checkout", "-q", sha_x)
+    hermes_main._sweep_stale_bytecode_if_checkout_changed()
+    assert not (tmp_path / sweep.BYTECODE_COMPILED_FILE).exists()
+    git("checkout", "-q", sha_a)
+    hermes_main._sweep_stale_bytecode_if_checkout_changed()
+    assert not pyc.exists()
+
+    # Updater must not trust the stale fingerprint as compiled; it must recompile.
+    maint._refresh_checkout_bytecode(tmp_path)
+    assert pyc.is_file()
+    assert (tmp_path / sweep.BYTECODE_COMPILED_FILE).read_text(encoding="utf-8").endswith(sha_a)

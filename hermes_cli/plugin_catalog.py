@@ -891,8 +891,6 @@ def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
         if parsed is not None:
             unindexed_by_name[parsed.name] = (path, parsed)
 
-    parsed_cache: dict[Path, Optional[PluginCatalogEntry]] = {}
-
     def resolve_tree(name: str) -> Optional[PluginCatalogEntry]:
         candidates: list[tuple[str, Path, Optional[PluginCatalogEntry]]] = [
             (p.name, p, None) for p, _ in by_name.get(name, ())
@@ -905,7 +903,7 @@ def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
         candidates.sort(key=lambda item: item[0])
         chosen: Optional[PluginCatalogEntry] = None
         for _, path, pre in candidates:
-            entry = pre if pre is not None else parsed_cache.setdefault(path, _load_entry(path))
+            entry = pre if pre is not None else _load_entry(path)
             if entry is not None and entry.name == name:
                 chosen = entry
         return chosen

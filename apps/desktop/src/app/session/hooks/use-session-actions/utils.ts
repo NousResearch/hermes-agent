@@ -73,7 +73,8 @@ import {
   isStrictAnswerTextExtension,
   lastFoldedResponseText,
   livePlaceOnCommittedPage,
-  replyAfterLastTool
+  replyAfterLastTool,
+  settledReplyPastTool
 } from './committed-reply'
 import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
 import {
@@ -1363,6 +1364,8 @@ export function overlayConcurrentMessageChanges(
       message.role === 'assistant' && message.id.startsWith('assistant-stream-') && !baselineById.has(message.id)
   )
 
+  const committedNewRow = (message: ChatMessage) => !baselineById.has(message.id) && !isLiveTailRow(message)
+
   // message.complete settled this stream row while REST was in flight, and
   // the page already carries the same reply under its committed id (#70209).
   // Only a row the page newly added counts: one already in the baseline is an
@@ -1376,12 +1379,7 @@ export function overlayConcurrentMessageChanges(
     return (
       Boolean(text) &&
       overlaid.some((message, index) => {
-        if (
-          !(index > lastUser) ||
-          message.role !== 'assistant' ||
-          baselineById.has(message.id) ||
-          isLiveTailRow(message)
-        ) {
+        if (index <= lastUser || message.role !== 'assistant' || !committedNewRow(message)) {
           return false
         }
 
@@ -1425,8 +1423,6 @@ export function overlayConcurrentMessageChanges(
     )
   }
 
-  const committedNewRow = (message: ChatMessage) => !baselineById.has(message.id) && !isLiveTailRow(message)
-
   const representedOnPage = (current: ChatMessage): boolean =>
     // The page can still carry the row's older streaming copy by id when it
     // was composed from the baseline; the committed row replaces both.
@@ -1441,17 +1437,18 @@ export function overlayConcurrentMessageChanges(
     // id: the prompt is represented, not a new concurrent row.
     (current.role === 'user' && representedByStoredRow(current))
 
-  for (const current of withoutStoredPluginCards(nextMessages, currentMessages)) {
-    const baseline = baselineById.get(current.id)
-    const changedSinceBaseline = !baseline || !chatMessagesEquivalent(baseline, current)
+  for (const live of withoutStoredPluginCards(nextMessages, currentMessages)) {
+    const baseline = baselineById.get(live.id)
 
-    if (!changedSinceBaseline) {
+    if (baseline && chatMessagesEquivalent(baseline, live)) {
       continue
     }
 
+    const tail = settledReplyPastTool(overlaid, live)
+    const current = tail ?? live
     const nextIndex = nextIndexById.get(current.id)
 
-    if (representedOnPage(current)) {
+    if (!tail && representedOnPage(current)) {
       if (nextIndex !== undefined) {
         dropped.add(current.id)
       }

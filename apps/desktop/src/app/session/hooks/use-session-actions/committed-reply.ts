@@ -1,6 +1,10 @@
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
+import { withoutCoveredAssistantPrefix } from '@/lib/chat-messages/coverage'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
+
+import { isLiveTailRow } from './optimistic-user-dedup'
+import { transcriptRowIds } from './pending-turn-identity'
 
 /**
  * True when `next` is a pure forward extension of the previous *answer* text.
@@ -23,6 +27,40 @@ export function replyAfterLastTool(message: ChatMessage): string {
   const lastTool = message.parts.findLastIndex(part => part.type === 'tool-call')
 
   return chatMessageText({ ...message, parts: message.parts.slice(lastTool + 1) })
+}
+
+/**
+ * A history read can end at the tool round while message.complete already
+ * holds the answer. The receipt ties that fold to this turn, not a repeated
+ * prompt. Keep the part past the shared tool, never another copy of the tool.
+ */
+export function settledReplyPastTool(page: ChatMessage[], live: ChatMessage): ChatMessage | null {
+  const receipt = live.persistedTurn
+
+  if (!receipt?.final_assistant_row_id || live.pending || live.interim || live.error || !isLiveTailReplyId(live.id)) {
+    return null
+  }
+
+  const fold = page.findLast(row => row.role === 'user' || (row.role === 'assistant' && !isLiveTailRow(row)))
+
+  if (
+    fold?.role !== 'assistant' ||
+    fold.rowId === undefined ||
+    !receipt.row_ids.includes(fold.rowId) ||
+    !fold.parts.some(part => part.type === 'tool-call') ||
+    transcriptRowIds(fold).includes(receipt.final_assistant_row_id) ||
+    replyAfterLastTool(fold).trim() ||
+    !replyAfterLastTool(live).trim()
+  ) {
+    return null
+  }
+
+  const stored = committedFrom(fold, live)
+  const tail = stored && withoutCoveredAssistantPrefix([stored], [live])[0]
+
+  // The original bubble can address the opening row. Once split, that row
+  // stays with the fold and the answer owns its own receipt id.
+  return tail && tail !== live ? { ...tail, rowId: receipt.final_assistant_row_id } : live
 }
 
 /** Text of the response that follows a folded tool round, not the commentary before it. */

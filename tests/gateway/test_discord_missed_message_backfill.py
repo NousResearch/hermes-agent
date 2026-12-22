@@ -599,3 +599,57 @@ async def test_native_steer_queued_as_a_turn_records_no_chat_message_row(adapter
     rows = adapter._with_discord_recovery_db(lambda conn: conn.execute(
         "SELECT message_id, status FROM discord_messages").fetchall())
     assert rows == []
+
+
+def _turn_event(message):
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    source = SessionSource(platform=Platform.DISCORD, chat_id=str(message.channel.id), chat_type="group")
+    return MessageEvent(text=message.content, message_type=MessageType.TEXT, source=source,
+                        raw_message=message, message_id=str(message.id))
+
+
+@pytest.mark.asyncio
+async def test_abandoned_turn_releases_its_backfill_claim_on_owner_loop(adapter):
+    """A turn whose coroutine is closed (GC, any thread) must not leave the message claimed as
+    'processing' for 10 minutes: the owner loop records the failure, so backfill re-offers it."""
+    from gateway.session import build_session_key
+    message = make_message(message_id=96)
+    event = _turn_event(message)
+    adapter.config.typing_indicator = False
+    entered, gate = asyncio.Event(), asyncio.Event()
+
+    async def suspend(_event):
+        entered.set()
+        await gate.wait()
+
+    adapter._message_handler = suspend
+    turn = adapter._process_message_in_task(event, build_session_key(event.source))
+    # Step the coroutine by hand (no Task may own it once closed), past the start hook's
+    # worker-thread write, until it parks in the handler.
+    waiting = turn.send(None)
+    while not entered.is_set():
+        done, _ = await asyncio.wait({waiting}, timeout=5)
+        assert done, "start hook did not finish"
+        waiting = turn.send(None)
+    assert await adapter._should_backfill_discord_message(message) is False
+    await asyncio.to_thread(turn.close)
+    deadline = asyncio.get_running_loop().time() + 5
+    while not await adapter._should_backfill_discord_message(message):
+        assert asyncio.get_running_loop().time() < deadline, "abandoned message still claimed"
+        await asyncio.sleep(0.05)
+
+
+@pytest.mark.asyncio
+async def test_abandoning_a_superseded_turn_keeps_the_newer_claim(adapter):
+    message = make_message(message_id=97)
+    older, newer = _turn_event(message), _turn_event(message)
+    await adapter.on_processing_start(older)
+    await adapter.on_processing_start(newer)  # a re-dispatch of the same message took over
+    await asyncio.to_thread(adapter.on_processing_abandoned, older)
+    for _ in range(3):
+        await asyncio.sleep(0)
+    await asyncio.gather(*adapter._background_tasks)
+    status = adapter._with_discord_recovery_db(lambda conn: conn.execute(
+        "SELECT status FROM discord_messages WHERE message_id='97'").fetchone()[0])
+    assert status == "processing"

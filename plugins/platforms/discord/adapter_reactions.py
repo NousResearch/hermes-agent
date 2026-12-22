@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import Any
 
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
 
 logger = logging.getLogger(__name__)
+
+
+def _turn_message_id(event: MessageEvent) -> str:
+    return str(getattr(getattr(event, "raw_message", None), "id", "") or getattr(event, "message_id", "") or "")
 
 
 class DiscordReactionsMixin:
@@ -17,6 +22,11 @@ class DiscordReactionsMixin:
     _resolve_channel: Any
     _record_discord_processing_start: Any
     _record_discord_processing_complete: Any
+    _background_tasks: set
+
+    def _turn_claims(self) -> dict[str, tuple[MessageEvent, asyncio.AbstractEventLoop]]:
+        """message id → (the turn handling it, its loop); a re-dispatch of the message replaces it."""
+        return self.__dict__.setdefault("_discord_turn_claims", {})
 
     async def _add_reaction(self, message: Any, emoji: str) -> bool:
         """Add an emoji reaction to a Discord message."""
@@ -62,6 +72,8 @@ class DiscordReactionsMixin:
 
     async def on_processing_start(self, event: MessageEvent) -> None:
         """Add an in-progress reaction and record durable handling state."""
+        if message_id := _turn_message_id(event):
+            self._turn_claims()[message_id] = (event, asyncio.get_running_loop())
         acked = False
         if self._reactions_enabled():
             message = await self._reaction_target(event)
@@ -71,6 +83,9 @@ class DiscordReactionsMixin:
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         """Swap the in-progress reaction for final reaction and durable state."""
+        claims = self._turn_claims()
+        if claims.get(message_id := _turn_message_id(event), (None,))[0] is event:
+            claims.pop(message_id, None)
         await asyncio.to_thread(self._record_discord_processing_complete, event, outcome)
         if not self._reactions_enabled():
             return
@@ -81,3 +96,23 @@ class DiscordReactionsMixin:
                 await self._add_reaction(message, "✅")
             elif outcome == ProcessingOutcome.FAILURE:
                 await self._add_reaction(message, "❌")
+
+    def on_processing_abandoned(self, event: MessageEvent) -> None:
+        """Finalizer-safe (any thread, no IO): the turn's loop records the failure off-loop so
+        backfill re-offers the message at once, unless a newer turn has claimed it since."""
+        claims = self._turn_claims()
+        claim = claims.get(message_id := _turn_message_id(event))
+        if claim is None or claim[0] is not event:
+            return
+        claims.pop(message_id, None)
+        if not claim[1].is_closed():
+            with contextlib.suppress(RuntimeError):  # the loop may close after the check
+                claim[1].call_soon_threadsafe(self._record_abandoned_turn, event)
+
+    def _record_abandoned_turn(self, event: MessageEvent) -> None:
+        if _turn_message_id(event) in self._turn_claims():
+            return  # re-dispatched meanwhile: that turn owns the row now
+        task = asyncio.ensure_future(
+            asyncio.to_thread(self._record_discord_processing_complete, event, ProcessingOutcome.FAILURE))
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)

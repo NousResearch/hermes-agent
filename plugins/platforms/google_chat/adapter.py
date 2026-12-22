@@ -466,6 +466,8 @@ class GoogleChatAdapter(BasePlatformAdapter):
         self._typing_card_inflight: dict[str, asyncio.Event] = {}
         # Typing cards that lost a race with send(); patched away at end of turn.
         self._orphan_typing_messages: dict[str, list[str]] = {}
+        # chat_id → the turn that started last there: an abandoned older turn leaves its cards alone.
+        self._typing_turns: dict[str, MessageEvent] = {}
         # Snapshot profile-scoped settings now: Pub/Sub callbacks run on threads
         # where the ContextVar secret scope is unavailable.
         extra = self.config.extra
@@ -1395,7 +1397,10 @@ class GoogleChatAdapter(BasePlatformAdapter):
             try:
                 result = await self._create_message(chat_id, body)
                 if result.success and result.message_id:
-                    if chat_id not in self._typing_messages:
+                    if self._typing_card_inflight.get(chat_id) is not completed:
+                        # The shielded create outlived its abandoned turn. Never give its card to the next reply.
+                        await self._retire_typing_cards(result.message_id, [], t("platform.google_chat.typing.no_reply"))
+                    elif chat_id not in self._typing_messages:
                         self._typing_messages[chat_id] = result.message_id
                     else:
                         # send() or another create claimed the slot first: orphan;
@@ -1404,7 +1409,8 @@ class GoogleChatAdapter(BasePlatformAdapter):
             except Exception as exc:
                 logger.debug("[GoogleChat] send_typing background create failed", exc_info=not _proxy_error(exc))
             finally:
-                self._typing_card_inflight.pop(chat_id, None)
+                if self._typing_card_inflight.get(chat_id) is completed:
+                    self._typing_card_inflight.pop(chat_id, None)
                 completed.set()
 
         # The shielded task keeps running if our awaiter is cancelled.
@@ -1423,6 +1429,35 @@ class GoogleChatAdapter(BasePlatformAdapter):
         except Exception as exc:
             logger.debug(log_msg, *log_args, exc_info=not _proxy_error(exc))
 
+    async def on_processing_start(self, event: MessageEvent) -> None:
+        if event.source is not None:
+            self._typing_turns[event.source.chat_id] = event
+
+    def on_processing_abandoned(self, event: MessageEvent) -> None:
+        """Finalizer-safe (any thread, no IO): untrack the turn's cards now so the next reply cannot
+        patch into one; the no-reply label is patched on the adapter loop. A newer turn's are kept."""
+        chat_id = event.source.chat_id if event.source is not None else None
+        if chat_id is None or self._typing_turns.get(chat_id) is not event:
+            return
+        self._typing_turns.pop(chat_id, None)
+        self._typing_card_inflight.pop(chat_id, None)
+        card, orphans = self._typing_messages.pop(chat_id, None), self._orphan_typing_messages.pop(chat_id, [])
+        if (card not in (None, _TYPING_CONSUMED_SENTINEL) or orphans) and self._loop_accepts_callbacks(loop := self._loop):
+            with contextlib.suppress(RuntimeError):  # the loop may close after the check
+                loop.call_soon_threadsafe(self._retire_abandoned_cards, card, orphans,
+                                          context=self._scope_ctx.copy() if self._scope_ctx is not None else None)
+
+    def _retire_abandoned_cards(self, card: Optional[str], orphans: list[str]) -> None:
+        task = asyncio.ensure_future(self._retire_typing_cards(card, orphans, t("platform.google_chat.typing.no_reply")))
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
+    async def _retire_typing_cards(self, card: Optional[str], orphans: list[str], label: str) -> None:
+        if card and card != _TYPING_CONSUMED_SENTINEL:
+            await self._patch_quietly(card, label, "[GoogleChat] typing-card final patch failed")
+        for orphan_id in orphans:
+            await self._patch_quietly(orphan_id, "·", "[GoogleChat] orphan typing-card patch failed: %s", orphan_id)
+
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         """Reap typing card(s) after the turn: pop the SENTINEL on success; on
         failure/cancel patch a still-tracked card to a final label (no tombstone);
@@ -1430,16 +1465,12 @@ class GoogleChatAdapter(BasePlatformAdapter):
         if event.source is None:
             return
         chat_id = event.source.chat_id
-        try:
-            current = self._typing_messages.pop(chat_id, None)
-            if current and current != _TYPING_CONSUMED_SENTINEL:
-                label = t("platform.google_chat.typing.interrupted" if outcome == ProcessingOutcome.CANCELLED
-                          else "platform.google_chat.typing.no_reply")
-                await self._patch_quietly(current, label, "[GoogleChat] on_processing_complete patch fallback failed")
-            for orphan_id in self._orphan_typing_messages.pop(chat_id, []):
-                await self._patch_quietly(orphan_id, "·", "[GoogleChat] orphan typing-card patch failed: %s", orphan_id)
-        except Exception:
-            logger.debug("[GoogleChat] cleanup in on_processing_complete failed", exc_info=True)
+        if self._typing_turns.get(chat_id) is event:
+            self._typing_turns.pop(chat_id, None)
+        label = t("platform.google_chat.typing.interrupted" if outcome == ProcessingOutcome.CANCELLED
+                  else "platform.google_chat.typing.no_reply")
+        await self._retire_typing_cards(
+            self._typing_messages.pop(chat_id, None), self._orphan_typing_messages.pop(chat_id, []), label)
 
     # -- attachments ---------------------------------------------------------
     async def _consume_typing_card_with_text(self, chat_id: str, text: str) -> Optional[SendResult]:

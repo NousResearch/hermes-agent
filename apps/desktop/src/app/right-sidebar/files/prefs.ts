@@ -1,6 +1,6 @@
 import { connectionScopedAtom } from '@/lib/connection-scoped'
 import { cleanPath, comparisonPath } from '@/lib/path-compare'
-import { Codecs } from '@/lib/persisted'
+import { Codecs, persistentAtom } from '@/lib/persisted'
 
 // "Show gitignored files" is a per-project preference: a repo that keeps a
 // second checkout, a build output or an env-specific folder out of git is
@@ -48,6 +48,34 @@ export function setShowIgnoredFiles(root: string, show: boolean): boolean {
   }
 
   $showIgnoredRoots.set(show ? [...current, key] : current.filter(item => item !== key))
+
+  return true
+}
+
+// "Show hidden files" is the opposite kind of preference: dotfiles and
+// dot-directories are noise to some people and signal to others, but the
+// answer is personal, not per-repo — the same developer wants the same view
+// everywhere. One global flag, hidden by default, independent of the per-
+// project gitignored toggle above (the two compose: that one decides what a
+// repo's ignore rules show, this one decides what dot-entries show).
+const SHOW_HIDDEN_KEY = 'hermes.desktop.files.showHidden'
+
+export const $showHiddenFiles = persistentAtom<boolean>(SHOW_HIDDEN_KEY, false, Codecs.bool)
+
+/** The single resolver every reader goes through, same contract as
+ *  showsIgnoredFiles but global: one answer for every project. */
+export function showsHiddenFiles(): boolean {
+  return $showHiddenFiles.get()
+}
+
+/** Set the global preference. Returns whether it actually changed, so the
+ *  caller can skip an expensive reload on a no-op. */
+export function setShowHiddenFiles(show: boolean): boolean {
+  if ($showHiddenFiles.get() === show) {
+    return false
+  }
+
+  $showHiddenFiles.set(show)
 
   return true
 }

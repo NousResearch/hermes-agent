@@ -7,6 +7,8 @@ from urllib.parse import quote
 
 import requests
 from pydantic import ValidationError
+from requests.adapters import HTTPAdapter
+from urllib3.exceptions import ProtocolError
 
 from hermes_cli.nous_account import resolve_nous_portal_base_url
 from tools.connectors.gateway.errors import (
@@ -54,8 +56,43 @@ def validate_slug(slug: str) -> None:
         raise InvalidConnectorSlug("connector must be a slug")
 
 
+# Keep-alive connections shared by every GET in the process. Only sockets are shared: the pool holds
+# no headers, cookies or credentials, and it is keyed by origin, proxy and TLS settings.
+_READ_CONNECTIONS = HTTPAdapter(pool_connections=4, pool_maxsize=16)
+
+
+class _RequestsTransport:
+    """The production transport. A GET takes a pooled connection under a ``Session`` of its own, so
+    cookies and auth never outlive the call that got them. Anything else opens a fresh connection: a
+    write sent into a connection the server is closing fails without saying whether it ran."""
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        json: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> requests.Response:
+        if method == "GET":
+            # Not closed: closing a Session closes its adapters, and these outlive the call. The body
+            # is read before this returns, which hands the connection back to the pool.
+            session = requests.Session()
+            session.mount("https://", _READ_CONNECTIONS)
+            session.mount("http://", _READ_CONNECTIONS)
+            try:
+                return session.request(method, url, headers=headers, json=json, timeout=timeout)
+            except requests.ConnectionError as exc:
+                if not (exc.args and isinstance(exc.args[0], ProtocolError)):
+                    raise
+                # Dropped before an answer, as when the server closes an idle connection just as it
+                # is reused. A GET is safe to repeat: once, below, on a fresh connection.
+        return requests.request(method, url, headers=headers, json=json, timeout=timeout)
+
+
 def _default_transport() -> Transport:
-    return requests
+    return _RequestsTransport()
 
 
 def _default_endpoint_resolver() -> str:

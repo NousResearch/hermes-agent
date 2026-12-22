@@ -154,7 +154,10 @@ def read_tools(
     if isinstance(listing, NotModified):
         if cached is None:
             raise PortalToolsUnavailable("portal tools unavailable", code="INVALID_RESPONSE")
-        return _store(path, replace(cached, fetched_at=fetched_at, source="revalidated"))
+        revalidated = replace(cached, fetched_at=fetched_at, source="revalidated")
+        # Unchanged content is written back only to renew an expired TTL: a script read revalidates
+        # every time, and an fsynced rewrite per read would store nothing but a newer timestamp.
+        return revalidated if age is not None and 0 <= age < TTL_SECONDS else _store(path, revalidated)
     return _store(path, ToolsRead(
         connector=listing.connector,
         toolkit_version=listing.toolkit_version,

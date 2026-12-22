@@ -385,6 +385,20 @@ def _iter_profile_homes(home: Path | None) -> list[tuple[str, Path]]:
     return profiles
 
 
+def warn_dangling_profiles() -> None:
+    """Name each profile entry linked to a missing folder: the scan skips it, so its state went unchecked."""
+    from hermes_cli.profiles import _PROFILE_ID_RE, _get_profiles_root
+
+    try:
+        entries = sorted(_get_profiles_root().iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if _PROFILE_ID_RE.match(entry.name) and entry.is_symlink() and not entry.exists():
+            print(f"  ⚠ Skipped profile {entry.name}: {entry} links to a folder that does not exist "
+                  f"({os.readlink(entry)}). Reconnect its drive, or remove the link.")
+
+
 def _profile_report(
     *,
     label: str,

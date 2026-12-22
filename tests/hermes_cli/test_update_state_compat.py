@@ -545,7 +545,7 @@ def test_unlistable_profiles_are_not_an_empty_inventory(profile_env, monkeypatch
     assert "symlink loop" in rt_report.reason
 
 
-def test_strict_profile_scan_rejects_broken_symlink_and_nondir_root(profile_env):
+def test_strict_profile_scan_skips_dangling_entries_and_rejects_unreadable_ones(profile_env, capsys):
     from hermes_cli import backup
 
     root = profile_env.hermes_home / "profiles"
@@ -568,10 +568,19 @@ def test_strict_profile_scan_rejects_broken_symlink_and_nondir_root(profile_env)
     assert compat.check_state_compat_for_running_build().compatible is True
 
     (root / "work").symlink_to(profile_env.hermes_home / "missing-work-target")
-    broken_entry = compat.check_state_compat_for_running_build()
-    assert broken_entry.compatible is False
-    assert broken_entry.stop_class == "state_compat_unverified"
+    # A dead link holds no saved state: it is named, never a reason to refuse every update.
+    assert compat.check_state_compat_for_running_build().compatible is True
+    compat.warn_dangling_profiles()
+    warned = capsys.readouterr().out
+    assert str(root / "work") in warned and "missing-work-target" in warned and "notes" not in warned
     assert backup._sibling_profile_homes(profile_env.hermes_home) == []
+
+    # An entry that cannot be resolved for any other reason still fails closed.
+    (root / "work").unlink()
+    (root / "work").symlink_to(root / "work")
+    looped = compat.check_state_compat_for_running_build()
+    assert looped.compatible is False
+    assert looped.stop_class == "state_compat_unverified"
 
     (root / "work").unlink()
     real_work = profile_env.user_home / "linked-work"

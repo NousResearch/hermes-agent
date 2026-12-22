@@ -157,9 +157,10 @@ def _engine_compress(engine, head, tail, messages, request, memory_context):
     from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
     from hermes_cli.partial_compress import rejoin_compressed_head_and_tail
     engine._last_compress_refused_would_grow = False
+    # fresh_summary: ``here N`` (a kept tail) asks for its own summary, as on the built-in compressor.
     compressed = engine.compress(json.loads(json.dumps(head)), **_supported_compression_kwargs(
         engine.compress, current_tokens=estimate_request_tokens_rough(head),
-        focus_topic=request.focus_topic, force=True, memory_context=memory_context))
+        focus_topic=request.focus_topic, force=True, memory_context=memory_context, fresh_summary=bool(tail)))
     if compressed == head:
         return None
     compressed = rejoin_compressed_head_and_tail(compressed, tail)

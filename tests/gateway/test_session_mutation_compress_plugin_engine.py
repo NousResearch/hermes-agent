@@ -272,3 +272,38 @@ def test_prepare_compress_retains_context_compressor_subclass_engine(monkeypatch
     else:
         assert ('end', 'sess-1') not in events
 
+
+
+@pytest.mark.parametrize('argument, own_summary', [('here 2', True), ('', False)], ids=['here', 'plain'])
+def test_compress_here_writes_its_own_summary_on_a_subclass_engine(monkeypatch, tmp_path, argument, own_summary):
+    """An engine that inherits ``compress()`` holds a prepared summary (``compression.prepare_ahead``) for a
+    boundary Hermes chose. ``/compress here N`` chose another one, so it gets its own summary; a plain
+    ``/compress`` splices the prepared one, as the built-in compressor does."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    import gateway.session_mutation_compress as smc
+    from tests.agent.test_prepared_compaction import _compressor, _messages, _prepare, _summary_row
+
+    engine, history = _compressor(), _messages(30)[1:]  # a gateway transcript carries no system row
+    _prepare(engine, history)
+    resident = SimpleNamespace(context_compressor=engine, session_id='S1', _cached_system_prompt='', tools=None)
+    monkeypatch.setattr('gateway.session_policy.restore_policy',
+                        lambda _raw: SimpleNamespace(safe_mode=False, config=lambda _authority: {}))
+    monkeypatch.setattr('gateway.session_policy.policy_scope', lambda _policy, authority=None: nullcontext())
+    authority = SimpleNamespace(
+        profile_id=str(tmp_path),
+        runner=SimpleNamespace(_resolve_session_agent_runtime=lambda **_kw: ('test/model', {}),
+                               _cached_agent_for=lambda _route: resident),
+        persistence=SimpleNamespace(read_only=True, messages=SimpleNamespace(read_conversation=lambda _target: [
+            SimpleNamespace(as_openai_message=lambda m=m: dict(m)) for m in history])),
+    )
+    live = SimpleNamespace(source='cli', route='cli:local')
+    snapshot = {'target': 'S1', 'receipt': {'policy': {}}}
+
+    out = asyncio.run(smc.prepare_compress(authority, live, {'focus': argument}, {'snapshot': snapshot}))
+
+    assert out['engine_owner'].context_compressor is engine
+    assert [call['worker'] for call in engine.calls] == ([True, False] if own_summary else [True])
+    assert ('Summary v2' if own_summary else 'Summary v1') in _summary_row(out['messages'])['content']
+    if own_summary:
+        assert [m['content'] for m in out['messages'][-4:]] == [m['content'] for m in history[-4:]]

@@ -71,7 +71,18 @@ export function catalogEntryByName<T extends CatalogNames>(entries: readonly T[]
   return renamed.length === 1 ? renamed[0] : undefined
 }
 
-/** What `installed` holds for `entry`: under its name, else under a name it had before. */
+/** `entries`, each listing only the former names `catalogEntryByName` finds it by: a name that another entry has or
+ *  also claims is dropped, so comparing one entry's names answers as the lookup does. */
+export function withoutContestedNames<T extends CatalogNames>(entries: readonly T[]): T[] {
+  return entries.map(entry => {
+    const own = entry.aliases?.filter(alias => catalogEntryByName(entries, alias) === entry)
+
+    return own && own.length !== entry.aliases?.length ? { ...entry, aliases: own } : entry
+  })
+}
+
+/** What `installed` holds for `entry` (of a list `withoutContestedNames` returned): under its name, else under a
+ *  name it had before. */
 export function installedUnder<T>(installed: ReadonlyMap<string, T>, entry: CatalogNames): T | undefined {
   const recorded = [entry.name, ...(entry.aliases ?? [])].find(name => installed.has(name))
 
@@ -207,7 +218,7 @@ async function lookupFromFeed(name: string, fetchImpl: typeof fetch): Promise<Pl
 
   // Catalog names are directory names and the CLI treats them case-sensitively.
   const entries = rows.map(asEntry).filter((entry): entry is PluginCatalogEntry => entry !== null)
-  const match = catalogEntryByName(entries, name)
+  const match = catalogEntryByName(withoutContestedNames(entries), name)
 
   return match ? { ok: true, entry: match } : { ok: false, error: 'unknown' }
 }

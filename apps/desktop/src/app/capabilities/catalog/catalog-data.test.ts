@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { installedUnder } from '@/lib/plugin-catalog'
+
 import { fetchCatalog, parseCatalog } from './catalog-data'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -40,6 +42,24 @@ describe('public catalog data', () => {
       expect(entry?.search).toContain(row.source)
       expect(entry?.search).toContain(row.tags[0])
     })
+  })
+
+  it('finds a renamed plugin by the name it had, and joins no install through a name another entry has or claims', () => {
+    const row = (name: string, aliases?: string[]) => ({ aliases, name, repo: `https://github.com/x/${name}`, tier: 'community' })
+
+    const entries = parseCatalog('plugins', [
+      row('x2', ['x1', 'shared']),
+      row('y2', ['shared']),
+      row('p', ['q']),
+      row('q')
+    ])
+
+    expect(entries.filter(entry => entry.search.includes('x1')).map(entry => entry.name)).toEqual(['x2'])
+
+    const installed = (recorded: string) =>
+      entries.filter(entry => installedUnder(new Map([[recorded, true]]), entry)).map(entry => entry.name)
+
+    expect(['x1', 'shared', 'q'].map(installed)).toEqual([['x2'], [], ['q']])
   })
 
   it('keeps catalog identity separate from the source-qualified skill install target', () => {

@@ -1,7 +1,7 @@
 import { skillCatalogInstallIdentifier } from '@hermes/shared'
 import { queryOptions, useQuery } from '@tanstack/react-query'
 
-import { CATALOG_ORIGIN } from '@/lib/plugin-catalog'
+import { CATALOG_ORIGIN, withoutContestedNames } from '@/lib/plugin-catalog'
 import { queryClient } from '@/lib/query-client'
 import type { CatalogManagedInstallation, CatalogProvider } from '@/types/skill-catalog'
 
@@ -249,7 +249,8 @@ export function parseCatalog(kind: CatalogKind, data: unknown): CatalogEntry[] {
     }
   }
 
-  return [...entries.values()]
+  // Only a plugin row carries former names, and no other row may answer to one of them.
+  return withoutContestedNames([...entries.values()])
 }
 
 export async function fetchCatalog(kind: CatalogKind): Promise<CatalogEntry[]> {

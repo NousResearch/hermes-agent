@@ -87,10 +87,11 @@ describe('lookupPluginCatalogEntry', () => {
       const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(feed)))
       const lookup = await lookupPluginCatalogEntry(name, { fetchImpl, request })
 
-      return lookup.ok ? lookup.entry.name : lookup.error
+      return lookup.ok ? [lookup.entry.name, lookup.entry.aliases] : lookup.error
     }
 
-    expect(await Promise.all(['old', 'real', 'both'].map(found))).toEqual(['new', 'real', 'unknown'])
+    // The entry lists only the names it is found by, so a join on `aliases` cannot answer otherwise.
+    expect(await Promise.all(['old', 'real', 'both'].map(found))).toEqual([['new', ['old']], ['real', undefined], 'unknown'])
   })
 
   it('reads an unreachable backend as unavailable, without fetching', async () => {

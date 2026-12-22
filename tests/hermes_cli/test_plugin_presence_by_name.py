@@ -84,6 +84,17 @@ def test_a_former_name_is_answered_under_the_name_asked_with_the_others(catalog)
     assert rows["hermes-dashed"]["aliases"] == ["dashed"] and rows["hermes-dashed"]["title"] == "dashed"
 
 
+def test_a_name_two_entries_claim_is_not_handed_out(catalog, monkeypatch):
+    monkeypatch.undo()  # the real loader decides which names an entry lists
+    monkeypatch.setattr(presence_mod, "_pinned_manifest", lambda *_: None)
+    rows = [{"name": name, "repo": f"https://github.com/fx/{name}", "sha": SHA, "aliases": aliases}
+            for name, aliases in (("x2", ["x1", "shared"]), ("y2", ["shared"]))]
+    monkeypatch.setattr(pc, "fetch_live_catalog", lambda **_: {"entries": rows})
+    monkeypatch.setattr(pc, "load_catalog", lambda *_: [])
+    found = {row["name"]: row.get("aliases") for row in presence_mod.presence_for(["x2", "y2", "shared"])}
+    assert found == {"x2": ["x1"], "y2": None}
+
+
 def test_plugins_manage_presence_over_the_wire(catalog):
     from tui_gateway import server
 

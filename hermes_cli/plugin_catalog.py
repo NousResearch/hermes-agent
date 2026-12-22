@@ -165,7 +165,9 @@ class PluginCatalogEntry:
     known_issues: list[str] = field(default_factory=list)  # #124058: informational; drivers come from plugin-catalog/*.yaml
     # Maintainer-set: scanner findings reviewed at ``sha`` that stop counting toward the scan verdict there.
     reviewed_scan_findings: tuple[ReviewedScanFinding, ...] = ()
-    aliases: tuple[str, ...] = ()  # names this entry had in the catalog; install records may still hold one
+    # Names this entry had in the catalog; install records may still hold one. A loaded catalog lists here only
+    # names that ``entry_by_name`` finds this entry by.
+    aliases: tuple[str, ...] = ()
     # Lookup-time, not catalog data: True when the live catalog could not be read and this entry is the
     # copy shipped with the checkout (see ``plugins_cmd_catalog.stale_catalog_pin``).
     shipped_fallback: bool = field(default=False, compare=False)
@@ -360,7 +362,7 @@ def load_catalog(catalog_dir: Optional[Path] = None) -> list[PluginCatalogEntry]
         entry = entry_from_mapping(data, str(path)) if data is not None else None
         if entry is not None:
             entries.append(entry)
-    return entries
+    return _without_contested_names(entries)
 
 
 def load_removed_list(catalog_dir: Optional[Path] = None) -> list[RemovedEntry]:
@@ -379,6 +381,15 @@ def entry_by_name(entries: Iterable[PluginCatalogEntry], name: str) -> Optional[
         return exact
     renamed = [e for e in entries if name in e.aliases]
     return renamed[0] if len(renamed) == 1 else None
+
+
+def _without_contested_names(entries: list[PluginCatalogEntry]) -> list[PluginCatalogEntry]:
+    """*entries*, each listing only the former names :func:`entry_by_name` finds it by. A name that another entry has
+    or also claims is dropped, so code that compares an entry's own names answers as the lookup does."""
+    def kept(entry: PluginCatalogEntry) -> tuple[str, ...]:
+        return tuple(alias for alias in entry.aliases if entry_by_name(entries, alias) is entry)
+    return [dataclasses.replace(entry, aliases=own) if (own := kept(entry)) != entry.aliases else entry
+            for entry in entries]
 
 
 def record_is_of_entry(recorded_name: str, entry: PluginCatalogEntry) -> bool:
@@ -756,7 +767,8 @@ def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
     def tree_copy(live: PluginCatalogEntry) -> Optional[PluginCatalogEntry]:
         return in_tree.get(live.name) or next(
             (unmatched[name] for name in live.aliases if name in unmatched), None) or entry_by_name(renamed, live.name)
-    return [_merge_entry(e, raw_by_name.get(e.name) or {}, tree_copy(e), tree_is_newer) for e in entries]
+    return _without_contested_names(
+        [_merge_entry(e, raw_by_name.get(e.name) or {}, tree_copy(e), tree_is_newer) for e in entries])
 
 
 def live_cache_signature(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[str]:

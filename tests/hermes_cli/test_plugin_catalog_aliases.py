@@ -281,6 +281,24 @@ def test_an_install_recorded_under_the_current_name_is_shown_before_one_under_a_
     assert cat.installed_catalog_state(installed)["entries"][0]["runtime_status"] == "a"
 
 
+def test_a_name_with_two_claimants_or_an_entry_of_its_own_joins_the_same_everywhere(catalogs):
+    """The catalog check refuses such a catalog; a reader that meets one still gives one answer."""
+    from hermes_cli import plugins_cmd_catalog as cat
+    from hermes_cli.catalog_platform_listing import available_catalog_platforms
+    from tools.connectors.catalog_tool import _plugin_rows
+    _ship, publish = catalogs
+    publish(_row("x2", "x1", "shared", category="platform"), _row("y2", "shared", category="platform"),
+            _row("p", "q", category="platform"), _row("q", category="platform"))
+    trees = [_install("ry", "shared"), _install("rq", "q")]
+    (get_hermes_home() / "config.yaml").write_text("plugins:\n  enabled: [ry, rq]\n", encoding="utf-8")
+    state = cat.installed_catalog_state({tree.name: {"dir": str(tree), "runtime_status": "enabled"} for tree in trees})
+    hub = {e["name"]: e["installed"] for e in state["entries"]}
+    assert hub == {"x2": False, "y2": False, "p": False, "q": True}
+    assert {r["id"]: r["installed"] for r in _plugin_rows("")} == hub
+    assert {row.name for row in available_catalog_platforms(provided=())} == {name for name, here in hub.items() if not here}
+    assert {e.name: e.aliases for e in pc.load_catalog_live()} == {"x2": ("x1",), "y2": (), "p": (), "q": ()}
+
+
 def test_a_pack_resolves_a_former_name(catalogs):
     from hermes_cli.plugin_packs import PackPluginEntry, PluginPack, resolve_pack_plugins
     _ship, publish = catalogs

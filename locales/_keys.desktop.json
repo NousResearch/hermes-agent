@@ -2893,6 +2893,7 @@
     "preview.hide",
     "preview.largeBody",
     "preview.largeTitle",
+    "preview.legacyEncoding",
     "preview.linkHint",
     "preview.loading",
     "preview.missingBody",

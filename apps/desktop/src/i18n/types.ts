@@ -4131,6 +4131,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     previewAnyway: string
     truncated: string
     notUtf8: string
+    legacyEncoding: (encoding: string) => string
     noInlineTitle: string
     noInlineBody: (mimeType: string) => string
     edit: string

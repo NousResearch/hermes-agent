@@ -288,6 +288,11 @@ def test_pinned_url_install_of_a_catalog_entrys_own_source_is_that_entry(world):
     target = pc._install_plugin_core(source, force=True, ref=world["sha1"])[0]
     assert cat.read_catalog_sidecar(target, linked=True)["pin"] == world["sha1"]
     assert not held_with_ref(pc._read_install_metadata()["cat-plugin"])
+    # ...and it keeps following the catalog after the reviewed pin moves on.
+    world["state"]["pin"] = world["sha2"]
+    assert not held_with_ref(pc._read_install_metadata()["cat-plugin"])
+    state = cat.installed_catalog_state({"cat-plugin": {"dir": str(target), "runtime_status": None}})
+    assert state["entries"][0]["update_available"] is True
 
 
 def test_ref_install_records_installed_sha_so_update_is_offered(world):

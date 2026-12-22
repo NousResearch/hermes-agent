@@ -1,12 +1,27 @@
-"""Bind a plugin transport to the gateway's routing, delivery and prompt policies."""
+"""Bind plugin transports, buttons and routes to the gateway's routing, delivery and access policies."""
 
-from collections.abc import Mapping
+import functools
+import itertools
+import re
+import types
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Protocol
 
 from approval.clarify_gateway import get_pending
 from gateway.config import Platform, PlatformConfig
-from gateway.platform_adapter import ApprovalCard, ClarifyCard, Inbound, Media, Outbound, PlatformAdapter
-from gateway.platforms.base import BasePlatformAdapter, ExecApprovalPrompt, SendResult
+from gateway.platform_adapter import (
+    ApprovalCard, ButtonPress, ClarifyCard, Dispatch, Inbound, Media, Outbound, PlatformAdapter, ReportFailure,
+    RouteRequest, RouteResponse, VoiceTransport,
+)
+from gateway.platforms.access_policy_mixin import OwnAccessPolicyMixin
+from gateway.platforms.base import (
+    AudioFormat, BasePlatformAdapter, ExecApprovalPrompt, SendResult, StreamingTTSHandle,
+)
 from gateway.platforms.event import MessageEvent, MessageType
+
+if TYPE_CHECKING:
+    from aiohttp import web
 
 
 class PluginAdapter(BasePlatformAdapter):
@@ -14,6 +29,7 @@ class PluginAdapter(BasePlatformAdapter):
         super().__init__(config, platform)
         self.transport = transport
         self._connection: object | None = None
+        self._callbacks: tuple[Dispatch, ReportFailure] | None = None
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         connection = self._connection = object()
@@ -30,6 +46,8 @@ class PluginAdapter(BasePlatformAdapter):
             self._set_fatal_error("listener_failed", reason, retryable=retryable)
             await self._notify_fatal_error()
 
+        # A hosted transport reaches these through weak references; they live until the next connect.
+        self._callbacks = (dispatch, report_failure)
         connected = False
         try:
             connected = await self.transport.connect(dispatch, report_failure=report_failure, is_reconnect=is_reconnect)
@@ -124,3 +142,277 @@ class CardAdapter(PluginAdapter):
             return SendResult(success=False, error="Clarification is no longer pending")
         card = ClarifyCard(session_key, clarify_id, tuple(choices), pending.multi_select)
         return await self._deliver(chat_id, question, None, metadata, card)
+
+
+def allow_all_env(platform: str) -> str:
+    """The operator's opt-in that lets an ``open`` policy admit every sender of ``platform``."""
+    return f"{platform.upper().replace('-', '_')}_ALLOW_ALL_USERS"
+
+
+def _policy(value: object) -> str:
+    return value.strip().lower() if isinstance(value, str) and value.strip() else "pairing"
+
+
+def _entries(value: object) -> frozenset[str]:
+    items = value.split(",") if isinstance(value, str) else value if isinstance(value, (list, tuple)) else ()
+    return frozenset(text for item in items if (text := str(item).strip()))
+
+
+class AccessPolicyAdapter(OwnAccessPolicyMixin, PluginAdapter):
+    """Applies ``dm_policy``/``group_policy``/``allow_from``/``group_allow_from`` from the platform's
+    config before an inbound message reaches the gateway, which runs its own allowlists afterwards.
+    A missing policy is ``pairing``; ``open`` needs ``GATEWAY_ALLOW_ALL_USERS`` or the platform's opt-in."""
+
+    ALLOW_ALL_ENV_PREFIX = "GATEWAY"
+
+    def __init__(self, config: PlatformConfig, platform: Platform, transport: PlatformAdapter) -> None:
+        super().__init__(config, platform, transport)
+        extra = config.extra or {}
+        self._dm_policy, self._group_policy = _policy(extra.get("dm_policy")), _policy(extra.get("group_policy"))
+        self._allow_from, self._group_allow_from = _entries(extra.get("allow_from")), _entries(
+            extra.get("group_allow_from"))
+
+    def _allow_all_env_names(self) -> tuple[str, ...]:
+        return ("GATEWAY_ALLOW_ALL_USERS", allow_all_env(self.platform.value))
+
+    async def receive(self, message: Inbound) -> None:
+        if message.chat_type == "dm":
+            admitted = self._is_dm_intake_allowed(message.user_id)
+        else:
+            admitted = self._is_group_allowed(message.chat_id, message.user_id)
+        if admitted:
+            await super().receive(message)
+
+
+@dataclass
+class VoiceStream(StreamingTTSHandle):
+    stream_id: str = ""
+    ended: bool = False
+
+
+class VoiceAdapter(PluginAdapter):
+    """Streams spoken replies through a transport that implements ``VoiceTransport``."""
+
+    def __init__(self, config: PlatformConfig, platform: Platform, transport: PlatformAdapter) -> None:
+        if not isinstance(transport, VoiceTransport):
+            raise TypeError("A streaming_voice platform needs begin_voice, write_voice and end_voice")
+        super().__init__(config, platform, transport)
+        self.voice = transport
+
+    def supports_streaming_tts(self, chat_id: str, audio_format: AudioFormat) -> bool:
+        return self.is_connected and audio_format.sample_width == 2
+
+    async def begin_streaming_tts(self, chat_id: str, audio_format: AudioFormat,
+                                  metadata: dict[str, Any] | None = None) -> VoiceStream | None:
+        stream_id = await self.voice.begin_voice(chat_id, audio_format.sample_rate, audio_format.channels)
+        return None if stream_id is None else VoiceStream(chat_id, audio_format, stream_id=stream_id)
+
+    async def write_streaming_tts(self, handle: StreamingTTSHandle, chunk: bytes) -> None:
+        if isinstance(handle, VoiceStream) and not (handle.aborted or handle.ended):
+            await self.voice.write_voice(handle.stream_id, chunk)
+
+    async def finish_streaming_tts(self, handle: StreamingTTSHandle, *, interrupted: bool = False) -> None:
+        await self._end(handle, interrupted=interrupted, error=None)
+
+    async def abort_streaming_tts(self, handle: StreamingTTSHandle, error: str | None = None) -> None:
+        await self._end(handle, interrupted=True, error=error or "aborted")
+
+    async def _end(self, handle: StreamingTTSHandle, *, interrupted: bool, error: str | None) -> None:
+        if not isinstance(handle, VoiceStream) or handle.ended:
+            return
+        handle.ended = True
+        await self.voice.end_voice(handle.stream_id, interrupted=interrupted, error=error)
+
+
+@functools.cache
+def adapter_class(cards: bool, access_policy: bool, streaming_voice: bool) -> type[PluginAdapter]:
+    chosen = ((AccessPolicyAdapter, access_policy), (VoiceAdapter, streaming_voice), (CardAdapter, cards))
+    bases = tuple(cls for cls, enabled in chosen if enabled) or (PluginAdapter,)
+    if len(bases) == 1:
+        return bases[0]
+    combined = types.new_class("".join(cls.__name__.removesuffix("Adapter") for cls in bases) + "Adapter", bases)
+    if not issubclass(combined, PluginAdapter):
+        raise TypeError("Expected a plugin adapter")
+    return combined
+
+
+class _TelegramChat(Protocol):
+    type: str
+
+
+class _TelegramMessage(Protocol):
+    chat_id: int
+    message_id: int
+    message_thread_id: int | None
+    chat: _TelegramChat
+
+
+class _TelegramUser(Protocol):
+    id: int
+    first_name: str
+
+
+class _TelegramQuery(Protocol):
+    data: str | None
+    from_user: _TelegramUser
+    message: _TelegramMessage | None
+
+    async def answer(self, text: str | None = None) -> object: ...
+
+
+class _TelegramUpdate(Protocol):
+    callback_query: _TelegramQuery | None
+
+
+class _TelegramApplication(Protocol):
+    handlers: dict[int, list[Any]]
+
+    def add_handler(self, handler: object) -> object: ...
+
+    def remove_handler(self, handler: object) -> object: ...
+
+
+class _ButtonGate(Protocol):
+    def button_handler(self, callback: Callable[..., Coroutine[Any, Any, None]], pattern: str) -> object: ...
+
+    def _is_callback_user_authorized(self, user_id: str, *, chat_id: str | None = None,
+                                     chat_type: str | None = None, thread_id: str | None = None,
+                                     user_name: str | None = None) -> bool: ...
+
+
+class TelegramButtons:
+    """A ``register_platform_handler("telegram", ...)`` factory: taps on ``<prefix>:<payload>`` reach
+    ``press`` only after the same check the gateway's own buttons use. ``retire`` stops delivery."""
+
+    def __init__(self, prefix: str, press: Callable[[ButtonPress], Awaitable[str | None]]) -> None:
+        self.prefix, self.press, self.active = prefix, press, True
+
+    def __repr__(self) -> str:
+        return f"TelegramButtons({self.prefix!r})"
+
+    def retire(self) -> None:
+        self.active = False
+
+    def __call__(self, native: _TelegramApplication, adapter: _ButtonGate) -> None:
+        # Telegram runs only the first match in a group, so an earlier handler for this prefix would keep the taps.
+        # The new handler exists before the old one goes: the gateway tells handlers apart by ``id``.
+        handler = adapter.button_handler(functools.partial(self.tap, adapter), f"^{re.escape(self.prefix)}:")
+        for mounted in [item for item in native.handlers.get(0, ()) if self._replaces(item)]:
+            native.remove_handler(mounted)
+        native.add_handler(handler)
+
+    def _replaces(self, handler: object) -> bool:
+        tap = getattr(getattr(handler, "callback", None), "func", None)
+        owner = getattr(tap, "__self__", None)
+        return isinstance(owner, TelegramButtons) and owner.prefix == self.prefix
+
+    async def tap(self, adapter: _ButtonGate, update: _TelegramUpdate, _context: object) -> None:
+        query = update.callback_query
+        if query is None or not query.data:
+            return
+        message = query.message
+        if message is None or not self.active:
+            await query.answer(text="This button is no longer available.")
+            return
+        chat_id, user_id = str(message.chat_id), str(query.from_user.id)
+        thread = None if message.message_thread_id is None else str(message.message_thread_id)
+        if not adapter._is_callback_user_authorized(user_id, chat_id=chat_id, chat_type=message.chat.type,
+                                                     thread_id=thread, user_name=query.from_user.first_name):
+            await query.answer(text="You are not allowed to use this button.")
+            return
+        payload = query.data[len(self.prefix) + 1:]
+        reply = await self.press(ButtonPress("telegram", chat_id, user_id, payload, str(message.message_id), thread))
+        await query.answer(text=reply or None)
+
+
+class _KeyCheck(Protocol):
+    def _check_auth(self, request: "web.Request") -> "web.Response | None": ...
+
+
+_ROUTE_DISPATCHER = "plugin_route_dispatcher"
+_route_generation = itertools.count()
+
+
+class PluginRouteDispatcher:
+    """Owns ``/plugins/`` on one API server. aiohttp freezes an application's router when the server starts,
+    so the application gets this one route up front and plugins change the private table behind it."""
+
+    def __init__(self, adapter: _KeyCheck) -> None:
+        from aiohttp import web
+
+        self.adapter = adapter
+        self._router = web.UrlDispatcher()
+        self._served: dict[web.AbstractRoute, ApiRoute] = {}
+
+    def mount(self, route: "ApiRoute") -> None:
+        """Add ``route``, replacing its method and path's previous owner and dropping retired routes.
+        A path aiohttp rejects raises here and leaves the table unchanged."""
+        self._rebuild(route)
+
+    def _rebuild(self, extra: "ApiRoute | None" = None) -> None:
+        from aiohttp import web
+
+        table = {(item.method, item.path): item for item in self._served.values() if item.active}
+        if extra is not None:
+            table[extra.method, extra.path] = extra
+        router = web.UrlDispatcher()
+        served = {router.add_route(item.method, item.path, self.dispatch): item for item in table.values()}
+        self._router, self._served = router, served
+
+    async def dispatch(self, request: "web.Request") -> "web.StreamResponse":
+        from aiohttp import web
+
+        refusal = self.adapter._check_auth(request)
+        if refusal is not None:
+            return refusal
+        if any(not item.active for item in self._served.values()):
+            self._rebuild()  # Method negotiation must not advertise a retired route.
+        served = self._served
+        match = await self._router.resolve(request)
+        if isinstance(match.http_exception, web.HTTPMethodNotAllowed):
+            raise match.http_exception
+        route = served.get(match.route)
+        if route is None or not route.active:
+            return web.json_response({"error": "This plugin route is no longer available"}, status=404)
+        return await route.serve(request, dict(match))
+
+
+def install_plugin_route_dispatcher(app: "web.Application", adapter: _KeyCheck) -> PluginRouteDispatcher:
+    """The application's dispatcher, mounted on first use; that first use must precede server startup."""
+    dispatcher = app.get(_ROUTE_DISPATCHER)
+    if dispatcher is None:
+        dispatcher = PluginRouteDispatcher(adapter)
+        app.router.add_route("*", "/plugins/{tail:.*}", dispatcher.dispatch)
+        app[_ROUTE_DISPATCHER] = dispatcher
+    return dispatcher
+
+
+class ApiRoute:
+    """A ``register_platform_handler("api_server", ...)`` factory serving ``/plugins/<plugin_id><path>``
+    behind the API server's key check. ``retire`` answers 404 once the plugin unloads."""
+
+    def __init__(self, plugin_id: str, method: str, path: str,
+                 handle: Callable[[RouteRequest], Awaitable[RouteResponse]]) -> None:
+        self.method, self.path, self.handle, self.active = method, f"/plugins/{plugin_id}{path}", handle, True
+        self._generation = next(_route_generation)
+
+    def __repr__(self) -> str:
+        # Adapters skip a factory whose repr is already wired, so a reloaded plugin's route must differ.
+        return f"ApiRoute({self.method!r}, {self.path!r}, generation={self._generation})"
+
+    def retire(self) -> None:
+        self.active = False
+
+    def __call__(self, native: "web.Application", adapter: _KeyCheck) -> None:
+        install_plugin_route_dispatcher(native, adapter).mount(self)
+
+    async def serve(self, request: "web.Request", params: dict[str, str]) -> "web.Response":
+        from aiohttp import web
+
+        reply = await self.handle(RouteRequest(
+            request.method, request.path, params, dict(request.query), await request.read(), request.content_type,
+        ))
+        body = reply.body.encode() if isinstance(reply.body, str) else reply.body
+        # As a header: aiohttp's ``content_type`` argument refuses parameters such as ``; charset=utf-8``.
+        headers = {"Content-Type": reply.content_type} if reply.content_type else None
+        return web.Response(status=reply.status, body=body, headers=headers)

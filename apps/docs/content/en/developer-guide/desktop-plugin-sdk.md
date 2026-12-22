@@ -192,8 +192,10 @@ save again.
 :::note[No JSX, no build]
 The disk file is loaded **uncompiled**, so JSX syntax will not parse. Write UI
 with `jsx()` / `jsxs()` calls from `react/jsx-runtime` (or `React.createElement`).
-The only importable specifiers are `@hermes/plugin-sdk`, `react`, and
-`react/jsx-runtime` — everything else fails to resolve, on purpose.
+Runtime plugins can import `@hermes/plugin-sdk`, `@hermes/plugin-sdk/status`,
+`react`, `react/jsx-runtime`, and `react/jsx-dev-runtime`. Other imports are rejected.
+For a single status chip, use `import { defineStatus } from '@hermes/plugin-sdk/status'`
+and `export default defineStatus({ id: 'sync', label: 'Connected' })`.
 :::
 
 ## The plugin contract

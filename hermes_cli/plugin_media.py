@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from agent.secret_scope import current_secret_scope_home
+from gateway.platform_adapter import Attachment
 from hermes_constants import hermes_home_key
 from tools.context import is_interrupted, require_host_feature
 
@@ -148,6 +149,20 @@ class PluginMedia:
         if kind == "video":
             return str(save_url_video(url, require_video_content_type=True))
         raise ValueError("Expected image or video")
+
+    def save_inbound(
+        self, data: bytes, *, filename: str = "", mime_type: str = "",
+        kind: Literal["image", "video", "audio", "document"] | None = None,
+    ) -> Attachment:
+        """Store a received file in the profile's media cache, classified like the built-in
+        platforms' uploads. ``kind`` decides only when the name and type are ambiguous."""
+        self._check()
+        from gateway.platforms.base import cache_media_bytes
+
+        cached = cache_media_bytes(data, filename=filename, mime_type=mime_type, default_kind=kind)
+        if cached is None:
+            raise ValueError("The image could not be read")
+        return Attachment(cached.path, cached.media_type)
 
     def accepts_images(self) -> bool:
         """Whether the current model and routing policy allow inline tool-result images."""

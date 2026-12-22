@@ -30,7 +30,8 @@ Lanes:
   dispatches, and release runs.
 * ``frontend``    — TS typecheck matrix + desktop build, and the WhatsApp
   bridge's ``node --test`` suites.
-* ``site``        — docs app (Next.js server build) + generated skill docs.
+* ``site``        — docs app (Next.js server build) + generated skill docs and the plugin SDK
+  reference, including the core files it renders (``_SDK_DOC_SOURCES``).
 * ``scan``        — supply-chain scan (Python files, .pth, setup hooks).
 * ``deps``        — pyproject.toml dependency bounds check.
 * ``uv_lock``     — ``PM lock check``. Re-resolves the whole graph against
@@ -147,7 +148,41 @@ _DOCKER_META = ("docker/", ".hadolint.yaml", "Dockerfile", ".dockerignore") # do
 _DOCKER_LINT = "scripts/ci/lint_docker.sh"
 _NIX_PATHS = ("nix/",) # nix files
 _NIX_FILES = {"flake.nix", "flake.lock"} # base nix files
-_SITE = ("apps/docs/", "website/", "skills/", "optional-skills/")  # docs app + legacy JSON + skill pages
+_SITE = ("apps/docs/", "website/", "skills/", "optional-skills/", "hermes_sdk/")
+# Sources outside hermes_sdk/ that apps/docs/scripts/generate-sdk-docs.py renders into the SDK
+# reference: the module list, and the files defining the classes and types the SDK re-exports.
+# The site lane is the only one that checks the generated pages for drift.
+_SDK_DOC_SOURCES = frozenset({
+    "agent/browser_page_backend.py",
+    "agent/browser_provider.py",
+    "agent/context_engine/__init__.py",
+    "agent/context_engine/contract.py",
+    "agent/context_references.py",
+    "agent/credential_pool/logins.py",
+    "agent/delegation_provider.py",
+    "agent/image_gen_provider.py",
+    "agent/memory_provider.py",
+    "agent/provider_base.py",
+    "agent/secret_sources/base.py",
+    "agent/terminal_env_provider.py",
+    "agent/transcription_provider.py",
+    "agent/tts_provider.py",
+    "agent/video_gen_provider.py",
+    "agent/web_search_provider.py",
+    "cron/blueprint_catalog.py",
+    "cron/execution_identity.py",
+    "gateway/platform_adapter.py",
+    "gateway/platforms/base.py",
+    "gateway/platforms/plugin.py",
+    "gateway/platforms/session_model.py",
+    "hermes_cli/data/plugin_api.json",
+    "hermes_cli/plugin_events.py",
+    "hermes_cli/plugin_media.py",
+    "hermes_cli/plugins_idle_tasks.py",
+    "providers/base.py",
+    "providers/model.py",
+    "tools/computer_use/backend.py",
+})
 # CI configuration outside .github/: workflows run their commands as just recipes
 # through this wrapper, so a change here can break any lane, as a workflow edit can.
 _CI_CONFIG_FILES = {"justfile", "scripts/hermes-python"}
@@ -774,7 +809,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         "python_prod": python_prod,
         "docker_meta": docker_meta,
         "frontend": frontend,
-        "site": any(f.startswith(_SITE) for f in files),
+        "site": any(f.startswith(_SITE) or f in _SDK_DOC_SOURCES for f in files),
         "scan": any(_is_scan(f) for f in files),
         "deps": deps,
         "uv_lock": any(f in ("pyproject.toml", "uv.lock") for f in files),

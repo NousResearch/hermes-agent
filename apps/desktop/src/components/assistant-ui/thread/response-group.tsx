@@ -4,6 +4,7 @@ import { computed } from 'nanostores'
 import { type ComponentProps, createContext, Fragment, memo, type ReactNode, use, useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { ImageBubbleContext } from '@/hooks/use-media-image'
 import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureStates, setToolDisclosureOpen } from '@/store/tool-view'
 import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
@@ -143,6 +144,7 @@ export const ResponseMessages = memo(
   function ResponseMessages({ components, ids }: ResponseMessagesProps) {
     // Captions are kept per chat (a branch shares its parent's prompt ids, not its stored id).
     const chatId = useStore(useSessionView().$transcriptStoredId)
+    const rowKeys = use(TranscriptRowKeysContext)
     const signature = useAuiState(s => {
       const receipted = receiptRows(s.thread.messages, message => responseMessageRole(message) === 'user')
 
@@ -229,7 +231,9 @@ export const ResponseMessages = memo(
           <ResponseMessageIds.Provider key={section.key} value={section.assistantIds}>
             <TurnWorkSection ids={section.ids} promptId={section.promptId} rows={section.rows}>
               {section.ids.map(id => (
-                <ThreadPrimitive.Unstable_MessageById components={components} key={id} messageId={id} />
+                <ImageBubbleContext key={id} value={rowKeys.keyFor(id)}>
+                  <ThreadPrimitive.Unstable_MessageById components={components} messageId={id} />
+                </ImageBubbleContext>
               ))}
             </TurnWorkSection>
           </ResponseMessageIds.Provider>

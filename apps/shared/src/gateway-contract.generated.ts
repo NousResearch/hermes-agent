@@ -1118,14 +1118,16 @@ export interface SessionControlParams {
   action: string
   args?: SessionControlArgs | null
 }
-/** ``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``. */
+/** Goal edits compare the original title before applying text; subgoal indices are 1-based. */
 export interface SessionControlArgs {
+  expected_title?: string | null
   text?: string | null
   index?: number | null
 }
 export interface SessionControlResult {
   control: SessionControlSnapshot
   dispatch: SessionControlDispatch
+  goal_resume?: string | null
 }
 /** ``_dispatch_envelope`` — the command result's user-visible envelope, every key always present. */
 export interface SessionControlDispatch {
@@ -3108,6 +3110,7 @@ export interface PromptSubmitParams {
   session_id: string
   profile?: string | null
   text?: unknown
+  goal_resume?: string | null
   display_kind?: string | null
   interrupted?: boolean | null
   queued?: boolean | null
@@ -3141,7 +3144,7 @@ export interface PromptSubmitResult {
   admission_id?: string | null
   forwarded?: boolean | null
 }
-export type PromptSubmitStatus = 'streaming' | 'queued' | 'steered' | 'redirected'
+export type PromptSubmitStatus = 'streaming' | 'queued' | 'steered' | 'redirected' | 'cancelled'
 export interface ClipboardPasteParams {
   session_id: string
   profile?: string | null
@@ -4292,6 +4295,7 @@ export interface CommandDispatchResult {
   target?: string | null
   message?: string | null
   notice?: string | null
+  goal_resume?: string | null
   display?: string | null
   name?: string | null
   status?: string | null
@@ -4313,6 +4317,7 @@ export interface SlashExecResult {
   target?: string | null
   message?: string | null
   notice?: string | null
+  goal_resume?: string | null
   display?: string | null
   name?: string | null
   status?: string | null
@@ -5904,6 +5909,7 @@ export interface CanonicalSubmitParams {
   reply_to?: Record<string, unknown> | null
   turn_author?: CanonicalTurnAuthor | null
   api_text?: string | null
+  goal_resume?: string | null
   model_override?: CanonicalModelOverride | null
   clarify_batch?: boolean
 }

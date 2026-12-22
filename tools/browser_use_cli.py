@@ -30,7 +30,8 @@ from hermes_constants import get_hermes_home, hermes_home_key
 from pm.environments import site_import_paths
 from tools import browser_harness_lease as harness_lease
 from tools.browser_harness_dirs import (
-    daemon_env, daemon_identity, harness_current_target, harness_owner, harness_pid_file, namespace_harness_dirs)
+    daemon_env, daemon_identity, harness_current_target, harness_owner, harness_pid_file,
+    namespace_harness_dirs, sidecar_daemon_name)
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
 from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
@@ -371,13 +372,6 @@ def _backend_cache_key(task_id: Optional[str], session_name: str = "", sidecar: 
     tag = _served_profile_tag()
     key = f"{key}@{tag}" if tag else key
     return f"{key}::local" if sidecar else key
-
-
-def _sidecar_daemon_name(name: str) -> str:
-    """BU_NAME of the harness daemon serving the hybrid local sidecar. The daemon reads BU_CDP_* once at
-    spawn and outlives the call, so sharing the cloud route's daemon would relay a private URL to the
-    cloud browser it is already attached to. User session names cannot start with ``_``."""
-    return f"_local_{name or 'default'}"[:64]
 
 
 def _export_real_profile_note(env: dict, key: str) -> None:
@@ -772,7 +766,7 @@ def release_driven_daemon(daemon: tuple[str, ...]) -> None:
 
 # Daemon names no idle expiry stops: the unnamed ``default`` daemon (and its sidecar) is one per profile,
 # shared by every unnamed call, so it stays bounded without one.
-_UNEXPIRED_DAEMON_NAMES = frozenset({"default", _sidecar_daemon_name("")})
+_UNEXPIRED_DAEMON_NAMES = frozenset({"default", sidecar_daemon_name("")})
 
 
 def idle_named_daemon_candidates(keep=frozenset()) -> list[tuple[tuple[str, ...], str, float]]:
@@ -1071,7 +1065,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if route_err:
         return tool_error(route_err)
     if local_sidecar:
-        env["BU_NAME"] = _sidecar_daemon_name(session)
+        env["BU_NAME"] = sidecar_daemon_name(session)
     _exec_route_is_sidecar[route_key] = local_sidecar
     local_engine = env.pop(_BOT_DESKTOP_BROWSER_SENTINEL, None)
     bot_desktop_browser = bool(local_engine)

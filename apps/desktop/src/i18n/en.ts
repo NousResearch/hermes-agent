@@ -3918,6 +3918,9 @@ export const en: Translations = {
       goalDoneTurns: turns => `${turns} turn${turns === 1 ? '' : 's'}`,
       goalTurn: turn => `Turn ${turn}`,
       goalActions: 'Goal actions',
+      copyGoal: 'Copy goal',
+      editGoal: 'Edit goal',
+      stopGoal: 'Stop goal',
       viewDetails: 'View details',
       addCriterion: 'Add criterion',
       addCriterionDialogTitle: 'Add criterion',
@@ -5240,6 +5243,7 @@ export const en: Translations = {
       'No connected backend claims this older chat yet, so it opened as a read-only transcript. Its history is intact; sending is disabled until a backend claims it.',
     readOnlyTranscriptSendBlocked: 'This chat is open as a read-only transcript — sending is disabled.',
     machineUnreachable: machine => (machine ? `${machine} is unreachable` : 'Machine unreachable'),
+    chatUpdatesPaused: 'Updates and sending paused',
     sessionReconnectFailed: "Couldn't reconnect to this session",
     resumeStrandedTitle: "Couldn't load this session",
     resumeStrandedBody:

@@ -4424,6 +4424,9 @@ export const frOverrides = {
       goalDoneTurns: turns => `${turns} tour${turns === 1 ? '' : 's'}`,
       goalTurn: turn => `Tour ${turn}`,
       goalActions: "Actions de l'objectif",
+      copyGoal: 'Copier l’objectif',
+      editGoal: 'Modifier l’objectif',
+      stopGoal: 'Arrêter l’objectif',
       viewDetails: 'Voir les détails',
       addCriterion: 'Ajouter un critère',
       addCriterionDialogTitle: 'Ajouter un critère',
@@ -6008,6 +6011,7 @@ export const frOverrides = {
     readOnlyTranscriptSendBlocked:
       "Cette conversation est ouverte comme transcription en lecture seule — l'envoi est désactivé.",
     machineUnreachable: machine => (machine ? `${machine} est injoignable` : 'Machine injoignable'),
+    chatUpdatesPaused: 'Actualisation et envoi en pause',
     sessionReconnectFailed: 'Impossible de reconnecter cette session',
     resumeStrandedTitle: 'Impossible de charger cette session',
     resumeStrandedBody:

@@ -99,6 +99,20 @@ describe('ComposerConnectionNotice', () => {
 })
 
 describe('useChatConnectionStatus', () => {
+  it('keeps a detached transcript readable but refuses sends until its runtime binds', () => {
+    const { result, rerender } = renderHook(
+      (resumePending: boolean) => useChatConnectionStatus({ ...statusArgs, resumePending }),
+      { initialProps: true }
+    )
+
+    expect(result.current.blocksFullPane).toBe(false)
+    expect(result.current.connectionUnusable).toBe(true)
+    expect(result.current.notice).toContain('paused')
+    rerender(false)
+    expect(result.current.connectionUnusable).toBe(false)
+    expect(result.current.notice).toBeNull()
+  })
+
   it('disables Send while a painted resume failed but the machine answers', () => {
     $resumeExhaustedSessionId.set('stored-1')
 

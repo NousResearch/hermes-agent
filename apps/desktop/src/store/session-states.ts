@@ -2047,7 +2047,7 @@ export interface SessionTileDelegate {
    *  `authoritativeSnapshot` forces a message-bearing gateway resume. */
   resumeTile(
     storedSessionId: string,
-    options?: { authoritativeSnapshot?: boolean; refreshTranscript?: boolean }
+    options?: { authoritativeSnapshot?: boolean; refreshTranscript?: boolean; requireTranscript?: boolean }
   ): Promise<string>
   /** Retire one runtime's busy/awaiting claim through the wiring cache
    *  (updateSessionState), so cache, focused view, busyRef, and tile mirrors

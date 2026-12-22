@@ -28,7 +28,7 @@ import {
   setBotsWorkspaceOwner
 } from './routing'
 import { rpcMethodMissing } from './rpc-errors'
-import { getPluginCtx, ID } from './shared'
+import { getPluginCtx, ID, isRelayedBrowserSecondaryWindow } from './shared'
 import type {
   AttentionClass,
   BotMeta,
@@ -1067,7 +1067,8 @@ async function fetchRosterSnapshot(
       const sources = Array.isArray(union?.sources) ? union.sources : []
       traceRosterSnapshot(local, sources, activeConnectionId, merged?.profiles || [])
       const annotated = (merged?.profiles || []).map(row => annotateBotSource(row, sources))
-      const profiles = await hydrateRemoteRoster(annotated, checkOwner)
+      // A relayed pop-out keeps the inventory but leaves other machines' background reads to the opener.
+      const profiles = isRelayedBrowserSecondaryWindow() ? annotated : await hydrateRemoteRoster(annotated, checkOwner)
       await reconcileBotMeta(profiles, issuedAt, checkOwner)
 
       return {

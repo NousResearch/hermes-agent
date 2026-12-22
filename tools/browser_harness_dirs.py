@@ -29,6 +29,18 @@ _LINUX_SOCKET_DIR_BUDGET = 107 - len("/bu-.sock") - 64
 HARNESS_DIR_KEYS = ("BH_RUNTIME_DIR", "BH_RUNTIME_DIR_SHARED", "BH_TMP_DIR", "BH_TMP_DIR_SHARED")
 
 
+def sidecar_daemon_name(name: str) -> str:
+    """BU_NAME of the harness daemon serving the hybrid local sidecar. The daemon reads BU_CDP_* once at
+    spawn and outlives the call, so sharing the cloud route's daemon would relay a private URL to the
+    cloud browser it is already attached to. User session names cannot start with ``_``."""
+    daemon = f"_local_{name or 'default'}"
+    if len(daemon) <= 64:
+        return daemon
+    # Truncation would share a daemon (and its protected tabs) across sessions. The extra
+    # underscore keeps this 64-character form disjoint from every short sidecar name.
+    return "_local__" + hashlib.sha224(name.encode()).hexdigest()
+
+
 def daemon_identity(env: dict) -> tuple[str, ...]:
     """``(*HARNESS_DIR_KEYS values, BU_NAME)`` of the daemon a call with ``env`` drives."""
     return (*(env.get(k, "") for k in HARNESS_DIR_KEYS), env.get("BU_NAME", "default"))

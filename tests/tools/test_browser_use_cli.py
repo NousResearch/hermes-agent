@@ -1134,6 +1134,16 @@ class TestExecHybridPrivateUrlRouting:
             assert self.local_keys == ["t::local"]
             assert result["output"] == "_local_default"
 
+    def test_long_sidecar_sessions_keep_distinct_daemons_through_cleanup(self):
+        prefix = "x" * 57
+        names = [prefix, prefix + "a", prefix + "b", prefix + "c" * 7]
+        daemons = [json.loads(bu_cli.browser_exec(f'new_tab("{self.LAN}")', session=name))["output"]
+                   for name in names]
+
+        assert len(set(daemons)) == len(names)
+        assert all(name.startswith("_") and len(name) <= 64 for name in daemons)
+        assert [bu_cli.session_lifecycle._named_daemon_name(key) for key in self.local_keys] == daemons
+
     def test_sidecar_route_has_its_own_daemon_and_sticks_for_url_less_calls(self):
         """The harness daemon reads BU_CDP_* once at spawn, so the sidecar must not share the cloud
         route's daemon; a follow-up with no URL literal keeps driving the page the last call opened."""

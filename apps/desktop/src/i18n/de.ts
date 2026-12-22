@@ -4416,6 +4416,9 @@ export const deOverrides = {
       goalDoneTurns: turns => `${turns} Runde${turns === 1 ? '' : 'n'}`,
       goalTurn: turn => `Runde ${turn}`,
       goalActions: 'Ziel-Aktionen',
+      copyGoal: 'Ziel kopieren',
+      editGoal: 'Ziel bearbeiten',
+      stopGoal: 'Ziel stoppen',
       viewDetails: 'Details ansehen',
       addCriterion: 'Kriterium hinzufügen',
       addCriterionDialogTitle: 'Kriterium hinzufügen',
@@ -6001,6 +6004,7 @@ export const deOverrides = {
     readOnlyTranscriptSendBlocked:
       'Dieser Chat ist als schreibgeschütztes Transkript geöffnet — Senden ist deaktiviert.',
     machineUnreachable: machine => (machine ? `${machine} ist nicht erreichbar` : 'Rechner nicht erreichbar'),
+    chatUpdatesPaused: 'Aktualisierungen und Versand pausiert',
     sessionReconnectFailed: 'Diese Session konnte nicht neu verbunden werden',
     resumeStrandedTitle: 'Diese Session konnte nicht geladen werden',
     resumeStrandedBody:

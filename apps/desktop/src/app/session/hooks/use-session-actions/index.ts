@@ -141,7 +141,7 @@ import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
 import { captureDisplayHydration } from './display-hydration'
-import { paintFallbackRecovery, recoverFallbackInFlightTurn } from './fallback-journal-recovery'
+import { paintFallbackRecovery, recoverFallbackInFlightTurn, shouldPaintSnapshot } from './fallback-journal-recovery'
 import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
 import { applyNewSessionTitle } from './new-session-title'
 import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
@@ -182,12 +182,14 @@ import {
   rememberResolvedResumeOwner,
   resolveResumeOwner,
   sessionRouteOwnerForWindow,
-  takeWarmSessionCache
+  takeWarmSessionCache,
+  warmActivationProof
 } from './resume-owner'
 import { coldTranscriptPrefetch, startHoistedTranscriptPrefetch } from './resume-prefetch'
 import {
   livePromptStreamId,
   liveTurnSettledDuringResume,
+  needsHistoryRetry,
   reconcileAuthoritativeChatMessages,
   reconcileAuthoritativeMessages,
   resumedStreamTarget,
@@ -1145,10 +1147,10 @@ export function useSessionActions({
 
       clearResumeLatches(storedSessionId)
 
-      // A warm cache entry is only trustworthy when it still BELONGS to the
-      // session and owner being resumed (#89696 / twin stored ids across owners).
-      const takeWarmCache = () =>
-        takeWarmSessionCache(storedSessionId, runtimeIdByStoredSessionIdRef.current, sessionStateByRuntimeIdRef.current, capturedOwner)
+      const takeWarmCache = () => takeWarmSessionCache(
+        storedSessionId, runtimeIdByStoredSessionIdRef.current, sessionStateByRuntimeIdRef.current,
+        capturedOwner, keepsPaintedTranscript && $messages.get().length > 0
+      )
 
       // The selection moved above, but a warm runtime is only (re)bound after
       // the awaits below. Until then the foreground may stay on a runtime only
@@ -1262,13 +1264,15 @@ export function useSessionActions({
       // cache may have changed, and takeWarmCache re-validates belongs-to and
       // purges a cross-wired mapping before we trust the fast-path.
       const warmHit = takeWarmCache()
+      const warmStored = warmHit ? findListedSession(storedSessionId)?.session ?? storedForProfile : undefined
+      const { canActivate, expectedProvenance, hasValidProvenance } = warmActivationProof(
+        warmHit, warmStored, storedSessionId, sessionRestScope, viewRuntimeId, keepsPaintedTranscript, $messages.get().length
+      )
 
-      if (warmHit && !options?.authoritativeSnapshot) {
+      if (warmHit && canActivate && !options?.authoritativeSnapshot) {
         const cachedRuntimeId = warmHit.runtimeId
         const cachedState = warmHit.state
-
-        const stored = findListedSession(storedSessionId)?.session ?? storedForProfile
-
+        const stored = warmStored
         let cachedViewState =
           !cachedState.model && stored?.model != null
             ? {
@@ -1289,18 +1293,6 @@ export function useSessionActions({
           sessionStateByRuntimeIdRef.current.set(cachedRuntimeId, cachedViewState)
           publishSessionState(cachedRuntimeId, cachedViewState)
         }
-
-        const expectedProvenance = stored
-          ? createPersistedDisplayTranscriptProvenance({
-              lineageRootId: stored._lineage_root_id ?? null,
-              scope: sessionRestScope,
-              storedSessionId
-            })
-          : null
-
-        const hasValidProvenance = Boolean(
-          expectedProvenance && hasPersistedDisplayTranscriptProvenance(cachedViewState, expectedProvenance)
-        )
 
         if (!hasValidProvenance) {
           cachedViewState = withoutTranscriptProvenance(cachedViewState)
@@ -1945,7 +1937,7 @@ export function useSessionActions({
           prefetchedStoredSessionId = prefetchedResult.session_id || storedSessionId
 
           // The overlap reads await; skip painting if this resume went stale.
-          if (isCurrentResume() && !chatMessageArraysEquivalent($messages.get(), localSnapshot)) {
+          if (isCurrentResume() && shouldPaintSnapshot($messages.get(), localSnapshot, prefetchedResult)) {
             setMessages(localSnapshot)
           }
         }
@@ -2074,28 +2066,13 @@ export function useSessionActions({
             ? currentMessages
             : preserveLocalAssistantErrors(inFlightRecovery.messages, currentMessages)
 
-        // Fail-latch on the PRE-recovery transcript: an orphan journal tail
-        // must not mask a lost transcript (a retry that reloads real history
-        // is safer than surfacing the in-flight turn alone). Recovery only
-        // ever appends, so this matches the final transcript's emptiness.
-        //
-        // "Should have a transcript" is not the cached sessions-list row alone.
-        // That row is a cache of backend truth and lags the two flows that
-        // report a vanished thread: after a wake/reconnect the list can still
-        // carry the respawned backend's session at message_count 0, and a
-        // compression tip can show 0 rows while the stored transcript is
-        // intact. Conditioning the latch on it alone paints a blank thread
-        // UNLATCHED — no retry, no error, just an empty chat that looks like
-        // lost history. The resume RPC is authoritative and always reports the
-        // stored size (`message_count`, filled from state.db even when
-        // `messages_omitted`), so treat it — and a non-empty REST page — as the
-        // other rungs of the same ladder.
-        const saidToHaveTranscript =
-          sessionShouldHaveTranscript(stored) ||
-          (resumed.message_count || 0) > 0 ||
-          Boolean(prefetchedResult?.messages.length)
-
-        if (saidToHaveTranscript && preferredMessages.length === 0) {
+        // Neither a journal tail nor the live projection alone proves history
+        // loaded. A painted thread is stronger evidence than stale list counts.
+        if (needsHistoryRetry({
+          painted: keepsPaintedTranscript ? currentMessages : null,
+          resumed, page: prefetchMatchesResumedSession ? prefetchedResult?.messages : undefined,
+          listed: sessionShouldHaveTranscript(stored), preferred: preferredMessages
+        })) {
           // Roll back a provisional cached-tail paint and drop its entry: the
           // latched attempt painted no history from any source, so the
           // display-only cache must not survive to mask the retry (or the next
@@ -2258,7 +2235,7 @@ export function useSessionActions({
             reconcileAuthoritativeMessages(fallback.messages, previousMessages),
             isCurrentResume, () => $messages.get()
           )
-          if (!paintFallbackRecovery(isCurrentResume, fallbackRecovery, () => $messages.get(), setMessages)) {
+          if (!paintFallbackRecovery(isCurrentResume, fallback, fallbackRecovery, () => $messages.get(), setMessages)) {
             return
           }
         } catch (e) {

@@ -899,6 +899,7 @@ method("session.control.read", params=SessionControlReadParams, result=SessionCo
 
 
 class SessionControlAction(WireEnum):
+    goal_edit = "goal.edit"
     goal_pause = "goal.pause"
     goal_resume = "goal.resume"
     goal_clear = "goal.clear"
@@ -915,7 +916,9 @@ class SessionControlAction(WireEnum):
 
 
 class SessionControlArgs(Params):
-    """``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``."""
+    """Goal edits compare the original title before applying text; subgoal indices are 1-based."""
+
+    expected_title: str | None = None
 
     text: str | None = None
     index: int | None = None
@@ -943,6 +946,7 @@ class SessionControlDispatch(Result):
 class SessionControlResult(Result):
     control: SessionControlSnapshot
     dispatch: SessionControlDispatch
+    goal_resume: str | None = None
 
 
 method("session.control", params=SessionControlParams, result=SessionControlResult,

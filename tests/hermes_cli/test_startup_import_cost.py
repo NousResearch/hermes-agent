@@ -110,3 +110,16 @@ def test_models_catalog_and_model_metadata_skip_redundant_startup_chains():
     and importing agent.model_metadata must not trigger provider registry discovery."""
     assert _run("import sys, hermes_cli.models; print('agent.model_metadata' in sys.modules)") == "False"
     assert _run("import sys, agent.model_metadata; print('providers' in sys.modules)") == "False"
+
+
+def test_vertex_adapter_and_status_defer_google_auth_and_vercel_sandbox():
+    """Checking Vertex credentials or importing status must not eagerly import google.auth or httpx."""
+    assert _run(
+        "import sys, agent.vertex_adapter as va\n"
+        "va.has_vertex_credentials()\n"
+        "print(sorted(m for m in ('google.auth', 'google.oauth2') if m in sys.modules))\n"
+    ) == "[]"
+    assert _run(
+        "import sys, hermes_cli.status\n"
+        "print(sorted(m for m in ('hermes_cli.vercel_auth', 'terminal_backends.vercel_sandbox', 'httpx') if m in sys.modules))\n"
+    ) == "[]"

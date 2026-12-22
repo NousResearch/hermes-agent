@@ -31,15 +31,33 @@ _OLD = "2020-01-01T00:00:00+00:00"
 
 # --- Gmail: a message deleted between its history listing and its detail read -------------------
 
-def _gmail(fail: dict[str, str]):
+def _gmail(fail: dict[str, str], *, deleted: frozenset[str] = frozenset(), expired_before: int = 0,
+           history_fails: str = "", profile: object = "1"):
+    """A Gmail account: history after ``start_history_id`` 0 adds m0 and m1 (and records ``deleted`` as
+    deleted); a start id under ``expired_before`` is past the kept history (404); ``history_fails``
+    answers every history read; ``profile`` is the current history id, or an error message."""
     details: list[str] = []
+    now_ms = int(pull._hermes_now().timestamp() * 1000)
 
     def read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
         args = request.arguments
         if request.tool == "GMAIL_LIST_HISTORY":
-            history = [{"id": "1", "messagesAdded": [{"message": {"id": "m0"}}, {"message": {"id": "m1"}}]}] \
-                if int(args["start_history_id"]) < 1 else []
-            return {"response": {"data": {"history": history, "historyId": "1"}}}
+            start = int(args["start_history_id"])
+            if history_fails or start < expired_before:
+                raise ConnectorReadError(Failure.failed, history_fails or _DELETED)
+            if args["history_types"] == ["messageDeleted"]:
+                history = [{"id": "1", "messagesDeleted": [{"message": {"id": m}} for m in sorted(deleted)]}]
+            else:
+                history = [{"id": "1", "messagesAdded": [{"message": {"id": "m0"}}, {"message": {"id": "m1"}}]}]
+            return {"response": {"data": {"history": history if start < 1 else [], "historyId": max(start, 1)}}}
+        if request.tool == "GMAIL_GET_PROFILE":
+            if not str(profile).isdigit():
+                raise ConnectorReadError(Failure.failed, str(profile))
+            return {"response": {"data": {"historyId": profile}}}
+        if request.tool == "GMAIL_FETCH_EMAILS":  # the inbox now: one mail of 10 minutes ago, one of 5 hours
+            return {"response": {"data": {"messages": [
+                {"id": "recent", "internalDate": str(now_ms - 600_000)},
+                {"id": "old", "internalDate": str(now_ms - 5 * 3_600_000)}]}}}
         if request.tool == "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID":
             mid = args["message_id"]
             details.append(mid)
@@ -64,12 +82,39 @@ def _queued() -> list[str]:
 
 
 def test_a_message_deleted_before_its_detail_read_is_handled_and_newer_mail_still_arrives(gmail, monkeypatch):
-    read, details = _gmail({"m0": _DELETED})
+    read, details = _gmail({"m0": _DELETED}, deleted=frozenset({"m0"}))
     monkeypatch.setattr(pull, "connector_read", read)
     pull.run_watch_tick(gmail)
     assert _queued() == ["m1"] and read_cursor("gmail") == "1"
     pull.run_watch_tick(gmail)
     assert details == ["m0", "m1"]  # never asked for again
+
+
+@pytest.mark.parametrize("case", ["every_detail", "every_history", "profile_down"])
+def test_a_not_found_gmail_never_records_as_deleted_skips_nothing(gmail, monkeypatch, case):
+    """The same "not found" for the whole mailbox, or an expired history whose recovery read failed
+    for the moment: nothing is skipped or restarted, the cursor stays and no gap is told."""
+    read, _ = {"every_detail": lambda: _gmail({"m0": _DELETED, "m1": _DELETED}),
+               "every_history": lambda: _gmail({}, history_fails=_DELETED, profile="50"),
+               "profile_down": lambda: _gmail({}, expired_before=40, profile="the gmail backend answered 503")}[case]()
+    monkeypatch.setattr(pull, "connector_read", read)
+    with pytest.raises(pull.WatcherBroken):
+        pull.run_watch_tick(gmail)
+    assert _queued() == [] and read_cursor("gmail") == "0" and notices.due_coverage_gaps() == []
+
+
+def test_an_expired_gmail_history_starts_over_from_the_recent_window_and_tells_the_user(gmail, monkeypatch):
+    saved = (pull._hermes_now() - timedelta(days=9)).isoformat()
+    with queue.transaction() as conn:
+        conn.execute("UPDATE awareness_cursors SET updated_at=? WHERE account='gmail'", (saved,))
+    read, _ = _gmail({}, expired_before=40, profile="50")
+    monkeypatch.setattr(pull, "connector_read", read)
+    pull.run_watch_tick(gmail)
+    assert _queued() == ["recent"] and read_cursor("gmail") == "50"  # the last two hours, as a new watch
+    [gap] = notices.due_coverage_gaps()
+    assert gap.since == saved and datetime.fromisoformat(gap.until) < pull._hermes_now() - timedelta(hours=1)
+    pull.run_watch_tick(gmail)  # reads on from the provider's cursor
+    assert read_cursor("gmail") == "50"
 
 
 def test_a_temporary_detail_failure_still_keeps_the_cursor_for_a_retry(gmail, monkeypatch):

@@ -26,6 +26,7 @@ from awareness.people_signals import sent_from_watcher
 from awareness.queue import (EVENT_SORTED_IN_CODE, Change, EventRevision, commit_tick,
                              detail_progress_key, known_item_ids, prune, read_cursor, read_state, record_event, resume_key, watch_generation,
                              write_state)
+from awareness.queue import transaction
 from awareness.watchers import BODY_EXCERPT_CHARS, DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
 from cron.builtin_jobs import builtin_script, check_run
 from hermes_time import now as _hermes_now
@@ -498,6 +499,7 @@ def _with_details(reader: _Reader, definition: WatcherDefinition, account: str, 
     known = known_item_ids(account, [i for i in (item_key(definition, item) for item in items) if i])
     detailed: list[Mapping[str, Any]] = []
     reads = 0
+    deleted: Optional[frozenset[str]] = None
     for index, item in enumerate(items):
         item_id = item_key(definition, item)
         if definition.detail_unless in item or item_id is None or item_id in known or settled(definition, item):
@@ -511,6 +513,10 @@ def _with_details(reader: _Reader, definition: WatcherDefinition, account: str, 
         except WatcherBroken as exc:
             if not missing_item(exc):
                 raise  # a temporary failure: the tick fails and its cursor stays for the retry
+            if deleted is None:
+                deleted = _deleted_since(reader, definition, values)
+            if item_id not in deleted:
+                raise  # "not found" with no deletion on record (a whole mailbox's 404): nothing is skipped
             # Deleted since the listing named it: handled history (nothing left to tell), so a later
             # tick never asks for it again and the mail after it still arrives.
             logger.info("Watcher %s: %s no longer exists; nothing to read", account, item_id)
@@ -518,6 +524,73 @@ def _with_details(reader: _Reader, definition: WatcherDefinition, account: str, 
         body = path_get(response, ())
         detailed.append({**item, **body} if isinstance(body, Mapping) else item)
     return detailed, len(items)
+
+
+def _deleted_since(reader: _Reader, definition: WatcherDefinition,
+                   values: Mapping[str, Optional[str]]) -> frozenset[str]:
+    """The ids the provider records as deleted since the tick's cursor (``deleted_feed``), read once,
+    after a detail read answered "not found". With no cursor, no such record, or a record that could
+    not be read, nothing counts as deleted: the tick fails, keeps its cursor and lists again."""
+    if definition.deleted_feed is None or not values.get("cursor"):
+        return frozenset()
+    try:
+        listing = _fetch(reader, definition.deleted_feed, definition.deleted_items, definition, values, scoped=True)
+    except WatchPaused:
+        raise
+    except WatcherBroken as exc:
+        logger.info("Watcher %s: the deletion record could not be read: %s", reader.account.key, exc)
+        return frozenset()
+    return frozenset(key for key in (item_key(definition, item) for item in listing.items) if key)
+
+
+@dataclass(frozen=True)
+class _Rebaseline:
+    """The feed's cursor (Gmail's ``startHistoryId``) is older than the history the provider keeps: the
+    tick starts over the way a new watch does, from ``start_response`` (the provider's current cursor)
+    and the recent window of the bootstrap listing, and the span from ``since`` (when the old cursor
+    was saved) to ``until`` (the window's start) is recorded for the user (``queue.note_coverage_gap``)."""
+
+    start_response: Any
+    bootstrap: Call
+    since: str  # "" when the old cursor was saved inside the recent window: nothing before it to tell
+    until: str
+
+
+def _cursor_saved_at(account: str) -> str:
+    with transaction() as conn:
+        row = conn.execute("SELECT updated_at FROM awareness_cursors WHERE account=?", (account,)).fetchone()
+    return str(row["updated_at"]) if row is not None else ""
+
+
+def _expired_history(reader: _Reader, definition: WatcherDefinition, cursor: Optional[str],
+                     values: Mapping[str, Optional[str]], exc: WatcherBroken, started: datetime) -> _Rebaseline:
+    """Whether the feed's "not found" (``exc``) refused only its old cursor: Gmail answers a
+    ``startHistoryId`` past its kept history with the same 404 it gives for anything missing, so the
+    reason alone does not tell. Confirmed by the provider itself: its current cursor (``start_cursor``)
+    is newer than the stored one, and the same feed read from that current cursor works. Anything else,
+    a temporary failure of either read included, raises (``exc`` when unconfirmed) so the tick keeps
+    its cursor for the retry."""
+    if cursor is None or definition.cursor_from is not CursorFrom.response or definition.start_cursor is None \
+            or definition.bootstrap is None or not missing_item(exc):
+        raise exc
+    profile = reader.read(definition.start_cursor, values)
+    current = str(path_get(profile, definition.start_cursor_path) or "")
+    if not current or _as_number(current) <= _as_number(cursor):
+        raise exc  # the provider's history is not past the cursor: not an expired cursor
+    try:
+        reader.read(definition.feed, {**values, "cursor": current})
+    except WatchPaused:
+        raise
+    except WatcherBroken:
+        raise exc from None  # the feed fails from any cursor: the account's 404, not the cursor's
+    since, bound = _cursor_saved_at(reader.account.key), started - CATCH_UP
+    saved = _instant_or_none(since) if since else None
+    logger.warning("Watcher %s: history cursor %s is older than the provider keeps; starting over from %s",
+                   reader.account.key, cursor, current)
+    # The recent window is read again (the bootstrap's catch-up); only what lies before it was not.
+    return _Rebaseline(start_response=profile, bootstrap=definition.bootstrap,
+                       since=since if saved is not None and saved < bound else "",
+                       until=bound.isoformat(timespec="seconds"))
 
 
 def _partial_cursor(definition: WatcherDefinition, items: list[Mapping[str, Any]], handled: int,
@@ -778,11 +851,31 @@ def _tick_state(account: str, definition: WatcherDefinition, resume: Optional[_B
     return {**state, **progress.writes(definition, account), **side.writes(account)}
 
 
-def _tick_gaps(app: str, restart: Optional[_Restart], side: SideListings) -> list[tuple[str, str, str]]:
+def _tick_gaps(app: str, restart: Optional[_Restart], side: SideListings,
+               rebaseline: Optional[_Rebaseline]) -> list[tuple[str, str, str]]:
     """Every span a listing could no longer read, recorded for the user with the commit
     (``queue.note_coverage_gap``, told by ``awareness.notices``)."""
     spans = [(restart.expired, str(restart.values["cursor"]))] if restart else []
+    if rebaseline is not None:
+        spans.append((rebaseline.since, rebaseline.until))
     return [(app, since, until) for since, until in [*spans, *side.gaps()] if since and until]
+
+
+def _first_listing(reader: _Reader, definition: WatcherDefinition, cursor: Optional[str],
+                   values: dict[str, Optional[str]], query_values: dict[str, Optional[str]],
+                   first_page: Optional[str], started: datetime
+                   ) -> tuple[_Listing, Optional[_Restart], Optional[_Rebaseline]]:
+    """:func:`_main_listing`, or, when the provider confirms the feed's history cursor expired
+    (:func:`_expired_history`), the bootstrap listing a new watch starts from."""
+    try:
+        return (*_main_listing(reader, definition, cursor, values, query_values, first_page, started), None)
+    except WatchPaused:
+        raise
+    except WatcherBroken as exc:
+        rebaseline = _expired_history(reader, definition, cursor, values, exc, started)
+    fresh = {**values, "cursor": None}
+    listing = _fetch(reader, rebaseline.bootstrap, definition.bootstrap_items, definition, fresh, scoped=False)
+    return listing, None, rebaseline
 
 
 def _run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> TickResult:
@@ -803,10 +896,13 @@ def _run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) ->
     start_response: Any = None
     if cursor is None and definition.start_cursor is not None:
         start_response = reader.read(definition.start_cursor, values)
-    listing, restart = _main_listing(reader, definition, cursor, values, query_values, first_page, started)
-    stale_backlog = backlog is not None  # the stored backlog, finished or dropped by a restart below
+    stale_backlog = backlog is not None
+    listing, restart, rebaseline = _first_listing(reader, definition, cursor, values, query_values, first_page, started)
     if restart is not None:  # its cursor had expired: read from a recent bound, its backlog discarded
         cursor, values, query_values, backlog = restart.values["cursor"], restart.values, restart.values, None
+    if rebaseline is not None:  # its history had expired: a new watch's baseline from the provider's cursor
+        cursor, backlog, start_response = None, None, rebaseline.start_response
+        values = {**values, "cursor": None}
     # Items an earlier tick at this cursor already read and committed are not read (or judged) again.
     done, pending = _unread(definition, account.key, cursor, generation, listing.items)
     items, handled = _with_details(reader, definition, account.key, pending, values)
@@ -898,7 +994,7 @@ def _run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) ->
         queued = commit_tick(account.key, list(changes.values()), new_cursor, event_revisions=revisions,
                              dropped=dropped,
                              state=_tick_state(account.key, definition, resume, stale_backlog, progress, side),
-                             gaps=_tick_gaps(definition.app, restart, side))
+                             gaps=_tick_gaps(definition.app, restart, side, rebaseline))
         # Filtered: everything the window and moved-out listings read that is no change, or a change the
         # commit judged stale or never upcoming (the slice's notes are not changes and are not counted).
         filtered = seen - (len(changes) - len(dropped))

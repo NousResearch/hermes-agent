@@ -90,6 +90,12 @@ class WatcherDefinition:
     # ``{horizon}``), only to note where those events are (no row, nothing told), so a later move of
     # one out of the window says where it was. Resumable like ``moved_out_feed``.
     window_slice_feed: Optional[Call] = None
+    # The provider's own record of items deleted since ``{cursor}`` (same scope, stamps and paging as
+    # ``feed``; the items at ``deleted_items``). A detail read answered "not found" skips its item
+    # only when this record names it: the same answer for a whole mailbox (or any other 404) names
+    # nothing, so the tick fails and keeps its cursor instead of skipping every detail.
+    deleted_feed: Optional[Call] = None
+    deleted_items: Path = ()
 
 
 # How much of a mail's own text its summary keeps (``awareness.pull.body_excerpt``).
@@ -128,6 +134,9 @@ DEFINITIONS: Mapping[str, WatcherDefinition] = MappingProxyType({
         detail=Call("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"user_id": "me", "message_id": "{id}",
                                                           "format": "full"}),
         detail_unless="messageText",
+        deleted_feed=Call("GMAIL_LIST_HISTORY", {"user_id": "me", "start_history_id": "{cursor}",
+                                                 "history_types": ["messageDeleted"], "max_results": 100}),
+        deleted_items=("messagesDeleted", "*", "message"),
         skip_detail_labels=frozenset({"SPAM", "TRASH", "DRAFT"}),
         trusted_authserv=("mx.google.com",),
         item_time=(("internalDate",), ("messageTimestamp",), ("date",)),

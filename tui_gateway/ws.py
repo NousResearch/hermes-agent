@@ -1040,6 +1040,15 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             except _WebSocketDisconnect as exc:
                 lanes.disconnect_reason = f"client_disconnect(code={getattr(exc, 'code', None)},reason={getattr(exc, 'reason', None)})"
                 break
+            except RuntimeError as exc:
+                msg = str(exc)
+                if "WebSocket is not connected" in msg or "disconnect message has been received" in msg:
+                    lanes.disconnect_reason = f"client_disconnect(runtime={msg})"
+                    _log.debug("ws receive after disconnect peer=%s: %s", peer, msg)
+                    break
+                lanes.disconnect_reason = "receive_failed"
+                _log.exception("ws receive failed peer=%s", peer)
+                break
             except Exception:
                 lanes.disconnect_reason = "receive_failed"
                 _log.exception("ws receive failed peer=%s", peer)

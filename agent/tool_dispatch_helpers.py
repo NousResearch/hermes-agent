@@ -571,24 +571,6 @@ def _extract_landed_file_mutation_paths(
     return landed or ([str(resolved)] if resolved else targets)
 
 
-def _extract_error_preview(result: Any, max_len: int = 180) -> str:
-    """One-line error summary of a tool result for footer display."""
-    text = _multimodal_text_summary(result) if result is not None else ""
-    # Handlers return {"success": false, "error": "..."}; the raw string wins if parse fails.
-    stripped = text.strip()
-    if stripped.startswith("{"):
-        try:
-            data = json.loads(stripped)
-            if isinstance(data, dict) and isinstance(data.get("error"), str):
-                text = data["error"]
-        except Exception:
-            pass
-    text = " ".join(text.split())
-    if len(text) > max_len:
-        text = text[: max_len - 1] + "…"
-    return text
-
-
 def _trajectory_normalize_msg(msg: dict[str, Any]) -> dict[str, Any]:
     """Shallow copy for trajectory saving: multimodal results become their text summary,
     image parts become ``[screenshot]``."""
@@ -803,7 +785,6 @@ __all__ = [
     "_canonical_path",
     "_context_pruned_argument_paths",
     "_detect_upstream_elision",
-    "_extract_error_preview",
     "_extract_file_mutation_targets",
     "_extract_landed_file_mutation_paths",
     "_extract_parallel_scope_path",

@@ -13,12 +13,14 @@ class _Invocation:
 
     @property
     def services(self) -> Services:
+        """The serving profile's services. Raises `RuntimeError` when none are bound."""
         if self._services is None:
             raise RuntimeError("No profile services bound to this invocation")
         return self._services
 
     @property
     def session(self) -> SessionService:
+        """The chat behind this call. Raises `RuntimeError` when there is none."""
         if self._session is None:
             raise RuntimeError("No session bound to this invocation")
         return self._session

@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from itertools import count
@@ -36,6 +36,7 @@ from agent.stream_diag import TurnTrace, park_turn_trace
 from hermes_cli.observability.shared_metrics_busy import busy_row_settled
 from persistence.authority.admissions import AdmissionHold, GateRefusal
 from persistence.authority.vocabulary import STEERING
+from persistence.core.answering import answers_client
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, CorruptStoreError, StoreReplaced
 from storage_errors import is_disk_full_error
 
@@ -445,6 +446,7 @@ class SessionAuthority:
                 raise AuthorityRefusal('not_found') from None
             raise
 
+    @answers_client
     async def attach(self, actor, ref, *, history=True, replay_from=None):
         """Join *ref*'s event stream and snapshot it. ``history=False``: the snapshot carries no transcript
         (``history == ()``), only the physical ``transcript_target``, so the display-row lineage read is
@@ -686,10 +688,8 @@ class SessionAuthority:
                             if not loop.is_closed():
                                 loop.call_soon_threadsafe(lambda: not done.done() and done.set_result(None))
 
-                    import contextvars
-                    ctx = contextvars.copy_context()
                     worker = threading.Thread(  # health: allow HX012 -- track_owner_thread requires thread before start; context copied explicitly
-                        target=ctx.run, args=(_worker,), name=f'pending-retry-{ref.session_id[:12]}', daemon=True)
+                        target=copy_context().run, args=(_worker,), name=f'pending-retry-{ref.session_id[:12]}', daemon=True)
                     track_owner_thread(self, worker)
                     try:
                         worker.start()

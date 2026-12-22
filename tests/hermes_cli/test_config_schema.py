@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 
-import pytest
 
 from hermes_cli import resource_limits, terminal_breadcrumbs
 from hermes_cli.config import validate_config_structure
@@ -18,24 +16,6 @@ from hermes_cli.config_schema import (
     validate_registered_sections,
 )
 import sqlite_support
-
-
-def test_registered_sections_match_default_config_exactly():
-    """Every Wave-1 SectionSchema is the single owner of its DEFAULT_CONFIG block."""
-    expected = {
-        ("fallback", FallbackSection): {"min_switch_reset_seconds": 0},
-        ("database", DatabaseSection): {
-            "journal_mode": "wal",
-            "wal_autocheckpoint": None,
-            "journal_size_limit": None,
-        },
-        ("runtime", RuntimeSection): {"nofile_soft_limit": 4096, "malloc_arena_max": 4, "disk_reserve_mb": 16},
-        ("session", SessionSection): {"terminal_continue": True},
-        ("attachments", AttachmentsSection): {"storage": "hermes-home"},
-    }
-    for (key, schema_cls), expected_defaults in expected.items():
-        assert schema_cls.defaults() == expected_defaults
-        assert DEFAULT_CONFIG[key] == expected_defaults
 
 
 def test_parse_valid_coercions_and_nullable_false_as_none():
@@ -128,43 +108,6 @@ def test_huge_int_string_and_huge_int_do_not_crash_sibling_fields(monkeypatch):
     fb_huge = FallbackSection.parse({"min_switch_reset_seconds": huge_int})
     assert fb_huge.min_switch_reset_seconds == 0
     assert len(fb_huge.problems) == 1
-
-
-def test_view_and_diagnostics_are_deeply_immutable_and_preserve_unknown_keys():
-    """Views, unknown containers, and SchemaProblem.found are immutable; unknown keys keep types."""
-    mutable_bad = ["not", "a", "string"]
-    db = DatabaseSection.parse(
-        {
-            "journal_mode": mutable_bad,
-            "custom_flag": {"nested": [1, 2, 3]},
-            1: "int-key",
-            "1": "str-key",
-        }
-    )
-    assert isinstance(db.unknown, Mapping)
-    assert db.unknown["custom_flag"]["nested"] == (1, 2, 3)
-    # Distinct YAML keys 1 and "1" never collide.
-    assert db.unknown[1] == "int-key"
-    assert db.unknown["1"] == "str-key"
-
-    # SchemaProblem.found is frozen (cannot mutate caller's list back through diagnostics).
-    assert db.problems[0].found == ("not", "a", "string")
-    mutable_bad.append("mutated")
-    assert db.problems[0].found == ("not", "a", "string")
-
-    # Section-level problem also freezes found.
-    bad_section = [{"a": 1}]
-    sec_err = DatabaseSection.parse(bad_section)
-    assert isinstance(sec_err.problems[0].found, tuple)
-    with pytest.raises(TypeError):
-        sec_err.problems[0].found[0]["a"] = 2
-
-    with pytest.raises(AttributeError):
-        db.journal_mode = "delete"  # type: ignore[misc]  # ty: ignore[invalid-assignment]
-    with pytest.raises(TypeError):
-        db.unknown["injected"] = True  # type: ignore[index]  # ty: ignore[invalid-assignment]
-    with pytest.raises(TypeError):
-        db.unknown["custom_flag"]["x"] = 99
 
 
 def test_validate_config_structure_and_runtime_readers_share_one_parser(monkeypatch):

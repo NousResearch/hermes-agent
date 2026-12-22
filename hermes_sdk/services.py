@@ -80,6 +80,7 @@ __all__ = [
 ]
 
 MediaKind = Literal["audio", "images", "videos"]
+"""Kinds of generated media with a profile directory."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +92,7 @@ class Profiles:
 
 
 ProcessRole = Literal["gateway", "tui", "cli", "worker"]
+"""What the Hermes parent process is running as."""
 
 
 class ToolsService(Protocol):
@@ -146,6 +148,7 @@ class SkillInfo:
 
 
 HostSetting = str | int | float | bool | None
+"""A value read from `HostSettings`."""
 
 
 class HostSettings(Protocol):
@@ -162,9 +165,17 @@ class HostSettings(Protocol):
 class StateService(Protocol):
     """Read, write and delete durable JSON key/value state owned by this plugin."""
 
-    def get(self, key: str, default: object = None) -> object: ...
-    def set(self, key: str, value: object) -> None: ...
-    def delete(self, key: str) -> None: ...
+    def get(self, key: str, default: object = None) -> object:
+        """Return the stored value, or `default` when the key is absent."""
+        ...
+
+    def set(self, key: str, value: object) -> None:
+        """Store a JSON value under this key."""
+        ...
+
+    def delete(self, key: str) -> None:
+        """Remove the key."""
+        ...
 
 
 class _UnavailableState:
@@ -185,8 +196,13 @@ def _unavailable_state() -> StateService:
 class SettingsService(Protocol):
     """Read and write keys relative to this plugin's settings."""
 
-    def get(self, key: str, default: object = None) -> object: ...
-    def set(self, key: str, value: object) -> None: ...
+    def get(self, key: str, default: object = None) -> object:
+        """Return the setting, or `default` when it is absent."""
+        ...
+
+    def set(self, key: str, value: object) -> None:
+        """Save the setting in this plugin's own section."""
+        ...
 
     def provider(self, family: str, name: str, key: str, default: object = None) -> object:
         """Read one public setting of a media provider registered by this plugin."""
@@ -196,7 +212,9 @@ class SettingsService(Protocol):
 class SecretsReader(Protocol):
     """Only names in requires_env or optional_env are available."""
 
-    def get(self, name: str) -> str | None: ...
+    def get(self, name: str) -> str | None:
+        """Return the declared secret, or `None` when it is not set."""
+        ...
 
     def location(self) -> str:
         """Display label for the active profile's environment file, for setup messages only."""
@@ -252,7 +270,9 @@ class LlmService(Protocol):
         purpose: str | None = None,
         temperature: float | None = None,
         timeout: float | None = None,
-    ) -> str: ...
+    ) -> str:
+        """Send the messages and return the reply text."""
+        ...
 
     async def acomplete(
         self,
@@ -308,7 +328,9 @@ class LlmService(Protocol):
 class RedactionService(Protocol):
     """Mask sensitive values before displaying or exporting text."""
 
-    def redact(self, text: str) -> str: ...
+    def redact(self, text: str) -> str:
+        """Mask recognized secrets in text."""
+        ...
 
     def redact_registered(self, text: str) -> str:
         """Mask only exact values registered for redaction in this profile."""
@@ -448,6 +470,7 @@ class OAuthStatus:
 
     @property
     def signed_in(self) -> bool:
+        """Whether the client has a usable sign-in."""
         return self.state == "signed_in"
 
 
@@ -461,13 +484,16 @@ class HttpResponse:
 
     @property
     def text(self) -> str:
+        """The body decoded as UTF-8. Invalid bytes are replaced."""
         return self.body.decode("utf-8", "replace")
 
     def json(self) -> object:
+        """The body parsed as JSON."""
         return json.loads(self.body)
 
 
 OAuthResponse = HttpResponse
+"""The answer to an `OAuthService.request` call."""
 
 
 class HttpService(Protocol):
@@ -502,7 +528,9 @@ class OAuthService(Protocol):
     token. Each call raises `OAuthError` when it cannot complete.
     """
 
-    def status(self, client: str) -> OAuthStatus: ...
+    def status(self, client: str) -> OAuthStatus:
+        """Return the stored sign-in state for this client."""
+        ...
 
     def request(
         self,
@@ -595,7 +623,9 @@ class SessionReader(Protocol):
         """The rows people see, oldest first. With `limit`, only the newest that many."""
         ...
 
-    def usage(self, session_id: str) -> SessionUsage | None: ...
+    def usage(self, session_id: str) -> SessionUsage | None:
+        """Token counts and spend for one session, or `None` when it is unknown."""
+        ...
 
     def search(self, query: str, *, limit: int = 20) -> tuple[SessionHit, ...]:
         """Full-text search over message text, best matches first. `limit` is 1 to 100."""
@@ -942,6 +972,7 @@ class Services:
 
     @property
     def profiles(self) -> Profiles:
+        """Profile names on this machine and the one being served."""
         return self._profiles()
 
     @property

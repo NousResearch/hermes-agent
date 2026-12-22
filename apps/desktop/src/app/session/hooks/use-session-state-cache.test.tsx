@@ -7,6 +7,7 @@ import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/s
 import type { ChatMessage } from '@/lib/chat-messages'
 import { purgeInFlightTurnJournals, resetInFlightTurnJournalStateForTests } from '@/lib/inflight-turn-journal'
 import { $activeGatewayProfile } from '@/store/profile'
+import { $releasedTranscripts, clearTranscriptReleased } from '@/store/released-transcripts'
 import {
   $activeSessionStoredIdRotation,
   $currentFastMode,
@@ -1429,6 +1430,23 @@ describe('useSessionStateCache — parked tiles release their warm transcript (#
     setActiveSessionId(null)
   })
 
+  it('keeps a running status a poll published when the stale idle copy is evicted', () => {
+    let cache!: Cache
+    render(<Harness activeSessionId={null} onReady={value => (cache = value)} selectedStoredSessionId={null} />)
+
+    act(() => {
+      cache.updateSessionState(runtime, state => ({ ...state, messages: transcriptForCache('parked') }), stored)
+    })
+    fillToCap(cache, 24)
+
+    // A status poll marks the chat running in the published store only.
+    act(() => $sessionStates.set({ ...$sessionStates.get(), [runtime]: { ...$sessionStates.get()[runtime]!, busy: true } }))
+    act(() => setZoneParkedTiles('parked-zone', [stored]))
+
+    expect(cache.sessionStateByRuntimeIdRef.current.has(runtime)).toBe(false)
+    expect($sessionStates.get()[runtime]).toMatchObject({ busy: true, messages: [] })
+  })
+
   it('evicts and releases a settled parked tile with no other state change', () => {
     let cache!: Cache
     render(<Harness activeSessionId={null} onReady={value => (cache = value)} selectedStoredSessionId={null} />)
@@ -1450,6 +1468,41 @@ describe('useSessionStateCache — parked tiles release their warm transcript (#
     // transcript bytes do not.
     expect($sessionStates.get()[runtime]).toMatchObject({ storedSessionId: stored })
     expect($sessionStates.get()[runtime]?.messages).toEqual([])
+  })
+
+  it('marks an evicted chat for reload, and a later event that rebuilds its state keeps the mark', () => {
+    $sessionTiles.set([{ runtimeId: runtime, storedSessionId: stored }])
+    let cache!: Cache
+    render(<Harness activeSessionId={null} onReady={value => (cache = value)} selectedStoredSessionId={null} />)
+
+    act(() => {
+      cache.updateSessionState(runtime, state => ({ ...state, messages: transcriptForCache('parked') }), stored)
+    })
+    fillToCap(cache, 24)
+    act(() => setZoneParkedTiles('parked-zone', [stored]))
+    expect($releasedTranscripts.get().has(runtime)).toBe(true)
+
+    // A usage or metadata update after eviction recreates the state from scratch.
+    act(() => {
+      cache.updateSessionState(runtime, state => ({ ...state, model: 'later-model' }))
+    })
+
+    expect($releasedTranscripts.get().has(runtime)).toBe(true)
+    clearTranscriptReleased(runtime)
+  })
+
+  it('marks only chats an open tab is bound to', () => {
+    let cache!: Cache
+    render(<Harness activeSessionId={null} onReady={value => (cache = value)} selectedStoredSessionId={null} />)
+
+    act(() => {
+      cache.updateSessionState(runtime, state => ({ ...state, messages: transcriptForCache('parked') }), stored)
+    })
+    fillToCap(cache, 24)
+    act(() => setZoneParkedTiles('parked-zone', [stored]))
+
+    expect(cache.sessionStateByRuntimeIdRef.current.has(runtime)).toBe(false)
+    expect($releasedTranscripts.get().size).toBe(0)
   })
 
   it('keeps a parked tile whose turn is still running', () => {

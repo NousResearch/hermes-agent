@@ -450,6 +450,22 @@ describe('relay-route socket retention (#93594)', () => {
     }
   })
 
+  it('pins every route before the first roster request', async () => {
+    const pins = trackRetention()
+    const counts: number[] = []
+    respondWith(() => {
+      counts.push(pins.length)
+
+      return { envelopes: [] }
+    })
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(counts[0]).toBe(2)
+    stopBotRelay()
+  })
+
   it('pins each connection ONCE across many drain ticks', async () => {
     const pins = trackRetention()
 

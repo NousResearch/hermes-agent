@@ -21,7 +21,7 @@ import { errorKind, traceIdentityChange } from '@/lib/identity-trace'
 import { isPermanentLocalGatewayEnsureError } from '@/lib/local-gateway-ensure-failure'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import { cloudDialFailure } from '@/store/cloud-dial-failure'
-import { assertCloudMachineAwake, cloudMachineAsleep } from '@/store/cloud-machine-sleep'
+import { assertCloudMachineAwake } from '@/store/cloud-machine-sleep'
 import { reportConnectionSocket, retireConnectionSocket } from '@/store/connection-sockets'
 import { recordSecondaryWire } from '@/store/connection-wire'
 import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
@@ -29,6 +29,7 @@ import { publishActiveConnection, publishRider, republishPrimaryConnection } fro
 import {
   backgroundDialCoolingDown,
   connectionDialCoolingDown,
+  deferConnectionReconnect,
   forgetStallParks,
   isStalledDialError,
   noteSecondaryCloudOutcome,
@@ -38,7 +39,8 @@ import {
   recordSecondaryDisconnect,
   resetDialBudget,
   reviveDueStallPark,
-  SECONDARY_STALLED_DIAL_BUDGET
+  SECONDARY_STALLED_DIAL_BUDGET,
+  waitForSiblingDial
 } from '@/store/gateway-dial-failures'
 import { isKeptRoute } from '@/store/gateway-kept-routes'
 import { $primaryGatewayRoute, notePrimaryGatewaySwap } from '@/store/gateway-primary-route'
@@ -99,11 +101,9 @@ export { useGatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 // handleGatewayEvent, so background sessions keep painting. Single-profile users
 // only ever have the primary, so their path is byte-for-byte unchanged.
 
-// Dial intent callers attach to a user-initiated open. The canonical
-// `hermes gateway ensure` path has no local slot pool, so the hint changes
-// nothing about the dial itself; it survives as the option shape the SDK,
-// Settings scopes and session creation pass so an explicit user gesture stays
-// distinguishable from ambient hydration at the call site.
+// Dial intent callers attach to a user-initiated open. 'foreground' skips the background
+// cooldowns, the Cloud-sleep guard and the per-connection background dial limit, and
+// re-arms a parked scope. Background requests can be deferred or refused by these guards.
 export type SpawnPriority = 'foreground' | 'background'
 
 export interface GatewayRequestOptions {
@@ -657,7 +657,7 @@ function rearmSecondary(entry: Secondary, priority: SpawnPriority = 'foreground'
       throw reauthError
     }
 
-    if (!entry.wantOpen) {
+    if (!entry.wantOpen || g.secondaries.get(entry.scope) !== entry) {
       throw new Error(`Backend for "${entry.profile}" is parked; open it to retry.`)
     }
 
@@ -677,20 +677,29 @@ function rearmSecondary(entry: Secondary, priority: SpawnPriority = 'foreground'
  *  a scope whose socket accepts and then dies redialed once per tick (session.control.read on a
  *  cross-profile session, #121865). After a failure, background callers fail fast and leave
  *  redialing to scheduleReconnect; a user action (foreground) still dials at once. */
-async function openSecondaryForRequest(entry: Secondary, spawnPriority: SpawnPriority): Promise<void> {
+async function openSecondaryForRequest(entry: Secondary, priority: SpawnPriority, signal?: AbortSignal): Promise<void> {
   if (isOpen(entry.gateway)) {
     return
   }
 
-  assertCloudMachineAwake(entry.connectionId, spawnPriority === 'foreground' || g.activeKey === entry.scope)
+  assertCloudMachineAwake(entry.connectionId, priority === 'foreground' || g.activeKey === entry.scope)
 
-  if (spawnPriority !== 'foreground' && (backgroundDialCoolingDown(entry.scope) || connectionDialCoolingDown(entry))) {
+  if (priority !== 'foreground' && (backgroundDialCoolingDown(entry.scope) || connectionDialCoolingDown(entry))) {
     scheduleReconnect(entry)
     throw new Error(`Backend for "${entry.profile}" is reconnecting; retry after it settles.`)
   }
 
+  const wait = priority !== 'foreground' && waitForSiblingDial(entry, signal)
+
+  if (wait) {
+    await wait
+    rearmSecondary(entry, priority)
+
+    return openSecondaryForRequest(entry, priority, signal)
+  }
+
   try {
-    await openSecondary(entry, spawnPriority === 'foreground')
+    await openSecondary(entry, priority === 'foreground')
   } catch (error) {
     recordDialFailure(entry, error)
     throw error
@@ -714,20 +723,9 @@ function scheduleReconnect(entry: Secondary): void {
 
 /** *wake*: the user's Reconnect, which joins (and redoes with wake) a ladder dial in flight; the ladder never wakes. */
 async function reconnectSecondary(entry: Secondary, wake = false): Promise<void> {
-  if (
-    ((entry.gateway.signedOut || entry.reconnecting) && !wake) ||
-    !entry.wantOpen ||
-    isOpen(entry.gateway) ||
-    (g.activeKey !== entry.scope && cloudMachineAsleep(entry.connectionId))
-  ) {
-    return
-  }
-
-  // A sibling profile scope of this connection just failed: its gateway is the one this dial would
-  // reach (and mint a ws-ticket from). Wait out that window on this ladder's next rung.
-  if (connectionDialCoolingDown(entry)) {
-    scheduleReconnect(entry)
-
+  // Skip if open/parked/asleep, back off on a sibling's cooldown, or wait for a sibling dial slot
+  // (active scope and wake bypass the slot wait).
+  if (deferConnectionReconnect(entry, wake, scheduleReconnect, reconnectSecondary)) {
     return
   }
 
@@ -1088,7 +1086,7 @@ export async function requestGatewayForAgent<T>(
   let answered = false
 
   try {
-    await openSecondaryForRequest(entry, spawnPriority)
+    await openSecondaryForRequest(entry, spawnPriority, signal)
 
     const result = await (timeoutMs === undefined && signal === undefined
       ? entry.gateway.request<T>(method, params)

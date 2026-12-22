@@ -6,8 +6,9 @@ import { isGatewayReauthRequired, isRelayGatewayCloseCode, isStableOpen, reconne
 import { errorKind } from '@/lib/identity-trace'
 import { isTimeoutError } from '@/lib/with-timeout'
 import { noteCloudRowDialOutcome } from '@/store/cloud-dial-failure'
+import { cloudMachineAsleep } from '@/store/cloud-machine-sleep'
 import { gatewayState } from '@/store/gateway-registry-state'
-import type { Secondary } from '@/store/gateway-socket-entry'
+import { isOpen, type Secondary } from '@/store/gateway-socket-entry'
 
 export const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error ?? ''))
 
@@ -173,6 +174,105 @@ export function connectionDialCoolingDown(entry: Pick<Secondary, 'connectionId' 
   }
 
   return false
+}
+
+// Each SSH scope needs its own login, probe and attach. Leave room for interactive opens
+// instead of asking the same host to start a whole roster in one tick.
+const CONNECTION_BACKGROUND_DIAL_LIMIT = 4
+
+// Check synchronously: openSecondary sets connectPromise before the next waiter checks the limit.
+export function waitForSiblingDial(entry: Secondary, signal?: AbortSignal): Promise<void> | null {
+  // Joining this scope's dial doesn't start another one. Plain local profiles have no shared host.
+  if (entry.connectPromise || !entry.connectionId || gatewayState().activeKey === entry.scope) {
+    return null
+  }
+
+  const dials: Promise<void>[] = []
+
+  for (const sibling of gatewayState().secondaries.values()) {
+    if (sibling.connectionId === entry.connectionId && sibling.connectPromise) {
+      dials.push(sibling.connectPromise)
+    }
+  }
+
+  return dials.length >= CONNECTION_BACKGROUND_DIAL_LIMIT ? firstSettledDial(dials, signal) : null
+}
+
+// Keep this async even without a signal: the extra microtasks let the owner record a failed dial before waiters retry.
+async function firstSettledDial(dials: Promise<void>[], signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted()
+  const settled = Promise.race(dials).catch(() => undefined)
+
+  if (!signal) {
+    return settled
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    const abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    void settled.then(() => {
+      signal.removeEventListener('abort', abort)
+      resolve()
+    })
+  })
+}
+
+// A capacity wait isn't a dial. Keep it separate from reconnecting so a scope that becomes
+// active (or the user's Reconnect) can take over without the old waiter clearing the dial's latch.
+const reconnectWaits = new WeakMap<Secondary, Promise<void>>()
+
+export function deferConnectionReconnect(
+  entry: Secondary,
+  wake: boolean,
+  scheduleReconnect: (entry: Secondary) => void,
+  reconnect: (entry: Secondary) => Promise<void>
+): boolean {
+  const g = gatewayState()
+
+  if (
+    ((entry.gateway.signedOut || entry.reconnecting) && !wake) ||
+    !entry.wantOpen ||
+    g.secondaries.get(entry.scope) !== entry ||
+    isOpen(entry.gateway) ||
+    (g.activeKey !== entry.scope && cloudMachineAsleep(entry.connectionId))
+  ) {
+    return true
+  }
+
+  // A sibling profile scope of this connection just failed: its gateway is the one this dial would
+  // reach (and mint a ws-ticket from). Wait out that window on this ladder's next rung.
+  if (connectionDialCoolingDown(entry)) {
+    reconnectWaits.delete(entry)
+    scheduleReconnect(entry)
+
+    return true
+  }
+
+  if (wake || g.activeKey === entry.scope) {
+    reconnectWaits.delete(entry)
+
+    return false
+  }
+
+  if (reconnectWaits.has(entry)) {
+    return true
+  }
+
+  const wait = waitForSiblingDial(entry)
+
+  if (!wait) {
+    return false
+  }
+
+  reconnectWaits.set(entry, wait)
+  void wait.then(() => {
+    if (reconnectWaits.get(entry) === wait) {
+      reconnectWaits.delete(entry)
+      void reconnect(entry)
+    }
+  })
+
+  return true
 }
 
 /** One dial of *entry* settled: its Cloud outcome (`noteCloudRowDialOutcome`) is recorded only while

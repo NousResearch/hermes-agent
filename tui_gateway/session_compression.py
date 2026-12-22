@@ -288,9 +288,11 @@ def _compress_session_history(
         with session["history_lock"]:
             return int(session.get("history_version", 0)) == history_version
 
+    from agent.system_prompt import interim_preamble_surface
     try:
-        result = compress_now(agent, before_messages, request, task_id=session.get("session_key") or "default",
-                              snapshot_is_current=snapshot_is_current, trigger=trigger)
+        with interim_preamble_surface(_load_interim_assistant_messages()):
+            result = compress_now(agent, before_messages, request, task_id=session.get("session_key") or "default",
+                                  snapshot_is_current=snapshot_is_current, trigger=trigger)
     finally:
         _clear_session_context(tokens)
     if result.status == "preview":

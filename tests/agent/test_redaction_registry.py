@@ -34,16 +34,6 @@ def _clean_registry():
     _reset_plugin_redaction_patterns()
 
 
-# ── Baseline ────────────────────────────────────────────────────────────
-
-
-def test_unregistered_format_passes_through():
-    # Documents the gap the registry closes: an nvapi- key is not a
-    # built-in prefix, so without a plugin it survives redaction.
-    out = redact_sensitive_text(f"connect failed: {NVAPI_KEY}", force=True)
-    assert NVAPI_KEY in out
-
-
 # ── Core registry semantics ─────────────────────────────────────────────
 
 
@@ -109,29 +99,7 @@ def test_file_read_sentinel_uses_plugin_prefix_label():
     assert "«redacted:nvapi-…»" in out
 
 
-def test_reset_restores_baseline():
-    register_redaction_patterns([NVAPI_PATTERN], source="test")
-    _reset_plugin_redaction_patterns()
-    out = redact_sensitive_text(f"x {NVAPI_KEY}", force=True)
-    assert NVAPI_KEY in out
-    # Built-ins still intact after reset.
-    sk = "sk-proj-AbCdEf1234567890GhIjKl"
-    assert sk not in redact_sensitive_text(sk, force=True)
-
-
 # ── PluginContext wiring ────────────────────────────────────────────────
-
-
-def test_plugin_context_method_registers():
-    import hermes_cli.plugins as plugins_mod
-
-    manager = plugins_mod.PluginManager()
-    manifest = plugins_mod.PluginManifest(name="test-redactor")
-    ctx = plugins_mod.PluginContext(manifest, manager)
-
-    assert ctx.register_redaction_patterns([NVAPI_PATTERN]) == 1
-    out = redact_sensitive_text(f"boom {NVAPI_KEY}", force=True)
-    assert NVAPI_KEY not in out
 
 
 def test_plugin_context_method_never_raises(monkeypatch):

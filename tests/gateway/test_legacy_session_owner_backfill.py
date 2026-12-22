@@ -3,7 +3,7 @@
 While a gateway owns a profile the offline REST backfill is refused, so authority bring-up is
 the one place an upgraded install's legacy rows get their owner.
 """
-from gateway.session_authority import backfill_legacy_session_owners
+from gateway.session_backfills.legacy_rows import backfill_legacy_session_owners
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle

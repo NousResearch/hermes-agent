@@ -13,6 +13,7 @@ Regression tests for two bugs in WhatsAppAdapter.connect():
 """
 
 import asyncio
+import signal
 import sys
 import types
 from pathlib import Path
@@ -465,6 +466,40 @@ class TestKillPortProcess:
         assert not any(
             call.args[0][0] == "taskkill" for call in mock_run.call_args_list
         )
+
+    @pytest.mark.platforms("linux")
+    def test_kills_only_listeners_on_linux(self):
+        """POSIX path SIGTERMs only LISTENer PIDs (never clients) — the #43846 fix.
+
+        Replaces the old fuser-based test: ``fuser``/bare ``lsof -i`` also
+        matched client sockets sharing the port number, which closed unrelated
+        processes (a browser tab on the same port). The implementation now
+        resolves listeners via ``_listener_pids_on_port`` and signals only those.
+
+        ``platforms("linux")``: asserts the POSIX ``os.kill``/SIGTERM path, which is
+        genuinely selected here without patching ``_IS_WINDOWS``.
+
+        The post-SIGTERM liveness wait is stubbed (the bridge exited): left real,
+        it asks psutil about the fake PID 55555, and when a real process holds
+        that number on the host psutil probes it with ``os.kill(pid, 0)`` — the
+        same ``os`` module this test patches — recording an extra signal.
+        """
+        from plugins.platforms.whatsapp import adapter as wa
+
+        kills = []
+        with patch("plugins.platforms.whatsapp.adapter._listener_pids_on_port",
+                   return_value=[55555]) as mock_listeners, \
+             patch("plugins.platforms.whatsapp.adapter._pid_looks_like_node_bridge",
+                   return_value=True), \
+             patch("plugins.platforms.whatsapp.adapter._pids_alive",
+                   return_value=[]) as mock_alive, \
+             patch("plugins.platforms.whatsapp.adapter.os.kill",
+                   side_effect=lambda pid, sig: kills.append((pid, sig))):
+            wa._kill_port_process(3000)
+
+        mock_listeners.assert_called_once_with(3000)
+        assert kills == [(55555, signal.SIGTERM)]
+        assert mock_alive.call_args_list[0].args == ([55555],)  # waited on the signalled listener
 
 
 # ---------------------------------------------------------------------------

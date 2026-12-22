@@ -4,7 +4,9 @@
 from __future__ import annotations
 import json
 from typing import Any, Iterable
-from session_rules.turns import _STEER_MARKER_LEAD, MODEL_ONLY_DISPLAY_METADATA_KEY, STEER_DISPLAY_KIND, message_uid_or_none
+from session_rules.turns import (
+    ABSORBED_MESSAGE_UIDS, _STEER_MARKER_LEAD, MODEL_ONLY_DISPLAY_METADATA_KEY, STEER_DISPLAY_KIND, message_uid_or_none,
+)
 from persistence.sqlite._schema_ddl import _sql_json_extract
 
 
@@ -29,6 +31,157 @@ def carried_text(conn, session_id: str, messages: list[dict[str, Any]]) -> dict[
         "AND _compressed_summary = 0 AND tool_calls IS NULL AND content IS NOT NULL",
         (session_id, json.dumps(uids)))
     return {row["message_uid"]: row for row in rows}
+
+
+def _clone_message_rows(holder, conn, tail_ids: list[int], *, session_id: str | None = None, archived: bool = False) -> None:
+    """Clone all payload columns at a fresh display position, live unless explicitly archived."""
+    from persistence.sqlite.conversation._store.messages import _message_column_names
+    from persistence.sqlite.conversation._store.sql_common import _placeholders
+
+    retarget = session_id is not None
+    # A clone is a newly positioned display generation. Copy its indexed
+    # identity, but let the insert trigger assign order from rows that are
+    # still display-visible (the source may just have become rewind-only).
+    skip = ("id", "active", "compacted", "display_order") + (("session_id",) if retarget else ())
+    col_list = ", ".join(c for c in _message_column_names(holder, conn) if c not in skip)
+    conn.execute(
+        f"INSERT INTO messages ({col_list}, {'session_id, ' if retarget else ''}active, compacted) "
+        f"SELECT {col_list}, {'?, ' if retarget else ''}?, ? FROM messages "
+        f"WHERE id IN ({_placeholders(tail_ids)}) ORDER BY id",
+        ([session_id] if retarget else []) + [int(not archived), int(archived), *tail_ids])
+
+
+def _model_join(row) -> bool:
+    from persistence.sqlite.conversation._store.messages import _decode_display_metadata
+
+    # A standalone model-only reply is itself a source, not a join with archived children.
+    return row["display_kind"] == "hidden" and len(_reply_uids(row)) > 1 and bool(
+        (_decode_display_metadata(row["display_metadata"]) or {}).get(MODEL_ONLY_DISPLAY_METADATA_KEY))
+
+
+def _reply_uids(row) -> list[str]:
+    from persistence.sqlite.conversation._store.identity import _uid_list
+
+    return [row["message_uid"], *_uid_list(row["absorbed_message_uids"])]
+
+
+def _archived_replies(conn, session_id: str, join) -> list[int]:
+    """Never retire a message by text alone, or guess between multiple copies of a UID."""
+    uids = _reply_uids(join)
+    rows = conn.execute(
+        "SELECT id, message_uid, absorbed_message_uids, content FROM messages "
+        "WHERE session_id = ? AND active = 0 AND compacted = 1 AND role = 'assistant' AND tool_calls IS NULL "
+        "AND _compressed_summary = 0 "
+        "AND message_uid IN (SELECT value FROM json_each(?)) AND absorbed_message_uids IS NULL ORDER BY id",
+        (session_id, json.dumps(uids))).fetchall()
+    if len(rows) > 1 and _matches_repaired_replies(join["content"], uids, rows):
+        return [row["id"] for row in rows]
+    return []
+
+
+def _show_edit(msg: dict[str, Any]) -> None:
+    # A reload carries the old join's flags. They can outlive the edit in a reused live dict.
+    metadata = dict(msg.get("display_metadata") or {})
+    if msg.get("display_kind") == "hidden" and metadata.pop(MODEL_ONLY_DISPLAY_METADATA_KEY, False):
+        msg.pop("display_kind")
+        msg["display_metadata"] = metadata or None
+
+
+def _reply_sources(conn, session_id: str, msg: dict[str, Any], rows: list[Any], uids: list[str],
+                   rewind_ids: list[int]) -> list[int]:
+    from persistence.sqlite.conversation._store.messages import _decode_content
+    from persistence.sqlite.conversation._store.rules import ABSORBED_ROW_IDS
+
+    source = rows[0]
+    if msg.get("_row_id") is not None and msg["_row_id"] != source["id"]:
+        return []
+    if len(rows) == 1 and uids == _reply_uids(source):
+        # The caller may still hold the inactive absorbed IDs after stamp_live. The
+        # active join now owns the full UID sequence. Verify the originals against
+        # its stored text *before* replacing it with a possibly edited version.
+        if not _model_join(source):
+            if source["display_kind"] is None and _decode_content(source["content"]) == msg.get("content"):
+                _show_edit(msg)
+            return []
+        originals = _archived_replies(conn, session_id, source)
+        if originals and _decode_content(source["content"]) != msg.get("content"):
+            if isinstance(msg.get("content"), str) and msg["content"].strip() and source["id"] in rewind_ids:
+                rewind_ids.extend(originals)
+                _show_edit(msg)
+            return []
+        return originals
+
+    if len(rows) < 2 or (msg.get(ABSORBED_ROW_IDS) and list(msg[ABSORBED_ROW_IDS]) != [r["id"] for r in rows[1:]]):
+        return []
+    if not _matches_repaired_replies(msg.get("content"), uids, rows):
+        return []
+    # A later notification may extend a join that was already carried once.
+    parts = [_archived_replies(conn, session_id, row) if _model_join(row) else [row["id"]] for row in rows]
+    return [i for part in parts for i in part] if all(parts) else []
+
+
+def prepare_repaired_replies(conn, session_id: str, messages: list[dict[str, Any]], tail_count: int,
+                             covered: set[int], rewind_ids: list[int]) -> dict[int, list[int]]:
+    """Map each repaired tail dict to the replies to copy at its new position.
+
+    Leaving the originals at their old IDs puts the answers before a carried question.
+    The copies are archived display rows, never active model input.
+    """
+    if tail_count <= 0:
+        return {}
+    # The CLI and gateway can reload without row IDs. The ordered UIDs still
+    # have to resolve to the exact, covered rows of this session.
+    candidates = [(msg, [uid, *msg[ABSORBED_MESSAGE_UIDS]]) for msg in messages[-tail_count:]
+                  if msg.get("role") == "assistant" and (uid := message_uid_or_none(msg))
+                  and msg.get(ABSORBED_MESSAGE_UIDS) and not msg.get("tool_calls")
+                  and not msg.get("_compressed_summary")]
+    if not candidates:
+        return {}
+    wanted = {u for _, uids in candidates for u in uids}
+    rows = conn.execute(
+        "SELECT id, message_uid, absorbed_message_uids, content, display_kind, display_metadata FROM messages "
+        "WHERE session_id = ? AND active = 1 AND role = 'assistant' AND tool_calls IS NULL "
+        "AND _compressed_summary = 0 AND message_uid IN (SELECT value FROM json_each(?))",
+        (session_id, json.dumps(list(wanted))))
+    by_uid: dict[str, list[Any]] = {}
+    for row in rows:
+        by_uid.setdefault(row["message_uid"], []).append(row)
+    copies = {}
+    for msg, uids in candidates:
+        run = [row for u in uids for row in by_uid.get(u, ())]
+        if not run or any(row["id"] not in covered for row in run):
+            continue
+        run.sort(key=lambda row: row["id"])
+        originals = _reply_sources(conn, session_id, msg, run, uids, rewind_ids)
+        if originals:
+            rewind_ids.extend(originals)
+            copies[id(msg)] = originals
+            msg["display_kind"] = "hidden"
+            msg["display_metadata"] = {**(msg.get("display_metadata") or {}), MODEL_ONLY_DISPLAY_METADATA_KEY: True}
+    return copies
+
+
+def _matches_repaired_replies(content: Any, expected: list[str], rows: list[Any]) -> bool:
+    from persistence.sqlite.conversation._store.messages import _decode_content
+
+    uids = [uid for row in rows for uid in _reply_uids(row)]
+    if not all(uids) or uids != expected or len(uids) != len(set(uids)):
+        return False
+    parts = [_decode_content(row["content"]) for row in rows]
+    return (all(isinstance(part, str) and part.strip() for part in parts)
+            and "\n".join(part.strip() for part in parts) == content)
+
+
+def rewind_repaired_replies(conn, session_id: str, target_id: int) -> None:
+    """Retire the displayed originals with a rewound model-only join."""
+    joins = conn.execute(
+        "SELECT message_uid, absorbed_message_uids, content, display_metadata, display_kind FROM messages "
+        "WHERE session_id = ? AND id >= ? AND active = 1 AND role = 'assistant' "
+        "AND display_kind = 'hidden' AND absorbed_message_uids IS NOT NULL", (session_id, target_id))
+    for join in joins.fetchall():
+        if _model_join(join):
+            ids = _archived_replies(conn, session_id, join)
+            conn.executemany("UPDATE messages SET compacted = 0 WHERE id = ?", [(i,) for i in ids])
 
 
 def durable_copy(msg: dict[str, Any], originals: dict[str, Any], timestamp: float) -> dict[str, Any]:

@@ -1940,6 +1940,8 @@ export function useSessionActions({
         const reread = await rereadPageAfterResumeBarrier(resumed, prefetchedPage, storedSessionId, sessionRestScope, {
           authoritativeSnapshot: options?.authoritativeSnapshot,
           previousMessages: viewMessagesWithPending,
+          retries: options?.authoritativeSnapshot ? 2 : 0,
+          retryDelayMs: 100,
           shouldContinue: isCurrentResume,
           watchWindow
         })
@@ -1960,7 +1962,7 @@ export function useSessionActions({
 
         const preferredMessages = (() => {
           if (
-            isEmptyAuthoritativeSnapshot(options?.authoritativeSnapshot, prefetchApplied, resumed.messages.length, hasLiveProjection) ||
+            isEmptyAuthoritativeSnapshot(options?.authoritativeSnapshot, prefetchApplied, resumed.messages.length) ||
             liveTurnSettledDuringResume(resumed, resumeStartedAt, resumedSameSelectedSession)
           ) {
             return currentMessages

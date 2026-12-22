@@ -343,11 +343,15 @@ async function refreshedTileTranscript(
       shouldContinue
     })
 
+    if (!shouldContinue()) {
+      return null
+    }
+
     if (authoritativeSnapshot && !resumed.messages?.length) {
       if (gap.page) {
         _unrecoveredGapTiles.delete(storedSessionId)
         patchSessionTile(storedSessionId, { error: undefined })
-      } else if (shouldContinue()) {
+      } else {
         _unrecoveredGapTiles.add(storedSessionId)
         const message = translateNow('desktop.sessionReconnectFailed')
         patchSessionTile(storedSessionId, { error: message })

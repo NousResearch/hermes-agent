@@ -115,6 +115,8 @@ async function fetchLatestWithRetry(
   return null
 }
 
+const REPLAY_GAP_OVERLAP_PAGE_LIMIT = 64
+
 async function readReplayGapPage(
   storedSessionId: string,
   scope: ProfileScope,
@@ -125,7 +127,7 @@ async function readReplayGapPage(
   const retryDelayMs = gap.retryDelayMs ?? 100
   const page = await fetchLatestWithRetry(storedSessionId, scope, retries, retryDelayMs, gap.shouldContinue)
 
-  if (!page) {
+  if (!page || (gap.shouldContinue && !gap.shouldContinue())) {
     return { page: null, owner: owner && { ...owner, replyUnread: true } }
   }
 
@@ -139,10 +141,14 @@ async function readReplayGapPage(
 
     try {
       const grafted = await graftTranscriptPage(page, gap.previousMessages(), storedSessionId, scope, {
-        maxPages: Number.POSITIVE_INFINITY,
+        maxPages: REPLAY_GAP_OVERLAP_PAGE_LIMIT,
         propagateError: true,
         shouldContinue: gap.shouldContinue
       })
+
+      if (gap.shouldContinue && !gap.shouldContinue()) {
+        return { page: null, owner: owner && { ...owner, replyUnread: true } }
+      }
 
       return { page: grafted, owner }
     } catch {
@@ -290,12 +296,11 @@ export function prefetchServesResume(
 }
 
 /** True when an authoritative replay-gap resume returned no transcript and no post-barrier REST
- *  page or live projection replaced it, so the painted thread should stay intact. */
+ *  page replaced it, so the painted thread must stay intact rather than be wiped by `[]`. */
 export function isEmptyAuthoritativeSnapshot(
   authoritative: boolean | undefined,
   prefetchApplied: boolean,
-  resumedCount: number,
-  hasLiveProjection: boolean
+  resumedCount: number
 ): boolean {
-  return Boolean(authoritative && !prefetchApplied && resumedCount === 0 && !hasLiveProjection)
+  return Boolean(authoritative && !prefetchApplied && resumedCount === 0)
 }

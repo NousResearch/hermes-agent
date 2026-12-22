@@ -46,15 +46,26 @@ def test_buffered_output_after_exit_is_read():
 
 
 def test_drain_stops_at_its_cap_when_a_descendant_keeps_writing():
-    # A detached descendant that keeps writing keeps the buffer readable: the cap ends the drain.
-    zero = os.open("/dev/zero", os.O_RDONLY)
+    # A descendant that keeps writing keeps the buffer readable (the write end stays open, so there is
+    # no EOF): the cap ends the drain. The pipe is filled to whatever capacity this OS gives it, so the
+    # buffer never runs dry before the cap, with no writer thread to race the reader.
+    read_fd, write_fd = os.pipe()
+    os.set_blocking(write_fd, False)
+    buffered = 0
     try:
+        while True:
+            try:
+                buffered += os.write(write_fd, b"x" * 1024)
+            except BlockingIOError:
+                break
+        cap = buffered // 2
         started = time.monotonic()
-        drained = sum(len(chunk) for chunk in pty_chunks(_ExitedPty(zero), size=4096, drain_max=64 * 1024))
-        assert 64 * 1024 <= drained < 64 * 1024 + 4096
+        drained = sum(len(chunk) for chunk in pty_chunks(_ExitedPty(read_fd), size=1024, drain_max=cap))
+        assert cap <= drained < cap + 1024 < buffered
         assert time.monotonic() - started < 2
     finally:
-        os.close(zero)
+        os.close(read_fd)
+        os.close(write_fd)
 
 
 def test_drain_does_not_wait_on_a_slave_held_open():
@@ -89,14 +100,28 @@ def test_the_reader_bounds_its_post_exit_drain(tmp_path, monkeypatch):
     pytest.importorskip("ptyprocess")
     monkeypatch.setattr(module, "_is_supervised_gateway_process", lambda: False)
     monkeypatch.setattr("hermes_cli.process_identity._update_supervised_pgids", lambda verb, pgids: None)
-    seen = []
+    cap = 16 * 1024
+    monkeypatch.setattr(module, "_FINAL_DRAIN_MAX_CHARS", cap)
+    seen, after_exit = [], []
 
     def spy(pty, *args, **kwargs):
         seen.append(kwargs.get("drain_max"))
-        return pty_chunks(pty, *args, **kwargs)
+        for chunk in pty_chunks(pty, *args, **kwargs):
+            if not pty.isalive():
+                after_exit.append(len(chunk))
+            yield chunk
 
     monkeypatch.setattr(module, "pty_chunks", spy)
-    session = ProcessRegistry().spawn_local("printf DONE", cwd=str(tmp_path), use_pty=True)
-    assert session._completion_event.wait(30)
-    assert session.output_buffer.endswith("DONE")
-    assert seen == [module._FINAL_DRAIN_MAX_CHARS]
+    stop = tmp_path / "stop"
+    # The shell exits at once; a descendant that ignores the hangup keeps writing to the terminal
+    # until the reader lets go of it (its writes then fail) or the test's stop file appears.
+    command = (f"(trap '' HUP; while [ ! -e {stop} ]; do printf '%01024d' 0 || exit; done) & "
+               "sleep 0.2; printf DONE")
+    session = ProcessRegistry().spawn_local(command, cwd=str(tmp_path), use_pty=True)
+    try:
+        assert session._completion_event.wait(30)
+    finally:
+        stop.touch()
+    assert seen == [cap]
+    assert sum(after_exit) < cap + 2 * 4096
+    assert "DONE" in session.output_buffer

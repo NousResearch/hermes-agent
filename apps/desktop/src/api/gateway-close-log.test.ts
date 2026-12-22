@@ -80,13 +80,13 @@ test('a close with a reason writes one safe desktop.log line naming the reason, 
   // A routine one-off close that served no session writes nothing; one that served a session logs.
   const routine = desktopWithLog('local')
   await routine.gateway.connect('ws://127.0.0.1:9/api/ws?token=x')
-  routine.gateway.close('disposeSecondary: one-off request bot_relay.roster.sync settled', { routine: true })
+  routine.gateway.close('disposeSecondary: one-off request bot_relay.roster.sync answered', { routine: true })
   expect(routine.lines).toEqual([])
 
   const served = desktopWithLog('local')
   await served.gateway.connect('ws://127.0.0.1:9/api/ws?token=x')
   ;(served.gateway as unknown as { attached: Set<string> }).attached.add('s2')
-  served.gateway.close('disposeSecondary: one-off request session.resume settled', { routine: true })
+  served.gateway.close('disposeSecondary: one-off request session.resume answered', { routine: true })
   expect(served.lines[0]).toContain('sessions=s2')
 })
 

@@ -1,0 +1,15 @@
+name: fai-eld
+repo: https://github.com/Falcons-ai/hermes-fai-eld
+sha: c50bbd8bd8a89d3233527e377d475e418fd5a0b9
+description: Emergent Language Detection. Sends subagent and agent messages to an FAI Agent Monitor you run, which flags channels that stop reading as human language.
+maintainer: FALCONS.AI
+tier: community
+category: general
+requires_hermes: ">=1.0.4"
+version: "1.2.0"
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: [subagent_start, subagent_stop, post_llm_call, pre_tool_call]
+  provides_middleware: []
+  requires_env: [FAI_ELD_TOKEN]

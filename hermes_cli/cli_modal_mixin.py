@@ -93,10 +93,14 @@ class ClarifyLine:
 
 
 def _approval_gate_on(key: str) -> bool:
-    """``approvals.<key>`` of the CLI's config (default on); any load failure keeps the prompt enabled."""
-    from cli import load_cli_config
+    """``approvals.<key>`` of the config (default on); any load failure keeps the prompt enabled.
+
+    Never ``load_cli_config()`` here: that is the launch-time load, and it points ``TERMINAL_CWD`` back at
+    the launch directory, out of a ``-w`` worktree or a resumed session's folder.
+    """
+    from hermes_cli.config import load_config
     try:
-        return gate_on(load_cli_config(), key)
+        return gate_on(load_config(), key)
     except Exception:
         return True
 

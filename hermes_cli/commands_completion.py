@@ -26,14 +26,13 @@ _personalities_memo: Optional[
 
 
 def _personalities_from_cli_config() -> dict[str, Any]:
-    """``available_personalities(load_cli_config())`` memoised on config path+signature:
-    load_cli_config() is a full YAML parse + deep merge and the completer runs per keystroke.
+    """``available_personalities(load_config())`` memoised on config path+signature: the completer runs
+    per keystroke. (Never ``load_cli_config()``: it resets ``TERMINAL_CWD`` to the launch directory.)
     Falls back to a fresh load when the file cannot be stat'ed."""
     global _personalities_memo
-    from cli import load_cli_config
+    from hermes_cli.config import get_config_path, load_config
     from hermes_cli.personality import available_personalities
     try:
-        from hermes_cli.config import get_config_path
         from hermes_cli.config_backend import config_cache_version
         cfg_path = get_config_path()
         sig = (str(cfg_path), *config_cache_version(cfg_path))
@@ -41,7 +40,7 @@ def _personalities_from_cli_config() -> dict[str, Any]:
         sig = (None, None, None, None, None)
     memo = _personalities_memo
     if memo is None or memo[0] != sig:
-        memo = (sig, available_personalities(load_cli_config()))
+        memo = (sig, available_personalities(load_config()))
         _personalities_memo = memo
     return memo[1]
 

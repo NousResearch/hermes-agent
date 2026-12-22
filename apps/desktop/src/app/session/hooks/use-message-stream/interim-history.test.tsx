@@ -1,15 +1,86 @@
 import type { GatewayEvent } from '@hermes/shared'
-import { act, cleanup } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime } from '@/components/assistant-ui/test-utils'
+import { Thread } from '@/components/assistant-ui/thread'
 import { chatMessageText, toChatMessages } from '@/lib/chat-messages'
+import { coalesceToolOnlyAssistants, createToolMergeCache, toRuntimeMessage } from '@/lib/chat-runtime'
 import type { SessionMessage } from '@/types/hermes'
 
 import { renderMessageStream } from './test-harness'
 
 const SID = 'interim-preservation'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+it('keeps an explanation before a sign-in call visible when work folds, live and on reload', async () => {
+  stubThreadEnvironment()
+  stubThreadViewportSize()
+  const stream = renderMessageStream(SID)
+  const emit = (type: GatewayEvent['type'], payload: GatewayEvent['payload']) =>
+    act(() => stream.handleEvent({ type, payload, session_id: SID }))
+  const detail = 'The controls can take longer to refresh than the request timeout. '.repeat(5).trim()
+  const answer = 'The refresh timed out.\n\nYour queued message was saved.'
+  const notice = 'Please sign in again.'
+  const rows: SessionMessage[] = [{ id: 1, role: 'user', content: 'What happened?', timestamp: 1 }]
+
+  stream.states.set(SID, { ...stream.state(), messages: toChatMessages(rows) })
+  await emit('message.start', {})
+  for (const [id, name, text] of [
+    [2, 'terminal', 'Checking.'],
+    [4, 'read_file', detail],
+    [6, 'login', answer]
+  ] as const) {
+    await emit('message.interim', { text, already_streamed: false, timestamp: id })
+    await emit('tool.start', { name, tool_id: name, args: {} })
+    await emit('tool.complete', { name, tool_id: name, result: 'ok' })
+    rows.push(
+      {
+        id,
+        role: 'assistant',
+        content: text,
+        timestamp: id,
+        tool_calls: [{ id: name, type: 'function', function: { name, arguments: '{}' } }]
+      },
+      { id: id + 1, role: 'tool', content: 'ok', tool_call_id: name, tool_name: name, timestamp: id + 1 }
+    )
+  }
+  await emit('message.complete', {
+    text: notice,
+    persisted_turn: { row_ids: [1, 2, 3, 4, 5, 6, 7, 8], user_row_id: 1, final_assistant_row_id: 8, complete: true }
+  })
+  rows.push({ id: 8, role: 'assistant', content: notice, timestamp: 8 })
+
+  for (const messages of [stream.state().messages, toChatMessages(rows)]) {
+    const drawn = coalesceToolOnlyAssistants(messages, createToolMergeCache()).map(toRuntimeMessage)
+    const view = render(
+      <ThreadRuntime messages={drawn}>
+        <Thread />
+      </ThreadRuntime>
+    )
+    const toggle = await waitFor(() => view.getByRole('button', { name: /worked/i, expanded: false }))
+    expect(view.container.textContent).toContain(notice)
+    expect(view.container.textContent).toContain(detail)
+    expect(view.getAllByText('Checking.')).toHaveLength(1)
+    const explanation = view.getByText('Your queued message was saved.')
+    expect(
+      explanation
+        .closest('[data-slot="aui_assistant-message-root"]')
+        ?.querySelector('[data-slot="aui_work-folded-message"]')
+    ).toBeNull()
+    fireEvent.click(toggle)
+    expect(view.container.textContent).toContain('Checking.')
+    expect(view.getAllByText('Your queued message was saved.')).toHaveLength(1)
+    fireEvent.click(toggle)
+    expect(view.getAllByText('Checking.')).toHaveLength(1)
+    expect(view.container.textContent).toContain('Your queued message was saved.')
+    view.unmount()
+  }
+})
 
 describe('intermediate assistant text survives Desktop lifecycle boundaries', () => {
   it.each(['message.complete', 'message.interim'] as const)(

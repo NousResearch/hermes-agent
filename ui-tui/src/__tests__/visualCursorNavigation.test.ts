@@ -8,6 +8,7 @@ describe('visual cursor navigation', () => {
     setInputSelection({
       canMoveUp: true,
       canMoveDown: false,
+      cursor: 10,
       value: 'wrapped draft',
       start: 10,
       end: 10,

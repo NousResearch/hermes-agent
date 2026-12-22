@@ -1,0 +1,403 @@
+"""A native provider keeps its release until the next successful scan or disable."""
+
+import os
+import shutil
+from argparse import Namespace
+
+import pytest
+
+import hermes_cli.auth
+import hermes_cli.auth_plugin_providers
+import providers
+from hermes_cli import plugins
+from tests._fixtures.provider_registry_isolation import isolated_provider_registry
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_discovery_rebinds_an_unchanged_package_without_reimporting_it(tmp_path, monkeypatch, mode):
+    from tests.hermes_cli.plugin_host_support import _home_with_plugins
+    from tools.calls import handle_function_call
+
+    source = """
+from hermes_sdk import Plugin
+from uuid import uuid4
+plugin = Plugin()
+identity = uuid4().hex
+starts = []
+@plugin.setup
+def start(ctx): starts.append(ctx.plugin_id)
+@plugin.tool
+def identify(): return f'one:{identity}:{len(starts)}'
+"""
+    home = _home_with_plugins(tmp_path, monkeypatch, {"counter": source}, isolation=mode)
+    manager = plugins.get_plugin_manager()
+
+    def activate():
+        manager.discover_and_load(force=True)
+        assert not manager.failed_loads()
+        return handle_function_call("identify", {}).split(":")
+
+    try:
+        version, identity, starts = activate()
+        assert (version, starts) == ("one", "1")
+        assert activate() == ["one", identity, "2"]
+        entry = home / "plugins" / "counter" / "__init__.py"
+        entry.write_text(source.replace("one:", "two:"))
+        version, replacement, starts = activate()
+        assert (version, starts) == ("two", "1") and replacement != identity
+    finally:
+        manager.unload()
+        if host := manager._running_plugin_host():
+            host.shutdown()
+
+
+_PROFILE = """
+import os
+
+class Local(ProviderProfile):
+    def build_extra_body(self, **kwargs):
+        return dict(window=WINDOW, pid=os.getpid())
+
+profile = Local(name=NAME, aliases=ALIASES, display_name=str(WINDOW))
+"""
+
+_NATIVE = (
+    "from providers import register_provider\nfrom providers.base import ProviderProfile\n"
+    + _PROFILE
+    + "register_provider(profile)\n"
+)
+_SDK = (
+    "from hermes_sdk import Plugin\nfrom hermes_sdk.providers import ProviderProfile\n"
+    + _PROFILE
+    + "plugin = Plugin()\nplugin.provider(profile)\n"
+)
+
+
+@pytest.mark.parametrize("source", [_NATIVE, _SDK], ids=["native", "sdk"])
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_provider_reload_and_disable(tmp_path, monkeypatch, mode, source):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(empty))
+    monkeypatch.setattr(providers, "_BUNDLED_PLUGINS_DIR", empty)
+    plugin = tmp_path / "plugins" / "example"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text(
+        "name: example\nkind: model-provider\nversion: 1.0.0\n"
+    )
+    manager = plugins.get_plugin_manager()
+    lookup = providers.get_provider_profile
+
+    def profile(name):
+        found = lookup(name)
+        assert found is not None, providers.plugin_load_errors()
+        return found
+
+    def scan(state="enabled"):
+        (tmp_path / "config.yaml").write_text(
+            f"plugins:\n  isolation: {mode}\n  {state}: [example]\n"
+        )
+        manager.discover_and_load(force=True)
+
+    def publish(window, aliases, name="u4-model", fault=""):
+        entry = plugin / "__init__.py"
+        entry.write_text(
+            f"NAME = {name!r}\nWINDOW = {window}\nALIASES = {aliases!r}\n"
+            + source
+            + fault
+        )
+        # Equal-length revisions within one second also collide in timestamp-based bytecode caches.
+        stamp = 1_700_000_000_000_000_000 + window * 1_000
+        os.utime(entry, ns=(stamp, stamp))
+        scan()
+
+    with isolated_provider_registry():
+        try:
+            publish(8192, ("u4-short", "u4-old"))
+            first = profile("u4-old")
+            pid = first.build_extra_body()["pid"]
+            assert (pid != os.getpid()) == (mode == "host")
+            publish(16384, ("u4-short", "u4-v2"))
+            second = profile("u4-short")
+            assert second is lookup("u4-model") and second.display_name == "16384"
+            assert lookup("u4-old") is None and lookup("u4-v2") is second
+            assert second.build_extra_body() == {"window": 16384, "pid": pid}
+            assert first.build_extra_body() == {"window": 8192, "pid": pid}
+
+            publish(17, ("u4-bad",), fault="raise ValueError('broken release')")
+            assert "broken release" in providers.plugin_load_error("example")
+            assert lookup("u4-bad") is None
+            assert profile("u4-short").build_extra_body() == {
+                "window": 16384,
+                "pid": pid,
+            }
+            publish(8192, ("u4-short",))
+            assert (
+                not providers.plugin_load_error("example") and lookup("u4-v2") is None
+            )
+            scan("disabled")
+            assert lookup("u4-model") is lookup("u4-short") is None
+            assert providers.provider_source("u4-short") is None
+            assert "u4-model" not in {p.name for p in providers.list_providers()}
+            scan()
+            assert profile("u4-short").build_extra_body() == {
+                "window": 8192,
+                "pid": pid,
+            }
+            publish(4096, (), name="u4-replacement")
+            assert lookup("u4-model") is lookup("u4-short") is None
+            assert profile("u4-replacement").build_extra_body() == {
+                "window": 4096,
+                "pid": pid,
+            }
+        finally:
+            manager.unload()
+            if host := manager._running_plugin_host():
+                host.shutdown()
+
+
+@pytest.mark.parametrize("source", [_NATIVE, _SDK], ids=["native", "sdk"])
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_companion_provider_follows_its_plugin(tmp_path, monkeypatch, mode, source):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(empty))
+    monkeypatch.setattr(providers, "_BUNDLED_PLUGINS_DIR", empty)
+    parent = tmp_path / "plugins" / "router-kit"
+    replacement = tmp_path / "plugins" / "model-providers" / "kit-route"
+    staged = tmp_path / "staged-replacement"
+    for folder, manifest, window, aliases in (
+        (parent / "route", "name: kit-route\nkind: model-provider\n", 1, ("kit",)),
+        (staged, "name: kit-replacement\nkind: model-provider\n", 2, ()),
+    ):
+        folder.mkdir(parents=True)
+        (folder / "plugin.yaml").write_text(manifest)
+        (folder / "__init__.py").write_text(
+            f"NAME = 'kit-route'\nWINDOW = {window}\nALIASES = {aliases!r}\n" + source
+        )
+    (parent / "plugin.yaml").write_text(
+        "name: router-kit\nversion: 1.0.0\nprovides_model_providers: [route]\n"
+    )
+    (parent / "__init__.py").write_text("from hermes_sdk import Plugin\nplugin = Plugin()\n")
+    # A settled directory stamp: only the plugin lists can tell the next lookup to rescan.
+    settled = 1_700_000_000_000_000_000
+    os.utime(tmp_path / "plugins", ns=(settled, settled))
+    manager = plugins.get_plugin_manager()
+    lookup = providers.get_provider_profile
+
+    def configure(enabled):
+        (tmp_path / "config.yaml").write_text(
+            f"plugins:\n  isolation: {mode}\n  enabled: [{enabled}]\n"
+        )
+
+    def extracted():
+        cache = tmp_path / "cache" / "plugin_host" / "model-providers"
+        return sorted(p.name.split("-")[0] for p in cache.glob("*.json"))
+
+    def served(name):
+        found = lookup(name)
+        assert found is not None, providers.plugin_load_errors()
+        return found.build_extra_body()
+
+    with isolated_provider_registry():
+        try:
+            configure("router-kit")
+            manager.discover_and_load(force=True)
+            held = lookup("kit")
+            assert held is not None and held is lookup("kit-route")
+            pid = held.build_extra_body()["pid"]
+            assert (pid != os.getpid()) == (mode == "host")
+            assert extracted() == (["route"] if mode == "host" else [])
+
+            configure("")
+            assert lookup("kit-route") is None
+            assert lookup("kit-route") is None
+            resolve = providers.bound_profile_resolver()
+            assert resolve("kit") == resolve("kit-route") == (None, None)
+            assert "kit-route" not in {p.name for p in providers.list_providers()}
+            assert extracted() == []
+
+            configure("router-kit")  # no reload: the lookup's miss rechecks the plugin lists
+            assert served("kit-route") == {"window": 1, "pid": pid}
+            assert extracted() == (["route"] if mode == "host" else [])
+
+            moved = tmp_path / "retired"
+            parent.rename(moved)
+            providers.refresh_bound_home()
+            assert lookup("kit-route") is None and extracted() == []
+            moved.rename(parent)
+            providers.refresh_bound_home()
+            assert served("kit") == {"window": 1, "pid": pid}
+
+            replacement.parent.mkdir()
+            staged.rename(replacement)
+            manager.discover_and_load(force=True)
+            assert lookup("kit") is None
+            shutil.rmtree(parent)
+            manager.discover_and_load(force=True)
+            assert served("kit-route") == {"window": 2, "pid": pid}
+            assert held.build_extra_body() == {"window": 1, "pid": pid}
+        finally:
+            manager.unload()
+            if host := manager._running_plugin_host():
+                host.shutdown()
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_companion_restores_shadowed_profile(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(empty))
+    monkeypatch.setattr(providers, "_BUNDLED_PLUGINS_DIR", empty)
+    for name in ("alpha", "zulu"):
+        parent = tmp_path / "plugins" / name
+        route = parent / "route"
+        route.mkdir(parents=True)
+        (parent / "plugin.yaml").write_text(f"name: {name}\nversion: 1.0.0\nprovides_model_providers: [route]\n")
+        (parent / "__init__.py").write_text("from hermes_sdk import Plugin\nplugin = Plugin()\n")
+        (route / "plugin.yaml").write_text("name: shared-kit\nkind: model-provider\n")
+        (route / "__init__.py").write_text(f"NAME='shared-kit'\nWINDOW='{name}'\nALIASES=('{name}',)\n" + _SDK)
+    lookup = providers.get_provider_profile
+    with isolated_provider_registry():
+        for enabled, winner, gone in [("alpha", "alpha", "zulu"), ("alpha, zulu", "zulu", "alpha"),
+                                      ("alpha", "alpha", "zulu")]:
+            (tmp_path / "config.yaml").write_text(f"plugins:\n  isolation: {mode}\n  enabled: [{enabled}]\n")
+            providers.refresh_bound_home()
+            current = lookup("shared-kit")
+            assert current is not None and current.display_name == winner
+            assert lookup(winner) is current and lookup(gone) is None
+
+
+_CLI_MODEL = """
+import os
+from hermes_sdk import Plugin
+from hermes_sdk.models import ExternalProcess, ModelProvider
+
+plugin = Plugin()
+
+def build(services):
+    def handle(action, args):
+        services.data_dir.mkdir(parents=True, exist_ok=True)
+        (services.data_dir / "auth").write_text(f"{action} {os.getpid()}")
+        return True
+
+    return ModelProvider(
+        "sdk-cli", ExternalProcess("fixture-cli", args=("--stdio",), auth_handler=handle),
+        aliases=("sdk-cli-short",), models=("fixture-1",),
+    )
+
+plugin.model_provider(build)
+"""
+
+_POOLED_MODEL = """
+import os
+from hermes_sdk import Plugin
+from hermes_sdk.models import ExternalProcess, ModelProvider
+
+plugin = Plugin()
+
+class Client:
+    chat = None
+
+    def __init__(self, **options):
+        self.options = options
+        self.pid = os.getpid()
+
+    def close(self):
+        pass
+
+def build(services):
+    def handle(action, args):
+        provider.logins().add(args.token, label=args.label, kind="token")
+        return True
+
+    provider = ModelProvider("sdk-pool", ExternalProcess(
+        "fixture-cli", login_args=("login",), login_dir_env_var="FIXTURE_CONFIG",
+        auth_handler=handle, client=Client,
+    ))
+    return provider
+
+plugin.model_provider(build)
+"""
+
+
+def _model_package(tmp_path, monkeypatch, mode, source):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(empty))
+    monkeypatch.setattr(providers, "_BUNDLED_PLUGINS_DIR", empty)
+    package = tmp_path / "plugins" / "cli-model"
+    package.mkdir(parents=True)
+    (package / "plugin.yaml").write_text("name: cli-model\nkind: model-provider\n")
+    (package / "__init__.py").write_text(source)
+    (tmp_path / "config.yaml").write_text(
+        f"plugins:\n  isolation: {mode}\n  enabled: [cli-model]\n"
+    )
+
+
+def _forget_mirror(name):
+    hermes_cli.auth.PROVIDER_REGISTRY.pop(name, None)
+    hermes_cli.auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(name)
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_sdk_external_process_is_captured_where_the_package_runs(tmp_path, monkeypatch, mode):
+    from agent.acp_client import ACPClient
+    from hermes_cli.auth_plugin_providers import dispatch_plugin_auth, pool_is_per_profile
+
+    _model_package(tmp_path, monkeypatch, mode, _CLI_MODEL)
+    manager = plugins.get_plugin_manager()
+    with isolated_provider_registry():
+        try:
+            manager.discover_and_load(force=True)
+            profile = providers.get_provider_profile("sdk-cli-short")
+            assert profile is not None, providers.plugin_load_errors()
+            assert profile is providers.get_provider_profile("sdk-cli")
+            assert (profile.auth_type, profile.process_command) == ("external_process", "fixture-cli")
+            assert tuple(profile.process_args) == ("--stdio",)
+            assert tuple(profile.fallback_models) == ("fixture-1",)
+            assert pool_is_per_profile("sdk-cli")
+            assert dispatch_plugin_auth("status", Namespace(), "sdk-cli") is True
+            action, pid = (tmp_path / "plugin-data" / "cli-model" / "auth").read_text().split()
+            assert action == "status" and (int(pid) != os.getpid()) == (mode == "host")
+            client = profile.create_client()
+            assert isinstance(client, ACPClient)
+            client.close()
+        finally:
+            _forget_mirror("sdk-cli")
+            manager.unload()
+            if host := manager._running_plugin_host():
+                host.shutdown()
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_sdk_pooled_logins_run_only_in_process(tmp_path, monkeypatch, mode):
+    from hermes_sdk.models import ExternalLogins
+
+    _model_package(tmp_path, monkeypatch, mode, _POOLED_MODEL)
+    manager = plugins.get_plugin_manager()
+    with isolated_provider_registry():
+        try:
+            manager.discover_and_load(force=True)
+            profile = providers.get_provider_profile("sdk-pool")
+            if mode == "host":
+                assert profile is None
+                error = providers.plugin_load_error("cli-model")
+                assert "overrides create_client()" in error and "plugins.isolation: in_process" in error
+                return
+            assert profile is not None, providers.plugin_load_errors()
+            from hermes_cli.auth_plugin_providers import dispatch_plugin_auth
+
+            assert dispatch_plugin_auth("add", Namespace(token="tok-work", label="work"), "sdk-pool")
+            assert [(x.label, x.state) for x in ExternalLogins("sdk-pool").logins()] == [("work", "active")]
+            client = profile.create_client(api_key="tok-work")
+            assert client is not None and (client.options["api_key"], client.pid) == ("tok-work", os.getpid())
+        finally:
+            _forget_mirror("sdk-pool")
+            manager.unload()
+            if host := manager._running_plugin_host():
+                host.shutdown()

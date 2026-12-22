@@ -30,6 +30,13 @@ UMA_POOL = 46464 << 20
 UMA_RAM = 48 * GIB
 
 
+@pytest.fixture(autouse=True)
+def _cuda_engine(monkeypatch):
+    """The CUDA engine runs the model: unpinned, a runner without a GPU resolves to the CPU engine,
+    whose budget is system RAM."""
+    monkeypatch.setattr(hw, "_model_engine_backend", lambda: "cuda")
+
+
 def _no_cache(monkeypatch):
     monkeypatch.setattr(hw, "_pool_probe_cache", None)
     # One shared cached nvidia-smi query (see _cached_nvidia_gpu_query): a stale
@@ -205,6 +212,7 @@ def test_vulkan_device_type_decides_discrete_vs_unified(monkeypatch, tmp_path, d
         "description": "AMD Radeon RX 9060 XT", "type": device_type, "free": total, "total": total}])
     monkeypatch.setattr(hw, "_accelerator_cache", {})
     monkeypatch.setattr(hw, "_nvidia_vram", lambda: None)
+    monkeypatch.setattr(hw, "gpu_class", lambda: "amd")  # the modelled machine's, whatever the host has
     monkeypatch.setattr(hw, "_device_pool_view", lambda: None)
     monkeypatch.setattr(hw, "_ram_bytes", lambda: (32 * GIB, 20 * GIB))
     monkeypatch.setattr(gpu_adapters, "windows_gpu_adapters", tuple)

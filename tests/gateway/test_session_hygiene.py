@@ -1048,8 +1048,9 @@ async def test_hygiene_fence_cancel_records_cooldown_without_abort_flag(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("active", [True, None])
 async def test_hygiene_skips_when_compression_already_in_flight(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, caplog, active
 ):
     """Do not spawn a sibling hygiene compressor while a lock is already held."""
     session_id = "sess-in-flight"
@@ -1076,8 +1077,12 @@ async def test_hygiene_skips_when_compression_already_in_flight(
         runner, _adapter, event = _make_cooldown_runner(
             monkeypatch, tmp_path, ShouldNotRunAgent, db, session_id
         )
-        runner._session_has_compression_in_flight = AsyncMock(return_value=True)
-        assert await runner._handle_message(event) == "ok"
+        monkeypatch.setattr("gateway.run_turn_hygiene.compression_active_for_decision", AsyncMock(return_value=active))
+        runner._session_has_compression_in_flight = AsyncMock(return_value=False)
+        with caplog.at_level("INFO", logger="gateway.run"):
+            assert await runner._handle_message(event) == "ok"
+        reason = "another compression is already in flight" if active else "compression check timed out"
+        assert f"skipping compression for {session_id}; {reason}" in caplog.text
         assert ShouldNotRunAgent.instances == 0
         assert runner._run_agent.await_count == 1
     finally:
@@ -1179,6 +1184,43 @@ def test_bound_model_input_without_hygiene_is_deterministic_and_fail_closed():
     # At or below the limit nothing is dropped, and the SAME list comes back.
     assert bound_model_input_without_hygiene(rows, len(rows)) is rows
     assert bound_model_input_without_hygiene(rows, len(rows) + 5) is rows
+
+
+@pytest.mark.parametrize("limit", [3, 4])
+def test_bound_model_input_without_hygiene_starts_at_user_after_tool_round(limit):
+    """A cut inside a tool round must advance to the next user turn, never opening on
+    assistant(tool_calls) or tool (#121880)."""
+    from gateway.run_turn import bound_model_input_without_hygiene
+
+    rows = [
+        {"role": "system", "content": "instructions"},
+        {"role": "user", "content": "earlier request"},
+        {"role": "assistant", "tool_calls": [{"id": "call", "function": {"name": "t"}}]},
+        {"role": "tool", "tool_call_id": "call", "content": "result"},
+        {"role": "user", "content": "latest request"},
+    ]
+    bounded = bound_model_input_without_hygiene(rows, limit)
+
+    assert bounded == [rows[0], rows[-1]]
+    assert len(bounded) <= limit
+
+
+@pytest.mark.parametrize("limit", [3, 4])
+def test_bound_model_input_without_hygiene_drops_assistant_only_tail(limit):
+    """When no user turn fits inside the bounded tail, return setup rows only (#121880)."""
+    from gateway.run_turn import bound_model_input_without_hygiene
+
+    rows = [
+        {"role": "system", "content": "instructions"},
+        {"role": "user", "content": "earlier request"},
+        {"role": "assistant", "tool_calls": [{"id": "call", "function": {"name": "t"}}]},
+        {"role": "tool", "tool_call_id": "call", "content": "result"},
+        {"role": "assistant", "content": "final reply"},
+    ]
+    bounded = bound_model_input_without_hygiene(rows, limit)
+
+    assert bounded == [rows[0]]
+    assert len(bounded) <= limit
 
 
 @pytest.mark.asyncio

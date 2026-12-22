@@ -11,6 +11,7 @@ import acp
 from acp.agent.router import build_agent_router
 from acp.schema import (
     AuthenticateResponse,
+    CloseSessionResponse,
     InitializeResponse,
     PromptResponse,
     ResumeSessionResponse,
@@ -315,6 +316,75 @@ class TestListAndFork:
 
 
 
+
+
+# ---------------------------------------------------------------------------
+# session/close
+# ---------------------------------------------------------------------------
+
+
+class TestCloseSession:
+    @pytest.mark.asyncio
+    async def test_close_session_commits_memory_and_removes_session(
+        self, agent, mock_manager
+    ):
+        """#87448: the host's session/close must run the CLI-exit memory path
+        (shutdown_memory_provider with the live transcript, so providers'
+        on_session_end hooks see the real conversation) and then drop the
+        session."""
+        resp = await agent.new_session(cwd=".")
+        state = mock_manager.get_session(resp.session_id)
+
+        calls: list = []
+
+        def _shutdown(messages=None):
+            calls.append(messages)
+
+        state.agent.shutdown_memory_provider = _shutdown
+        state.agent._session_messages = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello"},
+        ]
+
+        result = await agent.close_session(session_id=resp.session_id)
+
+        assert isinstance(result, CloseSessionResponse)
+        assert state.cancel_event.is_set(), "close cancels the session's work first, as session/cancel"
+        assert calls == [
+            [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+            ]
+        ]
+        assert mock_manager.get_session(resp.session_id) is None
+
+    @pytest.mark.asyncio
+    async def test_router_dispatches_unstable_session_close(
+        self, agent, mock_manager
+    ):
+        """session/close is an unstable method — prove the dispatch wiring
+        (router built with use_unstable_protocol=True, as entry.py does)
+        reaches close_session, not just that the method exists."""
+        new_resp = await agent.new_session(cwd=".")
+        state = mock_manager.get_session(new_resp.session_id)
+
+        calls: list = []
+        state.agent.shutdown_memory_provider = lambda messages=None: calls.append(
+            messages
+        )
+        state.agent._session_messages = [{"role": "user", "content": "hi"}]
+
+        router = build_agent_router(agent, use_unstable_protocol=True)
+        result = await router(
+            "session/close",
+            {"sessionId": new_resp.session_id},
+            False,
+        )
+
+        # normalize_result serializes the (all-default) CloseSessionResponse.
+        assert result == {}
+        assert calls == [[{"role": "user", "content": "hi"}]]
+        assert mock_manager.get_session(new_resp.session_id) is None
 
 
 # ---------------------------------------------------------------------------
@@ -662,7 +732,7 @@ class TestRegisterSessionMcpServers:
             pinned_cwd["value"] = resolve_context_cwd()  # the stdio default cwd reads this pin
             return ["mcp_test_server_tool1"]
 
-        with patch("tools.mcp.discovery.register_mcp_servers", side_effect=capture_register), \
+        with patch("tools.mcp.manager.register_mcp_servers", side_effect=capture_register), \
              patch("tools.schemas.get_tool_definitions", return_value=[]):
             await agent._register_session_mcp_servers(state, [server])
 
@@ -705,7 +775,7 @@ class TestRegisterSessionMcpServers:
             {"function": {"name": "terminal"}},
         ]
 
-        with patch("tools.mcp.discovery.register_mcp_servers", return_value=["mcp_srv_search"]), \
+        with patch("tools.mcp.manager.register_mcp_servers", return_value=["mcp_srv_search"]), \
              patch("tools.schemas.get_tool_definitions", return_value=fake_tools) as mock_defs:
             await agent._register_session_mcp_servers(state, [server])
 
@@ -746,7 +816,7 @@ class TestRegisterSessionMcpServers:
             env=[],
         )
 
-        with patch("tools.mcp.discovery.register_mcp_servers", side_effect=RuntimeError("boom")):
+        with patch("tools.mcp.manager.register_mcp_servers", side_effect=RuntimeError("boom")):
             # Should not raise
             await agent._register_session_mcp_servers(state, [server])
 

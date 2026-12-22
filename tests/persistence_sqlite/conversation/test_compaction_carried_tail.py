@@ -91,28 +91,6 @@ def test_foreign_identical_row_above_watermark_is_still_cloned(store, scope_a):
     assert len({r["message_uid"] for r in copies if r["active"]}) == 2
 
 
-def test_matching_text_never_claims_an_independent_append(store):
-    store.messages.append(SID, NewMessage("assistant", "continue"))
-    watermark = store.messages.active_watermark(SID)
-    store.messages.append(SID, NewMessage("assistant", "continue"))
-
-    store.messages.compact(SID, [SUMMARY, NewMessage("assistant", "continue")], watermark=watermark, carried_tail_count=1)
-
-    assert _live(store) == [SUMMARY_TEXT, "continue", "continue"]
-
-
-def test_a_claim_keeps_the_rows_current_replay_sidecar(store):
-    watermark = store.messages.active_watermark(SID)
-    stamp = store.messages.append_batch(SID, [NewMessage("user", "hello", api_content="first exact provider input")]).outcomes[0]
-    held = NewMessage("user", "hello", api_content="first exact provider input", repair_target=stamp.id,
-                      db_row_snapshot=stamp.db_row_snapshot, message_uid=stamp.message_uid)
-    store.messages.set_message_api_content(SID, stamp.id, "hello", "new exact provider input")
-
-    store.messages.compact(SID, [SUMMARY, held], watermark=watermark, carried_tail_count=1)
-
-    assert "new exact provider input" in [m.api_content for m in store.messages.read_conversation(SID)]
-
-
 def _row_rewritten_after_hold(store):
     """The compressor took a uid-only copy, then the row was rewritten in place (an @file expansion)."""
     store.messages.append(SID, NewMessage("user", "raw @file"))

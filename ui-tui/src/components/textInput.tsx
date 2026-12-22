@@ -766,6 +766,12 @@ interface PasteInsert {
 
 type PasteResult = PasteInsert | null
 
+const syncLiveValue = (target: MutableRefObject<MutableRefObject<string> | undefined>, value: string) => {
+  if (target.current) {
+    target.current.current = value
+  }
+}
+
 const isPasteResultPromise = (
   value: PasteResult | Promise<PasteResult> | null | undefined
 ): value is Promise<PasteResult> => !!value && typeof (value as PromiseLike<PasteResult>).then === 'function'
@@ -781,6 +787,7 @@ export function TextInput({
   mouseApiRef,
   cursorSnapshotRef,
   ignoreVerticalArrows = false,
+  liveValueRef,
   voiceRecordKey = DEFAULT_VOICE_RECORD_KEY,
   placeholder = '',
   placeholderColor,
@@ -812,6 +819,8 @@ export function TextInput({
   const verticalGoalRef = useRef<{ text: string; cursor: number; column: number } | null>(null)
   const selRef = useRef<null | { end: number; start: number }>(null)
   const vRef = useRef(value)
+  const liveValueTarget = useRef(liveValueRef)
+  liveValueTarget.current = liveValueRef
   const self = useRef(false)
   // The last value handed to onChange. While a deferred key-burst flush is in
   // flight the user can type past it, so the parent's echo comes back older
@@ -959,6 +968,7 @@ export function TextInput({
     self.current = false
 
     if (ownEcho || value === vRef.current) {
+      syncLiveValue(liveValueTarget, vRef.current)
       return
     }
 
@@ -977,6 +987,7 @@ export function TextInput({
     curRef.current = at
     selRef.current = null
     vRef.current = value
+    syncLiveValue(liveValueTarget, value)
     lineWidthRef.current = stringWidth(value.includes('\n') ? value.slice(value.lastIndexOf('\n') + 1) : value)
     undo.current = []
     redo.current = []
@@ -1191,6 +1202,7 @@ export function TextInput({
 
     curRef.current = c
     vRef.current = next
+    syncLiveValue(liveValueTarget, next)
     lineWidthRef.current =
       nextLineWidth ?? stringWidth(next.includes('\n') ? next.slice(next.lastIndexOf('\n') + 1) : next)
 
@@ -1927,6 +1939,8 @@ interface TextInputProps {
   focus?: boolean
   /** Leave ↑/↓ to the owner: a form that moves field focus with them owns the key, not the field. */
   ignoreVerticalArrows?: boolean
+  /** Caller-owned mirror of TextInput's live buffer so global key handlers see mid-burst typing. */
+  liveValueRef?: MutableRefObject<string>
   mask?: string
   mouseApiRef?: MutableRefObject<null | TextInputMouseApi>
   onChange: (v: string) => void

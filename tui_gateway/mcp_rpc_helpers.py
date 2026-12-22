@@ -87,7 +87,7 @@ def summarize_server(
     name: str, cfg: dict, plugin: str | None = None, *, description: str | None = None
 ) -> dict[str, Any]:
     from hermes_cli.mcp_config import _oauth_tokens_present
-    from tools.mcp.common import mcp_server_enabled
+    from tools.mcp.models import mcp_server_enabled
 
     cfg = cfg if isinstance(cfg, dict) else {}
     transport = "http" if cfg.get("url") else ("stdio" if cfg.get("command") else "unknown")
@@ -114,11 +114,10 @@ def summarize_server(
     return out
 
 
-def record_mcp_add(entry: Any, server_config: Mapping[str, Any], saved: bool) -> None:
+def record_mcp_add(server_config: Mapping[str, Any], saved: bool) -> None:
     """Count an ``mcp.servers.add`` as an MCP extension install. A save fails only on a suspicious
     command/args configuration (``_save_mcp_server`` returns False)."""
-    from hermes_cli.mcp_catalog import record_mcp_install
+    from hermes_cli.mcp_config import record_mcp_install
 
-    source = "catalog" if entry is not None else ("url" if server_config.get("url") else "local")
-    record_mcp_install(source, entry.name if entry is not None else None, "success" if saved else "failed",
+    record_mcp_install("url" if server_config.get("url") else "local", None, "success" if saved else "failed",
                        failure_class=None if saved else "config_rejected")

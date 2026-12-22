@@ -1,6 +1,5 @@
 import './portal-page-header.css'
 
-import { useStore } from '@nanostores/react'
 import {
   type ComponentProps,
   type CSSProperties,
@@ -14,9 +13,6 @@ import {
   useState
 } from 'react'
 
-import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
-import { TitlebarIcon } from '@/app/shell/titlebar-icon'
-import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { tabMetaContent } from '@/components/ui/tab-dropdown'
 import { useI18n } from '@/i18n'
@@ -29,11 +25,13 @@ import { cn } from '@/lib/utils'
 
 interface PageHeaderProps extends Omit<ComponentProps<'header'>, 'title'> {
   title: ReactNode
-  /** One line under the H1 (a page description, an agent's status meta). */
+  /** One line under the H1 (a page's description). */
   description?: ReactNode
+  /** The page's trail (`PageBreadcrumb`), 8px above the H1 and inside the page top band. */
+  breadcrumb?: ReactNode
   /** A tile before the titles (the agent avatar); it spans the title and description rows. */
   leading?: ReactNode
-  /** A small line above the H1 (the agent's home path). */
+  /** A small line above the H1 (a page's own eyebrow; the agent page uses its breadcrumb instead). */
   eyebrow?: ReactNode
   /** A chip beside the H1, outside the heading's name (the agent's machine). */
   badge?: ReactNode
@@ -47,6 +45,7 @@ interface PageHeaderProps extends Omit<ComponentProps<'header'>, 'title'> {
 export function PageHeader({
   actions,
   badge,
+  breadcrumb,
   className,
   description,
   eyebrow,
@@ -58,24 +57,32 @@ export function PageHeader({
   const heading = <h1>{title}</h1>
 
   return (
-    <header className={cn('portal-page-header', className)} data-tabs={tabs ? '' : undefined} {...props}>
-      <div
-        className="portal-page-header-title"
-        data-eyebrow={eyebrow ? '' : undefined}
-        data-leading={leading ? '' : undefined}
-      >
-        {leading && <div className="portal-page-header-leading">{leading}</div>}
-        {eyebrow && <div className="portal-page-header-eyebrow">{eyebrow}</div>}
-        {badge ? (
-          <div className="portal-page-header-name">
-            {heading}
-            {badge}
-          </div>
-        ) : (
-          heading
-        )}
-        {description && <div className="portal-page-header-description">{description}</div>}
-        {actions && <div className="portal-page-header-actions">{actions}</div>}
+    <header
+      className={cn('portal-page-header', className)}
+      data-breadcrumb={breadcrumb ? '' : undefined}
+      data-tabs={tabs ? '' : undefined}
+      {...props}
+    >
+      <div className="portal-page-header-block">
+        {breadcrumb}
+        <div
+          className="portal-page-header-title"
+          data-eyebrow={eyebrow ? '' : undefined}
+          data-leading={leading ? '' : undefined}
+        >
+          {leading && <div className="portal-page-header-leading">{leading}</div>}
+          {eyebrow && <div className="portal-page-header-eyebrow">{eyebrow}</div>}
+          {badge ? (
+            <div className="portal-page-header-name">
+              {heading}
+              {badge}
+            </div>
+          ) : (
+            heading
+          )}
+          {description && <div className="portal-page-header-description">{description}</div>}
+          {actions && <div className="portal-page-header-actions">{actions}</div>}
+        </div>
       </div>
       {tabs}
     </header>
@@ -89,6 +96,8 @@ interface PageStickyBarProps extends Omit<ComponentProps<'div'>, 'title'> {
   showTitle?: boolean
   /** A `PageTabs` row (or another one-row control) at the bar's start. */
   tabs?: ReactNode
+  /** A second row under the tab row for the current tab's own tools (HADESK-336). */
+  secondary?: ReactNode
   /** Search, filters and the like, kept reachable while the page scrolls. */
   children?: ReactNode
 }
@@ -103,35 +112,22 @@ interface PageStickyBarProps extends Omit<ComponentProps<'div'>, 'title'> {
 export function PageStickyBar({
   children,
   className,
+  secondary,
   showTitle = false,
   tabs,
   title,
   ...props
 }: PageStickyBarProps) {
-  const { t } = useI18n()
-  const navOpen = useStore($openSheet) === 'nav'
-
   return (
     <div
       className={cn('portal-page-sticky-bar', className)}
       data-pinned={showTitle ? '' : undefined}
+      data-secondary={secondary !== undefined ? '' : undefined}
       data-slot="page-sticky-bar"
       data-title-visible={showTitle ? '' : undefined}
       {...props}
     >
-      <div className="portal-page-sticky-row">
-        <Button
-          aria-expanded={navOpen}
-          aria-label={navOpen ? t.titlebar.hideSidebar : t.titlebar.showSidebar}
-          className="portal-chrome-button shrink-0 sm:hidden"
-          data-slot="page-nav-toggle"
-          onClick={() => toggleShellSheet('nav')}
-          size="icon-titlebar"
-          type="button"
-          variant="ghost"
-        >
-          <TitlebarIcon name={navOpen ? 'layout-sidebar-left' : 'layout-sidebar-left-off'} />
-        </Button>
+      <div className="portal-page-sticky-row" data-slot="page-sticky-row">
         {/* Foundations 03.1 (HADESK-236): only the tab bar pins on tabbed pages — never prepend
             a repeated page title that pushes tabs sideways. Tab-less sticky bars keep the title. */}
         {!tabs && title !== undefined && (
@@ -142,6 +138,14 @@ export function PageStickyBar({
         {tabs}
         {children ? <div className="portal-page-sticky-controls">{children}</div> : null}
       </div>
+      {secondary !== undefined && (
+        <div
+          className="portal-page-sticky-row portal-page-sticky-row-secondary"
+          data-slot="page-sticky-row-secondary"
+        >
+          {secondary}
+        </div>
+      )}
     </div>
   )
 }
@@ -162,9 +166,25 @@ export function PageHeaderSentinel({ className, ...props }: ComponentProps<'div'
   )
 }
 
-/** Whether the page header sentinel has scrolled out of its scroller's top edge. A browser without
- *  IntersectionObserver keeps the bar name hidden (the H1 is still the page's name). Both nodes are
- *  callback-ref state, so the observer is installed as soon as the scroller and sentinel exist. */
+/** Whether an observer entry has the sentinel above the stick line, not merely outside the root: in a
+ *  pane too short to show the sentinel at rest it sits below the root, and flagging that would pin
+ *  the bar (and its opaque fill over the header) before anything has scrolled. `rootBounds` is null
+ *  only for cross-origin roots; the root's own box minus the inset is the same line. */
+function scrolledPast(entry: IntersectionObserverEntry, root: HTMLElement, inset: number): boolean {
+  const line = entry.rootBounds?.top ?? root.getBoundingClientRect().top + inset
+
+  return !entry.isIntersecting && entry.boundingClientRect.top < line
+}
+
+/** Whether the page header sentinel has scrolled past the line the sticky bar sticks at. A browser
+ *  without IntersectionObserver keeps the bar name hidden (the H1 is still the page's name). Both
+ *  nodes are callback-ref state, so the observer is installed as soon as the scroller and sentinel
+ *  exist.
+ *
+ *  A sticky bar sticks below its scroller's top padding (the agent page's breadcrumb band, Library's
+ *  page top), not at the scroller's edge. The observer's top margin is that padding, so the bar is
+ *  flagged the moment it sticks: unflagged, a stuck bar stayed see-through for the padding's height
+ *  of scroll (HADESK-393). The padding is re-read when the scroller resizes (a breakpoint moves it). */
 export function usePageStickyTitle(root: HTMLElement | null, sentinel: HTMLElement | null): boolean {
   const [collapsed, setCollapsed] = useState(false)
 
@@ -175,15 +195,32 @@ export function usePageStickyTitle(root: HTMLElement | null, sentinel: HTMLEleme
       return
     }
 
-    const observer = new IntersectionObserver(
-      entries => setCollapsed(entries.some(entry => !entry.isIntersecting)),
-      { root }
-    )
+    let observer: IntersectionObserver | null = null
+    let inset: number | null = null
 
-    observer.observe(sentinel)
+    const observe = () => {
+      const next = parseFloat(getComputedStyle(root).paddingTop) || 0
+
+      if (next === inset) {
+        return
+      }
+
+      inset = next
+      observer?.disconnect()
+      observer = new IntersectionObserver(entries => setCollapsed(scrolledPast(entries.at(-1)!, root, next)), {
+        root,
+        rootMargin: `${-next}px 0px 0px 0px`
+      })
+      observer.observe(sentinel)
+    }
+
+    observe()
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(observe)
+    resize?.observe(root)
 
     return () => {
-      observer.disconnect()
+      resize?.disconnect()
+      observer?.disconnect()
       setCollapsed(false)
     }
   }, [root, sentinel])

@@ -27,6 +27,8 @@ from tools import registry as tools_registry
 def _isolated_live_catalog(monkeypatch, tmp_path):
     monkeypatch.setattr(pc, "_live_fetch_failed_until", 0.0, raising=False)
     monkeypatch.setattr(pc, "_live_cache_path", lambda: tmp_path / "cache" / "plugin-catalog.json")
+    # One URL, so each attempt below is one whole fetch; trying the fallback URLs is tested elsewhere.
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URLS", pc.LIVE_CATALOG_URLS[:1])
     tools_registry.invalidate_check_fn_cache()
     _web_server_dashboard._invalidate_plugins_hub_cache()
 
@@ -86,7 +88,7 @@ def test_hub_rebuild_and_plugins_list_resolve_the_kill_list_once(monkeypatch, tm
     monkeypatch.setattr(_web_server_memory, "_discover_memory_provider_statuses", list)
     monkeypatch.setattr(_cfg_mod, "get_hermes_home", lambda: Path("/tmp/hermes-home"))
     monkeypatch.setattr(_cfg_mod, "load_config", lambda: {"dashboard": {"hidden_plugins": []}})
-    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", lambda: list(_PLUGIN_ROWS))
+    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", lambda: plugins_cmd._PluginInventory(_PLUGIN_ROWS))
     monkeypatch.setattr(plugins_cmd, "_get_current_context_engine", lambda: "compressor")
     monkeypatch.setattr(plugins_cmd, "_get_current_memory_provider", lambda: "")
     monkeypatch.setattr(plugins_cmd, "_discover_context_engines", list)
@@ -144,7 +146,7 @@ def test_update_invalidates_the_live_catalog_cache_for_every_profile(tmp_path, m
         caches.append(cache)
 
     monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: root)
-    monkeypatch.setattr(_backup, "_sibling_profile_homes", lambda _home: [("alpha", alpha), ("beta", beta)])
+    monkeypatch.setattr(_backup, "_sibling_profile_homes", lambda _home, *, strict=False: [("alpha", alpha), ("beta", beta)])
 
     update_cmd_maint._invalidate_live_plugin_catalog_caches()
 

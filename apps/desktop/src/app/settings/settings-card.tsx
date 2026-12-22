@@ -8,6 +8,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { PageCard, PageSection } from '../redesign/page-section'
+
 // Layout blocks for the redesigned settings pages (Figma 856:*): a page stack, grouped-row cards and
 // collapsible "Advanced"-style disclosures. Classic renders the pre-redesign wrapper each call site
 // already had — none by default — so classic layout stays byte-identical.
@@ -25,41 +27,78 @@ export function SettingsOverview({ children, className }: SettingsOverviewProps)
 }
 
 interface SettingsGroupProps {
-  children: ReactNode
-  title: ReactNode
+  children?: ReactNode
+  /** Omitted, the header still renders for a `description`/`action` on a page whose own H1 names it. */
+  title?: ReactNode
   /** One line under the heading (895:17703 "Messages sent here reach this agent."). */
   description?: ReactNode
   /** Right-aligned note on the heading row ("Saved to this browser", a count). */
   meta?: ReactNode
+  /** Trailing action control on the heading row (a section-wide "Reset all to main"). */
+  action?: ReactNode
   id?: string
 }
 
-/** A titled section (856:3409): 15px Medium heading, 12px to its cards. Classic shows no heading. */
-export function SettingsGroup({ children, description, id, meta, title }: SettingsGroupProps) {
+/** A titled section (856:3409): shared section header flush on the text edge, 12px to its cards. Classic shows no heading. */
+export function SettingsGroup({ action, children, description, id, meta, title }: SettingsGroupProps) {
   const redesign = usePortalShell()
 
   if (!redesign) {
     return <>{children}</>
   }
 
+  // A page whose route frame already names the section (a Settings sub-page's H1) still needs the
+  // description and its action on a header row; render that row on the same shared classes.
+  if (title === undefined) {
+    const hasHead = Boolean(description || meta !== undefined || action)
+
+    return (
+      <section className="global-settings-section" data-slot="portal-section" id={id}>
+        {hasHead && (
+          <div
+            className="global-settings-section-head-headless flex flex-wrap items-center justify-between gap-3"
+            data-slot="portal-section-head"
+          >
+            {description && <p className="portal-section-description min-w-0">{description}</p>}
+            {(meta !== undefined || action) && (
+              <div className="portal-section-trailing shrink-0">
+                {meta !== undefined && <span className="portal-section-meta">{meta}</span>}
+                {action}
+              </div>
+            )}
+          </div>
+        )}
+        {children}
+      </section>
+    )
+  }
+
   return (
-    <section className="global-settings-section" id={id}>
-      <div className="global-settings-section-head">
-        <h3>{title}</h3>
-        {meta && <span>{meta}</span>}
-        {description && <p className="global-settings-section-description">{description}</p>}
-      </div>
+    <PageSection
+      action={action}
+      className="global-settings-section"
+      description={description}
+      headerClassName="global-settings-section-head"
+      heading="h3"
+      id={id}
+      meta={meta}
+      title={title}
+    >
       {children}
-    </section>
+    </PageSection>
   )
 }
 
 /** The page's one-line description under its H1 (856:3405). The heading belongs to the route frame,
  *  so the page renders only the line; classic pages never had one. */
-export function SettingsPageDescription({ children }: { children: ReactNode }) {
+export function SettingsPageDescription({ children, className }: { children: ReactNode; className?: string }) {
   const redesign = usePortalShell()
 
-  return redesign ? <p data-slot="page-description">{children}</p> : null
+  return redesign ? (
+    <p className={className} data-slot="page-description">
+      {children}
+    </p>
+  ) : null
 }
 
 interface SettingsAddRowProps extends Omit<ComponentProps<'button'>, 'className' | 'type'> {
@@ -71,7 +110,7 @@ interface SettingsAddRowProps extends Omit<ComponentProps<'button'>, 'className'
 /** The last row of a list card (856:5142 "+ Add connection"): a full-width quiet button. */
 export function SettingsAddRow({ children, icon = 'add', ...props }: SettingsAddRowProps) {
   return (
-    <button className="global-settings-add-row" type="button" {...props}>
+    <button className="global-settings-add-row portal-row-bleed-hover" type="button" {...props}>
       <Codicon aria-hidden name={icon} />
       <span className="global-settings-add-label">{children}</span>
     </button>
@@ -84,12 +123,12 @@ interface SettingsCardProps extends Omit<ComponentProps<'div'>, 'className'> {
   classicClassName?: string
 }
 
-/** Grouped rows on one r8 card with hairline dividers between them. */
+/** Grouped rows on the shared borderless bleeding Portal card with hairline dividers between them. */
 export function SettingsCard({ className, classicClassName, ...props }: SettingsCardProps) {
   const redesign = usePortalShell()
 
   if (redesign) {
-    return <div className={cn('global-settings-card', className)} {...props} />
+    return <PageCard className={cn('global-settings-card', className)} {...props} />
   }
 
   return classicClassName === undefined ? (
@@ -110,7 +149,7 @@ interface SettingsCardSkeletonProps {
  *  replaces it lands where the placeholder stood and nothing under it moves. */
 export function SettingsCardSkeleton({ addRow = false, rows }: SettingsCardSkeletonProps) {
   return (
-    <div aria-hidden className="global-settings-card">
+    <PageCard aria-hidden className="global-settings-card">
       {Array.from({ length: rows }, (_, index) => (
         <div className="global-settings-skeleton-row" key={index}>
           <Skeleton className="h-3.5 w-40 max-w-full" />
@@ -122,7 +161,7 @@ export function SettingsCardSkeleton({ addRow = false, rows }: SettingsCardSkele
           <Skeleton className="h-3.5 w-24" />
         </div>
       )}
-    </div>
+    </PageCard>
   )
 }
 
@@ -143,7 +182,7 @@ interface SettingsLinkRowProps {
 /** A list card row that opens something (a blueprint, a sub-page): label, help line, chevron. */
 export function SettingsLinkRow({ description, meta, onClick, title }: SettingsLinkRowProps) {
   return (
-    <button className="global-settings-link-row" onClick={onClick} type="button">
+    <button className="global-settings-link-row portal-row-bleed-hover" onClick={onClick} type="button">
       <span className="global-settings-link-row-text">
         <span className="global-settings-link-row-title">{title}</span>
         {description && <span className="global-settings-link-row-description">{description}</span>}

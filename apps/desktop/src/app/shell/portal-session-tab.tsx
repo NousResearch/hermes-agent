@@ -88,7 +88,7 @@ export function PortalSessionTab() {
   const label = t.zones.newSessionTab
 
   return (
-    <div className="portal-session-tab" data-slot="portal-session-tab">
+    <div className="portal-session-tab" data-slot="portal-session-tab" data-window-drag="">
       {/* The widest thing mid-band and not interactive, so it drags the window like the band
           around it (its cluster is no-drag for the "+"). No tooltip: a drag region gets no hover. */}
       <span className="portal-session-tab-title [-webkit-app-region:drag]">{title}</span>

@@ -611,6 +611,28 @@ class TestWireInvariant:
         replayed = _user_messages(_chat_requests(handler)[0])[0]["content"]
         assert replayed == history[0]["content"]
 
+    def test_return_to_cli_after_reloading_a_desktop_image_turn(self, wire_env):
+        from gateway.session_surface import arm_surface_turn, surface_turn_scope
+        from run_agent import AIAgent
+
+        make_agent, handler, db, sid = wire_env
+        agent = make_agent()
+        agent.run_conversation("Review this chart", conversation_history=[], task_id="t1")
+        image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        with surface_turn_scope({"surface": "desktop"}), patch.object(AIAgent, "_model_supports_vision", return_value=True):
+            arm_surface_turn(agent)
+            agent.run_conversation([{"type": "text", "text": "Here it is"}, image],
+                                   conversation_history=conversation(db, sid), task_id="t2")
+
+        resumed = make_agent()
+        arm_surface_turn(resumed)
+        resumed.run_conversation("Explain", conversation_history=conversation(db, sid), task_id="t3")
+        request = _chat_requests(handler)[-1]
+        _, replayed, current = _user_messages(request)
+        assert "MEDIA:/absolute/path/to/file" in replayed["content"]
+        assert "interface: cli" in current["content"]
+        assert request["messages"][0] == _chat_requests(handler)[0]["messages"][0]
+
     @staticmethod
     def _stored_multimodal_turn(wire_env):
         from run_agent import AIAgent
@@ -636,26 +658,119 @@ class TestWireInvariant:
         replayed = _build_gateway_agent_history(self._stored_multimodal_turn(wire_env))[0]
         assert _previous_user_message_text(replayed) == "what is this"
 
+    @pytest.mark.parametrize("row_kind", ["summary_carrier", "standalone_restatement"])
+    def test_mid_turn_compaction_backfills_sidecar_and_replays_identical_bytes(self, wire_env, row_kind):
+        """#166110: after mid-turn compaction, the continuing request sends the
+        committed compaction row with the turn's injected suffix; it must
+        backfill ``api_content`` in state.db so Turn N+1 (direct or gateway
+        replay) sends identical bytes and keeps the prompt cache intact."""
+        from agent.context_compressor import (
+            COMPRESSED_SUMMARY_METADATA_KEY,
+            _INFLIGHT_TASK_REPLAY_HEADER,
+            _SUMMARY_END_MARKER,
+        )
+        from agent.message_metadata import mark_inflight_restatement
+        from gateway.run import _build_gateway_agent_history
+        from persistence.conversation.messages import ConversationRequest
+
+        make_agent, handler, db, sid = wire_env
+        agent1 = make_agent()
+        agent1.compression_enabled = True
+        agent1.compression_in_place = True
+        agent1._compression_feasibility_checked = True
+
+        task = "solve the big task"
+        if row_kind == "summary_carrier":
+            compacted = [{
+                "role": "user",
+                "content": (
+                    f"[CONTEXT COMPACTION] summary\n{_SUMMARY_END_MARKER}\n\n"
+                    f"{_INFLIGHT_TASK_REPLAY_HEADER}\n{task}"
+                ),
+                COMPRESSED_SUMMARY_METADATA_KEY: True,
+            }]
+        else:
+            restated = {"role": "user", "content": f"{_INFLIGHT_TASK_REPLAY_HEADER}\n{task}"}
+            mark_inflight_restatement(restated)
+            compacted = [
+                {"role": "assistant", "content": "[CONTEXT COMPACTION] summary"},
+                restated,
+            ]
+
+        fired = {"n": 0}
+        compressor = MagicMock()
+        compressor.protect_first_n = 0
+        compressor.protect_last_n = 0
+        compressor.threshold_tokens = 1
+        compressor.context_length = 1000
+        compressor.last_prompt_tokens = 500
+        compressor.awaiting_real_usage_after_compression = False
+        compressor.should_defer_preflight_to_real_usage = lambda _t: False
+        compressor.should_compress_preflight = None
+        compressor.select_context = None
+        compressor.get_active_compression_failure_cooldown = lambda: None
+        compressor.compression_count = 0
+        compressor._last_summary_error = None
+        compressor._last_compress_aborted = False
+        compressor._last_summary_auth_failure = False
+        compressor._last_aux_model_failure_model = None
+        compressor._last_aux_model_failure_error = None
+
+        def _should_compress(_tokens):
+            # Trigger once in post-tool compaction (after iteration 1 ran).
+            if agent1._api_call_count < 1 or fired["n"] > 0:
+                return False
+            fired["n"] += 1
+            return True
+
+        compressor.should_compress = _should_compress
+        def _compress(msgs, **_kw):
+            # Like the built-in compressor, the restated / carried request records the turn's message_uid.
+            out: list[dict] = [dict(m) for m in compacted]
+            uid = next(m["message_uid"] for m in reversed(msgs) if m.get("role") == "user")
+            if row_kind == "standalone_restatement":
+                out[-1]["message_uid"] = uid
+            else:
+                out[-1]["_absorbed_message_uids"] = [uid]
+            return out
+
+        compressor.compress = _compress
+        agent1.context_compressor = compressor
+
+        handler.response_queue.append(_tc_resp("read_file", '{"file_path": "/nonexistent-path"}'))
+        handler.response_queue.append(_text_resp("all done"))
+        agent1.run_conversation(task, conversation_history=[], task_id="t1")
+
+        turn1_reqs = _chat_requests(handler)
+        assert len(turn1_reqs) == 2
+        continuing_user = _user_messages(turn1_reqs[1])[0]
+        assert continuing_user["content"].endswith("\n\nPLUGIN-CTX")
+
+        # Persisted row carries the exact sent bytes in api_content.
+        db_users = [r for r in transcript_rows(db, sid) if r["role"] == "user"]
+        assert db_users[-1]["api_content"] == continuing_user["content"]
+
+        # Gateway replay with inject_timestamps=True preserves the sidecar verbatim.
+        history = conversation(db, sid, ConversationRequest(repair_alternation=True))
+        gw_history, _ = _build_gateway_agent_history(history, inject_timestamps=True)
+        gw_users = [m for m in gw_history if m.get("role") == "user"]
+        assert gw_users[-1].get("api_content") == continuing_user["content"]
+
+        # Turn N+1 from reloaded history replays byte-identical compaction row.
+        handler.captured_requests = []
+        agent2 = make_agent()
+        agent2.run_conversation("follow-up question", conversation_history=history, task_id="t2")
+        replayed_user = _user_messages(_chat_requests(handler)[0])[0]
+        assert json.dumps(replayed_user, sort_keys=True) == json.dumps(continuing_user, sort_keys=True)
+
 
 # ---------------------------------------------------------------------------
-# Review fixes: re-anchoring, MoA, in-place compaction backfill, override
+# Sidecar edge cases: re-anchoring, in-place compaction backfill, override
 # guard, sanitize-divergence capture, max-iterations replay, replay cleanup
 # ---------------------------------------------------------------------------
 
 
-class TestPrologueMoaAndInPlaceBackfill:
-    def test_no_stamp_for_moa_turns(self):
-        """MoA appends per-call aggregated context to the API copy AFTER the
-        composition — a stamped sidecar would persist bytes that never match
-        the wire."""
-        agent = _FakeAgent()
-        with patch(
-            "hermes_cli.plugins.invoke_hook",
-            return_value=[{"context": "PLUGIN-CTX"}],
-        ):
-            ctx = _build(agent, moa_active=True)
-        assert "api_content" not in ctx.messages[ctx.current_turn_user_idx]
-
+class TestPrologueInPlaceBackfill:
     def test_inplace_compaction_backfills_sidecar_into_db(self):
         """In-place preflight compaction inserts the current-turn user row
         BEFORE the stamp (archive_and_compact), and the crash persist
@@ -1016,6 +1131,8 @@ class TestSessionRowExistsBeforePreflightCompaction:
             # when compression starts — the DB writes right after this call
             # (archive_and_compact / child create_session) reference it.
             seen["row_at_compress"] = session_row(db, sid)
+            # Like the built-in compressor, the surviving current-turn row keeps its message_uid.
+            compacted[-1]["message_uid"] = _messages[-1]["message_uid"]
             return compacted
 
         compressor = MagicMock()

@@ -11,6 +11,11 @@ Each repository is fetched once per pinned commit into ``<dir>/src/`` as a bare,
 clone, and only the few files the census reads are downloaded. Nothing is checked out. A commit or file
 that is already there is not fetched again, so an interrupted run continues where it stopped. Two runs must
 not share a ``<dir>`` at the same time.
+
+Symbolic links count as they do for the installers. A plugin folder or manifest that is a link is followed, inside
+the repository only. A Desktop part that is a link or contains one is not installed, so it is reported as an error
+and not as a Desktop part. Two differences: a ``plugin.json`` that links out of its plugin folder is read here, and
+the installers refuse it; the app's own Desktop installer also refuses a plugin folder that is a link.
 """
 
 from __future__ import annotations
@@ -36,6 +41,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 import hermes_yaml as yaml
+from hermes_cli.desktop_plugin_halves import ROOT_LAYOUT_SKIP
 from hermes_cli.plugin_catalog import PluginCatalogEntry, entry_from_mapping, get_catalog_dir
 from hermes_cli.plugin_naming import read_desktop_id
 from hermes_cli.plugins_manifest import MANIFEST_FILES
@@ -112,11 +118,32 @@ class PinnedRepo:
         """The content of each of *names* that exists in *folder* at *sha*."""
         with self._lock:
             self._ensure_commit(sha)
-            if folder and self._git("cat-file", "-t", f"{sha}:{folder}", check=False).strip() != b"tree":
+            linked = self._tree(sha, folder) is None
+            if linked and self._tree(sha, folder, follow=True) is None:
                 raise CensusError("subdir_missing", f"no folder {folder!r} at the pinned commit")
-            oids = self._blob_ids(sha, folder, names)
+            oids = self._blob_ids(sha, folder, names, linked=linked)
             self._ensure_blobs(sorted(set(oids.values())))
             return {name: self._git("cat-file", "blob", oid) for name, oid in oids.items()}
+
+    def desktop_link(self, sha: str, folder: str, entry: str) -> str | None:
+        """A symbolic link in the Desktop part whose ``plugin.js`` is *entry*. The installers refuse a part with one
+        (``check_desktop_tree``); a part at the root is the whole plugin folder, without what its copy leaves out."""
+        half = posixpath.dirname(entry)
+        with self._lock:
+            tree = self._tree(sha, folder) or self._tree(sha, folder, follow=True)
+            listing = self._git("ls-tree", "-r", "-z", str(tree), *(["--", half] if half else []))
+        for row in filter(None, listing.decode("utf-8", "replace").split("\0")):
+            meta, path = row.split("\t", 1)
+            if meta.startswith(_SYMLINK_MODE) and (half or not set(ROOT_LAYOUT_SKIP) & set(path.split("/"))):
+                return path
+        return None
+
+    def _tree(self, sha: str, folder: str, *, follow: bool = False) -> str | None:
+        """The id of *folder*'s tree. With *follow*, also when links inside the repository lead to it."""
+        links = ["--follow-symlinks"] if follow else []
+        found = self._git("cat-file", "--batch-check=%(objecttype) %(objectname)", *links,
+                          stdin=f"{sha}:{folder}\n", offline=not follow).decode().split()
+        return found[1] if len(found) == 2 and found[0] == "tree" else None
 
     def _ensure_commit(self, sha: str) -> None:
         if not self._git("config", "--get", "remote.origin.url", check=False):
@@ -140,8 +167,10 @@ class PinnedRepo:
         if missing:
             self._fetch(*missing)
 
-    def _blob_ids(self, sha: str, folder: str, names: Iterable[str]) -> dict[str, str]:
+    def _blob_ids(self, sha: str, folder: str, names: Iterable[str], *, linked: bool) -> dict[str, str]:
         paths = {posixpath.join(folder, name): name for name in names}
+        if linked:
+            return self._followed_blob_ids(sha, paths)
         parents = {posixpath.dirname(path) for path in paths} - {folder, ""}
         listing = self._git("ls-tree", "-z", "-t", sha, "--", *paths, *sorted(parents)).decode()
         oids: dict[str, str] = {}
@@ -264,6 +293,8 @@ def census_row(item: CatalogFile, repos: dict[str, PinnedRepo]) -> dict[str, Any
     try:
         files = repo.read(entry.sha, folder, PLUGIN_FILES)
         root_project = repo.read(entry.sha, "", ["pyproject.toml"]) if folder else {}
+        desktop = read_desktop_part(files)
+        link = desktop and repo.desktop_link(entry.sha, folder, desktop["entry"])
     except CensusError as exc:
         return {**row, "failure": {"kind": exc.kind, "detail": exc.detail}}
     manifests = {name: read_manifest(name, files[name]) for name in (*MANIFEST_FILES, DASHBOARD_MANIFEST)
@@ -276,8 +307,10 @@ def census_row(item: CatalogFile, repos: dict[str, PinnedRepo]) -> dict[str, Any
                 points += [{**point, "declared_in": where} for point in read_entry_points(projects["pyproject.toml"])]
             except (ValueError, RecursionError, AttributeError) as exc:
                 errors.append(f"pyproject.toml ({where}): {exc}")
+    if link:
+        errors.append(f"the Desktop part is not installed: {link} is a symbolic link")
     return {**row, "manifest_file": next(iter(manifests), None), "manifests": manifests,
-            "desktop": read_desktop_part(files), "entry_points": points, "errors": errors}
+            "desktop": None if link else desktop, "entry_points": points, "errors": errors}
 
 
 def package_name(row: dict[str, Any]) -> Any:

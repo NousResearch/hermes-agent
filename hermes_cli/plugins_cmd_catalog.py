@@ -114,9 +114,14 @@ def _write_catalog_block(plugin_dir: Path, record: dict, block: dict) -> dict:
     """Migrate one trusted installer record to the nested catalog contract."""
     from hermes_cli.plugins_cmd import _update_install_record
 
+    written: list = []
+
     def migrate(current: Optional[dict]) -> Optional[dict]:
-        if current is None:
-            return None
+        # The record read before the catalog lookup may have been replaced since (a reinstall):
+        # never graft this identity onto a different source or revision.
+        if current is None or any(current.get(k) != record.get(k) for k in ("source", "revision", "pinned")):
+            return current
+        written.append(block)
         migrated = dict(current)
         migrated["catalog"] = block
         migrated.pop("catalog_name", None)
@@ -124,7 +129,7 @@ def _write_catalog_block(plugin_dir: Path, record: dict, block: dict) -> dict:
         return migrated
 
     _update_install_record(plugin_dir.name, migrate)
-    return block
+    return block if written else None
 
 
 def _adopt_legacy_sidecar(plugin_dir: Path, record: dict) -> Optional[dict]:
@@ -154,11 +159,14 @@ def _adopt_legacy_sidecar(plugin_dir: Path, record: dict) -> Optional[dict]:
 _HANDOFF_REPOS = {"github.com/nousresearch/hermes-plugin-holographic": "holographic"}
 
 
-def _same_source_entry(source: str, subdir: str) -> Optional[PluginCatalogEntry]:
-    """The catalog entry whose repo and subdirectory ARE this installer-recorded source, else ``None``."""
-    repo, subdir = _normalize_repo(source), subdir.strip("/")
-    return next((e for e in load_catalog_live()
-                 if _normalize_repo(e.repo) == repo and e.subdir.strip("/") == subdir), None)
+def same_source_catalog(source: str) -> Optional[dict]:
+    """The catalog block for the entry whose repo + subdirectory ARE this installer-recorded ``url#subdir``
+    source, else ``None``: ``install <repo>#<subdir> --ref X`` clones what ``install <name>`` clones."""
+    repo, _, subdir = source.partition("#")
+    repo, subdir = _normalize_repo(repo), subdir.strip("/")
+    entry = next((e for e in load_catalog_live()
+                  if _normalize_repo(e.repo) == repo and e.subdir.strip("/") == subdir), None)
+    return {"name": entry.name, "repo": entry.repo, "tier": entry.tier, "pin": entry.sha} if entry else None
 
 
 def _adopt_handoff_install(plugin_dir: Path, record: dict) -> Optional[dict]:
@@ -167,19 +175,20 @@ def _adopt_handoff_install(plugin_dir: Path, record: dict) -> Optional[dict]:
     <repo>#<subdir> --ref X`` and ``install <name>`` are the same plugin, so the Marketplace card must
     show it installed; an unpinned clone keeps its own git-pull updates). Off the reviewed pin, ``pin``
     stays empty so ``update`` offers the reviewed sha."""
-    source, _, subdir = str(record.get("source") or "").partition("#")
+    source = str(record.get("source") or "")
     sha = str(record.get("revision") or "").lower()
-    handoff = _HANDOFF_REPOS.get(_normalize_repo(source))
+    handoff = _HANDOFF_REPOS.get(_normalize_repo(source.split("#", 1)[0]))
     if handoff:
         entry = get_live_catalog_entry(handoff)
-        pin = sha
+        if entry is None:
+            return None
+        block = {"name": entry.name, "tier": entry.tier, "pin": sha}
     else:
-        entry = _same_source_entry(source, subdir) if source and sha and record.get("pinned") is True else None
-        pin = sha if entry and at_catalog_pin({"sha": sha}, entry.sha) else ""
-    if entry is None:
-        return None
-    return _write_catalog_block(plugin_dir, record, {"name": entry.name, "repo": source, "tier": entry.tier,
-                                                     "pin": pin, "sha": sha})
+        same = same_source_catalog(source) if source and sha and record.get("pinned") is True else None
+        if same is None:
+            return None
+        block = {"name": same["name"], "tier": same["tier"], "pin": sha if at_catalog_pin({"sha": sha}, same["pin"]) else ""}
+    return _write_catalog_block(plugin_dir, record, {**block, "repo": source.split("#", 1)[0], "sha": sha})
 
 
 def read_catalog_sidecar(plugin_dir) -> Optional[dict]:

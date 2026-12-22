@@ -265,10 +265,19 @@ def test_pinned_url_install_of_a_catalog_entrys_own_source_is_that_entry(world):
     target = pc._install_plugin_core(source, force=False)[0]
     assert cat.read_catalog_sidecar(target) is None  # control: an unpinned clone keeps its git-pull updates
     target = pc._install_plugin_core(source, force=True, ref=world["sha2"])[0]
+    # Recorded at install, before anything reads it: `check-updates` reads the raw record.
+    assert pc._read_install_metadata()["cat-plugin"]["catalog"]["name"] == "cat-plugin"
+    # An install made before this was recorded is adopted the first time its provenance is read.
+    pc._update_install_record("cat-plugin", lambda r: {k: v for k, v in r.items() if k != "catalog"})
+    (target / cat.CATALOG_SIDECAR).unlink()
     assert cat.read_catalog_sidecar(target)["catalog_name"] == "cat-plugin"
     state = cat.installed_catalog_state({"cat-plugin": {"dir": str(target), "runtime_status": None}})
     assert state["entries"][0]["installed"] is True and state["entries"][0]["update_available"] is True
     assert pc._read_install_metadata()["cat-plugin"]["catalog"]["pin"] == ""
+    # A record replaced after it was read (a reinstall racing the lookup) never gets that identity.
+    stale = {**pc._read_install_metadata()["cat-plugin"], "revision": "0" * 40}
+    assert cat._write_catalog_block(target, stale, {"name": "other"}) is None
+    assert pc._read_install_metadata()["cat-plugin"]["catalog"]["name"] == "cat-plugin"
 
 
 def test_ref_install_records_installed_sha_so_update_is_offered(world):

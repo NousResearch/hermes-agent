@@ -885,7 +885,9 @@ export function releaseSessionTranscript(runtimeId: string, state?: ClientSessio
   $sessionStates.set({
     ...current,
     [runtimeId]:
-      Array.isArray(retained.messages) && retained.messages.length === 0 ? retained : { ...retained, messages: [] }
+      Array.isArray(retained.messages) && retained.messages.length === 0
+        ? retained
+        : { ...retained, messages: [], transcriptReleased: true }
   })
 }
 

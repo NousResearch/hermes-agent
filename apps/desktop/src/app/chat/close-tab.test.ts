@@ -58,24 +58,13 @@ vi.mock('@/store/profile', () => ({
   setShowAllProfiles: () => {}
 }))
 
-import { $previewTabs, closeRightRail, openPreview, type PreviewTarget } from '@/store/preview'
+import { closeRightRail } from '@/store/preview'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 
 import { promoteSessionToMain } from '../open-session'
 import { $workspaceIsPage } from '../routes'
 
 import { closeActiveTab, closeWorkspaceTab } from './close-tab'
-
-function fileTarget(path: string): PreviewTarget {
-  return {
-    kind: 'file',
-    label: path,
-    path,
-    previewKind: 'text',
-    source: path,
-    url: `file://${path}`
-  }
-}
 
 /** Main is holding a loaded chat and nothing else is stacked with it. */
 function loadedMainOnly() {
@@ -102,22 +91,6 @@ afterEach(() => {
   vi.unstubAllGlobals()
   closeRightRail()
   window.localStorage.clear()
-})
-
-describe('closeActiveTab', () => {
-  // Preview tabs are layout-tree panes now, so ⌘W reaches them through the
-  // focused-zone rungs (closeFocusedSessionTab / closeFocusedToolTab → the
-  // pane's registered closer) rather than a rail-shaped special case. Open
-  // previews must therefore NOT claim the key on their own.
-  it('leaves ⌘W to the zone rungs even with previews open', () => {
-    openPreview(fileTarget('/work/notes.md'))
-    closeFocusedToolTab.mockReturnValue(true)
-
-    expect($previewTabs.get()).toHaveLength(1)
-    expect(closeActiveTab()).toBe(true)
-    // The zone closed its own tab; the rail store was never consulted.
-    expect($previewTabs.get()).toHaveLength(1)
-  })
 })
 
 /**

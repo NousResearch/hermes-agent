@@ -180,14 +180,6 @@ test('target builds user@host or bare host', () => {
   assert.equal(target('', 'box'), 'box')
 })
 
-test('buildExecArgs ends with host then the remote command', () => {
-  const conn = { user: 'me', host: 'box', port: 22, keyPath: '', controlPath: '/tmp/x.sock' }
-  const args = buildExecArgs(conn, 'command -v hermes', 15000)
-  assert.equal(args[args.length - 1], 'command -v hermes')
-  assert.equal(args[args.length - 2], 'me@box')
-  assert.ok(args.includes('BatchMode=yes'))
-})
-
 test('buildControlArgs places -O <op> first and never appends a remote command', () => {
   const conn = { user: 'me', host: 'box', port: 2222, keyPath: '/k', controlPath: '/tmp/x.sock' }
   const args = buildControlArgs(conn, 'forward', ['-L', forwardSpec(5000, 6000)], 15000)

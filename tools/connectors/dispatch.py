@@ -5,9 +5,10 @@ from dataclasses import asdict
 
 from tools.registry import tool_error
 from tools.connectors.data_use import record_data_use
-from tools.connectors.dispatch_facts import record_untrusted
+from tools.connectors.dispatch_facts import record_effect_unknown, record_untrusted
 from tools.connectors.effects import account_report_order, remember_account
 from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
+from tools.connectors.gateway.errors import REPLAY_STOPPED_CODE
 from tools.connectors.gateway.merge import ACCOUNT_UNREPORTED, assemble_results, fill_remote_failure, partition_calls
 
 
@@ -27,6 +28,11 @@ def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id
     record_data_use(entry.get("data_use") or ())
     if entry.get("untrusted"):
         record_untrusted(name)
+    error = entry.get("error")
+    # Every failure a transmission may have run renders under this one code (merge.settle, the stopped
+    # replays), so the row carries the same evidence as any other tool whose effect is unknown.
+    if isinstance(error, dict) and error.get("code") == REPLAY_STOPPED_CODE:
+        record_effect_unknown(name)
     # A call no gateway answer spoke for (``ACCOUNT_UNREPORTED``: no HTTP response to its send or its
     # preparation, refused on this computer before any, or refused before sending) says nothing about the
     # account: it neither confirms nor drops the record a pending card names, nor moves its watermark.

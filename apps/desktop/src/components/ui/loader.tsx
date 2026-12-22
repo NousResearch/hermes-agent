@@ -1,6 +1,8 @@
 import { type ComponentProps, useEffect, useRef } from 'react'
 
+import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { useI18n } from '@/i18n'
+import { createBudgetedLoop } from '@/lib/budgeted-loop'
 import { cn } from '@/lib/utils'
 
 export const LOADER_TYPES = [
@@ -63,6 +65,8 @@ interface BaseCurveOptions extends Pick<
 }
 
 const TWO_PI = Math.PI * 2
+// Each frame rebuilds the whole curve and forces a layout, so do not follow a 120 Hz display.
+const LOADER_FPS = 30
 
 const LOADER_CURVES: Record<LoaderType, LoaderCurve> = {
   'original-thinking': thinkingCurve('Original Thinking', 7, {
@@ -330,9 +334,10 @@ export function Loader({
   const groupRef = useRef<SVGGElement | null>(null)
   const particleRefs = useRef<Array<SVGCircleElement | null>>([])
   const pathRef = useRef<SVGPathElement | null>(null)
+  // A hidden tab stays mounted, and styles.css can only pause its CSS animations.
+  const visible = usePaneVisible()
 
   useEffect(() => {
-    let animationFrame = 0
     const startedAt = performance.now()
     const phaseOffset = Math.random()
     particleRefs.current.length = config.particleCount
@@ -357,14 +362,18 @@ export function Loader({
         node.setAttribute('r', particle.radius.toFixed(2))
         node.setAttribute('opacity', particle.opacity.toFixed(3))
       })
-
-      animationFrame = window.requestAnimationFrame(render)
     }
 
     render(performance.now())
 
-    return () => window.cancelAnimationFrame(animationFrame)
-  }, [config, pathSteps, strokeScale])
+    if (!visible) {
+      return
+    }
+
+    const loop = createBudgetedLoop(render, { fps: LOADER_FPS })
+
+    return () => loop.dispose()
+  }, [config, pathSteps, strokeScale, visible])
 
   return (
     <div

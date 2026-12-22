@@ -1191,6 +1191,15 @@ class ShellFileOperations(FileOperations):
                     digest.update(chunk)
                     last_byte = chunk[-1:]
                     pos, n = 0, len(chunk)
+                    # Sample density before paying for a full count: find() is
+                    # cheaper for sparse records. Only the exact count may skip.
+                    if lineno < offset and chunk.count(b"\n", 0, 4096) >= 8:
+                        cnt = chunk.count(b"\n")
+                        if lineno + cnt < offset:
+                            total_lines += cnt
+                            lineno += cnt
+                            have_partial = not chunk.endswith(b"\n")
+                            continue
                     while pos < n:
                         if lineno > end_line:
                             # Count the unread suffix in bulk, including the chunk

@@ -556,7 +556,6 @@
   "commandCenter.toggleBrowser": ["ja","zh-hant"],
   "common.expand": ["ar"],
   "common.formatJson": ["ar"],
-  "common.loadingStatus": ["ar","de","es","fr","ja","zh","zh-hant"],
   "common.suggestions": ["ar","de","es","fr","ja","zh","zh-hant"],
   "common.tryHint": ["ar"],
   "composer.hiddenQueued": ["ar","ja","ru","zh","zh-hant"],

@@ -29,6 +29,7 @@ export const zhHantCommon = {
     formatJson: '格式化 JSON',
     free: '免費',
     loading: '載入中…',
+    loadingStatus: '載入中',
     notSet: '未設定',
     refresh: '重新整理',
     remove: '移除',

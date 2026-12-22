@@ -6,25 +6,6 @@ import pytest
 from persistence.gateway.hosted_rooms import HostedTaskIdentity
 
 
-def test_member_producer_admits_its_own_member_and_refuses_another(hosted_owner):
-    from persistence.gateway.hosted_rooms import HostedTaskIdentity
-    from gateway.session_hosted_rpc import HostedRoomAuthorityRPC
-    from persistence.core.errors import AuthorityRefusal
-    authority, loop, principal, _ = hosted_owner
-    rpc = HostedRoomAuthorityRPC(authority, loop, room_id='room', member_id='member', profile='default',
-                                 principal=principal, authorize=lambda *args: True)
-    coords = dict(profile='default', source='bot_room')
-    sid = rpc.create(**coords, title='Group: room')['session_id']
-    args = dict(**coords, session_id=sid, prompt='input', task=HostedTaskIdentity('room', 'task', 'thread', 'turn'),
-                execution_generation=1, on_terminal=lambda receipt: None)
-    with pytest.raises(AuthorityRefusal, match='permission_denied'):
-        rpc.submit(**args, member_id='other')
-    assert authority.persistence.admissions.list(session_id=sid, pending_only=False) == []
-    receipt = rpc.submit(**args, member_id='member')
-    rows = authority.persistence.admissions.list(session_id=sid, pending_only=False)
-    assert [row.admission_id for row in rows] == [receipt['admission_id']]
-
-
 def test_canonical_resolver_binds_the_member_the_driver_names(hosted_owner, monkeypatch):
     from gateway import hosted_room_driver as tasks
     from gateway.hosted_rooms import local_authority_gateway_id

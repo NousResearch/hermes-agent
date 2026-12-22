@@ -232,6 +232,33 @@ def _card(prompt_id, *, optional=True):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("verb", ["redirect", "steer"])
+async def test_typing_past_a_turn_end_card_returns_the_message_for_readmission(tmp_path, monkeypatch, verb):
+    from types import SimpleNamespace
+    from approval import gate
+    from approval.gateway_wait import _ApprovalEntry
+    from approval.schedule_card import DISMISSED_BY_INPUT
+    from gateway.session_busy_controls import correct
+    from tests.gateway.test_session_authority_cancel_settlement import ACTOR, REF, _authority
+
+    db, authority = _authority(tmp_path, monkeypatch)
+    authority.executing["s"] = 1
+    authority.adopt_agent("s", 1, object())  # the loop is over: no agent method can take more input
+    suggestion = _ApprovalEntry(_card("jobs"))
+    authority.sessions["s"].controls.pending["jobs"] = ("route", suggestion.data)
+    gate._gateway_queues["route"] = [suggestion]
+    try:
+        with db:
+            reply = await correct(SimpleNamespace(authority=authority, actor=ACTOR), REF,
+                                  {"text": "and book a taxi", "execution_generation": 1}, verb=verb)
+        assert suggestion.cancelled == DISMISSED_BY_INPUT
+        assert reply == {"status": "rejected", "delivered": False, "text": "and book a taxi",
+                         "execution_generation": 1, "authority_epoch": authority.epoch}
+    finally:
+        gate._gateway_queues.pop("route", None)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("queued_by, dismissed", [("person", True), ("automation", False)])
 async def test_a_follow_up_queued_before_the_card_opens_dismisses_the_suggestion(
         tmp_path, monkeypatch, queued_by, dismissed):

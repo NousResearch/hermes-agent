@@ -351,7 +351,6 @@ async def correct(connection, ref, params, *, verb):
         return {'voice_stopped': True}
     authority = connection.authority
     generation = params['execution_generation']
-    dismiss_job_suggestions(authority, ref)  # a steer or redirect is new input too: the turn ends, the text runs
     from gateway.session_control_actions import has_running_goal, pause_interrupted_goal
     yield_goal = verb == 'steer' and not voice and await asyncio.to_thread(has_running_goal, authority, ref)
     delivered_text = params['text']
@@ -359,6 +358,11 @@ async def correct(connection, ref, params, *, verb):
         # Captured before delivery: the agent reads bytes no later staging-file change can alter.
         delivered_text = steer_media_text(params['text'], *await steer_attachments(authority, attachments))
     def apply():
+        # A viewer's optional card waits after the last steer drain. No agent took
+        # this text: let the client submit it as the next prompt, exactly once.
+        if dismiss_job_suggestions(authority, ref):
+            return {'status': 'rejected', 'text': params['text'], 'execution_generation': generation,
+                    'authority_epoch': authority.epoch, 'delivered': False}
         # Managed workers have a separate control channel, not a cached owner
         # agent. Refuse explicitly instead of acknowledging undeliverable text.
         if ref.session_id in getattr(authority, '_managed_workers', {}):

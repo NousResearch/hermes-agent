@@ -24,6 +24,19 @@ test('normalizeActiveWork keeps untitled sessions in the count', () => {
   assert.deepEqual(normalizeActiveWork({ count: 3, titles: ['Fix login'] }), { count: 3, titles: ['Fix login'] })
 })
 
+test('a chat named by its first prompt lists as one short bullet', () => {
+  const prompt =
+    'Summarize the release notes for the team\n\nthen draft the changelog entry for every package we touched this week'
+  const work = normalizeActiveWork({ count: 1, titles: [prompt] })
+  const detail = quitPromptFor(work, false, false, { backendPlace: 'local' })?.detail ?? ''
+  const bullet = detail.split('\n')[0]
+
+  assert.ok(bullet.startsWith('• Summarize the release notes for the team then draft'), bullet)
+  assert.ok(bullet.endsWith('…'), bullet)
+  assert.ok([...bullet].length <= 82, bullet)
+  assert.doesNotMatch(detail, /more/)
+})
+
 test('mergeActiveWork de-dupes a session two windows both report', () => {
   const merged = mergeActiveWork([
     { count: 2, titles: ['Fix login', 'Ship docs'] },
@@ -111,6 +124,31 @@ for (const primaryRouteKind of [null, 'remote', 'cloud'] as const) {
     assert.notDeepEqual(prompt.buttons, ['Keep Running', 'Quit Anyway'])
   })
 }
+
+// Closing the last window quits the app; the attached local gateway (cron, model
+// downloads, the local model server, subagents) outlives it, terminal tabs do not.
+test('quitPromptFor names what the local gateway keeps running and what stops with the app', () => {
+  const prompt = quitPromptFor({ count: 1, titles: ['Fix login'] }, false, false, {
+    backendPlace: 'local',
+    terminalTabs: 2
+  })
+
+  assert.match(
+    prompt?.detail ?? '',
+    /gateway keeps running these chats and their subagents, scheduled jobs, model downloads/
+  )
+  assert.match(prompt?.detail ?? '', /loaded local model until it has been idle for 15 minutes/)
+  assert.match(prompt?.detail ?? '', /Stops with Hermes: 2 terminal tabs/)
+})
+
+test('quitPromptFor says quitting does not cancel work on another machine, and an owned backend still warns', () => {
+  const remote = quitPromptFor({ count: 1, titles: ['t'] }, false, false, { backendPlace: 'remote', terminalTabs: 0 })
+  const owned = quitPromptFor({ count: 1, titles: ['t'] }, false, true, { backendPlace: 'remote', terminalTabs: 1 })
+
+  assert.match(remote?.detail ?? '', /Quitting does not cancel them/)
+  assert.doesNotMatch(remote?.detail ?? '', /model downloads|terminal tab/)
+  assert.match(owned?.detail ?? '', /is lost[\s\S]*Stops with Hermes: 1 terminal tab and anything running in it\./)
+})
 
 // -- shouldGuardWindowClose -------------------------------------------------
 

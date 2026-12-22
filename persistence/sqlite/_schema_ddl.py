@@ -1167,6 +1167,23 @@ def fts_layout_current(cursor: sqlite3.Cursor) -> bool:
     return row is not None and _stored_form(row[0]) == _expected_stored_sql(FTS_SQL, "VIEW", "messages_fts_src")
 
 
+def fts_projection_counts(cursor: sqlite3.Cursor) -> dict[str, tuple[int, int]]:
+    """Indexed and expected rows for each present index. Only for explicit maintenance and recovery.
+
+    COUNT(*) on an external-content table reads the source. Its docsize shadow holds one row per
+    indexed document. Read each pair in one statement so a concurrent append cannot split the counts.
+    """
+    present = _stored_vtables(cursor)
+    counts = {}
+    for table, source in (("messages_fts", "messages"), ("messages_fts_trigram", "messages_fts_trigram_src")):
+        if table in present:
+            indexed, expected = cursor.execute(
+                f"SELECT (SELECT COUNT(*) FROM {table}_docsize), (SELECT COUNT(*) FROM {source})"
+            ).fetchone()
+            counts[table] = (indexed, expected)
+    return counts
+
+
 def base_source_view_is_stale(cursor: sqlite3.Cursor) -> bool:
     """``messages_fts_src`` exists but differs from what this code creates (``CREATE VIEW IF NOT EXISTS`` never
     replaces it)."""

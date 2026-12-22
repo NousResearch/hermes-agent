@@ -18,7 +18,7 @@ from typing import Any, Callable, Generator, Iterator, Optional
 from persistence.core.admin import SessionRecoveryError, SessionRecoverySafetyError, SessionRecoverySourceError
 
 from .._holder import StoreHolder
-from .._schema_ddl import FTS_STORAGE_VERSION, SCHEMA_VERSION
+from .._schema_ddl import FTS_STORAGE_VERSION, SCHEMA_VERSION, fts_projection_counts
 from ..conversation._store.rules import EPOCH_MAX, EPOCH_MIN
 from ..gateway._delivery_ledger import _ensure_obligations_table
 from ..gateway._routes import apply_telegram_topic_migration
@@ -788,6 +788,10 @@ def _cleanup_partial_orphans(destination: sqlite3.Connection) -> dict[str, Any]:
                     f'NOT EXISTS (SELECT 1 FROM sessions WHERE sessions.id = "{table}".session_id)',
                     f'DELETE FROM "{table}"',
                 )
+        if result["sessions_reconstructed"] and _table_columns(destination, "messages_fts_trigram"):
+            # Messages copied before their owners existed missed the session join in the
+            # trigram insert trigger. The base index does not depend on session membership.
+            destination.execute("INSERT INTO messages_fts_trigram(messages_fts_trigram) VALUES('rebuild')")
     # Only destructive/relinking actions count: reconstruction counters describe RETAINED data.
     result["total_removed_or_relinked"] = sum(
         int(result[key]) for key in (*_RELINK_COUNTERS, *(f"{table}_removed" for table in _DEPENDENT_TABLES))
@@ -824,6 +828,19 @@ def _verify_structure(conn: sqlite3.Connection, verification: dict[str, Any]) ->
         errors.append("derived FTS transition markers remain in the recovered database")
 
 
+def _fts_projection_parity(conn: sqlite3.Connection) -> dict[str, Any]:
+    """An internally consistent FTS index can still be missing historical rows."""
+    try:
+        counts = fts_projection_counts(conn.cursor())
+    except sqlite3.DatabaseError as exc:
+        return {"counts": {}, "errors": [f"FTS projection probe failed: {exc}"]}
+    return {
+        "counts": {table: {"indexed": indexed, "source": source} for table, (indexed, source) in counts.items()},
+        "errors": [f"{table} indexes {indexed} rows, expected {source}"
+                   for table, (indexed, source) in counts.items() if indexed != source],
+    }
+
+
 def _verify_fts_indexes(conn: sqlite3.Connection, verification: dict[str, Any]) -> None:
     fts_checks: dict[str, str] = {}
     for table in ("messages_fts", "messages_fts_trigram"):
@@ -837,6 +854,9 @@ def _verify_fts_indexes(conn: sqlite3.Connection, verification: dict[str, Any]) 
             fts_checks[table] = str(exc)
             verification["errors"].append(f"{table} integrity check failed: {exc}")
     verification["fts_checks"] = fts_checks
+    projection = _fts_projection_parity(conn)
+    verification["fts_projection"] = projection
+    verification["errors"].extend(projection["errors"])
 
 
 def _verify_row_counts(
@@ -991,6 +1011,11 @@ def _finalize_derived_metadata(destination: sqlite3.Connection) -> dict[str, Any
         "timestamps_repaired": timestamps_repaired}
     if fts_tables != {"messages_fts", "messages_fts_trigram"}:
         result["error"] = "fresh destination is missing required FTS tables"
+        return result
+    projection = _fts_projection_parity(destination)
+    result["fts_projection"] = projection
+    if projection["errors"]:
+        result["error"] = "; ".join(projection["errors"])
         return result
     fts_keys = tuple(key for key in _GENERATED_META_KEYS if key.startswith("fts_"))
     placeholders = ", ".join("?" for _ in fts_keys)

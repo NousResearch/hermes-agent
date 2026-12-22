@@ -1777,3 +1777,43 @@ def test_unlistable_marker_folder_of_another_admitted_home_is_unknown(tmp_path):
         finally:
             folder.chmod(0o700)
         assert _answers(scope, homes[1]) == (None, None, None, None)
+
+
+# RR-02: the gateway's legacy loader is `json.load(f) or {}` under `except Exception` on every target
+# (v2026.8.3:gateway/config.py:1262-1274; v1.0.2:gateway/config_loader.py:27-39), and config.yaml
+# overlays it. A readable document it cannot parse is an empty legacy layer, not an unknown one.
+@pytest.mark.parametrize('target', ['0.20.1', '0.21.5', '1.0.2'])
+@pytest.mark.parametrize(('legacy', 'served'), [
+    (b'{', True), (b'null', True), (b'[]', True), (b'0', True), (b'\xff{', True),
+    (codecs.BOM_UTF8 + b'{"multiplex_profiles": false}', True),
+    (b'{"multiplex_profiles": false}', True),
+    (b'[1]', False),  # a truthy non-object document: the loader passes it on; not reproduced
+    (None, False),  # a directory under the name: not readable as the file
+])
+def test_legacy_gateway_json_parse_fallback(tmp_path, check, target, legacy, served):
+    _mirror(tmp_path, {'route': ROUTE})
+    _sql(tmp_path / 'profiles/worker', ROUTING + ROW)
+    _file(tmp_path, 'config.yaml', b'multiplex_profiles: true\n')
+    if legacy is None:
+        (tmp_path / 'gateway.json').mkdir()
+    else:
+        _file(tmp_path, 'gateway.json', legacy)
+    _expect_gateway(check, target, None, 0 if served else None)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='stored POSIX modes')  # chmod(0) leaves it readable there
+@pytest.mark.parametrize('target', ['0.20.1', '1.0.2'])
+def test_unreadable_legacy_gateway_json_stays_unknown(tmp_path, target):
+    _mirror(tmp_path, {'route': ROUTE})
+    _sql(tmp_path / 'profiles/worker', ROUTING + ROW)
+    _file(tmp_path, 'config.yaml', b'multiplex_profiles: true\n')
+    _file(tmp_path, 'gateway.json', b'{')
+    (tmp_path / 'gateway.json').chmod(0)
+    try:
+        with readonly_views(discover(tmp_path)) as homes:
+            if homes[0].info('gateway.json').mode is None:
+                pytest.skip('requires POSIX modes')
+            assert gateway_launch_home(homes[-1], target, homes=homes) is None
+            assert gateway_launch_home(homes[0], target, homes=homes) is homes[0]
+    finally:
+        (tmp_path / 'gateway.json').chmod(0o600)

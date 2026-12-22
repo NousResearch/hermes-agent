@@ -1,0 +1,190 @@
+"""Prepare authority in startup placements; import only into the root shared store.
+
+Router claims are class (c) starting in 0.23.0: the fixed declaration is
+independent of which call will acquire it. The target `_claim` and final
+`claim_router_call`/`release_router_call` consume that declaration; no row
+operation is replayed (class (b)).
+
+| Target | Declaration and consumer |
+| --- | --- |
+| 0.23.0 | v0.23.0:tui_gateway/hosted_room_router_call.py:85-87,105-125 |
+| 0.23.4 | v0.23.4:persistence/sqlite/gateway/hosted_rooms.py:68-70,764-786 |
+| 1.0.2 | v1.0.2:persistence/sqlite/gateway/hosted_rooms.py:69-71,862-884 |
+"""
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+
+import yaml
+from ruamel.yaml.error import YAMLError
+
+from hermes_upgrade import git_tag
+from hermes_upgrade.engine.api import HomeView, StepContext
+from hermes_upgrade.lib.writers import since
+from hermes_upgrade.passes.api import Binding, Group, MachineMembers, Member, Settings
+from hermes_upgrade.passes.machine import Machine
+from hermes_upgrade.passes.plan import PLANS
+from hermes_upgrade.passes.room_launch import root_launch
+from hermes_upgrade.passes.room_open_memory import (
+    SHARED_DB,
+    STATE_DB,
+    Memory,
+    apply_journal,
+    journal_action,
+    needs_import,
+    read_config,
+)
+from hermes_upgrade.routines import (
+    rooms_import_pre_isolation,
+    rooms_reconcile_authority,
+    rooms_router_claims_schema,
+)
+
+VARIANTS = (
+    *rooms_reconcile_authority.VARIANTS,
+    *rooms_import_pre_isolation.VARIANTS,
+    *rooms_router_claims_schema.VARIANTS,
+)
+
+
+def _members(ctx: StepContext, machine: Machine) -> Iterator[Member]:
+    # v2026.8.31:gateway/hosted_rooms.py:269-275; v2026.9.11:gateway/hosted_rooms.py:398-413.
+    root = ctx.root
+    scope = root_launch(ctx, machine)
+    served = scope is not None
+    if not since(ctx.target, "0.21.2"):
+        if root.store_exists(STATE_DB) and served:
+            yield Member(root, STATE_DB, evidence_key=f"{STATE_DB}:hosted_rooms")
+        return
+    shared_open = root.info(SHARED_DB, follow_symlinks=False) is not None or (
+        served and (_standalone_configured(root, ctx.target) or not since(ctx.target, "0.22.1"))
+    )
+    if shared_open:
+        yield Member(root, SHARED_DB, evidence_key=f"{SHARED_DB}:hosted_rooms")
+    # v0.22.1:gateway/session_hosted_service.py:15-19,245-263;
+    # v1.0.2:gateway/session_hosted_service.py:53-58 and tui_gateway/hosted_room_service.py:184-195.
+    if scope is not None and since(ctx.target, "0.22.1"):
+        seen = {root.location(SHARED_DB)} if shared_open else set()
+        for home in ctx.homes:
+            if home.id in ctx.held or scope.gateway_launch_home(home) is not root:
+                continue
+            if not home.store_exists(STATE_DB):  # state-open owns holder creation.
+                continue
+            location = home.location(STATE_DB)
+            if location not in seen:
+                seen.add(location)
+                yield Member(home, STATE_DB, evidence_key=f"{STATE_DB}:hosted_rooms")
+
+
+def _standalone_configured(home: HomeView, target: str) -> bool:
+    # The driver's native gateway does not also start the dashboard. Explicit
+    # legacy mode selects the separate local dashboard branch when configured.
+    # v1.0.2:hermes_cli/web_server_session_relay.py:42-91, web_server_app.py:87-106.
+    try:
+        dashboard = read_config(home, target).get("dashboard")
+    except (OSError, ValueError, YAMLError, yaml.YAMLError):
+        return False
+    mode = dashboard.get("sessions") if isinstance(dashboard, dict) else None
+    return mode is not None and str(mode).strip().lower() != "gateway"
+
+
+def _writes(ctx: StepContext, member: Member) -> Iterator[Member]:
+    for suffix in ("-wal", "-shm", "-journal"):
+        path = member.key + suffix
+        if member.home.info(path, follow_symlinks=False):
+            yield Member(member.home, path)
+
+
+@contextmanager
+def _open_work(
+    ctx: StepContext, member: Member, write: bool, machine: Machine
+) -> Iterator[tuple[sqlite3.Connection, Memory]]:
+    home, key = member.home, member.key
+    created = home.info(key, follow_symlinks=False) is None
+    conn = None
+    memory = None
+    action = "inherit"
+    try:
+        # Shared startup runs in root scope first; canonical home opens use their own config.
+        write_open = key == STATE_DB or (
+            root_launch(ctx, machine) is not None and (
+                _standalone_configured(ctx.root, ctx.target)
+                or not since(ctx.target, "0.22.1") or since(ctx.target, "0.22.6")
+            )
+        )
+        policy = rooms_reconcile_authority.connection.for_target(ctx.target)
+        if (key == SHARED_DB or not policy.profile_holder) and (
+            created or home.read_prefix(key, 20)[18:20] != b"\x02\x02"
+        ):
+            action = journal_action(
+                home, key, ctx.root if key == SHARED_DB else home, ctx.target, machine,
+                cross_vm=policy.cross_vm, network=policy.network,
+            )
+        if not created:
+            conn = home.store_reader(key)
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+            memory = Memory(
+                needs_import(conn, key, ctx.target), journal_pending=write_open and action == "wal"
+            )
+    except (OSError, sqlite3.Error):
+        with closing(sqlite3.connect(":memory:")) as empty:
+            yield empty, Memory(unreadable=True, existing=False)
+        return
+    if write:
+        # Staging failures belong to the tool, not the tagged SQLite opener.
+        conn = home.store(key)
+    try:
+        if write and conn is not None:
+            apply_journal(conn, machine, action)
+            memory = Memory(needs_import(conn, key, ctx.target))
+    except sqlite3.Error:
+        if write and created and home.info(key, follow_symlinks=False) is not None:
+            home.remove(key)
+        with closing(sqlite3.connect(":memory:")) as empty:
+            yield empty, Memory(unreadable=True, existing=False)
+        return
+    if write and created:
+        # v2026.9.21:hermes_cli/sqlite_util.py:42-63 and v1.0.2:_hosted_store.py:72-76
+        # create via sqlite3.connect, without chmod. Canonical holder creation is state-open.
+        home.chmod(key, machine.created_mode())
+    if conn is not None and memory is not None:
+        yield conn, memory
+    else:
+        with closing(sqlite3.connect(":memory:")) as empty:
+            yield empty, Memory(needs_import(empty, key, ctx.target), existing=False)
+
+
+def _boundary(target: str) -> str:
+    if target == "0.21.0":
+        return "v2026.8.31:gateway/hosted_rooms.py:1136-1144"
+    if since(target, "0.23.3"):
+        return f"{git_tag(target)}:persistence/sqlite/gateway/_hosted_store.py:60-76,134-141"
+    if not since(target, "0.21.3"):
+        return f"{git_tag(target)}:gateway/hosted_rooms_common.py:130-138"
+    return f"{git_tag(target)}:gateway/hosted_rooms_common.py:114-127"
+
+
+def _groups(target: str) -> tuple[Group, ...]:
+    slots = PLANS[target]["room-open"]
+    source = _boundary(target)
+    if slots[-1].name != "rooms-router-claims-schema":
+        return (Group(slots[0].name, slots[-1].name, "atomic", source),)
+    claims = slots[-1].name
+    claim_source = (
+        f"{git_tag(target)}:persistence/sqlite/gateway/_hosted_store.py:134-160"
+        if since(target, "0.23.3") else f"{git_tag(target)}:tui_gateway/hosted_room_router_call.py:105-110"
+    )
+    return (
+        Group(slots[0].name, slots[-2].name, "atomic", source),
+        Group(claims, claims, "atomic" if since(target, "0.23.3") else "autocommit", claim_source),
+    )
+
+
+BINDING = Binding(
+    _open_work,
+    members=MachineMembers(_members),
+    writes=_writes,
+    groups={t: _groups(t) for t, plan in PLANS.items() if "room-open" in plan},
+    settings={t: Settings(True, _boundary(t)) for t, plan in PLANS.items() if "room-open" in plan},
+)

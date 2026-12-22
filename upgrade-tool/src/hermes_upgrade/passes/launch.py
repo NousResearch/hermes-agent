@@ -292,6 +292,24 @@ def _json(home: HomeView, rel: str, target: str, *, evidence: bool = False):
     return value if isinstance(value, dict) else _UNKNOWN
 
 
+def _legacy_gateway(home: HomeView, target: str):
+    """Legacy `gateway.json` as the gateway's loader reads it on every target: absent gives {};
+    content it reads but cannot decode or parse, or a falsy document, gives {} (`json.load(f) or {}`
+    under `except Exception`: `v2026.8.3:gateway/config.py:1262-1274`,
+    `v1.0.2:gateway/config_loader.py:27-39`). An entry this tool cannot read stays unknown, and so
+    does a truthy non-object document (the loader passes it on as its base layer)."""
+    raw = _bytes(home, 'gateway.json')
+    if raw is _ABSENT:
+        return {}
+    if not isinstance(raw, bytes):
+        return _UNKNOWN
+    try:
+        value = json.loads(raw.decode('utf-8-sig' if _since(target, '0.21.6') else 'utf-8')) or {}
+    except (ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else _UNKNOWN
+
+
 # Columns every carried tagged declaration of the ledger has (the intersection over 0.20.0-1.0.2;
 # CREATE TABLE at): executions v2026.8.3:cron/executions.py:40, v2026.9.7 same:43, v0.22.6 same:66,
 # v1.0.2 same:73; cron_incidents v2026.8.27:cron/incidents.py:89, v2026.9.21 same:74, v1.0.2 same:79;
@@ -493,7 +511,7 @@ def _typed_mux_value(raw: dict, legacy: dict):
 
 def _config_layers(home: HomeView, target: str, machine: Machine | None):
     raw = _raw_config(home, target)
-    legacy = _json(home, 'gateway.json', target)
+    legacy = _legacy_gateway(home, target)
     if raw is _UNKNOWN or legacy is _UNKNOWN:
         return _UNKNOWN
     env = _authored_env(home, target, machine)

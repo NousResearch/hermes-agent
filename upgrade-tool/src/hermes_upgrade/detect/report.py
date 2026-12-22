@@ -2,11 +2,12 @@
 
 from contextlib import closing
 from dataclasses import dataclass
+from itertools import chain
 
 from hermes_upgrade import RELEASES
 from hermes_upgrade.detect.files import PROMPT
 from hermes_upgrade.detect.markers import Scan
-from hermes_upgrade.detect.shapes import BASE, CACHE
+from hermes_upgrade.detect.shapes import BASE, CACHE, SHARED, STATE
 from hermes_upgrade.engine.home import Installation
 from hermes_upgrade.engine.versions import chain_between, index_of
 
@@ -48,13 +49,15 @@ class Detection:
     allowed: bool
     ambiguous_stamps: tuple[Key, ...] = ()
     information: tuple[str, ...] = ()
+    # Additional binding evidence, not independent installation-start witnesses.
+    components: tuple[Datum, ...] = ()
 
     def status(self, home: str, datum: str) -> str:
         """A missing managed path is not a damaged or unversioned one."""
-        return next((d.status for d in self.data if d.key == (home, datum)), "absent")
+        return next((d.status for d in chain(self.data, self.components) if d.key == (home, datum)), "absent")
 
     def level(self, home: str, datum: str) -> str | None:
-        return next((d.level for d in self.data if d.key == (home, datum)), None)
+        return next((d.level for d in chain(self.data, self.components) if d.key == (home, datum)), None)
 
     def later_than(self, home: str, datum: str, target: str) -> bool:
         level = self.level(home, datum)
@@ -131,11 +134,20 @@ def detect(
     if requested:
         chain_between(requested, target)
     rows = []
+    components = []
+    work_keys = {f"{path}:hosted_room_work_records_source" for path in (STATE, SHARED)}
     sources = []
     conflicts = []
     for home in installation.homes:
         with closing(Scan(home, installation.root / ".upgrade")) as view:
-            local = _rows(view)
+            # Work already contributes to the physical store ladder. Keep its exact
+            # binding for pass gating without counting the same fact again in _source.
+            local = []
+            for row in _rows(view):
+                if row.path in work_keys:
+                    components.append(row)
+                else:
+                    local.append(row)
         rows.extend(local)
         if not any(d.level or d.next_change for d in local):
             continue
@@ -179,4 +191,5 @@ def detect(
         allowed,
         ambiguous,
         information,
+        tuple(components),
     )

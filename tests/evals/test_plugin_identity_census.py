@@ -132,6 +132,9 @@ def test_the_summary_lists_each_entry_under_what_is_different_about_it():
 
 # The whole run
 
+ENTRY_POINT = b"[project.entry-points.'hermes_agent.plugins']\nhello = 'hello_plugin'\n"
+
+
 def _entry(name, repo=None, sha="0" * 40, subdir=""):
     return f"name: {name}\nrepo: {repo or f'https://example.invalid/{name}'}\nsha: '{sha}'\nsubdir: '{subdir}'\n"
 
@@ -161,6 +164,17 @@ def test_a_malformed_file_is_an_error_of_its_own_entry(files, run_census, tmp_pa
     rows = {row["name"]: row for row in json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))}
     assert rows["bad"]["errors"]
     assert (package_name(rows["good"]), rows["good"]["errors"]) == ("good", [])
+
+
+@pytest.mark.parametrize(("manifest", "count"), [
+    ({}, 0), ({"dashboard/manifest.json": b'{"name": "tab"}'}, 0), ({"plugin.yaml": b"version: 1"}, 0),
+    ({"plugin.yaml": b"name: hello"}, 0), ({"plugin.yaml": b"name: other"}, 1),
+], ids=["no manifest", "only a dashboard manifest", "manifest without a name", "same name", "another name"])
+def test_an_entry_point_is_compared_only_with_a_manifest_name(manifest, count, run_census, tmp_path, capsys):
+    run_census({"hello": {**manifest, "pyproject.toml": ENTRY_POINT}})
+    assert f"## Entry-point names different from the manifest name: {count}\n" in capsys.readouterr().out
+    [row] = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    assert [point["name"] for point in row["entry_points"]] == ["hello"]
 
 
 @pytest.mark.platforms("posix")

@@ -403,7 +403,7 @@ def _name_sections(rows: list[dict[str, Any]], read: list[dict[str, Any]]) -> li
     lines += _section("Entry-point names different from the manifest name",
                       ["catalog name", "manifest name", "entry point", "group", "declared in"],
                       [[r["name"], name, p["name"], p["group"], p["declared_in"]] for r, name in names
-                       for p in r["entry_points"] if p["name"] != name])
+                       for p in r["entry_points"] if name is not None and p["name"] != name])
     return lines
 
 

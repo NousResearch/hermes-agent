@@ -152,7 +152,9 @@ voice note (audio extensions) or a document. Tags go through the same
 `MEDIA:` delivery check as every other platform: a credential store
 (`.env`, `auth.json`, token directories) or a path refused by strict mode is
 never uploaded, and a tag inside a code block stays text. If the delivery
-check skips a file, its tag stays in the message.
+check skips a file, its tag stays in the message. The same happens to every
+tag in a message whose check takes longer than 10 seconds, for example because
+of a slow remote sandbox.
 
 ## Using SimpleX with cron jobs
 

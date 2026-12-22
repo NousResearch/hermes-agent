@@ -56,6 +56,8 @@ _TEXT_BEARING_TYPES = ("text", "file", "image", "voice", "link", "video")
 _THUMB_URI_PREFIX = "data:image/jpg;base64,"
 _MEDIA_KIND_PRECEDENCE = (("audio/", MessageType.VOICE), ("image/", MessageType.PHOTO))  # first match wins
 _FILE_WAIT_SECONDS = 45.0  # stalled XFTP transfer: deliver the caption without the file after this
+# Later texts to the chat wait for this check: stay under the callers' own send limits (15s for a prompt, 60s for cron).
+_FILE_CHECK_SECONDS = 10.0
 _INCOMPLETE_FILE_STATUSES = frozenset({"rcvInvitation", "rcvAccepted", "rcvProgress"})
 _TERMINAL_FAILED_FILE_STATUSES = frozenset({"rcvCancelled", "rcvAborted"})
 
@@ -708,7 +710,10 @@ class SimplexAdapter(BasePlatformAdapter):
             if "MEDIA:" in content:
                 try:
                     # Off the loop: a file missing on the host is looked up in the remote sandbox.
-                    media_paths, content = await asyncio.to_thread(deliverable_media, self, chat_id, content)
+                    async with asyncio.timeout(_FILE_CHECK_SECONDS):
+                        media_paths, content = await asyncio.to_thread(deliverable_media, self, chat_id, content)
+                except TimeoutError:
+                    logger.warning("SimpleX: checking the files of a text timed out, sending it without them")
                 except (Exception, SystemExit) as exc:  # health: allow BLE001 -- the text still goes out (a config backend outage is a SystemExit)
                     logger.warning("SimpleX: cannot apply a profile's delivery policy, sending the text without its files: %s", exc)
             if content:

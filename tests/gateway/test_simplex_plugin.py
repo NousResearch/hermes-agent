@@ -449,6 +449,25 @@ async def test_a_later_text_does_not_overtake_one_whose_files_are_being_checked(
 
 
 @pytest.mark.asyncio
+async def test_a_slow_file_lookup_does_not_hold_up_the_chat(monkeypatch, caplog):
+    import threading
+    from gateway import media_fetch
+
+    found = threading.Event()
+    monkeypatch.setattr(media_fetch, "fetch_remote_media", lambda raw: found.wait(30) and None)
+    monkeypatch.setattr(_simplex, "_FILE_CHECK_SECONDS", 0.05)
+    adapter = _recording_adapter()
+    try:
+        results = await asyncio.wait_for(asyncio.gather(
+            adapter.send("4", "first MEDIA:/sandbox/a.pdf"), adapter.send("4", "second")), 5)
+    finally:
+        found.set()
+    assert all(result.success for result in results)
+    assert _sent(adapter) == ([], ["first MEDIA:/sandbox/a.pdf", "second"])
+    assert "timed out" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_a_remote_file_is_not_fetched_when_another_profile_can_be_behind_the_text(tmp_path, monkeypatch):
     """The fetched copy lands in an allowed directory, so a strict profile could no longer refuse it."""
     from gateway import media_fetch

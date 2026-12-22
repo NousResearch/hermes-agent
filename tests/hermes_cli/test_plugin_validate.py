@@ -7,6 +7,7 @@ recording stub context.
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -740,3 +741,29 @@ def test_oauth_in_a_plugin_keyed_custom_fails_admission(tmp_path):
     report = validate_plugin_dir(plugin)
 
     assert [ok for name, ok, _ in report.checks if name == "oauth"] == [False]
+
+
+def test_the_probe_hands_register_the_parsed_manifest(tmp_path: Path) -> None:
+    """Plugins read ``ctx.manifest`` for their version string or files; the probe gives what the loader gives."""
+    plugin = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST, author="Ada", optional_env=["PROBE_KEY"],
+                                                  released=date(2026, 1, 2)), init_py=(
+        "from pathlib import Path\n"
+        "def register(ctx):\n"
+        "    m = getattr(ctx, 'manifest', None)\n"
+        "    if m is not None:\n"
+        f"        assert (m.name, m.version) == {(BASE_MANIFEST['name'], BASE_MANIFEST['version'])!r}\n"
+        f"        assert (m.description, m.author) == {(BASE_MANIFEST['description'], 'Ada')!r}\n"
+        "        assert (m.key, m.source, m.kind) == (m.name, 'user', 'standalone')\n"
+        "        assert (m.requires_env, m.optional_env, m.data_namespace) == ([], ['PROBE_KEY'], '')\n"
+        "        assert (Path(m.path) / 'plugin.yaml').is_file()\n"))
+    report = validate_plugin_dir(plugin)
+    assert report.ok, report.failures
+
+
+@pytest.mark.parametrize("extra", [
+    {"config_schema": {"holidays": {"type": "dict", "default": {date(2026, 1, 1): "NewYear"}}}},
+    {"description": "d" * 132_000},  # past Linux's 128 KiB limit for one argument
+], ids=["date-keys", "long-description"])
+def test_the_probe_accepts_any_manifest_the_loader_parses(tmp_path: Path, extra) -> None:
+    report = validate_plugin_dir(_make_plugin(tmp_path, manifest=dict(BASE_MANIFEST, **extra)))
+    assert report.failures == []

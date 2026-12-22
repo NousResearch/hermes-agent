@@ -801,3 +801,66 @@ def test_a_linked_profile_whose_link_moves_while_its_manager_is_kept_gets_its_ho
         manager.unload()
         manager._plugin_host().shutdown()
         plugins_mod._reset_plugin_managers_for_tests()
+
+
+_RENAME_PROBE = """
+import json
+def register(ctx):
+    def probe(args, **kw):
+        if "set" in args:
+            ctx.state.set("n", args["set"])
+        return json.dumps({"n": ctx.state.get("n", -1), "greeting": ctx.get_config("greeting", "none")})
+    ctx.register_tool(name="renameprobe", toolset="renameprobe", handler=probe, schema={"name": "renameprobe",
+        "description": "d", "parameters": {"type": "object", "properties": {}}})
+"""
+
+
+@pytest.mark.platforms("posix")  # a directory symlink
+def test_a_running_hosts_plugin_keeps_its_state_and_settings_when_its_linked_profile_is_renamed(tmp_path, monkeypatch):
+    """The host process stays up across the rename: what its plugins ask Hermes for is still answered from their
+    own profile, under its new name, whatever home the caller is bound to; the old name is not created again."""
+    from hermes_cli.plugins_loader import PluginHomeMoved
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from tools.registry import registry
+
+    target = _home_with_plugins(tmp_path / "outside", monkeypatch, {"renameprobe": _RENAME_PROBE})
+    (target / "config.yaml").write_text(yaml.safe_dump({"plugins": {
+        "enabled": ["renameprobe"], "isolation": "host",
+        "entries": {"renameprobe": {"settings": {"greeting": "hello"}}}}}), encoding="utf-8")
+    profiles, unrelated = tmp_path / "root" / "profiles", tmp_path / "unrelated"
+    profiles.mkdir(parents=True)
+    unrelated.mkdir()
+    (profiles / "ops").symlink_to(target, target_is_directory=True)
+    monkeypatch.setenv("HERMES_HOME", str(profiles / "ops"))
+    plugins_mod._reset_plugin_managers_for_tests()
+    manager = plugins_mod.get_plugin_manager()
+    manager.discover_and_load()
+    host = manager._plugin_host()
+
+    def ask(**args):
+        return json.loads(registry.dispatch("renameprobe", args, scope=manager.scope_key))
+
+    try:
+        assert ask(set=7) == {"n": 7, "greeting": "hello"}
+        pid = host.pid
+        (profiles / "ops").rename(profiles / "ops2")
+        monkeypatch.setenv("HERMES_HOME", str(profiles / "ops2"))
+        assert ask() == {"n": 7, "greeting": "hello"}
+        token = set_hermes_home_override(unrelated)
+        try:
+            assert ask(set=8) == {"n": 8, "greeting": "hello"}
+        finally:
+            reset_hermes_home_override(token)
+        assert host.pid == pid and not (profiles / "ops").exists() and not list(unrelated.iterdir())
+
+        (profiles / "ops2").unlink()  # no name leads to the profile: refused, except for an unload's cleanup
+        read = {"plugin": "renameprobe", "load": host._loads["renameprobe"], "facade": "state", "method": "get",
+                "args": ["n"]}
+        with pytest.raises(PluginHomeMoved):
+            host._serve_facade(read)
+        host._retiring["renameprobe", read["load"]] = host._contexts["renameprobe"]
+        assert host._serve_facade(read) == 8 and not (profiles / "ops2").exists()
+    finally:
+        manager.unload()
+        host.shutdown()
+        plugins_mod._reset_plugin_managers_for_tests()

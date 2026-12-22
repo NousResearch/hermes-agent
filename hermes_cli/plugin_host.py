@@ -132,6 +132,17 @@ class PluginHost:
     def home(self) -> Path:
         return self._home
 
+    def _serving_home(self, retiring: bool = False) -> Path:
+        """The home a request from the host is served under: the manager's own, never the caller's binding, and
+        read per request, because a linked profile can be renamed while this process stays up (``_home`` is the
+        name it started under). An unload's cleanup still runs once no name leads there, as ``unload`` does."""
+        try:
+            return Path(self._manager.owner_home)
+        except PluginHomeMoved:
+            if not retiring:
+                raise
+            return Path(self._manager.home_path)
+
     @property
     def alive(self) -> bool:
         return (self._channel is not None and self._channel.closed_reason is None
@@ -341,7 +352,8 @@ class PluginHost:
         try:
             channel = self.ensure_started()
             # After the start: a restart can move the host to another home (a renamed link's old name).
-            params["profile_name"] = self._base_context.copy().run(lambda: ctx.profile_name)
+            with _plugin_home_scope(self._serving_home()):
+                params["profile_name"] = ctx.profile_name
             with self._load_lock:
                 if self._contexts.get(plugin_key) is not ctx:
                     return ""
@@ -738,7 +750,7 @@ class PluginHost:
         if method == "register_locale_dir" or (method == "register_locale" and not isinstance(
                 args[1] if len(args) > 1 else kwargs.get("source"), dict)):
             raise PluginHostUnsupported(f"ctx.{method}() takes a catalog, not a path, across the plugin host")
-        with _plugin_home_scope(self._home):
+        with _plugin_home_scope(self._serving_home(retiring)):
             result = getattr(ctx, method)(*args, **kwargs)
         return self._encode_for_host(result)
 
@@ -749,7 +761,6 @@ class PluginHost:
         Sent as the plugin whose code made the call (``plugin``, in its load ``load``); False, as before
         this was forwarded, unless that load is the plugin's current one and ``plugin_id`` is its own."""
         from hermes_cli.plugin_events import emit_plugin_session_event
-        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
         plugin = str(params.get("plugin") or "")
         ctx = self._contexts.get(plugin)
         if ctx is None or getattr(ctx, "plugin_id", None) != params.get("plugin_id") \
@@ -757,16 +768,13 @@ class PluginHost:
             logger.warning("Plugin host session event %r refused: sender %r (load %r) is not that loaded plugin",
                            params.get("plugin_id"), params.get("plugin"), params.get("load"))
             return False
-        token = set_hermes_home_override(self._home)
-        try:
+        with _plugin_home_scope(self._serving_home()):
             return emit_plugin_session_event(str(params.get("plugin_id")), params.get("session_id", ""),
                                              str(params.get("event")), params.get("payload"))
-        finally:
-            reset_hermes_home_override(token)
 
     def _serve_facade(self, params: dict[str, Any]) -> Any:
         from hermes_cli.plugin_isolation import HOST_REMOTE_FACADES
-        ctx, live, _ = self._plugin_ctx(params)
+        ctx, live, retiring = self._plugin_ctx(params)
         # A ctx kept from an earlier load must not read or write the current load's state. Refused, not
         # answered with None: the plugin would take a dropped write for a saved one.
         if params.get("load") is None or not live:
@@ -774,7 +782,7 @@ class PluginHost:
         facade, method = str(params.get("facade") or ""), str(params.get("method") or "")
         if facade not in HOST_REMOTE_FACADES or method.startswith("_"):
             raise PluginHostUnsupported(f"ctx.{facade}.{method} is not available in the plugin host")
-        with _plugin_home_scope(self._home):
+        with _plugin_home_scope(self._serving_home(retiring)):
             target = getattr(getattr(ctx, facade), method)
             if not callable(target):
                 return self._encode_for_host(target)

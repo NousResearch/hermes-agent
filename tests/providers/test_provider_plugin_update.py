@@ -8,6 +8,7 @@ nothing of the plugin needed a restart.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -208,3 +209,91 @@ def test_a_broken_update_keeps_the_previous_version_and_says_so(plugin):
     # The fixed release after it loads clean: nothing the broken one half-imported is reused.
     assert "new sessions use this version" in activation_hint(update_to(4))
     assert get_provider_profile("demo-provider").create_client().version == "v4"
+
+
+@pytest.mark.parametrize("isolation", ["in_process", "host"])
+def test_an_update_missing_its_code_keeps_the_previous_version_until_the_plugin_is_gone(plugin, isolation):
+    from hermes_cli.plugins_activation import plugin_activation_summary
+    from providers import get_provider_profile
+
+    config = plugin.parents[1] / "config.yaml"
+
+    def configure(**plugins) -> None:
+        config.write_text(json.dumps({"plugins": {"isolation": isolation, **plugins}}))
+
+    def summary() -> dict:
+        return plugin_activation_summary(_forced_sweep(), "demo-provider")
+
+    code = plugin / "__init__.py"
+
+    def install(version: int) -> None:
+        _write(plugin, version)
+        if isolation == "host":  # a profile with its own create_client cannot cross to the host
+            code.write_text("from providers import register_provider\nfrom providers.base import ProviderProfile\n"
+                            "register_provider(ProviderProfile(name='demo-provider', base_url='https://demo.example/v1'))\n")
+
+    configure()
+    install(1)
+    live = get_provider_profile("demo-provider")
+    assert live is not None and summary()["activated_now"] == {"provider": ["demo-provider"]}
+
+    code.rename(plugin / "__init__.py.bak")
+    broken = summary()
+    assert get_provider_profile("demo-provider") is live
+    assert broken["activated_now"] == {} and "__init__.py is missing" in broken["load_error"]
+
+    (plugin / "__init__.py.bak").rename(code)  # the same tree is back: served, and no longer reported broken
+    restored = summary()
+    assert get_provider_profile("demo-provider") is live
+    assert restored["activated_now"] == {"provider": ["demo-provider"]} and "load_error" not in restored
+
+    code.unlink()
+    configure(disabled=["demo-provider"])
+    _forced_sweep()
+    assert get_provider_profile("demo-provider") is None  # turned off while incomplete
+
+    configure()
+    install(2)
+    _forced_sweep()
+    assert get_provider_profile("demo-provider") is not None
+    code.unlink()
+    (plugin / "plugin.yaml").unlink()
+    _forced_sweep()
+    assert get_provider_profile("demo-provider") is None  # removed: leftover files are no plugin
+
+
+@pytest.mark.parametrize("parent", ["plugins", "plugins/model-providers"])
+def test_removing_the_rest_of_an_incomplete_update_clears_its_load_error(plugin, parent):
+    from providers import get_provider_profile, plugin_load_error
+
+    plugin = plugin.parents[1] / parent / plugin.name
+    _write(plugin, 1)
+    assert get_provider_profile("demo-provider") is not None
+    (plugin / "__init__.py").unlink()
+    _forced_sweep()
+    assert "__init__.py is missing" in plugin_load_error("demo-provider")
+
+    (plugin / "plugin.yaml").unlink()
+    _forced_sweep()
+    assert get_provider_profile("demo-provider") is None
+    assert not plugin_load_error("demo-provider")
+
+
+def test_a_provider_plugin_that_never_had_code_is_not_reported_active(plugin):
+    from hermes_cli.plugins_activation import plugin_activation_summary
+
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: demo-provider\nkind: model-provider\n")
+    summary = plugin_activation_summary(_forced_sweep(), "demo-provider")
+    assert summary["activated_now"] == {} and "__init__.py is missing" in summary["load_error"]
+
+
+def test_a_recalled_plugin_is_withdrawn_even_when_its_code_is_missing(plugin, monkeypatch):
+    import providers
+
+    _write(plugin, 1)
+    assert providers.get_provider_profile("demo-provider") is not None
+    (plugin / "__init__.py").unlink()
+    monkeypatch.setattr(providers, "_plugin_recalled", lambda _dir: True)
+    _forced_sweep()
+    assert providers.get_provider_profile("demo-provider") is None

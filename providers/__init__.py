@@ -711,7 +711,8 @@ def _dispose_package(layer: _HomeLayer, base_name: str) -> None:
         return
     withdraw(layer, base_name)
     forget_hosted_profiles(plugin_dir)
-    if not plugin_dir.exists():
+    # Leftover files without a manifest are no plugin, so nothing is incomplete any more; other errors still hold.
+    if not plugin_dir.exists() or layer.errors.get(plugin_dir.name) == _incomplete_error(plugin_dir):
         layer.errors.pop(plugin_dir.name, None)
 
 
@@ -720,6 +721,15 @@ def _discovery_active() -> bool:
     this thread is inside a home scan. Mirroring into auth or re-checking the home then would read it
     half-built (or re-enter the scan)."""
     return _discovering or getattr(_SCANNING_HOME, "depth", 0) > 0
+
+
+def _has_manifest(plugin_dir: Path) -> bool:
+    return any((plugin_dir / name).is_file() for name in ("plugin.yaml", "plugin.yml"))
+
+
+def _incomplete_error(plugin_dir: Path) -> str:
+    """The load error of an installed provider plugin whose code is missing."""
+    return f"incomplete plugin: {plugin_dir / '__init__.py'} is missing"
 
 
 def _plugin_disabled(plugin_dir: Path) -> bool:
@@ -765,7 +775,7 @@ def _user_module_name(label: str, home_key: str) -> str:
 
 
 def _import_plugin_dir(plugin_dir: Path, source: str, *, home_key: str = "", label: str = "") -> bool:
-    """Import a single plugin directory so it self-registers; False when its gates keep it out.
+    """Import a single plugin directory so it self-registers; False when it is gone or its gates keep it out.
 
     ``source`` is "bundled" or "user"; it is recorded per registered profile (``_SOURCES``).
     """
@@ -773,10 +783,15 @@ def _import_plugin_dir(plugin_dir: Path, source: str, *, home_key: str = "", lab
         if (layer := _REGISTRATION_TARGET.get()) is not None:
             layer.errors.pop(plugin_dir.name, None)  # disabling is not a failed import
         return False
-    if not (plugin_dir / "__init__.py").exists():
+    incomplete = not (plugin_dir / "__init__.py").exists()
+    if incomplete and (source == "bundled" or not _has_manifest(plugin_dir)):
         return False
     if source != "bundled" and _plugin_recalled(plugin_dir):
         return False
+    if incomplete:  # a half-written update, not a removal: like a failed import, the previous version keeps serving
+        if (layer := _REGISTRATION_TARGET.get()) is not None:
+            layer.errors[plugin_dir.name] = _incomplete_error(plugin_dir)
+        return True
     if source == "bundled":
         # A stable import path (``plugins.model_providers.<name>``) so relative imports work.
         _exec_plugin_module(plugin_dir, source, f"plugins.model_providers.{plugin_dir.name.replace('-', '_')}")

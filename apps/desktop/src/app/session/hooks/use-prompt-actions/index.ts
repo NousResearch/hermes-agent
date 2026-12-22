@@ -408,7 +408,7 @@ export function usePromptActions({
       role: ChatMessage['role'],
       text: string,
       storedSessionId?: string | null,
-      options: { appendAfterActiveReply?: boolean; voiceAside?: boolean } = {}
+      options: { appendAfterActiveReply?: boolean; steering?: boolean; voiceAside?: boolean } = {}
     ) => {
       // Strip ANSI: slash-command output from the backend worker carries SGR
       // color codes (e.g. "Unknown command" in red). The ESC byte is invisible
@@ -430,7 +430,10 @@ export function usePromptActions({
             role,
             parts: [textPart(body)],
             // Said aloud to a voice chat: the row the backend stores carries the same flag.
-            ...(options.voiceAside && { voiceAside: true as const })
+            ...(options.voiceAside && { voiceAside: true as const }),
+            // A mid-turn steer: the core persists these words as a `display_kind: steer`
+            // row, so this optimistic twin is acknowledged against that row by occurrence.
+            ...(options.steering && { steering: true as const })
           }
 
           // Mid-turn correction: arrival order. The bubble lands after the
@@ -1007,6 +1010,7 @@ export function usePromptActions({
         // Reserve the correction's arrival position, but do not seal the live
         // stream until acceptance: a refusal must leave in-flight deltas intact.
         const messageId = appendSessionTextMessage(id, 'user', text, target.storedSessionId, {
+          steering: mode === 'steer',
           voiceAside: Boolean(voiceAside)
         })
 

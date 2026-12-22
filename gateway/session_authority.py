@@ -22,6 +22,7 @@ from gateway.session_contract import (
     CANONICAL_GATEWAY_PROTOCOL, SUBSCRIPTION_REQUIRED, AdmissionReceipt, PendingAdmission, SessionActor, SessionHandle,
     SessionRef, Submission, SubscriptionSnapshot)
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
+from gateway.session_backfills.legacy_rows import backfill_compression_created_sources, backfill_legacy_session_owners
 from gateway.session_events import READ_THEN_LOCK_READS, Overtaken, SessionEvents
 from gateway import session_input_cancel, session_queue_hold
 from gateway.session_live_listing import masked_pending, shown_before_read
@@ -1904,47 +1905,6 @@ class SessionAuthority:
         if released is not None and not (self.runner._draining or self.retiring):
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(released.wait(), _MARKER_RELEASE_WAIT_S)
-
-
-def backfill_legacy_session_owners(store):
-    """Stamp this store's own profile onto pre-ownership NULL rows (#94724).
-
-    The owner is the only writer while it holds the profile, so the offline REST backfill is
-    refused for as long as it runs; doing it here is what migrates an upgraded install. Idempotent
-    and never overwrites an owner, so every start runs it. A store outside the profile tree has
-    no derivable owner and keeps NULL. *store* is the profile's storage interface handle.
-    """
-    import logging
-    from persistence_assembly import store_location
-    stamp = store.sessions.store_owner()
-    if not stamp:
-        return 0
-    try:
-        stamped = store.sessions.backfill_session_owners(stamp=stamp)
-    except Exception:
-        logging.getLogger(__name__).warning('Legacy session owner backfill failed for %s', store_location(store.scope),
-                                            exc_info=True)
-        return 0
-    if stamped:
-        logging.getLogger(__name__).info('Stamped %d legacy session row(s) with owner profile %r', stamped, stamp)
-    return stamped
-
-
-def backfill_compression_created_sources(store):
-    """List conversations compressed before write-time stamping under their surface again: a chain
-    root without a created_source takes its nearest stamped continuation's. Idempotent and never
-    overwrites a known value, so every start runs it, like the owner backfill above."""
-    import logging
-    from persistence_assembly import store_location
-    try:
-        stamped = store.lineage.stamp_legacy_compression_chains()
-    except Exception:
-        logging.getLogger(__name__).warning('Compression created_source repair failed for %s',
-                                            store_location(store.scope), exc_info=True)
-        return 0
-    if stamped:
-        logging.getLogger(__name__).info('Stamped created_source on %d compressed session row(s)', stamped)
-    return stamped
 
 
 async def initialize_session_authority(runner, *, profile_id, instance_id, persistence=None, register=True):

@@ -1830,7 +1830,7 @@ def _provider_models_cache_path() -> Path:
 
 
 def _credential_fingerprint(provider: str) -> str:
-    """Short hash of the credentials ``provider_model_ids(provider)`` would see right now.
+    """Short hash of the credentials and plugin settings ``provider_model_ids(provider)`` would see right now.
 
     API-key providers include their configured values and credential-file mtimes. Codex uses the
     stable principal selected by its read-only resolver: routine token and pool-state writes must
@@ -1851,9 +1851,9 @@ def _credential_fingerprint(provider: str) -> str:
     except Exception:
         pass
 
-    from hermes_cli.models_process_fingerprint import process_catalog_identity
+    from hermes_cli.models_process_fingerprint import plugin_settings_identity, process_catalog_identity
     process_profile, process_parts = process_catalog_identity(provider)
-    parts += process_parts
+    parts += process_parts + plugin_settings_identity(provider)
 
     # config.yaml's model.base_url changes the endpoint discovery probes (data-residency hosts)
     # without touching any env var, so it must change the fingerprint too.

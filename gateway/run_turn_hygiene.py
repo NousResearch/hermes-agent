@@ -17,7 +17,7 @@ from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.config import Platform
-from gateway.run_compression_hold import compression_active_for_decision
+from gateway.run_compression_hold import compression_active_for_decision, note_turn_hold_spent
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent
@@ -367,6 +367,9 @@ class GatewayTurnHygieneMixin:
         _hyg_keep_admission = bool(getattr(fence, "commit_watermark_fenced", False)) and not fence.is_cancelled
         if _hyg_keep_admission:
             self._hmwa_hygiene_defer_cleanup(attempt, "session hygiene turn-hold")
+            # This attempt already held this turn for the full budget: the next fresh turn must not
+            # wait another behind the same lock holder.
+            note_turn_hold_spent(self, session_key, getattr(attempt.agent, "_active_compression_lock_holder", None))
             # NO retry-after here (it would also block the agent-side preflight compressor); spacing
             # comes from the durable compression lock. The done-callback records the flat retry-after
             # ONLY if the worker ends without committing anything.

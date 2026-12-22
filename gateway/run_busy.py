@@ -20,7 +20,7 @@ from agent.i18n import t
 from agent.session_activity import format_iteration_progress
 from approval.slash_confirm import approval_input_words  # catalog plugins import it from here (scripts/ci/catalog_core_imports)
 from gateway.config import Platform
-from gateway.run_compression_hold import compression_active_for_decision
+from gateway.run_compression_hold import compression_active_for_decision, observe_lock_holder
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
@@ -719,7 +719,10 @@ class GatewayBusySessionMixin:
             # Production returns Optional[str]. Reject non-strings so a MagicMock auto-attr (or any
             # unexpected truthy) cannot look like a held lock and skip hygiene.
             # See #96953.
-            return isinstance(holder, str) and bool(holder)
+            if not (isinstance(holder, str) and holder):
+                return False
+            observe_lock_holder(holder)  # lets a waiting hold key its budget on this exact attempt
+            return True
         except ExecutorShutdownError:
             raise
         except (AttributeError, TypeError):

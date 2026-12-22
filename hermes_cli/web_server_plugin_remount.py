@@ -315,7 +315,7 @@ def _sweep_one(app: Any, plugin: dict, enabled_set: set, disabled_set: set, resu
     name, dashboard_dir = plugin["name"], plugin["_dir"]
     before = plugin_modules(dashboard_dir)
     kept_in_host = _load_hosted_update(plugin)
-    recorded = slot(name)
+    recorded = slot(name) or _Slot(Path(), "")
     changed = Path(str(dashboard_dir)) != recorded.dashboard_dir or source_digest(dashboard_dir) != recorded.revision
     if kept_in_host is None or (changed and not _remount_one(app, plugin, enabled_set, disabled_set)):
         result["failed"].append(name)  # the recorded slot stays, so the next sweep tries again
@@ -357,7 +357,7 @@ def _sweep_launch_profile(result: dict) -> None:
             if action == CLEAR:
                 _unmount_one(app, name)
                 result["removed"].append(name)
-            elif action == KEEP:
+            elif action == KEEP or plugin is None:
                 _keep(name, recorded, result)
             # Refused now (disabled since its mount): the runtime gate already answers for it.
             elif not _unchanged(recorded, plugin) and not dashboard._plugin_api_mount_skip_reason(
@@ -384,7 +384,7 @@ def _sweep_profile(home: Path, result: dict) -> None:
         if action == CLEAR:
             forget_slot(name, home)
             result["removed"].append(name)
-        elif action == KEEP:
+        elif action == KEEP or plugin is None:
             _keep(name, recorded, result)
         elif runs_in_process(plugin):
             forget_slot(name, home)  # this process's router serves that copy now

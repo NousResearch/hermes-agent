@@ -272,8 +272,10 @@ def _forward_target(home: Path, name: str) -> Optional[tuple]:
         forget_slot(name, home)
         return () if action == CLEAR else None
     serving = recorded.revision if recorded is not None else ""
-    if action == KEEP:  # the host keeps serving what it has, from wherever that came
+    if action == KEEP and recorded is not None:  # the host keeps serving what it has, from wherever that came
         return str(recorded.dashboard_dir), str((plugin or {}).get("_api_file") or ""), serving, serving
+    if plugin is None:
+        return ()
     return str(plugin["_dir"]), str(plugin.get("_api_file") or ""), source_digest(plugin["_dir"]), serving
 
 
@@ -285,7 +287,7 @@ async def forward_secondary_plugin_request(request, name: str) -> Optional[Respo
     new one does not import; the revision it answered with is recorded as serving."""
     home = secondary_profile_home()
     target = None if home is None else _forward_target(home, name)
-    if target is None:
+    if target is None or home is None:
         return None
     if not target:
         return JSONResponse({"detail": "Not Found"}, status_code=404)

@@ -1353,9 +1353,9 @@ def _hosted_plugin_for_request(name: str) -> Optional[tuple]:
             plugin = named(_get_dashboard_plugins(force_rescan=True))
     recorded = slot(name)
     action = slot_action(recorded, plugin)
-    if action == KEEP:
+    if action == KEEP and recorded is not None:
         dashboard_dir, api_file = recorded.dashboard_dir, (plugin or {}).get("_api_file") or ""
-    elif action == CLEAR or plugin.get("source") != "user":
+    elif action == CLEAR or plugin is None or plugin.get("source") != "user":
         return None
     else:
         dashboard_dir, api_file = plugin["_dir"], plugin.get("_api_file") or ""

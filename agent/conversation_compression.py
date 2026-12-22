@@ -40,7 +40,6 @@ from agent.turn_identity_projection import compress_keeping_turn, publish_select
 from agent.conversation_compression_deadline import (
     CompressionClock, _prior_timeout_failures, request_exceeds_model_window, resolve_context_compression_timeouts,
 )
-from agent.conversation_compression_request_state import RequestState
 from agent.conversation_compression_scaffolding import (
     _SYNTHETIC_USER_FLAGS, _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
     _todo_snapshot_is_only_content, close_todo_snapshot, is_user_role_scaffolding,
@@ -54,6 +53,7 @@ from agent.manual_compression_feedback import CompressionOutcome, compression_ab
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
+from agent.system_prompt import RequestState
 from agent.session_activity import ActivityProvenance, compaction_persists_session_activity, normalize_activity_provenance
 from agent.usage_anchor import set_usage_anchor
 from process_identity import holder_namespace_token
@@ -181,11 +181,11 @@ def compaction_status_kind(kind: str, text: object) -> str:
     return "compacting" if kind == "lifecycle" and is_compaction_progress_status(text) else str(kind)
 
 
-def _refresh_agent_tool_definitions(agent) -> bool:
+def _refresh_agent_tool_definitions(agent, undo: Optional[dict] = None) -> bool:
     """Rebuild agent.tools at the compaction commit boundary (the only moment config reaches a forever-session's
     frozen tool schemas; the prompt cache is already invalid). Returns True when tools were added."""
     from agent.tool_snapshot import refresh_agent_mcp_tools
-    added = refresh_agent_mcp_tools(agent, content_aware=True)
+    added = refresh_agent_mcp_tools(agent, content_aware=True, undo=undo)
     if added:
         logger.info("Compaction tool refresh added tools: %s", sorted(added))
     return bool(added)
@@ -2931,8 +2931,9 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
             compressed.append({"role": "user", "content": todo_snapshot, "_todo_snapshot_synthetic": True})
 
 
-def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str) -> str:
-    """Refresh tool schemas and rebuild the system prompt at the commit boundary."""
+def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str, tool_undo: Optional[dict] = None) -> str:
+    """Refresh tool schemas (``tool_undo``: see ``refresh_agent_mcp_tools``) and rebuild the system prompt at the
+    commit boundary."""
     if getattr(agent, "_retain_seeded_system_prompt", False) is True:
         # Gateway hygiene / gateway /compress run a detached agent with a reduced toolset and no live
         # surface: its builder output drops the skills index, external provider blocks and tool guidance,
@@ -2954,7 +2955,7 @@ def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str) -> str:
     # the refresh is free; when nothing changed the snapshot is byte-equal and we keep the existing list
     # object (identity matters to provider-side tool-block caching on some backends).
     try:
-        _refresh_agent_tool_definitions(agent)
+        _refresh_agent_tool_definitions(agent, tool_undo)
     except Exception:
         logger.warning(
             "compaction tool-definition refresh failed; keeping the session's existing tool snapshot", exc_info=True
@@ -4050,8 +4051,7 @@ def compress_context(
             _restore_messages_snapshot(messages, messages_before_compression)
             return messages, _existing_system_prompt(agent, system_message)
         request_state = RequestState(agent)
-        new_system_prompt = _rebuild_system_prompt_at_boundary(agent, system_message)
-        request_state.rebuilt()
+        new_system_prompt = _rebuild_system_prompt_at_boundary(agent, system_message, request_state.tool_refresh)
         commit = _commit_compaction(
             agent, messages, compressed, in_place=in_place, lease=lease, new_system_prompt=new_system_prompt,
             tail_tagged_ids=tail_tagged_ids, compressed_user_turn_outcome=compressed_user_turn_outcome,

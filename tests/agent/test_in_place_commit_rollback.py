@@ -22,6 +22,7 @@ user message repeated 893 times).
 import contextlib
 import os
 import tempfile
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
@@ -277,3 +278,111 @@ def test_prompt_and_tools_follow_the_commit(monkeypatch, tmp_path, in_place, fau
         with _session_db(str(tmp_path / "state")) as resumed:
             assert resumed.sessions.get(agent.session_id).system_prompt == returned
             assert [m["content"] for m in conversation(resumed, agent.session_id)] == [*stored, "next question"]
+
+
+def _in_thread(work):
+    """Run ``work`` on another thread, as a gateway ``/reload mcp`` does, and wait for it; a hang fails."""
+    failed = []
+
+    def _run():
+        try:
+            work()
+        except BaseException as exc:  # health: allow BLE001 -- re-raised on the test's thread below
+            failed.append(exc)
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+    thread.join(20)
+    assert not thread.is_alive(), "the reload is blocked"
+    if failed:
+        raise failed[0]
+
+
+@pytest.fixture
+def register_tool():
+    from tools.registry import registry
+    names = []
+
+    def _register(name):
+        names.append(name)
+        registry.register(name=name, toolset="memory", handler=lambda *_a, **_k: "{}", schema={
+            "name": name, "description": name, "parameters": {"type": "object", "properties": {}}})
+
+    yield _register
+    for name in names:
+        registry.deregister(name)
+
+
+@pytest.mark.parametrize("reload", ["none", "tools", "same tools", "selection", "backend", "before refresh", "during pin"])
+def test_aborted_compaction_keeps_a_concurrent_tool_reload(monkeypatch, tmp_path, register_tool, reload):
+    """An aborted compaction undoes its own tool refresh only: whatever another thread's reload settled on
+    meanwhile stays, in memory and in the saved pin, as does what a reload published before the refresh."""
+    from agent import delegation_backends
+    from agent.conversation_compression import compress_context
+    from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names, refresh_agent_mcp_tools
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text('tools: {tool_search: {enabled: "off"}}\n', encoding="utf-8")
+    with _session_db(str(tmp_path / "state")) as db:
+        sid = "20261222_reload_race"
+        _seed(db, sid, n=0)
+        backend = ["default"]
+        monkeypatch.setattr(delegation_backends, "saved_backend", lambda: backend[0])
+        agent = _make_agent(db, sid)
+        refresh_agent_mcp_tools(agent, enabled_override=["memory"])
+        persist_agent_tool_names(agent)
+        messages = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i} " * 50} for i in range(8)]
+        agent._flush_messages_to_session_db(messages)
+        original = agent_tool_names(agent)
+        register_tool("compaction_tool")  # what the compaction's own refresh adds
+        settled = {}
+
+        def _reload():
+            selection = None
+            if reload in ("tools", "before refresh", "during pin"):
+                register_tool("late_mcp")
+            elif reload == "selection":
+                selection = ["memory", "context_engine"]  # an empty toolset: same tools
+            elif reload == "backend":
+                backend[0] = "elsewhere"
+            refresh_agent_mcp_tools(agent, enabled_override=selection)
+            settled.update({name: getattr(agent, name) for name in (
+                "tools", "valid_tool_names", "_tool_snapshot_generation", "_tool_snapshot_selection",
+                "_delegation_backend", "enabled_toolsets")})
+
+        if reload == "during pin":
+            sessions, write = type(db.sessions), type(db.sessions).update_tool_pin
+
+            def _slow_write(self, session_id, pin):
+                if not settled and "compaction_tool" not in str(pin):  # the rollback's own pin, still in flight
+                    _in_thread(_reload)
+                write(self, session_id, pin)
+
+            monkeypatch.setattr(sessions, "update_tool_pin", _slow_write)
+        elif reload != "none":
+            step = "_invalidate_system_prompt" if reload == "before refresh" else "_build_system_prompt"
+            run_step = getattr(agent, step)
+
+            def _step(*args, **kwargs):
+                if not settled:
+                    _in_thread(_reload)
+                return run_step(*args, **kwargs)
+
+            monkeypatch.setattr(agent, step, _step)
+
+        raw_holder(db)._conn.execute(
+            f"CREATE TEMP TRIGGER reject {_REJECT_WRITE['handoff']} BEGIN SELECT RAISE(ABORT, 'store failed'); END")
+        compress_context(agent, messages, approx_tokens=900_000, system_message="sys")
+        raw_holder(db)._conn.execute("DROP TRIGGER reject")
+
+        assert bool(settled) is (reload != "none")
+        for name, value in settled.items():
+            assert getattr(agent, name) == value, name
+        expected = {"none": [], "tools": ["compaction_tool", "late_mcp"], "during pin": ["compaction_tool", "late_mcp"],
+                    "before refresh": ["compaction_tool", "late_mcp"]}.get(reload, ["compaction_tool"])
+        assert sorted(agent_tool_names(agent)) == sorted([*original, *expected])
+        live = agent.tools, agent._delegation_backend
+
+    with _session_db(str(tmp_path / "state")) as reopened:
+        pin = reopened.sessions.get(sid).tool_pin
+        assert (pin["tools"], pin["delegation_backend"]) == live

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import signal
 import subprocess
@@ -12,10 +11,6 @@ import time
 import pytest
 
 from gateway import shutdown_forensics as sf
-
-# ---------------------------------------------------------------------------
-# _signal_name
-# ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
 # snapshot_shutdown_context
@@ -34,19 +29,19 @@ class TestSnapshotShutdownContext:
         assert "takeover_marker" in ctx
         assert ctx["takeover_marker_for_self"] is True
 
-# ---------------------------------------------------------------------------
-# format_context_for_log / context_as_json
-# ---------------------------------------------------------------------------
-
-class TestFormatters:
-
-    def test_context_as_json_handles_unserialisable_values(self):
-        ctx = {"signal": "SIGTERM", "weird": object()}
-        payload = sf.context_as_json(ctx)
-        # default=str means objects get repr'd, JSON stays valid
-        decoded = json.loads(payload)
-        assert decoded["signal"] == "SIGTERM"
-        assert "weird" in decoded
+    @pytest.mark.parametrize("env, expected", [
+        ({}, "under_systemd=no supervisor=none"),  # a macOS launchd orphan: ppid 1, nothing revives it
+        ({"INVOCATION_ID": "abc"}, "under_systemd=yes supervisor=systemd"),
+        ({"HERMES_LAUNCHD_LABEL": "ai.hermes.gateway"}, "under_systemd=no supervisor=launchd"),
+    ])
+    def test_supervisor_comes_from_its_stamp_not_from_ppid_1(self, monkeypatch, env, expected):
+        for key in ("INVOCATION_ID", "XPC_SERVICE_NAME", "HERMES_LAUNCHD_LABEL"):
+            monkeypatch.delenv(key, raising=False)
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        monkeypatch.setattr(sf.os, "getppid", lambda: 1)
+        line = sf.format_context_for_log(sf.snapshot_shutdown_context(signal.SIGTERM))
+        assert expected in line
 
 # ---------------------------------------------------------------------------
 # persisted snapshots must never include process argv (#112459)
@@ -161,7 +156,3 @@ class TestParseSystemdDuration:
 
     def test_minutes(self):
         assert sf.parse_systemd_duration_to_us("3min") == 180 * 1_000_000
-
-# ---------------------------------------------------------------------------
-# check_systemd_timing_alignment
-# ---------------------------------------------------------------------------

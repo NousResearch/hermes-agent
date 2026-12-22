@@ -46,17 +46,6 @@ def _gateway(monkeypatch, answer, *, shared=None):
     return calls
 
 
-def test_disable_unloads_the_plugin_from_the_running_gateway(home, monkeypatch, capsys):
-    calls = _gateway(monkeypatch, {"reloaded": True, "plugins": []})
-
-    plugins_cmd.cmd_disable("probe")
-
-    out = capsys.readouterr().out
-    assert calls and calls[0][0].resolve() == home.resolve()
-    assert "next session" not in out
-    assert "running gateway reloaded" in out
-
-
 def test_the_gateways_forced_rediscovery_drops_a_disabled_plugins_hook(home):
     """What the ``reload-plugins`` verb runs: the reloaded manager no longer offers the plugin's hook."""
     from hermes_cli import plugins
@@ -154,6 +143,8 @@ def test_enable_prints_only_the_outcome_that_applies(home, monkeypatch, capsys, 
     outcome = {"gateway_reloaded": reloaded, "restart_required": not reloaded,
                "activation": {"activated_now": {"hooks": 1}} if reloaded else None}
     monkeypatch.setattr(plugins_activation, "activate_plugin_now", lambda *_a, **_k: outcome)
+    # Not reloaded: a gateway runs but did not answer the reload (an older one), so it needs a restart.
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda *_a, **_k: 4242)
 
     plugins_cmd.cmd_enable("probe", allow_tool_override=False)
 

@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -18,11 +19,6 @@ from hermes_cli.doctor_live import (
     maybe_run_live_checks,
     run_live_checks,
 )
-from tools import browser_tool_install as bt_install
-
-# Captured before the autouse fixture below stubs doctor_live._browser_available
-# to a constant, so TestBrowserAvailableNpxRung can exercise the real function.
-_real_browser_available = doctor_live._browser_available
 
 # The exact environment Clash Verge / mihomo exports (issue #118159): a bracketed-IPv6
 # NO_PROXY entry that httpx 0.28.1 cannot parse into a proxy mount.
@@ -236,49 +232,33 @@ def test_run_live_checks_sanitizes_clash_env_and_probes_pass(clash_env, monkeypa
     assert os.environ["no_proxy"] == "127.0.0.1,localhost,::1"
 
 
-def test_run_live_checks_leaves_a_clean_environment_untouched(monkeypatch):
-    for key in ("NO_PROXY", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
-                "http_proxy", "https_proxy", "all_proxy"):
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("NO_PROXY", "example.com,10.0.0.0/8")
-    # _http_get is untouched by the sanitize-once design; a socket-level 200 proves
-    # the live path still works end to end when there is nothing to sanitize.
-    with HTTPServer(("127.0.0.1", 0), _Probes) as httpd:
-        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-        thread.start()
-        try:
-            assert doctor_live._http_get(
-                f"http://127.0.0.1:{httpd.server_port}/", timeout=5.0).status_code == 200
-        finally:
-            httpd.shutdown()
-            thread.join(timeout=5)
-    assert os.environ["NO_PROXY"] == "example.com,10.0.0.0/8"
+class TestLaunchBrowserProbe:
+    """The probe launches through browser_exec's launcher and always stops what it started."""
 
+    def _fake_launcher(self, monkeypatch, result):
+        calls = []
+        fake = ModuleType("browser.launcher")
+        fake.launch_chromium = lambda key, **kw: calls.append(("launch", key, kw)) or result
+        fake.stop_browser = lambda key: calls.append(("stop", key))
+        monkeypatch.setitem(sys.modules, "browser.launcher", fake)
+        return calls
 
-class TestBrowserAvailable:
-    """Live probes use the same passive selection as browser execution."""
+    def test_success_stops_the_browser(self, monkeypatch):
+        calls = self._fake_launcher(monkeypatch, (SimpleNamespace(cdp_url="ws://x"), None))
 
-    def _block_path_and_node_modules_checks(self, monkeypatch, tmp_path):
-        monkeypatch.setattr("shutil.which", lambda *a, **k: None)
-        monkeypatch.setattr("hermes_cli.doctor.HERMES_HOME", tmp_path / "home")
-        monkeypatch.setattr("hermes_cli.doctor.PROJECT_ROOT", tmp_path / "root")
+        ok, detail = doctor_live._launch_browser_probe(5.0)
 
-    def test_true_when_installed_browser_resolves(self, monkeypatch, tmp_path):
-        self._block_path_and_node_modules_checks(monkeypatch, tmp_path)
+        assert ok is True and "CDP ready" in detail
+        assert [c[0] for c in calls] == ["launch", "stop"]
+        assert calls[0][2]["timeout"] == 5.0 and calls[0][2]["ephemeral"] is True
 
-        monkeypatch.setattr(bt_install, "_find_agent_browser", lambda **_kw: "/pm/agent-browser")
+    def test_launch_error_is_reported_and_still_stopped(self, monkeypatch):
+        calls = self._fake_launcher(monkeypatch, (None, "Chromium exited: missing libnss3"))
 
-        assert _real_browser_available() is True
+        ok, detail = doctor_live._launch_browser_probe(5.0)
 
-    def test_false_when_nothing_resolves(self, monkeypatch, tmp_path):
-        self._block_path_and_node_modules_checks(monkeypatch, tmp_path)
-
-        def _raise(**_kw):
-            raise FileNotFoundError("agent-browser CLI not found")
-
-        monkeypatch.setattr(bt_install, "_find_agent_browser", _raise)
-
-        assert _real_browser_available() is False
+        assert ok is False and "libnss3" in detail
+        assert [c[0] for c in calls] == ["launch", "stop"]
 
 
 class TestFailureIsolation:

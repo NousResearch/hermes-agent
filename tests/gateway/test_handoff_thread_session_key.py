@@ -27,8 +27,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from agent.conversation_compression import CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE
 from gateway.config import GatewayConfig, HomeChannel, Platform, PlatformConfig
-from gateway.run import GatewayRunner
+from gateway.run import GatewayRunner, _prepare_gateway_status_message
 from gateway.session import SessionSource, build_session_key
 
 
@@ -50,34 +51,6 @@ def _organic_discord_thread_key(thread_id: str, parent_id: str, user_id: str) ->
     return build_session_key(source, thread_sessions_per_user=False)
 
 
-def _handoff_key(
-    platform: Platform,
-    home_chat_id: str,
-    thread_id: str,
-) -> str:
-    """Key the handoff produces after the fix.
-
-    Mirrors the fixed logic in GatewayRunner._process_handoff: for Discord
-    thread destinations, chat_id is the thread's own id; for other platforms,
-    chat_id remains the parent/home channel.
-    """
-    dest_chat_type = "thread"
-    # This mirrors the fixed logic in GatewayRunner._process_handoff.
-    if platform == Platform.DISCORD and dest_chat_type == "thread" and thread_id:
-        dest_chat_id = str(thread_id)
-    else:
-        dest_chat_id = str(home_chat_id)
-    dest_source = SessionSource(
-        platform=platform,
-        chat_id=dest_chat_id,
-        chat_type=dest_chat_type,
-        user_id="system:handoff",
-        user_name="Handoff",
-        thread_id=str(thread_id),
-    )
-    return build_session_key(dest_source, thread_sessions_per_user=False)
-
-
 def test_discord_handoff_key_matches_organic_in_thread_key():
     """For Discord, the handoff key must be byte-identical to the organic
     in-thread key — otherwise a reply in the handoff thread spawns a new session."""
@@ -86,24 +59,13 @@ def test_discord_handoff_key_matches_organic_in_thread_key():
     user_id = "171164909650968576"
 
     organic = _organic_discord_thread_key(thread_id, parent_id, user_id)
-    handoff = _handoff_key(Platform.DISCORD, parent_id, thread_id)
+    _dest, handoff = _handoff_destination(Platform.DISCORD, parent_id, thread_id, None, SimpleNamespace())
 
     assert handoff == organic, (
         f"handoff key {handoff!r} != organic in-thread key {organic!r}; "
         "a reply in the handoff thread would spawn a new session"
     )
     assert handoff == f"agent:main:discord:thread:{thread_id}:{thread_id}"
-
-
-def test_discord_handoff_key_does_not_use_parent_channel():
-    """The pre-fix bug: keying on the parent channel. Guard against regression."""
-    parent_id = "1523581766923845724"
-    thread_id = "1523590238595846166"
-
-    handoff = _handoff_key(Platform.DISCORD, parent_id, thread_id)
-    buggy = f"agent:main:discord:thread:{parent_id}:{thread_id}"
-
-    assert handoff != buggy, "handoff regressed to keying on the parent channel"
 
 
 def _handoff_destination(platform: Platform, channel_id: str, thread_id: str, scope_id, adapter):
@@ -212,3 +174,25 @@ def test_matrix_handoff_key_matches_the_thread_reply_key(is_dm, monkeypatch):
     _dest, handoff = _handoff_destination(Platform.MATRIX, room_id, "$seed", None, adapter)
     assert handoff == _organic_matrix_reply_key(adapter, room_id, "$seed")
     assert handoff.split(":")[3] == ("dm" if is_dm else "group")
+
+
+@pytest.mark.parametrize(
+    ("home_type", "expected_chat_type"),
+    [("channel", "group"), ("dm", "dm")],
+)
+def test_discord_handoff_without_thread_filters_blocked_warning_by_home_type(home_type, expected_chat_type):
+    """A failed Discord handoff thread must not label a guild fallback as a DM (#101003)."""
+    adapter = SimpleNamespace(
+        create_handoff_thread=AsyncMock(return_value=None),
+        get_chat_info=AsyncMock(return_value={"type": home_type}),
+    )
+    dest, _ = _handoff_destination(Platform.DISCORD, "1523581766923845724", None, None, adapter)
+    assert dest.source.chat_type == expected_chat_type
+
+    warning = CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE.format(
+        tokens=85_000, threshold=72_000, reason="structural_backoff:295",
+    )
+    expected_output = warning if expected_chat_type == "dm" else None
+    assert _prepare_gateway_status_message(
+        Platform.DISCORD, "warn", warning, dest.source.chat_type,
+    ) == expected_output

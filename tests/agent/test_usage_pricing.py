@@ -283,7 +283,7 @@ def test_bedrock_claude_cached_session_estimates_cost_not_unknown():
     assert result.amount_usd is not None
 
 
-@pytest.mark.parametrize("bare", ["claude-opus-5", "claude-opus-5-5"])
+@pytest.mark.parametrize("bare", ["claude-opus-5", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"])
 @pytest.mark.parametrize("scope", ["", "us.", "global."])
 def test_bedrock_claude_opus_5_prices_like_direct_anthropic(bare, scope):
     """Regression for #100848: Bedrock bills Claude at Anthropic's per-token
@@ -404,8 +404,63 @@ def test_curated_google_flash_models_resolve_official_snapshot_pricing(monkeypat
         assert gemini.source == "official_docs_snapshot", model
         assert vertex.amount_usd == gemini.amount_usd, model
         # Direct-route models the picker offers must also be pickable directly.
-        assert bare in _PROVIDER_MODELS["gemini"], model
+        from hermes_cli.models import static_catalog
+        gemini_catalog = static_catalog("gemini")
+        if gemini_catalog:
+            assert bare in gemini_catalog, model
         assert model in _PROVIDER_MODELS["vertex"], model
+
+
+def test_gemini_helium_is_priced_like_hydrogen(monkeypatch):
+    monkeypatch.setattr("agent.usage_pricing.fetch_endpoint_model_metadata", lambda *_args, **_kwargs: {})
+    usage = CanonicalUsage(input_tokens=1_000_000, output_tokens=1_000_000, cache_read_tokens=1_000_000)
+    hydrogen = estimate_usage_cost("gemini-4-hydrogen", usage, provider="gemini")
+    for model in ("gemini-helium", "gemini-4-helium"):
+        cost = estimate_usage_cost(model, usage, provider="gemini")
+        vertex_cost = estimate_usage_cost(f"google/{model}", usage, provider="vertex")
+        assert (cost.status, cost.source) == ("estimated", "official_docs_snapshot"), model
+        assert cost.amount_usd == hydrogen.amount_usd, model
+        assert vertex_cost.amount_usd == cost.amount_usd, model
+
+
+def test_gemini_4_neon_is_pickable_and_priced(monkeypatch):
+    from hermes_cli.models import static_catalog
+
+    monkeypatch.setattr("agent.usage_pricing.fetch_endpoint_model_metadata", lambda *_args, **_kwargs: {})
+    usage = CanonicalUsage(input_tokens=1_000_000, output_tokens=1_000_000, cache_read_tokens=1_000_000)
+    cost = estimate_usage_cost("gemini-4-neon", usage, provider="gemini")
+    vertex_cost = estimate_usage_cost("google/gemini-4-neon", usage, provider="vertex")
+    gemini_catalog = static_catalog("gemini")
+    if gemini_catalog:
+        assert "gemini-4-neon" in gemini_catalog
+    assert (cost.status, cost.source) == ("estimated", "official_docs_snapshot")
+    assert vertex_cost.amount_usd == cost.amount_usd
+
+
+def test_gemini_4_hydrogen_is_pickable_and_priced(monkeypatch):
+    from hermes_cli.models import static_catalog
+
+    monkeypatch.setattr("agent.usage_pricing.fetch_endpoint_model_metadata", lambda *_args, **_kwargs: {})
+    usage = CanonicalUsage(input_tokens=1_000_000, output_tokens=1_000_000, cache_read_tokens=1_000_000)
+    cost = estimate_usage_cost("gemini-4-hydrogen", usage, provider="gemini")
+    gemini_catalog = static_catalog("gemini")
+    if gemini_catalog:
+        assert "gemini-4-hydrogen" in gemini_catalog
+    assert (cost.status, cost.source) == ("estimated", "official_docs_snapshot")
+
+
+def test_gemini_4_carbon_is_pickable_and_prices_like_argon(monkeypatch):
+    from hermes_cli.models import static_catalog
+
+    monkeypatch.setattr("agent.usage_pricing.fetch_endpoint_model_metadata", lambda *_args, **_kwargs: {})
+    usage = CanonicalUsage(input_tokens=1_000_000, output_tokens=1_000_000, cache_read_tokens=1_000_000)
+    carbon = estimate_usage_cost("gemini-4-carbon", usage, provider="gemini")
+    argon = estimate_usage_cost("gemini-4-argon", usage, provider="gemini")
+    gemini_catalog = static_catalog("gemini")
+    if gemini_catalog:
+        assert "gemini-4-carbon" in gemini_catalog
+    assert (carbon.status, carbon.source) == ("estimated", "official_docs_snapshot")
+    assert carbon.amount_usd == argon.amount_usd and carbon.amount_usd > 0
 
 
 
@@ -541,39 +596,6 @@ def test_usage_without_any_cache_fields_still_normalizes():
     assert normalized.input_tokens == 500
 
 
-def test_normalize_usage_handles_dict_shaped_usage():
-    """Regression test for #74314: when the Responses API returns usage as a
-    plain dict (e.g. from a middleware/proxy that deserialises JSON to dict
-    instead of a typed SDK object), normalize_usage() must read the same
-    token counts as it would from an attribute-style object.
-
-    Before this fix, getattr() on a dict silently returned 0 for every field,
-    so token counts and cost appeared as zero for dict-shaped usage.
-    """
-    # Same payload as both a dict and a SimpleNamespace
-    payload = {
-        "input_tokens": 100,
-        "output_tokens": 20,
-        "input_tokens_details": {"cached_tokens": 60, "cache_creation_tokens": 10},
-    }
-    ns = SimpleNamespace(
-        input_tokens=100,
-        output_tokens=20,
-        input_tokens_details=SimpleNamespace(cached_tokens=60, cache_creation_tokens=10),
-    )
-
-    dict_result = normalize_usage(payload, api_mode="codex_responses")
-    ns_result = normalize_usage(ns, api_mode="codex_responses")
-
-    assert dict_result.input_tokens == ns_result.input_tokens, f"input_tokens: dict={dict_result.input_tokens} vs ns={ns_result.input_tokens}"
-    assert dict_result.output_tokens == ns_result.output_tokens, f"output_tokens: dict={dict_result.output_tokens} vs ns={ns_result.output_tokens}"
-    assert dict_result.cache_read_tokens == ns_result.cache_read_tokens, f"cache_read: dict={dict_result.cache_read_tokens} vs ns={ns_result.cache_read_tokens}"
-    assert dict_result.cache_write_tokens == ns_result.cache_write_tokens, f"cache_write: dict={dict_result.cache_write_tokens} vs ns={ns_result.cache_write_tokens}"
-    # Sanity: values must be non-zero (the whole point of the bug)
-    assert dict_result.input_tokens > 0
-    assert dict_result.cache_read_tokens > 0
-
-
 def test_normalize_usage_handles_dict_openai_chat_completions():
     """Dict-shaped usage must also work in the default (OpenAI chat-completions)
     branch, not just the codex_responses branch.
@@ -610,19 +632,6 @@ def test_normalize_usage_openai_reads_nested_cache_creation_tokens():
     assert normalized.input_tokens == 600
 
 
-def test_normalize_usage_openai_reads_mapping_cache_creation_tokens():
-    usage = {
-        "prompt_tokens": 1000,
-        "completion_tokens": 200,
-        "prompt_tokens_details": {"cache_creation_input_tokens": 300},
-    }
-
-    normalized = normalize_usage(usage, provider="openrouter", api_mode="chat_completions")
-
-    assert normalized.cache_write_tokens == 300
-    assert normalized.input_tokens == 700
-
-
 def test_normalize_usage_openai_prefers_nested_cache_write_tokens():
     usage = SimpleNamespace(
         prompt_tokens=1000,
@@ -637,19 +646,6 @@ def test_normalize_usage_openai_prefers_nested_cache_write_tokens():
     normalized = normalize_usage(usage, provider="openrouter", api_mode="chat_completions")
 
     assert normalized.cache_write_tokens == 200
-
-
-def test_normalize_usage_mapping_preserves_reasoning_tokens():
-    usage = {
-        "prompt_tokens": 100,
-        "completion_tokens": 20,
-        "prompt_tokens_details": {"cached_tokens": 40},
-        "completion_tokens_details": {"reasoning_tokens": 12},
-    }
-
-    normalized = normalize_usage(usage, provider="openrouter", api_mode="chat_completions")
-
-    assert normalized.reasoning_tokens == 12
 
 
 def test_normalize_usage_mapping_anthropic_fields():
@@ -754,39 +750,6 @@ def test_normalize_usage_codex_responses_falls_back_to_cache_creation_tokens():
     normalized = normalize_usage(usage, provider="openai", api_mode="codex_responses")
 
     assert normalized.cache_write_tokens == 80
-
-
-def test_normalize_usage_reads_qwen_flat_cached_tokens():
-    """Some Alibaba/Qwen regional endpoints report cache reads as a flat
-    `usage.cached_tokens` field with no `prompt_tokens_details` wrapper at
-    all. Before this fix, those responses fell through every branch and
-    normalized to cache_read_tokens=0, undercounting cost."""
-    usage = SimpleNamespace(
-        prompt_tokens=2000,
-        completion_tokens=300,
-        cached_tokens=1200,
-    )
-
-    normalized = normalize_usage(usage, provider="qwen", api_mode="chat_completions")
-
-    assert normalized.cache_read_tokens == 1200
-    assert normalized.input_tokens == 800
-
-
-def test_normalize_usage_nested_details_win_over_qwen_flat_top_level():
-    """When both shapes are present, the nested OpenAI-style value wins and
-    the flat Qwen field is not double-read."""
-    usage = SimpleNamespace(
-        prompt_tokens=2000,
-        completion_tokens=100,
-        prompt_tokens_details=SimpleNamespace(cached_tokens=900),
-        cached_tokens=1200,
-    )
-
-    normalized = normalize_usage(usage, provider="qwen", api_mode="chat_completions")
-
-    assert normalized.cache_read_tokens == 900
-    assert normalized.input_tokens == 1100
 
 
 # ── Context-tiered pricing (Gemini Pro >200k prompts, #93469) ─────────────

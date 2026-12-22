@@ -82,16 +82,33 @@ export function isolateUpdateWindowEnvironment(env) {
 }
 
 /**
+ * Keep Chromium's OSCrypt off the real macOS keychain. The smoke HOME has no
+ * login keychain, so an app that touches safeStorage at boot (v2026.8.19
+ * probes isEncryptionAvailable while serving the renderer's connection state)
+ * raises "Keychain Not Found": a native modal that blocks Electron's main loop,
+ * so the backend never starts and every Playwright main-process evaluate hangs
+ * with no timeout. Electron's own suite uses this switch for the same prompt.
+ * @param {string[]} args
+ * @param {NodeJS.Platform} [platform]
+ * @returns {string[]}
+ */
+export function isolatedKeychainArgs(args, platform = process.platform) {
+  const flag = '--use-mock-keychain';
+  return platform !== 'darwin' || args.includes(flag) ? args : [...args, flag];
+}
+
+/**
  * Route Electron's native ProcessSingleton before app JavaScript requests the lock.
  * Older packaged apps honor the environment override after Electron has initialized,
  * which can still leave Playwright attached to a lock-losing secondary instance.
  * @param {string[]} args
  * @param {string} userData
+ * @param {NodeJS.Platform} [platform]
  * @returns {string[]}
  */
-export function isolatedElectronArgs(args, userData) {
+export function isolatedElectronArgs(args, userData, platform = process.platform) {
   const prefix = '--user-data-dir=';
-  return [`${prefix}${userData}`, ...args.filter((arg) => !arg.startsWith(prefix))];
+  return isolatedKeychainArgs([`${prefix}${userData}`, ...args.filter((arg) => !arg.startsWith(prefix))], platform);
 }
 
 // Source updater processes still need the git redirect; smokeEnvironment keeps

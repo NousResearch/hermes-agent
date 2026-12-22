@@ -4,7 +4,19 @@ Async projection adapted from JoaoMarcos44's PR #70899; controls reuse the
 existing subagent.steer RPC rather than introducing a second steering runtime.
 """
 
+from typing import TYPE_CHECKING
+
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from contextlib import AbstractContextManager
+
+    # Installed by bind_module against the owning server namespace.
+    _session_home_scope: Callable[..., AbstractContextManager]
+    _ok: Callable[..., dict]
+    _err: Callable[..., dict]
+    _current_session_steer_authority: Callable[[str], tuple[object | None, dict | None]]
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -16,14 +28,15 @@ _SUBAGENT_SNAPSHOT_FIELDS = (
 _SUBAGENT_TAIL_BYTES = 16384
 
 
-def _owned_subagent_records(session_id, transport, owner):
-    from tools.delegate_tool_registry import _active_subagents, _active_subagents_lock, _subagent_transport_matches
+def _owned_subagent_record(session_id, transport, owner, subagent_id):
+    from agent.subagents.registry import _active_subagents, _active_subagents_lock, _subagent_transport_matches
 
     with _active_subagents_lock:
-        return [dict(r) for r in _active_subagents.values()
-                if r.get("owner_session_id") == session_id
-                and _subagent_transport_matches(r, transport)
-                and r.get("owner_session_record") is owner]
+        return next((dict(r) for r in _active_subagents.values()
+                     if r.get("subagent_id") == subagent_id
+                     and r.get("owner_session_id") == session_id
+                     and _subagent_transport_matches(r, transport)
+                     and r.get("owner_session_record") is owner), None)
 
 
 def _visible_subagent_records(session_id, transport, owner):
@@ -35,7 +48,7 @@ def _visible_subagent_records(session_id, transport, owner):
     resume remints the id and rebuilds the session record, and compression rotates the durable key,
     so the exact match alone hid every still-running child from the panel for good (#114909).
     Control RPCs (steer / interrupt / tail) keep the exact generation authority."""
-    from tools.delegate_tool_registry import (
+    from agent.subagents.registry import (
         _active_subagents, _active_subagents_lock, _owns_subagent_record, _subagent_transport_matches,
     )
 
@@ -58,16 +71,139 @@ def _(rid, params):
         return _err(rid, 4001, "session not found or not owned by this transport")
     live = _visible_subagent_records(session_id, transport, owner)
     return _ok(rid, {
-        "subagents": [{key: r.get(key) for key in _SUBAGENT_SNAPSHOT_FIELDS} for r in live],
+        "subagents": [{**{key: r.get(key) for key in _SUBAGENT_SNAPSHOT_FIELDS},
+                       "child_session_id": _child_session_id(r)} for r in live],
         "delegations": _failed_delegations(session_id, owner),
     })
+
+
+def _child_session_id(record):
+    """The child's own stored session (its transcript), as the shared owner's rows name it."""
+    child = getattr(record.get("agent"), "session_id", None)
+    return child if isinstance(child, str) and child else None
+
+
+def _live_work_snapshot():
+    """Immutable snapshot of live top-level children and running background processes in this process.
+    Children carry their stamped ``owner_profile_home`` and ``goal_preview`` (computed at registration
+    outside the registry lock); background processes carry ``(parent_session_id, session_key)``."""
+    from agent.subagents.registry import _active_subagents, _active_subagents_lock
+    from terminal_backends.process_registry import process_registry
+
+    with _active_subagents_lock:
+        children = [
+            (
+                str(r.get("owner_agent_session_id") or ""),
+                r.get("owner_profile_home") if isinstance(r.get("owner_profile_home"), str) else None,
+                str(r.get("subagent_id") or sid),
+                r.get("goal_preview") if isinstance(r.get("goal_preview"), str) else "",
+                r.get("status"),
+                float(r["started_at"]),
+            )
+            for sid, r in _active_subagents.items()
+            if not r.get("depth")
+        ]
+    processes = []
+    for entry in process_registry.list_sessions():
+        proc = process_registry.get(entry.get("session_id"))
+        if proc is not None and not getattr(proc, "exited", True):
+            processes.append((
+                str(getattr(proc, "parent_session_id", "") or ""),
+                str(getattr(proc, "session_key", "") or ""),
+            ))
+    return children, processes
+
+
+def _route_namespaces(profile_home):
+    """Session-key namespaces (the ``agent:<ns>`` segment) a route of the requested profile can carry.
+    Multiplexed routes are namespaced per profile; ``agent:main`` is also every unmultiplexed and legacy
+    route, so it is trusted for a named profile only when that profile is the sole one this process hosts."""
+    from gateway.session import _session_key_namespace
+    from gateway.session_authorities import served_profile_name
+
+    own = _session_key_namespace(served_profile_name(profile_home or _hermes_home)).split(":", 1)[1]
+    sole = profile_home is None and not _served_profile_homes
+    return {own, "main"} if sole else {own}
+
+
+def _stored_owner(db, owner_ids, namespaces):
+    """The conversation in ``db`` (the storage handle on the requested profile's state.db) that owns a piece of
+    work; "" when none
+    is ours. A stored id (child lineage, process ``parent_session_id``) is authoritative: present here or
+    not ours. Only a process without one falls back to its route key, fenced to this profile's namespaces,
+    since an identical route (a legacy ``agent:main`` key, the same DM in two profiles) can sit in another
+    profile's store."""
+    stored_id, route = owner_ids
+    if stored_id:
+        return stored_id if db.sessions.get(stored_id) is not None else ""
+    parts = route.split(":")
+    if len(parts) < 3 or parts[0] != "agent" or parts[1] not in namespaces:
+        return ""
+    found = db.routing.latest_session_for_peer(source=parts[2], session_key=route)
+    return str(found.session.session_id) if found is not None and found.session.session_id else ""
+
+
+@method("subagent.roster")
+def _(rid, params):
+    """App-wide sidebar feed: which conversations still have children or background processes running.
+    ``subagent.list`` needs the conversation's live, transport-attached session record, so it cannot answer
+    for a row that is not open or for any row right after a renderer reload; this read needs neither. One
+    process hosts several profiles, so only conversations stored in the requested profile's state.db (and
+    children positively owned by that profile's home) are returned — a caller never learns another profile's
+    session ids or task labels."""
+    from persistence.core.answering import answering_client
+
+    # One stored-session read per child and process: Desktop's sidebar waits for the answer, so none of them
+    # waits for queued token totals (each could take the 5 s flush budget).
+    with answering_client():
+        return _roster(rid, params)
+
+
+def _roster(rid, params):
+    from persistence_assembly import store_home_key
+
+    children, processes = _live_work_snapshot()
+    if not children and not processes:
+        return _ok(rid, {"sessions": []})
+    scope = params if isinstance(params, dict) else {}
+    if not str(scope.get("profile") or "").strip():
+        # A legacy-fallback socket ticketed to a non-launch profile answers for that profile only.
+        from tui_gateway.ws_legacy_fallback import connection_profile_home
+        if home := connection_profile_home():
+            scope = {"profile": Path(home).name}
+    counts = {}
+    namespaces = _route_namespaces(_profile_home(scope.get("profile")))
+    with _profile_db(scope) as db:
+        if db is None:
+            return _ok(rid, {"sessions": []})
+        target_key = store_home_key(db)
+        if target_key is not None:
+            for owner_sid, owner_home, sub_id, goal_preview, status, started_at in children:
+                if not owner_home or owner_home != target_key:
+                    continue
+                if sid := _stored_owner(db, (owner_sid, ""), namespaces):
+                    row = counts.setdefault(sid, {"subagents": 0, "background": 0, "tasks": []})
+                    row["subagents"] += 1
+                    row["tasks"].append({
+                        "subagent_id": sub_id,
+                        "goal": goal_preview,
+                        "status": status,
+                        "started_at": started_at,
+                    })
+        for owner_ids in processes:
+            if sid := _stored_owner(db, owner_ids, namespaces):
+                row = counts.setdefault(sid, {"subagents": 0, "background": 0, "tasks": []})
+                row["background"] += 1
+    for row in counts.values():
+        row["tasks"].sort(key=lambda t: (t["started_at"], t["subagent_id"]))
+    return _ok(rid, {"sessions": [{"session_id": sid, **c} for sid, c in counts.items()]})
 
 
 def _failed_delegations(session_id, owner):
     """Recently failed async delegation tasks for this session from the durable store (the live
     roster forgets ended children and dies with a renderer reload, #97202). Read under the session's
     profile home, where its delegations were persisted; a store error degrades to no rows."""
-    from tools.async_delegation import failed_delegations_for_session
+    from agent.subagents.background import failed_delegations_for_session
 
     agent_session_id = str(getattr(owner.get("agent"), "session_id", "") or "")
     try:
@@ -80,7 +216,7 @@ def _failed_delegations(session_id, owner):
 
 @method("subagent.interrupt")
 def _(rid, params):
-    from agent.interrupt_compat import request_hard_interrupt
+    from agent.subagents.registry import interrupt_child
 
     subagent_id = _str_param(params, "subagent_id")
     if not subagent_id:
@@ -89,16 +225,22 @@ def _(rid, params):
     transport, owner = _current_session_steer_authority(session_id)
     if transport is None or owner is None:
         return _err(rid, 4001, "session not found or not owned by this transport")
-    record = next((r for r in _owned_subagent_records(session_id, transport, owner)
-                   if r.get("subagent_id") == subagent_id), None)
+    record = _owned_subagent_record(session_id, transport, owner, subagent_id)
+    if record is None:  # not live yet: this session's own continue may hold it between its claim and its start
+        from agent.subagents.auto_resume import stop_unregistered_continue
+        with _session_home_scope(owner):
+            recorded = stop_unregistered_continue(owner.get("agent"), subagent_id)
+        current_transport, current_owner = _current_session_steer_authority(session_id)
+        if current_owner is not owner or current_transport is not transport:
+            return _err(rid, 4001, "session not found or not owned by this transport")
+        if recorded:
+            return _ok(rid, {"found": True, "subagent_id": subagent_id})
+        record = _owned_subagent_record(session_id, transport, owner, subagent_id)
+        if record is None and recorded is None:
+            return _err(rid, 5001, "storage_unavailable")
     agent = record.get("agent") if record else None
     # Interrupt the authorized object, never re-resolve a globally recyclable id.
-    found = False
-    if agent is not None:
-        try:
-            found = bool(request_hard_interrupt(agent, f"Interrupted via TUI ({subagent_id})"))
-        except Exception:
-            logger.debug("subagent interrupt failed", exc_info=True)
+    found = interrupt_child(agent, subagent_id)
     return _ok(rid, {"found": found, "subagent_id": subagent_id})
 
 
@@ -112,8 +254,7 @@ def _(rid, params):
     if transport is None or owner is None:
         return _err(rid, 4001, "session not found or not owned by this transport")
     result = {"subagent_id": subagent_id, "available": False, "text": "", "truncated": False}
-    record = next((r for r in _owned_subagent_records(session_id, transport, owner)
-                   if r.get("subagent_id") == subagent_id), None)
+    record = _owned_subagent_record(session_id, transport, owner, subagent_id)
     path = getattr(record.get("agent"), "_live_transcript_path", None) if record else None
     if not path:
         return _ok(rid, result)

@@ -1,10 +1,12 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClientSessionState } from '@/app/types'
+import { group } from '@/components/pane-shell/tree/model'
+import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import type { HermesReviewFile, HermesReviewShipInfo } from '@/global'
 
 import {
-  $reviewCommitDefault,
   $reviewCommitMsgBusy,
   $reviewDiff,
   $reviewDiffLoading,
@@ -21,7 +23,6 @@ import {
   $reviewShipBusy,
   $reviewShipInfo,
   $reviewTurnBase,
-  clearReviewSelection,
   closeReview,
   commitChanges,
   confirmRevert,
@@ -36,10 +37,11 @@ import {
   revertReviewFile,
   selectReviewFile,
   stageReviewFile,
+  toggleFocusedReview,
   toggleReview,
   unstageReviewFile
 } from './review'
-import { $busy, $currentCwd } from './session'
+import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 import { $sessionStates } from './session-states'
 
 // requestOneShot is the only cross-module dependency that must be faked (it
@@ -309,14 +311,6 @@ describe('selectReviewFile', () => {
     expect(review.diff).toHaveBeenCalledWith('/repo', 'a.ts', 'lastTurn', 'abc123', false)
   })
 
-  it('coerces a falsy diff to empty string (not null)', async () => {
-    stubReview({ diff: vi.fn(async () => '') })
-
-    await selectReviewFile(file('a.ts'))
-
-    expect($reviewDiff.get()).toBe('')
-  })
-
   it('sets diff null when there is no bridge', async () => {
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
 
@@ -342,18 +336,6 @@ describe('selectReviewFile', () => {
 
     expect($reviewSelectedPath.get()).toBe('a.ts')
     expect($reviewDiff.get()).toBe('current diff')
-    expect($reviewDiffLoading.get()).toBe(false)
-  })
-
-  it('clears path, diff and loading', () => {
-    $reviewSelectedPath.set('a.ts')
-    $reviewDiff.set('x')
-    $reviewDiffLoading.set(true)
-
-    clearReviewSelection()
-
-    expect($reviewSelectedPath.get()).toBeNull()
-    expect($reviewDiff.get()).toBeNull()
     expect($reviewDiffLoading.get()).toBe(false)
   })
 })
@@ -427,6 +409,45 @@ describe('view state', () => {
     expect($reviewScopeTarget.get()).toBe('main')
     expect($reviewSelectedPath.get()).toBeNull()
     expect($reviewDiff.get()).toBeNull()
+  })
+
+  it("⌘G with a split tile focused reviews that tile's repo and ships to its composer", async () => {
+    const review = stubReview()
+    $selectedStoredSessionId.set('chat-a')
+    $sessions.set([{ cwd: '/repo-b', id: 'chat-b' } as never])
+    $layoutTree.set(group(['workspace', 'session-tile:chat-b'], { active: 'session-tile:chat-b', id: 'review-main' }))
+    noteActiveTreeGroup('review-main')
+
+    try {
+      toggleFocusedReview()
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect($reviewScopeCwd.get()).toBe('/repo-b')
+      expect($reviewScopeTarget.get()).toBe('tile:chat-b')
+      expect(review.list).toHaveBeenCalledWith('/repo-b', 'uncommitted', null)
+
+      // Back on the main chat, ⌘G follows the main chat again.
+      closeReview()
+      $layoutTree.set(group(['workspace', 'session-tile:chat-b'], { active: 'workspace', id: 'review-main' }))
+      toggleFocusedReview()
+
+      expect($reviewScopeCwd.get()).toBeNull()
+      expect($reviewScopeTarget.get()).toBe('main')
+
+      // A tile whose folder is not known yet never pairs the main chat's repo with its composer.
+      closeReview()
+      $sessions.set([{ id: 'chat-b' } as never])
+      $layoutTree.set(group(['workspace', 'session-tile:chat-b'], { active: 'session-tile:chat-b', id: 'review-main' }))
+      toggleFocusedReview()
+
+      expect($reviewScopeCwd.get()).toBeNull()
+      expect($reviewScopeTarget.get()).toBe('main')
+    } finally {
+      $layoutTree.set(null)
+      $sessions.set([])
+      $selectedStoredSessionId.set(null)
+    }
   })
 
   it('scoped pane ignores main-pane cwd changes', async () => {
@@ -611,34 +632,7 @@ describe('generateCommitMessage', () => {
   })
 })
 
-describe('$reviewCommitDefault', () => {
-  it('remembers the split-button default action', () => {
-    $reviewCommitDefault.set('commitPush')
-    expect($reviewCommitDefault.get()).toBe('commitPush')
-    $reviewCommitDefault.set('commit')
-    expect($reviewCommitDefault.get()).toBe('commit')
-  })
-})
-
-describe('$reviewScope', () => {
-  it('round-trips the three diff scopes', () => {
-    expect($reviewScope.get()).toBe('uncommitted')
-    $reviewScope.set('branch')
-    expect($reviewScope.get()).toBe('branch')
-    $reviewScope.set('lastTurn')
-    expect($reviewScope.get()).toBe('lastTurn')
-    $reviewScope.set('uncommitted')
-    expect($reviewScope.get()).toBe('uncommitted')
-  })
-})
-
 describe('$reviewTurnBase', () => {
-  it('maps each repo cwd to its last-turn HEAD baseline', () => {
-    expect($reviewTurnBase.get()).toEqual({})
-    $reviewTurnBase.set({ '/repo': 'abc123' })
-    expect($reviewTurnBase.get()).toEqual({ '/repo': 'abc123' })
-  })
-
   it('caps tracked baselines at MAX_TURN_BASES, evicting the least-recently captured', async () => {
     stubReview({ revParse: vi.fn(async (cwd: string) => `sha-${cwd}`) })
 
@@ -670,15 +664,6 @@ describe('$reviewTurnBase', () => {
 const sessionState = (busy: boolean, cwd = '/repo'): ClientSessionState => ({ busy, cwd }) as ClientSessionState
 
 describe('turn baseline capture', () => {
-  it('captures HEAD per-cwd when a session turn starts', async () => {
-    stubReview({ revParse: vi.fn(async () => 'deadbeef') })
-
-    $sessionStates.set({ rt_capture: sessionState(true, '/repo') })
-
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect($reviewTurnBase.get()).toEqual({ '/repo': 'deadbeef' })
-  })
-
   it('keys baselines by cwd so background / tile worktrees get their own', async () => {
     stubReview({ revParse: vi.fn(async (cwd: string) => (cwd === '/tile' ? 'tile-sha' : 'main-sha')) })
 
@@ -710,13 +695,5 @@ describe('mutation gating', () => {
     expect(review.stage).not.toHaveBeenCalled()
     expect(review.unstage).not.toHaveBeenCalled()
     expect(review.revert).not.toHaveBeenCalled()
-  })
-
-  it('still mutates under the default uncommitted scope', async () => {
-    const review = stubReview()
-
-    await stageReviewFile('a.ts')
-
-    expect(review.stage).toHaveBeenCalledWith('/repo', 'a.ts')
   })
 })

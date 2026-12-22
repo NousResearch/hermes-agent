@@ -314,3 +314,50 @@ describe('a reply that ran while its tab was in the background (#172434)', () =>
     expect(texts.at(-1)).toBe('changelog done')
   })
 })
+
+describe.each(Object.entries(compositions))('a truncated tool turn through %s', (_label, refresh) => {
+  it('keeps sealed progress before its folded answer as later replies arrive', () => {
+    // Compaction reinserted the prompt and early steps under fresh ids. The
+    // page starts mid-turn and still displays an archived round (12–13) in
+    // sequence, outside the partial receipt. All tool events reached the UI.
+    const pageRows = [
+      tool(31, 'call-4'),
+      narration(12, 'step 5.', 'call-5'),
+      tool(13, 'call-5'),
+      narration(32, 'step 6.', 'call-6'),
+      tool(33, 'call-6'),
+      answer(34, 'notes tidied')
+    ]
+    const sealed: ChatMessage[] = Array.from({ length: 7 }, (_, i) => ({
+      id: `assistant-stream-1-${i}`,
+      role: 'assistant',
+      pending: false,
+      interim: true,
+      parts: [...(i ? [liveCall(`call-${i - 1}`)] : []), { type: 'text', text: `step ${i}.` }]
+    }))
+    const live: ChatMessage[] = [
+      ...toChatMessages([user(21, PROMPT)]),
+      ...sealed,
+      {
+        id: 'assistant-stream-1-final',
+        role: 'assistant',
+        pending: false,
+        rowId: 34,
+        durableComplete: false,
+        persistedTurn: { complete: false, user_row_id: 21, row_ids: [21, 31, 32, 33, 34], final_assistant_row_id: 34 },
+        parts: [liveCall('call-6'), { type: 'text', text: 'notes tidied', sourceRowId: 34 }]
+      }
+    ]
+
+    let window = refresh(toChatMessages(pageRows), live)
+
+    expect(count(window, 'step 3.')).toBe(1)
+    expect(chatMessageText(window.at(-1)!)).toContain('notes tidied')
+
+    for (const id of [35, 37]) {
+      pageRows.push(user(id, 'what changed?'), answer(id + 1, `reply ${id}`))
+      window = refresh(toChatMessages(pageRows.slice(-6)), window)
+      expect(chatMessageText(window.at(-1)!)).toBe(`reply ${id}`)
+    }
+  })
+})

@@ -740,15 +740,27 @@ _INSTALLER_PASS_WAIT = 120.0  # seconds a selection write waits for another proc
 def _print_released(console, turned_on, gone: set, enabled: set, disabled: set) -> None:
     """Enabling the keys *turned_on* dropped the entries *gone* from ``plugins.disabled``, which leaves the lists
     *enabled* and *disabled*: name every other plugin that is on again, because such an entry, a name it shares
-    with one of them, was all that kept it off."""
+    with one of them, was all that kept it off. One the loader still refuses for another reason is not named."""
     if console is None or not gone:
         return
     from hermes_cli.plugin_identity import keyed_identity, plugin_listed
+    from hermes_cli.plugins_discovery import (
+        alias_scope, collect_directory_manifests, discover_entrypoint_manifests, gate_manifest, resolve_manifest_winners)
+    from hermes_cli.plugins_loader import hermes_fit_error
+    from plugins.memory import find_provider_dir
     rows, active = _discover_all_plugins(), _category_active_names()
     keys = {row[5] for row in rows}
+    winners = {**{m.key: m for m in discover_entrypoint_manifests()},
+               **resolve_manifest_winners(collect_directory_manifests())}
+    scope = alias_scope(winners.values(), disabled, enabled)
+    refused = {key for key, m in winners.items() if hermes_fit_error(m) is not None or gate_manifest(
+        m, disabled, enabled, frozenset(winners), scope.of(key)).action == "placeholder"}
+    # The gate leaves the selected memory provider and the model providers to their own loaders.
+    selected = {find_provider_dir(name) for name in active}
     for entry in sorted(gone):
         released = [row[5] for row in rows if row[5] not in turned_on and row[4] not in rows.errors
                     and plugin_listed(keyed_identity(row[5], row[0], keys) | _alias_use(row[4], rows).deny, [entry])
+                    and (row[5] not in refused or row[4] in selected or _default_on(row[4], row[3]))
                     and _entry_status(row, enabled, disabled, active, rows) == "enabled"]
         if released:
             console.print(_literal(

@@ -527,6 +527,33 @@ def test_enabling_a_plugin_names_the_others_a_shared_entry_kept_off(home, capsys
     assert _saved()[1] == {other[0]} and "also kept off" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("manifest", [{"kind": "exclusive"}, {"requires_hermes": ">=9999"}])
+def test_enabling_a_plugin_does_not_name_one_the_loader_still_refuses(home, capsys, monkeypatch, manifest):
+    monkeypatch.setattr("hermes_cli.plugins_manifest.running_hermes_version", lambda: "1.5.0")
+    _plugin(home / "plugins", "m", "m", "x", **manifest)
+    _plugin(home / "plugins", "b", "b", "x")
+    _lists(home, ["m"], ["x"])
+    plugins_cmd.cmd_enable("b")
+    assert _saved() == ({"b", "m"}, set()) and not _loaded()["m"][0]
+    assert "also kept off" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("kind, provider", [("exclusive", "m"), ("model-provider", "")])
+def test_enabling_a_plugin_names_a_provider_that_its_own_loader_turns_on_again(home, capsys, monkeypatch, kind, provider):
+    def admit(enabled, disabled, **_kwargs):  # keeps the rest of the config, memory.provider included
+        save_config({**load_config(), "plugins": {"enabled": sorted(enabled), "disabled": sorted(disabled)}})
+
+    monkeypatch.setattr("hermes_cli.plugins_admission.admit_plugin_set_change", admit)
+    body = "from agent.memory_provider import MemoryProvider\ndef register(ctx):\n    pass\n"
+    _plugin(home / "plugins", "m", "m", "x", kind=kind, body=body)
+    _plugin(home / "plugins", "b", "b", "x")
+    for disabled, named in ((["x"], True), (["x", "m"], False)):  # listed by its own name too: it stays off
+        _lists(home, [], disabled)
+        save_config({**load_config(), "memory": {"provider": provider}})
+        plugins_cmd.cmd_enable("b")
+        assert ("also kept off: m." in " ".join(capsys.readouterr().out.split())) == named
+
+
 def test_the_picker_names_the_others_a_shared_entry_kept_off(home, capsys):
     from hermes_cli.plugins_cmd_toggle import _save_plugin_selection_fallback
     _plugin(home / "plugins", "team/p", "x")

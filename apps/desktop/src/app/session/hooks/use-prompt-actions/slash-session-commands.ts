@@ -166,7 +166,9 @@ export function truncateRewoundMessages(messages: ChatMessage[], rowId: number, 
 }
 
 export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCommandEnv<C>) {
-  const { activeSessionIdRef, busyRef, destination, requestGateway, submitPromptText, updateSessionState } = env
+  // env.destination and env.requestGateway are read at each use: withSlashOutput may create the chat, which moves
+  // the command to that chat's owner.
+  const { activeSessionIdRef, busyRef, submitPromptText, updateSessionState } = env
 
   // Rewind the Nth newest user turn on the owner. Resolves to the receipt's rewound text, or
   // undefined after it already rendered why nothing was rewound.
@@ -184,7 +186,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
     // the transcript a new target would come from may hold no turn this command accepts. The protocol
     // re-sends that retained rewind (the owner answers with the original receipt), or answers
     // 'nothing' locally, without a request, when none is retained.
-    const replayed = await requestGateway<RewindReceipt>('session.rewind', {
+    const replayed = await env.requestGateway<RewindReceipt>('session.rewind', {
       session_id: sessionId,
       derived_target: true,
       replay_only: true
@@ -238,7 +240,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
     const nothing = intent === 'retry' ? copy().retryNothing : copy().undoNothing
     // The resume snapshot carries every row's durable id and primes the CAS revision/generation the
     // rewind mutation presents, as Ink's mutateCanonical does.
-    const snapshot = await requestGateway<{ messages?: SnapshotRow[] }>('session.resume', { session_id: sessionId })
+    const snapshot = await env.requestGateway<{ messages?: SnapshotRow[] }>('session.resume', { session_id: sessionId })
     const target = userTurnFromEnd(Array.isArray(snapshot?.messages) ? snapshot.messages : [], turnsBack)
 
     if (!target) {
@@ -264,7 +266,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
     // A derived target: retained by operation alone, so a repeat after a lost reply re-sends it.
     pendingRewindCuts.set(sessionId, turnsBack)
 
-    const receipt = await requestGateway<RewindReceipt>('session.rewind', {
+    const receipt = await env.requestGateway<RewindReceipt>('session.rewind', {
       session_id: sessionId,
       target_message_id: target.row_id,
       derived_target: true
@@ -280,7 +282,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
       return ''
     }
 
-    const listed = await requestGateway<{ undo_hint?: { text?: string } | null }>('rollback.list', {
+    const listed = await env.requestGateway<{ undo_hint?: { text?: string } | null }>('rollback.list', {
       session_id: out.sessionId,
       undo_since: target.timestamp,
       ...(typeof target.id === 'number' ? { undo_message_id: target.id } : {})
@@ -296,7 +298,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
 
     const accepted = serverOwnsComposerQueue(storedSessionId ?? sessionId)
       ? await submitPromptText(text, {
-          destination,
+          destination: env.destination,
           fromQueue: true,
           sessionId,
           storedSessionId,
@@ -390,7 +392,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
         // a refused upload or admission would already have destroyed the turn). The resend is therefore
         // a plain, non-destructive new turn: the old turn stays, and a refusal loses nothing.
         const accepted = await submitPromptText(text, {
-          destination,
+          destination: env.destination,
           sessionId: out.sessionId,
           storedSessionId: out.storedSessionId,
           ...(env.attachments?.length ? { attachments: env.attachments } : {})
@@ -427,9 +429,9 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
 
       try {
         const params = env.prepareSlashMessage
-          ? await env.prepareSlashMessage(text, out.sessionId, out.storedSessionId, requestGateway)
+          ? await env.prepareSlashMessage(text, out.sessionId, out.storedSessionId, env.requestGateway)
           : { session_id: out.sessionId, text }
-        const result = await requestGateway<SessionRedirectResponse>('session.steer', params)
+        const result = await env.requestGateway<SessionRedirectResponse>('session.steer', params)
 
         accepted = result?.status === 'queued'
       } catch (err) {

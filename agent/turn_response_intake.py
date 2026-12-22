@@ -113,8 +113,10 @@ def coerce_content_text(raw: Any) -> str:
 
 def typed_block_reasoning(content: Any) -> str:
     """Readable reasoning of typed thinking blocks in list ``content`` (``extract_reasoning``'s block
-    reader, never its structured fields or inline tags), or ``""``."""
-    if not isinstance(content, list):
+    reader, never its structured fields or inline tags), or ``""``. ``""`` when any block is signed:
+    plain reasoning would drop the signature that keeps it from promotion and non-Claude replay."""
+    from agent.reasoning_promotion import is_signed_thinking_block
+    if not isinstance(content, list) or any(map(is_signed_thinking_block, content)):
         return ""
     from types import SimpleNamespace
     from agent.agent_runtime_helpers import extract_reasoning

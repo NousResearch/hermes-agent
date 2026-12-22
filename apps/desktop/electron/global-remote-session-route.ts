@@ -111,7 +111,10 @@ export async function probeRemoteAuthMode(rawUrl: string, fetchPublicJson: Fetch
   // Determine how a remote gateway expects callers to authenticate, WITHOUT
   // sending any credentials. ``/api/status`` is public on every Hermes
   // gateway (it backs the portal liveness probe) and reports:
-  //   auth_required: true  → OAuth gate is engaged (cookie + ws-ticket auth)
+  //   auth_required: true  → dashboard gate engaged: 'oauth' when the status
+  //     advertises an interactive sign-in flow (native_pkce), else a
+  //     provisioned token-only gate whose only usable credential is a
+  //     session token (#167625 — connection-config.authModeFromStatus)
   //   auth_required: false → loopback/--insecure: legacy session-token auth
   // ``/api/auth/providers`` (also public, only meaningful when gated) gives
   // the human-facing provider name(s) for the login button label.
@@ -137,10 +140,12 @@ export async function probeRemoteAuthMode(rawUrl: string, fetchPublicJson: Fetch
     }
   }
 
-  const authRequired = authModeFromStatus(status) === 'oauth'
+  const authMode = authModeFromStatus(status)
   let providers = []
 
-  if (authRequired) {
+  // Interactive-provider labels only matter for a sign-in button; a
+  // token-only gate needs no /api/auth/providers round trip.
+  if (authMode === 'oauth') {
     // Best-effort: a gated gateway exposes the registered providers so the
     // button can read "Sign in with Nous Research" instead of a generic
     // label, and so a username/password provider can be distinguished from
@@ -167,7 +172,7 @@ export async function probeRemoteAuthMode(rawUrl: string, fetchPublicJson: Fetch
   return {
     baseUrl,
     reachable: true,
-    authMode: authRequired ? 'oauth' : 'token',
+    authMode,
     providers,
     version: status?.version || null,
     error: null

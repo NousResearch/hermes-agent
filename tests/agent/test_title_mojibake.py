@@ -19,6 +19,46 @@ def test_clean_text_is_untouched():
         assert _repair_mojibake(title) == title
 
 
+@pytest.mark.parametrize(("source", "model_output", "expected"), [
+    # #174582: UTF-8 read as iso8859-16 (``è`` = C3 A8 -> ``Ăš``). cp1250 also round-trips ``Ăš``,
+    # as ``Ú``; the typed guard rejects that candidate and iso8859-16 restores the title.
+    ("diagnostiquer accès serveur de mise à jour",
+     "Diagnostiquer accĂšs serveur de mise Ă\u00a0 jour",
+     "Diagnostiquer accès serveur de mise à jour"),
+    ("concevoir système lumières connectées home assistant",
+     "Concevoir systĂšme lumiĂšres connectĂ©es Home Assistant",
+     "Concevoir système lumières connectées Home Assistant"),
+    # #174582: UTF-8 read as cp874 (Thai), ``é`` = C3 A9 -> ``รฉ``.
+    ("télécharger manifest depuis lien dashboard extension",
+     "Tรฉlรฉcharger manifest depuis lien dashboard extension",
+     "Télécharger manifest depuis lien dashboard extension"),
+    # Byte-spelled ``Ăš`` mixed with an intact ``è``, so no whole-string round trip applies and
+    # ``_decode_spelled`` must prefer the typed ``è`` over the cp1250 reading ``Ú``.
+    ("accès système", "AccĂšs système", "Accès système"),
+])
+def test_utf8_read_as_iso8859_16_or_cp874_is_restored(source, model_output, expected):
+    assert _clean_title(model_output, source) == expected
+
+
+def test_stored_title_with_collapsed_nbsp_is_rejected_not_kept():
+    # #174582, already-stored form: the NBSP after ``Ă`` collapsed to a space, so ``à`` cannot
+    # round-trip. ``Ăš`` still repairs to the typed ``è``, which makes the leftover ``Ă`` residue:
+    # reject the title so the caller's fallback (the user's own words) stays instead of the damage.
+    assert _clean_title(
+        "Diagnostiquer accĂšs serveur de mise Ă jour",
+        "diagnostiquer accès serveur de mise à jour",
+    ) is None
+
+
+def test_clean_thai_and_romanian_titles_are_untouched():
+    for title in ("สวัสดีชาวโลก", "Ăştia sunt pașii", "Télécharger le fichier"):
+        assert _repair_mojibake(title) == title
+    assert _clean_title("สวัสดีชาวโลก", "สวัสดีชาวโลก") == "สวัสดีชาวโลก"
+    # Bilingual prompt: ``รง`` spells ``ç`` under cp874, so cp874 must stay out of the
+    # byte-spelling table or this clean Thai title would come back as ``โคçสร้าง``.
+    assert _clean_title("โครงสร้าง", "estrutura ç โครงสร้าง") == "โครงสร้าง"
+
+
 TURKISH = "Merhaba arkadaşım, selamlaşma için yazıyorum: çiçek, dağ, ılık, İstanbul, gölge, şeker, ütü"
 
 

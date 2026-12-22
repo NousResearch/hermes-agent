@@ -454,7 +454,7 @@ def _title_from_reasoning(message: Any) -> str:
 
 # Code pages a model's UTF-8 bytes have come back through (``à`` = C3 A0 read as cp1250 gives ``Ă`` plus
 # a no-break space, which the whitespace collapse below would then make permanent).
-_MOJIBAKE_CODECS = ("cp1252", "cp1250", "latin-1")
+_MOJIBAKE_CODECS = ("cp1252", "cp1250", "latin-1", "iso8859_16", "cp874")
 
 
 def _repair_mojibake(text: str, typed: Optional[set[str]] = None) -> str:
@@ -479,9 +479,12 @@ def _typed_chars(source: str) -> set[str]:
 
 def _byte_spellings() -> dict[str, tuple[int, ...]]:
     """Each glyph a UTF-8 byte >= 0x80 shows as under the code pages models echo: cp1252/cp1250/latin-1
-    plus Greek cp1253 and Turkish cp1254 (#149025's ``ArkadaμƒΔ±ΕŸ`` mixes cp1252 and cp1253 glyphs)."""
+    plus Greek cp1253 and Turkish cp1254 (#149025's ``ArkadaμƒΔ±ΕŸ`` mixes cp1252 and cp1253 glyphs);
+    iso8859-16 joins them (#174582), but cp874 deliberately does not: Thai consonant pairs spell
+    valid UTF-8 (``รง`` in ``โครงสร้าง`` is C3 A7 = ``ç``), so byte-spelled repair would corrupt
+    clean Thai titles in bilingual prompts. cp874 repair stays whole-string in ``_repair_mojibake``."""
     table: dict[str, list[int]] = {}
-    for codec in (*_MOJIBAKE_CODECS, "cp1253", "cp1254"):
+    for codec in ("cp1252", "cp1250", "latin-1", "iso8859_16", "cp1253", "cp1254"):
         for byte in range(0x80, 0x100):
             with suppress(UnicodeDecodeError):
                 spelled = table.setdefault(bytes([byte]).decode(codec), [])
@@ -493,17 +496,24 @@ def _byte_spellings() -> dict[str, tuple[int, ...]]:
 _BYTE_SPELLINGS = _byte_spellings()
 
 
-def _decode_spelled(glyphs: str) -> str:
-    """The single character whose UTF-8 bytes ``glyphs`` spell, one glyph per byte; ``""`` otherwise."""
+def _decode_spelled(glyphs: str, typed: Optional[set[str]] = None) -> str:
+    """The single character whose UTF-8 bytes ``glyphs`` spell, one glyph per byte; ``""`` otherwise.
+
+    A glyph can spell different bytes under different code pages (``š`` is 0x9A in cp1250 but 0xA8 in
+    iso8859-16, so ``Ăš`` decodes as both ``Ú`` and ``è``): when ``typed`` is given, a candidate the
+    user typed wins over an earlier combo they did not."""
     options = [_BYTE_SPELLINGS.get(glyph) for glyph in glyphs]
     if not all(options):
         return ""
+    first = ""
     for combo in itertools.product(*options):
         with suppress(UnicodeDecodeError):
             decoded = bytes(combo).decode("utf-8")
             if len(decoded) == 1:
-                return decoded
-    return ""
+                if typed is None or decoded in typed:
+                    return decoded
+                first = first or decoded
+    return first
 
 
 def _repair_spelled_chars(text: str, typed: set[str]) -> Optional[str]:
@@ -517,7 +527,7 @@ def _repair_spelled_chars(text: str, typed: set[str]) -> Optional[str]:
     out: list[str] = []
     i, repaired = 0, False
     while i < len(text):
-        char = next((c for n in (2, 3, 4) if (c := _decode_spelled(text[i:i + n])) in typed), "")
+        char = next((c for n in (2, 3, 4) if (c := _decode_spelled(text[i:i + n], typed)) in typed), "")
         if char:
             i += len(char.encode("utf-8"))
             out.append(char)

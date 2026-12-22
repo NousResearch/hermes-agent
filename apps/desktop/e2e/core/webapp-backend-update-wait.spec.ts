@@ -256,7 +256,7 @@ test('Portal Webapp backend update wait flow: pre-flight, waiting, open chat, tr
 
       const tray = page.getByRole('dialog', { name: 'Notifications' })
       await expect(tray.getByText('Update available')).toBeVisible({ timeout: 30_000 })
-      await tray.getByRole('button', { name: 'Update' }).click()
+      await tray.getByRole('button', { name: 'Update', exact: true }).click()
 
       const dialog = page.getByRole('dialog')
       await expect(dialog.getByTestId('backend-update-preflight')).toBeVisible({ timeout: 30_000 })
@@ -413,7 +413,7 @@ test('Portal Webapp backend update waiting pill stays visible when /api/status r
 
       const tray = page.getByRole('dialog', { name: 'Notifications' })
       await expect(tray.getByText('Update available')).toBeVisible({ timeout: 30_000 })
-      await tray.getByRole('button', { name: 'Update' }).click()
+      await tray.getByRole('button', { name: 'Update', exact: true }).click()
 
       const dialog = page.getByRole('dialog')
       await expect(dialog.getByTestId('backend-update-preflight')).toBeVisible({ timeout: 30_000 })
@@ -715,7 +715,7 @@ test('long active chat titles truncate without pushing Open chat buttons past di
 
       const tray = page.getByRole('dialog', { name: 'Notifications' })
       await expect(tray.getByText('Update available')).toBeVisible({ timeout: 30_000 })
-      await tray.getByRole('button', { name: 'Update' }).click()
+      await tray.getByRole('button', { name: 'Update', exact: true }).click()
 
       const dialog = page.getByRole('dialog')
       await expect(dialog.getByTestId('backend-update-preflight-error')).toBeVisible({ timeout: 30_000 })

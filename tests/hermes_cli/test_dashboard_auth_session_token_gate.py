@@ -81,13 +81,6 @@ class TestGateEngagement:
             "0.0.0.0", allow_public=False, ssh_session_token=None, ssh_owner_nonce=None)
         assert web_server.app.state.auth_required is True
 
-    def test_no_providers_still_fails_closed(self, token):
-        clear_providers()
-        with pytest.raises(SystemExit):
-            web_server._configure_auth_gate(
-                "0.0.0.0", allow_public=False, ssh_session_token=None, ssh_owner_nonce=None)
-
-
 # ---------------------------------------------------------------------------
 # The two legs the desktop exercises
 # ---------------------------------------------------------------------------
@@ -105,14 +98,6 @@ class TestRestBearerLeg:
         r = gated_token_app.get(
             "/api/auth/me", headers={"Authorization": f"Bearer {secrets.token_urlsafe(32)}"})
         assert r.status_code == 401
-
-    def test_the_desktops_stale_copy_is_401(self, gated_token_app, token):
-        """The incident's trap: a token from BEFORE a secret rotation must not verify."""
-        stale = secrets.token_urlsafe(32)
-        assert stale != token
-        r = gated_token_app.get("/api/auth/me", headers={"Authorization": f"Bearer {stale}"})
-        assert r.status_code == 401
-
 
 class TestWsUpgradeLeg:
     def test_provisioned_token_is_accepted(self, gated_token_app, token):

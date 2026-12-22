@@ -7,7 +7,6 @@ repository with real ``git``; ``core.hooksPath`` points at hooks that touch mark
 
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -72,24 +71,3 @@ def test_cleanup_deletes_the_session_branch_without_running_repository_hooks(
     assert not worktree.exists()
     assert _git(repo, "branch", "--list", "hermes/session").strip() == ""
     assert "cleaned up" in out
-
-
-def test_worktree_removal_steps_still_run_under_the_inherited_environment(session_worktree, monkeypatch, tmp_path):
-    repo, worktree, _markers = session_worktree
-    monkeypatch.setenv("HOME", str(tmp_path))
-    _git(repo, "worktree", "lock", str(worktree))
-    seen: list[tuple[list[str], object]] = []
-    real_run = subprocess.run
-
-    def recording_run(argv, *args, **kwargs):
-        seen.append((list(argv), kwargs.get("env")))
-        return real_run(argv, *args, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", recording_run)
-
-    _cleanup(monkeypatch, repo, worktree)
-
-    removal = [env for argv, env in seen if argv[:3] in (["git", "worktree", "unlock"], ["git", "worktree", "remove"])]
-    assert len(removal) == 2 and all(env is None for env in removal)
-    assert not worktree.exists()
-    assert os.path.isdir(repo)

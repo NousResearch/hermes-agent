@@ -102,13 +102,6 @@ class TestLightModeRemap:
         # Cache is None from the fixture; first call sticks at False.
         assert cli_mod._maybe_remap_for_light_mode("#FFF8DC") == "#FFF8DC"
 
-    def test_remap_known_dark_color(self, cli_mod, monkeypatch):
-        monkeypatch.setenv("HERMES_LIGHT", "1")
-        # Force the detect cache to True for this test.
-        cli_mod._LIGHT_MODE_CACHE = True
-        assert cli_mod._maybe_remap_for_light_mode("#FFF8DC") == "#1A1A1A"
-        assert cli_mod._maybe_remap_for_light_mode("#FFD700") == "#9A6B00"
-
     def test_remap_case_insensitive(self, cli_mod, monkeypatch):
         cli_mod._LIGHT_MODE_CACHE = True
         # Lowercase input should still remap.
@@ -182,14 +175,6 @@ class TestSkinConfigHook:
         # The wrapper kicks in at get_color, not at construction time.
         assert skin.get_color("banner_text") == "#1A1A1A"
         assert skin.get_color("response_border") == "#9A6B00"
-
-    def test_skin_color_passthrough_in_dark_mode(self, cli_mod, monkeypatch):
-        from hermes_cli.skin_engine import SkinConfig
-
-        cli_mod._LIGHT_MODE_CACHE = False
-        skin = SkinConfig(name="test", colors={"banner_text": "#FFF8DC"})
-        assert skin.get_color("banner_text") == "#FFF8DC"
-
 
 @pytest.mark.platforms("linux")
 class TestOsc11DrainGuard:

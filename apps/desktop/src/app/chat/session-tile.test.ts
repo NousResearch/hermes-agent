@@ -73,6 +73,11 @@ describe('shouldResumeSessionTile', () => {
     expect(shouldResumeSessionTile({ ...live, tileError: 'boom' })).toBe(false)
     expect(shouldResumeSessionTile({ ...live, resuming: true })).toBe(false)
   })
+
+  it('reloads a bound tab on screen whose history was dropped to save memory', () => {
+    expect(shouldResumeSessionTile({ ...live, runtimeId: 'rt-1', transcriptReleased: true })).toBe(true)
+    expect(shouldResumeSessionTile({ ...live, runtimeId: 'rt-1', transcriptReleased: true, resuming: true })).toBe(false)
+  })
 })
 
 describe('sessionTileResumeFailure', () => {

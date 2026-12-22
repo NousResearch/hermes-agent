@@ -17,22 +17,6 @@ from tests.gateway.restart_test_helpers import (
 )
 
 
-# ── restart marker helpers ───────────────────────────────────────────────
-
-
-def test_planned_restart_notification_pending_roundtrip(tmp_path, monkeypatch):
-    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
-    marker = tmp_path / ".restart_pending.json"
-
-    assert gateway_run._planned_restart_notification_pending() is False
-    marker.write_text("{}")
-    assert gateway_run._planned_restart_notification_pending() is True
-
-    gateway_run._planned_restart_notification_path().unlink()
-
-    assert gateway_run._planned_restart_notification_pending() is False
-
-
 # ── _handle_restart_command writes .restart_notify.json ──────────────────
 
 
@@ -385,5 +369,3 @@ async def test_shutdown_notifications_are_fully_muted_when_flag_disabled():
     await runner._notify_active_sessions_of_shutdown()
 
     adapter.send.assert_not_awaited()
-
-

@@ -170,6 +170,41 @@ def test_supported_encodings_return_the_exact_body(fetch, encoding, size):
     assert advertised == "gzip, deflate"
 
 
+@pytest.mark.parametrize("wbits", [zlib.MAX_WBITS, -zlib.MAX_WBITS], ids=["zlib", "raw"])
+@pytest.mark.parametrize("size", [1, 2, 3, 65536])
+def test_deflate_body_does_not_depend_on_how_it_is_chunked(fetch, wbits, size):
+    for body in (b"", b"x", json.dumps({"rows": list(range(500))}).encode()):
+        assert fetch(zlib.compress(body, wbits=wbits), "deflate", size=size)[0].body == body
+
+
+@pytest.mark.parametrize("size", [1, 65536])
+def test_raw_deflate_bomb_is_refused_without_inflating_it(fetch, size):
+    packer = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
+    bomb = b"".join(packer.compress(bytes(_MIB)) for _ in range(64)) + packer.flush()
+    fetch(b"warm", None)
+    tracemalloc.start()
+    try:
+        with pytest.raises(HttpError, match="limit") as error:
+            fetch(bomb, "deflate", size=size)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert error.value.reason == "refused" and peak < 4 * _MIB
+
+
+@pytest.mark.parametrize("size", [1, 65536])
+@pytest.mark.parametrize("body", [
+    b"\x78",  # only the first byte of a zlib header
+    zlib.compress(b"one")[:2],
+    zlib.compress(b"one", wbits=-zlib.MAX_WBITS)[:-1],
+    b"\xff\xff",  # neither a zlib header nor a raw deflate block
+], ids=["one-byte", "header-only", "cut-raw", "corrupt"])
+def test_cut_or_corrupt_deflate_is_an_error(fetch, body, size):
+    with pytest.raises(HttpError, match="DecodingError") as error:
+        fetch(body, "deflate", size=size)
+    assert error.value.reason == "failed"
+
+
 def test_body_of_exactly_the_limit_is_returned_and_one_more_byte_is_refused(fetch):
     assert len(fetch(gzip.compress(bytes(_MIB)), "gzip")[0].body) == _MIB
     with pytest.raises(HttpError, match="limit"):

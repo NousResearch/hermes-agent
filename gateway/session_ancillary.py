@@ -11,6 +11,7 @@ import sys
 
 from gateway.session_busy_controls import authorize
 from gateway.session_contract import SUBSCRIPTION_REQUIRED
+from persistence.core.answering import answers_client, to_thread
 from persistence.core.errors import AuthorityRefusal
 
 
@@ -301,6 +302,7 @@ async def approvals(connection, ref, params, *, ack=False):
                            'allow_permanent': 'always' in prompt['choices']} for _, prompt in pending]}
 
 
+@answers_client
 async def read(connection, ref, params, *, kind):
     fields = {'session_id', 'profile'} | ({'subagent_id'} if kind == 'tail' else set())
     if (set(params) - fields or not isinstance(ref.session_id, str) or not ref.session_id
@@ -336,7 +338,7 @@ async def read(connection, ref, params, *, kind):
             return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
 
         return _while_live(authority, live, ref, run)
-    return await asyncio.to_thread(project)
+    return await to_thread(project)
 
 
 def _while_live(authority, live, ref, fn):
@@ -536,6 +538,7 @@ def _session_servers(authority, sid, ready):
     return sorted(set(policy.toolsets) & enabled_mcp_server_names(json.loads(policy.config_json)) & set(ready))
 
 
+@answers_client
 async def _commit_session_mcp(connection, ref, params):
     """The calling local session's MCP servers as a gateway-committed generation (``commit_refresh``):
     never a running or queued turn's, never another session's."""

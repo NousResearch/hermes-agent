@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 
 
 class PluginAdapter(BasePlatformAdapter):
+    """The gateway's side of a plugin transport. Hermes builds it; plugins implement `PlatformAdapter`."""
+
     def __init__(self, config: PlatformConfig, platform: Platform, transport: PlatformAdapter) -> None:
         super().__init__(config, platform)
         self.transport = transport
@@ -32,6 +34,7 @@ class PluginAdapter(BasePlatformAdapter):
         self._callbacks: tuple[Dispatch, ReportFailure] | None = None
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
+        """Connect the transport and mark the platform connected."""
         connection = self._connection = object()
 
         async def dispatch(message: Inbound) -> None:
@@ -61,6 +64,7 @@ class PluginAdapter(BasePlatformAdapter):
                 self._mark_disconnected()
 
     async def disconnect(self) -> None:
+        """Disconnect the transport and stop accepting its messages."""
         self._connection = None
         try:
             await self.transport.disconnect()
@@ -68,6 +72,7 @@ class PluginAdapter(BasePlatformAdapter):
             self._mark_disconnected()
 
     async def receive(self, message: Inbound) -> None:
+        """Route one inbound message into the gateway."""
         source = self.build_source(
             chat_id=message.chat_id, chat_name=message.chat_name, chat_type=message.chat_type,
             user_id=message.user_id, user_name=message.user_name, is_bot=message.is_bot,
@@ -82,6 +87,7 @@ class PluginAdapter(BasePlatformAdapter):
         ))
 
     async def get_chat_info(self, chat_id: str) -> dict[str, str]:
+        """Look up a chat through the transport."""
         info = await self.transport.get_chat_info(chat_id)
         return {"name": info.name, "type": info.kind}
 
@@ -97,44 +103,54 @@ class PluginAdapter(BasePlatformAdapter):
 
     async def send(self, chat_id: str, content: str, reply_to: str | None = None,
                    metadata: Mapping[str, object] | None = None) -> SendResult:
+        """Send text through the transport."""
         return await self._deliver(chat_id, content, reply_to, metadata)
 
     async def send_image(self, chat_id: str, image_url: str, caption: str | None = None,
                          reply_to: str | None = None, metadata: Mapping[str, object] | None = None) -> SendResult:
+        """Send an image by URL."""
         return await self._deliver(chat_id, caption, reply_to, metadata, Media("image_url", image_url))
 
     async def send_animation(self, chat_id: str, animation_url: str, caption: str | None = None,
                              reply_to: str | None = None, metadata: Mapping[str, object] | None = None) -> SendResult:
+        """Send an animation by URL."""
         return await self._deliver(chat_id, caption, reply_to, metadata, Media("animation_url", animation_url))
 
     async def send_document(self, chat_id: str, file_path: str, caption: str | None = None,
                             file_name: str | None = None, reply_to: str | None = None,
                             metadata: Mapping[str, object] | None = None, **kwargs: object) -> SendResult:
+        """Send a local file."""
         return await self._deliver(chat_id, caption, reply_to, metadata, Media("document", file_path, file_name))
 
     async def send_image_file(self, chat_id: str, image_path: str, caption: str | None = None,
                               reply_to: str | None = None, metadata: Mapping[str, object] | None = None,
                               **kwargs: object) -> SendResult:
+        """Send a local image."""
         return await self._deliver(chat_id, caption, reply_to, metadata, Media("image", image_path))
 
     async def send_video(self, chat_id: str, video_path: str, caption: str | None = None,
                          reply_to: str | None = None, metadata: Mapping[str, object] | None = None,
                          **kwargs: object) -> SendResult:
+        """Send a local video."""
         return await self._deliver(chat_id, caption, reply_to, metadata, Media("video", video_path))
 
     async def send_voice(self, chat_id: str, audio_path: str, caption: str | None = None,
                          reply_to: str | None = None, metadata: Mapping[str, object] | None = None,
                          **kwargs: object) -> SendResult:
+        """Send a local audio file as a voice message."""
         return await self._deliver(chat_id, caption, reply_to, metadata, Media("voice", audio_path))
 
 
 class CardAdapter(PluginAdapter):
+    """A `PluginAdapter` for transports that render approval and clarify buttons."""
+
     async def _send_exec_approval_prompt(self, prompt: ExecApprovalPrompt) -> SendResult:
         card = ApprovalCard(prompt.session_key, prompt.request_id, tuple(prompt.actions))
         return await self._deliver(prompt.chat_id, prompt.text, None, prompt.metadata, card)
 
     async def send_clarify(self, chat_id: str, question: str, choices: list[str] | None, clarify_id: str,
                            session_key: str, metadata: dict[str, object] | None = None) -> SendResult:
+        """Send a clarify question as a card, or as text when it has no choices."""
         if not choices:
             return await super().send_clarify(chat_id, question, choices, clarify_id, session_key, metadata)
         pending = get_pending(clarify_id)

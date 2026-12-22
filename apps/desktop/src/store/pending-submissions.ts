@@ -346,7 +346,7 @@ function projectQueue(
 
     if (receipt) {
       if (receipt.status !== 'started') {
-        next.push({ ...entry, id: receipt.id, serverStatus: receipt.status, serverControls: receipt.controls, detachedHold: receipt.detachedHold })
+        next.push({ ...entry, id: receipt.id, serverStatus: receipt.status, serverControls: receipt.controls, automatic: receipt.automatic, detachedHold: receipt.detachedHold })
       }
 
       receipts.delete(receipt.id)

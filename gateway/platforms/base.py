@@ -4225,11 +4225,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if late_pending is not None:
             existing_task = self._session_tasks.get(session_key)
             if existing_task is not None and existing_task is not current_task:
-                # The in-band drain (or an earlier late-arrival drain) already spawned a follow-up task that
-                # owns this session. Re-queue the late-arrival event so that task picks it up — avoids
-                # spawning two concurrent _process_message_background tasks for the same key (#17758
-                # follow-up: prevents the create_task path from racing with itself across the
-                # in-band/finally boundary).
+                # A follow-up already owns the session. Requeue instead of spawning a second drain (#17758).
                 self._pending_messages[session_key] = late_pending
             else:
                 logger.debug("[%s] Late-arrival pending message during cleanup — spawning drain task", self.name)
@@ -4347,7 +4343,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             await self._run_processing_hook("on_processing_complete", event, outcome)
             raise
         except BaseException as e:
-            if closing_turn(e):  # Off-thread context resets can mask GeneratorExit. Never load plugins here.
+            if closing_turn(e, owner):  # Off-thread context resets can mask GeneratorExit. Never load plugins here.
                 abandoned = True
                 abandon_processing(self, event)
                 raise GeneratorExit from e
@@ -4359,12 +4355,17 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 raise
         finally:
             cleanup.close()
-            async def finish():
+            async def finish(owned=True):  # not owned: event-only cleanup, a newer guard keeps the session
                 await self._release_turn_marker(event)
                 event._turn_marker_handoff = False  # a later run of this object clears its own marker
+                run_gen = getattr(interrupt_event, "_hermes_run_generation", None) if generation is None else generation
+                if not owned:
+                    if run_gen is not None:  # an unscoped pop would take a newer turn's callback
+                        await self._fire_post_delivery_callback(session_key, run_gen)
+                    return
                 # Stop typing BEFORE the post-delivery callback: a stuck callback must not keep it alive.
                 await self._stop_typing_refresh(event.source.chat_id, typing_task, metadata=_typing_metadata, event=event)
-                await self._fire_post_delivery_callback(session_key, getattr(interrupt_event, "_hermes_run_generation", None) if generation is None else generation)
+                await self._fire_post_delivery_callback(session_key, run_gen)
                 # Callback work or a late refresh may have recreated typing — one final bounded stop.
                 await self._stop_typing_refresh(event.source.chat_id, None, metadata=_typing_metadata, stop_attempts=1, event=event)
                 # Flush any timer that missed the in-band drain, then reconcile ownership.

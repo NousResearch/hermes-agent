@@ -76,3 +76,79 @@ async def test_abandoning_an_older_turn_leaves_the_newer_turns_card(tmp_path):
         await asyncio.sleep(0)
     assert adapter._typing_messages[CHAT] == "spaces/S/messages/NEWER_THINK"
     adapter._patch_message.assert_not_awaited()
+
+
+T1, T2 = "spaces/S/threads/T1", "spaces/S/threads/T2"
+
+
+def _thread_event(thread, message_id):
+    source = SessionSource(platform=Platform("google_chat"), chat_id=CHAT, chat_type="group", thread_id=thread)
+    return MessageEvent(text="hi", message_type=MessageType.TEXT, source=source, message_id=message_id)
+
+
+async def _two_thread_turns(adapter):
+    """T1 then T2 start in one space; each posts its own thinking card in its own thread."""
+    created = iter(("spaces/S/messages/CARD_T1", "spaces/S/messages/CARD_T2", "spaces/S/messages/EXTRA"))
+    adapter._create_message = AsyncMock(side_effect=lambda chat, body: MagicMock(success=True, message_id=next(created)))
+    patched = []
+
+    async def patch(name, body):
+        patched.append((name, body["text"]))
+        return MagicMock(success=True, message_id=name)
+
+    adapter._patch_message = AsyncMock(side_effect=patch)
+    turns = (_thread_event(T1, "spaces/S/messages/IN1"), _thread_event(T2, "spaces/S/messages/IN2"))
+    for event in turns:
+        adapter._start_typing_refresh(event, asyncio.Event(), {"thread_id": event.source.thread_id})
+        await adapter.send_typing(CHAT, metadata={"thread_id": event.source.thread_id})
+    return turns, patched
+
+
+async def _settle():
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("abandon", [0, 1], ids=["older_thread", "newer_thread"])
+async def test_abandoning_one_threads_turn_leaves_the_other_threads_card(tmp_path, abandon):
+    adapter = _adapter(tmp_path)
+    turns, patched = await _two_thread_turns(adapter)
+    assert adapter._create_message.await_count == 2  # one card per thread, neither blocks the other
+    gone, live = turns[abandon], turns[1 - abandon]
+    adapter.on_processing_abandoned(gone)
+    await _settle()
+    no_reply = t("platform.google_chat.typing.no_reply")
+    assert patched == [(f"spaces/S/messages/CARD_{'T1' if gone is turns[0] else 'T2'}", no_reply)]
+    # The live thread's answer lands in its own card, not the abandoned thread's.
+    result = await adapter.send(CHAT, "answer", metadata={"thread_id": live.source.thread_id})
+    own = f"spaces/S/messages/CARD_{'T1' if live is turns[0] else 'T2'}"
+    assert result.message_id == own and patched[-1] == (own, "answer")
+    assert adapter._create_message.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_late_card_of_an_abandoned_thread_is_retired_without_touching_the_sibling(tmp_path):
+    adapter = _adapter(tmp_path)
+    (t1, _), patched = await _two_thread_turns(adapter)
+    release = asyncio.Event()
+
+    async def slow_create(chat, body):
+        await release.wait()
+        return MagicMock(success=True, message_id="spaces/S/messages/T3_LATE")
+
+    adapter._create_message = AsyncMock(side_effect=slow_create)
+    t3 = _thread_event("spaces/S/threads/T3", "spaces/S/messages/IN3")
+    adapter._start_typing_refresh(t3, asyncio.Event(), {"thread_id": t3.source.thread_id})
+    pending = asyncio.ensure_future(adapter.send_typing(CHAT, metadata={"thread_id": t3.source.thread_id}))
+    await _settle()
+    adapter.on_processing_abandoned(t3)
+    release.set()
+    await pending
+    await _settle()
+    assert patched == [("spaces/S/messages/T3_LATE", t("platform.google_chat.typing.no_reply"))]
+    # Completing T1 reaps only T1's card; T2's stays for T2's reply.
+    from gateway.platforms.base import ProcessingOutcome
+    await adapter.on_processing_complete(t1, ProcessingOutcome.CANCELLED)
+    assert patched[-1] == ("spaces/S/messages/CARD_T1", t("platform.google_chat.typing.interrupted"))
+    assert list(adapter._typing_messages.values()) == ["spaces/S/messages/CARD_T2"]

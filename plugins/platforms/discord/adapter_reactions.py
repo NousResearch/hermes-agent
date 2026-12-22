@@ -28,6 +28,15 @@ class DiscordReactionsMixin:
         """message id → (the turn handling it, its loop); a re-dispatch of the message replaces it."""
         return self.__dict__.setdefault("_discord_turn_claims", {})
 
+    def _start_writes(self) -> dict[str, asyncio.Future]:
+        """message id → its latest in-flight 'processing' write. A closed turn orphans that write in
+        its worker thread; later writes for the message wait on it so it cannot land after them."""
+        return self.__dict__.setdefault("_discord_start_writes", {})
+
+    async def _after_start_write(self, message_id: str) -> None:
+        if (pending := self._start_writes().get(message_id)) is not None:
+            await asyncio.wait({pending})
+
     async def _add_reaction(self, message: Any, emoji: str) -> bool:
         """Add an emoji reaction to a Discord message."""
         if not message or not hasattr(message, "add_reaction"):
@@ -79,13 +88,24 @@ class DiscordReactionsMixin:
             message = await self._reaction_target(event)
             if hasattr(message, "add_reaction"):
                 acked = await self._add_reaction(message, "👀")
-        await asyncio.to_thread(self._record_discord_processing_start, event, emoji_ack=acked)
+        writes, prior = self._start_writes(), self._start_writes().get(message_id)
+
+        async def _write() -> None:
+            if prior is not None:
+                await asyncio.wait({prior})
+            await asyncio.to_thread(self._record_discord_processing_start, event, emoji_ack=acked)
+        write = asyncio.ensure_future(_write())
+        if message_id:
+            writes[message_id] = write
+            write.add_done_callback(lambda done: writes.get(message_id) is done and writes.pop(message_id, None))
+        await write
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         """Swap the in-progress reaction for final reaction and durable state."""
         claims = self._turn_claims()
         if claims.get(message_id := _turn_message_id(event), (None,))[0] is event:
             claims.pop(message_id, None)
+        await self._after_start_write(message_id)
         await asyncio.to_thread(self._record_discord_processing_complete, event, outcome)
         if not self._reactions_enabled():
             return
@@ -112,7 +132,11 @@ class DiscordReactionsMixin:
     def _record_abandoned_turn(self, event: MessageEvent) -> None:
         if _turn_message_id(event) in self._turn_claims():
             return  # re-dispatched meanwhile: that turn owns the row now
-        task = asyncio.ensure_future(
-            asyncio.to_thread(self._record_discord_processing_complete, event, ProcessingOutcome.FAILURE))
+        async def _fail() -> None:
+            message_id = _turn_message_id(event)
+            await self._after_start_write(message_id)  # its own start write may still be in flight
+            if message_id not in self._turn_claims():
+                await asyncio.to_thread(self._record_discord_processing_complete, event, ProcessingOutcome.FAILURE)
+        task = asyncio.ensure_future(_fail())
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)

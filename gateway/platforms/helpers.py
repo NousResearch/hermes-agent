@@ -1433,12 +1433,11 @@ def defer_turn_cleanup(loop, adapter, key, guard, owner, typing_task, finish) ->
     """GC can run on a registry worker. Only the owning loop may drive turn cleanup."""
     def resume() -> None:
         current = adapter._session_tasks.get(key)
-        if adapter._active_sessions.get(key) is not guard or (current is not None and current is not owner):
-            if typing_task is not None:
-                typing_task.cancel()
-            return
-        task = loop.create_task(finish())
-        if current is not None:
+        owned = adapter._active_sessions.get(key) is guard and (current is None or current is owner)
+        if not owned and typing_task is not None:
+            typing_task.cancel()
+        task = loop.create_task(finish(owned))
+        if owned and current is not None:
             adapter._track_session_task(key, task)
         else:
             adapter._background_tasks.add(task)

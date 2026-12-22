@@ -653,3 +653,86 @@ async def test_abandoning_a_superseded_turn_keeps_the_newer_claim(adapter):
     status = adapter._with_discord_recovery_db(lambda conn: conn.execute(
         "SELECT status FROM discord_messages WHERE message_id='97'").fetchone()[0])
     assert status == "processing"
+
+
+def _hold_start_write(adapter, message_id):
+    """Block the start hook's worker-thread write for one message until released."""
+    import threading
+    entered, release, landed = threading.Event(), threading.Event(), threading.Event()
+    original = adapter._record_discord_processing_start
+
+    def held(event, *, emoji_ack):
+        if str(event.message_id) != message_id or entered.is_set():
+            return original(event, emoji_ack=emoji_ack)
+        entered.set()
+        assert release.wait(5), "start write never released"
+        original(event, emoji_ack=emoji_ack)
+        landed.set()
+    adapter._record_discord_processing_start = held
+    return entered, release, landed
+
+
+async def _close_during_start_write(adapter, event, entered):
+    from gateway.session import build_session_key
+
+    async def handler(_event):
+        raise AssertionError("handler must not run")
+    adapter._message_handler = handler
+    turn = adapter._process_message_in_task(event, build_session_key(event.source))
+    waiting = turn.send(None)
+    deadline = asyncio.get_running_loop().time() + 5
+    while not entered.is_set():  # step by hand until the start write is in its worker thread
+        assert asyncio.get_running_loop().time() < deadline, "start write never began"
+        await asyncio.wait({waiting}, timeout=0.01)
+        if waiting.done():
+            waiting = turn.send(None)
+    await asyncio.to_thread(turn.close)
+    for _ in range(3):
+        await asyncio.sleep(0)
+    # Let any abandonment write that does not wait for the start write land first.
+    if adapter._background_tasks:
+        await asyncio.wait(set(adapter._background_tasks), timeout=0.5)
+
+
+def _status(adapter, message_id):
+    return adapter._with_discord_recovery_db(lambda conn: conn.execute(
+        "SELECT status FROM discord_messages WHERE message_id=?", (message_id,)).fetchone()[0])
+
+
+@pytest.mark.asyncio
+async def test_abandoning_during_the_start_write_still_releases_the_claim(adapter):
+    """Closed while the start hook's 'processing' write is in its worker thread: the abandonment's
+    failure write must land after it, or backfill skips the message for 10 minutes."""
+    message = make_message(message_id=98)
+    event = _turn_event(message)
+    adapter.config.typing_indicator = False
+    entered, release, landed = _hold_start_write(adapter, "98")
+    await _close_during_start_write(adapter, event, entered)
+    release.set()
+    assert await asyncio.to_thread(landed.wait, 5)
+    deadline = asyncio.get_running_loop().time() + 5
+    while not await adapter._should_backfill_discord_message(message):
+        assert asyncio.get_running_loop().time() < deadline, f"left claimed: {_status(adapter, '98')}"
+        await asyncio.sleep(0.05)
+    assert "98" not in adapter._turn_claims()
+
+
+@pytest.mark.asyncio
+async def test_start_write_of_an_abandoned_turn_cannot_clobber_a_newer_turn(adapter):
+    message = make_message(message_id=99)
+    older, newer = _turn_event(message), _turn_event(message)
+    adapter.config.typing_indicator = False
+    entered, release, landed = _hold_start_write(adapter, "99")
+    await _close_during_start_write(adapter, older, entered)
+
+    async def redispatch():  # a re-dispatch of the message takes over and completes
+        await adapter.on_processing_start(newer)
+        await adapter.on_processing_complete(newer, ProcessingOutcome.SUCCESS)
+    newer_turn = asyncio.ensure_future(redispatch())
+    await asyncio.wait({newer_turn}, timeout=0.5)  # may run ahead of the held start write
+    release.set()
+    await newer_turn
+    assert await asyncio.to_thread(landed.wait, 5)
+    if adapter._background_tasks:
+        await asyncio.gather(*adapter._background_tasks)
+    assert _status(adapter, "99") == "responded"

@@ -304,6 +304,33 @@ def test_a_provider_installed_during_resolution_resolves_in_that_same_call(tmp_p
             del sys.modules[name]
 
 
+def test_startup_does_not_report_a_bundled_provider_as_missing(tmp_path, monkeypatch):
+    import hermes_cli.plugin_catalog as catalog
+    import pm.install
+
+    monkeypatch.setattr(catalog, "load_catalog_live", lambda: [])
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("auxiliary:\n  vision:\n    provider: google-ai-ultra\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: False)
+    bundle = tmp_path / "bundle"
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundle))
+    provider = bundle / "model-providers" / "google" / "__init__.py"
+    provider.parent.mkdir(parents=True)
+    provider.touch()
+
+    said = []
+    lcm.recover_at_startup(say=said.append)
+    assert not said
+
+    # A later build can drop the bundle. Don't mark it as a permanent home install.
+    provider.unlink()
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
+    lcm.recover_at_startup(say=said.append)
+    assert any("plugins install google" in message for message in said)
+
+
 def test_auto_and_native_url_google_routes_recover_before_resolving(tmp_path, monkeypatch, installs):
     """Env-key auto-detection (GOOGLE_API_KEY without active_provider) and native-URL custom routes
     trigger Google left-core recovery during runtime resolution; OpenAI-compat /openai routes do not."""

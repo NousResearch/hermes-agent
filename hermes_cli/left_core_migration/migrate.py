@@ -23,6 +23,7 @@ from hermes_cli.left_core_migration.rows import LeftCoreFeature, feature_in_use
 from hermes_cli.left_core_migration.hints import _platform_feature, _provider_feature
 from hermes_cli.left_core_migration.locks import _installs_held, startup_lock_wait
 from hermes_cli.left_core_migration.notices import _claim_notices, _queue_notice
+from hermes_cli.plugin_identity import bundled_model_provider_exists
 
 logger = logging.getLogger(__name__)
 
@@ -287,7 +288,10 @@ def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = Fals
         config = _read_config(home)
         if _marked(config, _INSTALLED_KEY, feature) or any(f.plugin == feature.plugin for f in out):
             continue  # one install per plugin: two rows may name the same one
-        if not feature_in_use(feature, home, process_env=process_env):
+        # Don't stamp a bundled provider as installed in this home: a later build may drop it.
+        if not feature_in_use(feature, home, process_env=process_env) or (
+            feature.providers and bundled_model_provider_exists(feature.plugin)
+        ):
             continue
         if seen is not None:
             if feature.plugin in seen:

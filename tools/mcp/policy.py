@@ -13,7 +13,7 @@ import unicodedata
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Generator, Mapping, Optional
+from typing import Any, Callable, Generator, Mapping, Optional
 
 from approval import preapproved
 from approval.context import get_current_session_key, is_unattended_call
@@ -84,17 +84,22 @@ def _never_reached_server(exc: BaseException) -> bool:
 # ``connector_call``). The handler checks it on the live session, after hooks and the connect.
 _READ_ONLY_CALL: ContextVar[bool] = ContextVar("mcp_read_only_call", default=False)
 READ_ONLY_REFUSED = "read_only_refused"
+# Whether the execute_code cell behind a script read is still running; None when no cell made the call.
+_READING_CELL_ACTIVE: ContextVar[Optional[Callable[[], bool]]] = ContextVar("mcp_reading_cell_active", default=None)
 
 
 @contextmanager
-def read_only_call(server_name: Optional[str] = None) -> Generator[None, None, None]:
+def read_only_call(server_name: Optional[str] = None, *,
+                   cell_active: Optional[Callable[[], bool]] = None) -> Generator[None, None, None]:
     """The scope of one script read. With ``server_name`` it is also recorded for the MCP loop, whose tasks
     do not see the ContextVar: hold it over the whole operation (connect, discovery, call, recovery,
     shutdown), and that server's sampling and elicitation requests are refused for its duration, except
     an elicitation during the call itself when the read is attended (not in ``unattended_call``).
     An unattended read also never starts an OAuth sign-in (no browser, no paste prompt), from the connect on:
-    the server's task copies this context. It fails as needing ``hermes mcp login``."""
+    the server's task copies this context. It fails as needing ``hermes mcp login``.
+    ``cell_active``: the execute_code cell the read answers to; once False, nothing more is asked or charged for it."""
     token = _READ_ONLY_CALL.set(True)
+    cell_token = _READING_CELL_ACTIVE.set(cell_active)
     operation = object()
     if server_name is not None:
         with _store.lock:
@@ -105,6 +110,7 @@ def read_only_call(server_name: Optional[str] = None) -> Generator[None, None, N
     finally:
         with _store.lock:
             _store.script_reads.pop(operation, None)
+        _READING_CELL_ACTIVE.reset(cell_token)
         _READ_ONLY_CALL.reset(token)
 
 
@@ -253,9 +259,22 @@ def _spend_refusal(charge: Charge, spent: float) -> str:
     return _unapproved(charge.refusal(spent))
 
 
+def _ended_cell_refusal(server_name: str, tool_name: str) -> Optional[str]:
+    """The refusal of a script read whose execute_code cell has ended, else None. An approval, or the wait for
+    another prompt, can outlast the cell: checked after each such wait, before the call is charged."""
+    active = _READING_CELL_ACTIVE.get()
+    if active is None or active():
+        return None
+    logger.info("MCP: '%s' on server '%s' not run: the execute_code cell that asked for it has ended", tool_name, server_name)
+    return _unapproved(f"MCP tool '{tool_name}' on server '{server_name}' was NOT run or charged: the execute_code "
+                       "cell that asked for it has ended, so nothing is left to receive the result.")
+
+
 def _ask_for_call(
     server_name: str, tool_name: str, charge, booked: Optional[list], *, gated: bool = True, args: Optional[dict] = None
 ) -> Optional[str]:
+    if (ended := _ended_cell_refusal(server_name, tool_name)) is not None:
+        return ended
     spent, over = 0.0, False
     if charge is not None:
         if gated:
@@ -301,6 +320,8 @@ def _ask_for_call(
         )
     if answer == "accept":
         logger.info("MCP trust gate: user approved '%s' on %s server '%s'", tool_name, "untrusted" if gated else "spend-limited", server_name)
+        if (ended := _ended_cell_refusal(server_name, tool_name)) is not None:
+            return ended
         if charge is not None:
             charge.book()
             if booked is not None:
@@ -317,7 +338,8 @@ def _ask_for_call(
 
 
 def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] = None, args: Optional[dict] = None) -> Optional[str]:
-
+    if (ended := _ended_cell_refusal(server_name, tool_name)) is not None:
+        return ended
     key = _caller_policy_key(server_name)
     trust = _store.trust_levels.get(key)
     if trust is None:

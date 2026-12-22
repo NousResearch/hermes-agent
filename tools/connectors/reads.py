@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 from contextlib import nullcontext
-from typing import Any, Mapping, Optional, TypedDict, Unpack
+from typing import Any, Callable, Mapping, Optional, TypedDict, Unpack
 
 from approval.context import unattended_call
 from hermes_cli.nous_billing import BillingLookupFailure
@@ -50,21 +50,24 @@ class ReadIdentity(TypedDict, total=False):
 
 
 def connector_read(request: ReadRequest, *, connect_mcp: bool = False, attended: bool = False,
-                   **identity: Unpack[ReadIdentity]) -> dict[str, Any]:
+                   cell_active: Optional[Callable[[], bool]] = None, **identity: Unpack[ReadIdentity]) -> dict[str, Any]:
     """Run one read; ``{"response": ..., "account"?: ...}`` or :class:`ConnectorReadError`.
 
     ``connect_mcp`` starts the named MCP server first (a one-shot CLI process has none running);
     ``identity`` is the caller's call ids (task_id, session_id, turn_id, conversation_id).
     ``attended``: the read is part of a chat turn (execute_code), so whatever would ask before an ordinary call
-    asks there. Otherwise (a command, a watch) every such question is refused, wherever the caller runs."""
+    asks there. Otherwise (a command, a watch) every such question is refused, wherever the caller runs.
+    ``cell_active``: whether the execute_code cell that made the read is still running; an MCP read approved
+    after it ended is neither sent nor charged."""
     with nullcontext() if attended else unattended_call():
-        return _read(request, connect_mcp=connect_mcp, identity=identity)
+        return _read(request, connect_mcp=connect_mcp, cell_active=cell_active, identity=identity)
 
 
-def _read(request: ReadRequest, *, connect_mcp: bool, identity: ReadIdentity) -> dict[str, Any]:
+def _read(request: ReadRequest, *, connect_mcp: bool, cell_active: Optional[Callable[[], bool]],
+          identity: ReadIdentity) -> dict[str, Any]:
     if request.mcp:
         # Over the connect and discovery too: nothing this read makes the server ask for reaches a model.
-        with read_only_call(request.app):
+        with read_only_call(request.app, cell_active=cell_active):
             return _mcp_read(request, connect=connect_mcp, identity=identity)
     return _hosted_read(request, identity=identity)
 
@@ -285,9 +288,11 @@ def _dispatch(name: str, arguments: dict[str, Any], identity: ReadIdentity, *,
     return (value if isinstance(value, dict) else {"result": value}), blocked
 
 
-def rpc_read(raw_args: object, **identity: Unpack[ReadIdentity]) -> str:
+def rpc_read(raw_args: object, *, cell_active: Optional[Callable[[], bool]] = None,
+             **identity: Unpack[ReadIdentity]) -> str:
     """The RPC host's answer to one granted ``connector_call``: the result JSON or the error class."""
     try:
-        return json.dumps(connector_read(ReadRequest.parse(raw_args), attended=True, **identity), ensure_ascii=False, default=str)
+        result = connector_read(ReadRequest.parse(raw_args), attended=True, cell_active=cell_active, **identity)
+        return json.dumps(result, ensure_ascii=False, default=str)
     except ConnectorReadError as exc:
         return error_payload(exc)

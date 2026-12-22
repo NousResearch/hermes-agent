@@ -11,6 +11,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
+import subprocess
+import sys
 import threading
 from types import SimpleNamespace
 from typing import Any
@@ -29,6 +32,10 @@ from tests.tools.mcp.fixtures import (
     reset_mcp_state,
 )
 from tests.waiting import wait_until
+from tools import code_execution_rpc
+from tools.code_execution_tool import _sandbox_tools_for
+from tools.code_kernel import execute_in_session_kernel, shutdown_all_kernels
+from tools.code_kernel_remote import execute_in_remote_kernel, shutdown_all_remote_kernels
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
 from tools.connectors.reads import connector_read, rpc_read
 from tools.mcp import policy
@@ -267,6 +274,75 @@ def test_spend_limit_asks_the_person_behind_execute_code_and_refuses_an_unattend
 
     assert json.loads(registry.dispatch("mcp__inbox__read_item", {})) == {"result": "item"}
     assert len(chat.asked) == 3  # the ordinary call still asks
+
+
+class _LocalShell:
+    """A remote terminal backend's contract (run one command to completion) over this machine's shell."""
+
+    def __init__(self, temp_dir) -> None:
+        self._temp_dir = str(temp_dir)
+
+    def get_temp_dir(self) -> str:
+        return self._temp_dir
+
+    def execute(self, command, cwd=None, timeout=None, stdin_data=None):
+        done = subprocess.run(["bash", "-c", command], cwd=cwd, timeout=timeout, env=dict(os.environ),
+                              input=stdin_data or "", capture_output=True, text=True, encoding="utf-8", check=False)
+        return {"output": done.stdout, "returncode": done.returncode}
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("backend", ["local", "remote"])
+def test_an_over_limit_read_approved_after_its_cell_timed_out_is_neither_sent_nor_charged(
+        inbox, hermes_home, chat, monkeypatch, tmp_path, backend):
+    """An answer in time still runs and books the read; after the timeout no script is left to receive it."""
+    hermes_home.write_config({"mcp_servers": {"inbox": COSTED}})
+    discover_mcp_tools()
+    replies: list[dict] = []
+
+    def _recorded(*args, **kwargs):
+        reply = rpc_read(*args, **kwargs)
+        replies.append(json.loads(reply))
+        return reply
+
+    monkeypatch.setattr(code_execution_rpc, "rpc_read", _recorded)
+    grants = _sandbox_tools_for(["mcp__inbox__read_item"])
+    code = "import hermes_tools\nprint(hermes_tools.connector_call('inbox', 'read_item', mcp=True)['response'])"
+
+    def _cell(timeout: int) -> dict:
+        if backend == "remote":
+            result = execute_in_remote_kernel(
+                code, env=_LocalShell(tmp_path), env_type="local", task_env_id="late-read", sandbox_tools=grants,
+                timeout=timeout, max_tool_calls=5, reset=False)
+            assert result is not None
+            return result
+        return json.loads(execute_in_session_kernel(
+            code, task_id="late-read", mode="strict", child_python=sys.executable, child_cwd=str(tmp_path),
+            sandbox_tools=grants, timeout=timeout, max_tool_calls=5, reset=False, is_interrupted=lambda: False))
+
+    cell_over = threading.Event()
+    try:
+        assert _cell(30)["status"] == "success"
+        assert replies == [{"response": "item"}]
+        assert inbox.tool_calls == 1 and sum(policy._spent.values()) == 30
+
+        def _answer_late(command, _description, **_kw):
+            chat.asked.append(command)
+            cell_over.wait(60)
+            return "once"
+
+        set_approval_callback(_answer_late)
+        assert _cell(6)["status"] == "timeout"
+        assert len(chat.asked) == 2 and len(replies) == 1  # still waiting for the person
+        cell_over.set()
+        wait_until(lambda: len(replies) == 2)
+    finally:
+        cell_over.set()
+        shutdown_all_kernels()
+        shutdown_all_remote_kernels()
+
+    assert inbox.tool_calls == 1 and sum(policy._spent.values()) == 30
+    assert replies[1]["connector_error"] == "refused" and "has ended" in replies[1]["error"]
 
 
 def test_execute_code_read_shows_the_servers_own_question_but_never_samples(inbox, chat):

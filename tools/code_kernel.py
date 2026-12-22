@@ -399,7 +399,7 @@ class CellAuthority:
                 identity["turn_id"] = self.turn_id
             if self.conversation_id is not None:
                 identity["conversation_id"] = self.conversation_id
-            return dispatch_sandbox_call(tool_name, tool_args, self.task_id, **identity)
+            return dispatch_sandbox_call(tool_name, tool_args, self.task_id, cell_active=lambda: self.active, **identity)
         finally:
             if previous is not None:
                 try:

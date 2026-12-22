@@ -240,8 +240,7 @@ def _warm_if_idle(authority, session_id):
     if live is None or not live.subscribers or live.task is not None or _stopping(runner):
         return
     try:
-        from gateway.session_runtime_workers import uncounted_runtime_work
-        if getattr(runner, '_running_agents', None) or uncounted_runtime_work(runner):
+        if runner._active_work_count():
             return
         from gateway.session_policy import policy_for_source
         policy = policy_for_source(runner, live.source)

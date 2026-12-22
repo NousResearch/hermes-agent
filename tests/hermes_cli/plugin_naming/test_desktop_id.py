@@ -39,8 +39,9 @@ LITERAL = {
         "const META = { v: 1 }\nexport default { id: 'a', ...{ id: META.nope }, id: 'hello' }"),
     "id after an id that refers to a missing property": (
         "const META = { v: 1 }\nexport default { id: META.nope, id: 'hello' }"),
-    "object that spreads one which spreads it back": (
-        "var b = { ...a }\nvar a = { ...b, id: 'hello' }\nexport default { ...a, ...b }"),
+    "export list before the declaration": "export { p as default }\nconst p = { id: 'hello' }",
+    "id after a constant that is read before its declaration": (
+        "var b = { ...a, id: 'hello' }\nvar a = { id: 'x' }\nexport default b"),
     "repeated key, the last one counts": "export default { id: 'first', id: 'hello' }",
     "an export inside comments, strings and patterns": (
         "// export default { id: 'comment' }\n/* export default { id: 'block' } */\n"
@@ -95,6 +96,19 @@ UNRESOLVED = {
     "imported constant": ("import { ID } from './id.js'\nexport default { id: ID }", Unresolved.COMPUTED),
     "undeclared name": ("export default { id: ID }", Unresolved.COMPUTED),
     "circular aliases": ("var a = b, b = a\nexport default { id: a }", Unresolved.COMPUTED),
+    "constant that reads itself": ("var a = { ...a }\nexport default { id: 'x', ...a }", Unresolved.COMPUTED),
+    "object that spreads one which spreads it back": (
+        "var b = { ...a }\nvar a = { ...b, id: 'hello' }\nexport default { ...a, ...b }", Unresolved.COMPUTED),
+    "object read before its declaration": (
+        "var b = a\nvar a = { id: 'x' }\nexport default { id: 'y', ...b }", Unresolved.COMPUTED),
+    "string read before its declaration": ("var s = t\nvar t = 'x'\nexport default { id: s }", Unresolved.COMPUTED),
+    "export before the declaration of what it spreads": (
+        "export default { id: 'y', ...b }\nvar b = { id: 'x' }", Unresolved.COMPUTED),
+    "constant read before its declaration": (
+        "const s = t\nconst t = 'x'\nexport default { id: s }", Unresolved.COMPUTED),
+    "constants that read one another in a circle": (
+        "var o0 = {...o1}\nvar o1 = {id: o2.id}\nvar o2 = {id: o0.v}\nexport default {...o1, id: o2.id}",
+        Unresolved.COMPUTED),
     "unknown spread after the id": ("export default { id: 'hello', ...extra() }", Unresolved.COMPUTED),
     "unknown computed key after the id": ("export default { id: 'hello', [key()]: 'x' }", Unresolved.COMPUTED),
     "spread whose id refers to a missing property": (
@@ -360,6 +374,19 @@ def test_a_file_with_too_many_tokens_is_not_read_to_its_end(monkeypatch):
     monkeypatch.setattr(desktop_id, "MAX_TOKENS", 7)
     assert read_desktop_id(source).id == "hello"
     assert read_desktop_id(source + "; '").unresolved is Unresolved.TOO_MUCH_WORK      # not: the string never ends
+
+
+def _at_depth(calls, function, *args):
+    return _at_depth(calls - 1, function, *args) if calls else function(*args)
+
+
+@pytest.mark.parametrize(("links", "expected"), [(90, ("hello", None)), (200, (None, Unresolved.UNREADABLE))])
+def test_how_deep_values_may_be_nested_does_not_depend_on_the_caller(links, expected):
+    source = "const o0 = { id: 'hello' }\n" + "".join(
+        f"const o{i + 1} = {{ ...o{i} }}\n" for i in range(links)) + f"export default o{links}"
+    for calls in (0, 400):
+        found = _at_depth(calls, read_desktop_id, source)
+        assert (found.id, found.unresolved) == expected
 
 
 FRAGMENTS = ("export", "default", "const", "let", "var", "function", "class", "import", "from", "as", "id", "x",

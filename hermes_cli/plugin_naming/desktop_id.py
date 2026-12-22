@@ -40,6 +40,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import cache
 
 
 class Unresolved(enum.Enum):
@@ -283,6 +284,11 @@ class _Module:
         self.bindings: dict[str, list[tuple[int, _Span]]] = defaultdict(list)
         for name, at, value in self._declared(self.top):
             self.bindings[name].append((at, value))
+        # Every use of a name asks about the scopes around it, so each scope is worked out once.
+        self.is_parameter_list = cache(self._is_parameter_list)
+        self.parameters = cache(self._parameters)
+        self.scope_names = cache(self._scope_names)
+        self.arrow_scopes = cache(self._arrow_scopes)
 
     # Token helpers
 
@@ -624,11 +630,11 @@ class _Module:
             return True
         inside = at
         for opener in self._enclosing(at):
-            if self._is_parameter_list(opener) and name in self._parameters(opener):
+            if self.is_parameter_list(opener) and name in self.parameters(opener):
                 return True
             if name in self._arrow_parameters(inside):
                 return True
-            if self._is(opener, "{") and name in self._scope_names(opener):
+            if self._is(opener, "{") and name in self.scope_names(opener):
                 return True
             inside = opener
         return name in self._arrow_parameters(inside)
@@ -673,27 +679,38 @@ class _Module:
     def _is_function_body(self, opener: int) -> bool:
         return self._is_arrow_block(opener) or (
             self._is(opener, "{") and self._is(opener - 1, ")") and not self._is_catch(opener)
-            and self._is_parameter_list(self.tokens[opener - 1].pair))
+            and self.is_parameter_list(self.tokens[opener - 1].pair))
 
     def _parameters(self, opener: int) -> set[str]:
         return {name for name, _ in self._targets(opener + 1, self.tokens[opener].pair)}
 
-    def _arrow_parameters(self, inside: int) -> set[str]:
+    def _arrow_parameters(self, inside: int) -> frozenset[str]:
         """Parameters of the arrow functions without braces whose body holds *inside*."""
-        names: set[str] = set()
-        at = inside - 1
-        while at > self.tokens[inside].parent and not self._is(at, ",", ";"):
-            if self._is(at, "=>") and self._expression(at + 1, len(self.tokens), arrow_body=True).end > inside:
-                names |= self._parameters_before(at)
-            at = self._before(at)
-        return names
+        return self.arrow_scopes(self.tokens[inside].parent).get(inside, frozenset())
+
+    def _arrow_scopes(self, parent: int) -> dict[int, frozenset[str]]:
+        """:meth:`_arrow_parameters` of every token right inside the bracket *parent* that has any."""
+        scopes: dict[int, frozenset[str]] = {}
+        arrows: list[tuple[int, set[str]]] = []              # where each body ends, and its parameters
+        names: frozenset[str] = frozenset()
+        for at in self._level(parent + 1, self.tokens[parent].pair if parent >= 0 else len(self.tokens)):
+            held = [arrow for arrow in arrows if arrow[0] > at]
+            if len(held) < len(arrows):
+                arrows, names = held, frozenset().union(*(own for _, own in held))
+            if names:
+                scopes[at] = names
+            if self._is(at, "=>"):
+                own = self._parameters_before(at)
+                arrows.append((self._expression(at + 1, len(self.tokens), arrow_body=True).end, own))
+                names |= own
+        return scopes
 
     def _parameters_before(self, end: int) -> set[str]:
         """The parameter names that end right before *end*: ``(a, b)`` or a bare ``a``."""
         last = end - 1
         if not self._is(last, ")"):
             return {self.tokens[last].text}
-        return self._parameters(self.tokens[last].pair)
+        return self.parameters(self.tokens[last].pair)
 
     def _scope_names(self, opener: int) -> set[str]:
         """Names the block or function body at *opener* declares, with the function's parameters."""

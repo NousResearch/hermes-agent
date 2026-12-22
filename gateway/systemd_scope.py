@@ -49,10 +49,26 @@ _HOST_MEMORY_RESERVE_BYTES = 2 * 1024 * 1024 * 1024
 # unit), so when the whole host runs out of memory the kernel would pick the largest process,
 # often the gateway (#170213). Raising the score needs no privilege.
 _CHILD_OOM_SCORE_ADJ = 1000
+# What systemd gives a user service, the generated gateway unit included.
+_SERVER_OOM_SCORE_ADJ = 200
 # ``choom`` prefix that applies it, set only once the availability probe has seen it work.
 # systemd has no property for this on scopes (``OOMScoreAdjust=`` is refused), and a ``sh -c``
 # prefix is not transparent: dash drops variables such as exported bash functions.
 _OOM_PREFERENCE_PREFIX: list[str] = []
+
+
+def drop_inherited_oom_preference() -> None:
+    """A gateway or dashboard backend started from a scoped command (a kanban worker's client,
+    ``hermes update`` in a terminal) serves everyone and outlives that command: go back to a
+    service's score, so it is not killed first in the command's place. Best effort."""
+    if not _IS_LINUX:
+        return
+    score = Path("/proc/self/oom_score_adj")
+    try:
+        if int(score.read_text(encoding="utf-8")) == _CHILD_OOM_SCORE_ADJ:
+            score.write_text(str(_SERVER_OOM_SCORE_ADJ), encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        logger.debug("Could not reset the inherited OOM score: %s", exc)
 
 
 def _memory_overrides() -> list[int]:
@@ -232,7 +248,7 @@ def _systemd_run_user_scope_available() -> bool:
                     prefix = [choom, "-n", str(_CHILD_OOM_SCORE_ADJ), "--"] if choom else []
                     for _attempt in range(2):
                         result = subprocess.run(
-                            # Always exits 0, so a failing choom cannot cost the scope; stdout is the
+                            # Exits 0 even when choom fails, so that cannot cost the scope; stdout is the
                             # score a command started through the prefix really got.
                             _systemd_scope_argv(binary, probe_unit, "/bin/sh", "-c", '"$@"; exit 0', "sh",
                                                 *prefix, "/bin/sh", "-c",

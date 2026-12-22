@@ -4311,6 +4311,8 @@ export const esOverrides = {
     attach: 'Adjuntar',
     queued: count => `${count} en cola`,
     queuedPaused: count => `${count} en cola — en pausa`,
+    queuedAutomatic: count => `${count} ${count === 1 ? 'automático' : 'automáticos'}`,
+    queueAutomaticNote: 'Automático, no es tuyo',
     attachmentOnly: 'Turno solo con adjunto',
     emptyTurn: 'Turno vacío',
     hiddenQueued: 'Nota de configuración',

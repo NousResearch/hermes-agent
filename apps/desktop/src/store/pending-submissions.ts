@@ -30,6 +30,8 @@ interface PendingSubmission {
   seen?: PendingSnapshotFence
   /** The snapshot's queued-row controls; carried to the card only, never journaled. */
   controls?: string[]
+  /** The snapshot's `automation` flag; carried to the card only, never journaled. */
+  automatic?: boolean
   /** When this record was last tracked or retired (ms); a record nothing waits on expires by it. */
   at?: number
 }
@@ -311,6 +313,7 @@ function collectReceipts(value: RawReceipts, known: Record<string, PendingSubmis
       text: typeof raw.user === 'string' ? raw.user : (known[id]?.text ?? ''),
       status: stale ? known[id].status : raw.status,
       detachedHold: stale ? known[id].detachedHold : checkWindow(raw.detached_hold, known[id]),
+      automatic: raw.automation,
       ...(Array.isArray(raw.controls) ? { controls: raw.controls.filter((c: unknown) => typeof c === 'string') } : {})
     })
   }
@@ -362,7 +365,8 @@ function projectQueue(
         queuedAt: Date.now(),
         detachedHold: receipt.detachedHold,
         serverStatus: receipt.status,
-        serverControls: receipt.controls
+        serverControls: receipt.controls,
+        automatic: receipt.automatic
       })
     }
   }

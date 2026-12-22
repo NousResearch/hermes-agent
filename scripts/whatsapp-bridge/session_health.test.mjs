@@ -39,7 +39,6 @@ async function upserted(id, content) {
   await decrypt();
   return fullMessage;
 }
-const desynced = id => upserted(id, { tag: 'enc', attrs: { v: '2', type: 'msg' }, content: Buffer.from('not a whisper message') });
 
 // A second libsignal party with a real session to this identity, built from its prekey bundle.
 const senderDir = mkdtempSync(path.join(tmpdir(), 'wa-decrypt-sender-'));
@@ -55,6 +54,37 @@ await senderRepo.injectE2ESession({ jid: ME, session: {
     signature: state.creds.signedPreKey.signature },
   preKey: { keyId: Number(preKeyId), publicKey: generateSignalPubKey(preKey.public) },
 } });
+// A whisper (not pre-key) message SENDER -> identity the receiver has no session with. The 7.x
+// core fails it with SessionNotFound (rc13's libsignal said "No session record").
+const otherDir = mkdtempSync(path.join(tmpdir(), 'wa-decrypt-other-'));
+const other = (await useMultiFileAuthState(otherDir)).state;
+const OTHER = '15550003333:1@s.whatsapp.net';
+other.creds.me = { id: OTHER };
+const otherKeys = addTransactionCapability(other.keys, logger, DEFAULT_CONNECTION_CONFIG.transactionOpts);
+const otherRepo = DEFAULT_CONNECTION_CONFIG.makeSignalRepository({ creds: other.creds, keys: otherKeys }, logger);
+const { preKeys: otherPreKeys } = await getNextPreKeys({ creds: other.creds, keys: otherKeys }, 1);
+const [[otherPreKeyId, otherPreKey]] = Object.entries(otherPreKeys);
+await senderRepo.injectE2ESession({ jid: OTHER, session: {
+  registrationId: other.creds.registrationId,
+  identityKey: generateSignalPubKey(other.creds.signedIdentityKey.public),
+  signedPreKey: { keyId: other.creds.signedPreKey.keyId, publicKey: generateSignalPubKey(other.creds.signedPreKey.keyPair.public),
+    signature: other.creds.signedPreKey.signature },
+  preKey: { keyId: Number(otherPreKeyId), publicKey: generateSignalPubKey(otherPreKey.public) },
+} });
+async function decryptAt(jid, repo, from, type, content) {
+  const stanza = { tag: 'message', attrs: { id: 'H', from, type: 'text', t: '1764700000' }, content: [{ tag: 'enc', attrs: { v: '2', type }, content }] };
+  const { fullMessage, decrypt } = decryptMessageNode(stanza, jid, undefined, repo, logger);
+  await decrypt();
+  return fullMessage;
+}
+// Handshake with OTHER so the next message SENDER sends is a whisper (msg), not a pre-key message.
+const toOther = await senderRepo.encryptMessage({ jid: OTHER, data: encodeWAMessage({ conversation: 'handshake' }) });
+await decryptAt(OTHER, otherRepo, SENDER, toOther.type, toOther.ciphertext);
+const otherReply = await otherRepo.encryptMessage({ jid: SENDER, data: encodeWAMessage({ conversation: 'ack' }) });
+await decryptAt(SENDER, senderRepo, OTHER, otherReply.type, otherReply.ciphertext);
+const whisper = await senderRepo.encryptMessage({ jid: OTHER, data: encodeWAMessage({ conversation: 'hi' }) });
+const desynced = id => upserted(id, { tag: 'enc', attrs: { v: '2', type: whisper.type }, content: whisper.ciphertext });
+
 async function decrypted(id) {
   const { type, ciphertext } = await senderRepo.encryptMessage({ jid: ME, data: encodeWAMessage({ conversation: 'hi' }) });
   return upserted(id, { tag: 'enc', attrs: { v: '2', type }, content: ciphertext });
@@ -80,7 +110,7 @@ try {
   // Failing only after `threshold` distinct messages fail with a session error; only a real decrypt recovers.
   {
     const first = await desynced('A1');
-    assert.match(first.messageStubParameters[0], /No session record/);
+    assert.match(first.messageStubParameters[0], /SessionNotFound|No session record/);
     health.observe(first);
     health.observe(await desynced('A1')); // a retry of the same message is not a second failure
     health.observe(await desynced('A2'));
@@ -116,5 +146,5 @@ try {
     assert.equal(health.snapshot().state, 'ok', fullMessage.messageStubParameters[0]);
   }
 } finally {
-  for (const d of [dir, senderDir]) rmSync(d, { recursive: true, force: true });
+  for (const d of [dir, senderDir, otherDir]) rmSync(d, { recursive: true, force: true });
 }

@@ -23,7 +23,7 @@
 import { proto } from '@whiskeysockets/baileys';
 
 const CIPHERTEXT = proto.WebMessageInfo.StubType.CIPHERTEXT;
-const SESSION_ERROR = /Bad MAC|No session record|No matching sessions|No open session/i;
+const SESSION_ERROR = /Bad ?MAC|No session record|No matching sessions|No open session|SessionNotFound|no session for|authentication failed/i;
 export const DECRYPT_FAILURE_THRESHOLD = 5;
 
 // Same wording as the adapter's not-paired preflight error.

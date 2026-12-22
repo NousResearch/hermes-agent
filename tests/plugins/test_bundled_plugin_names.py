@@ -27,16 +27,27 @@ _BEFORE = {**{f"{kind}/{name}": name for kind in ("image_gen", "video_gen") for 
 _NEIGHBOURS = ("web/xai", "model-providers/xai")  # other plugins in a folder with one of those names
 
 
-def _manifests() -> dict[str, dict]:
-    """Registry key -> manifest of every bundled plugin."""
-    root = bundled_plugins_dir()
+def _manifests(root: Path | None = None) -> dict[str, dict]:
+    """Registry key -> manifest of every plugin in *root* (default: the bundled ones)."""
+    root = root or bundled_plugins_dir()
     files = [*root.glob("*/plugin.y*ml"), *root.glob("*/*/plugin.y*ml")]
     return {file.parent.relative_to(root).as_posix(): fast_safe_load(file.read_text(encoding="utf-8")) for file in files}
 
 
+def _shared_names(root: Path | None = None) -> list[str]:
+    owners = Counter(manifest.get("name", key.rsplit("/", 1)[-1]) for key, manifest in _manifests(root).items())
+    return [name for name, count in owners.items() if count > 1]
+
+
 def test_no_two_bundled_plugins_share_a_name():
-    owners = Counter(manifest["name"] for manifest in _manifests().values())
-    assert not [name for name, count in owners.items() if count > 1]
+    assert not _shared_names()
+
+
+def test_a_plugin_without_a_written_name_is_compared_by_its_folder_name(tmp_path):
+    for key, text in (("image_gen/krea", "version: 1.0.0\n"), ("video_gen/other", "name: krea\n")):
+        (tmp_path / key).mkdir(parents=True)
+        (tmp_path / key / "plugin.yaml").write_text(text, encoding="utf-8")
+    assert _shared_names(tmp_path) == ["krea"]
 
 
 def test_a_renamed_bundled_plugin_took_no_name_of_the_catalog():
@@ -67,18 +78,19 @@ def trees(tmp_path_factory) -> dict[str, Path]:
 
 @pytest.fixture
 def observe(trees, tmp_path, monkeypatch):
-    """What a home sees with the bundled plugins of one state, through real discovery."""
+    """What a home sees with the bundled plugins of one state, through real discovery. *user* are the folders of the
+    home's own plugins, each named like its folder. The cron provider is not part of it: its loader reads the
+    checkout's own folder in both states (:func:`_cron_provider`)."""
     monkeypatch.setattr("pm.plugins_state._profiles_root", lambda: tmp_path / "no-profiles")
 
     def run(state: str, *user: str, **config) -> dict:
         from agent import image_gen_registry, video_gen_registry
-        from plugins.cron_providers import load_cron_scheduler
         home = tmp_path / "home"
         shutil.rmtree(home, ignore_errors=True)
         (home / "plugins").mkdir(parents=True)
         for name in user:
-            (home / "plugins" / name).mkdir()
-            (home / "plugins" / name / "plugin.yaml").write_text(f"name: {name}\n", encoding="utf-8")
+            (home / "plugins" / name).mkdir(parents=True)
+            (home / "plugins" / name / "plugin.yaml").write_text(f"name: {Path(name).name}\n", encoding="utf-8")
             (home / "plugins" / name / "__init__.py").write_text("def register(ctx):\n    pass\n", encoding="utf-8")
         (home / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
         monkeypatch.setenv("HERMES_HOME", str(home))
@@ -98,11 +110,16 @@ def observe(trees, tmp_path, monkeypatch):
         lists = plugins_cmd._get_enabled_set(), plugins_cmd._get_disabled_set()
         seen["status"] = {row[5]: plugins_cmd._plugin_status(row[0], *lists, key=row[5], source=row[3], dir_path=row[4])
                           for row in plugins_cmd._discover_all_plugins()}
-        scheduler = load_cron_scheduler(config.get("cron", {}).get("provider", "chronos"))
-        seen["cron"] = scheduler and scheduler.name
         return seen
 
     return run
+
+
+def _cron_provider() -> str | None:
+    """The provider ``cron.provider: chronos`` selects in the home :func:`observe` made last."""
+    from plugins.cron_providers import load_cron_scheduler
+    scheduler = load_cron_scheduler("chronos")
+    return scheduler and scheduler.name
 
 
 @pytest.mark.parametrize("selected", [{}, {"image_gen": {"provider": "fal"}, "video_gen": {"provider": "fal"}}],
@@ -127,7 +144,7 @@ def test_a_plugin_list_written_before_the_rename_means_the_same(observe, entry, 
 def test_a_home_set_up_before_the_rename_sees_no_difference(observe, config):
     now = observe("now", **config)
     assert now == observe("before", **config)
-    assert now["cron"] == "chronos"
+    assert _cron_provider() == "chronos"
     if "entries" in config.get("plugins", {}):
         assert now["settings"]["image_gen/fal"] == "image_gen/fal" and now["settings"]["video_gen/fal"] == "video_gen/fal"
 
@@ -145,7 +162,7 @@ def test_the_old_name_still_means_only_the_users_own_plugin_of_that_name(observe
     now = observe("now", own, **config)
     assert now == observe("before", own, **config)
     assert now["loaded"][own][0] == (which == "enabled")
-    assert now["loaded"]["image_gen/fal"][0] and now["loaded"]["video_gen/fal"][0] and now["cron"] == "chronos"
+    assert now["loaded"]["image_gen/fal"][0] and now["loaded"]["video_gen/fal"][0] and _cron_provider() == "chronos"
 
 
 def test_the_bundled_cron_provider_is_not_shown_as_the_catalog_plugin_chronos(monkeypatch):

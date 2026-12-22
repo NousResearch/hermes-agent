@@ -641,11 +641,13 @@ def _rate_limit_reply(text: str) -> str:
     return t("gateway.errors.usage_limit_resets", window=format_reset_window(seconds))
 
 
-def _gateway_provider_error_reply(text: str) -> str:
-    """Map raw provider/API errors to a short user-safe Telegram reply."""
+def _gateway_provider_error_reply(text: str, *, final_response: bool = False) -> str:
+    """Map provider errors to safe chat replies, including failures before a turn starts."""
     for pattern, reply_key in _PROVIDER_ERROR_REPLIES:
         if pattern.search(text):
             return _rate_limit_reply(text) if pattern is _GATEWAY_RATE_LIMIT_RE else t(reply_key)
+    if final_response and "potentially violating our usage policy" in text.lower():
+        return t("gateway.errors.bad_request")
     return t("gateway.errors.provider_kept_failing")
 
 
@@ -679,9 +681,7 @@ def _sanitize_gateway_final_response(platform: Any, text: str) -> str:
     if not text or _gateway_surface_passes_raw_text(platform):
         return text
 
-    # Lone UTF-16 surrogates make Telegram/Signal ``.encode()`` raise; last defense for legacy/plugin paths.
-    # Lone UTF-16 surrogates (U+D800–U+DFFF) in model output crash chat surfaces downstream: Telegram's
-    # ``utf16_len`` length check and Signal formatting both ``.encode()`` the reply and raise
+    # Lone UTF-16 surrogates break .encode() in Telegram length checks and Signal formatting, raising
     # UnicodeEncodeError before any send (#55143, #55309). The stored-history copy is already sanitized by
     # ``build_assistant_message`` and ``finalize_turn`` scrubs the returned ``final_response``, but this
     # boundary is the last line of defense for every legacy/plugin delivery path that hands us raw text.
@@ -706,7 +706,7 @@ def _sanitize_gateway_final_response(platform: Any, text: str) -> str:
 
     redacted = _redact_gateway_user_facing_secrets(str(text))
     if _looks_like_gateway_provider_error(redacted):
-        return _gateway_provider_error_reply(redacted)
+        return _gateway_provider_error_reply(redacted, final_response=True)
     return redacted
 
 

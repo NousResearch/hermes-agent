@@ -353,6 +353,32 @@ class TestRunConversationRecovery:
 
         assert result["final_response"] == "Done, I edited index.html\nReview the 5 changes."
 
+    def test_loose_seam_survives_a_continuation_that_ends_in_an_error(self, agent):
+        """The failed turn rebuilds the delivered text from its rows: a loose seam keeps its separator there."""
+        self._setup_agent(agent)
+        agent.base_url = "http://localhost:11434/v1"
+        agent._base_url_lower = agent.base_url.lower()
+        agent.model = "glm-4-9b"
+        rejected = Exception("HTTP 401: invalid api key")
+        rejected.status_code = 401
+        agent.client.chat.completions.create.side_effect = [
+            _mock_response(content="", finish_reason="tool_calls",
+                           tool_calls=[_mock_tool_call(name="web_search", arguments="{}", call_id="c1")]),
+            _mock_response(content="Done, I edited index.html", finish_reason="stop"),
+            _mock_response(content="Review the 5 changes in", finish_reason="stop"),
+            *[rejected] * 5,
+        ]
+        with (
+            patch("tools.calls.handle_function_call", return_value="search result"),
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            result = agent.run_conversation("hello")
+
+        assert result["failed"] is True
+        assert "Done, I edited index.html\nReview the 5 changes in" in result["final_response"]
+
     @pytest.mark.parametrize("base_url, model", [
         ("https://ollama.com/v1", "glm-5.3-flash"),      # Ollama Cloud host (#72316)
         ("http://localhost:11434/v1", "glm-5.1:cloud"),  # :cloud via local proxy (#98406)

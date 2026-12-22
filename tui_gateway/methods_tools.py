@@ -618,34 +618,47 @@ def _dispatch_bundle(rid, params, session, name, arg):
 
 
 def _dispatch_skill(rid, params, session, name, arg):
-    with contextlib.suppress(Exception):
+    key = f"/{name}".lower()
+    try:
         sc = _tools_mod("agent.skill_commands")
-        cmds, key = sc.get_interactive_skill_commands(), f"/{name}".lower()
-        if key in cmds:
-            # Stacked leading /skill tokens (up to 5, cli.py + gateway parity, #74705): the
-            # first token matched above; consume any further leading skill tokens from `arg`,
-            # then build one invocation that loads every skill over the remaining instruction.
-            extra_keys, user_instruction = sc.split_stacked_skill_commands(arg, interactive=True)
-            if extra_keys:
-                stacked = sc.build_stacked_skill_invocation_message(
-                    [key, *extra_keys], user_instruction,
-                    task_id=session.get("session_key", "") if session else "")
-                if stacked:
-                    msg, loaded_names, missing = stacked
-                    notice = f"⚡ Loading {len(loaded_names)} stacked skills: {', '.join(loaded_names)}"
-                    if missing:
-                        notice += f"\nSkipped missing skills: {', '.join(missing)}"
-                    return _ok(rid, {
-                        "type": "skill", "message": msg, "name": cmds[key].get("name", name),
-                        "notice": notice, "display": _skill_scaffold_projection(msg)})
-            msg = sc.build_skill_invocation_message(
-                key, user_instruction,
+        cmds = sc.get_interactive_skill_commands()
+    except Exception:
+        logger.debug("skill command listing failed", exc_info=True)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        return None
+    if key not in cmds:
+        return None
+    try:
+        # Stacked leading /skill tokens (up to 5, cli.py + gateway parity, #74705): the
+        # first token matched above; consume any further leading skill tokens from `arg`,
+        # then build one invocation that loads every skill over the remaining instruction.
+        extra_keys, user_instruction = sc.split_stacked_skill_commands(arg, interactive=True)
+        if extra_keys:
+            stacked = sc.build_stacked_skill_invocation_message(
+                [key, *extra_keys], user_instruction,
                 task_id=session.get("session_key", "") if session else "")
-            if msg:  # UIs render `display`, never `message`.
+            if stacked:
+                msg, loaded_names, missing = stacked
+                notice = f"⚡ Loading {len(loaded_names)} stacked skills: {', '.join(loaded_names)}"
+                if missing:
+                    notice += f"\nSkipped missing skills: {', '.join(missing)}"
                 return _ok(rid, {
                     "type": "skill", "message": msg, "name": cmds[key].get("name", name),
-                    "display": _skill_scaffold_projection(msg)})
-    return None
+                    "notice": notice, "display": _skill_scaffold_projection(msg)})
+        msg = sc.build_skill_invocation_message(
+            key, user_instruction,
+            task_id=session.get("session_key", "") if session else "")
+        if msg:  # UIs render `display`, never `message`.
+            return _ok(rid, {
+                "type": "skill", "message": msg, "name": cmds[key].get("name", name),
+                "display": _skill_scaffold_projection(msg)})
+        reason = sc.skill_load_error(cmds[key])
+    except Exception as exc:
+        logger.warning("skill command %s failed", key, exc_info=True)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        reason = str(exc) or type(exc).__name__
+    where = cmds[key].get("skill_md_path") or cmds[key].get("skill_dir") or ""
+    detail = (f" from {where}" if where else "") + (f": {reason}" if reason else "")
+    message = f"skill {key} is listed but could not be loaded{detail}. Check its SKILL.md, or run /reload skills if it moved."
+    return _err(rid, 4018, message)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 # Built-ins that queue onto _pending_input in the CLI; the TUI slash worker has no

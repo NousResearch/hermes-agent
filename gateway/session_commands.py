@@ -269,7 +269,7 @@ def _skill_directive(name, arg, route):
     from agent.i18n import t
     from agent.skill_commands import (
         build_skill_invocation_message, build_stacked_skill_invocation_message,
-        get_interactive_skill_commands, resolve_slash_key, split_stacked_skill_commands,
+        get_interactive_skill_commands, resolve_slash_key, skill_load_error, split_stacked_skill_commands,
     )
     from session_rules.turns import describe_skill_invocation
     skills = get_interactive_skill_commands()
@@ -277,10 +277,16 @@ def _skill_directive(name, arg, route):
     if key is None:
         raise AuthorityRefusal('unsupported_command')
     extra, instruction = split_stacked_skill_commands(arg, interactive=True)
-    stacked = build_stacked_skill_invocation_message([key, *extra], instruction, task_id=route) if extra else None
-    message = stacked[0] if stacked else build_skill_invocation_message(key, arg, task_id=route)
+    try:
+        stacked = build_stacked_skill_invocation_message([key, *extra], instruction, task_id=route) if extra else None
+        message = stacked[0] if stacked else build_skill_invocation_message(key, arg, task_id=route)
+        reason = '' if message else skill_load_error(skills[key])
+    except Exception as exc:
+        logger.warning('Skill command %s failed', key, exc_info=True)
+        message, reason = None, str(exc) or type(exc).__name__
     if not message:
-        raise AuthorityRefusal('command_unavailable')
+        failed = t('cli.skills.skill_load_failed', command=key)
+        raise AuthorityRefusal('command_unavailable', detail=f'{failed}: {reason}' if reason else failed)
     missing = stacked[2] if stacked else []
     return {'type': 'skill', 'name': ', '.join(stacked[1]) if stacked else skills[key]['name'], 'message': message,
             'display': describe_skill_invocation(message, separator=' '),

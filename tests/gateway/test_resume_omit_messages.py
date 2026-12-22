@@ -187,6 +187,11 @@ def _connection(authority, actor):
     return conn
 
 
+async def _subagent_list(authority, actor, ref):
+    from gateway.session_ancillary import read
+    return await read(_connection(authority, actor), ref, {'session_id': ref.session_id}, kind='subagents')
+
+
 async def _reload_mcp(authority, actor, ref):
     from gateway.session_ancillary import _commit_session_mcp
     return await _commit_session_mcp(_connection(authority, actor), ref, {'session_id': ref.session_id})
@@ -199,7 +204,10 @@ async def _reload_mcp(authority, actor, ref):
     pytest.param(lambda authority, actor, ref: authority.attach(actor, ref, history=False), id='room-or-api-attach'),
     pytest.param(lambda authority, actor, ref: _connection(authority, actor).info(ref, {'session_id': ref.session_id}),
                  id='session-info'),
-    pytest.param(_reload_mcp, id='mcp-reload')])
+    pytest.param(_reload_mcp, id='mcp-reload'),
+    pytest.param(lambda authority, actor, ref: _connection(authority, actor).list_sessions(ref, {'scope': 'stored'}),
+                 id='session-list-stored'),
+    pytest.param(lambda authority, actor, ref: _subagent_list(authority, actor, ref), id='subagent-list')])
 async def test_a_waiting_client_never_waits_for_queued_token_totals(tmp_path, monkeypatch, call):
     """A gateway running many agents keeps the token writer busy. These calls make up to ten store reads; when each
     waited for that writer a resume outlived the client's 30 s timeout, so the chat never reattached."""

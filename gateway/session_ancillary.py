@@ -11,7 +11,7 @@ import sys
 
 from gateway.session_busy_controls import authorize
 from gateway.session_contract import SUBSCRIPTION_REQUIRED
-from persistence.core.answering import answers_client
+from persistence.core.answering import answers_client, to_thread
 from persistence.core.errors import AuthorityRefusal
 
 
@@ -302,6 +302,7 @@ async def approvals(connection, ref, params, *, ack=False):
                            'allow_permanent': 'always' in prompt['choices']} for _, prompt in pending]}
 
 
+@answers_client
 async def read(connection, ref, params, *, kind):
     fields = {'session_id', 'profile'} | ({'subagent_id'} if kind == 'tail' else set())
     if (set(params) - fields or not isinstance(ref.session_id, str) or not ref.session_id
@@ -337,7 +338,7 @@ async def read(connection, ref, params, *, kind):
             return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
 
         return _while_live(authority, live, ref, run)
-    return await asyncio.to_thread(project)
+    return await to_thread(project)
 
 
 def _while_live(authority, live, ref, fn):

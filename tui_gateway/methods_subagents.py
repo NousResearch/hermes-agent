@@ -151,6 +151,15 @@ def _(rid, params):
     process hosts several profiles, so only conversations stored in the requested profile's state.db (and
     children positively owned by that profile's home) are returned — a caller never learns another profile's
     session ids or task labels."""
+    from persistence.core.answering import answering_client
+
+    # One stored-session read per child and process: Desktop's sidebar waits for the answer, so none of them
+    # waits for queued token totals (each could take the 5 s flush budget).
+    with answering_client():
+        return _roster(rid, params)
+
+
+def _roster(rid, params):
     from persistence_assembly import store_home_key
 
     children, processes = _live_work_snapshot()

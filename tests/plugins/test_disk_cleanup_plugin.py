@@ -20,7 +20,7 @@ import shutil
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone, UTC
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -778,3 +778,26 @@ def test_unrelated_file_not_found_on_a_live_home_still_raises(tmp_path, monkeypa
     monkeypatch.setattr(pi.dg, "quick", _vanished)
     with pytest.raises(FileNotFoundError, match="tracked file vanished"):
         pi._handle_slash("quick")
+
+
+def test_pre_call_snapshot_never_looks_up_a_network_share(monkeypatch):
+    """A Windows ``\\\\server\\share`` path is never tracked, and checking it would contact the server."""
+    pi = _load_plugin_init()
+    checked = []
+
+    class WindowsPath(PureWindowsPath):
+        def expanduser(self):
+            return self
+
+        def exists(self):
+            checked.append(str(self))
+            return False
+
+    monkeypatch.setattr(pi, "Path", WindowsPath)
+    for path in ("//files.example/team/test_x.py", "\\\\files.example\\team\\test_x.py", "C:/work/test_x.py"):
+        pi._on_pre_tool_call(tool_name="write_file", args={"path": path}, tool_call_id=path)
+    pi._on_pre_tool_call(tool_name="terminal", args={"command": "touch //files.example/team/test_x.py"}, tool_call_id="t")
+    assert checked == ["C:\\work\\test_x.py"]
+    monkeypatch.setattr(pi, "get_hermes_home", lambda: PureWindowsPath("//FILES.example/team/hermes"))
+    pi._on_pre_tool_call(tool_name="write_file", args={"path": "//files.example/team/hermes/test_x.py"}, tool_call_id="home")
+    assert checked[1:] == ["\\\\files.example\\team\\hermes\\test_x.py"]  # a Hermes home kept on a share

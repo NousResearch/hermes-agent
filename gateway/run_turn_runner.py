@@ -745,9 +745,20 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     def _close_native_stream_boundary(self, reason: str, placeholder: str | None = None, reopen: bool = False) -> bool:
         """Native-streaming platforms (e.g. WeCom): an interrupting interaction (approval or clarify
         prompt) must finalize the current stream first, or post-interaction output keeps updating the
-        OLD bubble above the prompt. Runs on the agent thread; the consumer serializes via its queue."""
+        OLD bubble above the prompt. Adapters setting ``NATIVE_STREAM_KEEP_OPEN_ON_APPROVAL`` opt out
+        of the Approval close so post-approval output keeps streaming into the open card; Clarify and
+        all other boundaries are unchanged. Runs on the agent thread; the consumer serializes via its
+        queue."""
         sc = self._stream_consumer()
         if not (sc and getattr(sc, "_use_native_streaming", False)):
+            return True
+        adapter = getattr(sc, "adapter", None)
+        if reason == "Approval" and getattr(
+            adapter, "NATIVE_STREAM_KEEP_OPEN_ON_APPROVAL", False
+        ):
+            # Opt-in adapter capability: native streams that survive prompt gaps
+            # stay open across approval prompts (approval status is rendered by
+            # the adapter's own hooks). Clarify is unaffected.
             return True
         cancelled_flag = None
         try:

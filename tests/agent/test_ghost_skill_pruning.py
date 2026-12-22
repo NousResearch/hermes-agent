@@ -22,6 +22,8 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from agent.context_compressor import (
     SKILL_PRUNED_MARKER_PREFIX,
     SUMMARY_PREFIX,
@@ -32,6 +34,10 @@ from agent.context_compressor import (
     _skill_pruned_marker,
     _summarize_tool_result,
 )
+
+# Well-formed JSON the decoder still refuses: RecursionError, and a ValueError that is not a JSONDecodeError.
+_DEEP_JSON = '{"a":' * 100_000 + "1" + "}" * 100_000
+_OVERSIZED_INTEGER_JSON = '{"n": ' + "9" * 5_000 + "}"
 
 def _make_compressor(**overrides):
     kwargs = dict(
@@ -241,6 +247,34 @@ class TestMarkerSurvivesRealCompress:
         assert _skill_pruned_marker("pdf") in summary_text
         # Stored iterative-update state carries the marker too.
         assert _skill_pruned_marker("pdf") in c._previous_summary
+
+    @pytest.mark.parametrize("field, undecodable", [
+        pytest.param("arguments", _DEEP_JSON, id="deep-arguments"),
+        pytest.param("arguments", _OVERSIZED_INTEGER_JSON, id="oversized-integer-arguments"),
+        pytest.param("result", _OVERSIZED_INTEGER_JSON, id="oversized-integer-result"),
+    ])
+    def test_json_past_decoder_limits_keeps_other_skill_evidence(self, field, undecodable):
+        """JSON the decoder refuses (not only malformed JSON) reads as no fields: compaction still runs, and
+        the valid skill loads around that row keep their verdicts."""
+        c = _make_compressor(protect_first_n=1, protect_last_n=2)
+        msgs = self._messages_with_pruned_skill_in_middle()
+        odd = _skill_view_pair("call_odd", "odd")
+        if field == "arguments":
+            odd[0]["tool_calls"][0]["function"]["arguments"] = undecodable
+        else:
+            odd[1]["content"] = undecodable
+        failed = _skill_view_pair("call_nope", "nope")
+        failed[1]["content"] = json.dumps({"success": False, "error": "Skill 'nope' not found."})
+        msgs[4:4] = odd + failed
+        with (
+            patch.object(c, "_find_tail_cut_by_tokens", return_value=len(msgs)),
+            patch("agent.context_compressor.call_llm", return_value=self._mock_response("## Goal\nReport.")),
+        ):
+            result = c.compress(msgs, force=True)
+        summary_text = self._summary_text_of(result)
+        assert _skill_pruned_marker("pdf") in summary_text
+        assert (_skill_pruned_marker("odd") in summary_text) == (field == "result")
+        assert _skill_pruned_marker("nope") not in summary_text
 
     def test_marker_survives_iterative_recompression(self):
         """Markers in a rehydrated handoff summary survive iterative rewrites.

@@ -978,8 +978,8 @@ def _warm_turn_machinery_sync() -> int:
         # caches (codex OAuth, OpenRouter) so AIAgent construction on the first turn is a cache hit.
         ctx = _resolve_gateway_model_context()
         logger.info("Model context warmed: %s -> %d tokens (%s)", ctx.model, ctx.context_length, ctx.context_source)
-        from agent.process_bootstrap import build_keepalive_http_client
-        build_keepalive_http_client(ctx.base_url)  # the route's shared transport loads its CA bundle; no connection
+        from agent.turn_preload import warm_shared_transport
+        warm_shared_transport(ctx.base_url)
     except Exception:
         logger.debug("model-context warm-up failed (non-fatal)", exc_info=True)
     from agent.turn_preload import preload_first_turn_modules

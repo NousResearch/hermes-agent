@@ -132,12 +132,13 @@ async def test_background_reply_reports_a_refused_file(host, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_bare_path_and_unknown_extension_are_reported_too(host, monkeypatch):
+async def test_refused_bare_path_is_reported_and_unlisted_extension_stays_in_the_text(host, monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "docker")
     _assert_refused(await _reply(f"Saved to {host.document} for you."))
     notes = host.document.with_name("notes.weird")
     notes.write_text("x")
-    _assert_refused(await _reply(f"MEDIA:{notes}"), "notes.weird")
+    out = await _Adapter()._extract_response_content(f"MEDIA:{notes}", _event(), "", is_ephemeral_response=False)
+    assert (out.media_files, out.local_files) == ([], []) and str(notes) in out.text_content
 
 
 @pytest.mark.asyncio

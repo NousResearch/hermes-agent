@@ -1060,9 +1060,8 @@ def _validated_delivery_path(raw_path, session_key: str, label: str,
     if not safe_path:
         # Say WHY: a path that does not exist on the host is the common case (a model hallucinated or
         # a sandbox path failed to translate) and is not a security rejection.
-        reason = "not found on this host" if not _existing_regular_file(raw) else "denied by the delivery policy"
+        reason = "not found on this host" if not _existing_regular_file(raw) else media_policy.refusal_reason(raw)
         logger.warning("Skipping %s (%s): %s", label, reason, _log_safe_path(raw))
-        media_policy.note_refused_attachment(raw)
         if dropped is not None:
             dropped.append({"path": raw, "reason": reason})
     return safe_path
@@ -1220,7 +1219,6 @@ def _match_extensionless_path(scan_text: str, match: re.Match) -> Optional[tuple
         if safe:
             return safe, start + tok_end
         pos = tok_end
-    media_policy.note_refused_attachment(path)
     return None
 
 
@@ -1495,7 +1493,7 @@ class _ExtractedResponse:
     force_document_attachments: bool
     pre_extract: str
     staging_failed: bool = False
-    refused_files: dict[str, None] = field(default_factory=dict)
+    dropped: list[dict] = field(default_factory=list)
 
 
 _PLAINTEXT_GATEWAY_RESTART_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -3026,10 +3024,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if (safe_path := _validated_delivery_path(media_path, session_key, "MEDIA directive path", dropped))]
 
     @staticmethod
-    def filter_local_delivery_paths(file_paths, session_key: str = "") -> list[str]:
-        """Drop unsafe bare local file paths and normalize accepted paths."""
-        safe_paths = (_validated_delivery_path(p, session_key, "local file path") for p in file_paths or [])
-        return [p for p in safe_paths if p]
+    def filter_local_delivery_paths(file_paths, session_key: str = "",
+                                    dropped: Optional[list[dict]] = None) -> list[str]:
+        """``filter_media_delivery_paths`` for bare local file paths."""
+        return [safe_path for p in file_paths or []
+                if (safe_path := _validated_delivery_path(p, session_key, "local file path", dropped))]
 
     @staticmethod
     def _mask_protected_spans(content: str) -> str:
@@ -4139,7 +4138,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             event, media_files, local_files,
             force_document_attachments=extracted.force_document_attachments,
             human_delay=human_delay, metadata=metadata, record_delivery=record_delivery)
-        await media_policy.report_refused_attachments(live, event.source.chat_id, extracted.refused_files, metadata)
+        await media_policy.report_refused_attachments(live, event.source.chat_id, extracted.dropped, metadata)
         if extracted.staging_failed:
             await live._notify_media_delivery_failure(event.source.chat_id, "", metadata=metadata)
         elif not (anything_sent or images or local_files or media_files) and extracted.pre_extract.strip():
@@ -4168,9 +4167,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         force_document = "[[as_document]]" in response
         pre_extract = response
         # Rebind the routed profile for Docker translation and bare-path validation (#109024).
-        with self._media_delivery_scope(event.source), media_policy.collecting_refusals() as refused:
+        dropped: list[dict] = []
+        with self._media_delivery_scope(event.source):
             media_files, response = self.extract_media(response)
-            media_files = self.filter_media_delivery_paths(media_files, session_key=session_key)
+            media_files = self.filter_media_delivery_paths(media_files, session_key=session_key, dropped=dropped)
             images, text_content = self.extract_images(response)
             # Strip any remaining internal directives from message body (fixes #1561). _strip_media_directives
             # shares MEDIA_TAG_CLEANUP_RE, so a MEDIA: tag with an unknown extension is intentionally left in
@@ -4181,7 +4181,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             local_files = []
             if not is_ephemeral_response:
                 local_files, text_content = self.extract_local_files(text_content)
-                local_files = self.filter_local_delivery_paths(local_files, session_key=session_key)
+                local_files = self.filter_local_delivery_paths(local_files, session_key=session_key, dropped=dropped)
         history = (await self._bounded_history_media_paths_for_session(session_key)
                    if local_files else None)
         if history:
@@ -4206,7 +4206,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             before_staging = len(media_files) + len(local_files)
             media_files, local_files = await stage_docker_media(media_files, local_files, cleanup)
         return footer_onto_photo_caption(self, _ExtractedResponse(text_content=text_content, images=images, media_files=media_files,
-            staging_failed=len(media_files) + len(local_files) < before_staging, refused_files=refused,
+            staging_failed=len(media_files) + len(local_files) < before_staging, dropped=dropped,
             local_files=local_files, force_document_attachments=force_document, pre_extract=pre_extract), _IMAGE_EXTS)  # #74547
 
     async def _fire_post_delivery_callback(self, session_key: str, generation: int | None) -> None:

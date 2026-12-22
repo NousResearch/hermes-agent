@@ -122,7 +122,8 @@ def media_delivery_trust_recent_seconds() -> str:
 
 # The file was named by the operator (``hermes send``) or by Hermes itself, not by a reply.
 _host_named: ContextVar[bool] = ContextVar("host_named_files", default=False)
-_refused: ContextVar[Optional[dict[str, None]]] = ContextVar("refused_attachments", default=None)
+# The ``dropped`` reason of a file that only ``host_only_attachment`` keeps from being attached.
+OUTSIDE_SANDBOX = "outside the sandboxed terminal; gateway.media_delivery_allow_dirs can allow its folder"
 
 
 @contextmanager
@@ -133,17 +134,6 @@ def host_named_files() -> Iterator[None]:
         yield
     finally:
         _host_named.reset(token)
-
-
-@contextmanager
-def collecting_refusals() -> Iterator[dict[str, None]]:
-    """Collect the names ``note_refused_attachment`` records, for ``report_refused_attachments``."""
-    refused: dict[str, None] = {}
-    token = _refused.set(refused)
-    try:
-        yield refused
-    finally:
-        _refused.reset(token)
 
 
 def in_allowed_root(resolved: Path) -> bool:
@@ -163,17 +153,17 @@ def host_only_attachment(resolved: Path, session_key: str = "", terminal_task_id
     return not any(_path_is_within(resolved, root) for root in roots)
 
 
-def note_refused_attachment(raw: str) -> None:
-    """Record *raw* for the sender when only the sandbox rule keeps this host file from being attached."""
+def refusal_reason(raw: str) -> str:
+    """Why *raw*, an existing host file, was not attached."""
     from gateway.platforms.base import _path_under_denied_prefix, _resolve_path
-    if (refused := _refused.get()) is None or (resolved := _resolve_path(Path(raw), strict=True, expand=True)) is None:
-        return
-    if resolved.is_file() and not _path_under_denied_prefix(resolved) and host_only_attachment(resolved):
-        refused[resolved.name] = None
+    resolved = _resolve_path(Path(raw), strict=True, expand=True)
+    sandboxed = resolved is not None and not _path_under_denied_prefix(resolved) and host_only_attachment(resolved)
+    return OUTSIDE_SANDBOX if sandboxed else "denied by the delivery policy"
 
 
-async def report_refused_attachments(adapter: Any, chat_id: str, refused: dict[str, None], metadata: Any = None) -> None:
-    """Tell the chat which files were not attached and which setting allows their folder."""
+async def report_refused_attachments(adapter: Any, chat_id: str, dropped: list[dict], metadata: Any = None) -> None:
+    """Tell the chat which *dropped* files the sandbox rule refused and which setting allows their folder."""
+    refused = dict.fromkeys(os.path.basename(d["path"]) for d in dropped if d["reason"] == OUTSIDE_SANDBOX)
     if not refused:
         return
     try:

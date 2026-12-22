@@ -141,13 +141,17 @@ describe('the full-page Settings home (HADESK-440)', () => {
     expect(params.get('tab')).toBe(tab)
   })
 
-  it('opens Chat behavior and attachments from Advanced', async () => {
+  it.each(['Settings home', 'Advanced'])('opens Chat behavior and attachments from %s', async source => {
     vi.mocked(window.hermesDesktop.api).mockImplementation(async ({ path }) =>
       path === '/api/config/schema' ? { fields: {} } : {}
     )
     renderSettings('/settings')
-    fireEvent.click(within(home()).getByRole('button', { name: /^Advanced/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Chat/ }))
+
+    if (source === 'Advanced') {
+      fireEvent.click(within(home()).getByRole('button', { name: /^Advanced/ }))
+    }
+
+    fireEvent.click(await screen.findByText(en.settings.sections.chat))
 
     expect(location().params.get('tab')).toBe('config:chat')
     expect(await screen.findByRole('tab', { name: en.settings.subpages.chatBehavior, selected: true })).toBeTruthy()

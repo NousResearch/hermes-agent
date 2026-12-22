@@ -44,13 +44,27 @@ def test_tui_kanban_splits_diagnostics_from_results_before_wake(tmp_path, monkey
     server._notif_poll_kanban("session", session)
     if not suppress:
         assert submitted[0][0][3] == "worker crash\nrequested result"
-        assert submitted[0][1] == {}
+        assert submitted[0][1] == {"display_kind": "internal_notification"}
         assert session["_kanban_pending"] == []
         return
     assert submitted[0][0][3] == "worker crash"
     assert submitted[0][1]["display_metadata"]["notification_category"] == "diagnostic"
+    assert submitted[0][1]["display_kind"] == "internal_notification"
     assert session["_kanban_pending"] == ["requested result"]
     session["running"] = False
     server._notif_poll_kanban("session", session)
     assert submitted[1][0][3] == "requested result"
-    assert submitted[1][1] == {}
+    assert submitted[1][1] == {"display_kind": "internal_notification"}
+
+
+def test_tui_kanban_wake_is_persisted_as_internal_notification(tmp_path, monkeypatch):
+    """A board notice is machine text: its user row must not read as typed input (#161899)."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(server, "_collect_kanban_notifications", lambda session: ["[kanban] t1 done"])
+    monkeypatch.setattr(server, "_emit", lambda *args: None)
+    submitted = []
+    monkeypatch.setattr(server, "_run_prompt_submit", lambda *args, **kwargs: submitted.append((args, kwargs)) or True)
+    session = {"history_lock": threading.RLock()}
+    server._notif_poll_kanban("session", session)
+    assert submitted[0][0][3] == "[kanban] t1 done"
+    assert submitted[0][1]["display_kind"] == "internal_notification"

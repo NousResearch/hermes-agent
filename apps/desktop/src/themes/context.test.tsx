@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { $backendThemes, __resetBackendSkinSync, ingestBackendSkin } from './backend-sync'
+import { setChatFontFamilyFromConfig } from './chat-font'
 import { readableInk } from './color'
 import { skinPref, ThemeProvider, useTheme } from './context'
 import { everforestTheme, midnightTheme } from './presets'
@@ -515,5 +516,47 @@ describe('ThemeProvider boot-failure palette', () => {
 
     expect(window.localStorage.getItem('hermes-boot-palette')).toBeNull()
     expect(window.localStorage.getItem('hermes-boot-background')).not.toBeNull()
+  })
+})
+
+describe('custom chat font (data-font-chosen)', () => {
+  afterEach(() => {
+    setChatFontFamilyFromConfig('')
+    cleanup()
+  })
+
+  it('sets --dt-font-chosen and data-font-chosen="true" when a custom font is configured, and clears both when unset', () => {
+    render(
+      <ThemeProvider>
+        <ThemeProbe onReady={() => {}} />
+      </ThemeProvider>
+    )
+
+    expect(cssVar('--dt-font-chosen')).toBe('')
+    expect(window.document.documentElement.dataset.fontChosen).toBeUndefined()
+
+    act(() => {
+      setChatFontFamilyFromConfig('Inter')
+    })
+    expect(cssVar('--dt-font-chosen')).toBe("'Inter'")
+    expect(window.document.documentElement.dataset.fontChosen).toBe('true')
+
+    act(() => {
+      setChatFontFamilyFromConfig('Mona Sans')
+    })
+    expect(cssVar('--dt-font-chosen')).toBe("'Mona Sans'")
+    expect(window.document.documentElement.dataset.fontChosen).toBeUndefined()
+
+    act(() => {
+      setChatFontFamilyFromConfig('"Oswald"')
+    })
+    expect(cssVar('--dt-font-chosen')).toBe('"Oswald"')
+    expect(window.document.documentElement.dataset.fontChosen).toBeUndefined()
+
+    act(() => {
+      setChatFontFamilyFromConfig('')
+    })
+    expect(cssVar('--dt-font-chosen')).toBe('')
+    expect(window.document.documentElement.dataset.fontChosen).toBeUndefined()
   })
 })

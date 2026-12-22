@@ -7,7 +7,11 @@ accident prevention, while OS-level isolation provides containment.
 import ast
 
 
-_DIRECT_PROCESS_MODULES = frozenset({"subprocess", "pty", "ctypes", "_posixsubprocess", "multiprocessing"})
+_DIRECT_PROCESS_MODULES = frozenset({"subprocess", "pty", "ctypes", "_posixsubprocess"})
+_DIRECT_MULTIPROCESSING_ATTRS = frozenset({
+    "Process", "Pool", "BaseProcess", "Manager", "forkserver", "get_context",
+})
+_DIRECT_FUTURES_ATTRS = frozenset({"ProcessPoolExecutor"})
 _DIRECT_OS_EXEC_ATTRS = frozenset({
     "system", "popen", "posix_spawn", "posix_spawnp", "fork", "forkpty",
     "execl", "execle", "execlp", "execlpe",
@@ -43,12 +47,20 @@ def script_bypasses_terminal_guard(script: str) -> bool:
             root = (node.module or "").split(".", 1)[0]
             if root in _DIRECT_PROCESS_MODULES:
                 return True
+            if root == "multiprocessing" and any(a.name in _DIRECT_MULTIPROCESSING_ATTRS or a.name == "*" for a in node.names):
+                return True
+            if root == "concurrent" and any(a.name in _DIRECT_FUTURES_ATTRS or a.name == "*" for a in node.names):
+                return True
             if root == "os" and any(a.name in _DIRECT_OS_EXEC_ATTRS or a.name == "*" for a in node.names):
                 return True
             if root == "asyncio" and any(a.name in _DIRECT_ASYNCIO_EXEC_ATTRS for a in node.names):
                 return True
         elif isinstance(node, ast.Attribute):
-            if node.attr in _DIRECT_ASYNCIO_EXEC_ATTRS:
+            if node.attr in _DIRECT_ASYNCIO_EXEC_ATTRS or node.attr in _DIRECT_FUTURES_ATTRS:
+                return True
+            if node.attr in _DIRECT_MULTIPROCESSING_ATTRS and (
+                isinstance(node.value, ast.Name) and node.value.id in {"multiprocessing", "mp"}
+            ):
                 return True
             if node.attr in _DIRECT_OS_EXEC_ATTRS and (
                 node.attr != "system"

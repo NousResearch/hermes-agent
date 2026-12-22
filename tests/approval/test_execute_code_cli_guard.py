@@ -20,7 +20,9 @@ from approval.gate import approve_session, check_execute_code_guard, clear_sessi
         'from os import execvp; execvp("sh", ["sh"])',
         'import pty; pty.spawn(["sh"])',
         'import os; os.fork()',
-        'import multiprocessing',
+        'from multiprocessing import Process; Process(target=id).start()',
+        'import multiprocessing; multiprocessing.Pool(1)',
+        'from concurrent.futures import ProcessPoolExecutor; ProcessPoolExecutor()',
         'import ctypes',
         'import asyncio; asyncio.create_subprocess_exec("ls")',
         '__import__("subprocess").run(["id"])',
@@ -41,6 +43,8 @@ def test_detects_direct_process_apis(script):
         "role = msg.system",
         "import platform; print(platform.system())",
         "import platform as p; print(p.system())",
+        "from multiprocessing import cpu_count; print(cpu_count())",
+        "import multiprocessing; print(multiprocessing.cpu_count())",
     ],
 )
 def test_allows_benign_scripts_without_prompt(script):

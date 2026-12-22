@@ -1,0 +1,44 @@
+name: hermes-cat
+title: Hermes Cat
+repo: https://github.com/Azawa2000/hermes-cat
+sha: 9b1048ded3f31a77acfbc5111884e7628c7230f4
+description: >-
+  A small black cat that lounges on the top edge of the Hermes Desktop composer.
+  It naps by default (four resting poses, reduced motion keeps one); left click hops,
+  wakes it and opens a wardrobe with coat/eye/pattern/collar choices, a nickname
+  (24 chars) and a random outfit — six matte coats, five eye colours — with a larger
+  live portrait preview. Right click pets it (nuzzle, two hearts, short purr; twice
+  quickly and it hides behind its paws). Dragging picks the cat up (dangled, squinting,
+  swinging paws and tail) and it can only be dropped back on the composer's top edge,
+  horizontally within the composer width; pos.x is remembered. While the thread is
+  scrolled up only the ears peek over the edge until hovered or focused. Positioned
+  from the SDK's useChatOverlay composer geometry only; awake pointer gaze and typing
+  ear twitch come from chat.onActivity (CSS variables, no re-renders). One owned style
+  tag, reduced-motion support, Esc/outside-click close, accessibly labelled controls.
+  It never queries or restyles host markup and dispatches no host events. Preferences
+  live only in the plugin's own ctx.storage; when the new key is empty it reads the
+  earlier build's key hermes.plugin.cindy-pet.pet once and copies it. No network calls
+  of its own, telemetry, credentials, filesystem/shell access, background processes or
+  self-updater. Desktop only; UI labels are Simplified Chinese.
+maintainer: Azawa2000
+tier: community
+category: desktop
+requires_hermes: ">=1.0.4"
+version: "1.3.0"
+docs_url: https://github.com/Azawa2000/hermes-cat#readme
+readme: true
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/Azawa2000/hermes-cat/9b1048ded3f31a77acfbc5111884e7628c7230f4/docs/preview.png
+  - https://raw.githubusercontent.com/Azawa2000/hermes-cat/9b1048ded3f31a77acfbc5111884e7628c7230f4/docs/poses.png
+  - https://raw.githubusercontent.com/Azawa2000/hermes-cat/9b1048ded3f31a77acfbc5111884e7628c7230f4/docs/coats.png
+  - https://raw.githubusercontent.com/Azawa2000/hermes-cat/9b1048ded3f31a77acfbc5111884e7628c7230f4/docs/naps.png
+known_issues:
+  - Desktop only; the wardrobe and hint labels are Simplified Chinese.
+  - The legacy-key read (hermes.plugin.cindy-pet.pet) exists only for people upgrading from the plugin's earlier internal id.
+  - All artwork is inline SVG authored in this plugin (no third-party images, fonts or other assets are bundled); the preview images are synthetic renders, not live screenshots.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

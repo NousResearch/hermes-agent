@@ -971,7 +971,6 @@ class SessionAuthority:
         return current if current in self.sessions else session_id
 
     def _admitted(self, ref, event, row):
-        cancel_turn_warmup(self)  # Also covers transferred admissions.
         if event is not None:
             event._gateway_accepted = True
             if row['status'] == 'queued' and (committed := getattr(event, '_on_commit', None)) is not None:

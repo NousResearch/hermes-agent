@@ -476,6 +476,45 @@ def idle_owner(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('entry', ['native', 'automation', 'machine', 'drain', 'http'])
+async def test_input_stops_warmup_before_preflight(entry, monkeypatch):
+    from gateway import session_api_turn, session_automation, session_retirement
+    from gateway.session_authority import SessionAuthority
+    from gateway.session_contract import SessionActor, SessionRef, Submission
+    from gateway.session_controls import _stopping
+
+    runner = SimpleNamespace(_running=True)
+    authority = SessionAuthority(runner, profile_id='test', instance_id='test', epoch=1, persistence=None)
+    runner.session_authority = authority
+    ref = SessionRef('test', 's')
+
+    class ReachedPreflight(Exception):
+        pass
+
+    def preflight(*args, **kwargs):
+        assert _stopping(runner)
+        raise ReachedPreflight
+
+    actor = SessionActor('owner', 'test', frozenset({'session:submit'}), 'transport')
+    request = Submission('id', ref, {'text': 'hello'}, 'queue')
+    adapter = SimpleNamespace(gateway_runner=runner)
+    target, hook, invoke = {
+        'native': (authority, '_route_turn', lambda: authority.admit_native(None)),
+        'automation': (session_automation, 'admit_automation', lambda: authority.admit_automation(None, None, 'event')),
+        'machine': (authority, 'authorize', lambda: authority.submit(actor, request)),
+        'drain': (session_retirement, 'restore_retired', lambda: authority._schedule(ref)),
+        'http': (session_api_turn, 'run_steps_off_loop', lambda: session_api_turn.admit_api_turn_async(adapter)),
+    }[entry]
+    monkeypatch.setattr(target, hook, preflight)
+    assert not _stopping(runner)
+    with pytest.raises(ReachedPreflight):
+        if entry == 'drain':
+            invoke()
+        else:
+            await invoke()
+
+
+@pytest.mark.asyncio
 async def test_idle_imports_yield_between_commit_and_drain(monkeypatch, idle_owner):
     import asyncio
     from gateway.session_authority import SessionAuthority
@@ -488,8 +527,6 @@ async def test_idle_imports_yield_between_commit_and_drain(monkeypatch, idle_own
     calls = []
     loop = asyncio.get_running_loop()
     monkeypatch.setattr(loop, 'run_in_executor', lambda *args: calls.append('warm'))
-    monkeypatch.setattr(other, '_publish_pending', lambda ref: None)
-    monkeypatch.setattr(other, '_receipt', lambda row: row)
 
     async def commit(write):
         return write()
@@ -497,7 +534,7 @@ async def test_idle_imports_yield_between_commit_and_drain(monkeypatch, idle_own
     def admitted(row):
         # Run the timer after the tracked task completes, before shield wakes its caller.
         loop.call_soon(_warm_if_idle, owner, 's')
-        return other._admitted(None, None, row)
+        return row
 
     await tracked_write(other, lambda: {'status': 'queued'}, then=admitted, ordered=True,
                         after=lambda _: calls.append('drain'), runner=commit)

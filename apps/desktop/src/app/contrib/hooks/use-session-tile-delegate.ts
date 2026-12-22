@@ -782,6 +782,9 @@ export function useSessionTileDelegate({
 
         const info = resumed?.info
 
+        // Clear before publishing: an eviction this publish triggers re-marks the chat.
+        clearTranscriptReleased(runtimeId)
+
         updateSessionState(
           runtimeId,
           state => {

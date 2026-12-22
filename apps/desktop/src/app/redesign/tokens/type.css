@@ -108,15 +108,11 @@
   --portal-tracking-caption: 0.06em;
 }
 
-/* Restore standard weights and tracking when the user picks a custom font instead of the bundled
-   Mona Sans / Oswald faces whose +100 weight shift and -1px display tracking were calibrated
-   specifically for those typefaces (HADESK-332). */
+/* Restore standard weights when the user picks a custom font instead of the bundled Mona Sans face
+   whose +100 weight shift was calibrated specifically for Mona Sans on dark surfaces (HADESK-332). */
 :root[data-shell='portal'][data-font-chosen='true'] {
   --portal-weight-regular: 400;
   --portal-weight-medium: 500;
   --font-weight-normal: 400;
   --font-weight-medium: 500;
-  --portal-tracking-title: -0.02em;
-  --portal-tracking-overview: -0.02em;
-  --portal-tracking-display: -0.015em;
 }

@@ -322,8 +322,14 @@ const TYPOGRAPHY_KNOB_VARS = {
 const PORTAL_DEFAULT_FONTS = new Set(['mona sans', 'oswald'])
 
 function isCustomChosenFont(chatFontFamily: string): boolean {
-  const normalized = chatFontFamily.trim().replace(/^['"]|['"]$/g, '').toLowerCase()
-  return normalized.length > 0 && !PORTAL_DEFAULT_FONTS.has(normalized)
+  const leading =
+    chatFontFamily
+      .split(',')[0]
+      ?.trim()
+      .replace(/^['"]|['"]$/g, '')
+      .toLowerCase() ?? ''
+
+  return leading.length > 0 && !PORTAL_DEFAULT_FONTS.has(leading)
 }
 
 function applyChosenFont(root: HTMLElement, chatFontFamily: string) {

@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -554,9 +557,70 @@ describe('custom chat font (data-font-chosen)', () => {
     expect(window.document.documentElement.dataset.fontChosen).toBeUndefined()
 
     act(() => {
+      setChatFontFamilyFromConfig('Mona Sans, sans-serif')
+    })
+    expect(cssVar('--dt-font-chosen')).toBe('Mona Sans, sans-serif')
+    expect(window.document.documentElement.dataset.fontChosen).toBeUndefined()
+
+    act(() => {
+      setChatFontFamilyFromConfig("'Oswald', sans-serif")
+    })
+    expect(cssVar('--dt-font-chosen')).toBe("'Oswald', sans-serif")
+    expect(window.document.documentElement.dataset.fontChosen).toBeUndefined()
+
+    act(() => {
+      setChatFontFamilyFromConfig('Inter, sans-serif')
+    })
+    expect(cssVar('--dt-font-chosen')).toBe('Inter, sans-serif')
+    expect(window.document.documentElement.dataset.fontChosen).toBe('true')
+
+    act(() => {
       setChatFontFamilyFromConfig('')
     })
     expect(cssVar('--dt-font-chosen')).toBe('')
     expect(window.document.documentElement.dataset.fontChosen).toBeUndefined()
+  })
+
+  it('cascades type.css weights and fallback chains on :root[data-shell="portal"]', () => {
+    window.document.documentElement.dataset.shell = 'portal'
+
+    try {
+      render(
+        <ThemeProvider>
+          <ThemeProbe onReady={() => {}} />
+        </ThemeProvider>
+      )
+
+      const typeCss = readFileSync(resolve(process.cwd(), 'src/app/redesign/tokens/type.css'), 'utf8')
+      const portalBlock = typeCss.match(/:root\[data-shell=['"]portal['"]\]\s*\{([^}]*)\}/)?.[1]
+      const chosenBlock = typeCss.match(
+        /:root\[data-shell=['"]portal['"]\]\[data-font-chosen=['"]true['"]\]\s*\{([^}]*)\}/
+      )?.[1]
+
+      expect(portalBlock).toBeDefined()
+      expect(chosenBlock).toBeDefined()
+
+      expect(portalBlock).toContain('--portal-weight-regular: 500;')
+      expect(portalBlock).toContain('--portal-weight-medium: 600;')
+      expect(portalBlock).toContain('--font-weight-normal: 500;')
+      expect(portalBlock).toContain('--font-weight-medium: 600;')
+      expect(portalBlock).toContain("var(--dt-font-chosen, 'Mona Sans')")
+      expect(portalBlock).toContain("var(--dt-font-chosen, 'Oswald')")
+
+      act(() => {
+        setChatFontFamilyFromConfig('Inter')
+      })
+
+      expect(window.document.documentElement.dataset.fontChosen).toBe('true')
+      expect(
+        window.document.documentElement.matches(":root[data-shell='portal'][data-font-chosen='true']")
+      ).toBe(true)
+      expect(chosenBlock).toContain('--portal-weight-regular: 400;')
+      expect(chosenBlock).toContain('--portal-weight-medium: 500;')
+      expect(chosenBlock).toContain('--font-weight-normal: 400;')
+      expect(chosenBlock).toContain('--font-weight-medium: 500;')
+    } finally {
+      delete window.document.documentElement.dataset.shell
+    }
   })
 })

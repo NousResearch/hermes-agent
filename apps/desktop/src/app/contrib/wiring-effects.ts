@@ -162,6 +162,7 @@ export function useGatewayScopeRefresh(
 ) {
   const gatewayScope = `${activeConnectionId ?? ''}\0${activeGatewayProfile}`
   const lastGatewayScopeRef = useRef({
+    composerScope: getComposerSelectionScope(),
     connectionId: activeConnectionId,
     profile: activeGatewayProfile,
     scope: gatewayScope
@@ -175,18 +176,23 @@ export function useGatewayScopeRefresh(
       return
     }
 
+    const nextComposerScope = getComposerSelectionScope()
+
     lastGatewayScopeRef.current = {
+      composerScope: nextComposerScope,
       connectionId: activeConnectionId,
       profile: activeGatewayProfile,
       scope: gatewayScope
     }
 
-    // Initial cold-boot connection hydration (null -> resolved connection id on the
-    // same profile) is not a backend swap, and per-owner scoped storage
-    // (.registry.<conn>.<profile>) already holds each owner's sticky manual pick.
-    // Only force-reseed when switching across profiles on the legacy shared bare scope.
-    const isInitialConnectionHydration = !prev.connectionId && prev.profile === activeGatewayProfile
-    const usesSharedBareComposerScope = getComposerSelectionScope() === ''
+    // Initial cold-boot connection hydration (null -> resolved connection id, for
+    // either default or remembered non-default local profiles) is not a backend swap.
+    // Per-owner scoped storage (.registry.<conn>.<profile> / .remote.*) and returns
+    // from a scoped backend back to bare-scope local also already own their sticky
+    // manual pick; only force-reseed when swapping profiles within the legacy shared
+    // bare composer scope ('' -> '').
+    const isInitialConnectionHydration = !prev.connectionId && Boolean(activeConnectionId)
+    const usesSharedBareComposerScope = prev.composerScope === '' && nextComposerScope === ''
     const forceModelReseed = !isInitialConnectionHydration && usesSharedBareComposerScope
 
     void refreshCurrentModel(forceModelReseed)

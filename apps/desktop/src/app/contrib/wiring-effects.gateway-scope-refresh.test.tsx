@@ -175,4 +175,67 @@ describe('useGatewayScopeRefresh model pick preservation', () => {
     expect($currentProvider.get()).toBe('anthropic')
     expect(getCurrentModelSource()).toBe('default')
   })
+
+  it('preserves a saved manual model pick when cold boot lands on a remembered non-default local profile (null/default -> local/work)', async () => {
+    setCurrentModel('gpt-6.3-astra')
+    setCurrentProvider('openai-codex')
+    setCurrentModelSource('manual')
+    vi.mocked(getGlobalModelInfo).mockResolvedValue({ model: 'claude-sonnet-4-6', provider: 'anthropic' })
+
+    const queryClient = new QueryClient()
+    const refreshHermesConfig = vi.fn().mockResolvedValue(undefined)
+
+    const { rerender } = renderHook(
+      ({ connId, profile }: { connId: null | string; profile: string }) => {
+        const { refreshCurrentModel } = useModelControls({ queryClient, requestGateway: vi.fn() })
+        useGatewayScopeRefresh(connId, profile, refreshCurrentModel, refreshHermesConfig)
+      },
+      { initialProps: { connId: null as null | string, profile: 'default' } }
+    )
+
+    $activeGatewayProfile.set('work')
+    await act(async () => {
+      rerender({ connId: 'local', profile: 'work' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect($currentModel.get()).toBe('gpt-6.3-astra')
+    expect($currentProvider.get()).toBe('openai-codex')
+    expect(getCurrentModelSource()).toBe('manual')
+  })
+
+  it('preserves local bare-scope manual pick when returning from a remote/registry scope back to bare-scope local', async () => {
+    // Local bare scope '' holds the user's manual pick.
+    setCurrentModel('gpt-6.3-astra')
+    setCurrentProvider('openai-codex')
+    setCurrentModelSource('manual')
+    vi.mocked(getGlobalModelInfo).mockResolvedValue({ model: 'openai/gpt-6.3-astra', provider: 'nous' })
+
+    // Start on a remote registry-scoped connection.
+    setComposerSelectionOwner('remote-1', 'default')
+
+    const queryClient = new QueryClient()
+    const refreshHermesConfig = vi.fn().mockResolvedValue(undefined)
+
+    const { rerender } = renderHook(
+      ({ connId, profile }: { connId: null | string; profile: string }) => {
+        const { refreshCurrentModel } = useModelControls({ queryClient, requestGateway: vi.fn() })
+        useGatewayScopeRefresh(connId, profile, refreshCurrentModel, refreshHermesConfig)
+      },
+      { initialProps: { connId: 'remote-1' as null | string, profile: 'default' } }
+    )
+
+    // Return to bare-scope local primary (e.g. Settings softSwitch).
+    setConnection({ baseUrl: 'http://127.0.0.1:9119', connectionId: 'local', isFullscreen: false, mode: 'local' } as HermesConnection)
+    await act(async () => {
+      rerender({ connId: 'local', profile: 'default' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect($currentModel.get()).toBe('gpt-6.3-astra')
+    expect($currentProvider.get()).toBe('openai-codex')
+    expect(getCurrentModelSource()).toBe('manual')
+  })
 })

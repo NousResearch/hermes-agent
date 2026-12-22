@@ -1,0 +1,16 @@
+name: makersmcp
+title: MakersMCP
+repo: https://github.com/MakersMCP/makersmcp
+sha: 698e6ab3172dab5d51408102973d73938ca49e10
+description: "Open source kits for makers in one local MCP server: easybrandkit (a website's logo files, colors, fonts and first screen), easyfontkit (a site's fonts with their licenses and free look-alikes), easyscreenshotkit (clean screenshots and a short demo video of a website), easycarouselkit (the words you write as the slides of a carousel post, or one card, in a brand's colors, fonts and logo), easypresskit (the words you write, your pictures and logos as a press page to upload, a fact sheet and one ZIP for writers, and a check of a press page that is online), launch-film (a launch film with music and the launch pictures), reframekit (one finished video in the shape, length and size each place takes), easycaptionkit (captions burned in the brand's fonts, with subtitle files), musicfit (a music track cut to fit a video), voiceoverfit (a voice fitted to a video, with captions from the script) and easysfxkit (clicks, keys and whooshes on the moments of a video). Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure: runs the makersmcp@0.4.0 npm package (MIT, published from the pinned commit with npm provenance) locally over stdio through `npx`, which downloads it and its dependencies, the kit packages among them within their version ranges, from npm on first start; needs Node.js 22 or newer, Chrome, Chromium, Edge or Brave for every kit but musicfit, reframekit, voiceoverfit and easysfxkit, and ffmpeg 4.4 or newer for the video, music, voice and sound effect kits. easybrandkit, easyfontkit, easyscreenshotkit and launch-film open the websites the agent names in that local browser, and easybrandkit and launch-film also read App Store or Google Play listings; easyfontkit and launch-film load free fonts from Google Fonts or Fontsource. easypresskit's check asks for the press page the agent names, for the one a home page leads to, and for the first part of up to 60 files there, without a browser. The other kits read only files on disk. Tools read the files the agent passes them, start the local browser and ffmpeg, and write their output in ~/makersmcp or next to the video they change, with no Hermes approval prompt. A result carries its text and at most four small copies of the pictures a job made, and Hermes gives both to the model. No account, API key, Hermes credentials or telemetry."
+maintainer: MakersMCP
+tier: community
+category: tools
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/MakersMCP/makersmcp#readme
+version: "0.4.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

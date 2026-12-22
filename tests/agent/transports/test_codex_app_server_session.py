@@ -33,6 +33,7 @@ class FakeClient:
     def __init__(self, *, codex_bin: str = "codex", codex_home=None) -> None:
         self.codex_bin = codex_bin
         self.codex_home = codex_home
+        self.has_codex_route_override = False
         self.requests: list[tuple[str, dict]] = []
         self.notifications_responses: list[dict] = []
         self.responses: list[tuple[Any, dict]] = []
@@ -45,6 +46,7 @@ class FakeClient:
 
     # API matching CodexAppServerClient
     def initialize(self, **kwargs):
+        self.initialize_params = kwargs
         self._initialized = True
         return {"userAgent": "fake/0.0.0", "codexHome": "/tmp",
                 "platformOs": "linux", "platformFamily": "unix"}
@@ -416,6 +418,116 @@ class TestRunTurn:
         assert params["model"] == "gpt-5.4"
         assert params["effort"] == "high"
         assert params["serviceTier"] == "fast"
+
+    @pytest.mark.parametrize("resume", [None, "thread-fake-001"])
+    def test_daybreak_follows_the_actual_subscription_and_model_each_turn(self, resume):
+        client = FakeClient()
+        account_type = "chatgpt"
+        programs = ["standard", "daybreakBlue"]
+        availability = "available"
+        config = {"model_provider": None, "chatgpt_base_url": "https://chatgpt.com/backend-api/"}
+
+        def reply(method, params):
+            if method in ("thread/start", "thread/resume"):
+                return {"thread": {"id": "thread-fake-001"}, "modelProvider": "openai"}
+            if method == "config/read":
+                assert params == {"cwd": "/tmp", "includeLayers": False}
+                return {"config": config}
+            if method == "account/read":
+                assert params == {"refreshToken": False}
+                return {"account": {"type": account_type}}
+            if method == "model/list":
+                if not params.get("cursor"):
+                    return {"data": [{"model": "other", "availableAccessPrograms": {"cyber": ["standard"]}}],
+                            "nextCursor": "next"}
+                assert params["cursor"] == "next"
+                return {"data": [{"model": "sol", "availableAccessPrograms": {
+                    "cyber": list(programs), "daybreakAvailability": availability}}]}
+            assert method == "turn/start"
+            client.queue_notification("turn/completed", threadId="t", turn={"id": "tu1", "status": "completed"})
+            return {"turn": {"id": "turn-fake-001"}}
+
+        client._request_handler = reply
+        session = make_session(client, resume_thread_id=resume, chatgpt_subscription=True)
+
+        def send(enabled, model="sol"):
+            result = session.run_turn("hi", model=model, daybreak=enabled, reasoning_effort="ultra", turn_timeout=2)
+            assert result.error is None
+            method, params = client.requests[-1]
+            assert method == "turn/start" and params["effort"] == "ultra"
+            return params.get("cyberAccessProgram")
+
+        assert send(False) is None  # no discovery or wire selection before the first opt-in
+        assert [m for m, _ in client.requests] == ["thread/resume" if resume else "thread/start", "turn/start"]
+        assert send(True) == "daybreakBlue"
+        assert client.initialize_params["capabilities"]["experimentalApi"] is True
+        assert send(True) == "daybreakBlue"  # not a sticky serviceTier
+        assert send(False) == "standard"
+        assert send(False) == "standard"
+        assert send(True, "other") == "standard"
+        assert send(True, "unlisted") is None
+        availability = "enrollmentRequired"
+        assert send(True) == "standard"
+        availability = "default"
+        programs[:] = ["standard", "daybreakRed"]
+        assert send(True) == "standard"
+        programs.append("daybreakBlue")
+        account_type = "apiKey"
+        assert send(True) is None
+        account_type = "chatgpt"
+        config["openai_base_url"] = "https://proxy.example"
+        assert send(True) is None
+        del config["openai_base_url"]
+        config["model_catalog_json"] = "custom.json"
+        assert send(True) is None
+        del config["model_catalog_json"]
+        client.has_codex_route_override = True
+        assert send(True) is None
+
+    @pytest.mark.parametrize("provider", ["openai", "custom"])
+    def test_daybreak_never_assumes_access_or_replays_a_turn(self, provider):
+        client = FakeClient()
+
+        def reply(method, params):
+            if method == "thread/start":
+                return {"thread": {"id": "thread-fake-001"}, "modelProvider": provider}
+            if method == "config/read":
+                return {"config": {}}
+            if method == "account/read":
+                return {"account": {"type": "chatgpt"}}
+            if method == "model/list":
+                raise TimeoutError("catalog unavailable")
+            assert method == "turn/start"
+            client.queue_notification("turn/completed", threadId="t", turn={"id": "tu1", "status": "completed"})
+            return {"turn": {"id": "turn-fake-001"}}
+
+        client._request_handler = reply
+        session = make_session(client, chatgpt_subscription=True)
+        assert session.run_turn("hi", model="sol", daybreak=True, turn_timeout=2).error is None
+        assert [p.get("cyberAccessProgram") for m, p in client.requests if m == "turn/start"] == [None]
+        if provider != "openai":
+            assert [m for m, _ in client.requests] == ["thread/start", "turn/start"]
+
+    @pytest.mark.parametrize("close_during", ["config/read", "account/read", "model/list"])
+    def test_close_during_daybreak_discovery_retires_without_submitting(self, close_during):
+        client = FakeClient()
+        session = make_session(client, chatgpt_subscription=True)
+
+        def reply(method, params):
+            if method == "thread/start":
+                return {"thread": {"id": "thread-fake-001"}, "modelProvider": "openai"}
+            if method == close_during:
+                session.close()
+                raise CodexAppServerTransportError(code=-32000, message="closed")
+            if method == "config/read":
+                return {"config": {}}
+            assert method == "account/read"
+            return {"account": {"type": "chatgpt"}}
+
+        client._request_handler = reply
+        result = session.run_turn("hi", model="sol", daybreak=True, turn_timeout=2)
+        assert result.interrupted and result.should_retire
+        assert not any(method == "turn/start" for method, _ in client.requests)
 
     def test_service_tier_is_sent_only_when_it_changes(self):
         """codex's own configured tier is left alone until Hermes selects one; ``/fast off`` afterwards sends

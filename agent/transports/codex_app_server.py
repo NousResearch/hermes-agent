@@ -105,6 +105,8 @@ class CodexAppServerClient:
             spawn_env.update(env)
         if codex_home:
             spawn_env["CODEX_HOME"] = codex_home
+        # config/read doesn't report environment overrides. Retain only their presence, never a credential.
+        self.has_codex_route_override = bool(spawn_env.get("OPENAI_BASE_URL") or spawn_env.get("CODEX_API_KEY"))
 
         cmd = [codex_bin, "app-server", *(extra_args or [])]
         from agent.delegation_context import (

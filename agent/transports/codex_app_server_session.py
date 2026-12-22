@@ -205,6 +205,48 @@ def _extract_thread_id(result: dict) -> Optional[str]:
     return thread_obj.get("id") or thread_obj.get("sessionId") or result.get("sessionId") or result.get("threadId")
 
 
+def _subscription_program(client: CodexAppServerClient, cwd: str, model: str, enabled: bool) -> str | None:
+    """Ask the inference process, not Hermes' independent OAuth store. Older servers expose no programs."""
+    from hermes_cli.codex_models import uses_codex_subscription_route
+
+    if client.has_codex_route_override:
+        return None
+    try:
+        effective = client.request("config/read", {"includeLayers": False, "cwd": cwd}, timeout=2)
+        if not isinstance(effective, dict) or not uses_codex_subscription_route(effective.get("config")):
+            return None
+        reply = client.request("account/read", {"refreshToken": False}, timeout=2)
+        account = reply.get("account") if isinstance(reply, dict) else None
+        if not isinstance(account, dict) or account.get("type") != "chatgpt":
+            return None
+        params: dict[str, Any] = {"includeHidden": True, "limit": 100}
+        # A bad cursor must not stall a user turn. The subscription catalog usually fits on page one.
+        for _ in range(4):
+            page = client.request("model/list", params, timeout=2)
+            if not isinstance(page, dict) or not isinstance(page.get("data"), list):
+                return None
+            for row in page["data"]:
+                if isinstance(row, dict) and row.get("model") == model:
+                    return _select_program(row.get("availableAccessPrograms"), enabled)
+            cursor = page.get("nextCursor")
+            if not isinstance(cursor, str) or not cursor or cursor == params.get("cursor"):
+                break
+            params = {**params, "cursor": cursor}
+    except (CodexAppServerError, TimeoutError):
+        logger.debug("Codex subscription discovery unavailable; not requesting Daybreak")
+    return None
+
+
+def _select_program(programs: Any, enabled: bool) -> str | None:
+    cyber = programs.get("cyber") if isinstance(programs, dict) else None
+    if not isinstance(cyber, list) or not all(isinstance(choice, str) for choice in cyber):
+        return None
+    if (enabled is True and "daybreakBlue" in cyber
+            and programs.get("daybreakAvailability", "default") in ("available", "default")):
+        return "daybreakBlue"
+    return "standard" if "standard" in cyber else None
+
+
 class CodexAppServerSession:
     """One Codex thread per Hermes session, lifetime owned by AIAgent. Not thread-safe: one caller at a time."""
 
@@ -216,6 +258,7 @@ class CodexAppServerSession:
         request_routing: Optional[_ServerRequestRouting] = None,
         client_factory: Optional[Callable[..., CodexAppServerClient]] = None,
         model: Optional[str] = None, model_provider: Optional[str] = None,
+        chatgpt_subscription: bool = False,
         developer_instructions: Optional[str] = None, resume_thread_id: Optional[str] = None,
         history_seed: Optional[str] = None,
     ) -> None:
@@ -230,6 +273,9 @@ class CodexAppServerSession:
         # reads base_url/env_key itself.
         self._model = (model or "").strip() or None
         self._model_provider = (model_provider or "").strip() or None
+        self.chatgpt_subscription = chatgpt_subscription and self._model_provider is None
+        self._thread_provider: str | None = None
+        self._daybreak_selected = False
         # The tier this thread last received on turn/start; None = codex's own default, never overridden.
         self._service_tier_sent: Any = None
         # Hermes' composed system prompt (SOUL.md, memory, channel overrides). Sent ONCE per thread as
@@ -266,7 +312,9 @@ class CodexAppServerSession:
             return self._thread_id
         if self._client is None:
             self._client = self._client_factory(codex_bin=self._codex_bin, codex_home=self._codex_home)
-            self._client.initialize(client_name="hermes", client_title="Hermes Agent", client_version=_get_hermes_version())
+            # Negotiate before the first turn: a later toggle must not require a new thread.
+            self._client.initialize(client_name="hermes", client_title="Hermes Agent", client_version=_get_hermes_version(),
+                                    capabilities={"experimentalApi": True} if self.chatgpt_subscription else None)
         # Permissions are NOT sent on thread/start: codex gates ``thread/start.permissions``
         # behind experimentalApi + a matching ``[permissions]`` table in ~/.codex/config.toml.
         # Hermes supplies the agent identity through its own system prompt; ``personality: "none"`` strips
@@ -290,6 +338,8 @@ class CodexAppServerSession:
                 params["developerInstructions"] = "\n\n".join(
                     part for part in (params.get("developerInstructions"), self._history_seed) if part)
             result = self._client.request("thread/start", params, timeout=15)
+            self._thread_provider = result.get("modelProvider")
+            self._cwd = result.get("cwd") or self._cwd
             thread_id = _extract_thread_id(result)
             if not thread_id:
                 raise CodexAppServerError(
@@ -311,6 +361,8 @@ class CodexAppServerSession:
         thread_id = _extract_thread_id(result)
         if thread_id != wanted:
             raise CodexThreadResumeError(wanted, f"app-server answered with thread {str(thread_id)[:8]!r}")
+        self._thread_provider = result.get("modelProvider")
+        self._cwd = result.get("cwd") or self._cwd
         return wanted
 
     def close(self) -> None:
@@ -402,8 +454,11 @@ class CodexAppServerSession:
 
     def _request_for(self, result: TurnResult, method: str, params: dict, label: str) -> Optional[dict]:
         """Issue ``method``; on failure fill ``result.error`` and return None. A timeout always retires."""
+        client = self._client
+        if self._subprocess_died(result, client) or client is None:
+            return None
         try:
-            return self._client.request(method, params, timeout=10)
+            return client.request(method, params, timeout=10)
         except CodexAppServerTransportError as exc:
             self._retire(result, self._format_error_with_stderr(f"{label} failed", exc))
         except CodexAppServerError as exc:
@@ -461,6 +516,7 @@ class CodexAppServerSession:
 
     def run_turn(
         self, user_input: Any, *, model: Optional[str] = None, reasoning_effort: Optional[str] = None,
+        daybreak: bool | None = None,
         service_tier: Optional[str] = None, turn_timeout: float = 600.0,
         notification_poll_timeout: float = 0.25, post_tool_quiet_timeout: float = 90.0,
     ) -> TurnResult:
@@ -479,6 +535,14 @@ class CodexAppServerSession:
         """
         result = TurnResult()
         if self._start_for(result):
+            client = self._client
+            program = None
+            # Leave untouched threads alone. After opting in, explicitly select standard on off turns:
+            # omission is not a request to disable Daybreak. Never cache the entitlement.
+            if (self.chatgpt_subscription and self._thread_provider == "openai" and model
+                    and (daybreak is True or self._daybreak_selected)
+                    and client is not None and not self._interrupt_event.is_set()):
+                program = _subscription_program(client, self._cwd, model, daybreak is True)
             # Do not clear first: a hard stop arriving during ensure_started() must
             # be honored before launching a Codex turn.
             if self._interrupt_event.is_set():
@@ -490,10 +554,14 @@ class CodexAppServerSession:
                     params["model"] = model
                 if reasoning_effort is not None:
                     params["effort"] = reasoning_effort
+                if program:
+                    params["cyberAccessProgram"] = program
                 if service_tier != self._service_tier_sent:
                     params["serviceTier"] = service_tier
                 ts = self._request_for(result, "turn/start", params, "turn/start")
                 if ts is not None:
+                    if program == "daybreakBlue":
+                        self._daybreak_selected = True
                     self._service_tier_sent = service_tier
                     self._run_started_turn(result, ts, turn_timeout, notification_poll_timeout, post_tool_quiet_timeout)
         self._interrupt_event.clear()

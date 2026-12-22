@@ -305,26 +305,36 @@ class _StallClock:
         return now - self.since >= WS_WRITE_STALL_ABORT_S
 
 
-def _watch_after_close(held: socket.socket, clock: _StallClock, client: Any) -> None:
+#: Watchers of closed connections: the loop holds tasks only weakly, so a pending one is kept here
+#: until it ends (``discard`` on completion), and nothing else references it.
+_AFTER_CLOSE_WATCHERS: set = set()
+
+
+async def _sample_after_close(held: socket.socket, clock: _StallClock, client: Any) -> None:
     """Keep sampling a closed connection's kernel socket on the same clock until its queue drains
     (then release it: its FIN is already queued, exactly as an unguarded close leaves it) or the
-    stall is confirmed (then reset it)."""
+    stall is confirmed (then reset it). ``held`` is closed on every exit, cancellation and loop
+    shutdown included, so the duplicated descriptor never outlives the watcher."""
     loop = asyncio.get_running_loop()
+    try:
+        while True:
+            await asyncio.sleep(WS_WRITE_STALL_ABORT_S / 2)
+            counters = _sock_counters(held)
+            if counters is None or counters[0] == 0:
+                return
+            if clock.confirmed(counters[0], counters[1], loop.time()):
+                _log.warning("ws peer %s acknowledged nothing for %.0fs after its close (%d bytes outstanding): "
+                             "resetting the connection", client, WS_WRITE_STALL_ABORT_S, counters[0])
+                _zero_linger(held)
+                return
+    finally:
+        held.close()
 
-    def sample() -> None:
-        counters = _sock_counters(held)
-        if counters is None or counters[0] == 0:
-            held.close()
-            return
-        if clock.confirmed(counters[0], counters[1], loop.time()):
-            _log.warning("ws peer %s acknowledged nothing for %.0fs after its close (%d bytes outstanding): "
-                         "resetting the connection", client, WS_WRITE_STALL_ABORT_S, counters[0])
-            _zero_linger(held)
-            held.close()
-            return
-        loop.call_later(WS_WRITE_STALL_ABORT_S / 2, sample)
 
-    loop.call_later(WS_WRITE_STALL_ABORT_S / 2, sample)
+def _watch_after_close(held: socket.socket, clock: _StallClock, client: Any) -> None:
+    task = asyncio.get_running_loop().create_task(_sample_after_close(held, clock, client))
+    _AFTER_CLOSE_WATCHERS.add(task)
+    task.add_done_callback(_AFTER_CLOSE_WATCHERS.discard)
 
 
 def _make_drain_guard_protocol(base: type) -> type:

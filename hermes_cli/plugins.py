@@ -1438,7 +1438,7 @@ def _resolve_block_from_details(
                 turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id)
         effect = _connector_effect(tool_name, details, args)
         try:
-            result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
+            result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or "",
                                            effect=effect)
         finally:
             if approval_tokens is not None:

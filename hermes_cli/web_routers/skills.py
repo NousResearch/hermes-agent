@@ -100,8 +100,9 @@ def _clear_skills_prompt_cache() -> None:
 async def install_skill_hub(body: SkillInstallRequest, profile: Optional[str] = None):
     identifier = require(body.identifier, "identifier is required")
     target_profile = body.profile or profile
+    pin = [] if body.expected_hash is None else [f"--expect-hash={body.expected_hash}"]
     return spawn_profile_action(
-        target_profile, ["skills", "install", identifier, "--yes"],
+        target_profile, ["skills", "install", identifier, "--yes", *pin],
         _hub_action_name("install", identifier, target_profile), log_msg="Failed to spawn skills install",
         prefix="Failed to install skill")
 
@@ -251,10 +252,13 @@ async def _hub_lookup(fn, ident: str, log_msg: str, prefix: str):
 @hub_router.get("/api/skills/hub/preview")
 async def preview_skill_hub(identifier: str = "", profile: Optional[str] = None):
     """A hub skill's SKILL.md + file manifest WITHOUT installing it; scoped to
-    ``profile`` so different hub taps resolve against THAT source router."""
+    ``profile`` so different hub taps resolve against THAT source router. ``content_hash`` ties a
+    scan or install to exactly these files (None when there is nothing installable)."""
     ident = require(identifier, "identifier is required")
 
     def _run():
+        from hermes_cli.skills_hub import bundle_review_hash
+
         meta, bundle, _src = _resolve_hub_skill(ident, profile)
         if not bundle and not meta:
             return None
@@ -281,23 +285,26 @@ async def preview_skill_hub(identifier: str = "", profile: Optional[str] = None)
             "identifier": getattr(m, "identifier", ident) or ident,
             "trust_level": getattr(m, "trust_level", "community") or "community",
             "repo": getattr(m, "repo", None), "tags": list(getattr(m, "tags", None) or []),
-            "skill_md": skill_md, "files": sorted(files.keys())}
+            "skill_md": skill_md, "files": sorted(files.keys()),
+            "content_hash": bundle_review_hash(bundle) if bundle else None}
 
     return await _hub_lookup(_run, ident, "skills hub preview failed", "Hub preview failed")
 
 
 @hub_router.get("/api/skills/hub/scan")
-async def scan_skill_hub(identifier: str = "", profile: Optional[str] = None):
+async def scan_skill_hub(
+    identifier: str = "", profile: Optional[str] = None, expected_hash: Optional[str] = None):
     """Install-time security scan of a hub skill WITHOUT installing it (the CLI's
     ``scan_skill`` / ``should_allow_install`` pipeline on a quarantined bundle);
-    scoped to ``profile`` so the bundle resolves where an install would."""
+    scoped to ``profile`` so the bundle resolves where an install would. A bundle that no longer
+    matches the preview's ``expected_hash`` is a 409: its verdict would describe other files."""
     ident = require(identifier, "identifier is required")
 
     def _run():
         from tools.skills_hub_install import discard_quarantine, quarantine_bundle
         from tools.skills_guard import scan_skill, should_allow_install
 
-        from hermes_cli.skills_hub import _scan_source_for_install
+        from hermes_cli.skills_hub import _scan_source_for_install, bundle_review_hash
 
         # Config scope, not _profile_scope: quarantine + scan resolve through get_hermes_home(),
         # and holding _SKILLS_PROFILE_LOCK across the fetch would stall every dashboard request.
@@ -305,6 +312,10 @@ async def scan_skill_hub(identifier: str = "", profile: Optional[str] = None):
             meta, bundle, matched_source = _resolve_hub_skill(ident, profile)
             if not bundle:
                 return None
+            if expected_hash is not None and bundle_review_hash(bundle) != expected_hash:
+                raise HTTPException(
+                    status_code=409,
+                    detail="This skill changed since you opened its preview. Reopen the preview to review the current version.")
 
             scan_source, scan_trust = _scan_source_for_install(bundle, meta, ident, matched_source)
 

@@ -383,7 +383,7 @@ Browse, search, and toggle installed skills and toolsets, and install new ones f
 - **Category filter** — click category pills to narrow the list (e.g. MLOps, MCP, Red Teaming, AI)
 - **Toggle** — enable or disable individual skills with a switch. Changes take effect on the next session.
 - **Toolsets** — a separate view shows built-in toolsets (file operations, web browsing, etc.) with their active/inactive status, setup requirements, and list of included tools
-- **Browse hub** — a third view searches the skill hub across all sources (the same as `hermes skills search`), installs any result by identifier with a live install log, and offers an "Update all" button to refresh installed skills.
+- **Browse hub** — a third view searches the skill hub across all sources (the same as `hermes skills search`), installs any result by identifier with a live install log, and offers an "Update all" button to refresh installed skills. **Details** previews a skill; scanning or installing from there uses exactly the previewed version and is refused if the skill has changed since, while **Install** on a result card installs the latest version.
 
 ![Skills admin page — the Browse hub view: search, install, and update](/img/dashboard/admin-skills-hub.png)
 
@@ -1026,8 +1026,9 @@ same auth gate as the rest of `/api/`.
 | `POST /api/ops/prompt-size` · `/dump` · `/config-migrate` | Diagnostics (backgrounded) |
 | `POST /api/ops/debug-share` | `hermes debug share --nous` for the scoped profile: upload the redacted report and full logs privately to Nous diagnostics storage (never a public paste) and return `{destination: "nous", view_url, upload_id, expires_at}` (synchronous). Body: `{nous_consent: true, lines?}`; without `"nous_consent": true` (including a legacy `consent: true`) it returns `400` and uploads nothing |
 | `PUT /api/webhooks/{name}/enabled` | Enable / disable a webhook route |
-| `POST /api/skills/hub/install` · `/uninstall` · `/update` | Skills hub actions (backgrounded) |
+| `POST /api/skills/hub/install` · `/uninstall` · `/update` | Skills hub actions (backgrounded). `install` takes an optional `expected_hash` (the preview's `content_hash`) and then installs only that version |
 | `GET /api/skills/hub/search` | Search the skill hub across all sources |
+| `GET /api/skills/hub/preview` · `/scan` | Read or scan a hub skill without installing it. The preview returns `content_hash`; `scan?expected_hash=` answers `409` when the skill has changed since |
 | `GET /api/sessions/stats` | Session-store statistics |
 | `PATCH /api/sessions/{id}` | Rename / archive a session |
 | `GET /api/sessions/{id}/export` | Export a session (metadata + messages) as JSON |

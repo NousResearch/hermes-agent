@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Skills Hub CLI — Unified interface for the Hermes Skills Hub."""
 
+import hashlib
 import json
 import logging
 import re
+import shlex
 import shutil
 import sys
 from copy import copy
@@ -320,6 +322,27 @@ def _resolve_identifier(identifier: str, sources, c) -> tuple:
         return (identifier, *_resolve_source_meta_and_bundle(identifier, sources))
 
 
+def bundle_review_hash(bundle) -> Optional[str]:
+    """Full digest binding an install to the bundle a preview showed: source, identifier and name, then
+    every file's path and bytes as they would be written. Each part is length-prefixed so bytes cannot
+    move between a path and its content unnoticed. None when a path is unsafe or two entries
+    name one file: the preview cannot say which one would be written. Not
+    ``bundle_content_hash``: that shortened form is stored in lock.json for update checks."""
+    from tools.skills_hub_models import _validate_bundle_rel_path
+    digest = hashlib.sha256()
+    try:
+        files = {_validate_bundle_rel_path(path): content for path, content in bundle.files.items()}
+        if len(files) != len(bundle.files):
+            return None
+        for part in (bundle.source, bundle.identifier, bundle.name,
+                     *(part for path in sorted(files) for part in (path, files[path]))):
+            data = part if isinstance(part, bytes) else part.encode("utf-8")
+            digest.update(len(data).to_bytes(8, "big") + data)
+    except ValueError:
+        return None
+    return f"sha256:{digest.hexdigest()}"
+
+
 def _is_valid_installed_skill_name(name: str) -> bool:
     """Accept identifier-shaped names, reject empty / sentinel-y values."""
     candidate = name.strip().lower() if isinstance(name, str) else ""
@@ -552,7 +575,20 @@ def do_inspect(identifier: str, console: Optional[Console] = None) -> None:
         c.print("[bold]Other files in this bundle:[/]")
         for name in other_files:
             c.print(f"  {_display_value(name)}", emoji=False)
+    _print_reviewed_install_command(c, identifier, bundle)
     c.print()
+
+
+def _print_reviewed_install_command(c: Console, identifier: str, bundle) -> None:
+    """The install command that accepts only the bundle just shown, unwrapped so it can be copied."""
+    review_hash = bundle_review_hash(bundle) if bundle else None
+    if review_hash is None or not identifier.isprintable():
+        return
+    from hermes_cli.memory_provider_migration import _profile_command
+    from hermes_constants import get_hermes_home
+    command = _profile_command(f"skills install {shlex.quote(identifier)} --expect-hash {review_hash}", get_hermes_home())
+    c.print("[bold]Install exactly this version:[/]")
+    c.print(command, markup=False, emoji=False, highlight=False, soft_wrap=True)
 
 
 def inspect_skill(identifier: str) -> Optional[dict]:
@@ -817,13 +853,14 @@ def _confirm_install(c: Console, bundle, category: str, official: bool) -> bool:
 _SKILL_METRIC_SOURCES = {"official": "catalog", "url": "url", "bundled": "bundled"}
 
 
-def _install_bundled(c: Console, name: str, invalidate_cache: bool) -> tuple:
+def _install_bundled(c: Console, name: str, invalidate_cache: bool, restore: bool = True) -> tuple:
     """``_install_skill`` for a name Hermes ships: point at the active copy, or restore it from the
     bundled source. The hub copy of a built-in is either a stranger's same-named skill or this
-    repo's files rescanned as community content and refused, so neither is fetched."""
+    repo's files rescanned as community content and refused, so neither is fetched. ``restore=False``
+    (a reviewed install) never writes the shipped copy: it is not the download that was reviewed."""
     from types import SimpleNamespace
     from tools.skills_sync_bundled_ops import ensure_bundled_skill
-    result = ensure_bundled_skill(name)
+    result = ensure_bundled_skill(name, restore=restore)
     if not result["ok"]:
         _print_error(c, result["message"])
         return None, "failed", False
@@ -884,11 +921,13 @@ def _record_skill_install(identifier: str, bundle, outcome: str, attempt: Option
 def do_install(identifier: str, category: str = "", force: bool = False,
                console: Optional[Console] = None, skip_confirm: bool = False,
                invalidate_cache: bool = True, name_override: str = "",
-               source_id: Optional[str] = None, reinstall_existing: bool = False) -> Optional[bool]:
+               source_id: Optional[str] = None, reinstall_existing: bool = False,
+               expect_hash: Optional[str] = None) -> Optional[bool]:
     """Fetch, quarantine, scan, confirm, and install a skill. ``source_id`` pins resolution to one
     adapter; callers that know the provenance (``do_update``) must pass it so a bare identifier
     cannot resolve to a same-named skill elsewhere. ``reinstall_existing`` lets update flows replace
-    an installed copy without ``force``'s Skills Guard override.
+    an installed copy without ``force``'s Skills Guard override. ``expect_hash`` is the
+    ``bundle_review_hash`` the user reviewed: any other content is refused before it is written.
 
     A first install is recorded once as an extension install; updates and ``--force`` reinstalls
     of an installed skill run through here too and are not installs, nor is a cancelled prompt.
@@ -922,7 +961,8 @@ def do_install(identifier: str, category: str = "", force: bool = False,
         try:
             bundle, outcome, installed = _install_skill(identifier, category, force, _literal_console(console),
                                                         skip_confirm, invalidate_cache, name_override, source_id,
-                                                        attempt=attempt, reinstall_existing=reinstall_existing)
+                                                        attempt=attempt, reinstall_existing=reinstall_existing,
+                                                        expect_hash=expect_hash)
         except Exception as exc:
             if fresh:
                 _record_skill_install(identifier, None, "failed", attempt, error=exc)
@@ -962,7 +1002,8 @@ def _install_target_refusal(c: Console, bundle, category: str, force: bool, rein
 
 def _install_skill(identifier: str, category: str, force: bool, c: Console, skip_confirm: bool,
                    invalidate_cache: bool, name_override: str, source_id: Optional[str],
-                   attempt: Optional[dict] = None, reinstall_existing: bool = False) -> tuple:
+                   attempt: Optional[dict] = None, reinstall_existing: bool = False,
+                   expect_hash: Optional[str] = None) -> tuple:
     """``do_install``'s body: ``(bundle, outcome, installed)``. ``outcome`` is the extension-install
     event (None when this was no new install); ``installed`` is ``do_install``'s return value.
     ``attempt`` collects the metric's ``registry`` (adapter id) and, on a failed exit, its
@@ -977,7 +1018,7 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
     if not source_id and not name_override and (builtin := bundled_skill_for_install(identifier)):
         # Read only when the restore fails or raises: either way it was a bundled install, not a hub one.
         attempt.update(failure_class="filesystem_error", origin="bundled")
-        return _install_bundled(c, builtin, invalidate_cache)
+        return _install_bundled(c, builtin, invalidate_cache, restore=expect_hash is None)
     attempt["registry"] = "unresolved"
     sources = _pinned_sources(c, _sources(), source_id, identifier)
     if sources is None:
@@ -1003,6 +1044,11 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
     if not bundle:
         attempt["failure_class"] = _print_fetch_failure(c, sources, identifier, meta=meta, source=_matched_source)
         return None, "failed", False
+    if expect_hash is not None and bundle_review_hash(bundle) != expect_hash:
+        _print_error(c, f"'{_display_value(identifier)}' is not the version you reviewed, so nothing was installed. "
+                        "Reopen its preview, or run `hermes skills inspect` again, to review the current version.")
+        attempt["failure_class"] = "other"
+        return bundle, "failed", False
     if not _resolve_url_bundle_name(c, bundle, meta, identifier, name_override, skip_confirm):
         attempt["failure_class"] = "invalid_name"
         return bundle, "failed", False
@@ -1698,7 +1744,8 @@ _CLI_ACTIONS = {
                                   as_json=getattr(a, "json", False)),
     "install": lambda a: do_install(a.identifier, category=a.category, force=a.force,
                                     skip_confirm=getattr(a, "yes", False),
-                                    name_override=getattr(a, "name", "") or ""),
+                                    name_override=getattr(a, "name", "") or "",
+                                    expect_hash=getattr(a, "expect_hash", None)),
     "inspect": lambda a: do_inspect(a.identifier),
     "list": lambda a: do_list(source_filter=a.source,
                               enabled_only=getattr(a, "enabled_only", False)),
@@ -1755,6 +1802,14 @@ def _opt_int(args: list[str], flag: str, default: int) -> int:
     return _int_or(_opt_value(args, flag, str(default), last=True), default)
 
 
+def _slash_expect_hash(args: list[str]) -> Optional[str]:
+    """``--expect-hash``'s value in either spelling; "" (matches nothing) when it is missing, so a
+    mistyped flag refuses instead of installing unchecked."""
+    if not any(a.partition("=")[0] == "--expect-hash" for a in args):
+        return None
+    return _opt_value([part for a in args for part in a.split("=", 1)], "--expect-hash", "", last=True)
+
+
 def _slash_search(args, c):
     source, limit, as_json, query_parts, i = "all", 25, False, [], 0
     while i < len(args):
@@ -1797,7 +1852,8 @@ _SLASH_ACTIONS = {
     "install": lambda args, c: do_install(
         args[0], category=_opt_value(args, "--category", "", last=True),
         force="--force" in args, skip_confirm=True, invalidate_cache="--now" in args,
-        name_override=_opt_value(args, "--name", "", last=True), console=c),
+        name_override=_opt_value(args, "--name", "", last=True), console=c,
+        expect_hash=_slash_expect_hash(args)),
     "inspect": lambda args, c: do_inspect(args[0], console=c),
     "list": lambda args, c: do_list(
         source_filter=_opt_value(args, "--source", "all"),
@@ -1827,7 +1883,7 @@ _SLASH_ACTIONS = {
 # Actions that need at least one argument -> usage lines printed when called bare.
 _SLASH_USAGE = {
     "search": ("[bold red]Usage:[/] /skills search <query> [--source skills-sh|github|official|nvidia|openai|anthropic|huggingface] [--limit N] [--json]\n",),
-    "install": ("[bold red]Usage:[/] /skills install <identifier-or-url> [--name <name>] [--category <cat>] [--force] [--now]\n",),
+    "install": ("[bold red]Usage:[/] /skills install <identifier-or-url> [--name <name>] [--category <cat>] [--expect-hash <hash>] [--force] [--now]\n",),
     "inspect": ("[bold red]Usage:[/] /skills inspect <identifier>\n",),
     "uninstall": ("[bold red]Usage:[/] /skills uninstall <name> [--now]\n",),
     "reset": (

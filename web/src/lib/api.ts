@@ -18,6 +18,7 @@ export type { SessionQueryOptions };
 const mutateSessionHttp = createDashboardSessionMutations(fetchJSON);
 
 import type { AuxiliaryModelsResponse, ModelAssignmentResponse } from "./api-aux";
+import type { SkillHubPreview } from "./api-skills-hub";
 import type { StatusResponse } from "./api-status";
 import type { ProfileCreateResponse, ProfilesResponse } from "./api-profiles";
 import type {
@@ -1388,11 +1389,13 @@ export const api = {
   // ── Admin: Skills hub ───────────────────────────────────────────────
   // ``profile`` scopes install/uninstall/update and the installed-state
   // annotations to that profile (omitted = the dashboard's own profile).
-  installSkillFromHub: (identifier: string, profile?: string) =>
+  // ``expectedHash`` (the preview's content_hash) refuses any other content;
+  // omitted = install the latest version.
+  installSkillFromHub: (identifier: string, profile?: string, expectedHash?: string) =>
     fetchJSON<ActionResponse>("/api/skills/hub/install", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ identifier, profile: profile || undefined }),
+      body: JSON.stringify({ identifier, profile: profile || undefined, expected_hash: expectedHash }),
     }),
   uninstallSkillFromHub: (name: string, profile?: string) =>
     fetchJSON<ActionResponse>("/api/skills/hub/uninstall", {
@@ -1414,13 +1417,13 @@ export const api = {
     fetchJSON<SkillHubSourcesResponse>(
       `/api/skills/hub/sources${profileQuery(profile)}`,
     ),
-  previewSkillFromHub: (identifier: string) =>
+  previewSkillFromHub: (identifier: string, profile?: string) =>
     fetchJSON<SkillHubPreview>(
-      `/api/skills/hub/preview?identifier=${encodeURIComponent(identifier)}`,
+      `/api/skills/hub/preview?identifier=${encodeURIComponent(identifier)}${profile ? `&profile=${encodeURIComponent(profile)}` : ""}`,
     ),
-  scanSkillFromHub: (identifier: string) =>
+  scanSkillFromHub: (identifier: string, expectedHash: string, profile?: string) =>
     fetchJSON<SkillHubScan>(
-      `/api/skills/hub/scan?identifier=${encodeURIComponent(identifier)}`,
+      `/api/skills/hub/scan?identifier=${encodeURIComponent(identifier)}&expected_hash=${encodeURIComponent(expectedHash)}${profile ? `&profile=${encodeURIComponent(profile)}` : ""}`,
     ),
 };
 
@@ -1534,20 +1537,6 @@ export interface SkillHubSourcesResponse {
   /** Featured/popular skills from the centralized index (zero extra API calls). */
   featured: SkillHubResult[];
   installed: Record<string, SkillHubInstalledEntry>;
-}
-
-export interface SkillHubPreview {
-  name: string;
-  description: string;
-  source: string;
-  identifier: string;
-  trust_level: string;
-  repo: string | null;
-  tags: string[];
-  /** Rendered SKILL.md content (the actual skill text). */
-  skill_md: string;
-  /** Relative paths of every file in the bundle. */
-  files: string[];
 }
 
 export interface SkillHubScanFinding {

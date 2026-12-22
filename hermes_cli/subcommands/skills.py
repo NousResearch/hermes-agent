@@ -62,6 +62,8 @@ def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:
     _flag(skills_install, "--force",
         help="Reinstall an existing skill, or install despite a caution scan verdict (a dangerous verdict "
         "on a community or trusted source still blocks)")
+    skills_install.add_argument("--expect-hash", default=None, metavar="HASH",
+        help="Install only if the skill still matches this hash (`hermes skills inspect` prints it)")
     add_yes_flag(skills_install, "Skip confirmation prompt (needed in TUI mode)")
 
     skills_inspect = skills_subparsers.add_parser(

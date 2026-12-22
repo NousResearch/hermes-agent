@@ -519,6 +519,7 @@ class HookDelete(BaseModel):
 class SkillInstallRequest(BaseModel):
     identifier: str
     profile: Optional[str] = None
+    expected_hash: Optional[str] = None  # the preview's content_hash; omitted = install the latest
 
 class SkillUninstallRequest(BaseModel):
     name: str

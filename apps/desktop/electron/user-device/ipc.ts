@@ -17,6 +17,7 @@ import {
   withAgentUserDeviceMode
 } from '../../../shared/src/user-device'
 import { onConnectionEvicted } from '../connection-caches'
+import { mountFreeEnv } from '../relaunch-target'
 import { applyWindowsMsysBashEnvDefaults } from '../windows-msys-bash-env'
 
 import { UserDeviceAuthority } from './authority'
@@ -105,7 +106,7 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   const authority = new UserDeviceAuthority({
     deviceId: settings.deviceId,
     execHost: () => ({
-      env: deviceExecEnv(process.env, isWindows, currentFacts().cuaDriver),
+      env: deviceExecEnv(mountFreeEnv(process.env, currentFacts().shellExecutable ?? ''), isWindows, currentFacts().cuaDriver),
       isWindows,
       spawnCwd: currentFacts().descriptor.home
     }),

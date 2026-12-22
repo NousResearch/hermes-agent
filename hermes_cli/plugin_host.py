@@ -22,6 +22,7 @@ from __future__ import annotations
 from hermes_cli.skill_catalog.provider import SkillCatalogProvider
 
 import asyncio
+import contextlib
 import contextvars
 import dataclasses
 import inspect
@@ -131,6 +132,17 @@ class PluginHost:
     @property
     def home(self) -> Path:
         return self._home
+
+    def _serving_home(self, retiring: bool = False) -> Path:
+        """The home a request from the host is served under: the manager's own, never the caller's binding, and
+        read per request, because a linked profile can be renamed while this process stays up (``_home`` is the
+        name it started under). An unload's cleanup still runs once no name leads there, as ``unload`` does."""
+        try:
+            return Path(self._manager.owner_home)
+        except PluginHomeMoved:
+            if not retiring:
+                raise
+            return Path(self._manager.home_path)
 
     @property
     def alive(self) -> bool:
@@ -341,7 +353,8 @@ class PluginHost:
         try:
             channel = self.ensure_started()
             # After the start: a restart can move the host to another home (a renamed link's old name).
-            params["profile_name"] = self._base_context.copy().run(lambda: ctx.profile_name)
+            with _plugin_home_scope(self._serving_home()):
+                params["profile_name"] = ctx.profile_name
             with self._load_lock:
                 if self._contexts.get(plugin_key) is not ctx:
                     return ""
@@ -684,10 +697,26 @@ class PluginHost:
         args = decode(params.get("args") or [], self._resolve_ref)
         kwargs = decode(params.get("kwargs") or {}, self._resolve_ref)
         args, kwargs = restore_callback_arguments(fn, args, kwargs)
-        result = fn(*args, **kwargs)
-        if asyncio.iscoroutine(result):
-            result = _run_on_gateway_loop(result)
-        return self._encode_for_host(result)
+        with self._callback_home(origin):
+            result = fn(*args, **kwargs)
+            if asyncio.iscoroutine(result):
+                result = _run_on_gateway_loop(result)
+            return self._encode_for_host(result)
+
+    def _callback_home(self, origin: Optional[int]) -> Any:
+        """What a host-side callable runs under: the context of the caller waiting on the plugin, else (the
+        plugin's own thread) the profile's current name, refused like a ``ctx`` request once none leads there.
+        ``_base_context``, which a request with no caller is served in, is bound to the name the host started under."""
+        if self._channel is not None and self._channel.context_of(origin) is not None:
+            return contextlib.nullcontext()
+        home = self._serving_home()
+        if home == self._home:
+            return contextlib.nullcontext()
+        from agent.runtime_scope import bind_state, scope_for_profile
+        from agent.secret_scope import build_profile_secret_scope, is_multiplex_active
+        if not is_multiplex_active():
+            return _plugin_home_scope(home)
+        return bind_state(scope_for_profile(home), secrets=build_profile_secret_scope(home), terminal=False)
 
     def _plugin_ctx(self, params: dict[str, Any]) -> tuple[Any, bool, bool]:
         """The caller's ctx, whether the load it names may still use it, and whether that load is only
@@ -738,7 +767,7 @@ class PluginHost:
         if method == "register_locale_dir" or (method == "register_locale" and not isinstance(
                 args[1] if len(args) > 1 else kwargs.get("source"), dict)):
             raise PluginHostUnsupported(f"ctx.{method}() takes a catalog, not a path, across the plugin host")
-        with _plugin_home_scope(self._home):
+        with _plugin_home_scope(self._serving_home(retiring)):
             result = getattr(ctx, method)(*args, **kwargs)
         return self._encode_for_host(result)
 
@@ -749,7 +778,6 @@ class PluginHost:
         Sent as the plugin whose code made the call (``plugin``, in its load ``load``); False, as before
         this was forwarded, unless that load is the plugin's current one and ``plugin_id`` is its own."""
         from hermes_cli.plugin_events import emit_plugin_session_event
-        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
         plugin = str(params.get("plugin") or "")
         ctx = self._contexts.get(plugin)
         if ctx is None or getattr(ctx, "plugin_id", None) != params.get("plugin_id") \
@@ -757,16 +785,13 @@ class PluginHost:
             logger.warning("Plugin host session event %r refused: sender %r (load %r) is not that loaded plugin",
                            params.get("plugin_id"), params.get("plugin"), params.get("load"))
             return False
-        token = set_hermes_home_override(self._home)
-        try:
+        with _plugin_home_scope(self._serving_home()):
             return emit_plugin_session_event(str(params.get("plugin_id")), params.get("session_id", ""),
                                              str(params.get("event")), params.get("payload"))
-        finally:
-            reset_hermes_home_override(token)
 
     def _serve_facade(self, params: dict[str, Any]) -> Any:
         from hermes_cli.plugin_isolation import HOST_REMOTE_FACADES
-        ctx, live, _ = self._plugin_ctx(params)
+        ctx, live, retiring = self._plugin_ctx(params)
         # A ctx kept from an earlier load must not read or write the current load's state. Refused, not
         # answered with None: the plugin would take a dropped write for a saved one.
         if params.get("load") is None or not live:
@@ -774,7 +799,7 @@ class PluginHost:
         facade, method = str(params.get("facade") or ""), str(params.get("method") or "")
         if facade not in HOST_REMOTE_FACADES or method.startswith("_"):
             raise PluginHostUnsupported(f"ctx.{facade}.{method} is not available in the plugin host")
-        with _plugin_home_scope(self._home):
+        with _plugin_home_scope(self._serving_home(retiring)):
             target = getattr(getattr(ctx, facade), method)
             if not callable(target):
                 return self._encode_for_host(target)

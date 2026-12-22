@@ -1,0 +1,29 @@
+name: hermes-click
+title: Hermes Click
+repo: https://github.com/pedroberaldo87/Hermes-Click
+sha: ac1eea94e1d0b78dd5c6c9879ba262f3655e45f8
+version: "0.2.1"
+description: "One tap instead of typing, in a private Telegram chat. The agent asks a question with 2 to 8 reply buttons instead of listing options in text, an agent-run cron job can ask one private recipient, and local scripts or chosen cron jobs can send alerts with Mark read, Remind in 5 min and Dismiss. A tap goes back to the same chat as your answer. Disclosure — conversational replies work only after you set plugins.entries.hermes-click.allow_gateway_injection to true: a tap is then injected into your chat as a user message through the gateway, and the question and the label you chose can reach your model provider; buttons exist only in a private Telegram DM (groups, topics and other platforms are refused), expire after 24 hours and are single use; it sends through the gateway's own Telegram bot, with no network calls, subprocesses or telemetry of its own, and reads no token files; it stores hashes and routing data in <Hermes home>/plugin-data/<plugin namespace>/replies/choices.sqlite, and local alert text, buttons and receipts in plaintext in <Hermes home>/plugin-data/hermes-click/events.db (mode 0600, kept until you remove it, never forwarded to the agent); while a Telegram gateway runs, a background task checks the alert queue about every 4 seconds; the optional `python __init__.py init|emit|status` command-line helper reads and writes that same database; to confirm that a scheduled run has exactly one recipient it imports one private Hermes function, cron.execution_identity._current_cron_execution_job, which `hermes plugins validate` reports as a warning (Hermes offers no public way to count recipients), and to check who may tap a button it calls the Telegram adapter's private method _is_callback_user_authorized; if either is missing after a Hermes update the plugin refuses (fails closed) until it is updated. Independent project, not affiliated with Nous Research or Telegram."
+maintainer: pedroberaldo87
+tier: community
+category: platform
+requires_hermes: ">=1.0.2"
+docs_url: https://github.com/pedroberaldo87/Hermes-Click
+readme: true
+platforms: [macos, linux]
+image: https://raw.githubusercontent.com/pedroberaldo87/Hermes-Click/ac1eea94e1d0b78dd5c6c9879ba262f3655e45f8/docs/cover.jpg
+screenshots:
+  - https://raw.githubusercontent.com/pedroberaldo87/Hermes-Click/ac1eea94e1d0b78dd5c6c9879ba262f3655e45f8/docs/choices.png
+  - https://raw.githubusercontent.com/pedroberaldo87/Hermes-Click/ac1eea94e1d0b78dd5c6c9879ba262f3655e45f8/docs/reply.png
+  - https://raw.githubusercontent.com/pedroberaldo87/Hermes-Click/ac1eea94e1d0b78dd5c6c9879ba262f3655e45f8/docs/alert.png
+  - https://raw.githubusercontent.com/pedroberaldo87/Hermes-Click/ac1eea94e1d0b78dd5c6c9879ba262f3655e45f8/docs/receipt.png
+known_issues:
+  - "Private Telegram chats only; groups, topics and other platforms are refused."
+  - "Conversational replies need plugins.entries.hermes-click.allow_gateway_injection: true, then a gateway restart. Local alerts are opt-in and set up by hand (see the README)."
+  - "Scheduled-run questions and button taps rely on private Hermes internals (one imported function, one adapter method) and may stop after a Hermes update; typed replies still work."
+  - "Local alert controls are in English; button labels for questions follow the language the agent writes."
+capabilities:
+  provides_tools: [hermes_click]
+  provides_hooks: [on_session_reset]
+  provides_middleware: []
+  requires_env: []

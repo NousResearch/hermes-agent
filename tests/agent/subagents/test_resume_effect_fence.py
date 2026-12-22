@@ -304,7 +304,7 @@ def test_continuation_transient_lineage_failure_does_not_strand_child(remote, tm
     owner is persisted; once storage recovers, a subsequent continue succeeds."""
     from types import SimpleNamespace
     from agent.subagents import continuation as cont_mod
-    from agent.subagents import registry as reg_mod
+    from agent.subagents import owner_identity
 
     sid, child_sid = "sa-transient", "child-transient"
     raw = {"path": str(tmp_path / "f.txt"), "content": "hi"}
@@ -320,7 +320,7 @@ def test_continuation_transient_lineage_failure_does_not_strand_child(remote, tm
         return "root-owner"
 
     from contextlib import nullcontext
-    monkeypatch.setattr(reg_mod, "durable_owner_id", _flaky_owner)
+    monkeypatch.setattr(owner_identity, "durable_owner_id", _flaky_owner)
     monkeypatch.setattr(cont_mod, "_transcript_store", lambda p: nullcontext(object()))
     monkeypatch.setattr(cont_mod, "_segment_tip", lambda db, s, orig: orig)
     monkeypatch.setattr(cont_mod, "_conversation", lambda db, s: history)

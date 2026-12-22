@@ -212,6 +212,7 @@ _PROBE_SCRIPT = r"""
 import importlib.util
 import json
 import sys
+from pathlib import Path
 
 from hermes_agent.compat import install
 
@@ -220,6 +221,25 @@ install()
 plugin_dir = sys.argv[1]
 sentinel = sys.argv[2]
 options = json.loads(sys.argv[3])
+
+
+def _parse_manifest():
+    # What the loader gives an installed plugin, read here because YAML values (dates, integer keys) do not
+    # survive JSON, and before any plugin code runs. A manifest the loader refuses (the parent's other checks
+    # report why) still names the plugin and its directory.
+    import hermes_yaml
+    from hermes_cli.plugins_manifest import PluginManifest, parse_manifest_file
+
+    root = Path(plugin_dir)
+    path = next(p for p in (root / "plugin.yaml", root / "plugin.yml") if p.is_file())
+    parsed = parse_manifest_file(path, root, "user", "")
+    if parsed is not None:
+        return parsed
+    name = hermes_yaml.safe_load(path.read_text(encoding="utf-8-sig")).get("name")
+    return PluginManifest(name=str(name or root.name), source="user", path=str(root))
+
+
+plugin_manifest = _parse_manifest()
 # Public method names of the real contexts, computed by the parent so the
 # stub's attribute surface cannot drift from the class plugins run against.
 context_methods = set(options["context_methods"])
@@ -250,7 +270,7 @@ class RecordingContext:
     plugin_config = {}
     profile_name = "default"
     plugin_id = "hermes_validate_probe_plugin"
-    manifest = type("Manifest", (), {"path": plugin_dir})()
+    manifest = plugin_manifest
 
     @property
     def policy(self):

@@ -6,7 +6,7 @@ import { defineConfig } from '@playwright/test'
 /**
  * The core Desktop suite: a small, deterministic, REQUIRED lane.
  *
- * Deliberately different from ../../playwright.config.ts:
+ * Deliberate choices:
  *  - retries: 0 — a required job that retries hides exactly the flake it
  *    should expose (the old lane retried and still went red for weeks).
  *  - no visual baselines / always-on screenshots; artifacts only on failure.

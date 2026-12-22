@@ -1,0 +1,15 @@
+name: hermes-context-plus
+repo: https://github.com/fengyehun-star/hermes-context-plus
+sha: abe5fdaad9d295b318cb68715a1ef60598fcd702
+description: Read-only Desktop pane for session tokens/cost and on-demand interaction history, newest first.
+maintainer: fengyehun-star
+tier: community
+category: desktop
+requires_hermes: ">=0.22.2"
+version: "0.2.0"
+platforms: [macos]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

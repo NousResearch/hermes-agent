@@ -209,6 +209,7 @@ async def probe(mode, peer):
     anchor_legacy = snapshot_native(runner, replace(anchor_event, reply_to_context_explicit=True))
     anchor_legacy['native_text_v1'].pop('provenance', None)
     anchor_legacy['native_text_v1']['event'].pop('reply_to_context_explicit', None)
+    assert restore_native(anchor_legacy).reply_to_context_explicit is False
     anchor_ref = authority.register(source)
     anchor_row = admission_row(authority.persistence.admissions.admit(
         epoch=authority.epoch, principal_id=principal, session_id=anchor_ref.session_id,

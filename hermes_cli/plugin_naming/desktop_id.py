@@ -17,6 +17,9 @@ It is exact for these forms, which cover every Desktop file in the catalog that 
 
 For anything it recognises as outside these forms the answer is an :class:`Unresolved` reason.
 
+The work is bounded: the reader counts its own steps, and a file that takes more than ``WORK_BUDGET`` of them gets the
+reason ``TOO_MUCH_WORK``. It counts steps and never looks at a clock, so a text gets the same answer on every machine.
+
 Known limits. For these shapes it can return a literal that running the file would not give:
 
 - a getter that changes its own object when another property is read
@@ -25,8 +28,8 @@ Known limits. For these shapes it can return a literal that running the file wou
 - a division after a function expression: ``const h = function () {} / 2; ID = 'b'; 1 / 2``
 - a built-in replaced through its property: ``Object.freeze = () => ({ id: 'b' })``
 - a built-in replaced through the global object: ``globalThis.Object = { freeze: () => ({ id: 'b' }) }``
-- a file that does not load (a syntax error, or an error while it runs): only brackets and string ends are
-  checked, so an id can be read from it
+- a file that does not load (a syntax error, or an error while it runs): only the ends of brackets,
+  strings and comments are checked, so an id can be read from it
 
 A literal is therefore evidence, not proof, and callers word their findings that way. The real id is the one
 Desktop gets when it loads the plugin; whatever depends on the exact id has to compare that one.
@@ -51,6 +54,7 @@ class Unresolved(enum.Enum):
     NOT_FOUND = "not found"
     SEVERAL = "several candidates"
     UNREADABLE = "unreadable source"
+    TOO_MUCH_WORK = "too much work to read"
 
 
 @dataclass(frozen=True)
@@ -69,6 +73,8 @@ def read_desktop_id(source: str) -> DesktopId:
         value = module.member(module.default_export(), "id", frozenset())
     except _Stop as stop:
         return DesktopId(unresolved=stop.reason, detail=stop.detail)
+    except _TooMuchWork:
+        return DesktopId(unresolved=Unresolved.TOO_MUCH_WORK, detail=f"it takes more than {WORK_BUDGET} steps")
     except RecursionError:
         return DesktopId(unresolved=Unresolved.UNREADABLE, detail="nested too deeply")
     if not value:
@@ -89,6 +95,13 @@ class _NoMember(_Stop):
     def __init__(self, name: str) -> None:
         super().__init__(Unresolved.NOT_FOUND, f"the object has no {name!r} property")
 
+
+class _TooMuchWork(Exception):
+    """The budget is used up. Not a :class:`_Stop`: no later entry of an object can make up for it."""
+
+
+# In steps. When it was set, the largest file in the catalog took less than a twentieth of it.
+WORK_BUDGET = 60_000_000
 
 # ── Tokens ───────────────────────────────────────────────────────────────────
 
@@ -155,6 +168,8 @@ class _Tokenizer:
             self.at = space.end() if space else self.at
             if self.at >= len(self.source):
                 break
+            if self.source.startswith("/*", self.at):
+                raise self._unreadable("a comment is never closed")
             self._next()
         if self.open:
             raise self._unreadable("a bracket is never closed")
@@ -165,6 +180,8 @@ class _Tokenizer:
         return _Stop(Unresolved.UNREADABLE, f"line {line}: {what}")
 
     def _add(self, kind: str, text: str, end: int) -> None:
+        if len(self.tokens) >= WORK_BUDGET:
+            raise _TooMuchWork
         self.tokens.append(_Token(kind, text, self.newline, self.open[-1] if self.open else -1))
         self.at = end
 
@@ -276,6 +293,7 @@ class _Module:
 
     def __init__(self, tokens: list[_Token]) -> None:
         self.tokens = tokens
+        self.steps = 0
         self.words: dict[str, list[int]] = defaultdict(list)
         for index, token in enumerate(tokens):
             if token.kind == _WORD:
@@ -294,7 +312,14 @@ class _Module:
 
     # Token helpers
 
+    def _spend(self, steps: int) -> None:
+        self.steps += steps
+        if self.steps > WORK_BUDGET:
+            raise _TooMuchWork
+
     def _is(self, index: int, *texts: str) -> bool:
+        """Whether the token at *index* is one of *texts*. Every search asks this, so it is what the budget counts."""
+        self._spend(1)
         return (0 <= index < len(self.tokens) and self.tokens[index].text in texts
                 and self.tokens[index].kind in (_PUNCT, _WORD))
 
@@ -636,12 +661,10 @@ class _Module:
 
     # Scopes
 
-    def _enclosing(self, at: int) -> list[int]:
+    def _enclosing(self, at: int) -> Iterator[int]:
         """The openers of every bracket around *at*, innermost first."""
-        openers = []
         while (at := self.tokens[at].parent) >= 0:
-            openers.append(at)
-        return openers
+            yield at
 
     def _is_shadowed(self, name: str, at: int) -> bool:
         """Whether *name* at *at* belongs to an inner scope, so it is not the top-level one."""
@@ -722,6 +745,7 @@ class _Module:
                 own = self._parameters_before(at)
                 arrows.append((self._expression(at + 1, len(self.tokens), arrow_body=True).end, own))
                 names |= own
+                self._spend(sum(len(held_names) for _, held_names in arrows))   # copied here, and where one ends
         return scopes
 
     def _parameters_before(self, end: int) -> set[str]:

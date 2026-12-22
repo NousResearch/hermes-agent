@@ -1,6 +1,7 @@
 """Authenticated WS projection of the gateway authority; no TUI execution fallback."""
 import asyncio
 import contextlib
+from contextvars import copy_context
 import logging
 import re
 from dataclasses import asdict
@@ -246,7 +247,7 @@ def _warm_if_idle(authority, session_id):
         policy = policy_for_source(runner, live.source)
         skills = (policy is not None and not policy.ignore_user_config and not policy.safe_mode
                   and 'skills' in policy.toolsets and not getattr(runner.config, 'multiplex_profiles', False))
-        asyncio.get_running_loop().run_in_executor(None, _warm_turn_modules, runner, skills)
+        asyncio.get_running_loop().run_in_executor(None, copy_context().run, _warm_turn_modules, runner, skills)
     except Exception:
         logger.debug("First-turn preparation skipped", exc_info=True)
 

@@ -32,10 +32,17 @@ MAX_TRACKED_ROWS = 10_000
 MAX_DELTA_SESSION_IDS = 64
 
 _MTIME_FALLBACK_TAG = "mtime-fallback"
-# Worker/internal sources that are never compression-lineage rotations and never
-# appear in the project tree (mirrors tui_gateway/methods_projects.py:_PROJECT_TREE_EXCLUDED_SOURCES).
-_NON_LINEAGE_WORKER_SOURCES = frozenset({"kanban", "oneshot", "subagent", "tool"})
+# Sources always excluded from project trees (_PROJECT_TREE_EXCLUDED_SOURCES).
+_ALWAYS_EXCLUDED_TREE_WORKER_SOURCES = frozenset({"kanban", "oneshot"})
+# Sources excluded from project trees only when they are delegated children
+# (parent_session_id set and not a user-facing /branch child; see include_children=False).
+_DELEGATE_CHILD_WORKER_SOURCES = frozenset({"subagent", "tool"})
 
+
+def _is_tree_excluded_worker(fp: SessionFingerprint) -> bool:
+    if fp.source in _ALWAYS_EXCLUDED_TREE_WORKER_SOURCES:
+        return True
+    return fp.source in _DELEGATE_CHILD_WORKER_SOURCES and bool(fp.parent_session_id) and not fp.is_branch
 @dataclass(slots=True)
 class ProfileSessionSig:
     """Per-profile signature stored in ``_change_sigs['sessions.changed']``.
@@ -146,7 +153,7 @@ def _has_lineage_transition(
         before_fp = before_fps.get(sid)
         if after_fp.end_reason == "compression" and (before_fp is None or before_fp.end_reason != "compression"):
             return True
-        if before_fp is None and after_fp.parent_session_id and after_fp.source not in _NON_LINEAGE_WORKER_SOURCES:
+        if before_fp is None and after_fp.parent_session_id and not _is_tree_excluded_worker(after_fp):
             return True
     return False
 
@@ -158,12 +165,9 @@ def _affects_project_tree(
 ) -> bool:
     after_fp = current[sid]
     before_fp = before_fps.get(sid)
-    if after_fp.source in _NON_LINEAGE_WORKER_SOURCES and (
-        before_fp is None or before_fp.source in _NON_LINEAGE_WORKER_SOURCES
-    ):
+    if _is_tree_excluded_worker(after_fp) and (before_fp is None or _is_tree_excluded_worker(before_fp)):
         return False
     return before_fp is None or before_fp.placement != after_fp.placement
-
 class ChangeNoticeLog:
     """Thread-safe per-profile monotonic sequence counters.
 
@@ -250,7 +254,7 @@ def diff_profile_sessions(
         return {**full_refresh, "seq": log.next_sessions_seq(profile)}
 
     tree_changed = any(
-        (fp := before_fps.get(sid)) is None or fp.source not in _NON_LINEAGE_WORKER_SOURCES
+        (fp := before_fps.get(sid)) is None or not _is_tree_excluded_worker(fp)
         for sid in deleted_ids
     ) or any(_affects_project_tree(sid, before_fps, current) for sid in changed_ids)
     entry: dict[str, Any] = {

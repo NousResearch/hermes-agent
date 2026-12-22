@@ -943,11 +943,14 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       watchSidebarFetchProfile(
         () => profileScopeRef.current,
         () => {
-          // refreshSessions() already publishes recents, cron, and messaging for the selected bot.
-          void refreshSessions()
+          // refreshSessions() already publishes recents, cron, and messaging for the selected bot;
+          // only fall back to refreshMessagingSessions() if the combined refresh fails.
+          void refreshSessions().catch(() => {
+            void refreshMessagingSessions()
+          })
         }
       ),
-    [refreshSessions]
+    [refreshMessagingSessions, refreshSessions]
   )
 
   return {

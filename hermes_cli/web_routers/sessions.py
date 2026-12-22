@@ -812,14 +812,14 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None):
         owned = cron_run_scheduler_owned(session, profile)
         if owned is not None:
             session["scheduler_owned"] = owned
-        if session.get("source") == "subagent":
-            from hermes_cli.session_listing import show_subagent_sessions
-
-            if show_subagent_sessions(_history_profile_home(profile)):
-                session["show_subagents"] = True
         return session
+
     def _detail_with_repo_root():
         session = _with_db(profile, _detail, read_only=True)
+        if str(session.get("source") or "").strip().lower() == "subagent":
+            from hermes_cli.session_listing import show_subagent_sessions
+
+            session["show_subagents"] = bool(show_subagent_sessions(_history_profile_home(profile)))
         cwd = (session.get("cwd") or "").strip()
         if cwd and "\x00" not in cwd and os.path.isabs(cwd):
             # Mirror `tui_gateway/project_tree.py:_session_repo_root` outside the

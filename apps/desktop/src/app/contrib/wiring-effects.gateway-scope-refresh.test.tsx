@@ -273,4 +273,110 @@ describe('useGatewayScopeRefresh model pick preservation', () => {
     expect($currentProvider.get()).toBe('anthropic')
     expect(getCurrentModelSource()).toBe('default')
   })
+
+  it('force-reseeds when returning from a remote connection to a different bare-scope local profile', async () => {
+    // Local bare scope '' holds default profile's manual pick.
+    setCurrentModel('gpt-6.3-astra')
+    setCurrentProvider('openai-codex')
+    setCurrentModelSource('manual')
+    vi.mocked(getGlobalModelInfo).mockImplementation(async profile =>
+      profile === 'work'
+        ? { model: 'claude-sonnet-4-6', provider: 'anthropic' }
+        : { model: 'openai/gpt-6.3-astra', provider: 'nous' }
+    )
+
+    const queryClient = new QueryClient()
+    const refreshHermesConfig = vi.fn().mockResolvedValue(undefined)
+
+    const { rerender } = renderHook(
+      ({ connId, profile }: { connId: null | string; profile: string }) => {
+        const { refreshCurrentModel } = useModelControls({ queryClient, requestGateway: vi.fn() })
+        useGatewayScopeRefresh(connId, profile, refreshCurrentModel, refreshHermesConfig)
+      },
+      { initialProps: { connId: 'local' as null | string, profile: 'default' } }
+    )
+
+    // Move to remote-1/work (same profile name as destination, different owner).
+    setComposerSelectionOwner('remote-1', 'work')
+    $activeGatewayProfile.set('work')
+    await act(async () => {
+      rerender({ connId: 'remote-1', profile: 'work' })
+      await Promise.resolve()
+    })
+
+    // Return to bare-scope local/work via profile-only route: bare scope was owned by 'default', so 'work' must reseed.
+    setConnection({ baseUrl: 'http://127.0.0.1:9119', connectionId: 'local', isFullscreen: false, mode: 'local' } as HermesConnection)
+    $activeGatewayProfile.set('work')
+    await act(async () => {
+      rerender({ connId: 'local', profile: 'work' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect($currentModel.get()).toBe('claude-sonnet-4-6')
+    expect($currentProvider.get()).toBe('anthropic')
+    expect(getCurrentModelSource()).toBe('default')
+  })
+
+  it('discards slow in-flight forced model refresh from an earlier profile after A -> B -> A scope return', async () => {
+    setCurrentModel('gpt-6.3-astra')
+    setCurrentProvider('openai-codex')
+    setCurrentModelSource('manual')
+
+    let resolveWork!: (value: { model: string; provider: string }) => void
+    const slowWorkPromise = new Promise<{ model: string; provider: string }>(resolve => {
+      resolveWork = resolve
+    })
+    vi.mocked(getGlobalModelInfo).mockImplementation(async profile =>
+      profile === 'work' ? slowWorkPromise : { model: 'openai/gpt-6.3-astra', provider: 'nous' }
+    )
+
+    const queryClient = new QueryClient()
+    const refreshHermesConfig = vi.fn().mockResolvedValue(undefined)
+
+    const { rerender } = renderHook(
+      ({ connId, profile }: { connId: null | string; profile: string }) => {
+        const { refreshCurrentModel } = useModelControls({ queryClient, requestGateway: vi.fn() })
+        useGatewayScopeRefresh(connId, profile, refreshCurrentModel, refreshHermesConfig)
+      },
+      { initialProps: { connId: 'local' as null | string, profile: 'default' } }
+    )
+
+    // 1) local/default -> local/work starts slow forced model refresh for 'work'.
+    $activeGatewayProfile.set('work')
+    await act(async () => {
+      rerender({ connId: 'local', profile: 'work' })
+      await Promise.resolve()
+    })
+
+    // 2) Switch to remote-1/default, then back to bare local/default (unforced return) before work finishes.
+    setComposerSelectionOwner('remote-1', 'default')
+    $activeGatewayProfile.set('default')
+    await act(async () => {
+      rerender({ connId: 'remote-1', profile: 'default' })
+      await Promise.resolve()
+    })
+
+    // Restore local bare scope manual pick and return to local/default (force=false, invalidateInFlight=true).
+    setConnection({ baseUrl: 'http://127.0.0.1:9119', connectionId: 'local', isFullscreen: false, mode: 'local' } as HermesConnection)
+    setCurrentModel('gpt-6.3-astra')
+    setCurrentProvider('openai-codex')
+    setCurrentModelSource('manual')
+    $activeGatewayProfile.set('default')
+    await act(async () => {
+      rerender({ connId: 'local', profile: 'default' })
+      await Promise.resolve()
+    })
+
+    // 3) Slow forced response for 'work' arrives late: epoch was invalidated, so it must be discarded.
+    await act(async () => {
+      resolveWork({ model: 'work-default', provider: 'anthropic' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect($currentModel.get()).toBe('gpt-6.3-astra')
+    expect($currentProvider.get()).toBe('openai-codex')
+    expect(getCurrentModelSource()).toBe('manual')
+  })
 })

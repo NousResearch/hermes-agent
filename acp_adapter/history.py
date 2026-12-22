@@ -110,8 +110,8 @@ def _content_refused_notice(message: dict[str, Any]) -> str | None:
 def _user_history_updates(message: dict[str, Any]):
     """Replay a persisted user row. A retained ``content_refused`` row keeps the user's ask visible
     (tagged ``hermes.contentRefused`` so a client can grey it) and is followed by the refusal notice
-    as an agent message, so a reopened editor still shows "you asked X -> refused" even though the
-    turn was dropped from the model context. A plain user row replays unchanged."""
+    as an agent message. ``GatewayACPAgent._resume`` passes unarchived rows only, and a refused turn's row
+    is archived, so a reopened editor does not get it today. A plain user row replays unchanged."""
     notice = _content_refused_notice(message)
     if notice is not None:
         if (text := _flatten_history_text(message.get("content"))):

@@ -7,6 +7,7 @@ gateway, and other sessions leave it unset and therefore bypass this guard.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -257,3 +258,40 @@ def build_acp_edit_tool_call(proposal: EditProposal):
         content=[acp.tool_diff_content(path=proposal.path, old_text=proposal.old_text, new_text=proposal.new_text)],
         raw_input={"tool": proposal.tool_name, "arguments": proposal.arguments},
     )
+
+
+def make_acp_edit_approval_requester(
+    request_permission_fn: Callable, loop: asyncio.AbstractEventLoop, session_id: str,
+    timeout: float | None = None, auto_approve_getter: Callable[[], tuple[str, str | None]] | None = None,
+    send_update: Callable[[object], None] | None = None,
+) -> EditApprovalRequester:
+    """Return a sync requester that bridges edit proposals to ACP permissions.
+
+    Nothing in this release calls it. Editor processes started on v0.21.6, v0.21.7, v0.22.0 or v0.22.2
+    outlive ``hermes update`` and import it from this file on their first turn. When the import fails they
+    bind no requester and run every edit without asking. Keep it, name and parameters, while
+    ``hermes_agent/compat/required_names.py`` supports those releases."""
+
+    def _requester(proposal: EditProposal) -> bool:
+        from acp.schema import PermissionOption
+        from acp_adapter.permissions import await_permission, resolve_permission_timeout
+
+        if auto_approve_getter is not None:
+            try:
+                policy, cwd = auto_approve_getter()
+                if should_auto_approve_edit(proposal, policy, cwd):
+                    logger.info("Auto-approved ACP edit under policy %s: %s", policy, proposal.path)
+                    return True
+            except Exception:
+                logger.debug("ACP edit auto-approval policy check failed", exc_info=True)
+
+        response, _timed_out = await_permission(
+            request_permission_fn, loop, session_id, tool_call=build_acp_edit_tool_call(proposal),
+            options=[PermissionOption(option_id="allow_once", kind="allow_once", name="Allow edit"),
+                     PermissionOption(option_id="deny", kind="reject_once", name="Deny")],
+            timeout=resolve_permission_timeout(timeout), what="Edit approval request", send_update=send_update,
+        )
+        outcome = getattr(response, "outcome", None)
+        return getattr(outcome, "outcome", None) == "selected" and getattr(outcome, "option_id", None) == "allow_once"
+
+    return _requester

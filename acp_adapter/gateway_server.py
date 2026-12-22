@@ -23,6 +23,7 @@ import acp_adapter.auth
 import acp_adapter.content
 import acp_adapter.history
 import acp_adapter.model_catalog
+import acp_adapter.modes
 import acp_adapter.permissions
 import acp_adapter.provenance
 from acp_adapter.gateway_reply import GatewayReplyMixin, _text

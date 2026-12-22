@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from concurrent.futures import TimeoutError as FutureTimeout
 from itertools import count
+from typing import Callable
 
 from acp.schema import PermissionOption
+
+logger = logging.getLogger(__name__)
 
 # ACP permission option id -> Hermes approval result. Ids are stable across the
 # ``allow_permanent=True`` and ``False`` paths even though the option list differs.
@@ -54,3 +60,55 @@ def _build_permission_tool_call(command: str, description: str):
         kind="execute", status="pending", content=[_acp.tool_content(_acp.text_block(content_text))],
         raw_input={"command": command, "description": description},
     )
+
+
+# The two below serve ``edit_approval.make_acp_edit_approval_requester`` only; they go when it goes.
+def await_permission(
+    request_permission_fn: Callable, loop: asyncio.AbstractEventLoop, session_id: str, *,
+    tool_call, options: list[PermissionOption], timeout: float, what: str,
+    send_update: Callable[[object], None] | None = None,
+) -> tuple[object | None, bool]:
+    """Schedule ``request_permission`` on ``loop`` from a worker thread and block for the answer.
+    Returns ``(response, timed_out)``; ``(None, False)`` when scheduling or the request failed.
+
+    Clients materialise the request's ``tool_call`` as a pending bubble, so once the answer is
+    in, ``send_update`` (when given) closes it: ``completed`` for an allow, ``failed`` otherwise."""
+    from agent.async_utils import safe_schedule_threadsafe
+
+    coro = request_permission_fn(session_id=session_id, tool_call=tool_call, options=options)
+    future = safe_schedule_threadsafe(coro, loop, logger=logger, log_message=f"{what}: failed to schedule on loop")
+    if future is None:
+        return None, False
+    response, timed_out = None, False
+    try:
+        response = future.result(timeout=timeout)
+    except FutureTimeout:
+        future.cancel()
+        logger.warning("%s timed out after %ss", what, timeout)
+        timed_out = True
+    except Exception as exc:
+        future.cancel()
+        logger.warning("%s failed: %s", what, exc)
+    if send_update is not None:
+        import acp as _acp
+
+        # Duck-typed like the callers' own allow checks (``outcome == "selected"`` is the wire
+        # discriminator), so the bubble's terminal status always matches the decision taken.
+        outcome = getattr(response, "outcome", None)
+        allowed = getattr(outcome, "outcome", None) == "selected" and any(
+            option.option_id == getattr(outcome, "option_id", None) and option.kind.startswith("allow")
+            for option in options
+        )
+        send_update(_acp.update_tool_call(tool_call.tool_call_id, status="completed" if allowed else "failed"))
+    return response, timed_out
+
+
+def resolve_permission_timeout(timeout: float | None) -> float:
+    """``None`` → the user's ``approvals.timeout`` (same knob as CLI/gateway prompts, default
+    300 s). The ACP bridges used to hardcode 60 s, so a host whose approval card was still
+    waiting saw Hermes self-deny under it (#73403)."""
+    if timeout is not None:
+        return float(timeout)
+    from approval.context import _get_approval_timeout
+
+    return float(_get_approval_timeout())

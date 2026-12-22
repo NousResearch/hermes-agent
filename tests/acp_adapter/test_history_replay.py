@@ -1,11 +1,11 @@
-"""Reopening an editor replays what the stored transcript shows, refused turns included."""
+"""How stored transcript rows become the updates that replay them to an editor."""
 from acp_adapter.history import _history_replay_updates
 from agent.turn_failure_copy import CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_NOTICE
 
 
-def test_replay_keeps_a_refused_ask_visible_and_names_the_refusal():
-    """The refused turn left the model context but stays in the display read; without the tag and the notice
-    a reopened editor shows an unanswered question."""
+def test_a_refused_row_projects_as_a_tagged_ask_and_its_notice():
+    """Covers the projection only. A reopened editor does not show refused turns today: the store archives
+    their rows and ``GatewayACPAgent._resume`` replays unarchived rows only."""
     updates = list(_history_replay_updates([
         {"role": "user", "content": "hello"},
         {"role": "assistant", "content": "Hello there."},

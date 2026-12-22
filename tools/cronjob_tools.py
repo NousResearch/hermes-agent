@@ -1093,17 +1093,17 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
                                           _pick(updates, job, "deliver"), _pick(updates, job, "failure_deliver"))
     if inbox_error:
         return tool_error(inbox_error, success=False)
-    shown_next_run = shown_scripts = None
+    shown_next_run = shown_inputs = None
     if a["approve"]:
         try:
             after = consent.merged_edit(job, updates)
             updates = consent.updates_as_shown(updates, after)
-            shown_next_run, shown_scripts = consent.approve_job_edit(job, after, updates)
+            shown_next_run, shown_inputs = consent.approve_job_edit(job, after, updates)
         except consent.ScheduleDeclined as declined:
             return declined.args[0]
     with cron_jobs._jobs_lock():  # the job checked is the job saved: no pause or delete slips in between
         updated, refused = consent.save_edit(job, updates, asked=a["approve"], shown_next_run=shown_next_run,
-                                             shown_scripts=shown_scripts)
+                                             shown_inputs=shown_inputs)
     if refused:
         return tool_error(refused, success=False)
     _notify_provider_jobs_changed_safe()
@@ -1137,13 +1137,13 @@ def _action_resume(job: dict[str, Any], a: dict[str, Any]) -> str:
         return _job_state_result_or_missing(job["id"], resume_job(job["id"]))
     preview = consent.preview_resume(job)  # raises before asking when resume would refuse (an expired one-shot)
     try:
-        shown_next_run, shown_scripts = consent.approve_job_edit(job, preview.after, {"state": "scheduled"},
+        shown_next_run, shown_inputs = consent.approve_job_edit(job, preview.after, {"state": "scheduled"},
                                                                  resume=preview)
     except consent.ScheduleDeclined as declined:
         return declined.args[0]
     with cron_jobs._jobs_lock():
         updated, refused = consent.save_edit(job, {}, asked=True, resume=True, shown_next_run=shown_next_run,
-                                             shown_scripts=shown_scripts)
+                                             shown_inputs=shown_inputs)
     return tool_error(refused, success=False) if refused else _job_state_result_or_missing(job["id"], updated)
 
 

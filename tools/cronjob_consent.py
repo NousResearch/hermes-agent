@@ -147,12 +147,26 @@ WORKDIR_MOVED = ("The folder this job would run in was removed or replaced after
                  "saved. Offer it again so the user sees where it would run now.")
 
 
-def workdir_moved(job: dict[str, Any]) -> bool:
-    """Whether the resolved folder a card showed is no longer that folder: gone, or now a link elsewhere."""
+def folder_seen(job: dict[str, Any]) -> Optional[str]:
+    """The folder the job would run in now, links followed; None when it names none or that one is gone."""
     try:
-        return cron_jobs._normalize_workdir(job.get("workdir")) != (job.get("workdir") or None)
+        return cron_jobs._normalize_workdir(job.get("workdir"))
     except ValueError:
-        return True
+        return None
+
+
+def changed_since_card(job: dict[str, Any], scripts: tuple, folder: Optional[str]) -> Optional[str]:
+    """Why an answered card no longer covers *job*: its code (``scripts_seen``) or the folder it runs in
+    (``folder_seen``) is not what it was when the card was drawn. None when both still are."""
+    if scripts_seen(job) != scripts:
+        return SCRIPT_CHANGED
+    return WORKDIR_MOVED if folder_seen(job) != folder else None
+
+
+def _require_as_shown(job: dict[str, Any], scripts: tuple) -> None:
+    """A new job's card names its resolved ``workdir``: the save needs that very folder, and the same code."""
+    if changed := changed_since_card(job, scripts, job.get("workdir") or None):
+        raise _declined(changed)
 
 
 def _script_shown(job: dict[str, Any], key: str = "script") -> str:
@@ -513,10 +527,7 @@ class NewJobConsent:
             if shown.get(TOOLSETS_DEFAULTED):  # a rebuilt job can miss the pin whose list was just restored
                 job[TOOLSETS_DEFAULTED] = True
             # The code its card showed, by content (taken when the turn-end card was drawn).
-            if scripts_seen(job) != shown.get(turn_proposals.SCRIPTS_SEEN, ()):
-                raise _declined(SCRIPT_CHANGED)
-            if workdir_moved(job):
-                raise _declined(WORKDIR_MOVED)
+            _require_as_shown(job, shown.get(turn_proposals.SCRIPTS_SEEN, ()))
         outward = outward_reasons(job)
         request = turn_user_request() if shown is None else shown.get(turn_proposals.REQUEST)
         if outward:
@@ -544,8 +555,8 @@ class NewJobConsent:
                          display_target=f"<cronjob_manage> (schedule \"{job['name']}\")")
         if shown is not None and _passed_while_waiting(job.get("next_run_at")):
             raise _stale()
-        if shown is not None and scripts_seen(job) != seen:
-            raise _declined(SCRIPT_CHANGED)
+        if shown is not None:
+            _require_as_shown(job, seen)
 
     def _proposal_card(self, job: dict[str, Any], request: Optional[str]) -> None:
         """A proposed job outside a turn (no turn-end card to join): its own card, now."""
@@ -560,8 +571,8 @@ class NewJobConsent:
                           display_target=f"<cronjob_manage> (schedule \"{job['name']}\")")
         if result is not None and _passed_while_waiting(job.get("next_run_at")):
             raise _stale()
-        if result is not None and scripts_seen(job) != seen:
-            raise _declined(SCRIPT_CHANGED)
+        if result is not None:
+            _require_as_shown(job, seen)
 
 
 # ---- edits --------------------------------------------------------------------------------------
@@ -633,7 +644,7 @@ def _edit_fingerprint(job: dict[str, Any]) -> tuple:
     """What an edit card was built from and the user can change while it waits. Run bookkeeping
     (completed count, next run) is left out: a run that finishes meanwhile is kept."""
     # Script fields by path, not by their code preview: no file is read under the jobs lock (the code
-    # itself is checked by content, ``shown_scripts``).
+    # itself is checked by content, ``shown_inputs``).
     return (*(_FINGERPRINT_BY_PATH.get(key, show)(job) for key, _label, show in EDIT_CARD_FIELDS),
             *(f(job) for f in _EXACT_FIELDS.values()),
             schedule_key(job.get("schedule")), bool(job.get("enabled", True)))
@@ -647,7 +658,7 @@ def _ran_since(job: dict[str, Any], current: dict[str, Any]) -> bool:
 
 
 def save_edit(job: dict[str, Any], updates: dict[str, Any], *, asked: bool, resume: bool = False,
-              shown_next_run: Optional[str] = None, shown_scripts: Optional[tuple] = None):
+              shown_next_run: Optional[str] = None, shown_inputs: Optional[tuple] = None):
     """Save an edit unless the job is gone or (``asked``) changed since it was read: ``(saved job, None)``
     or ``(None, why nothing was saved)``. ``resume`` resumes the job instead of applying
     *updates*. Caller holds the jobs lock.
@@ -661,12 +672,10 @@ def save_edit(job: dict[str, Any], updates: dict[str, Any], *, asked: bool, resu
     if asked and _edit_fingerprint(current) != _edit_fingerprint(job):
         return None, ("That job was changed while this card waited (paused, resumed or edited elsewhere); "
                       "nothing was saved. Look at the job again before offering the change.")
-    if asked and "workdir" in updates and workdir_moved(updates):  # before a merge, which raises on a missing folder
-        return None, WORKDIR_MOVED
-    # The code the card showed, by content, against the code the saved job would run now: never two
-    # re-renders of the same (possibly replaced) file.
-    if shown_scripts is not None and scripts_seen(merged_edit(current, updates)) != shown_scripts:
-        return None, SCRIPT_CHANGED
+    # The code the card showed, by content, and the folder, against what the saved job would use now: never two
+    # re-renders of the same (possibly replaced) file. Before a merge, which raises on a missing folder.
+    if shown_inputs is not None and (changed := changed_since_card({**current, **updates}, *shown_inputs)):
+        return None, changed
     keep_shown = shown_next_run and not _passed_while_waiting(shown_next_run) and not _ran_since(job, current)
     if resume:
         return cron_jobs.resume_job(job["id"], next_run_at=shown_next_run if keep_shown else None), None
@@ -713,9 +722,9 @@ def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[s
                      resume: Optional[ResumePreview] = None) -> tuple:
     """Show a model-initiated update (or resume) on a "Change this job?" card before it is saved: each
     changed field as old -> new, from the merged record that would be stored. Returns the next run the
-    card previewed (None when no card showed one) and the scripts it showed (``scripts_seen``; None with no
-    card), for ``save_edit`` to keep and re-check. ``resume`` words a run that is already overdue. Raises
-    ``ScheduleDeclined`` when the user does not approve, or when a one-shot's new time passed while the
+    card previewed (None when no card showed one) and the code and folder the job had then (the arguments
+    of ``changed_since_card``; None with no card), for ``save_edit`` to keep and re-check. ``resume`` words
+    a run that is already overdue. Raises ``ScheduleDeclined`` when the user does not approve, or when a one-shot's new time passed while the
     card waited (a decline, never an error after consent)."""
     changes = [f"{label}: {show(job) or '(none)'} -> {show(after) or '(none)'}"
                for key, label, show in EDIT_CARD_FIELDS if _edit_changed(key, show, job, after)]
@@ -724,7 +733,9 @@ def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[s
         changes.append(f"{done} runs already done")
     if not changes:
         return None, None  # only fields the card does not list (name, response wrapper): nothing to consent to
-    seen = scripts_seen(after)  # read with the card: the code it shows is the code that may be saved
+    # Read with the card: the code it shows is the code that may be saved. A folder already gone or moved before
+    # the card does not block an unrelated edit; one that changes while the card waits does.
+    seen = (scripts_seen(after), after.get("workdir") or None if "workdir" in updates else folder_seen(after))
     previewed = after.get("next_run_at") if cron_jobs.effective_job_state(after) != "paused" else None
     if previewed:
         changes.append(resume.next_run if resume and resume.next_run else f"next run {_local(previewed)}")
@@ -739,8 +750,8 @@ def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[s
     if shown is not None and moved_once and _passed_while_waiting(answer_by or after.get("next_run_at")):
         raise _declined("The change card was answered after the new run time it showed had passed; nothing "
                         "was saved. Offer the change again with a later time if it is still wanted.")
-    if shown is not None and scripts_seen(after) != seen:  # replaced while the card was being drawn
-        raise _declined(SCRIPT_CHANGED)
+    if shown is not None and (changed := changed_since_card(after, *seen)):
+        raise _declined(changed)
     return (previewed, seen) if shown is not None else (None, None)
 
 

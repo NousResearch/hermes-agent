@@ -463,3 +463,28 @@ def test_an_edit_whose_folder_was_replaced_while_its_card_waited_saves_nothing(c
         "action": "update", "job_id": job["id"], "workdir": str(link)}))
     assert result["success"] is False and "after its card was shown" in result["error"], result
     assert cron_store.get_job(job["id"])["workdir"] is None
+
+
+@pytest.mark.parametrize("action", ["update", "resume"])
+@pytest.mark.parametrize("when", ["before_the_card", "while_it_waits"])
+def test_a_jobs_own_folder_replaced_while_its_card_waits_saves_nothing(cron_store, tmp_path, monkeypatch, action, when):
+    """The card does not list an unchanged folder, but the job allowed is the one that ran there. A folder
+    replaced before the card must not lock the job against every later edit."""
+    _link, old, new = _release_link(tmp_path)
+    job = _existing_job(cron_store)
+    cron_store.update_job(job["id"], {"workdir": str(old)})
+    if action == "resume":
+        cron_store.pause_job(job["id"])
+
+    def replaced():
+        old.rmdir()
+        old.symlink_to(new, target_is_directory=True)
+    if when == "before_the_card":
+        replaced()
+    asked = _answered_after(monkeypatch, replaced if when == "while_it_waits" else lambda: None)
+    result = json.loads(registry.dispatch("cronjob_manage", {
+        "action": action, "job_id": job["id"], **({"prompt": "Drink tea."} if action == "update" else {})}))
+    saved = cron_store.get_job(job["id"])
+    applied = saved["prompt"] == "Drink tea." if action == "update" else saved["state"] != "paused"
+    assert len(asked) == 1 and applied is (when == "before_the_card"), result
+    assert applied or "folder this job would run in" in result["error"], result

@@ -33,6 +33,7 @@ from tests.tools.cronjob_approval_support import (
     _main_model,
     _release_link,
     _repoint,
+    _script,
 )
 
 
@@ -790,3 +791,25 @@ def test_a_kept_job_whose_folder_was_replaced_is_not_saved(cron_store, tmp_path,
     asked = _answered_after(monkeypatch, replaced)
     _in_turn({**_CREATE, "workdir": str(link)})
     assert len(asked) == 1 and cron_store.load_jobs() == []
+
+
+@pytest.mark.parametrize("extra", [{}, {"script": "check.py"}], ids=["proposal_card", "own_card"])
+@pytest.mark.parametrize("after", ["linked", "gone", "same"])
+def test_a_directly_asked_job_saves_only_in_the_folder_its_card_showed(cron_store, tmp_path, monkeypatch, extra, after):
+    """greptile: only the turn-end replay re-checked the folder, so a create card answered on the spot saved a
+    job whose folder had become a link to another project."""
+    folder, other = tmp_path / "release1", tmp_path / "release2"
+    folder.mkdir()
+    other.mkdir()
+    _script()
+
+    def change():
+        if after != "same":
+            folder.rmdir()
+        if after == "linked":
+            folder.symlink_to(other, target_is_directory=True)
+    asked = _answered_after(monkeypatch, change)
+    out = json.loads(registry.dispatch("cronjob_manage", {**_CREATE, **extra, "workdir": str(folder)}))
+    assert len(asked) == 1 and f"runs in {folder}" in asked[0], asked
+    assert [j["workdir"] for j in cron_store.load_jobs()] == ([str(folder)] if after == "same" else []), out
+    assert after == "same" or (out["declined"] is True and "folder this job would run in" in out["error"]), out

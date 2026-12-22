@@ -1365,9 +1365,7 @@ class SessionAuthority:
             # Latches are written under event_stream.lock BEFORE calling the agent so adoption consumes them.
             with live.event_stream.lock:
                 adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
-                from gateway.session_ingress import worker_returned
-                returned = (self._execution_returned(ref, generation)
-                            or worker_returned(self, ref.session_id, generation))
+                returned = self._execution_returned(ref, generation)
                 # Of a returned turn, only the children it registered (reviews, plugin forks) are stopped.
                 parent = agent if returned and adopted_generation == generation else None
                 if returned or adopted_generation != generation:
@@ -1377,6 +1375,13 @@ class SessionAuthority:
                         self.pending_stops[ref.session_id] = generation
                 if agent is not None:
                     self.delivered_stops[ref.session_id] = generation
+                    from gateway.session_ingress import worker_returned
+                    if worker_returned(self, ref.session_id, generation):
+                        # Not returned, but its worker is done (delivery and post-turn work left): the Stop still
+                        # counts, only the finished agent is spared. The Stop it would have carried into a
+                        # follow-up under this claim waits for the agent that follow-up adopts (adopt_agent).
+                        self.pending_stops[ref.session_id] = generation
+                        parent, agent = agent, None
                 # Read here: once the lock is released the turn's adoption may consume both latches.
                 stopped = generation in (self.delivered_stops.get(ref.session_id), self.pending_stops.get(ref.session_id))
         from agent.interrupt_compat import request_children_hard_interrupt, request_hard_interrupt
@@ -1472,6 +1477,8 @@ class SessionAuthority:
         # The turn's executor thread runs this; the stream lock orders it against session.steer's latch.
         with live.event_stream.lock if live is not None else contextlib.nullcontext():
             self.adopted[session_id] = (generation, agent)
+            from gateway.session_ingress import clear_worker_returned
+            clear_worker_returned(self, session_id, generation)  # a follow-up's agent: work again under this claim
             if getattr(agent, '_job_card_settling', False) is True:
                 agent._job_card_settling = False  # the cached agent's previous turn
             clear = getattr(agent, 'clear_interrupt', None)

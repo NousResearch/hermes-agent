@@ -266,6 +266,29 @@ class TestParseSkillFile:
         pb.warm_skill_headers(lambda: False)
         assert not pb._BOOT_HEADERS
 
+    def test_header_warmup_skips_bad_encoding_not_parser_bugs(self, monkeypatch, tmp_path):
+        from agent import prompt_builder as pb
+
+        monkeypatch.setattr(pb, "_BOOT_HEADERS", {})
+        monkeypatch.setattr(pb, "_FIRST_INDEX_BUILD", threading.Event())
+        monkeypatch.setattr(pb, "get_skills_dir", lambda: tmp_path)
+        monkeypatch.setattr(pb, "_skills_prompt_snapshot_path", lambda: tmp_path / "snapshot")
+        bad, good = (tmp_path / name / "SKILL.md" for name in ("a", "b"))
+        bad.parent.mkdir()
+        good.parent.mkdir()
+        bad.write_bytes(b"\xff")
+        good.write_bytes(b"---\ndescription: valid\n---\nbody")
+        pb.warm_skill_headers(lambda: False)
+        assert list(pb._BOOT_HEADERS[tmp_path]) == [good]
+        assert pb._BOOT_HEADERS[tmp_path][good][1]["description"] == "valid"
+
+        def broken_parser(text):
+            raise ValueError("unexpected parser failure")
+
+        monkeypatch.setattr(pb, "parse_frontmatter", broken_parser)
+        with pytest.raises(ValueError, match="unexpected parser failure"):
+            pb.warm_skill_headers(lambda: False)
+
     def test_header_warmup_stops_at_limit_or_cache_clear(self, monkeypatch, tmp_path):
         from agent import prompt_builder as pb
 

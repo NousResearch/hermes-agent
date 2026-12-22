@@ -166,7 +166,9 @@ class SessionChangeWindow:
     ids fall outside ``rows`` (counted before their rows are looked up). ``revision`` is the session-list revision, None
     when the store keeps no change journal with all its revision triggers. ``touched`` is the sessions the journal names
     for revisions after the caller's ``since_revision``, None when the journal does not cover that whole span or the
-    store fits the window.
+    store fits the window without a complete caller baseline. ``partial`` means ``rows`` holds only those journaled
+    sessions, read because the caller's baseline already covers every row of this store: a session absent from
+    ``rows`` is unchanged since that baseline when ``partial``, never deleted.
     """
 
     rows: Mapping[str, SessionFingerprint]
@@ -174,6 +176,7 @@ class SessionChangeWindow:
     overflow: bool
     revision: Optional[int] = None
     touched: Optional[frozenset[str]] = None
+    partial: bool = False
 
 #: One exported transcript row: the stored row ``MessageRepository.read_transcript`` serves; ``as_wire_row()`` is its exported wire dict.
 ExportedMessage = TranscriptRow
@@ -501,8 +504,8 @@ class SessionMaintenance(Protocol):
         """The ``SESSION_PROJECTION_FIELDS`` the store has and a 16-byte digest over those columns of every row ordered by id (tui_gateway/change_watcher.py:205-262); None when the store has no sessions table. Contention past ``busy_timeout_s`` raises ``StoreContention``."""
         ...
 
-    def session_change_window(self, *, max_rows: int, named_ids: Collection[str] = (), since_revision: Optional[int] = None, max_outside: int, busy_timeout_s: float = 0.05) -> Optional[SessionChangeWindow]:
-        """One read, in one snapshot, of what the change watcher diffs (tui_gateway/change_notice_log.py): fingerprints over the ``SESSION_PROJECTION_FIELDS`` the store has, of every session, or, when there are more than ``max_rows``, of the newest ``max_rows`` by ``COALESCE(last_activity_at, started_at)`` then ``started_at``, both descending. With overflow, ``touched`` is read for ``(since_revision, revision]`` and ``outside`` fingerprints the sessions of ``named_ids`` and ``touched`` not in the window (None when more than ``max_outside`` of those ids are not in it). A negative ``max_rows`` or ``max_outside`` raises ``ValueError``. A backend that keeps no change journal answers ``revision`` and ``touched`` None, so its caller full-refreshes a store over ``max_rows`` on every change. None when the store has no ``sessions`` table with an ``id`` column, or overflows without both activity columns. Contention past ``busy_timeout_s`` on the verb's reads raises ``StoreContention``; opening the handle waits the handle's own patience (``open_persistence_reader(..., patience_s=...)``)."""
+    def session_change_window(self, *, max_rows: int, named_ids: Collection[str] = (), since_revision: Optional[int] = None, max_outside: int, baseline_complete: bool = False, busy_timeout_s: float = 0.05) -> Optional[SessionChangeWindow]:
+        """One read, in one snapshot, of what the change watcher diffs (tui_gateway/change_notice_log.py): fingerprints over the ``SESSION_PROJECTION_FIELDS`` the store has, of every session, or, when there are more than ``max_rows``, of the newest ``max_rows`` by ``COALESCE(last_activity_at, started_at)`` then ``started_at``, both descending. With overflow, ``touched`` is read for ``(since_revision, revision]`` and ``outside`` fingerprints the sessions of ``named_ids`` and ``touched`` not in the window (None when more than ``max_outside`` of those ids are not in it). With ``baseline_complete`` and a store that fits ``max_rows``, a journal covering the whole ``(since_revision, revision]`` span answers ``partial`` with the fingerprints of ``touched`` alone: the caller's baseline already covers every other row. A negative ``max_rows`` or ``max_outside`` raises ``ValueError``. A backend that keeps no change journal answers ``revision`` and ``touched`` None, so its caller full-refreshes a store over ``max_rows`` on every change. None when the store has no ``sessions`` table with an ``id`` column, or overflows without both activity columns. Contention past ``busy_timeout_s`` on the verb's reads raises ``StoreContention``; opening the handle waits the handle's own patience (``open_persistence_reader(..., patience_s=...)``)."""
         ...
 
     def retained_tree_is_live(self, worktree_path: str, *, pending_only: bool = False) -> bool:

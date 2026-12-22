@@ -4,7 +4,7 @@ after importing the file; for what it recognises as outside them it says why it 
 import pytest
 from hypothesis import example, given, strategies as st
 
-from hermes_cli.plugin_naming import Unresolved, read_desktop_id
+from hermes_cli.plugin_naming import Unresolved, desktop_id, read_desktop_id
 
 # The body documented plugins carry: contribution ids that must never be mistaken for the plugin id.
 REGISTER = """
@@ -275,6 +275,32 @@ def test_an_id_that_only_running_the_file_would_tell_is_unresolved(source, reaso
 
 def test_a_character_spelled_as_two_escapes_is_one_character():
     assert read_desktop_id(r"export default { id: '\ud83d\ude00' }").id == "\U0001f600"
+
+
+# Texts that use the name of the exported object *n* times where an inner scope has it. *growth* is the most that twice
+# the uses may multiply the work by: a little over 2 when it is in proportion, and over 4 for a chain of arrow
+# functions, each of whose bodies holds the rest of the chain.
+SHADOWED = {
+    "variables of a function": (
+        lambda n: "function f() { let p;" + "".join(f"var v{i}=0;p+=v{i};" for i in range(n)) + "}", 3),
+    "function without semicolons": (lambda n: "function f(p) {\n" + "g(p)\n" * n + "}", 3),
+    "one long expression": (lambda n: "const f = p => p" + "&&p" * n, 3),
+    "chain of arrow functions": (
+        lambda n: "const f = p => " + "".join(f"a{i} => " for i in range(n)) + "p" + "&&p" * n, 5),
+}
+
+
+@pytest.mark.parametrize(("body", "growth"), SHADOWED.values(), ids=SHADOWED.keys())
+def test_the_work_does_not_multiply_with_the_uses_of_a_name(body, growth, monkeypatch):
+    checks = []
+    check = desktop_id._Module._is
+    monkeypatch.setattr(desktop_id._Module, "_is", lambda *args: checks.append(1) or check(*args))
+
+    def work(uses):
+        checks.clear()
+        assert read_desktop_id("const p = { id: 'hello' }\n" + body(uses) + "\nexport default p").id == "hello"
+        return len(checks)
+    assert work(80) < growth * work(40)
 
 
 FRAGMENTS = ("export", "default", "const", "let", "var", "function", "class", "import", "from", "as", "id", "x",

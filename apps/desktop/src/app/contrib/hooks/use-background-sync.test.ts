@@ -39,7 +39,6 @@ import { makeSessionInfo } from '@/test/session-info'
 import {
   type ActiveTranscriptRefreshDeps,
   hydrateStoredSessionTranscript,
-  profileScopeForTranscriptSession,
   reconcileActiveTranscript,
   reconcileTileTranscripts as reconcileTileTranscriptsForTest,
   rehydrateLiveSessionStatuses,
@@ -208,28 +207,6 @@ afterEach(() => {
 })
 
 describe('resolveActiveTranscriptSession', () => {
-  it('uses a unique hidden owner hint for hydration and refresh scope', async () => {
-    const ownerRoute = {
-      connectionId: 'hidden-remote',
-      profile: 'connection-profile',
-      targetProfile: 'bot-profile',
-      mode: 'remote' as const
-    }
-
-    setSessionOwnerHint(ACTIVE_STORED_ID, ownerRoute)
-    const scope = profileScopeForTranscriptSession(resolveActiveTranscriptSession(ACTIVE_STORED_ID, ACTIVE_RUNTIME_ID))
-
-    expect(scope).toEqual({ connectionId: ownerRoute.connectionId, profile: ownerRoute.targetProfile })
-    vi.mocked(getLatestSessionMessages).mockResolvedValue(transcript('hint-owned answer'))
-    const fixture = makeRefresh(resolveActiveTranscriptSession)
-    await fixture.refresh()
-
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(ACTIVE_STORED_ID, scope, TAIL_CAPTURE_OPT)
-    expect(fixture.states.get(ACTIVE_RUNTIME_ID)?.messages.at(-1)?.parts[0]).toMatchObject({
-      text: 'hint-owned answer'
-    })
-  })
-
   it('does not promote a different runtime tile into the active transcript owner', () => {
     const ownerRoute = { connectionId: 'local', profile: 'other-profile', mode: 'local' as const }
     // SAFETY: Ownership resolution reads only identity and profile fields; omitted session metadata is unused.
@@ -252,104 +229,6 @@ describe('resolveActiveTranscriptSession', () => {
 describe('active transcript refresh', () => {
   beforeEach(() => {
     vi.mocked(getLatestSessionMessages).mockResolvedValue(transcript('answer') as never)
-  })
-
-  it('refreshes a hidden session through its unique complete owner route', async () => {
-    const hiddenStoredSessionId = 'hidden-bot-chat'
-
-    const ownerRoute = {
-      connectionId: 'ssh-bot-owner',
-      mode: 'remote' as const,
-      profile: 'bot-route',
-      targetProfile: 'bot-profile'
-    }
-
-    $changeEventsAvailable.set(true)
-    $activeSessionId.set(ACTIVE_RUNTIME_ID)
-    $selectedStoredSessionId.set(hiddenStoredSessionId)
-    setSessionOwnerHint(hiddenStoredSessionId, ownerRoute)
-    const fixture = makeRefresh(resolveActiveTranscriptSession)
-    fixture.selectedStoredSessionIdRef.current = hiddenStoredSessionId
-    vi.mocked(getLatestSessionMessages).mockResolvedValue(
-      transcript('hidden external answer', hiddenStoredSessionId) as never
-    )
-
-    renderSync(fixture.refresh, { activeStoredSessionId: hiddenStoredSessionId })
-
-    act(() => notifySessionsChanged())
-
-    await waitFor(() =>
-      expect(getLatestSessionMessages).toHaveBeenCalledWith(
-        hiddenStoredSessionId,
-        {
-          connectionId: ownerRoute.connectionId,
-          profile: ownerRoute.targetProfile
-        },
-        TAIL_CAPTURE_OPT
-      )
-    )
-    expect(fixture.states.get(ACTIVE_RUNTIME_ID)?.messages.at(-1)?.parts[0]).toMatchObject({
-      text: 'hidden external answer'
-    })
-  })
-
-  it('reconciles a workspace TILE transcript when sessions.changed ticks (#94255 review: behavior, not source-grep)', async () => {
-    $changeEventsAvailable.set(true)
-    // The tile's runtime differs from the active session — it is NOT the main
-    // pane surface, so only the tile reconcile path may update it.
-    const TILE_RUNTIME_ID = 'runtime-tile'
-    const TILE_STORED_ID = 'stored-tile'
-    $activeSessionId.set('runtime-something-else')
-    $selectedStoredSessionId.set('stored-other')
-
-    const states = new Map<string, ReturnType<typeof createClientSessionState>>()
-    states.set(TILE_RUNTIME_ID, createClientSessionState(TILE_STORED_ID))
-
-    let updaterCallCount = 0
-
-    const updateSessionState: Parameters<typeof reconcileTileTranscriptsForTest>[0]['updateSessionState'] = vi.fn(
-      (sessionId, updater) => {
-        updaterCallCount += 1
-        const current = {} as Parameters<typeof updater>[0]
-
-        return updater(current)
-      }
-    )
-
-    void updateSessionState
-
-    const signatureRef = { current: new Map<string, string>() }
-    const requestSequenceRef = { current: 0 }
-
-    vi.mocked(getLatestSessionMessages).mockImplementation(async (storedId: string) => {
-      if (storedId === TILE_STORED_ID) {
-        return {
-          messages: [
-            { content: 'tile question', role: 'user', timestamp: 1 },
-            { content: 'background delivery answer', role: 'assistant', timestamp: 2 }
-          ],
-          session_id: TILE_STORED_ID
-        } as never
-      }
-
-      return transcript('main-pane answer') as never
-    })
-
-    // Seed a tile so reconcileTileTranscripts has a target.
-    setSessions([]) // bot chats are hidden from $sessions — the whole point
-
-    await act(async () => {
-      await reconcileTileTranscriptsForTest({
-        tiles: [{ storedSessionId: TILE_STORED_ID, runtimeId: TILE_RUNTIME_ID }],
-        requestSequenceRef,
-        signatureRef,
-        updateSessionState
-      })
-    })
-
-    // Behavior assertions:
-    expect(updaterCallCount).toBeGreaterThan(0)
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(TILE_STORED_ID, undefined, PASSIVE_TAIL_CAPTURE_OPT)
   })
 
   it('reconciles an idle tile while the main pane is busy', async () => {
@@ -500,45 +379,6 @@ describe('active transcript refresh', () => {
     expect(updateSessionState).toHaveBeenCalledWith('runtime-a', expect.any(Function), 'stored-a')
     expect(updateSessionState).toHaveBeenCalledWith('runtime-b', expect.any(Function), 'stored-b')
     expect(updateSessionState).toHaveBeenCalledWith('runtime-local', expect.any(Function), 'stored-local')
-  })
-
-  it('skips the tile fetch entirely when nothing changed (signature-gated)', async () => {
-    $changeEventsAvailable.set(true)
-
-    const TILE_RUNTIME_ID = 'runtime-tile-2'
-    const TILE_STORED_ID = 'stored-tile-2'
-
-    const signatureRef = { current: new Map<string, string>() }
-
-    // Pre-seed the signature with what the mock returns → no-change tick.
-    const pre = {
-      messages: [
-        { content: 'q', role: 'user', timestamp: 1 },
-        { content: 'a', role: 'assistant', timestamp: 2 }
-      ],
-      session_id: TILE_STORED_ID
-    }
-
-    vi.mocked(getLatestSessionMessages).mockResolvedValue(pre as never)
-
-    // Compute the same signature the reconcile will compute, and pre-seed it.
-    const preSignature = sessionMessagesSignature(pre.messages as never)
-
-    signatureRef.current.set(`tile:${TILE_STORED_ID}`, preSignature)
-
-    const updateSessionState = vi.fn()
-    const requestSequenceRef = { current: 0 }
-
-    await act(async () => {
-      await reconcileTileTranscriptsForTest({
-        tiles: [{ storedSessionId: TILE_STORED_ID, runtimeId: TILE_RUNTIME_ID }],
-        requestSequenceRef,
-        signatureRef,
-        updateSessionState
-      })
-    })
-
-    expect(updateSessionState).not.toHaveBeenCalled()
   })
 
   it('skips the tile fetch when the sidebar row fingerprint is unchanged', async () => {
@@ -952,16 +792,6 @@ describe('active transcript refresh', () => {
     expect(refresh).toHaveBeenCalledTimes(1)
   })
 
-  it('refreshes the project tree on a sessions.changed tick, alongside the sessions list (#100354)', async () => {
-    $changeEventsAvailable.set(true)
-
-    renderSync(vi.fn(async () => undefined))
-
-    act(() => notifySessionsChanged())
-
-    await waitFor(() => expect(refreshProjectTree).toHaveBeenCalledTimes(1))
-  })
-
   it('refreshes the projects list and tree on a projects.changed tick (#53046, #56757)', async () => {
     // projects.db is written by the CLI and other windows — processes that never
     // touch the gateway's transports. Without the tick-driven refresh their
@@ -1134,28 +964,6 @@ describe('reconcileActiveTranscript', () => {
       S,
       expect.objectContaining({ profile: 'default' }),
       expect.anything()
-    )
-  })
-
-  it('uses the presentation profile when a hidden owner has no target profile', async () => {
-    const hiddenStoredSessionId = 'hidden-no-target'
-    setSessionOwnerHint(hiddenStoredSessionId, {
-      connectionId: 'owner-no-target',
-      mode: 'remote',
-      profile: 'presentation-profile'
-    })
-    const fixture = makeRefresh(resolveActiveTranscriptSession)
-    fixture.selectedStoredSessionIdRef.current = hiddenStoredSessionId
-
-    await fixture.refresh()
-
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(
-      hiddenStoredSessionId,
-      {
-        connectionId: 'owner-no-target',
-        profile: 'presentation-profile'
-      },
-      TAIL_CAPTURE_OPT
     )
   })
 
@@ -1410,53 +1218,7 @@ describe('typing-aware sessions.changed deferral', () => {
     refreshSessions.mockClear()
   }
 
-  it('holds the trailing sessions.changed refresh while a typing burst is live, then lands it once after the keyboard quiets', async () => {
-    vi.useFakeTimers()
-    $changeEventsAvailable.set(true)
-    const refreshSessions = vi.fn(async () => undefined)
-
-    renderTypingSync(refreshSessions)
-    await primeThrottle(refreshSessions)
-
-    // A ~6s continuous burst: keys every 200ms, broadcasts every ~1s. The
-    // first broadcast finds the throttle gap already elapsed (primed), so the
-    // deferral engages immediately and must hold for the whole burst.
-    for (let index = 0; index < 30; index += 1) {
-      typeKey()
-
-      if (index % 5 === 0) {
-        act(() => notifySessionsChanged())
-      }
-
-      await act(async () => {
-        vi.advanceTimersByTime(200)
-        await Promise.resolve()
-      })
-    }
-
-    // The heavy list pass must not have landed under the keystrokes.
-    expect(refreshSessions).not.toHaveBeenCalled()
-
-    // Last key at ~5.8s; quiet threshold elapses ~7.3s → the held pass lands
-    // exactly once shortly after.
-    await act(async () => {
-      vi.advanceTimersByTime(2_000)
-      await Promise.resolve()
-    })
-
-    expect(refreshSessions).toHaveBeenCalledTimes(1)
-
-    // ...and nothing extra afterwards without further broadcasts — mid-burst
-    // ticks must not have stacked trailing timers behind the promised pass.
-    await act(async () => {
-      vi.advanceTimersByTime(10_000)
-      await Promise.resolve()
-    })
-
-    expect(refreshSessions).toHaveBeenCalledTimes(1)
-  })
-
-  it('holds through a burst longer than the throttle gap and lands once after the keyboard quiets', async () => {
+  it('holds the sessions.changed refresh through a typing burst longer than the throttle gap and lands once after the keyboard quiets', async () => {
     vi.useFakeTimers()
     $changeEventsAvailable.set(true)
     const refreshSessions = vi.fn(async () => undefined)

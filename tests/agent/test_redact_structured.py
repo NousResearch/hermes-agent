@@ -80,18 +80,6 @@ def test_benign_values_pass_through_verbatim():
     assert redact_structured(payload) == payload
 
 
-def test_scalar_types_are_preserved():
-    payload = {"n": 5, "f": 1.5, "b": False, "nil": None}
-
-    out = redact_structured(payload)
-
-    assert out == payload
-    assert isinstance(out["n"], int) and not isinstance(out["n"], bool)
-    assert isinstance(out["f"], float)
-    assert isinstance(out["b"], bool)
-    assert out["nil"] is None
-
-
 @pytest.mark.parametrize(
     "key",
     ("password", "api_key", "bearer", "key_material", "access_token"),

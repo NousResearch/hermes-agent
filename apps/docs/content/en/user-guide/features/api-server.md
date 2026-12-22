@@ -698,7 +698,9 @@ this recovery control does not promise global exactly-once execution.
 Interrupt a running agent turn. The endpoint returns immediately with `{"status": "stopping"}` while Hermes asks the active agent to stop at the next safe interruption point.
 The run stays tracked as `stopping` until the executor-backed work exits, then
 settles as `cancelled`; requesting stop never hides a worker that is still
-running.
+running. A Stop that arrives after the turn already finished does not answer
+`stopping`: it answers the run's current state (`running` while its answer is
+being saved, then `completed`).
 
 ### POST /v1/runs/\{run_id\}/approval
 

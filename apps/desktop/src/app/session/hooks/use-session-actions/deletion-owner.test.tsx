@@ -10,6 +10,7 @@ import { $backgroundStatusBySession } from '@/store/composer-status'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $notifications, clearNotifications, notify } from '@/store/notifications'
+import { readPendingSubmissions, trackPendingSubmission } from '@/store/pending-submissions'
 import { readPinIntents, updatePinIntent, withoutPinIntent } from '@/store/pinned-sessions'
 import { $projectTree, getProjectTreeConnectionId, refreshProjectTree } from '@/store/projects'
 import {
@@ -538,6 +539,31 @@ it('sweeps every tail scope in the redesign when no twin claims the id', async (
 
   expect(loadTranscriptTail(id, ownerA)).toBeNull()
   expect(loadTranscriptTail(id)).toBeNull()
+})
+
+it.each([
+  [true, false],
+  [true, true],
+  [false, false]
+])('deleting a compressed chat drops sends saved under its earlier ids (redesign: %s, from search: %s)', async (redesign, fromSearch) => {
+  const previous = $shellChoice.get()
+  $shellChoice.set(redesign)
+
+  try {
+    // Saved before the lineage row loaded, so under the id the chat had then.
+    trackPendingSubmission('earlier-tip', { id: 'send', text: 'full prompt', status: 'unknown' })
+    const removed = { ...row(ownerA), _lineage_root_id: 'first-id', _lineage_ids: ['first-id', 'earlier-tip', id] }
+    setSessions([removed])
+    const view = mountDeletion(ownerA)
+    // A search result names only the chat and its root.
+    const passed = fromSearch ? { ...removed, _lineage_ids: undefined } : removed
+
+    await act(() => view.result.current.removeSession(id, passed))
+
+    expect(readPendingSubmissions('earlier-tip')).toEqual({})
+  } finally {
+    $shellChoice.set(previous)
+  }
 })
 
 describe('pin journal cleanup is scoped to the deleted owner and edit', () => {

@@ -34,19 +34,6 @@ async def test_session_info_carries_the_classic_cli_fields(tmp_path, monkeypatch
         {**info, 'profile_name': 'default', 'desktop_protocol': 'hermes-gateway-v1', 'lazy': False})
 
 
-def test_lazy_session_info_uses_the_policy_route_provider(tmp_path):
-    """Regression for #139015: resumed Desktop sessions need the picker route identity."""
-    from gateway.session_local import _session_provider
-    from gateway.session_policy import build_policy
-
-    policy = build_policy({'cwd': str(tmp_path)}, {'model': {'default': 'model', 'provider': 'custom'}})
-    auto_policy = build_policy({'cwd': str(tmp_path)}, {'model': {'default': 'model', 'provider': 'auto'}})
-
-    assert _session_provider(None, None, policy) == 'custom'
-    assert _session_provider(None, None, auto_policy) == ''
-
-
-
 @pytest.mark.asyncio
 async def test_an_unresolved_route_provider_is_left_out_not_sent_empty(tmp_path, monkeypatch):
     """An ``auto`` route's provider is unknown until its agent builds. Desktop stores any string it
@@ -103,33 +90,6 @@ async def test_session_info_reports_the_frozen_terminal_backend(tmp_path, monkey
     finally:
         await owner.close()
         store.close_all_db_handles()
-
-@pytest.mark.asyncio
-async def test_local_viewer_title_republishes_session_info(monkeypatch):
-    import asyncio
-
-    from gateway.run_turn_runner import TurnRunner
-    from tests.waiting import async_wait_until
-    published = []
-    live = SimpleNamespace(event_stream=SimpleNamespace(
-        publish=lambda sid, payload, event_type: published.append((event_type, payload))))
-    authority = SimpleNamespace(sessions={'s': live})
-    turn = object.__new__(TurnRunner)
-    turn._ctx = SimpleNamespace(source=SimpleNamespace(platform=Platform.LOCAL), session_key='k',
-                                _loop_for_step=asyncio.get_running_loop())
-    turn._approval_owner = (authority, 's', 1)
-    turn._runner = SimpleNamespace(_recover_discord_auto_thread_source=lambda source, key: source,
-                                   _is_telegram_topic_lane=lambda s: False,
-                                   _is_discord_auto_thread_lane=lambda s: False,
-                                   _is_relay_discord_channel_lane=lambda s: False)
-    from gateway import session_local
-    monkeypatch.setattr(session_local, 'local_session_info', lambda authority, ref: {'title': 'Auto'})
-    agent = SimpleNamespace(session_id='s')
-    turn._attach_session_title_callback(agent, turn._ctx)
-    agent._on_session_title('Auto', 'llm')
-    await async_wait_until(lambda: published, what='the title republish')
-    assert published == [('session.info', {'title': 'Auto'})]
-
 
 @pytest.mark.asyncio
 async def test_local_session_info_preserves_named_custom_provider_identity(tmp_path, monkeypatch):

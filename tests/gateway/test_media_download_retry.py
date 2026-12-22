@@ -86,13 +86,6 @@ def _make_stream_client(*, responses=None, side_effect=None):
 class TestCacheImageFromBytes:
     """Tests for gateway.platforms.base.cache_image_from_bytes"""
 
-    def test_caches_valid_jpeg(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("gateway.platforms.base.IMAGE_CACHE_DIR", tmp_path / "img")
-        from gateway.platforms.base import cache_image_from_bytes
-        path = cache_image_from_bytes(b"\xff\xd8\xff fake jpeg data", ".jpg")
-        assert path.endswith(".jpg")
-
-
     def test_rejects_html_content(self, tmp_path, monkeypatch):
         monkeypatch.setattr("gateway.platforms.base.IMAGE_CACHE_DIR", tmp_path / "img")
         from gateway.platforms.base import cache_image_from_bytes

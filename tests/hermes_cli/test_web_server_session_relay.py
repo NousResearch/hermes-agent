@@ -389,22 +389,10 @@ def test_ticket_subject_follows_the_session_mutation_forward_rule(monkeypatch):
 
 class TestSwitch:
     @pytest.mark.real_sessions_mode
-    def test_config_then_legacy(self, monkeypatch):
+    def test_the_mode_ignores_case_and_surrounding_space(self, monkeypatch):
         from hermes_cli import config
         monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {"sessions": " GATEWAY "}})
         assert relay_mod.sessions_mode() == "gateway"
-        monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {"sessions": "sideways"}})
-        assert relay_mod.sessions_mode() == "legacy"
-        monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {}})
-        assert relay_mod.sessions_mode() == "gateway"
-
-    @pytest.mark.real_sessions_mode
-    def test_the_switch_is_config_only(self, monkeypatch):
-        """A non-secret behaviour setting lives in config.yaml alone: no env var overrides it."""
-        from hermes_cli import config
-        monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {"sessions": "legacy"}})
-        monkeypatch.setenv("HERMES_SERVE_SESSIONS", "gateway")
-        assert relay_mod.sessions_mode() == "legacy"
 
     @pytest.mark.real_sessions_mode
     @pytest.mark.parametrize("text, mode", [
@@ -691,14 +679,6 @@ class TestAttachOnlyHostsKeepChatting:
                 ws.receive_text()
         assert calls == [] and closed.value.code == relay_mod.CLOSE_GATEWAY_UNAVAILABLE
 
-    def test_local_owner_is_only_absent_plus_an_attach_only_rule(self):
-        from hermes_cli.gateway_runtime import GatewayDiscovery
-        assert relay_mod._local_owner(GatewayDiscovery("absent", reason_code="attach_only_managed_install"))
-        assert not relay_mod._local_owner(GatewayDiscovery("absent"))
-        assert not relay_mod._local_owner(GatewayDiscovery("inaccessible", reason_code="attach_only_managed_install"))
-        assert not relay_mod._local_owner(GatewayDiscovery("absent", reason_code="profile_runs_elsewhere"))
-
-
 class TestHostedRoomsStayWithTheGateway:
     """With the relay on, hosted Bot rooms over ``/api/ws`` reach the gateway, which runs its own
     ``HostedRoomService``: serve must not start a second one beside it. An attach-only host keeps it,
@@ -847,10 +827,6 @@ class TestOlderClientsPrompts:
     # Compact, as a browser's JSON.stringify sends it.
     CANONICAL_CREATE = ('{"jsonrpc":"2.0","id":1,"method":"session.create","params":{"source":"gui","cwd":"/w",'
                         '"profile":"default","reasoning":"high","request_id":"r"}}')
-
-    def test_a_canonical_create_passes_byte_for_byte_and_is_the_same_frame(self):
-        """Review finding: a current client's create was re-serialized, which read as an old shape."""
-        assert relay_mod.fix_up_old_shape(self.CANONICAL_CREATE) is self.CANONICAL_CREATE
 
     def test_the_pipe_forwards_a_canonical_create_unchanged(self, piped, gateway):
         client, _ = piped

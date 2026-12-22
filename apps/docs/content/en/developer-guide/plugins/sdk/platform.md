@@ -13,6 +13,8 @@ Part of the [Python plugin SDK reference](./index.md).
 
 ## ApprovalCard [#approval-card]
 
+Approval buttons to render. Each action is `(label, choice, style)`.
+
 `from hermes_sdk.platform import ApprovalCard`
 
 ```python
@@ -21,6 +23,8 @@ ApprovalCard(session_key: str, request_id: str | None, actions: tuple[tuple[str,
 
 ## Attachment [#attachment]
 
+A received file saved on this machine.
+
 `from hermes_sdk.platform import Attachment`
 
 ```python
@@ -28,6 +32,8 @@ Attachment(path: str, mime_type: str, text_inlined: bool | None = None)
 ```
 
 ## ButtonHandler [#button-handler]
+
+Handles an authorized button tap. Returned text answers the tap.
 
 `from hermes_sdk.platform import ButtonHandler`
 
@@ -56,241 +62,19 @@ ButtonPress(
 
 ## CardAdapter [#card-adapter]
 
+A `PluginAdapter` for transports that render approval and clarify buttons.
+
 `from hermes_sdk.platform import CardAdapter`
 
 ```python
-class CardAdapter(PluginAdapter):
-    staged_media_paths: ContextVar[frozenset[str]] = ContextVar('staged_media_paths', default=frozenset())
-    supports_code_blocks: bool = False
-    supports_status_text: bool = False
-    supports_async_delivery: bool = True
-    splits_long_messages: bool = False
-    typed_command_prefix: str = '/'
-    supports_inchannel_continuable: bool = False
-    interactive_resume: bool = True
-    serves_profile_prefix: bool = False
-    gateway_runner = None
-    config = config
-    platform = platform
-    has_fatal_error = property(lambda self: self._fatal_error_message is not None)
-    fatal_error_message = property(lambda self: self._fatal_error_message)
-    fatal_error_code = property(lambda self: self._fatal_error_code)
-    fatal_error_retryable = property(lambda self: self._fatal_error_retryable)
-    DEGRADED_STATUS_MESSAGE = 'connected but not yet confirmed active; recovering in background'
-    DEGRADED_STATUS_CODE: Optional[str] = None
-    REQUIRES_EDIT_FINALIZE: bool = False
-    transport = transport
+class CardAdapter(PluginAdapter): ...
 ```
 
 See [`PluginAdapter`](./platform.md#plugin-adapter).
 
-### CardAdapter.get_session_model_settings [#card-adapter-get-session-model-settings]
-
-Read configured + session model settings for a platform settings UI.
-
-```python
-CardAdapter.get_session_model_settings(source: SessionSource) -> SessionModelSettings | None
-```
-
-### CardAdapter.list_session_model_picker_providers [#card-adapter-list-session-model-picker-providers]
-
-List detached picker rows using the conversation's raw endpoint internally.
-
-```python
-CardAdapter.list_session_model_picker_providers(source: SessionSource, *, max_models: int | None = 100, include_moa: bool = True) -> list[SessionModelPickerProvider] | None
-```
-
-### CardAdapter.set_status_text [#card-adapter-set-status-text]
-
-Set or clear (`None`) the live working-state phrase for a chat. In-memory only: the next typing refresh renders it; a no-op store on adapters that never read `_status_text`.
-
-```python
-CardAdapter.set_status_text(chat_id: str, text: Optional[str]) -> None
-```
-
-### CardAdapter.message_len_fn [#card-adapter-message-len-fn]
-
-Length function for message size; override where the platform counts differently from `len` (Telegram: UTF-16 code units).
-
-```python
-CardAdapter.message_len_fn: Callable[[str], int]
-```
-
-### CardAdapter.max_message_length_for_chat [#card-adapter-max-message-length-for-chat]
-
-Per-chat max length in `message_len_fn_for_chat` units: the adapter's `MAX_MESSAGE_LENGTH` (4096 when absent); the relay adapter overrides since it fronts N platforms with different caps.
-
-```python
-CardAdapter.max_message_length_for_chat(chat_id: str) -> int
-```
-
-### CardAdapter.message_len_fn_for_chat [#card-adapter-message-len-fn-for-chat]
-
-Per-chat length function (companion to max_message_length_for_chat); the relay adapter overrides it per the chat's fronting platform.
-
-```python
-CardAdapter.message_len_fn_for_chat(chat_id: str) -> Callable[[str], int]
-```
-
-### CardAdapter.enforces_own_access_policy [#card-adapter-enforces-own-access-policy]
-
-Whether this adapter enforces its own config-driven access policy at intake (`dm_policy`/`group_policy`/`allow_from`: WeCom, WhatsApp, plugin adapters such as Weixin and QQ Bot…). The gateway env allowlist runs *after* the adapter; without one it trusts this flag ONLY when the effective policy is a real `"allowlist"` — never `"open"` (the default), which would be a network-exposed fail-open (SECURITY.md §2.6). Open access still requires `{PLATFORM}_ALLOW_ALL_USERS` / `GATEWAY_ALLOW_ALL_USERS`.
-
-```python
-CardAdapter.enforces_own_access_policy: bool
-```
-
-### CardAdapter.authorization_is_upstream [#card-adapter-authorization-is-upstream]
-
-Whether inbound was already authorized by a TRUSTED UPSTREAM (relay only): the Team Gateway connector authenticates the WebSocket and resolves owner-only author binding BEFORE delivery, so the no-allowlist default-deny would be wrong. Authorization DELEGATED, not ABSENT — every network-exposed direct adapter leaves it False.
-
-```python
-CardAdapter.authorization_is_upstream: bool
-```
-
-### CardAdapter.supports_draft_streaming [#card-adapter-supports-draft-streaming]
-
-Whether native streaming-draft updates (`send_draft`) work for this chat type; `chat_id` lets the relay adapter answer per negotiated capabilities. Consumers fall back to `send` + `edit_message` when False or `send_draft` raises.
-
-```python
-CardAdapter.supports_draft_streaming(chat_type: Optional[str] = None, metadata: Optional[dict[str, Any]] = None, chat_id: Optional[str] = None) -> bool
-```
-
-### CardAdapter.prefers_fresh_final_streaming [#card-adapter-prefers-fresh-final-streaming]
-
-Whether the stream consumer should finalize with a *fresh* final message (best-effort deleting the preview) instead of final-editing it (Telegram: keeps rich rendering).
-
-```python
-CardAdapter.prefers_fresh_final_streaming(content: str, metadata: Optional[dict[str, Any]] = None) -> bool
-```
-
-### CardAdapter.streaming_overflow_limit [#card-adapter-streaming-overflow-limit]
-
-Max single-message length (`message_len_fn` units) the stream consumer may accumulate before splitting, for rich send/draft paths exceeding the legacy cap (Telegram Rich Messages: 32,768 vs 4,096). `None` = use `MAX_MESSAGE_LENGTH`.
-
-```python
-CardAdapter.streaming_overflow_limit() -> Optional[int]
-```
-
-### CardAdapter.send_draft [#card-adapter-send-draft]
-
-Send or update an animated streaming-draft preview. Reuse one non-zero `draft_id` across a response so the platform animates (different responses need different ids). Drafts have no message_id (no edit/reply/delete) — the final answer goes out as a regular `send`. Must be overridden by adapters returning True from `supports_draft_streaming`.
-
-```python
-CardAdapter.send_draft(chat_id: str, draft_id: int, content: str, metadata: Optional[dict[str, Any]] = None) -> SendResult
-```
-
-### CardAdapter.format_tool_preview [#card-adapter-format-tool-preview]
-
-Platform-native formatting of a compact tool preview; rich-text adapters may use the preview's metadata (e.g. a URL shortened for display).
-
-```python
-CardAdapter.format_tool_preview(preview: ToolPreview) -> str
-```
-
-### CardAdapter.set_fatal_error_handler [#card-adapter-set-fatal-error-handler]
-
-```python
-CardAdapter.set_fatal_error_handler(handler: Callable[[BasePlatformAdapter], Awaitable[None] | None]) -> None
-```
-
-### CardAdapter.send_path_degraded [#card-adapter-send-path-degraded]
-
-True while connect() succeeded but delivery is not confirmed.
-
-```python
-CardAdapter.send_path_degraded: bool
-```
-
-### CardAdapter.rewire_plugin_handlers [#card-adapter-rewire-plugin-handlers]
-
-Register handlers of plugins loaded AFTER `connect()` wired the first batch (#87770); the gateway runner calls this on every plugin-loaded event. Safe to call repeatedly: only factories not yet wired on the live native client run. Before `connect()` has wired once there is nothing to re-wire — connect will pick everything up. Adapters with extra plugin registries (Slack action handlers) extend this.
-
-```python
-CardAdapter.rewire_plugin_handlers() -> None
-```
-
-### CardAdapter.name [#card-adapter-name]
-
-Human-readable name for this adapter.
-
-```python
-CardAdapter.name: str
-```
-
-### CardAdapter.is_connected [#card-adapter-is-connected]
-
-Check if adapter is currently connected.
-
-```python
-CardAdapter.is_connected: bool
-```
-
-### CardAdapter.set_message_handler [#card-adapter-set-message-handler]
-
-Set the incoming-message handler (MessageEvent -> optional response str).
-
-```python
-CardAdapter.set_message_handler(handler: MessageHandler) -> None
-```
-
-### CardAdapter.set_platform_event_handler [#card-adapter-set-platform-event-handler]
-
-Install the gateway-owned normalized platform-event boundary (stable dicts + internal `SessionSource`); the runner owns authorization and plugin dispatch: no callback = fail closed.
-
-```python
-CardAdapter.set_platform_event_handler(handler: Optional[Callable[[dict[str, Any], Any], Awaitable[None]]]) -> None
-```
-
-### CardAdapter.set_topic_recovery_fn [#card-adapter-set-topic-recovery-fn]
-
-Install a thread_id-recovery hook (Telegram DM topic mode): called with `event.source` before session keying; a non-None return replaces `source.thread_id`. `None` clears it.
-
-```python
-CardAdapter.set_topic_recovery_fn(fn: Optional[Callable[[Any], Optional[str]]]) -> None
-```
-
-### CardAdapter.set_busy_session_handler [#card-adapter-set-busy-session-handler]
-
-Set an optional handler for messages arriving during active sessions.
-
-```python
-CardAdapter.set_busy_session_handler(handler: Optional[Callable[[MessageEvent, str], Awaitable[bool]]]) -> None
-```
-
-### CardAdapter.set_reaction_handler [#card-adapter-set-reaction-handler]
-
-Set the handler for platform-native emoji-reaction events: a normalised dict (`platform`, `event_name` "reaction:added"/"reaction:removed", `reaction`, `user_id`, `item_user_id`, `channel_id`, `message_ts`, `event_ts`, `raw_event`) fanned out via `HookRegistry.emit`.
-
-```python
-CardAdapter.set_reaction_handler(handler: Optional[Callable[[dict[str, Any]], Awaitable[None]]]) -> None
-```
-
-### CardAdapter.set_authorization_check [#card-adapter-set-authorization-check]
-
-Register `(user_id, chat_type, chat_id) -> bool`; adapters pulling external context (Slack thread replies) use it to flag non-allowlisted senders as unverified background.
-
-```python
-CardAdapter.set_authorization_check(callback: Optional[Callable[[str, Optional[str], Optional[str]], bool]]) -> None
-```
-
-### CardAdapter.set_session_store [#card-adapter-set-session-store]
-
-Set the session store (e.g. Slack checks for an active thread session before handling un-mentioned replies).
-
-```python
-CardAdapter.set_session_store(session_store: Any) -> None
-```
-
-### CardAdapter.set_owner_profile [#card-adapter-set-owner-profile]
-
-Declare the owning multiplex profile (secondary profiles only); read by `_session_key_profile` so adapter-level keys leave `agent`.
-
-```python
-CardAdapter.set_owner_profile(profile_name: Optional[str]) -> None
-```
-
 ### CardAdapter.connect [#card-adapter-connect]
+
+Connect the transport and mark the platform connected.
 
 ```python
 CardAdapter.connect(*, is_reconnect: bool = False) -> bool
@@ -298,97 +82,23 @@ CardAdapter.connect(*, is_reconnect: bool = False) -> bool
 
 ### CardAdapter.disconnect [#card-adapter-disconnect]
 
+Disconnect the transport and stop accepting its messages.
+
 ```python
 CardAdapter.disconnect() -> None
 ```
 
 ### CardAdapter.send [#card-adapter-send]
 
+Send text through the transport.
+
 ```python
 CardAdapter.send(chat_id: str, content: str, reply_to: str | None = None, metadata: Mapping[str, object] | None = None) -> SendResult
 ```
 
-### CardAdapter.create_handoff_thread [#card-adapter-create-handoff-thread]
-
-Create a fresh thread under `parent_chat_id` for a CLI→platform session handoff; its id as str, or None when unsupported/failed (the watcher then uses `parent_chat_id` directly).
-
-```python
-CardAdapter.create_handoff_thread(parent_chat_id: str, name: str) -> Optional[str]
-```
-
-### CardAdapter.edit_message [#card-adapter-edit-message]
-
-Edit a sent message (optional: success=False makes callers send anew). `finalize` marks the last edit of a streamed response; surfaces with a distinct "in progress" state (plugin adapters such as DingTalk's AI Cards) close the message on it and set `REQUIRES_EDIT_FINALIZE` so it's routed even when content is unchanged.
-
-```python
-CardAdapter.edit_message(chat_id: str, message_id: str, content: str, *, finalize: bool = False) -> SendResult
-```
-
-### CardAdapter.delete_message [#card-adapter-delete-message]
-
-Delete a sent message; True on success (platforms without a deletion API return False and callers leave it). Used by the stream consumer's fresh-final cleanup to remove stale previews.
-
-```python
-CardAdapter.delete_message(chat_id: str, message_id: str) -> bool
-```
-
-### CardAdapter.supports_exec_approval_buttons [#card-adapter-supports-exec-approval-buttons]
-
-True when the adapter renders native approval buttons (overrides the prompt hook); the runner otherwise sends the plain-text `/approve` prompt.
-
-```python
-CardAdapter.supports_exec_approval_buttons() -> bool
-```
-
-### CardAdapter.send_exec_approval [#card-adapter-send-exec-approval]
-
-Interactive exec-approval prompt; a press resolves via `approval.gate.resolve_gateway_approval`. Text and choice set are shared; adapters render them natively in `_send_exec_approval_prompt`. A preview that cannot hold the whole command is preceded by the full command; when that cannot be sent, the card offers Deny only — nobody approves a command they could not read.
-
-```python
-CardAdapter.send_exec_approval(chat_id: str, command: str, session_key: str, description: Optional[str] = None, metadata: Optional[dict[str, Any]] = None, allow_permanent: bool = True, allow_session: bool = True, smart_denied: bool = False, request_id: Optional[str] = None, audience: str = '') -> SendResult
-```
-
-### CardAdapter.send_slash_confirm [#card-adapter-send-slash-confirm]
-
-Three-option slash-command confirmation (e.g. `/reload mcp`). Button adapters render Approve Once / Always Approve / Cancel and MUST resolve via `GatewayRunner._resolve_slash_confirm(confirm_id, "once"|"always"|"cancel")`. Default (not supported) falls through to the gateway text fallback (`/approve`/`/always`/`/cancel`).
-
-```python
-CardAdapter.send_slash_confirm(chat_id: str, title: str, message: str, session_key: str, confirm_id: str, metadata: Optional[dict[str, Any]] = None) -> SendResult
-```
-
-### CardAdapter.send_private_notice [#card-adapter-send-private-notice]
-
-Send a notice privately when the platform supports it; default is a normal send.
-
-```python
-CardAdapter.send_private_notice(chat_id: str, user_id: Optional[str], content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult
-```
-
-### CardAdapter.send_typing [#card-adapter-send-typing]
-
-Send a typing indicator; `metadata` carries platform context (Slack thread_id).
-
-```python
-CardAdapter.send_typing(chat_id: str, metadata=None) -> None
-```
-
-### CardAdapter.stop_typing [#card-adapter-stop-typing]
-
-Stop a persistent typing indicator; override where typing runs as a loop.
-
-```python
-CardAdapter.stop_typing(chat_id: str) -> None
-```
-
-### CardAdapter.send_multiple_images [#card-adapter-send-multiple-images]
-
-Send `(url, alt)` images (`http(s)://` or `file://`) one by one (GIFs via `send_animation`, local files via `send_image_file`); override to bundle natively (Signal). Returns success when at least one image was delivered (a `link_fallback` text is not one, #160210) — the outcome the turn-level delivery tracker records; every override must return it, or a media-only turn reports FAILURE (#106153).
-
-```python
-CardAdapter.send_multiple_images(chat_id: str, images: list[tuple[str, str]], metadata: Optional[dict[str, Any]] = None, human_delay: float = 0.0) -> SendResult
-```
-
 ### CardAdapter.send_image [#card-adapter-send-image]
+
+Send an image by URL.
 
 ```python
 CardAdapter.send_image(chat_id: str, image_url: str, caption: str | None = None, reply_to: str | None = None, metadata: Mapping[str, object] | None = None) -> SendResult
@@ -396,113 +106,23 @@ CardAdapter.send_image(chat_id: str, image_url: str, caption: str | None = None,
 
 ### CardAdapter.send_animation [#card-adapter-send-animation]
 
+Send an animation by URL.
+
 ```python
 CardAdapter.send_animation(chat_id: str, animation_url: str, caption: str | None = None, reply_to: str | None = None, metadata: Mapping[str, object] | None = None) -> SendResult
 ```
 
-### CardAdapter.extract_images [#card-adapter-extract-images]
-
-Extract `![alt](url)` and `<img src=...>` image URLs from a response; returns `([(url, alt_text), ...], content with those tags removed)`.
-
-```python
-CardAdapter.extract_images(content: str) -> tuple[list[tuple[str, str]], str]
-```
-
 ### CardAdapter.send_voice [#card-adapter-send-voice]
+
+Send a local audio file as a voice message.
 
 ```python
 CardAdapter.send_voice(chat_id: str, audio_path: str, caption: str | None = None, reply_to: str | None = None, metadata: Mapping[str, object] | None = None, **kwargs: object) -> SendResult
 ```
 
-### CardAdapter.emit_warning [#card-adapter-emit-warning]
-
-Present a classified channel diagnostic in the caller's owning scope.
-
-```python
-CardAdapter.emit_warning(chat_id: str, content: str, *, reply_to=None, metadata=None, logical_platform=None) -> Optional[SendResult]
-```
-
-### CardAdapter.emit_media_warning [#card-adapter-emit-media-warning]
-
-Present an optional media diagnostic without losing the requested caption.
-
-```python
-CardAdapter.emit_media_warning(chat_id: str, notice: str, *, caption=None, reply_to=None, metadata=None, shown_metadata=None) -> SendResult
-```
-
-### CardAdapter.warning_text [#card-adapter-warning-text]
-
-Project mixed content: the diagnostic variant when visible, else the requested remainder.
-
-```python
-CardAdapter.warning_text(visible: str, hidden: Optional[str] = '', *, logical_platform=None, chat_id=None, metadata=None) -> Optional[str]
-```
-
-### CardAdapter.warning_notifications_enabled [#card-adapter-warning-notifications-enabled]
-
-Presentation policy under the caller's owning profile; old plugins inherit it.
-
-```python
-CardAdapter.warning_notifications_enabled(logical_platform=None, *, chat_id=None, metadata=None) -> bool
-```
-
-### CardAdapter.prepare_tts_text [#card-adapter-prepare-tts-text]
-
-Chat Markdown -> transcript-like spoken script (reasoning blocks removed, headings/bullets flattened, units expanded). Chunking and delivery limits are the TTS tool's job.
-
-```python
-CardAdapter.prepare_tts_text(text: str) -> str
-```
-
-### CardAdapter.play_tts [#card-adapter-play-tts]
-
-Play auto-TTS audio; override for invisible playback (Web UI). Default: send_voice.
-
-```python
-CardAdapter.play_tts(chat_id: str, audio_path: str, **kwargs) -> SendResult
-```
-
-### CardAdapter.supports_streaming_tts [#card-adapter-supports-streaming-tts]
-
-Return True when this adapter can accept streaming PCM for *chat_id*.
-
-```python
-CardAdapter.supports_streaming_tts(chat_id: str, audio_format: AudioFormat) -> bool
-```
-
-### CardAdapter.begin_streaming_tts [#card-adapter-begin-streaming-tts]
-
-Open a streaming-audio session; returns an opaque handle for the write/finish/abort calls, or `None` to decline (whole-file fallback).
-
-```python
-CardAdapter.begin_streaming_tts(chat_id: str, audio_format: AudioFormat, metadata: Optional[dict[str, Any]] = None) -> Optional[StreamingTTSHandle]
-```
-
-### CardAdapter.write_streaming_tts [#card-adapter-write-streaming-tts]
-
-Write one PCM chunk to the adapter's outbound audio track.
-
-```python
-CardAdapter.write_streaming_tts(handle: StreamingTTSHandle, chunk: bytes) -> None
-```
-
-### CardAdapter.finish_streaming_tts [#card-adapter-finish-streaming-tts]
-
-Signal normal end of the audio stream.
-
-```python
-CardAdapter.finish_streaming_tts(handle: StreamingTTSHandle, *, interrupted: bool = False) -> None
-```
-
-### CardAdapter.abort_streaming_tts [#card-adapter-abort-streaming-tts]
-
-Abort the stream due to an error or cancellation. Must be idempotent: late producer chunks after abort are silently dropped, not raised. Restores state to "not streaming".
-
-```python
-CardAdapter.abort_streaming_tts(handle: StreamingTTSHandle, error: Optional[str] = None) -> None
-```
-
 ### CardAdapter.send_video [#card-adapter-send-video]
+
+Send a local video.
 
 ```python
 CardAdapter.send_video(chat_id: str, video_path: str, caption: str | None = None, reply_to: str | None = None, metadata: Mapping[str, object] | None = None, **kwargs: object) -> SendResult
@@ -510,215 +130,31 @@ CardAdapter.send_video(chat_id: str, video_path: str, caption: str | None = None
 
 ### CardAdapter.send_document [#card-adapter-send-document]
 
+Send a local file.
+
 ```python
 CardAdapter.send_document(chat_id: str, file_path: str, caption: str | None = None, file_name: str | None = None, reply_to: str | None = None, metadata: Mapping[str, object] | None = None, **kwargs: object) -> SendResult
 ```
 
 ### CardAdapter.send_image_file [#card-adapter-send-image-file]
 
+Send a local image.
+
 ```python
 CardAdapter.send_image_file(chat_id: str, image_path: str, caption: str | None = None, reply_to: str | None = None, metadata: Mapping[str, object] | None = None, **kwargs: object) -> SendResult
 ```
 
-### CardAdapter.validate_media_delivery_path [#card-adapter-validate-media-delivery-path]
-
-Return a resolved path if it is safe for native attachment upload.
-
-```python
-CardAdapter.validate_media_delivery_path(path: str, session_key: str = '') -> Optional[str]
-```
-
-### CardAdapter.filter_media_delivery_paths [#card-adapter-filter-media-delivery-paths]
-
-Drop unsafe MEDIA paths and normalize accepted paths; `dropped` collects the rejects.
-
-```python
-CardAdapter.filter_media_delivery_paths(media_files, session_key: str = '', dropped: Optional[list[dict]] = None) -> list[tuple[str, bool]]
-```
-
-### CardAdapter.filter_local_delivery_paths [#card-adapter-filter-local-delivery-paths]
-
-Drop unsafe bare local file paths and normalize accepted paths.
-
-```python
-CardAdapter.filter_local_delivery_paths(file_paths, session_key: str = '') -> list[str]
-```
-
-### CardAdapter.extract_media [#card-adapter-extract-media]
-
-Extract `MEDIA:<path>` tags and strip `[[audio_as_voice]]` / `[[as_document]]` -> `([(path, is_voice), ...], cleaned)`. Both directives are message-global; `[[as_document]]` (unmodified sendDocument for large images) is detected by dispatch sites on the ORIGINAL response and only stripped here.
-
-```python
-CardAdapter.extract_media(content: str) -> tuple[list[tuple[str, bool]], str]
-```
-
-### CardAdapter.strip_media_directives_for_display [#card-adapter-strip-media-directives-for-display]
-
-Strip MEDIA: directives from streamed/display text. Known-extension tags are removed unconditionally (as `MEDIA_TAG_CLEANUP_RE`); extension-less tags only when `validate_media_delivery_path` accepts the path, so undeliverable paths stay visible.
-
-```python
-CardAdapter.strip_media_directives_for_display(text: str) -> str
-```
-
-### CardAdapter.extract_local_files [#card-adapter-extract-local-files]
-
-Bare local file paths (absolute, `~/` or drive-letter) with deliverable extensions -> `(expanded_paths, cleaned_text)`. Candidates must exist on disk (URLs / hallucinated paths ignored); paths inside fenced or inline code are skipped so code samples are never mutilated. Dispatch by type lives in `gateway/run.py`.
-
-```python
-CardAdapter.extract_local_files(content: str) -> tuple[list[str], str]
-```
-
-### CardAdapter.pause_typing_for_chat [#card-adapter-pause-typing-for-chat]
-
-Pause typing for a chat (approval waits); GIL-safe from the sync agent thread.
-
-```python
-CardAdapter.pause_typing_for_chat(chat_id: str) -> None
-```
-
-### CardAdapter.resume_typing_for_chat [#card-adapter-resume-typing-for-chat]
-
-Resume typing indicator for a chat after approval resolves.
-
-```python
-CardAdapter.resume_typing_for_chat(chat_id: str) -> None
-```
-
-### CardAdapter.interrupt_session_activity [#card-adapter-interrupt-session-activity]
-
-Signal the active session loop to stop and clear typing immediately.
-
-```python
-CardAdapter.interrupt_session_activity(session_key: str, chat_id: str, metadata=None) -> None
-```
-
-### CardAdapter.register_post_delivery_callback [#card-adapter-register-post-delivery-callback]
-
-Register a deferred callback to fire after the main response. Same-key registrations are chained (both fire in order, per-callback exception isolation) so independent features coexist; `generation` ties it to a gateway run — stale generations never overwrite a fresher slot.
-
-```python
-CardAdapter.register_post_delivery_callback(session_key: str, callback: Callable, *, generation: int | None = None) -> None
-```
-
-### CardAdapter.pop_post_delivery_callback [#card-adapter-pop-post-delivery-callback]
-
-Pop a deferred callback, optionally requiring generation ownership.
-
-```python
-CardAdapter.pop_post_delivery_callback(session_key: str, *, generation: int | None = None) -> Callable | None
-```
-
-### CardAdapter.on_processing_start [#card-adapter-on-processing-start]
-
-Hook called when background processing begins.
-
-```python
-CardAdapter.on_processing_start(event: MessageEvent) -> None
-```
-
-### CardAdapter.on_processing_complete [#card-adapter-on-processing-complete]
-
-Hook called when background processing completes. Default: opt-in reaction ack — with `_OK_EMOJI`/`_FAIL_EMOJI` set and `_add_reaction`/`_remove_reaction` present, swap the in-progress reaction for the outcome one. Remove-then-add is deterministic whether the platform replaces or stacks a sender's reactions. CANCELLED leaves it unreacted.
-
-```python
-CardAdapter.on_processing_complete(event: MessageEvent, outcome: ProcessingOutcome) -> None
-```
-
-### CardAdapter.cancel_session_processing [#card-adapter-cancel-session-processing]
-
-Cancel in-flight processing for one session. `release_guard=False` keeps the guard so reset-like commands finish atomically; the await is bounded (5s) so a wedged finally can't stall.
-
-```python
-CardAdapter.cancel_session_processing(session_key: str, *, release_guard: bool = True, discard_pending: bool = True) -> None
-```
-
-### CardAdapter.handle_message [#card-adapter-handle-message]
-
-Process an incoming message; returns quickly by spawning a background task so new messages (and interrupts) can arrive while an agent runs.
-
-```python
-CardAdapter.handle_message(event: MessageEvent) -> None
-```
-
-### CardAdapter.send_final_ledgered [#card-adapter-send-final-ledgered]
-
-The delivery-ledger bracket every final text goes through, on the CURRENT transport (a reconnect may have replaced this adapter): record the obligation before the send, send with retry, finalize from the result — so a refused final (flood control, a dead transport) leaves a ledger row the boot sweep / runtime redelivery can act on. `event` supplies the source and the ledger identity (`ledger_message_id` or `message_id`). Returns the result with the adapter that sent it: that adapter owns `result.message_id` (an ephemeral delete must go to the same transport).
-
-```python
-CardAdapter.send_final_ledgered(event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any], *, reply_to: Optional[str], is_ephemeral_response: bool = False) -> tuple[SendResult, BasePlatformAdapter]
-```
-
-### CardAdapter.ledger_attempted_final [#card-adapter-ledger-attempted-final]
-
-A final already sent once whose outcome is unknown: ledger it as a failed row so the timed redelivery sends it WITH the may-be-a-duplicate marker. True only when a row was saved.
-
-```python
-CardAdapter.ledger_attempted_final(event: MessageEvent, session_key: str, response: str, *, error: str) -> bool
-```
-
-### CardAdapter.cancel_background_tasks [#card-adapter-cancel-background-tasks]
-
-Cancel in-flight background tasks (shutdown/replacement); 5s bound each, stragglers are untracked and left to unwind.
-
-```python
-CardAdapter.cancel_background_tasks() -> None
-```
-
-### CardAdapter.has_pending_interrupt [#card-adapter-has-pending-interrupt]
-
-Check if there's a pending interrupt for a session.
-
-```python
-CardAdapter.has_pending_interrupt(session_key: str) -> bool
-```
-
-### CardAdapter.get_pending_message [#card-adapter-get-pending-message]
-
-Get and clear any pending message for a session.
-
-```python
-CardAdapter.get_pending_message(session_key: str) -> Optional[MessageEvent]
-```
-
-### CardAdapter.build_source [#card-adapter-build-source]
-
-Build a SessionSource (`gateway.profile_routes` stamps the matching `source.profile`).
-
-```python
-CardAdapter.build_source(chat_id: str, chat_name: Optional[str] = None, chat_type: str = 'dm', user_id: Optional[str] = None, user_name: Optional[str] = None, thread_id: Optional[str] = None, chat_topic: Optional[str] = None, user_id_alt: Optional[str] = None, chat_id_alt: Optional[str] = None, is_bot: bool = False, scope_id: Optional[str] = None, guild_id: Optional[str] = None, parent_chat_id: Optional[str] = None, message_id: Optional[str] = None, role_authorized: bool = False, auto_thread_created: bool = False, auto_thread_initial_name: Optional[str] = None) -> SessionSource
-```
-
 ### CardAdapter.get_chat_info [#card-adapter-get-chat-info]
+
+Look up a chat through the transport.
 
 ```python
 CardAdapter.get_chat_info(chat_id: str) -> dict[str, str]
 ```
 
-### CardAdapter.toolsets_for_source [#card-adapter-toolsets-for-source]
-
-Per-source toolset override REPLACING `platform_toolsets.<platform>`, or None (default); validated via `_get_platform_tools` (webhook adapter pins per-route).
-
-```python
-CardAdapter.toolsets_for_source(source: SessionSource) -> Optional[list[str]]
-```
-
-### CardAdapter.format_message [#card-adapter-format-message]
-
-Format a message for this platform (override for e.g. Telegram MarkdownV2); default returns content as-is.
-
-```python
-CardAdapter.format_message(content: str) -> str
-```
-
-### CardAdapter.truncate_message [#card-adapter-truncate-message]
-
-Split a long message into Markdown-safe chunks with `(1/3)` indicators: fences close/reopen, inline code and links stay whole, pipe tables repeat their header. `len_fn` overrides `len` (`utf16_len` for Telegram). See `base_chunking`.
-
-```python
-CardAdapter.truncate_message(content: str, max_length: int = 4096, len_fn: Optional[Callable[[str], int]] = None) -> list[str]
-```
-
 ### CardAdapter.receive [#card-adapter-receive]
+
+Route one inbound message into the gateway.
 
 ```python
 CardAdapter.receive(message: Inbound) -> None
@@ -728,11 +164,15 @@ See [`Inbound`](./platform.md#inbound).
 
 ### CardAdapter.send_clarify [#card-adapter-send-clarify]
 
+Send a clarify question as a card, or as text when it has no choices.
+
 ```python
 CardAdapter.send_clarify(chat_id: str, question: str, choices: list[str] | None, clarify_id: str, session_key: str, metadata: dict[str, object] | None = None) -> SendResult
 ```
 
 ## ChatInfo [#chat-info]
+
+A chat's display name and kind.
 
 `from hermes_sdk.platform import ChatInfo`
 
@@ -741,6 +181,8 @@ ChatInfo(name: str, kind: Literal['dm', 'group', 'channel'])
 ```
 
 ## ClarifyCard [#clarify-card]
+
+A clarify question's choices to render as buttons.
 
 `from hermes_sdk.platform import ClarifyCard`
 
@@ -755,6 +197,8 @@ ClarifyCard(
 
 ## Dispatch [#dispatch]
 
+Passes one inbound message to the gateway. Raises `RuntimeError` after its connection closes.
+
 `from hermes_sdk.platform import Dispatch`
 
 ```python
@@ -765,6 +209,8 @@ See [`Inbound`](./platform.md#inbound).
 
 ## HttpMethod [#http-method]
 
+HTTP methods a plugin route can serve.
+
 `from hermes_sdk.platform import HttpMethod`
 
 ```python
@@ -772,6 +218,8 @@ HttpMethod = Literal['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
 ```
 
 ## Inbound [#inbound]
+
+A message the transport received.
 
 `from hermes_sdk.platform import Inbound`
 
@@ -796,6 +244,8 @@ See [`Attachment`](./platform.md#attachment).
 
 ## Media [#media]
 
+A file or URL to send. `source` is a path unless `kind` ends in `_url`.
+
 `from hermes_sdk.platform import Media`
 
 ```python
@@ -803,6 +253,8 @@ Media(kind: Literal['image', 'image_url', 'voice', 'video', 'document', 'animati
 ```
 
 ## Outbound [#outbound]
+
+A message for the transport to send.
 
 `from hermes_sdk.platform import Outbound`
 
@@ -852,6 +304,8 @@ See [`Services`](./services.md#services), [`PlatformAdapter`](./platform.md#plat
 
 ## PlatformAdapter [#platform-adapter]
 
+The transport a messaging platform plugin implements.
+
 `from hermes_sdk.platform import PlatformAdapter`
 
 ```python
@@ -859,6 +313,8 @@ class PlatformAdapter(Protocol): ...
 ```
 
 ### PlatformAdapter.connect [#platform-adapter-connect]
+
+Open the connection and start listening. Return whether it succeeded.
 
 ```python
 PlatformAdapter.connect(dispatch: Dispatch, *, report_failure: ReportFailure, is_reconnect: bool) -> bool
@@ -868,11 +324,15 @@ See [`Dispatch`](./platform.md#dispatch), [`ReportFailure`](./platform.md#report
 
 ### PlatformAdapter.disconnect [#platform-adapter-disconnect]
 
+Stop listening and close the connection.
+
 ```python
 PlatformAdapter.disconnect() -> None
 ```
 
 ### PlatformAdapter.send [#platform-adapter-send]
+
+Deliver one message and return its receipt.
 
 ```python
 PlatformAdapter.send(message: Outbound) -> Receipt
@@ -882,6 +342,8 @@ See [`Outbound`](./platform.md#outbound), [`Receipt`](./platform.md#receipt).
 
 ### PlatformAdapter.get_chat_info [#platform-adapter-get-chat-info]
 
+Look up a chat's name and kind.
+
 ```python
 PlatformAdapter.get_chat_info(chat_id: str) -> ChatInfo
 ```
@@ -889,6 +351,8 @@ PlatformAdapter.get_chat_info(chat_id: str) -> ChatInfo
 See [`ChatInfo`](./platform.md#chat-info).
 
 ## PluginAdapter [#plugin-adapter]
+
+The gateway's side of a plugin transport. Hermes builds it; plugins implement `PlatformAdapter`.
 
 `from hermes_sdk.platform import PluginAdapter`
 
@@ -898,691 +362,9 @@ PluginAdapter(config: PlatformConfig, platform: Platform, transport: PlatformAda
 
 See [`Platform`](./platform.md#platform), [`PlatformAdapter`](./platform.md#platform-adapter).
 
-### PluginAdapter.get_session_model_settings [#plugin-adapter-get-session-model-settings]
-
-Read configured + session model settings for a platform settings UI.
-
-```python
-PluginAdapter.get_session_model_settings(source: SessionSource) -> SessionModelSettings | None
-```
-
-### PluginAdapter.list_session_model_picker_providers [#plugin-adapter-list-session-model-picker-providers]
-
-List detached picker rows using the conversation's raw endpoint internally.
-
-```python
-PluginAdapter.list_session_model_picker_providers(source: SessionSource, *, max_models: int | None = 100, include_moa: bool = True) -> list[SessionModelPickerProvider] | None
-```
-
-### PluginAdapter.staged_media_paths [#plugin-adapter-staged-media-paths]
-
-```python
-PluginAdapter.staged_media_paths: ContextVar[frozenset[str]] = ContextVar('staged_media_paths', default=frozenset())
-```
-
-### PluginAdapter.supports_code_blocks [#plugin-adapter-supports-code-blocks]
-
-```python
-PluginAdapter.supports_code_blocks: bool = False
-```
-
-### PluginAdapter.supports_status_text [#plugin-adapter-supports-status-text]
-
-```python
-PluginAdapter.supports_status_text: bool = False
-```
-
-### PluginAdapter.set_status_text [#plugin-adapter-set-status-text]
-
-Set or clear (`None`) the live working-state phrase for a chat. In-memory only: the next typing refresh renders it; a no-op store on adapters that never read `_status_text`.
-
-```python
-PluginAdapter.set_status_text(chat_id: str, text: Optional[str]) -> None
-```
-
-### PluginAdapter.supports_async_delivery [#plugin-adapter-supports-async-delivery]
-
-```python
-PluginAdapter.supports_async_delivery: bool = True
-```
-
-### PluginAdapter.splits_long_messages [#plugin-adapter-splits-long-messages]
-
-```python
-PluginAdapter.splits_long_messages: bool = False
-```
-
-### PluginAdapter.typed_command_prefix [#plugin-adapter-typed-command-prefix]
-
-```python
-PluginAdapter.typed_command_prefix: str = '/'
-```
-
-### PluginAdapter.supports_inchannel_continuable [#plugin-adapter-supports-inchannel-continuable]
-
-```python
-PluginAdapter.supports_inchannel_continuable: bool = False
-```
-
-### PluginAdapter.interactive_resume [#plugin-adapter-interactive-resume]
-
-```python
-PluginAdapter.interactive_resume: bool = True
-```
-
-### PluginAdapter.serves_profile_prefix [#plugin-adapter-serves-profile-prefix]
-
-```python
-PluginAdapter.serves_profile_prefix: bool = False
-```
-
-### PluginAdapter.gateway_runner [#plugin-adapter-gateway-runner]
-
-```python
-PluginAdapter.gateway_runner = None
-```
-
-### PluginAdapter.message_len_fn [#plugin-adapter-message-len-fn]
-
-Length function for message size; override where the platform counts differently from `len` (Telegram: UTF-16 code units).
-
-```python
-PluginAdapter.message_len_fn: Callable[[str], int]
-```
-
-### PluginAdapter.max_message_length_for_chat [#plugin-adapter-max-message-length-for-chat]
-
-Per-chat max length in `message_len_fn_for_chat` units: the adapter's `MAX_MESSAGE_LENGTH` (4096 when absent); the relay adapter overrides since it fronts N platforms with different caps.
-
-```python
-PluginAdapter.max_message_length_for_chat(chat_id: str) -> int
-```
-
-### PluginAdapter.message_len_fn_for_chat [#plugin-adapter-message-len-fn-for-chat]
-
-Per-chat length function (companion to max_message_length_for_chat); the relay adapter overrides it per the chat's fronting platform.
-
-```python
-PluginAdapter.message_len_fn_for_chat(chat_id: str) -> Callable[[str], int]
-```
-
-### PluginAdapter.enforces_own_access_policy [#plugin-adapter-enforces-own-access-policy]
-
-Whether this adapter enforces its own config-driven access policy at intake (`dm_policy`/`group_policy`/`allow_from`: WeCom, WhatsApp, plugin adapters such as Weixin and QQ Bot…). The gateway env allowlist runs *after* the adapter; without one it trusts this flag ONLY when the effective policy is a real `"allowlist"` — never `"open"` (the default), which would be a network-exposed fail-open (SECURITY.md §2.6). Open access still requires `{PLATFORM}_ALLOW_ALL_USERS` / `GATEWAY_ALLOW_ALL_USERS`.
-
-```python
-PluginAdapter.enforces_own_access_policy: bool
-```
-
-### PluginAdapter.authorization_is_upstream [#plugin-adapter-authorization-is-upstream]
-
-Whether inbound was already authorized by a TRUSTED UPSTREAM (relay only): the Team Gateway connector authenticates the WebSocket and resolves owner-only author binding BEFORE delivery, so the no-allowlist default-deny would be wrong. Authorization DELEGATED, not ABSENT — every network-exposed direct adapter leaves it False.
-
-```python
-PluginAdapter.authorization_is_upstream: bool
-```
-
-### PluginAdapter.supports_draft_streaming [#plugin-adapter-supports-draft-streaming]
-
-Whether native streaming-draft updates (`send_draft`) work for this chat type; `chat_id` lets the relay adapter answer per negotiated capabilities. Consumers fall back to `send` + `edit_message` when False or `send_draft` raises.
-
-```python
-PluginAdapter.supports_draft_streaming(chat_type: Optional[str] = None, metadata: Optional[dict[str, Any]] = None, chat_id: Optional[str] = None) -> bool
-```
-
-### PluginAdapter.prefers_fresh_final_streaming [#plugin-adapter-prefers-fresh-final-streaming]
-
-Whether the stream consumer should finalize with a *fresh* final message (best-effort deleting the preview) instead of final-editing it (Telegram: keeps rich rendering).
-
-```python
-PluginAdapter.prefers_fresh_final_streaming(content: str, metadata: Optional[dict[str, Any]] = None) -> bool
-```
-
-### PluginAdapter.streaming_overflow_limit [#plugin-adapter-streaming-overflow-limit]
-
-Max single-message length (`message_len_fn` units) the stream consumer may accumulate before splitting, for rich send/draft paths exceeding the legacy cap (Telegram Rich Messages: 32,768 vs 4,096). `None` = use `MAX_MESSAGE_LENGTH`.
-
-```python
-PluginAdapter.streaming_overflow_limit() -> Optional[int]
-```
-
-### PluginAdapter.send_draft [#plugin-adapter-send-draft]
-
-Send or update an animated streaming-draft preview. Reuse one non-zero `draft_id` across a response so the platform animates (different responses need different ids). Drafts have no message_id (no edit/reply/delete) — the final answer goes out as a regular `send`. Must be overridden by adapters returning True from `supports_draft_streaming`.
-
-```python
-PluginAdapter.send_draft(chat_id: str, draft_id: int, content: str, metadata: Optional[dict[str, Any]] = None) -> SendResult
-```
-
-### PluginAdapter.format_tool_preview [#plugin-adapter-format-tool-preview]
-
-Platform-native formatting of a compact tool preview; rich-text adapters may use the preview's metadata (e.g. a URL shortened for display).
-
-```python
-PluginAdapter.format_tool_preview(preview: ToolPreview) -> str
-```
-
-### PluginAdapter.has_fatal_error [#plugin-adapter-has-fatal-error]
-
-```python
-PluginAdapter.has_fatal_error = property(lambda self: self._fatal_error_message is not None)
-```
-
-### PluginAdapter.fatal_error_message [#plugin-adapter-fatal-error-message]
-
-```python
-PluginAdapter.fatal_error_message = property(lambda self: self._fatal_error_message)
-```
-
-### PluginAdapter.fatal_error_code [#plugin-adapter-fatal-error-code]
-
-```python
-PluginAdapter.fatal_error_code = property(lambda self: self._fatal_error_code)
-```
-
-### PluginAdapter.fatal_error_retryable [#plugin-adapter-fatal-error-retryable]
-
-```python
-PluginAdapter.fatal_error_retryable = property(lambda self: self._fatal_error_retryable)
-```
-
-### PluginAdapter.set_fatal_error_handler [#plugin-adapter-set-fatal-error-handler]
-
-```python
-PluginAdapter.set_fatal_error_handler(handler: Callable[[BasePlatformAdapter], Awaitable[None] | None]) -> None
-```
-
-### PluginAdapter.DEGRADED_STATUS_MESSAGE [#plugin-adapter-degraded-status-message]
-
-```python
-PluginAdapter.DEGRADED_STATUS_MESSAGE = 'connected but not yet confirmed active; recovering in background'
-```
-
-### PluginAdapter.DEGRADED_STATUS_CODE [#plugin-adapter-degraded-status-code]
-
-```python
-PluginAdapter.DEGRADED_STATUS_CODE: Optional[str] = None
-```
-
-### PluginAdapter.send_path_degraded [#plugin-adapter-send-path-degraded]
-
-True while connect() succeeded but delivery is not confirmed.
-
-```python
-PluginAdapter.send_path_degraded: bool
-```
-
-### PluginAdapter.rewire_plugin_handlers [#plugin-adapter-rewire-plugin-handlers]
-
-Register handlers of plugins loaded AFTER `connect()` wired the first batch (#87770); the gateway runner calls this on every plugin-loaded event. Safe to call repeatedly: only factories not yet wired on the live native client run. Before `connect()` has wired once there is nothing to re-wire — connect will pick everything up. Adapters with extra plugin registries (Slack action handlers) extend this.
-
-```python
-PluginAdapter.rewire_plugin_handlers() -> None
-```
-
-### PluginAdapter.name [#plugin-adapter-name]
-
-Human-readable name for this adapter.
-
-```python
-PluginAdapter.name: str
-```
-
-### PluginAdapter.is_connected [#plugin-adapter-is-connected]
-
-Check if adapter is currently connected.
-
-```python
-PluginAdapter.is_connected: bool
-```
-
-### PluginAdapter.set_message_handler [#plugin-adapter-set-message-handler]
-
-Set the incoming-message handler (MessageEvent -> optional response str).
-
-```python
-PluginAdapter.set_message_handler(handler: MessageHandler) -> None
-```
-
-### PluginAdapter.set_platform_event_handler [#plugin-adapter-set-platform-event-handler]
-
-Install the gateway-owned normalized platform-event boundary (stable dicts + internal `SessionSource`); the runner owns authorization and plugin dispatch: no callback = fail closed.
-
-```python
-PluginAdapter.set_platform_event_handler(handler: Optional[Callable[[dict[str, Any], Any], Awaitable[None]]]) -> None
-```
-
-### PluginAdapter.set_topic_recovery_fn [#plugin-adapter-set-topic-recovery-fn]
-
-Install a thread_id-recovery hook (Telegram DM topic mode): called with `event.source` before session keying; a non-None return replaces `source.thread_id`. `None` clears it.
-
-```python
-PluginAdapter.set_topic_recovery_fn(fn: Optional[Callable[[Any], Optional[str]]]) -> None
-```
-
-### PluginAdapter.set_busy_session_handler [#plugin-adapter-set-busy-session-handler]
-
-Set an optional handler for messages arriving during active sessions.
-
-```python
-PluginAdapter.set_busy_session_handler(handler: Optional[Callable[[MessageEvent, str], Awaitable[bool]]]) -> None
-```
-
-### PluginAdapter.set_reaction_handler [#plugin-adapter-set-reaction-handler]
-
-Set the handler for platform-native emoji-reaction events: a normalised dict (`platform`, `event_name` "reaction:added"/"reaction:removed", `reaction`, `user_id`, `item_user_id`, `channel_id`, `message_ts`, `event_ts`, `raw_event`) fanned out via `HookRegistry.emit`.
-
-```python
-PluginAdapter.set_reaction_handler(handler: Optional[Callable[[dict[str, Any]], Awaitable[None]]]) -> None
-```
-
-### PluginAdapter.set_authorization_check [#plugin-adapter-set-authorization-check]
-
-Register `(user_id, chat_type, chat_id) -> bool`; adapters pulling external context (Slack thread replies) use it to flag non-allowlisted senders as unverified background.
-
-```python
-PluginAdapter.set_authorization_check(callback: Optional[Callable[[str, Optional[str], Optional[str]], bool]]) -> None
-```
-
-### PluginAdapter.set_session_store [#plugin-adapter-set-session-store]
-
-Set the session store (e.g. Slack checks for an active thread session before handling un-mentioned replies).
-
-```python
-PluginAdapter.set_session_store(session_store: Any) -> None
-```
-
-### PluginAdapter.set_owner_profile [#plugin-adapter-set-owner-profile]
-
-Declare the owning multiplex profile (secondary profiles only); read by `_session_key_profile` so adapter-level keys leave `agent`.
-
-```python
-PluginAdapter.set_owner_profile(profile_name: Optional[str]) -> None
-```
-
-### PluginAdapter.REQUIRES_EDIT_FINALIZE [#plugin-adapter-requires-edit-finalize]
-
-```python
-PluginAdapter.REQUIRES_EDIT_FINALIZE: bool = False
-```
-
-### PluginAdapter.create_handoff_thread [#plugin-adapter-create-handoff-thread]
-
-Create a fresh thread under `parent_chat_id` for a CLI→platform session handoff; its id as str, or None when unsupported/failed (the watcher then uses `parent_chat_id` directly).
-
-```python
-PluginAdapter.create_handoff_thread(parent_chat_id: str, name: str) -> Optional[str]
-```
-
-### PluginAdapter.edit_message [#plugin-adapter-edit-message]
-
-Edit a sent message (optional: success=False makes callers send anew). `finalize` marks the last edit of a streamed response; surfaces with a distinct "in progress" state (plugin adapters such as DingTalk's AI Cards) close the message on it and set `REQUIRES_EDIT_FINALIZE` so it's routed even when content is unchanged.
-
-```python
-PluginAdapter.edit_message(chat_id: str, message_id: str, content: str, *, finalize: bool = False) -> SendResult
-```
-
-### PluginAdapter.delete_message [#plugin-adapter-delete-message]
-
-Delete a sent message; True on success (platforms without a deletion API return False and callers leave it). Used by the stream consumer's fresh-final cleanup to remove stale previews.
-
-```python
-PluginAdapter.delete_message(chat_id: str, message_id: str) -> bool
-```
-
-### PluginAdapter.supports_exec_approval_buttons [#plugin-adapter-supports-exec-approval-buttons]
-
-True when the adapter renders native approval buttons (overrides the prompt hook); the runner otherwise sends the plain-text `/approve` prompt.
-
-```python
-PluginAdapter.supports_exec_approval_buttons() -> bool
-```
-
-### PluginAdapter.send_exec_approval [#plugin-adapter-send-exec-approval]
-
-Interactive exec-approval prompt; a press resolves via `approval.gate.resolve_gateway_approval`. Text and choice set are shared; adapters render them natively in `_send_exec_approval_prompt`. A preview that cannot hold the whole command is preceded by the full command; when that cannot be sent, the card offers Deny only — nobody approves a command they could not read.
-
-```python
-PluginAdapter.send_exec_approval(chat_id: str, command: str, session_key: str, description: Optional[str] = None, metadata: Optional[dict[str, Any]] = None, allow_permanent: bool = True, allow_session: bool = True, smart_denied: bool = False, request_id: Optional[str] = None, audience: str = '') -> SendResult
-```
-
-### PluginAdapter.send_slash_confirm [#plugin-adapter-send-slash-confirm]
-
-Three-option slash-command confirmation (e.g. `/reload mcp`). Button adapters render Approve Once / Always Approve / Cancel and MUST resolve via `GatewayRunner._resolve_slash_confirm(confirm_id, "once"|"always"|"cancel")`. Default (not supported) falls through to the gateway text fallback (`/approve`/`/always`/`/cancel`).
-
-```python
-PluginAdapter.send_slash_confirm(chat_id: str, title: str, message: str, session_key: str, confirm_id: str, metadata: Optional[dict[str, Any]] = None) -> SendResult
-```
-
-### PluginAdapter.send_clarify [#plugin-adapter-send-clarify]
-
-Clarify prompt; button-capable adapters SHOULD override. Multiple choice (`choices`): one button per choice plus "Other"; callbacks MUST resolve via `approval.clarify_gateway.resolve_gateway_clarify(clarify_id, response)`, "Other" calls `mark_awaiting_text(clarify_id)`. Open-ended: send the question as text (the gateway text-intercept resolves the next message). Default: numbered list + `mark_awaiting_text`. Adapters whose prompt is a persistent card MAY define `async retire_clarify_card(clarify_id, notice)`; the gateway calls it when the clarify ends without a click (timeout, session reset, superseding free prose).
-
-```python
-PluginAdapter.send_clarify(chat_id: str, question: str, choices: Optional[list], clarify_id: str, session_key: str, metadata: Optional[dict[str, Any]] = None) -> SendResult
-```
-
-### PluginAdapter.send_private_notice [#plugin-adapter-send-private-notice]
-
-Send a notice privately when the platform supports it; default is a normal send.
-
-```python
-PluginAdapter.send_private_notice(chat_id: str, user_id: Optional[str], content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult
-```
-
-### PluginAdapter.send_typing [#plugin-adapter-send-typing]
-
-Send a typing indicator; `metadata` carries platform context (Slack thread_id).
-
-```python
-PluginAdapter.send_typing(chat_id: str, metadata=None) -> None
-```
-
-### PluginAdapter.stop_typing [#plugin-adapter-stop-typing]
-
-Stop a persistent typing indicator; override where typing runs as a loop.
-
-```python
-PluginAdapter.stop_typing(chat_id: str) -> None
-```
-
-### PluginAdapter.send_multiple_images [#plugin-adapter-send-multiple-images]
-
-Send `(url, alt)` images (`http(s)://` or `file://`) one by one (GIFs via `send_animation`, local files via `send_image_file`); override to bundle natively (Signal). Returns success when at least one image was delivered (a `link_fallback` text is not one, #160210) — the outcome the turn-level delivery tracker records; every override must return it, or a media-only turn reports FAILURE (#106153).
-
-```python
-PluginAdapter.send_multiple_images(chat_id: str, images: list[tuple[str, str]], metadata: Optional[dict[str, Any]] = None, human_delay: float = 0.0) -> SendResult
-```
-
-### PluginAdapter.extract_images [#plugin-adapter-extract-images]
-
-Extract `![alt](url)` and `<img src=...>` image URLs from a response; returns `([(url, alt_text), ...], content with those tags removed)`.
-
-```python
-PluginAdapter.extract_images(content: str) -> tuple[list[tuple[str, str]], str]
-```
-
-### PluginAdapter.emit_warning [#plugin-adapter-emit-warning]
-
-Present a classified channel diagnostic in the caller's owning scope.
-
-```python
-PluginAdapter.emit_warning(chat_id: str, content: str, *, reply_to=None, metadata=None, logical_platform=None) -> Optional[SendResult]
-```
-
-### PluginAdapter.emit_media_warning [#plugin-adapter-emit-media-warning]
-
-Present an optional media diagnostic without losing the requested caption.
-
-```python
-PluginAdapter.emit_media_warning(chat_id: str, notice: str, *, caption=None, reply_to=None, metadata=None, shown_metadata=None) -> SendResult
-```
-
-### PluginAdapter.warning_text [#plugin-adapter-warning-text]
-
-Project mixed content: the diagnostic variant when visible, else the requested remainder.
-
-```python
-PluginAdapter.warning_text(visible: str, hidden: Optional[str] = '', *, logical_platform=None, chat_id=None, metadata=None) -> Optional[str]
-```
-
-### PluginAdapter.warning_notifications_enabled [#plugin-adapter-warning-notifications-enabled]
-
-Presentation policy under the caller's owning profile; old plugins inherit it.
-
-```python
-PluginAdapter.warning_notifications_enabled(logical_platform=None, *, chat_id=None, metadata=None) -> bool
-```
-
-### PluginAdapter.prepare_tts_text [#plugin-adapter-prepare-tts-text]
-
-Chat Markdown -> transcript-like spoken script (reasoning blocks removed, headings/bullets flattened, units expanded). Chunking and delivery limits are the TTS tool's job.
-
-```python
-PluginAdapter.prepare_tts_text(text: str) -> str
-```
-
-### PluginAdapter.play_tts [#plugin-adapter-play-tts]
-
-Play auto-TTS audio; override for invisible playback (Web UI). Default: send_voice.
-
-```python
-PluginAdapter.play_tts(chat_id: str, audio_path: str, **kwargs) -> SendResult
-```
-
-### PluginAdapter.supports_streaming_tts [#plugin-adapter-supports-streaming-tts]
-
-Return True when this adapter can accept streaming PCM for *chat_id*.
-
-```python
-PluginAdapter.supports_streaming_tts(chat_id: str, audio_format: AudioFormat) -> bool
-```
-
-### PluginAdapter.begin_streaming_tts [#plugin-adapter-begin-streaming-tts]
-
-Open a streaming-audio session; returns an opaque handle for the write/finish/abort calls, or `None` to decline (whole-file fallback).
-
-```python
-PluginAdapter.begin_streaming_tts(chat_id: str, audio_format: AudioFormat, metadata: Optional[dict[str, Any]] = None) -> Optional[StreamingTTSHandle]
-```
-
-### PluginAdapter.write_streaming_tts [#plugin-adapter-write-streaming-tts]
-
-Write one PCM chunk to the adapter's outbound audio track.
-
-```python
-PluginAdapter.write_streaming_tts(handle: StreamingTTSHandle, chunk: bytes) -> None
-```
-
-### PluginAdapter.finish_streaming_tts [#plugin-adapter-finish-streaming-tts]
-
-Signal normal end of the audio stream.
-
-```python
-PluginAdapter.finish_streaming_tts(handle: StreamingTTSHandle, *, interrupted: bool = False) -> None
-```
-
-### PluginAdapter.abort_streaming_tts [#plugin-adapter-abort-streaming-tts]
-
-Abort the stream due to an error or cancellation. Must be idempotent: late producer chunks after abort are silently dropped, not raised. Restores state to "not streaming".
-
-```python
-PluginAdapter.abort_streaming_tts(handle: StreamingTTSHandle, error: Optional[str] = None) -> None
-```
-
-### PluginAdapter.validate_media_delivery_path [#plugin-adapter-validate-media-delivery-path]
-
-Return a resolved path if it is safe for native attachment upload.
-
-```python
-PluginAdapter.validate_media_delivery_path(path: str, session_key: str = '') -> Optional[str]
-```
-
-### PluginAdapter.filter_media_delivery_paths [#plugin-adapter-filter-media-delivery-paths]
-
-Drop unsafe MEDIA paths and normalize accepted paths; `dropped` collects the rejects.
-
-```python
-PluginAdapter.filter_media_delivery_paths(media_files, session_key: str = '', dropped: Optional[list[dict]] = None) -> list[tuple[str, bool]]
-```
-
-### PluginAdapter.filter_local_delivery_paths [#plugin-adapter-filter-local-delivery-paths]
-
-Drop unsafe bare local file paths and normalize accepted paths.
-
-```python
-PluginAdapter.filter_local_delivery_paths(file_paths, session_key: str = '') -> list[str]
-```
-
-### PluginAdapter.extract_media [#plugin-adapter-extract-media]
-
-Extract `MEDIA:<path>` tags and strip `[[audio_as_voice]]` / `[[as_document]]` -> `([(path, is_voice), ...], cleaned)`. Both directives are message-global; `[[as_document]]` (unmodified sendDocument for large images) is detected by dispatch sites on the ORIGINAL response and only stripped here.
-
-```python
-PluginAdapter.extract_media(content: str) -> tuple[list[tuple[str, bool]], str]
-```
-
-### PluginAdapter.strip_media_directives_for_display [#plugin-adapter-strip-media-directives-for-display]
-
-Strip MEDIA: directives from streamed/display text. Known-extension tags are removed unconditionally (as `MEDIA_TAG_CLEANUP_RE`); extension-less tags only when `validate_media_delivery_path` accepts the path, so undeliverable paths stay visible.
-
-```python
-PluginAdapter.strip_media_directives_for_display(text: str) -> str
-```
-
-### PluginAdapter.extract_local_files [#plugin-adapter-extract-local-files]
-
-Bare local file paths (absolute, `~/` or drive-letter) with deliverable extensions -> `(expanded_paths, cleaned_text)`. Candidates must exist on disk (URLs / hallucinated paths ignored); paths inside fenced or inline code are skipped so code samples are never mutilated. Dispatch by type lives in `gateway/run.py`.
-
-```python
-PluginAdapter.extract_local_files(content: str) -> tuple[list[str], str]
-```
-
-### PluginAdapter.pause_typing_for_chat [#plugin-adapter-pause-typing-for-chat]
-
-Pause typing for a chat (approval waits); GIL-safe from the sync agent thread.
-
-```python
-PluginAdapter.pause_typing_for_chat(chat_id: str) -> None
-```
-
-### PluginAdapter.resume_typing_for_chat [#plugin-adapter-resume-typing-for-chat]
-
-Resume typing indicator for a chat after approval resolves.
-
-```python
-PluginAdapter.resume_typing_for_chat(chat_id: str) -> None
-```
-
-### PluginAdapter.interrupt_session_activity [#plugin-adapter-interrupt-session-activity]
-
-Signal the active session loop to stop and clear typing immediately.
-
-```python
-PluginAdapter.interrupt_session_activity(session_key: str, chat_id: str, metadata=None) -> None
-```
-
-### PluginAdapter.register_post_delivery_callback [#plugin-adapter-register-post-delivery-callback]
-
-Register a deferred callback to fire after the main response. Same-key registrations are chained (both fire in order, per-callback exception isolation) so independent features coexist; `generation` ties it to a gateway run — stale generations never overwrite a fresher slot.
-
-```python
-PluginAdapter.register_post_delivery_callback(session_key: str, callback: Callable, *, generation: int | None = None) -> None
-```
-
-### PluginAdapter.pop_post_delivery_callback [#plugin-adapter-pop-post-delivery-callback]
-
-Pop a deferred callback, optionally requiring generation ownership.
-
-```python
-PluginAdapter.pop_post_delivery_callback(session_key: str, *, generation: int | None = None) -> Callable | None
-```
-
-### PluginAdapter.on_processing_start [#plugin-adapter-on-processing-start]
-
-Hook called when background processing begins.
-
-```python
-PluginAdapter.on_processing_start(event: MessageEvent) -> None
-```
-
-### PluginAdapter.on_processing_complete [#plugin-adapter-on-processing-complete]
-
-Hook called when background processing completes. Default: opt-in reaction ack — with `_OK_EMOJI`/`_FAIL_EMOJI` set and `_add_reaction`/`_remove_reaction` present, swap the in-progress reaction for the outcome one. Remove-then-add is deterministic whether the platform replaces or stacks a sender's reactions. CANCELLED leaves it unreacted.
-
-```python
-PluginAdapter.on_processing_complete(event: MessageEvent, outcome: ProcessingOutcome) -> None
-```
-
-### PluginAdapter.cancel_session_processing [#plugin-adapter-cancel-session-processing]
-
-Cancel in-flight processing for one session. `release_guard=False` keeps the guard so reset-like commands finish atomically; the await is bounded (5s) so a wedged finally can't stall.
-
-```python
-PluginAdapter.cancel_session_processing(session_key: str, *, release_guard: bool = True, discard_pending: bool = True) -> None
-```
-
-### PluginAdapter.handle_message [#plugin-adapter-handle-message]
-
-Process an incoming message; returns quickly by spawning a background task so new messages (and interrupts) can arrive while an agent runs.
-
-```python
-PluginAdapter.handle_message(event: MessageEvent) -> None
-```
-
-### PluginAdapter.send_final_ledgered [#plugin-adapter-send-final-ledgered]
-
-The delivery-ledger bracket every final text goes through, on the CURRENT transport (a reconnect may have replaced this adapter): record the obligation before the send, send with retry, finalize from the result — so a refused final (flood control, a dead transport) leaves a ledger row the boot sweep / runtime redelivery can act on. `event` supplies the source and the ledger identity (`ledger_message_id` or `message_id`). Returns the result with the adapter that sent it: that adapter owns `result.message_id` (an ephemeral delete must go to the same transport).
-
-```python
-PluginAdapter.send_final_ledgered(event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any], *, reply_to: Optional[str], is_ephemeral_response: bool = False) -> tuple[SendResult, BasePlatformAdapter]
-```
-
-### PluginAdapter.ledger_attempted_final [#plugin-adapter-ledger-attempted-final]
-
-A final already sent once whose outcome is unknown: ledger it as a failed row so the timed redelivery sends it WITH the may-be-a-duplicate marker. True only when a row was saved.
-
-```python
-PluginAdapter.ledger_attempted_final(event: MessageEvent, session_key: str, response: str, *, error: str) -> bool
-```
-
-### PluginAdapter.cancel_background_tasks [#plugin-adapter-cancel-background-tasks]
-
-Cancel in-flight background tasks (shutdown/replacement); 5s bound each, stragglers are untracked and left to unwind.
-
-```python
-PluginAdapter.cancel_background_tasks() -> None
-```
-
-### PluginAdapter.has_pending_interrupt [#plugin-adapter-has-pending-interrupt]
-
-Check if there's a pending interrupt for a session.
-
-```python
-PluginAdapter.has_pending_interrupt(session_key: str) -> bool
-```
-
-### PluginAdapter.get_pending_message [#plugin-adapter-get-pending-message]
-
-Get and clear any pending message for a session.
-
-```python
-PluginAdapter.get_pending_message(session_key: str) -> Optional[MessageEvent]
-```
-
-### PluginAdapter.build_source [#plugin-adapter-build-source]
-
-Build a SessionSource (`gateway.profile_routes` stamps the matching `source.profile`).
-
-```python
-PluginAdapter.build_source(chat_id: str, chat_name: Optional[str] = None, chat_type: str = 'dm', user_id: Optional[str] = None, user_name: Optional[str] = None, thread_id: Optional[str] = None, chat_topic: Optional[str] = None, user_id_alt: Optional[str] = None, chat_id_alt: Optional[str] = None, is_bot: bool = False, scope_id: Optional[str] = None, guild_id: Optional[str] = None, parent_chat_id: Optional[str] = None, message_id: Optional[str] = None, role_authorized: bool = False, auto_thread_created: bool = False, auto_thread_initial_name: Optional[str] = None) -> SessionSource
-```
-
-### PluginAdapter.toolsets_for_source [#plugin-adapter-toolsets-for-source]
-
-Per-source toolset override REPLACING `platform_toolsets.<platform>`, or None (default); validated via `_get_platform_tools` (webhook adapter pins per-route).
-
-```python
-PluginAdapter.toolsets_for_source(source: SessionSource) -> Optional[list[str]]
-```
-
-### PluginAdapter.format_message [#plugin-adapter-format-message]
-
-Format a message for this platform (override for e.g. Telegram MarkdownV2); default returns content as-is.
-
-```python
-PluginAdapter.format_message(content: str) -> str
-```
-
-### PluginAdapter.truncate_message [#plugin-adapter-truncate-message]
-
-Split a long message into Markdown-safe chunks with `(1/3)` indicators: fences close/reopen, inline code and links stay whole, pipe tables repeat their header. `len_fn` overrides `len` (`utf16_len` for Telegram). See `base_chunking`.
-
-```python
-PluginAdapter.truncate_message(content: str, max_length: int = 4096, len_fn: Optional[Callable[[str], int]] = None) -> list[str]
-```
-
 ### PluginAdapter.connect [#plugin-adapter-connect]
+
+Connect the transport and mark the platform connected.
 
 ```python
 PluginAdapter.connect(*, is_reconnect: bool = False) -> bool
@@ -1590,11 +372,15 @@ PluginAdapter.connect(*, is_reconnect: bool = False) -> bool
 
 ### PluginAdapter.disconnect [#plugin-adapter-disconnect]
 
+Disconnect the transport and stop accepting its messages.
+
 ```python
 PluginAdapter.disconnect() -> None
 ```
 
 ### PluginAdapter.receive [#plugin-adapter-receive]
+
+Route one inbound message into the gateway.
 
 ```python
 PluginAdapter.receive(message: Inbound) -> None
@@ -1604,11 +390,15 @@ See [`Inbound`](./platform.md#inbound).
 
 ### PluginAdapter.get_chat_info [#plugin-adapter-get-chat-info]
 
+Look up a chat through the transport.
+
 ```python
 PluginAdapter.get_chat_info(chat_id: str) -> dict[str, str]
 ```
 
 ### PluginAdapter.send [#plugin-adapter-send]
+
+Send text through the transport.
 
 ```python
 PluginAdapter.send(chat_id: str, content: str, reply_to: str | None = None, metadata: Mapping[str, object] | None = None) -> SendResult
@@ -1616,11 +406,15 @@ PluginAdapter.send(chat_id: str, content: str, reply_to: str | None = None, meta
 
 ### PluginAdapter.send_image [#plugin-adapter-send-image]
 
+Send an image by URL.
+
 ```python
 PluginAdapter.send_image(chat_id: str, image_url: str, caption: str | None = None, reply_to: str | None = None, metadata: Mapping[str, object] | None = None) -> SendResult
 ```
 
 ### PluginAdapter.send_animation [#plugin-adapter-send-animation]
+
+Send an animation by URL.
 
 ```python
 PluginAdapter.send_animation(chat_id: str, animation_url: str, caption: str | None = None, reply_to: str | None = None, metadata: Mapping[str, object] | None = None) -> SendResult
@@ -1628,11 +422,15 @@ PluginAdapter.send_animation(chat_id: str, animation_url: str, caption: str | No
 
 ### PluginAdapter.send_document [#plugin-adapter-send-document]
 
+Send a local file.
+
 ```python
 PluginAdapter.send_document(chat_id: str, file_path: str, caption: str | None = None, file_name: str | None = None, reply_to: str | None = None, metadata: Mapping[str, object] | None = None, **kwargs: object) -> SendResult
 ```
 
 ### PluginAdapter.send_image_file [#plugin-adapter-send-image-file]
+
+Send a local image.
 
 ```python
 PluginAdapter.send_image_file(chat_id: str, image_path: str, caption: str | None = None, reply_to: str | None = None, metadata: Mapping[str, object] | None = None, **kwargs: object) -> SendResult
@@ -1640,11 +438,15 @@ PluginAdapter.send_image_file(chat_id: str, image_path: str, caption: str | None
 
 ### PluginAdapter.send_video [#plugin-adapter-send-video]
 
+Send a local video.
+
 ```python
 PluginAdapter.send_video(chat_id: str, video_path: str, caption: str | None = None, reply_to: str | None = None, metadata: Mapping[str, object] | None = None, **kwargs: object) -> SendResult
 ```
 
 ### PluginAdapter.send_voice [#plugin-adapter-send-voice]
+
+Send a local audio file as a voice message.
 
 ```python
 PluginAdapter.send_voice(chat_id: str, audio_path: str, caption: str | None = None, reply_to: str | None = None, metadata: Mapping[str, object] | None = None, **kwargs: object) -> SendResult
@@ -1667,6 +469,8 @@ Receipt(
 
 ## ReportFailure [#report-failure]
 
+Tells the gateway that the listener stopped.
+
 `from hermes_sdk.platform import ReportFailure`
 
 ```python
@@ -1675,11 +479,15 @@ class ReportFailure(Protocol): ...
 
 ### ReportFailure.__call__ [#report-failure-call]
 
+Report why the listener stopped. `retryable` lets the gateway reconnect.
+
 ```python
 ReportFailure.__call__(reason: str, *, retryable: bool) -> None
 ```
 
 ## RouteHandler [#route-handler]
+
+Handles an authorized API route request, synchronously or not.
 
 `from hermes_sdk.platform import RouteHandler`
 
@@ -1708,6 +516,8 @@ RouteRequest(
 
 ## RouteResponse [#route-response]
 
+A plugin route's reply.
+
 `from hermes_sdk.platform import RouteResponse`
 
 ```python
@@ -1728,6 +538,8 @@ See [`PlatformAdapter`](./platform.md#platform-adapter).
 
 ### VoiceTransport.connect [#voice-transport-connect]
 
+Open the connection and start listening. Return whether it succeeded.
+
 ```python
 VoiceTransport.connect(dispatch: Dispatch, *, report_failure: ReportFailure, is_reconnect: bool) -> bool
 ```
@@ -1736,11 +548,15 @@ See [`Dispatch`](./platform.md#dispatch), [`ReportFailure`](./platform.md#report
 
 ### VoiceTransport.disconnect [#voice-transport-disconnect]
 
+Stop listening and close the connection.
+
 ```python
 VoiceTransport.disconnect() -> None
 ```
 
 ### VoiceTransport.send [#voice-transport-send]
+
+Deliver one message and return its receipt.
 
 ```python
 VoiceTransport.send(message: Outbound) -> Receipt
@@ -1750,6 +566,8 @@ See [`Outbound`](./platform.md#outbound), [`Receipt`](./platform.md#receipt).
 
 ### VoiceTransport.get_chat_info [#voice-transport-get-chat-info]
 
+Look up a chat's name and kind.
+
 ```python
 VoiceTransport.get_chat_info(chat_id: str) -> ChatInfo
 ```
@@ -1758,17 +576,23 @@ See [`ChatInfo`](./platform.md#chat-info).
 
 ### VoiceTransport.begin_voice [#voice-transport-begin-voice]
 
+Open a voice stream and return its ID, or `None` to receive an audio file instead.
+
 ```python
 VoiceTransport.begin_voice(chat_id: str, sample_rate: int, channels: int) -> str | None
 ```
 
 ### VoiceTransport.write_voice [#voice-transport-write-voice]
 
+Play one chunk of PCM audio.
+
 ```python
 VoiceTransport.write_voice(stream_id: str, chunk: bytes) -> None
 ```
 
 ### VoiceTransport.end_voice [#voice-transport-end-voice]
+
+Close the stream. `error` is set when synthesis failed.
 
 ```python
 VoiceTransport.end_voice(stream_id: str, *, interrupted: bool, error: str | None) -> None

@@ -141,8 +141,11 @@ class Platform:
 rebuild_dataclass(Platform, _types_namespace={"PlatformAdapter": object})
 
 ButtonHandler = Callable[[Services, "ButtonPress"], str | None | Awaitable[str | None]]
+"""Handles an authorized button tap. Returned text answers the tap."""
 RouteHandler = Callable[[Services, "RouteRequest"], "RouteResponse | Awaitable[RouteResponse]"]
+"""Handles an authorized API route request, synchronously or not."""
 HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
+"""HTTP methods a plugin route can serve."""
 
 _PREFIX = re.compile(r"[a-z][a-z0-9-]{3,15}")
 _PATH = re.compile(r"(?:/[A-Za-z0-9._~-]+|/\{[a-z_][a-z0-9_]*\})+")

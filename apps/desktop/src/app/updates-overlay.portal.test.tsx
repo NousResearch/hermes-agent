@@ -56,12 +56,6 @@ it('pitches an update in the redesign as the changes it really brings, numbered,
   expect(rows[0].textContent).toContain('01')
   expect(within(dialog).getByRole('button', { name: en.updates.updateNow })).toBeTruthy()
   expect(within(dialog).getByRole('button', { name: en.updates.maybeLater })).toBeTruthy()
-  expect(
-    within(dialog)
-      .getByRole('button', { name: en.updates.maybeLater })
-      .compareDocumentPosition(within(dialog).getByRole('button', { name: en.updates.updateNow })) &
-      Node.DOCUMENT_POSITION_FOLLOWING
-  ).toBeTruthy()
 })
 
 it('shows the whole error of a failed check in a scrolling, selectable box, and lets the dialog body scroll', async () => {

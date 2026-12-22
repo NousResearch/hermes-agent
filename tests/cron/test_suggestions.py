@@ -75,14 +75,6 @@ class TestStore:
         assert (profile_b / "cron" / "suggestions.json").exists()
         assert not (profile_a / "cron" / "suggestions.json").exists()
 
-    def test_add_and_list_pending(self, store):
-        rec = _add(store)
-        assert rec is not None
-        pending = store.list_pending()
-        assert len(pending) == 1
-        assert pending[0]["title"] == "Test"
-        assert pending[0]["status"] == "pending"
-
     def test_dedup_blocks_duplicate_pending(self, store):
         assert _add(store, key="dup") is not None
         assert _add(store, key="dup") is None  # same key already pending

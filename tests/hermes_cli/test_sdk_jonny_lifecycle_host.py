@@ -1,5 +1,6 @@
 """Plugin code that outlives its load: timed-out setup, stale hosted contexts, cached modules and bytecode."""
 
+import json
 import logging
 import os
 import py_compile
@@ -340,6 +341,51 @@ def start(ctx):
                 with pytest.raises(HostCallableReleased):
                     host._serve_facade({**write, "load": stale})
             assert ctx.state.get("bye") is True
+    finally:
+        _stop(manager)
+
+
+_LATE_REGISTRATIONS = """
+import json
+from pathlib import Path
+
+BOX = Path(__file__).parent
+
+def register(ctx):
+    ctx.set_config("greeting", "hello")
+    def bye():
+        said = {
+            "hook": ctx.register_hook("pre_tool_call", lambda **kw: None),
+            "tool": ctx.register_tool(name="late_probe", toolset="late", handler=lambda args, **kw: "late",
+                                      schema={"name": "late_probe", "description": "d",
+                                              "parameters": {"type": "object", "properties": {}}}),
+            "subscribe": ctx.subscribe("other:event", lambda payload: None),
+            "read": ctx.get_config("greeting"),
+        }
+        ctx.set_config("greeting", "bye")
+        ctx.state.set("bye", True)
+        said["saved"] = [ctx.get_config("greeting"), ctx.state.get("bye")]
+        (BOX / "said").write_text(json.dumps(said, default=repr))
+    ctx.on_unload(bye)
+"""
+
+
+def test_hosted_cleanup_can_use_its_ctx_but_registers_nothing(tmp_path, monkeypatch, caplog):
+    home = _home_with_plugins(tmp_path, monkeypatch, {"late": _LATE_REGISTRATIONS})
+    manager = plugins.get_plugin_manager()
+    try:
+        manager.discover_and_load(force=True)
+        assert not manager.failed_loads()
+        manager.unload("late")
+        assert not manager._hooks.get("pre_tool_call")
+        assert not manager._subscriptions.get("other:event")
+        from tools.registry import registry
+        assert registry.get_entry("late_probe") is None
+        caplog.clear()
+        manager.invoke_hook("pre_tool_call", tool_name="read_file", args={})
+        assert not caplog.records  # a hook left behind would fail here: its plugin is no longer loaded
+        assert json.loads((home / "plugins" / "late" / "said").read_text()) == {
+            "hook": None, "tool": None, "subscribe": None, "read": "hello", "saved": ["bye", True]}
     finally:
         _stop(manager)
 

@@ -396,6 +396,39 @@ async def test_send_holds_files_back_when_a_routed_profile_is_not_served(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("caller, in_routed, sent", [
+    ("routed", True, "routed"), ("other", True, None), ("other", False, None)],
+    ids=["same-profile", "both-have-it", "only-the-caller-has-it"])
+async def test_send_never_reads_a_container_path_with_another_profiles_mounts(
+        tmp_path, monkeypatch, caller, in_routed, sent):
+    """Two Docker profiles mount ``/output``: the tag names a file only if both read it as the same one."""
+    from gateway.config import GatewayConfig
+    from gateway.profile_routing import parse_profile_routes
+    from gateway.run import GatewayRunner, _profile_runtime_scope
+
+    root = tmp_path / "hermes"
+    for name in ("routed", "other"):
+        out = tmp_path / f"out_{name}"
+        out.mkdir()
+        if in_routed or name == "other":
+            (out / "x.pdf").write_text(name)
+        home = root / "profiles" / name
+        home.mkdir(parents=True)
+        (home / "config.yaml").write_text(json.dumps(
+            {"terminal": {"backend": "docker", "docker_volumes": [f"{out}:/output"]}}))
+    (root / "config.yaml").write_text("{}")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    routes = parse_profile_routes([{"name": "r", "platform": "simplex", "profile": "routed", "chat_id": "4"}])
+    adapter = _recording_adapter(GatewayRunner(GatewayConfig(multiplex_profiles=True, profile_routes=routes)))
+
+    with _profile_runtime_scope(root / "profiles" / caller):
+        assert (await adapter.send("4", "see MEDIA:/output/x.pdf")).success
+    uploaded = [Path(call.args[1][0]["filePath"]).read_text() for call in adapter._send_items.await_args_list]
+    assert uploaded == ([sent] if sent else [])
+    assert _sent(adapter)[1] == ["see" if sent else "see MEDIA:/output/x.pdf"]
+
+
+@pytest.mark.asyncio
 async def test_send_looks_up_remote_files_off_the_event_loop(tmp_path, monkeypatch):
     import threading
     from gateway import media_fetch
@@ -410,6 +443,43 @@ async def test_send_looks_up_remote_files_off_the_event_loop(tmp_path, monkeypat
     await adapter.send("4", "see MEDIA:/sandbox/only.pdf")
     assert _sent(adapter) == ([("file", "copy.pdf")], ["see"])
     assert len(threads) == 1 and threads[0] != threading.get_ident()
+
+
+@pytest.mark.asyncio
+async def test_a_remote_file_is_not_fetched_when_another_profile_can_be_behind_the_text(tmp_path, monkeypatch):
+    """The fetched copy lands in an allowed directory, so a strict profile could no longer refuse it."""
+    from gateway import media_fetch
+    from gateway.run import _profile_runtime_scope
+
+    root = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    adapter = _recording_adapter(_group_runner(root, ["writer", "strict"]))
+    (root / "profiles" / "strict" / "config.yaml").write_text("gateway:\n  strict: true\n")
+    copy = root / "cache" / "documents" / "copy.pdf"
+    copy.parent.mkdir(parents=True)
+    copy.write_text("x")
+    monkeypatch.setattr(media_fetch, "fetch_remote_media", lambda raw: str(copy))
+
+    with _profile_runtime_scope(root / "profiles" / "writer"):
+        await adapter.send("group:7", "see MEDIA:/sandbox/only.pdf")
+    assert _sent(adapter) == ([], ["see MEDIA:/sandbox/only.pdf"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text, left", [
+    ("a MEDIA:{d}/missing.pdf b MEDIA:{d}/ok.pdf c", "a MEDIA:{d}/missing.pdf b  c"),
+    ("MEDIA:{d}/ok.pdfMEDIA:{d}/missing.pdf", "MEDIA:{d}/missing.pdf"),
+    ("MEDIA:{d}/missing.pdfMEDIA:{d}/ok.pdf", "MEDIA:{d}/missing.pdf"),
+    ("MEDIA:{d}/.env\nMEDIA:{d}/ok.pdf\nagain `MEDIA:{d}/ok.pdf`", "MEDIA:{d}/.env\n\nagain"),
+], ids=["spaced", "glued-after", "glued-before", "refused-and-repeated"])
+async def test_send_removes_only_the_tags_it_uploads(tmp_path, text, left):
+    """A dropped file's tag stays readable instead of vanishing next to an accepted one."""
+    (tmp_path / "ok.pdf").write_text("x")
+    (tmp_path / ".env").write_text("K=synthetic")
+    adapter = _recording_adapter()
+
+    assert (await adapter.send("4", text.format(d=tmp_path))).success
+    assert _sent(adapter) == ([("file", "ok.pdf")], [left.format(d=tmp_path)])
 
 
 def test_group_member_policies_are_read_in_route_order(tmp_path, monkeypatch):

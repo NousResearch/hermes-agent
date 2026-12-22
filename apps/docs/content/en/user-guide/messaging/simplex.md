@@ -151,7 +151,8 @@ the adapter strips the tag from the body and sends the file as either a
 voice note (audio extensions) or a document. Tags go through the same
 `MEDIA:` delivery check as every other platform: a credential store
 (`.env`, `auth.json`, token directories) or a path refused by strict mode is
-never uploaded, and a tag inside a code block stays text.
+never uploaded, and a tag inside a code block stays text. A tag whose file is
+not sent stays in the message.
 
 ## Using SimpleX with cron jobs
 

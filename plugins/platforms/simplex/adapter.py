@@ -14,14 +14,18 @@ the daemon reports received-attachment paths relative to it, so they are joined 
 import asyncio
 import base64
 import contextlib
+import functools
+import itertools
 import json
 import logging
 import ntpath
 import os
 import posixpath
 import random
+import re
 import time
 from collections import OrderedDict
+from collections.abc import Container
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -55,6 +59,16 @@ _MEDIA_KIND_PRECEDENCE = (("audio/", MessageType.VOICE), ("image/", MessageType.
 _FILE_WAIT_SECONDS = 45.0  # stalled XFTP transfer: deliver the caption without the file after this
 _INCOMPLETE_FILE_STATUSES = frozenset({"rcvInvitation", "rcvAccepted", "rcvProgress"})
 _TERMINAL_FAILED_FILE_STATUSES = frozenset({"rcvCancelled", "rcvAborted"})
+_MEDIA_OPENER_RE = re.compile("MEDIA:", re.IGNORECASE)
+# A noncharacter after an opener: the shared extractor finds no path there, while the opener still ends a
+# path glued in front of it.
+_TAG_OFF = "\ufdd0"
+
+
+def _with_tags(content: str, keep: Container[int]) -> str:
+    """*content* with every ``MEDIA:`` opener switched off except those whose number is in *keep*."""
+    numbers = itertools.count()
+    return _MEDIA_OPENER_RE.sub(lambda m: m[0] if next(numbers) in keep else m[0] + _TAG_OFF, content)
 
 
 def _parse_comma_list(value: str) -> list[str]:
@@ -705,25 +719,41 @@ class SimplexAdapter(BasePlatformAdapter):
     def _deliverable_media(self, chat_id: str, content: str) -> tuple[list[str], str]:
         """``(paths, text without their tags)`` by the shared extractor + delivery filter, never a local
         regex: callers hand send() text whose refused tags (credential paths, code-fenced examples) were
-        deliberately left in. If nothing may be uploaded the text is returned unchanged. Raises when a
-        profile cannot be resolved or its policy cannot be read.
+        deliberately left in. A tag that is not uploaded stays in the text. Raises when a profile cannot be
+        resolved or its policy cannot be read.
 
-        send() is not told whose text it is, so a file must pass for every profile that can be behind it:
-        the chat's routed one, in a group also each member's (``user_id`` routes), and the calling scope
-        (a cron job's own profile, delivering to a chat routed elsewhere)."""
+        send() is not told whose text it is, so a tag must name the same allowed file for every profile that
+        can be behind it: the chat's routed one, in a group also each member's (``user_id`` routes), and the
+        calling scope (a cron job's own profile, delivering to a chat routed elsewhere). Each reads the tag as
+        written: a container path means another file under another profile's mounts."""
         users: list[Optional[str]] = [chat_id]  # a direct chat's ID is its sender's
         if chat_id.startswith("group:"):
             routes = getattr(getattr(self.gateway_runner, "config", None), "profile_routes", None) or ()
             users = [None, *dict.fromkeys(route.user_id for route in routes if route.user_id)]  # in config order
-        text = content
-        media_files: list[tuple[str, bool]] = []
-        for i, user_id in enumerate(users):
-            with self._policy_scope(self.build_source(chat_id=chat_id, user_id=user_id)):
-                if i == 0:
-                    media_files, text = self.extract_media(content)
-                media_files = self.filter_media_delivery_paths(media_files)
-        paths = [path for path, _is_voice in self.filter_media_delivery_paths(media_files)]
-        return (paths, text) if paths else ([], content)
+        sources = [self.build_source(chat_id=chat_id, user_id=user_id) for user_id in users]
+        files: dict[int, list[str]] = {}  # tag number -> what every profile so far reads it as
+        homes = set()
+        for i, source in enumerate([*sources, None]):
+            with self._policy_scope(source):
+                homes.add(hermes_home_key())
+                validate = functools.cache(self.validate_media_delivery_path)
+                for tag in list(files) if i else range(len(_MEDIA_OPENER_RE.findall(content))):
+                    media, _ = self.extract_media(_with_tags(content, {tag}))
+                    found = [path for raw, _voice in media if (path := validate(raw))]
+                    if files.setdefault(tag, found) != found:
+                        logger.warning("SimpleX: a MEDIA: tag is not the same allowed file for every profile "
+                                       "behind this chat, leaving it in the text")
+                        del files[tag]
+        if len(homes) == 1:  # a file only a remote sandbox has: whose sandbox is clear with one profile only
+            with self._policy_scope(sources[0]):
+                for tag in [tag for tag, found in files.items() if not found]:
+                    media, _ = self.extract_media(_with_tags(content, {tag}))
+                    files[tag] = [path for path, _voice in self.filter_media_delivery_paths(media)]
+        files = {tag: found for tag, found in files.items() if found}
+        if not files:
+            return [], content
+        _, text = self.extract_media(_with_tags(content, files))
+        return list(dict.fromkeys(itertools.chain.from_iterable(files.values()))), text.replace(_TAG_OFF, "")
 
     async def send(
         self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None,

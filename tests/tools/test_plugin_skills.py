@@ -491,3 +491,49 @@ class TestBundleContextBanner:
         assert "bar" in sibling_line
         assert "baz" in sibling_line
         assert "foo" not in sibling_line
+
+
+# ── Offer-time gates on real, discovered plugins ──────────────────────────
+
+@pytest.mark.parametrize("extra_args", ["", ", 'Demo.', parse_frontmatter(md.read_text())[0]"],
+                         ids=["name-and-path", "with-frontmatter"])
+def test_gated_plugin_skills_are_hidden_from_offers_but_still_load(tmp_path, monkeypatch, extra_args):
+    """``skills_list`` and the prompt index offer the same plugin skills however they were registered:
+    ``platforms``/``environments``/``requires_apps`` hide them. An explicit ``skill_view`` of a skill
+    hidden only for relevance still loads."""
+    from agent.prompt_builder import build_skills_system_prompt
+    from hermes_cli import plugins as plugins_mod
+    from tools.skills_tool import skill_view, skills_list
+
+    home = tmp_path / ".hermes"
+    plugin = home / "plugins" / "demo"
+    gates = {"plain": "", "board": "environments: [kanban]\n", "app": "requires_apps: [no-such-app]\n",
+             "os": "platforms: [plan9]\n"}
+    for name, gate in gates.items():
+        md = plugin / "skills" / name / "SKILL.md"
+        md.parent.mkdir(parents=True)
+        md.write_text(f"---\nname: {name}\ndescription: Demo.\n{gate}---\nBody of {name}.\n")
+    (plugin / "plugin.yaml").write_text("name: demo\nversion: 1.0.0\n")
+    (plugin / "__init__.py").write_text(
+        "from pathlib import Path\nfrom agent.skill_utils import parse_frontmatter\ndef register(ctx):\n"
+        "    for md in (Path(__file__).parent / 'skills').glob('*/SKILL.md'):\n"
+        f"        ctx.register_skill(md.parent.name, md{extra_args})\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+
+    def offered():
+        listed = {s["name"] for s in json.loads(skills_list())["skills"] if s["name"].startswith("demo:")}
+        rows = [line.strip().removeprefix("- ") for line in build_skills_system_prompt().splitlines()]
+        return listed, {f"demo:{n}" for n in gates if any(r == f"demo:{n}" or r.startswith(f"demo:{n}: ") for r in rows)}
+
+    plugins_mod._reset_plugin_managers_for_tests()
+    try:
+        for toolsets, expected in (("[]", {"demo:plain"}), ("[kanban]", {"demo:plain", "demo:board"}),
+                                   ("[]", {"demo:plain"})):
+            (home / "config.yaml").write_text(f"plugins:\n  enabled: [demo]\ntoolsets: {toolsets}\n")
+            assert offered() == (expected, expected)
+        for name in ("board", "app"):
+            assert f"Body of {name}." in json.loads(skill_view(f"demo:{name}"))["content"]
+    finally:
+        plugins_mod._reset_plugin_managers_for_tests()

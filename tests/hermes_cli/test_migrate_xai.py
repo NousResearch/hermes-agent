@@ -101,25 +101,76 @@ class TestNoOpPaths:
 # ---------------------------------------------------------------------------
 
 class TestApplyReplacement:
-    @pytest.mark.parametrize("raw, expected", [
-        ("model:\n  provider: openrouter\n  default: x-ai/grok-4-fast-non-reasoning\n",
-         "x-ai/grok-4.3"),
-        ("model: xai/grok-3\n", "xai/grok-4.3"),
+    @pytest.mark.parametrize("raw, env, model_after, raw_after, note", [
+        # nested default dict: provider and the OpenRouter prefix kept, no reasoning key written
+        ("model:\n  provider: openrouter\n  default: x-ai/grok-4-fast-non-reasoning\n", {},
+         {"provider": "openrouter", "default": "x-ai/grok-4.3"},
+         "model:\n  provider: openrouter\n  default: x-ai/grok-4.3\n", None),
+        ("model: xai/grok-3\n", {}, "xai/grok-4.3", "model: xai/grok-4.3\n", None),  # root string
+        ("provider: xai\nmodel: grok-3\n", {}, {"default": "grok-4.3", "provider": "xai"},
+         "provider: xai\nmodel: grok-4.3\n", None),  # legacy root provider + model
+        ("model:\n  provider: xai\n  model: grok-code-fast-1\n", {},  # alias rewritten in place
+         {"provider": "xai", "default": "grok-4.3"}, "model:\n  provider: xai\n  model: grok-4.3\n", None),
+        ("model:\n  provider: xai\n  default: ${XAI_MAIN}\n", {"XAI_MAIN": "grok-3"},  # env ref kept
+         {"provider": "xai", "default": "grok-3"}, "model:\n  provider: xai\n  default: ${XAI_MAIN}\n",
+         "model.default reads ${XAI_MAIN} (= grok-3): set XAI_MAIN=grok-4.3"),
+        ("model:\n  default: grok-3\nagent:\n", {}, {"default": "grok-4.3"},
+         "model:\n  default: grok-3\nagent:\n".replace("grok-3", "grok-4.3"), None),  # empty agent:
     ])
-    def test_main_model_migrates_to_what_runtime_resolves(self, tmp_path: Path, raw, expected):
-        """The rewritten main model is what the resolver reads (provider prefix kept), and a
-        non-reasoning variant's effort lands where main-model reasoning is read."""
-        from hermes_constants import resolve_reasoning_config
+    def test_main_model_shapes_migrate_where_they_live(self, monkeypatch, raw, env, model_after, raw_after, note):
+        """The main model, read through load_config like doctor/startup/migrate, is rewritten at its
+        raw location (never over a ``${VAR}``), and runtime then resolves a non-retired model."""
+        from hermes_cli.config import get_hermes_home, load_config
+        from hermes_cli.runtime_provider import _get_model_config
 
-        path = tmp_path / "config.yaml"
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        path = get_hermes_home() / "config.yaml"
         path.write_text(raw, encoding="utf-8")
-        apply_migration(path, find_retired_xai_refs(_parse(path)), backup=False)
-        cfg = _parse(path)
-        main = cfg["model"]["default"] if isinstance(cfg["model"], dict) else cfg["model"]
-        assert main == expected
-        assert find_retired_xai_refs(cfg) == []
-        if "non-reasoning" in raw:
-            assert resolve_reasoning_config(cfg) == {"enabled": False}
+        issues = find_retired_xai_refs(load_config())
+        assert [i.config_path for i in issues] == ["model" if isinstance(model_after, str) else "model.default"]
+        result = apply_migration(path, issues, backup=False)
+        assert path.read_text(encoding="utf-8") == raw_after
+        assert load_config()["model"] == model_after
+        assert list(getattr(result, "notes", ())) == ([note] if note else [])
+        if not note:
+            assert find_retired_xai_refs(load_config()) == []
+            assert _get_model_config()["default"].endswith("grok-4.3")
+
+    # Every non-main slot keeps origin/main's scan + write byte-for-byte (A/B-verified against
+    # main's module), except a ``${VAR}`` value, which is now reported instead of overwritten.
+    @pytest.mark.parametrize("raw, paths, raw_after", [
+        ("auxiliary:\n  vision:\n    provider: xai\n    model: grok-4-fast-non-reasoning\n",
+         ["auxiliary.vision.model"],
+         "auxiliary:\n  vision:\n    provider: xai\n    model: grok-4.3\n    reasoning_effort: none\n"),
+        ("auxiliary:\n  vision:\n    provider: openrouter\n    model: x-ai/grok-3\n",
+         ["auxiliary.vision.model"], "auxiliary:\n  vision:\n    provider: openrouter\n    model: grok-4.3\n"),
+        ("auxiliary:\n  compression:\n    provider: main\n    model: grok-3\n",
+         ["auxiliary.compression.model"], "auxiliary:\n  compression:\n    provider: main\n    model: grok-4.3\n"),
+        ("providers:\n  xai:\n    base_url: https://relay.example/v1\n"
+         "auxiliary:\n  vision:\n    provider: xai\n    model: grok-3\n", ["auxiliary.vision.model"],
+         "providers:\n  xai:\n    base_url: https://relay.example/v1\n"
+         "auxiliary:\n  vision:\n    provider: xai\n    model: grok-4.3\n"),
+        ("delegation:\n  provider: xai\n  model: grok-code-fast-1\n", ["delegation.model"],
+         "delegation:\n  provider: xai\n  model: grok-4.3\n"),
+        ("tts:\n  xai:\n    model: grok-3\n", ["tts.xai.model"], "tts:\n  xai:\n    model: grok-4.3\n"),
+        ("plugins:\n  image_gen:\n    xai:\n      model: grok-imagine-image-pro\n",
+         ["plugins.image_gen.xai.model"],
+         "plugins:\n  image_gen:\n    xai:\n      model: grok-imagine-image-quality\n"),
+        ("auxiliary:\n  vision:\n    model: gpt-4o-mini\n", [], "auxiliary:\n  vision:\n    model: gpt-4o-mini\n"),
+        ("auxiliary:\n  vision:\n    model: ${AUX_MODEL}\n", ["auxiliary.vision.model"],
+         "auxiliary:\n  vision:\n    model: ${AUX_MODEL}\n"),  # main overwrote the reference
+    ])
+    def test_non_main_slots_match_main(self, monkeypatch, raw, paths, raw_after):
+        from hermes_cli.config import get_hermes_home, load_config
+
+        monkeypatch.setenv("AUX_MODEL", "grok-3")
+        path = get_hermes_home() / "config.yaml"
+        path.write_text(raw, encoding="utf-8")
+        issues = find_retired_xai_refs(load_config())
+        assert [i.config_path for i in issues] == paths
+        apply_migration(path, issues, backup=False)
+        assert path.read_text(encoding="utf-8") == raw_after
 
     def test_does_not_touch_unrelated_slots(self, trap_config: Path):
         issues = find_retired_xai_refs(_parse(trap_config))

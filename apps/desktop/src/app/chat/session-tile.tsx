@@ -457,7 +457,8 @@ function TileChat({
     patchSessionTile(storedSessionId, { error: undefined })
     const bound = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.runtimeId
 
-    if (bound) {
+    // A dropped chat keeps its binding so the retry merges the full history again.
+    if (bound && !$releasedTranscripts.get().has(bound)) {
       unbindTileRuntime(bound)
     }
 

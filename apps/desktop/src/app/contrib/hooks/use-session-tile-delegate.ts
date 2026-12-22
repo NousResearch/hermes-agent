@@ -31,7 +31,7 @@ import {
   readOnlyRuntimeIdFor,
   resumeWithStoredTranscriptFallback
 } from '@/store/read-only-transcript'
-import { $releasedTranscripts } from '@/store/released-transcripts'
+import { $releasedTranscripts, clearTranscriptReleased } from '@/store/released-transcripts'
 import { knownSessionOwner, ownerLookupSessionRows } from '@/store/session'
 import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
 import {
@@ -338,6 +338,7 @@ async function refreshedTileTranscript(
 async function refreshWarmTile(p: {
   cached: ClientSessionState
   existing: string
+  prefetchError: () => unknown
   prefetchPromise: Promise<Awaited<ReturnType<typeof getLatestSessionMessages>> | null>
   restScope: ReturnType<typeof tileRestScope>
   sessionStateByRuntimeIdRef: SessionStateCache['sessionStateByRuntimeIdRef']
@@ -347,8 +348,9 @@ async function refreshWarmTile(p: {
   const { cached, existing, storedSessionId } = p
   const prefetch = await p.prefetchPromise
 
+  // Rethrow the read's own error so 404 and wrong-backend handling still apply.
   if (!prefetch && $releasedTranscripts.get().has(existing)) {
-    throw new Error('session history unavailable')
+    throw p.prefetchError() ?? new Error('session history unavailable')
   }
 
   // A long turn can push every rendered row off the newest page; read
@@ -374,6 +376,9 @@ async function refreshWarmTile(p: {
     },
     storedSessionId
   )
+
+  // Every caller that refreshed it (tab reload, menu actions, SDK) restored the history.
+  clearTranscriptReleased(existing)
 
   return existing
 }
@@ -656,14 +661,21 @@ export function useSessionTileDelegate({
 
         const restScope = tileRestScope(owner)
 
+        let prefetchError: unknown
+
         const prefetchPromise = authoritativeSnapshot
           ? Promise.resolve(null)
-          : getLatestSessionMessages(storedSessionId, restScope).catch(() => null)
+          : getLatestSessionMessages(storedSessionId, restScope).catch((error: unknown) => {
+              prefetchError = error
+
+              return null
+            })
 
         if (!authoritativeSnapshot && existing && isWarmTileState(cached, storedSessionId)) {
           return refreshWarmTile({
             cached,
             existing,
+            prefetchError: () => prefetchError,
             prefetchPromise,
             restScope,
             sessionStateByRuntimeIdRef,

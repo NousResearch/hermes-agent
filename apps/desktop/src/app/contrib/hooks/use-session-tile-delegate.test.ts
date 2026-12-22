@@ -17,7 +17,7 @@ import {
 import { $notifications } from '@/store/notifications'
 import { __resetNativeNotifyBaselineForTests } from '@/store/notify-baseline'
 import { $cronRunReadOnlyVerdicts, recordCronRunVerdict } from '@/store/read-only-transcript'
-import { clearTranscriptReleased, markTranscriptReleased } from '@/store/released-transcripts'
+import { $releasedTranscripts, clearTranscriptReleased, markTranscriptReleased } from '@/store/released-transcripts'
 import { $activeSessionId, setSessionOwnerHint, setSessions } from '@/store/session'
 import { $sessionTiles, sessionTileDelegate } from '@/store/session-states'
 import type { SessionInfo } from '@/types/hermes'
@@ -544,8 +544,17 @@ describe('useSessionTileDelegate resumeTile', () => {
 
     await expect(
       sessionTileDelegate()!.resumeTile('stored-dropped', { refreshTranscript: true, requireTranscript: true })
-    ).rejects.toThrow()
+    ).rejects.toThrow('timeout after 30000ms')
     expect(updateSessionState).not.toHaveBeenCalled()
+    expect($releasedTranscripts.get().has('runtime-dropped')).toBe(true)
+
+    // A later successful refresh, from any caller, restores the history and clears the mark.
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      messages: [{ id: 'early', content: 'early', role: 'user' }],
+      session_id: 'stored-dropped'
+    } as never)
+    await sessionTileDelegate()!.resumeTile('stored-dropped', { refreshTranscript: true })
+    expect($releasedTranscripts.get().has('runtime-dropped')).toBe(false)
     clearTranscriptReleased('runtime-dropped')
     $sessionTiles.set([])
   })

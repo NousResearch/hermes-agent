@@ -91,7 +91,7 @@ def vt(monkeypatch):
 
 
 class _Runner:
-    """Fake runner whose probe reports the holder the way the real probe does (one read)."""
+    """Fake runner whose typed lock read reports the holder the way the real read does (one read)."""
 
     _compression_hold_spent: dict  # populated lazily by the gateway
 
@@ -107,7 +107,7 @@ class _Runner:
     def started(self, n):
         return self._started.setdefault(n, asyncio.Event())
 
-    async def _session_has_compression_in_flight(self, _key):
+    async def _read_compression_lock(self, _key):
         self.reads += 1
         n = self.reads
         self.started(n).set()
@@ -116,10 +116,11 @@ class _Runner:
             await hook()
         holder = self._lock["holder"]
         if holder is None:
-            return False
-        if self.report_holder:
-            hold_mod.observe_lock_holder(holder)
-        return True
+            return hold_mod.CompressionLockRead(False)
+        return hold_mod.CompressionLockRead(True, holder if self.report_holder else None)
+
+    async def _session_has_compression_in_flight(self, key):
+        return (await self._read_compression_lock(key)).active
 
     def _is_session_run_current(self, _key, generation):
         return generation == self.generation
@@ -884,6 +885,34 @@ def test_real_lock_unattested_holder_keeps_full_budget(vt, tmp_path):
         assert "k" not in getattr(runner, "_compression_hold_spent", {})
     finally:
         store.coordination.release_compression_lock(session_id=sid, holder=holder)
+
+
+def test_real_lock_read_names_its_holder_and_a_replaced_probe_keeps_the_full_budget(vt, tmp_path):
+    """The typed read returns the exact holder; a replaced boolean probe names none, so its holds
+    share nothing even while an attested attempt really holds the lock."""
+    sid = "sess-typed-read"
+    store, runner, new_holder = _real_lock(tmp_path, sid)
+    holder = new_holder()
+    assert store.coordination.try_acquire_compression_lock(session_id=sid, holder=holder, ttl_seconds=60)
+    try:
+        assert vt.run(runner._read_compression_lock("k")) == hold_mod.CompressionLockRead(True, holder)
+        assert vt.run(runner._session_has_compression_in_flight("k")) is True
+        calls = []
+
+        async def replaced(key):
+            calls.append(key)
+            return True
+
+        runner._session_has_compression_in_flight = replaced
+        assert vt.run(runner._read_compression_lock("k")) == hold_mod.CompressionLockRead(True)
+        waits = [_hold(vt, runner)[1] for _ in range(2)]
+        assert waits == [pytest.approx(BUDGET)] * 2
+        assert "k" not in getattr(runner, "_compression_hold_spent", {})
+        assert len(calls) > 2
+    finally:
+        store.coordination.release_compression_lock(session_id=sid, holder=holder)
+    del runner._session_has_compression_in_flight
+    assert vt.run(runner._read_compression_lock("k")) == hold_mod.CompressionLockRead(False)
 
 
 def _real_agent(tmp_path, sid, *, in_place):

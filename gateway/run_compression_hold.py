@@ -33,7 +33,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from contextvars import ContextVar
 from typing import Any, NamedTuple
 
 from agent.compression_lock_attestation import is_in_place_fenced
@@ -47,16 +46,17 @@ _POLL_SECONDS = 0.25
 _DECISION_TIMEOUT_SECONDS = 1.0
 _SPENT_LEDGER_MAX = 512
 _SPENT = object()
-# Set by the hold around each lock probe; the runner's probe stores the holder string it read, so
-# the hold learns the attempt's identity from the same read that reported the lock held.
-_OBSERVED_HOLDER: ContextVar[list | None] = ContextVar("observed_compression_lock_holder", default=None)
 
 
-def observe_lock_holder(holder: str) -> None:
-    """Record the holder the current lock probe read (no-op outside a hold)."""
-    sink = _OBSERVED_HOLDER.get()
-    if sink is not None:
-        sink[0] = holder
+class CompressionLockRead(NamedTuple):
+    """One compression-lock read: whether it is held and, when known, by which attempt.
+
+    ``holder`` is None when the read could not name the attempt (a failed read assumed active, or
+    a runner whose decision probe only answers held/clear); such a hold waits the full per-turn
+    budget."""
+
+    active: bool
+    holder: str | None = None
 
 
 class _Observed(NamedTuple):
@@ -116,15 +116,56 @@ def note_turn_hold_observed(runner: Any, session_key: str, holder: Any, start: A
     bounded_put(_spent_ledger(runner), session_key, span, _SPENT_LEDGER_MAX)
 
 
-async def _probe_lock(runner: Any, session_key: str) -> tuple[bool, str | None]:
-    """One lock read: (held, holder). Holder is None when unknown (error, stub probe)."""
-    sink: list = [None]
-    token = _OBSERVED_HOLDER.set(sink)
-    try:
-        active = await runner._session_has_compression_in_flight(session_key)
-    finally:
-        _OBSERVED_HOLDER.reset(token)
-    return bool(active), sink[0]
+class _Stretch(NamedTuple):
+    """This hold's reads behind one holder. A unique holder seen by two reads held the lock
+    between them; time before the first read returned it (including that read's own latency) is
+    never counted.
+
+    ``proven`` is the holder's ledger entry when this hold first saw it, plus every span this hold
+    proved before an unknown read broke continuity, folded in as reads finish. ``since``..``latest``
+    is the current unbroken span (end of its first read, start of its latest read). ``broken`` holds
+    while no read has seen the holder since an unknown one: the unobserved gap is never counted."""
+
+    holder: str | None = None
+    proven: _Observed | None = None
+    since: float = 0.0
+    latest: float = 0.0
+    broken: bool = False
+
+    def observed(self) -> _Observed:
+        return _with_span(self.proven, self.holder, self.since, self.latest)
+
+    def credit(self) -> float:
+        """Observed seconds that may release a turn early. While broken the lock may have passed
+        to another attempt, so proven spans stay recorded but authorize nothing. Only an attested
+        in-place, watermark-fenced attempt keeps a turn released early: any other holder may drop
+        rows appended before it commits, so its turns each wait the full budget."""
+        return self.observed().seconds if not self.broken and is_in_place_fenced(self.holder) else 0.0
+
+
+def _after_read(runner: Any, session_key: str, stretch: _Stretch, seen: str | None, before: float,
+                after: float) -> _Stretch:
+    """``stretch`` after a read that started at ``before``, ended at ``after`` and saw ``seen``.
+
+    The hold owns the session's claimed slot, so no other hold writes this session's ledger entry
+    while it runs: the entry read when the holder first appears stays the base it folds onto."""
+    if seen is None:
+        return stretch._replace(broken=stretch.holder is not None)  # no span crosses this read
+    if seen == stretch.holder and not stretch.broken:
+        return stretch._replace(latest=before)
+    if seen == stretch.holder:
+        return stretch._replace(proven=stretch.observed(), since=after, latest=after, broken=False)
+    _confirm_pending(runner, session_key, seen, before)
+    return _Stretch(seen, _entry(runner, session_key, seen), after, after)
+
+
+async def _probe_lock(runner: Any, session_key: str) -> CompressionLockRead:
+    """One typed lock read. A runner without the typed read (a decision-probe stub) reports only
+    held/clear, so its holder is unknown."""
+    read = getattr(runner, "_read_compression_lock", None)
+    if read is None:
+        return CompressionLockRead(bool(await runner._session_has_compression_in_flight(session_key)))
+    return await read(session_key)
 
 
 async def compression_active_for_decision(runner: Any, session_key: str) -> bool | None:
@@ -145,63 +186,31 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
     displaced the turn during the wait (the caller drops it), True to start the turn."""
     started = time.monotonic()
     held = False
-    # This hold's run of reads behind one holder: [holder, end of its first read, start of its
-    # latest read]. A unique holder seen in both reads held the lock between them; time before the
-    # first read returned it (including that read's own latency) is never counted.
-    run: list = [None, 0.0, 0.0]
-    # Spans of run[0] proven before an unknown read broke the run; ``broken`` while no read has
-    # seen run[0] since. The unobserved gap is never counted, and a different holder discards them.
-    spans: list = []
-    broken = False
+    stretch = _Stretch()
 
     def budget() -> float | None:
         return settings.result() if settings.done() else None
 
-    def charged() -> float:
-        # Early release needs the current holder positively identified: while broken, the lock may
-        # have passed to another attempt, so proven spans stay recorded but authorize nothing. Only
-        # an attested in-place, watermark-fenced attempt keeps a turn released early: any other
-        # holder may drop rows appended before it commits, so its turns each wait the full budget.
-        return observed().seconds if not broken and is_in_place_fenced(run[0]) else 0.0
-
-    def observed() -> _Observed:
-        entry = _entry(runner, session_key, run[0])
-        for start, end in spans:
-            entry = _with_span(entry, run[0], start, end)
-        return _with_span(entry, run[0], run[1], run[2])
-
     async def wait_until_clear():
-        nonlocal held, broken
+        nonlocal held, stretch
         while True:
             limit = budget()
             before = time.monotonic()
-            active, seen = await _probe_lock(runner, session_key)
+            read = await _probe_lock(runner, session_key)
             after = time.monotonic()
-            if not active:
+            if not read.active:
                 return None
             if not held:
                 held = True
                 logger.info("Holding new turn for compression (session=%s)", hash_for_log(session_key))
-            if seen is None:
-                broken = run[0] is not None  # unreadable: no span crosses this read
-            elif seen == run[0] and not broken:
-                run[2] = before
-            elif seen == run[0]:
-                spans.append((run[1], run[2]))
-                run[1:] = [after, after]
-                broken = False
-            else:
-                _confirm_pending(runner, session_key, seen, before)
-                spans.clear()
-                run[:] = [seen, after, after]
-                broken = False
+            stretch = _after_read(runner, session_key, stretch, read.holder, before, after)
             # Only a probe started with the budget known may release a turn early. If
             # settings arrived during a read or between polls, recheck the holder.
             if limit is None:
                 if not settings.done():
                     await asyncio.wait({settings}, timeout=_POLL_SECONDS)
             else:
-                deficit = limit - charged()
+                deficit = limit - stretch.credit()
                 if deficit <= 0:
                     return _SPENT
                 await asyncio.sleep(min(_POLL_SECONDS, deficit))
@@ -254,7 +263,7 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
         # before the return: the holder withdraws before it deletes its lock row, and its attestation
         # lapses before that row's first expiry, so a successor that acquired (or reclaimed by TTL)
         # after the probe decided, or during cleanup, never inherits this credit.
-        if spent is None or not current or spent - charged() <= 0:
+        if spent is None or not current or spent - stretch.credit() <= 0:
             break
         logger.info("Compression wait credit lost its holder before release; holding (session=%s)",
                     hash_for_log(session_key))
@@ -263,10 +272,10 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
     if spent is not None and current:
         logger.info("Compression hold budget already observed behind this attempt; proceeding "
                     "(session=%s)", hash_for_log(session_key))
-    if commit and current and is_in_place_fenced(run[0]):
+    if commit and current and is_in_place_fenced(stretch.holder):
         # Counted: the proven span. Pending: the waited tail after the last read, proven only if a
         # later read sees this holder again. A displaced or cancelled hold commits nothing.
         # After an unknown last read the tail is unobserved, so nothing is pending.
-        span = observed()._replace(pending_to=0.0 if broken else finished)
+        span = stretch.observed()._replace(pending_to=0.0 if stretch.broken else finished)
         bounded_put(_spent_ledger(runner), session_key, span, _SPENT_LEDGER_MAX)
     return current

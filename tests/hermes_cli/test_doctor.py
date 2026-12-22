@@ -1421,7 +1421,335 @@ class TestDoctorXaiOAuthStatus:
             raise RuntimeError("simulated xAI status failure")
 
         out = self._run(monkeypatch, tmp_path, xai_auth_fn=_raise)
-        assert "Auth Providers" in out
+        assert "Hermes Doctor" in out  # exception swallowed; doctor still ran to completion
+
+
+# ---------------------------------------------------------------------------
+# ◆ Auth Providers — OAuth rows only for configured/stored/error providers
+# ---------------------------------------------------------------------------
+
+
+class TestDoctorOAuthProviderRelevance:
+    def _home(self, tmp_path, monkeypatch, *, config_text="memory: {}\n", auth=None, env=None, dotenv=None):
+        home = tmp_path / ".hermes"
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "config.yaml").write_text(config_text, encoding="utf-8")
+        if auth is not None:
+            import json
+
+            (home / "auth.json").write_text(json.dumps(auth), encoding="utf-8")
+        if dotenv:
+            (home / ".env").write_text(
+                "".join(f"{name}={value}\n" for name, value in dotenv.items()), encoding="utf-8"
+            )
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
+        monkeypatch.setattr(doctor_mod, "_DHH", str(home))
+        for name, value in (env or {}).items():
+            monkeypatch.setenv(name, value)
+        return home
+
+    def _run_auth_check(
+        self, monkeypatch, tmp_path, capsys, *, config_text="memory: {}\n", auth=None, env=None, dotenv=None
+    ):
+        self._home(tmp_path, monkeypatch, config_text=config_text, auth=auth, env=env, dotenv=dotenv)
+        monkeypatch.setattr(
+            doctor_mod, "_safe_which", lambda cmd: "/usr/bin/codex" if cmd == "codex" else None
+        )
+        doctor_mod._check_auth_providers(False)
+        return capsys.readouterr().out
+
+    def test_reporter_layout_emits_no_unconfigured_oauth_warnings(self, monkeypatch, tmp_path, capsys):
+        """gemini API key + stored Codex + anonymous Nous: only Codex renders, no ⚠ rows."""
+        home = self._home(
+            tmp_path,
+            monkeypatch,
+            config_text="model:\n  provider: gemini\n  default: gemini-2.5-flash\n",
+            auth={
+                "version": 1,
+                "providers": {
+                    "nous": {
+                        "auth_method": "anonymous",
+                        "account_tier": "anonymous",
+                        "anon_token": "anon_x",
+                    },
+                    "openai-codex": {
+                        "auth_mode": "chatgpt",
+                        "tokens": {
+                            "access_token": "eyJhbGciOiJub25lIn0.eyJleHAiOjQxMDI0NDQ4MDB9.sig",
+                            "refresh_token": "rf",
+                        },
+                    },
+                },
+            },
+            env={"GOOGLE_API_KEY": "test-google-key"},
+        )
+        assert home.is_dir()
+        monkeypatch.setattr(
+            doctor_mod, "DOCTOR_CHECKS", ((None, doctor_mod._check_auth_providers),)
+        )
+        monkeypatch.setattr(
+            doctor_mod, "_safe_which", lambda cmd: "/usr/bin/codex" if cmd == "codex" else None
+        )
+
+        rc = doctor_mod.run_doctor(Namespace(fix=False, ack=None, live=False))
+        out = capsys.readouterr().out
+
+        assert rc == 0
+        assert "All checks passed!" in out
+        codex_line = next(line for line in out.splitlines() if "OpenAI Codex auth" in line)
+        assert "✓" in codex_line and "(logged in)" in codex_line
+        for label in ("Nous Portal auth", "MiniMax OAuth", "xAI OAuth"):
+            assert label not in out
+        assert "⚠" not in out
+
+    def test_anonymous_nous_entry_alone_does_not_make_nous_relevant(self, monkeypatch, tmp_path, capsys):
+        out = self._run_auth_check(
+            monkeypatch,
+            tmp_path,
+            capsys,
+            config_text="model:\n  provider: gemini\n",
+            auth={
+                "version": 1,
+                "providers": {
+                    "nous": {
+                        "auth_method": "anonymous",
+                        "account_tier": "anonymous",
+                        "anon_token": "anon_x",
+                    }
+                },
+            },
+        )
+        assert "Auth Providers" not in out  # section collapses with its rows
+        assert "Nous Portal auth" not in out
+        assert "⚠" not in out
+
+    def test_run_doctor_omits_auth_section_header_when_all_rows_hidden(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        self._home(tmp_path, monkeypatch, config_text="model:\n  provider: gemini\n")
+        monkeypatch.setattr(
+            doctor_mod, "DOCTOR_CHECKS", ((None, doctor_mod._check_auth_providers),)
+        )
+        monkeypatch.setattr(
+            doctor_mod, "_safe_which", lambda cmd: "/usr/bin/codex" if cmd == "codex" else None
+        )
+
+        rc = doctor_mod.run_doctor(Namespace(fix=False, ack=None, live=False))
+        out = capsys.readouterr().out
+
+        assert rc == 0
+        assert "All checks passed!" in out
+        assert "◆ Auth Providers" not in out
+        assert "not logged in" not in out
+
+    def test_minimax_api_key_provider_does_not_warn_about_minimax_oauth(self, monkeypatch, tmp_path, capsys):
+        out = self._run_auth_check(
+            monkeypatch,
+            tmp_path,
+            capsys,
+            config_text="model:\n  provider: minimax\n  default: MiniMax-M2\n",
+            auth={
+                "version": 1,
+                "credential_pool": {
+                    "minimax": [
+                        {
+                            "id": "mm1",
+                            "label": "MINIMAX_API_KEY",
+                            "auth_type": "api_key",
+                            "priority": 0,
+                            "source": "env",
+                            "access_token": "sk-minimax-test",
+                        }
+                    ]
+                },
+            },
+            env={"MINIMAX_API_KEY": "sk-minimax-test"},
+        )
+        assert "MiniMax OAuth" not in out
+        assert "⚠" not in out
+
+    @pytest.mark.parametrize(
+        ("config_text", "expected_label"),
+        [
+            ("model:\n  provider: xai-oauth\n", "xAI OAuth"),
+            ("model:\n  provider: grok-oauth\n", "xAI OAuth"),
+            ("model:\n  provider: codex\n", "OpenAI Codex auth"),
+            ("model:\n  provider: openai_codex\n", "OpenAI Codex auth"),
+            ("fallback_providers:\n  - provider: minimax-oauth\n    model: MiniMax-M2\n", "MiniMax OAuth"),
+            ("auxiliary:\n  vision:\n    provider: openai-codex\n", "OpenAI Codex auth"),
+            (
+                "auxiliary:\n  compression:\n    provider: auto\n    fallback_chain:\n"
+                "      - provider: xai-oauth\n        model: grok-4\n",
+                "xAI OAuth",
+            ),
+            ("delegation:\n  provider: nous\n", "Nous Portal auth"),
+            ("delegation:\n  provider: codex\n", "OpenAI Codex auth"),
+            ("delegation:\n  fallback_providers:\n    - provider: xai-oauth\n      model: grok-4\n", "xAI OAuth"),
+            (
+                "delegation:\n"
+                "  backend: model_map\n"
+                "  backends:\n"
+                "    model_map:\n"
+                "      options:\n"
+                "        - name: deep\n"
+                "          provider: minimax-oauth\n"
+                "          model: MiniMax-M2\n",
+                "MiniMax OAuth",
+            ),
+            ("cron:\n  model_provider: minimax-oauth\n", "MiniMax OAuth"),
+            (
+                "moa:\n"
+                "  presets:\n"
+                "    mine:\n"
+                "      reference_models:\n"
+                "        - provider: xai-oauth\n"
+                "          model: grok-4\n"
+                "      aggregator:\n"
+                "        provider: openrouter\n"
+                "        model: test/model\n",
+                "xAI OAuth",
+            ),
+        ],
+        ids=[
+            "model", "model-grok-alias", "model-codex-alias", "model-openai-codex-alias", "fallback",
+            "auxiliary", "auxiliary-fallback-chain", "delegation", "delegation-alias",
+            "delegation-fallback", "delegation-backend", "cron", "moa",
+        ],
+    )
+    def test_routing_selected_oauth_provider_shows_not_logged_in_row(
+        self, monkeypatch, tmp_path, capsys, config_text, expected_label
+    ):
+        out = self._run_auth_check(monkeypatch, tmp_path, capsys, config_text=config_text)
+        line = next(line for line in out.splitlines() if expected_label in line)
+        assert "⚠" in line and "(not logged in)" in line
+
+    @pytest.mark.parametrize(
+        ("env", "dotenv", "expected_label"),
+        [
+            ({"HERMES_INFERENCE_PROVIDER": "xai-oauth"}, None, "xAI OAuth"),
+            ({}, {"HERMES_INFERENCE_PROVIDER": "minimax-oauth"}, "MiniMax OAuth"),
+        ],
+        ids=["process-env", "dotenv"],
+    )
+    def test_env_selected_oauth_provider_shows_not_logged_in_row(
+        self, monkeypatch, tmp_path, capsys, env, dotenv, expected_label
+    ):
+        monkeypatch.delenv("HERMES_INFERENCE_PROVIDER", raising=False)
+        out = self._run_auth_check(
+            monkeypatch, tmp_path, capsys, config_text="model:\n  provider: gemini\n",
+            env=env, dotenv=dotenv,
+        )
+        line = next(line for line in out.splitlines() if expected_label in line)
+        assert "⚠" in line and "(not logged in)" in line
+
+    def test_routing_aliases_map_to_canonical_oauth_providers(self, tmp_path, monkeypatch):
+        from hermes_cli.doctor_auth import configured_oauth_providers
+
+        monkeypatch.delenv("HERMES_INFERENCE_PROVIDER", raising=False)
+
+        def configured(name: str, config_text: str) -> set[str]:
+            home = tmp_path / name
+            home.mkdir()
+            (home / "config.yaml").write_text(config_text, encoding="utf-8")
+            return configured_oauth_providers(home)
+
+        # The synthesized default MoA preset (reference_models: openai-codex) is not a user route.
+        assert configured("no_moa", "model:\n  provider: gemini\n") == set()
+        assert configured("chatgpt", "model:\n  provider: chatgpt\n") == {"openai-codex"}
+        assert configured("codex", "model:\n  provider: codex\n") == {"openai-codex"}
+        assert configured("openai_codex", "model:\n  provider: openai_codex\n") == {"openai-codex"}
+        assert configured("minimax", "model:\n  provider: minimax-portal\n") == {"minimax-oauth"}
+        assert configured("xai", "model:\n  provider: grok-oauth\n") == {"xai-oauth"}
+        # API-key siblings are distinct providers, never their OAuth counterparts.
+        assert configured(
+            "siblings",
+            "model:\n  provider: minimax\n"
+            "auxiliary:\n  vision:\n    provider: xai\n"
+            "delegation:\n  provider: openai\n",
+        ) == set()
+
+    def test_stored_expired_oauth_credential_shows_not_logged_in_row(self, monkeypatch, tmp_path, capsys):
+        out = self._run_auth_check(
+            monkeypatch,
+            tmp_path,
+            capsys,
+            config_text="model:\n  provider: gemini\n",
+            auth={
+                "version": 1,
+                "providers": {
+                    "minimax-oauth": {
+                        "access_token": "mm-oauth-token",
+                        "expires_at": "2000-01-01T00:00:00+00:00",
+                        "region": "global",
+                    }
+                },
+            },
+        )
+        line = next(line for line in out.splitlines() if "MiniMax OAuth" in line)
+        assert "⚠" in line and "(not logged in)" in line
+
+    def test_stored_xai_oauth_credential_shows_logged_in_row(self, monkeypatch, tmp_path, capsys):
+        out = self._run_auth_check(
+            monkeypatch,
+            tmp_path,
+            capsys,
+            config_text="model:\n  provider: gemini\n",
+            auth={
+                "version": 1,
+                "providers": {
+                    "xai-oauth": {
+                        "auth_mode": "oauth_device_code",
+                        "tokens": {
+                            "access_token": "eyJhbGciOiJub25lIn0.eyJleHAiOjQxMDI0NDQ4MDB9.sig",
+                            "refresh_token": "rf",
+                        },
+                    }
+                },
+            },
+        )
+        line = next(line for line in out.splitlines() if "xAI OAuth" in line)
+        assert "✓" in line and "(logged in)" in line
+
+    def test_stored_xai_auth_error_still_shows_row_and_error_hint(self, monkeypatch, tmp_path, capsys):
+        out = self._run_auth_check(
+            monkeypatch,
+            tmp_path,
+            capsys,
+            config_text="model:\n  provider: gemini\n",
+            auth={
+                "version": 1,
+                "providers": {
+                    "xai-oauth": {
+                        "tokens": {},
+                        "last_auth_error": {
+                            "code": "invalid_grant",
+                            "message": "refresh token revoked",
+                            "relogin_required": True,
+                        },
+                    }
+                },
+            },
+        )
+        line = next(line for line in out.splitlines() if "xAI OAuth" in line)
+        assert "⚠" in line and "(not logged in)" in line
+        assert "is missing access_token" in out
+
+    def test_unconfigured_generic_no_credentials_error_does_not_show_row(self):
+        """The status getters report a generic error when nothing is stored; that is not relevance."""
+        from hermes_cli.doctor_auth import oauth_provider_should_show
+
+        for provider, status in (
+            (
+                "openai-codex",
+                {"logged_in": False, "error": "No Codex credentials stored. Run `hermes auth add openai-codex --type oauth`."},
+            ),
+            (
+                "xai-oauth",
+                {"logged_in": False, "error": "No xAI OAuth credentials stored."},
+            ),
+        ):
+            assert oauth_provider_should_show(provider, status, configured=set()) is False
 
 
 # ---------------------------------------------------------------------------

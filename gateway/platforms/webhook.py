@@ -252,6 +252,17 @@ def _validate_svix_signature(body: bytes, secret: str, msg_id: str, timestamp: s
     return False
 
 
+def _event_type(family: Optional[str], headers, payload) -> str:
+    """The delivery's event name. GitHub and GitLab name it in a header (GitLab also under a Standard
+    Webhooks signature), so the header comes first. Generic V2 is this adapter's own scheme and signs
+    only the timestamp and body: there the body's ``event_type``/``type`` comes first, because a header
+    is what a replayer of that signed request can add to get past the route's ``events:``."""
+    declared = headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
+    signed = (payload.get("event_type", "") or payload.get("type", "")) if isinstance(payload, dict) else ""
+    first, second = (signed, declared) if family == "v2" else (declared, signed)
+    return first or second or "unknown"
+
+
 class WebhookAdapter(BasePlatformAdapter):
     """Generic webhook receiver that triggers agent runs from HTTP POSTs."""
 
@@ -831,8 +842,7 @@ class WebhookAdapter(BasePlatformAdapter):
         # An MCP event's own id was its key on earlier builds too: no pre-upgrade lookup for it.
         pre_upgrade_id = None if mcp_delivery_id else _pre_upgrade_delivery_id(family, headers)
         delivery_id = mcp_delivery_id or delivery_id
-        event_type = (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
-                      or payload.get("event_type", "") or payload.get("type", "") or "unknown")
+        event_type = _event_type(family, headers, payload)
         allowed_events = route_config.get("events", [])
         if allowed_events and event_type not in allowed_events:
             logger.debug("[webhook] Ignoring event %s for route %s (allowed: %s)", event_type, route_name,

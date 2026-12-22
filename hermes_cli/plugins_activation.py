@@ -138,7 +138,7 @@ def _plugin_load_failed(manager: Any, name: str) -> bool:
     return False
 
 
-def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]:
+def activate_plugin_now(name: str, *, in_process: bool = True, plugin_dir: Any = None) -> dict[str, Any]:
     """After an install/enable/update: load the plugin in THIS process (so ``on_plugin_loaded``
     subscribers here — the TUI/Desktop server — see it), connect its MCP servers and hand them plus
     its skills to the open chats of this profile (:func:`load_and_go_live`), and nudge the running
@@ -160,14 +160,19 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
     ``backend``, the Desktop / dashboard process): a running process never switches to the dependency
     generation an enable just installed, so only restarting that process loads them. ``backend_error``,
     when present, reports a separate dashboard / Desktop activation failure even if the gateway
-    reloaded successfully."""
+    reloaded successfully. ``plugin_dir``: the directory the command changed (update and install
+    know it); without it, the one the plugin loader resolves ``name`` to. Its dashboard API is the
+    one reloaded, whatever names other plugins declare
+    (:func:`hermes_cli.web_server_plugin_remount.plugin_dir_identity`)."""
+    from hermes_cli.web_server_plugin_remount import plugin_dir_identity
     from hermes_constants import get_hermes_home
-    activation: Optional[dict[str, Any]] = load_and_go_live(name) if in_process else None
+    identity = plugin_dir_identity(plugin_dir, name=name)
+    activation: Optional[dict[str, Any]] = load_and_go_live(name, plugin_dir=identity) if in_process else None
     backend = None
     if not in_process:
-        backend = notify_serve_backend(name, Path(get_hermes_home()))
+        backend = notify_serve_backend(name, Path(get_hermes_home()), plugin_dir=identity)
         activation = (backend or {}).get("activation")
-    answer = reload_running_gateway([name])
+    answer = reload_running_gateway([identity] if identity else None)
     reloaded = bool(answer and answer.get("reloaded"))
     gateway_activation = find_activation((answer or {}).get("activations"), name) if reloaded else None
     gaps = {"gateway": (gateway_activation or {}).get("missing_dependencies") or [],
@@ -188,7 +193,7 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
         # The gateway rebuilt these adapters from the plugin's new code: no restart is owed for them.
         result["platforms_restarted"] = list((answer or {})["platforms_restarted"])
     if reloaded and "dashboard_apis" in (answer or {}):
-        result["activation"] = _with_dashboard_api(activation, name, (answer or {})["dashboard_apis"],
+        result["activation"] = _with_dashboard_api(activation, name, identity, (answer or {})["dashboard_apis"],
                                                    pending=bool((answer or {}).get("dashboard_apis_pending")))
     if (result["activation"] or {}).get("dashboard_api_restart"):
         result["restart_required"] = True
@@ -197,16 +202,16 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
     return result
 
 
-def reload_running_gateway(plugins: Optional[list[str]] = None) -> Optional[dict[str, Any]]:
+def reload_running_gateway(plugin_dirs: Optional[list[str]] = None) -> Optional[dict[str, Any]]:
     """Ask the gateway serving this profile (its own socket, else the multiplexer's for a served
     secondary) to force plugin re-discovery, so an enable loads and a disable unloads in the running
-    gateway now; the dashboard APIs of ``plugins`` (the ones the caller changed) are reloaded too.
-    The ``reload-plugins`` answer, or None when no gateway answered."""
+    gateway now; the dashboard APIs of the plugins in ``plugin_dirs`` (the directories the caller
+    changed) are reloaded too. The ``reload-plugins`` answer, or None when no gateway answered."""
     try:
         from gateway.control_socket import reload_gateway_plugins
         from hermes_constants import get_default_hermes_root, get_hermes_home
         home = Path(get_hermes_home())
-        named: dict[str, Any] = {"plugins": list(plugins)} if plugins else {}
+        named: dict[str, Any] = {"plugin_dirs": list(plugin_dirs)} if plugin_dirs else {}
         answer = reload_gateway_plugins(home, **named)
         if answer is None:
             root = Path(get_default_hermes_root())
@@ -233,30 +238,31 @@ def gateway_reload_hint(answer: Optional[dict[str, Any]], name: str) -> str:
             "  hermes gateway restart")
 
 
-def load_and_go_live(name: str) -> Optional[dict[str, Any]]:
+def load_and_go_live(name: str, *, plugin_dir: Any = None) -> Optional[dict[str, Any]]:
     """Force-rediscover plugins in THIS process under the caller's profile scope, connect ``name``'s
     MCP servers and hand them (and its skills) to this profile's open chats with a turn note. Returns
     the activation summary with ``live_now: {mcp_servers, skills}``; ``deferred`` then keeps only what
     waits for the next session (Python ``tools``, ``prompt``). None when the plugin did not load, except
     a load that failed on a dependency this process cannot import: that returns the
-    :func:`dependency_blocked_summaries` entry, so the caller asks for a restart."""
+    :func:`dependency_blocked_summaries` entry, so the caller asks for a restart. ``plugin_dir``: the
+    directory that changed, whose dashboard API is reloaded (:func:`activate_plugin_now`)."""
     # A forced rediscovery unloads every plugin before it loads them again, which drops their server
     # configs, skills and liveness declarations for the length of the pass. Two installs finishing
     # together (one card, two rows) each go live; the second one's pass must not run while the first
     # reads or connects, or the first plugin comes up with no tools. One go-live at a time.
     with _GO_LIVE_LOCK:
-        return _go_live(name)[0]
+        return _go_live(name, plugin_dir)[0]
 
 
-def go_live_outcome(name: str) -> tuple[Optional[dict[str, Any]], bool]:
+def go_live_outcome(name: str, *, plugin_dir: Any = None) -> tuple[Optional[dict[str, Any]], bool]:
     """:func:`load_and_go_live` plus whether the plugin's load failed in that same pass (discovery
     raised, or the plugin was found with a load error). False when no summary is expected, such as a
     deferred bundled platform."""
     with _GO_LIVE_LOCK:
-        return _go_live(name)
+        return _go_live(name, plugin_dir)
 
 
-def _go_live(name: str) -> tuple[Optional[dict[str, Any]], bool]:
+def _go_live(name: str, plugin_dir: Any = None) -> tuple[Optional[dict[str, Any]], bool]:
     from hermes_cli.plugins_activation_live import connect_plugin_mcp, live_notice, plugin_skills
     try:
         from hermes_cli.plugins import _join_background_discovery, get_plugin_manager
@@ -274,12 +280,14 @@ def _go_live(name: str) -> tuple[Optional[dict[str, Any]], bool]:
     except Exception:
         logger.debug("in-process plugin reload after change to %r failed", name, exc_info=True)
         return None, True
-    outcomes = reload_dashboard_apis([name])
+    from hermes_cli.web_server_plugin_remount import plugin_dir_identity
+    identity = plugin_dir_identity(plugin_dir, name=name)
+    outcomes = reload_dashboard_apis([identity] if identity else [])
     if activation is None:
         return blocked, failed
     servers = connect_plugin_mcp(activation, portable)
     activation["live_now"] = {"mcp_servers": servers, "skills": skills}
-    activation = _with_dashboard_api(activation, name, outcomes) or activation
+    activation = _with_dashboard_api(activation, name, identity, outcomes) or activation
     activation["deferred"] = {k: v for k, v in (activation.get("deferred") or {}).items() if k != "mcp_servers"}
     import sys
     server = sys.modules.get("tui_gateway.server")  # loaded == this process hosts chats
@@ -293,27 +301,27 @@ def _go_live(name: str) -> tuple[Optional[dict[str, Any]], bool]:
     return activation, False
 
 
-def reload_dashboard_apis(names: list[str]) -> dict[str, dict[str, str]]:
-    """In the process hosting the dashboard app: reload the ``/api/plugins/<name>/`` APIs of plugins
-    ``names`` in the active profile as a restart would
+def reload_dashboard_apis(plugin_dirs: list[str]) -> dict[str, dict[str, str]]:
+    """In the process hosting the dashboard app: reload the ``/api/plugins/<name>/`` APIs of the plugins
+    in ``plugin_dirs`` (their directories) in the active profile as a restart would
     (:func:`hermes_cli.web_server_plugin_remount.reload_plugin_apis`), so an updated plugin serves its
-    new code now; other plugins keep theirs. ``{plugin: {"status", "error"}}``; empty anywhere else.
-    Never raises."""
+    new code now; other plugins keep theirs. ``{dashboard name: {"status", "error", "plugin_dir"}}``;
+    empty anywhere else. Never raises."""
     import sys
     if "hermes_cli.web_server" not in sys.modules:
         return {}
     from hermes_cli.web_server_plugin_remount import reload_plugin_apis
-    return reload_plugin_apis(names)
+    return reload_plugin_apis(plugin_dirs)
 
 
-def _with_dashboard_api(activation: Optional[dict[str, Any]], name: str, outcomes: Optional[dict[str, Any]], *,
-                        pending: bool = False) -> Optional[dict[str, Any]]:
-    """``activation`` plus what a :func:`reload_dashboard_apis` (``outcomes``) did to plugin ``name``'s
-    own dashboard API, found by the plugin an outcome names (``plugin``: its directory, whatever its
-    dashboard is called); other plugins' outcomes are not this activation's."""
-    keys = {name, *(str((activation or {}).get(k) or "") for k in ("key", "name"))} - {""}
-    outcome: dict[str, Any] = next((o for k, o in (outcomes or {}).items() if isinstance(o, dict)
-                                    and (o.get("plugin") or k) in keys), {})
+def _with_dashboard_api(activation: Optional[dict[str, Any]], name: str, plugin_dir: Optional[str],
+                        outcomes: Optional[dict[str, Any]], *, pending: bool = False) -> Optional[dict[str, Any]]:
+    """``activation`` plus what a :func:`reload_dashboard_apis` (``outcomes``) did to the dashboard API of
+    the plugin in ``plugin_dir`` (its identity, never a name: an outcome's ``plugin_dir``); other
+    plugins' outcomes are not this activation's. A URL name it left (``removed``) counts only when it
+    has no other. ``name`` labels it in the CLI sentence."""
+    mine = [o for o in (outcomes or {}).values() if isinstance(o, dict) and plugin_dir and o.get("plugin_dir") == plugin_dir]
+    outcome: dict[str, Any] = min(mine, key=lambda o: o.get("status") == "removed", default={})
     if not outcome and not pending:
         return activation
     merged = {**(activation or {"name": name, "key": name})}
@@ -346,9 +354,9 @@ def _serve_backend_record():
     return None
 
 
-def notify_serve_backend(name: str, home: Path) -> Optional[dict[str, Any]]:
+def notify_serve_backend(name: str, home: Path, *, plugin_dir: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Ask the running dashboard / Desktop backend (``hermes serve``, found through its host record) to
-    run :func:`load_and_go_live` for ``name`` in ``home``. None when no backend is discovered;
+    run :func:`load_and_go_live` for ``name`` (in ``plugin_dir``, the directory that changed) in ``home``. None when no backend is discovered;
     ``{"ok": False, "error": ...}`` when the attempt fails. Never raises."""
     try:
         import json
@@ -362,7 +370,8 @@ def notify_serve_backend(name: str, home: Path) -> Optional[dict[str, Any]]:
         request = urllib.request.Request(
             f"http://{format_url_host(hr.dial_host(record))}:{record.port}"
             "/api/dashboard/agent-plugins/activate",
-            data=json.dumps({"name": name, "home": str(home)}).encode("utf-8"), method="POST",
+            data=json.dumps({"name": name, "home": str(home),
+                             **({"plugin_dir": plugin_dir} if plugin_dir else {})}).encode("utf-8"), method="POST",
             headers={"Content-Type": "application/json", "X-Hermes-Session-Token": token})
         with urllib.request.urlopen(request, timeout=60) as response:
             result = json.loads(response.read().decode("utf-8"))
@@ -407,10 +416,11 @@ def dependency_restart_hint(missing: list[str], processes: list[str]) -> str:
     return f"Its Python dependencies ({deps}) are not installed. Run hermes pm repair, then restart:\n{restart}"
 
 
-def report_activation(console, name: str) -> None:
-    """After a CLI install/enable: load *name* where it can go live now (:func:`activate_plugin_now`)
-    and print :func:`activation_hint`, or nothing when there is nothing to say."""
-    if hint := activation_hint(activate_plugin_now(name, in_process=False)):
+def report_activation(console, name: str, *, plugin_dir: Any = None) -> None:
+    """After a CLI install/enable/update: load *name* (in ``plugin_dir`` when the command knows the
+    directory it changed) where it can go live now (:func:`activate_plugin_now`) and print
+    :func:`activation_hint`, or nothing when there is nothing to say."""
+    if hint := activation_hint(activate_plugin_now(name, in_process=False, plugin_dir=plugin_dir)):
         console.print(f"[dim]{hint}[/dim]")
 
 

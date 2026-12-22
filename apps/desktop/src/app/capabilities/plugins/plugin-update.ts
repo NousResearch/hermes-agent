@@ -98,7 +98,15 @@ export async function runPluginUpdate(
     if (outcome.kind === 'scan') {
       notifyError(new Error(p.updateScanBlocked(name)), p.updateFailed(name))
     } else if (outcome.kind === 'applied') {
-      notify({ kind: 'success', message: gitInstall ? p.updatedGit(name) : p.updated(name) })
+      const updated = gitInstall ? p.updatedGit(name) : p.updated(name)
+
+      // The store marked it pending restart (badge + banner, as an enabling toggle does): the update is not done
+      // until Hermes restarts, so the toast must not read as plain success.
+      notify(
+        outcome.restartPending
+          ? { kind: 'warning', message: `${updated} ${p.restartRequiredTip}` }
+          : { kind: 'success', message: updated }
+      )
     }
 
     return outcome

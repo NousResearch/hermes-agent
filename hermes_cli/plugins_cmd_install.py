@@ -886,7 +886,7 @@ def cmd_install(
         # A "y" at the Enable-now prompt counts: without the nudge the gateway never loads the plugin
         # (its MCP servers stay absent from every session) and nothing tells the user to restart.
         from hermes_cli.plugins_activation import report_activation
-        report_activation(console, installed_name)
+        report_activation(console, installed_name, plugin_dir=target)
     _pc()._settings_cli().offer_settings_after_install(console, installed_name, target, brief=brief)
     console.print()
 
@@ -1159,7 +1159,7 @@ def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, ena
     from hermes_cli.plugins_activation import activate_plugin_now
     if enable:
         step(InstallPhase.loading_tools)
-    activated = activate_plugin_now(installed_name) if enable else {
+    activated = activate_plugin_now(installed_name, plugin_dir=target) if enable else {
         "gateway_reloaded": False, "activation": None, "restart_required": False}
     return {
         "ok": True, "plugin_name": installed_name, "warnings": warnings,

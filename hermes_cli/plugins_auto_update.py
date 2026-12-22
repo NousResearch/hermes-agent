@@ -112,7 +112,7 @@ def apply_unattended(name: str) -> bool:
     if detect_code_skew() is not None:
         return True
     from hermes_cli.plugins_activation import load_and_go_live
-    load_and_go_live(target.name)
+    load_and_go_live(target.name, plugin_dir=target)
     return True
 
 

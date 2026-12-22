@@ -318,6 +318,8 @@ async def post_agent_plugin_activate(request: Request):
     except Exception:
         body = {}
     name = _validate_plugin_name(str((body or {}).get("name") or ""))
+    # The directory the command changed: only matched against this profile's discovered plugins.
+    plugin_dir = str((body or {}).get("plugin_dir") or "") or None
     from hermes_constants import get_hermes_home, hermes_home_key, profile_name_for_home
     home = Path(str((body or {}).get("home") or "")).expanduser()
     profile = profile_name_for_home(home) if str(home) not in ("", ".") else None
@@ -329,7 +331,7 @@ async def post_agent_plugin_activate(request: Request):
         with _config_profile_scope(None if profile == "default" else profile):
             if hermes_home_key(get_hermes_home()) != hermes_home_key(home):
                 raise HTTPException(status_code=400, detail="Home is not served by this backend.")
-            activation, failed = go_live_outcome(name)
+            activation, failed = go_live_outcome(name, plugin_dir=plugin_dir)
             # No summary is also the answer for a deferred bundled platform; only a failed load errors.
             if activation is None and failed:
                 return {"ok": False, "error": "Plugin did not load in the backend"}

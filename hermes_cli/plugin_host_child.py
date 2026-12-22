@@ -186,9 +186,15 @@ class _ApiCache:
     previous: Optional[tuple[str, Any]] = None
 
 
+def _api_plugin_dir(params: dict) -> Optional[str]:
+    """The identity of the plugin whose dashboard API ``params`` name (its directory)."""
+    from hermes_cli.web_server_plugin_remount import plugin_dir_identity
+    return plugin_dir_identity(Path(str(params["dashboard_dir"])).parent)
+
+
 def _api_modules(params: dict) -> list[str]:
     from hermes_cli.web_server_plugin_remount import plugin_code_modules
-    return plugin_code_modules([str(params["plugin"])], [Path(str(params["dashboard_dir"])).parent])
+    return plugin_code_modules([Path(str(params["dashboard_dir"])).parent])
 
 
 def _forget_api_modules(params: dict) -> None:
@@ -536,12 +542,14 @@ class HostRuntime:
         return encode(bool(getattr(app.state, "runs_startup_code", False)))
 
     def op_asgi_reset(self, params: dict[str, Any]) -> Any:
-        """Forget the dashboard APIs of ``params["plugins"]`` imported here and their modules: their
-        next request imports afresh. Other plugins' APIs are kept; requests already running keep the
-        app they hold. An import still running finishes first; what it imported is forgotten too."""
-        names = {str(n) for n in params.get("plugins") or ()}
+        """Forget the dashboard APIs imported here from the plugin directories ``params["plugin_dirs"]``
+        (matched by :func:`hermes_cli.web_server_plugin_remount.plugin_dir_identity`, never by a name)
+        and their modules: their next request imports afresh. Other plugins' APIs are kept; requests
+        already running keep the app they hold. An import still running finishes first; what it
+        imported is forgotten too."""
+        plugin_dirs = {str(d) for d in params.get("plugin_dirs") or ()}
         for key, cache in list(self.asgi_apps.items()):
-            if cache.params.get("plugin") not in names:
+            if _api_plugin_dir(cache.params) not in plugin_dirs:
                 continue
             with cache.lock:
                 # No request takes this app from now on; one waiting on the lock imports afresh.

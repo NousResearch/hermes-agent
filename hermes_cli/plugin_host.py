@@ -98,6 +98,9 @@ class PluginHost:
         # and a stored stale callback resolves to the released no-op on the child side.
         self._host_callables: dict[int, Any] = {}
         self._host_callable_ids = itertools.count(1)
+        # Dashboard name -> the dashboard dir whose API this host was last sent for it: a reload finds the
+        # API of a plugin whose directory moved by it (:meth:`api_sources`).
+        self._api_dirs: dict[str, str] = {}
         self._base_context = self._build_base_context()
         from hermes_cli.plugin_isolation import home_moved_refusal
         # Built through the name, so kept only if it still leads here after the build (as a start's last check).
@@ -427,6 +430,7 @@ class PluginHost:
         then, and keeps serving the version it had when the new one does not import."""
         from hermes_cli.plugin_isolation import refuse_moved_plugin_dir
         self.ensure_started()
+        self._api_dirs[plugin_name] = dashboard_dir
         # The request waited in its profile's queue, and the host may have just started or have releases to flush
         # first, since the lookup read ``dashboard_dir``: its name is checked right before the host is sent it.
         return self._call("asgi", {"plugin": plugin_name, "dashboard_dir": dashboard_dir, "api_file": api_file,
@@ -442,15 +446,22 @@ class PluginHost:
         from this. True when the API's router runs startup code, which a reload does not run."""
         from hermes_cli.plugin_isolation import refuse_moved_plugin_dir
         self.ensure_started()
+        self._api_dirs[plugin_name] = dashboard_dir
         return bool(self._call("asgi_load", {"plugin": plugin_name, "dashboard_dir": dashboard_dir,
                                              "api_file": api_file, "revision": revision},
                                timeout=timeout, before_send=lambda: refuse_moved_plugin_dir(dashboard_dir)))
 
-    def asgi_reset(self, plugins: list[str]) -> None:
-        """Have the host forget the dashboard APIs of ``plugins`` (their modules too), so their next
-        request imports each one afresh, as in a host that just started; other plugins' APIs are kept.
-        Requests already running finish."""
-        self._call("asgi_reset", {"plugins": list(plugins)}, timeout=_START_TIMEOUT_SECS)
+    def asgi_reset(self, plugin_dirs: list[str]) -> None:
+        """Have the host forget the dashboard APIs it imported from ``plugin_dirs`` (plugin directories, as
+        :func:`hermes_cli.web_server_plugin_remount.plugin_dir_identity` names them; their modules too), so
+        their next request imports each one afresh, as in a host that just started; other plugins' APIs
+        are kept. Requests already running finish."""
+        self._call("asgi_reset", {"plugin_dirs": list(plugin_dirs)}, timeout=_START_TIMEOUT_SECS)
+
+    def api_sources(self) -> dict[str, str]:
+        """``{dashboard name: dashboard dir}`` of the APIs this host was sent (requests, loads), the last
+        directory per name: what it may hold imported, also from a directory since moved."""
+        return dict(self._api_dirs)
 
     def _unload(self, plugin_key: str) -> None:
         self._contexts.pop(plugin_key, None)

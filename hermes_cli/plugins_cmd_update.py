@@ -177,7 +177,7 @@ def cmd_update(name: str, *, interactive: bool = True, force: bool = False) -> N
         if update_one(name, target, console, interactive=interactive, force=force):
             # Like install/enable: load it in the running gateway and say what is live (#153300).
             from hermes_cli.plugins_activation import report_activation
-            report_activation(console, target.name)
+            report_activation(console, target.name, plugin_dir=target)
     except RepinConsentRequired as exc:
         _pc()._fail(console, f"[yellow]Update of {name} not applied:[/yellow] {exc}")
     except _pc().PluginScanBlocked as exc:
@@ -394,7 +394,7 @@ def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bo
             warnings = list(result.warnings)
             new_target = target.parent / result.installed_name
             deps = _pc()._python_dependency_summary(new_target, warnings) if result.changed else []
-            activated = activate_plugin_now(result.installed_name) if result.changed else {}
+            activated = activate_plugin_now(result.installed_name, plugin_dir=new_target) if result.changed else {}
             return {"ok": True, "name": result.installed_name, "sha": result.sha, "unchanged": not result.changed,
                     "python_dependencies": deps, "warnings": warnings, **activated}
         msg = _pull_plugin_update(
@@ -414,7 +414,7 @@ def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bo
         return {"ok": False, "error": str(exc)}
     _post_pull_housekeeping(target, _pc()._console())
     unchanged = "Already up to date" in msg
-    activated = {} if unchanged else activate_plugin_now(target.name)
+    activated = {} if unchanged else activate_plugin_now(target.name, plugin_dir=target)
     return {"ok": True, "name": name, "output": msg, "unchanged": unchanged, **activated}
 
 

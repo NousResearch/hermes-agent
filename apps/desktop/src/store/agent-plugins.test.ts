@@ -26,7 +26,8 @@ import {
   normalizeAgentPluginRow,
   removeAgentPlugin,
   saveAgentPluginSettings,
-  toggleAgentPlugin
+  toggleAgentPlugin,
+  updateAgentPlugin
 } from './agent-plugins'
 import { $gatewayState } from './session'
 
@@ -511,6 +512,44 @@ describe('toggleAgentPlugin restart-required outcome (HADESK-215)', () => {
     $gatewayState.set('closed')
     $gatewayState.set('open')
     expect($agentPluginsPendingRestart.get().size).toBe(0)
+  })
+})
+
+describe('updateAgentPlugin keeps the backend restart signal', () => {
+  it('marks the plugin pending restart when an applied update returns restart_required with dashboard_api_restart', async () => {
+    const request = Object.assign(
+      vi.fn(async (_method: string, params?: Record<string, unknown>) =>
+        params?.action === 'update'
+          ? {
+              ok: true,
+              unchanged: false,
+              name: 'demo',
+              gateway_reloaded: true,
+              restart_required: true,
+              activation: {
+                name: 'demo',
+                key: 'demo',
+                live_now: { dashboard_apis: [] },
+                dashboard_api_restart: ['demo']
+              }
+            }
+          : { plugins: [row({ key: 'demo', status: 'enabled' })] }
+      ),
+      { ownerKey: 'local/workbot' }
+    )
+
+    await loadAgentPlugins(request as GatewayRequest, 'workbot')
+
+    expect(await updateAgentPlugin(request as GatewayRequest, 'demo', 'Failed', 'workbot')).toMatchObject({
+      kind: 'applied',
+      restartRequired: true,
+      restartPending: true,
+      dashboardApiRestart: ['demo']
+    })
+    // The same pending-restart entry an enabling toggle leaves: the Plugins page's badge and banner read it.
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', 'local/workbot')).toBe(
+      true
+    )
   })
 })
 

@@ -2,6 +2,7 @@ import { jsonRpcErrorReason, JsonRpcGatewayError, type PluginCheckRow, type Plug
 import { atom } from 'nanostores'
 
 import {
+  type AgentPluginToggleDispatch,
   agentPluginToggleDispatch,
   clearAgentPluginPendingRestart,
   prunePendingRestartForList,
@@ -369,6 +370,12 @@ export interface AgentPluginInstallResult {
   live: AgentPluginLiveNow
   /** Python tools or prompt sections that wait for the next chat (`activation.deferred`). */
   nextChat: boolean
+  /** The backend's `restart_required`: something of the plugin only loads after a Hermes restart. */
+  restartRequired?: boolean
+  /** This reply marked the plugin pending restart (`$agentPluginsPendingRestart`). */
+  restartPending?: boolean
+  /** Plugins whose dashboard API reloaded but runs startup code only a restart runs (`activation.dashboard_api_restart`). */
+  dashboardApiRestart?: string[]
 }
 
 export interface AgentPluginLiveServer {
@@ -391,19 +398,71 @@ const NO_LIVE: AgentPluginLiveNow = { mcpServers: [], skills: [] }
 // giving normal installs time to return their authoritative result.
 const PLUGIN_INSTALL_REQUEST_TIMEOUT_MS = 120_000
 
-interface InstallReply {
+/** The pending-restart half of an install/update reply (`hermes_cli/plugins_activation.py::activate_plugin_now`). */
+interface RestartReply {
+  restart_required?: boolean | null
+  activation?: {
+    key?: string | null
+    dashboard_api_restart?: string[] | null
+    missing_dependencies?: string[] | null
+    missing_in?: ('gateway' | 'backend')[] | null
+  } | null
+}
+
+/** Mark `key` pending restart, as an enabling toggle does, when an install/update reply says a restart is owed.
+ *  A reply that owes none leaves an earlier pending restart alone: the update did not restart anything. */
+function settleInstallRestart(
+  reply: RestartReply,
+  key: string | undefined,
+  live: boolean,
+  scope: null | string,
+  sent: AgentPluginToggleDispatch,
+  ownerKey: string | undefined
+): Pick<AgentPluginInstallResult, 'dashboardApiRestart' | 'restartPending' | 'restartRequired'> {
+  const restartRequired = Boolean(reply.restart_required)
+  const dashboardApiRestart = reply.activation?.dashboard_api_restart?.filter(Boolean) ?? []
+  const missingDependencies = reply.activation?.missing_dependencies?.filter(Boolean) ?? []
+  const missingIn = reply.activation?.missing_in?.filter(Boolean) ?? []
+
+  const restartPending =
+    Boolean(key) &&
+    live &&
+    restartRequired &&
+    settleAgentPluginToggleRestart(
+      {
+        key: key!,
+        profile: scope,
+        ownerKey,
+        ...(missingDependencies.length ? { missingDependencies } : {}),
+        ...(missingIn.length ? { missingIn } : {})
+      },
+      true,
+      sent
+    )
+
+  // Only a restart owed is reported, so a clean reply keeps the shape older backends gave.
+  return {
+    ...(restartRequired ? { restartRequired } : {}),
+    ...(restartPending ? { restartPending } : {}),
+    ...(dashboardApiRestart.length ? { dashboardApiRestart } : {})
+  }
+}
+
+interface InstallReply extends RestartReply {
   ok?: boolean
   plugin_name?: string
   warnings?: string[]
   missing_env?: string[]
   enabled?: boolean
-  activation?: {
-    live_now?: {
-      mcp_servers?: AgentPluginLiveServer[]
-      skills?: { name: string }[]
-    } | null
-    deferred?: Record<string, string[]>
-  } | null
+  activation?:
+    | (RestartReply['activation'] & {
+        live_now?: {
+          mcp_servers?: AgentPluginLiveServer[]
+          skills?: { name: string }[]
+        } | null
+        deferred?: Record<string, string[]>
+      })
+    | null
   error?: string
 }
 
@@ -473,6 +532,9 @@ export async function installAgentPlugin(
     opts.profile
   )
 
+  const scope = opts.profile ?? null
+  const sent = agentPluginToggleDispatch(request.ownerKey, scope)
+
   try {
     const result = await request<InstallReply>('plugins.manage', params, PLUGIN_INSTALL_REQUEST_TIMEOUT_MS)
 
@@ -494,7 +556,15 @@ export async function installAgentPlugin(
         // `<namespace>:<skill>` is what the model loads; the toast shows the skill's own name.
         skills: liveSkills.map(skill => skill.name.split(':').pop() ?? skill.name)
       },
-      nextChat: Object.keys(result.activation?.deferred ?? {}).length > 0
+      nextChat: Object.keys(result.activation?.deferred ?? {}).length > 0,
+      ...settleInstallRestart(
+        result,
+        result.activation?.key || result.plugin_name,
+        Boolean(result.enabled),
+        scope,
+        sent,
+        request.ownerKey
+      )
     }
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e)
@@ -697,7 +767,11 @@ export interface AgentPluginScanFinding {
  *  new code (a `caution` verdict can be retried with `force`). The backend
  *  changed nothing for `consent` and `scan`. */
 export type AgentPluginUpdateOutcome =
-  | { kind: 'applied' | 'unchanged' | 'failed' }
+  | ({ kind: 'applied' | 'unchanged' } & Pick<
+      AgentPluginInstallResult,
+      'dashboardApiRestart' | 'restartPending' | 'restartRequired'
+    >)
+  | { kind: 'failed' }
   | { kind: 'consent'; sha: string; deltaLines: string[] }
   | { kind: 'scan'; verdict: string; findings: AgentPluginScanFinding[] }
 
@@ -720,6 +794,8 @@ export async function updateAgentPlugin(
 ): Promise<AgentPluginUpdateOutcome> {
   $agentPluginBusy.set(name)
   const generation = loadGeneration
+  const scope = profile ?? null
+  const sent = agentPluginToggleDispatch(request.ownerKey, scope)
 
   const params: PluginsManageParams = { action: 'update', name }
 
@@ -732,16 +808,18 @@ export async function updateAgentPlugin(
   }
 
   try {
-    const result = await request<{
-      ok?: boolean
-      unchanged?: boolean
-      consent_required?: boolean
-      sha?: string
-      delta_lines?: string[]
-      scan_blocked?: boolean
-      scan_verdict?: string
-      scan_findings?: AgentPluginScanFinding[]
-    }>('plugins.manage', withProfile({ ...params }, profile), PLUGIN_INSTALL_REQUEST_TIMEOUT_MS)
+    const result = await request<
+      RestartReply & {
+        ok?: boolean
+        unchanged?: boolean
+        consent_required?: boolean
+        sha?: string
+        delta_lines?: string[]
+        scan_blocked?: boolean
+        scan_verdict?: string
+        scan_findings?: AgentPluginScanFinding[]
+      }
+    >('plugins.manage', withProfile({ ...params }, profile), PLUGIN_INSTALL_REQUEST_TIMEOUT_MS)
 
     if (result?.consent_required) {
       return { kind: 'consent', sha: (result.sha ?? '').slice(0, 8), deltaLines: result.delta_lines ?? [] }
@@ -755,11 +833,14 @@ export async function updateAgentPlugin(
       throw new Error(failMessage)
     }
 
+    // Mark it before the refresh below, whose list prunes it again if the plugin is not on.
+    const restart = settleInstallRestart(result, name, !result.unchanged, scope, sent, request.ownerKey)
+
     if (generation === loadGeneration && $agentPluginsOwnerKey.get() === request.ownerKey) {
       await loadAgentPlugins(request, profile)
     }
 
-    return { kind: result.unchanged ? 'unchanged' : 'applied' }
+    return { kind: result.unchanged ? 'unchanged' : 'applied', ...restart }
   } catch (e) {
     notifyError(e, failMessage)
 

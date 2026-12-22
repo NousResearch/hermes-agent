@@ -111,7 +111,7 @@ def _gateway_answers(monkeypatch, activations):
     monkeypatch.setattr("gateway.control_socket.reload_gateway_plugins",
                         lambda target, *, profile_home=None, timeout=30.0, **_kw:
                         {"reloaded": True, "plugins": ["depprobe"], "activations": activations})
-    monkeypatch.setattr(plugins_activation, "notify_serve_backend", lambda name, home: None)
+    monkeypatch.setattr(plugins_activation, "notify_serve_backend", lambda name, home, **_kw: None)
 
 
 def test_enable_reports_restart_when_the_running_gateway_cannot_import_the_dependency(home, monkeypatch):
@@ -136,7 +136,7 @@ def test_restart_names_only_the_process_that_cannot_import(home, monkeypatch):
     before it does not. The remedy is reopening the app, not restarting the gateway."""
     _select_generation(home, with_dist=True)
     _gateway_answers(monkeypatch, [{"name": "depprobe", "key": "depprobe", "activated_now": {}, "deferred": {}}])
-    monkeypatch.setattr(plugins_activation, "notify_serve_backend", lambda name, home: {"activation": {
+    monkeypatch.setattr(plugins_activation, "notify_serve_backend", lambda name, home, **_kw: {"activation": {
         "name": "depprobe", "key": "depprobe", "activated_now": {}, "deferred": {}, "missing_dependencies": [REQ]}})
 
     result = plugins_activation.activate_plugin_now("depprobe", in_process=False)
@@ -201,7 +201,7 @@ def test_a_plugin_importing_its_new_dependency_at_load_still_asks_for_a_restart(
         plugins._reset_plugin_managers_for_tests()
     monkeypatch.setattr("gateway.control_socket.reload_gateway_plugins",
                         lambda target, *, profile_home=None, timeout=30.0, **_kw: answer)
-    monkeypatch.setattr(plugins_activation, "notify_serve_backend", lambda name, home: None)
+    monkeypatch.setattr(plugins_activation, "notify_serve_backend", lambda name, home, **_kw: None)
 
     result = plugins_activation.activate_plugin_now("depprobe", in_process=False)
 

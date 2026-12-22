@@ -139,6 +139,30 @@ describe('PreviewAttachment local target classification (#101683)', () => {
     expect(revealPath).not.toHaveBeenCalled()
   })
 
+  it('retries an unclassified relative path on a deliberate click', async () => {
+    const target = fileTarget('//nas/share/notes.txt')
+    mountDesktopStub(vi.fn().mockResolvedValueOnce(null).mockResolvedValue(target))
+    await act(async () => {
+      render(<PreviewAttachment target="notes.txt" />)
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Open preview' }))
+    })
+    expect(openPreview).toHaveBeenCalledWith(expect.objectContaining({ path: target.path }))
+  })
+
+  it('opens a deferred share directory natively on click', async () => {
+    const target = fileTarget('//nas/share/reports', 'directory')
+    const { openDir } = mountDesktopStub(() => target)
+    render(<PreviewAttachment target="file://nas/share/reports" />)
+    expect(window.hermesDesktop?.normalizePreviewTarget).not.toHaveBeenCalled()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Open preview' }))
+    })
+    expect(openDir).toHaveBeenCalledWith(target.path)
+    expect(openPreview).not.toHaveBeenCalled()
+  })
+
   it('reports a missing path instead of opening a broken preview tab', async () => {
     mountDesktopStub(() => fileTarget('/work/gone.md', 'missing'))
 

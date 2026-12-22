@@ -51,7 +51,7 @@ from gateway.run_common import _csv_or_list_to_set
 from gateway.response_filters import storage_failure_reply
 from gateway.run_resume_evidence import unanswered_tool_calls_record
 from hermes_cli.fallback_config import pre_agent_fallback_notice
-from gateway.turn_executor import _UnboundedThreadExecutor
+from gateway.turn_executor import drain_workers
 
 # Per-session AIAgent cache bounds (agents are heavy); see _enforce_agent_cache_cap/_session_housekeeping_watcher.
 _AGENT_CACHE_MAX_SIZE = 128
@@ -67,8 +67,7 @@ _TELEGRAM_CONNECT_TIMEOUT_SECS_DEFAULT = 180.0
 # offline update queue, #46621).
 _TELEGRAM_INITIAL_CONNECT_TIMEOUT_SECS_DEFAULT = 45.0
 _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT = 5.0
-# Size of the separate pool for best-effort session HOUSEKEEPING; why it is separate: _run_housekeeping_in_executor.
-_HOUSEKEEPING_MAX_WORKERS = 4
+
 
 # End reasons meaning the USER deliberately closed this thread. Shared by _classify_completion_target and
 # _resolve_async_delegation_session so they never disagree (else a "delivered" reason is acked, then lost).
@@ -955,6 +954,7 @@ def _warm_turn_machinery_sync() -> int:
     metadata (#105986) — a catalog HTTP probe that must not sit between the first inbound turn and its
     inference request. Context files remain lazy because they need the active turn's agent."""
     import run_agent  # heavy import graph, cached in sys.modules
+    from hermes_cli.config import load_config_readonly
     from tools import schemas as tool_schemas
 
     # Warm the schemas the turn will actually build: the profile's own toolsets (`video`, `image_gen`
@@ -962,29 +962,28 @@ def _warm_turn_machinery_sync() -> int:
     # registered tool, which dials OpenRouter/DeepInfra for profiles that never enabled them).
     enabled_toolsets = None
     try:
-        from hermes_cli.config import load_config_readonly
         from tools.toolsets import _get_platform_tools
-
         enabled_toolsets = sorted(_get_platform_tools(load_config_readonly(), "cli"))
     except Exception:
         logger.debug("platform toolset resolution failed; warming the full tool surface", exc_info=True)
     tool_defs = tool_schemas.get_tool_definitions(enabled_toolsets=enabled_toolsets, quiet_mode=True)
-    from hermes_cli.config import load_config_readonly
-
     agent_cfg = load_config_readonly().get("agent")
     if not isinstance(agent_cfg, dict) or agent_cfg.get("environment_probe", True):
         # The resolver owns remote-backend omission, the single worker, its cache and the bounded
         # wait; calling it here is what the first prompt build would otherwise do on the hot path.
         from agent.environment_probe import get_environment_probe_line
-
         get_environment_probe_line()
     try:
         # Same route/credential/profile rules as the turn itself; primes the process-local catalog
         # caches (codex OAuth, OpenRouter) so AIAgent construction on the first turn is a cache hit.
         ctx = _resolve_gateway_model_context()
         logger.info("Model context warmed: %s -> %d tokens (%s)", ctx.model, ctx.context_length, ctx.context_source)
+        from agent.turn_preload import warm_shared_transport
+        warm_shared_transport(ctx.base_url)
     except Exception:
         logger.debug("model-context warm-up failed (non-fatal)", exc_info=True)
+    from agent.turn_preload import preload_first_turn_modules
+    preload_first_turn_modules()
     return len(tool_defs)
 
 
@@ -1976,6 +1975,7 @@ from gateway.slash_commands import GatewaySlashCommandsMixin
 from gateway.run_voice import GatewayVoiceMixin
 from gateway.run_adapters import GatewayAdapterLifecycleMixin
 from gateway.run_topics import GatewayTopicThreadsMixin
+from gateway.turn_setup_io import GATEWAY_POOLS, ExecutorShutdownError, run_pool_io
 from gateway.run_turn import GatewayTurnMixin
 from gateway.run_turn_context_overflow import is_context_overflow_failure_result
 from gateway.run_shutdown import GatewayShutdownMixin, _resolve_gateway_exit_verdict
@@ -3693,9 +3693,7 @@ class GatewayRunner(
 
     async def _run_in_executor_with_context(self, func, *args):
         """Run blocking work in the thread pool while preserving session contextvars."""
-        loop = asyncio.get_running_loop()
-        ctx = copy_context()
-        return await loop.run_in_executor(self._get_executor(), ctx.run, func, *args)
+        return await run_pool_io(self._get_executor(), func, *args)
 
     async def _run_housekeeping_in_executor(self, func, *args):
         """Run best-effort session housekeeping off the TURN pool.
@@ -3708,22 +3706,20 @@ class GatewayRunner(
         housekeeping grow threads without limit. Housekeeping therefore gets its own bounded pool;
         exhausting that one delays only more housekeeping, which is best-effort by construction.
         """
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            self._get_housekeeping_executor(), copy_context().run, func, *args)
+        return await run_pool_io(self._get_housekeeping_executor(), func, *args)
 
-    def _get_or_create_pool(self, attr: str, make_pool: Callable[[], concurrent.futures.Executor]) -> concurrent.futures.Executor:
-        """Return (creating under ``_executor_lock``) the pool at ``attr``; one lock + closing flag fences both."""
+    def _get_or_create_pool(self, attr: str) -> concurrent.futures.Executor:
+        """Return (creating under ``_executor_lock``) the pool at ``attr``; one lock + closing flag fences all pools."""
         lock = getattr(self, "_executor_lock", None)
         if lock is None:
             lock = threading.Lock()
             self._executor_lock = lock
         with lock:
             if getattr(self, "_executor_closing", False):
-                raise RuntimeError("Gateway is shutting down; executor unavailable")
+                raise ExecutorShutdownError("Gateway is shutting down; executor unavailable")
             executor = getattr(self, attr, None)
             if executor is None or getattr(executor, "_shutdown", False):
-                executor = make_pool()
+                executor = GATEWAY_POOLS[attr]()
                 setattr(self, attr, executor)
             return executor
 
@@ -3736,15 +3732,12 @@ class GatewayRunner(
         thread runs to completion). ``max_concurrent_sessions`` is the only admission cap and is
         unset by default.
         """
-        return GatewayRunner._get_or_create_pool(
-            self, "_executor", lambda: _UnboundedThreadExecutor(thread_name_prefix="hermes-gateway"))
+        return GatewayRunner._get_or_create_pool(self, "_executor")
 
     def _get_housekeeping_executor(self) -> concurrent.futures.Executor:
         """Return the gateway-owned executor for best-effort session housekeeping."""
-        return GatewayRunner._get_or_create_pool(
-            self, "_housekeeping_executor",
-            lambda: concurrent.futures.ThreadPoolExecutor(
-                max_workers=_HOUSEKEEPING_MAX_WORKERS, thread_name_prefix="hermes-gateway-hk"))
+        return GatewayRunner._get_or_create_pool(self, "_housekeeping_executor")
+
 
     @staticmethod
     def _stop_pool(executor) -> list:
@@ -3758,32 +3751,18 @@ class GatewayRunner(
         return list(getattr(executor, "_threads", None) or ())
 
     def _shutdown_executor(self, drain_timeout: float = 0.0) -> int:
-        """Stop the gateway-owned pools; returns the number of worker threads still running.
-        ``drain_timeout=0`` is fire-and-forget; shutdown passes a bounded budget so blocking DB work
-        cannot outlive ``SessionDB.close()``. ``cancel_futures`` only drops unstarted work and cancelling
-        a ``run_in_executor`` awaitable does not stop its thread, so running workers are joined — on
-        the turn pool AND the housekeeping pool, both of which write to SessionDB."""
+        """Drain all pools under one deadline; any live worker can still be using SessionDB."""
         lock = getattr(self, "_executor_lock", None)
         if lock is None:
             return 0
         with lock:
             self._executor_closing = True
-            executor = getattr(self, "_executor", None)
-            self._executor = None
-            housekeeping = getattr(self, "_housekeeping_executor", None)
-            self._housekeeping_executor = None
-        # Housekeeping workers run SessionDB writes too (session finalize, agent cleanup), so a wedged
-        # one is exactly the mid-write worker the #101093 skip-close heuristic exists for. Both pools
-        # are therefore joined under the SAME drain deadline and both contribute to the live count.
-        # Class-qualified: run_shutdown and tests invoke these unbound on a duck-typed `self`.
-        workers = GatewayRunner._stop_pool(executor) + GatewayRunner._stop_pool(housekeeping)
-        deadline = time.monotonic() + max(float(drain_timeout or 0.0), 0.0)
-        for worker in workers:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            worker.join(remaining)
-        return sum(1 for worker in workers if worker.is_alive())
+            names = GATEWAY_POOLS
+            pools = [getattr(self, name, None) for name in names]
+            for name in names:
+                setattr(self, name, None)
+        workers = [w for pool in pools for w in GatewayRunner._stop_pool(pool)]
+        return drain_workers(workers, drain_timeout)
 
     # (section, key) config values baked into the agent at construction: a change MUST invalidate the
     # cached agent or a mid-gateway edit is silently ignored. Add new baked-in settings here.

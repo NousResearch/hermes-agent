@@ -31,7 +31,7 @@ function stretches(messages: { id: string; role: string; content: unknown }[]): 
 }
 
 /** The section's folds taken together: which parts fold, whichever turn's line they sit under. */
-function fold(messages: { id: string; role: string; content: unknown }[]): null | Omit<TurnWorkFold, 'userDevice'> {
+function fold(messages: { id: string; role: string; content: unknown }[]): null | Pick<TurnWorkFold, 'cutoffs' | 'lateAfter'> {
   const folds = stretches(messages)
 
   return folds.length

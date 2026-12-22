@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_platform.host.runtime import is_wsl
-from tools.computer_use.backend import ActionResult, ComputerUseBackend
+from tools.computer_use.backend import ActionResult, ComputerUseBackend, UIElement
 from tools.computer_use.cua_backend_capture import _CaptureMixin, _linux_x11_active_window_id, _x11_probe_env
 from tools.computer_use.cua_backend_daemon import _EmbeddedCuaDaemon
 from tools.computer_use.cua_backend_driver import (
@@ -450,6 +450,12 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # re-resolving to a different element. Cleared whenever a fresh capture overwrites the snapshot
         # context.
         self._snapshot_tokens: dict[int, str] = {}
+        # The capture's rows by index plus the exact get_window_state request that produced them: foreground
+        # element input repeats that request and refuses when an addressed control changed (cua_backend_input).
+        self._snapshot_elements: dict[int, UIElement] = {}
+        self._invalidated_indices: set[int] = set()
+        self._write_only_indices: set[int] = set()
+        self._snapshot_read: Optional[tuple[dict[str, Any], Any]] = None  # (request, the window_bounds it saw)
 
     def _set_active_target(self, target: dict[str, Any]) -> None:
         if hasattr(self, "notebook"):
@@ -457,6 +463,9 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._active_pid = target["pid"]
         self._active_window_id = target["window_id"]
         self._snapshot_tokens = {}  # prior snapshot's tokens: disarm before any capture so an exception can't pair them
+        self._snapshot_elements, self._snapshot_read = {}, None
+        self._invalidated_indices = set()
+        self._write_only_indices = set()
         self._last_target = {"pid": self._active_pid, "window_id": self._active_window_id}
 
     def _local_x11(self) -> Optional[dict[str, str]]:
@@ -570,6 +579,10 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # left only pixel clicks working. The capability check stays so older drivers that shipped the vocabulary keep
         # working; drivers advertising neither (`additionalProperties: false`) must never see the property.
         idx = args.get("element_index")
+        blocked = self._invalidated_indices if name == "set_value" else self._invalidated_indices | self._write_only_indices
+        if any(args.get(k) in blocked for k in ("element_index", "from_element", "to_element")):
+            return ActionResult(ok=False, action=name, code="stale_element",
+                                message="Control changed since capture. No input was sent. Capture again.")
         token = self._snapshot_tokens.get(idx) if isinstance(idx, int) else None
         # cua-driver 0.32+ publishes strict token-only schemas (additionalProperties: false) that
         # drop `element_index` entirely, so sending both gets the action rejected before it runs

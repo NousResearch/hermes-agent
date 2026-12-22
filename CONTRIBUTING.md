@@ -170,7 +170,7 @@ script or tool in this repository, so the commands below also work without
 | Recipe | Runs |
 |---|---|
 | `just setup` | `setup-hermes.sh --runtime-only --test-environment` (PowerShell: `setup-hermes.ps1 -RuntimeOnly`) |
-| `just check` | `scripts/check`, every blocking lint check; `just check --only health` selects checks |
+| `just check` | `scripts/check`, every blocking lint check, on what the diff against `origin/main` can affect (`--full`: the whole tree); `just check --only health` selects checks |
 | `just fix` | the pinned ruff with `--fix`, then `pnpm -r fix` |
 | `just test <paths>` | `scripts/run_tests.sh <paths>`; refuses to start without a path, even with flags |
 | `just test-all` | the full Python suite |

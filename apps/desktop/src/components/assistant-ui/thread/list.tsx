@@ -39,6 +39,7 @@ import {
   saveThreadScrollPosition,
   shouldReapplyFrozenThreadScrollOffset,
   THREAD_SCROLL_BOTTOM,
+  threadScrollEndTolerance,
   type ThreadScrollState,
   threadScrollStateFromMetrics,
   threadScrollStorageKey,
@@ -1123,12 +1124,29 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     : 'pt-[calc(var(--titlebar-height)-0.5rem)]'
 
   const scrollSessionId = useThreadSessionScrollId(sessionId)
+  const requestFromComposer = useCallback((source?: 'submit') => {
+    if (source !== 'submit') {
+      requestToLatest()
+      return
+    }
+
+    // A local send resumes a brief look back. Never treat new output, a
+    // background run, a restored position or a trip into history as a send.
+    const el = scrollRef.current
+    if (
+      paneVisible && !isHistorical && el && hold.readerScroll &&
+      shouldSnapOnRunStart(el.scrollHeight - el.clientHeight - el.scrollTop) &&
+      !hasTranscriptTextSelection(el) && !hasInlineEditor(el)
+    ) {
+      startJump('instant')
+    }
+  }, [hold, isHistorical, paneVisible, requestToLatest, scrollRef, startJump])
   useThreadBottomFollow({
     contentRef,
     isAtBottom,
     isHistorical,
     paneVisible,
-    requestToLatest,
+    requestToLatest: requestFromComposer,
     scrollRef,
     scrollSessionId,
     scrollToBottomUnlessSelecting
@@ -1431,7 +1449,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         const appliedTop = applyTarget(el, next)
         liveScrollStateRef.current = threadScrollStateFromMetrics(
           { ...next, scrollTop: appliedTop ?? el.scrollTop },
-          hold.active ? 1 : undefined,
+          hold.active ? threadScrollEndTolerance() : undefined,
           target
         )
       }
@@ -1460,7 +1478,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       // Input wins even at a clamped top, where no scroll event fires.
       stopScroll()
       loadSettledRef.current = true
-      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? 1 : undefined)
+      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? threadScrollEndTolerance() : undefined)
       restoreFromBottomRef.current = el.scrollHeight - el.scrollTop
     }
 

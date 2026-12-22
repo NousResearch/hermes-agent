@@ -20,10 +20,12 @@ from agent.i18n import t
 from agent.session_activity import format_iteration_progress
 from approval.slash_confirm import approval_input_words  # catalog plugins import it from here (scripts/ci/catalog_core_imports)
 from gateway.config import Platform
+from gateway.run_compression_hold import compression_active_for_decision
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from gateway.session_identity import receiving_bridge_home
+from gateway.turn_setup_io import ExecutorShutdownError, run_compression_probe_io
 from gateway.whatsapp_identity import canonical_whatsapp_identifier
 from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
@@ -679,7 +681,9 @@ class GatewayBusySessionMixin:
     async def _session_has_compression_in_flight(self, session_key: str) -> bool:
         """True when a compression lock is held for this session's id (callers demote interrupt →
         queue, else a follow-up against the pre-rotation parent orphans compression siblings).
-        Both blocking reads run in a worker thread so a large state.db never freezes the loop.
+        Both blocking reads run on the bounded compression-probe pool so a large state.db never
+        freezes the loop, and a read abandoned by a decision timeout never holds a turn-setup worker.
+        Shutdown fencing propagates; only a failed read is treated as an active lock.
 
         Context compression is interrupt-protected (#23975) but gateway ``interrupt`` busy-input mode can
         still start a follow-up turn against the pre-rotation parent while compression is mid-flight,
@@ -696,9 +700,11 @@ class GatewayBusySessionMixin:
             return True
 
         try:
-            session_id = await asyncio.to_thread(
-                self._lookup_session_id_under_store_lock, session_store, session_key
+            session_id = await run_compression_probe_io(
+                self, self._lookup_session_id_under_store_lock, session_store, session_key
             )
+        except ExecutorShutdownError:
+            raise
         except (AttributeError, TypeError):
             return False
         except Exception as exc:  # health: allow BLE001 -- fail-safe boundary: any read error means assume compression active; _assume_active logs the traceback
@@ -707,11 +713,15 @@ class GatewayBusySessionMixin:
         if not session_id or store is None:
             return False
         try:
-            holder = await asyncio.to_thread(store.coordination.get_compression_lock_holder, session_id=str(session_id))
+            holder = await run_compression_probe_io(
+                self, store.coordination.get_compression_lock_holder, session_id=str(session_id)
+            )
             # Production returns Optional[str]. Reject non-strings so a MagicMock auto-attr (or any
             # unexpected truthy) cannot look like a held lock and skip hygiene.
             # See #96953.
             return isinstance(holder, str) and bool(holder)
+        except ExecutorShutdownError:
+            raise
         except (AttributeError, TypeError):
             return False
         except Exception as exc:  # health: allow BLE001 -- fail-safe boundary: any read error means assume compression active; _assume_active logs the traceback
@@ -968,11 +978,9 @@ class GatewayBusySessionMixin:
         )
         if demoted_for_subagents:
             effective_mode = self._demote_interrupt(session_key, "the running agent has active subagents (#30170)")
-        demoted_for_compression = (
-            effective_mode == "interrupt" and await self._session_has_compression_in_flight(session_key)
-        )
-        if demoted_for_compression:
-            effective_mode = self._demote_interrupt(session_key, "context compression is in flight (#56391)")
+        compression = effective_mode == "interrupt" and await compression_active_for_decision(self, session_key)
+        if compression is not False:
+            effective_mode = self._demote_interrupt(session_key, "context compression active or unknown (#56391)")
         steered = redirected = False
         agent_live = running_agent is not None and running_agent is not _AGENT_PENDING_SENTINEL
         plain_text = (
@@ -1006,7 +1014,7 @@ class GatewayBusySessionMixin:
             )
         return self._BusySteerOutcome(
             effective_mode=effective_mode, demoted_for_subagents=demoted_for_subagents,
-            demoted_for_compression=demoted_for_compression, steered=steered, redirected=redirected,
+            demoted_for_compression=compression is True, steered=steered, redirected=redirected,
         )
 
     @staticmethod

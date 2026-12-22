@@ -719,13 +719,16 @@ def _program_element(e: UIElement) -> dict[str, Any]:
     return row
 
 
+_NOTEBOOK_ROWS = 2000
+
+
 def _remember_capture(backend, cap: CaptureResult) -> None:
     """Keep the same redacted, bounded control descriptions and indices the model saw, never image bytes."""
     book = getattr(backend, "notebook", None)
     target = getattr(backend, "_last_target", None)
     if not isinstance(book, Notebook) or not target or not (cap.elements or cap.png_b64):
         return
-    book.elements = [_program_element(e) for e in cap.elements[:2000]]
+    book.elements = [_program_element(e) for e in cap.elements[:_NOTEBOOK_ROWS]]
     book.target = dict(target)
 
 
@@ -799,15 +802,18 @@ def _observation_target(backend, windows, target, prior):
     return target, None
 
 
-def _observe(backend, args, target, fence, session_id, report, verify_pattern=None, *, bind_state=None, prior_dialog=None):
-    """Take one fresh frame, preserving the input receipt if the window has closed."""
+def _observe(backend, args, target, fence, session_id, report, verify_pattern=None, *, bind_state=None, prior_dialog=None,
+             windows=None):
+    """Take one fresh frame, preserving the input receipt if the window has closed. ``windows`` is an inventory the
+    caller read after its last approval and input; any other observation reads its own."""
     book = backend.notebook
     if target and args.get("capture_after") is False and not verify_pattern:
         return json.dumps(report)
     fence()
     try:
-        windows = observation.inventory(backend)
-        fence()
+        if windows is None:
+            windows = observation.inventory(backend)
+            fence()
         # Only a fresh observation can switch windows. Explicit bind always stays exact.
         original, dialog = target, None
         prior = prior_dialog or book.dialog
@@ -864,7 +870,8 @@ def _bind_window(backend, args, step, fence, session_id, state, output):
     if refusal := _preflight("focus_app", focus):
         return refusal
     fence()
-    fresh = lookup(observation.inventory(backend), target)
+    windows = observation.inventory(backend)
+    fresh = lookup(windows, target)
     fence()
     if not _still_bound(backend, old) or fresh != window:
         return json.dumps({"error": "Window changed during bind. Use shot() first.", "completed": 0})
@@ -874,8 +881,9 @@ def _bind_window(backend, args, step, fence, session_id, state, output):
         if not res.ok:
             return _text_response(res)
     report = {"action": "program", "completed": 0, "output": output, "raised": raise_window}
-
-    return _observe(backend, {**args, "capture_after": True}, target, fence, session_id, report, bind_state=state)
+    # Nothing ran since the check above unless the window was raised, so reuse that inventory.
+    return _observe(backend, {**args, "capture_after": True}, target, fence, session_id, report, bind_state=state,
+                    windows=None if raise_window else windows)
 
 
 _WINDOW_IDENTITY = ("pid", "window_id", "app")
@@ -956,6 +964,40 @@ def _execute_plan(backend, args, target, steps, state, output, fence, session_id
     return _observe(backend, args, target, fence, session_id, report, verify, prior_dialog=prior_dialog)
 
 
+def _unique_wait_label(rows: list[UIElement], label: str) -> bool:
+    # This check sees the complete native rows, before notebook clipping or label shortening.
+    if len(rows) > _NOTEBOOK_ROWS:
+        return False
+    matches = [row.label for row in rows if row.label[:_MAX_ELEMENT_LABEL_CHARS] == label]
+    return matches == [label]
+
+
+def _wait_projection(backend, target, anchor, label, fence):
+    # The native predicate is a substring wakeup. A transient "Loading Ready" isn't "Ready".
+    deadline = time.monotonic() + 1.5
+    backend.wait_for_label(**target, label=label)
+    while True:
+        fence()
+        windows = observation.inventory(backend)
+        fence()
+        if backend._last_target != target or lookup(windows, target) != anchor:
+            backend._clear_active_target()
+            raise ValueError("Window changed during control wait")
+        # Require a complete, token-validated walk and keep pixel grounding for the next input.
+        cap = backend.read_ax(**target, include_screenshot=True).capture
+        fence()
+        if not cap or not cap.elements or backend._last_target != target:
+            break
+        if _unique_wait_label(cap.elements, label):
+            return windows, cap
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or any(row.label == label for row in cap.elements):
+            break
+        time.sleep(min(0.05, remaining))
+    backend._clear_active_target()
+    raise ValueError("Expected one exact label in a complete set of fresh controls")
+
+
 def _live_ax(backend, target, anchor, fence):
     """Read only this window. No screenshot, renderer or model crosses into JS."""
     book = backend.notebook
@@ -964,13 +1006,17 @@ def _live_ax(backend, target, anchor, fence):
     fence()
     if not anchor or lookup(windows, target) != anchor or backend._last_target != target:
         raise ValueError("Window changed before live refresh")
-    app = backend._last_app
-    backend._clear_active_target()
-    cap = backend.capture(mode="ax", app=app, **target)
-    fence()
-    if backend._last_target != target or not cap.elements:
+    label = book.runtime.wait_label
+    if label is not None:
+        windows, cap = _wait_projection(backend, target, anchor, label, fence)
+    else:
+        app = backend._last_app
         backend._clear_active_target()
-        raise ValueError("No fresh AX rows on the original window")
+        cap = backend.capture(mode="ax", app=app, **target)
+        fence()
+        if backend._last_target != target or not cap.elements:
+            backend._clear_active_target()
+            raise ValueError("No fresh AX rows on the original window")
     _remember_capture(backend, cap)
     book.windows = windows
     return book.target
@@ -989,6 +1035,8 @@ def _execute_live(backend, args, target, plan, fence, session_id):
             steps, state, output = plan
             if report["completed"] + len(steps) > _MAX_BATCH_STEPS:
                 raise ValueError("At most 16 inputs across live segments")
+            if runtime.wait_label is not None and not backend.can_wait_for_label(**target, label=runtime.wait_label):
+                raise ValueError("Driver lacks control waits; use yield refresh()")
             if book.runtime.pending and report["live_ax_reads"] >= 4:
                 raise ValueError("At most four live refreshes per program")
             if not anchor:
@@ -1220,9 +1268,16 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
         book.invalidate()
     # delivery_mode / bring_to_front thread through every input action (background → foreground ladder); input
     # handlers forward their kwargs to the backend verbatim, so the lease fence and the dedup session key ride
-    # only on read handlers (delivery kwargs would leak into backend input calls, and vice versa).
-    res = spec.handler(backend, action, args, **(dict(delivery_mode=args.get("delivery_mode"), bring_to_front=bool(args.get("bring_to_front")))
-                                                 if spec.input else dict(fence=fence, session_id=session_id)))
+    # only on read handlers (delivery kwargs would leak into backend input calls, and vice versa). Input reaches
+    # the fence through ``backend.input_fence`` for this call only: its pre-input reads can outlast the lease.
+    if spec.input:
+        backend.input_fence = fence
+    try:
+        res = spec.handler(backend, action, args, **(dict(delivery_mode=args.get("delivery_mode"), bring_to_front=bool(args.get("bring_to_front")))
+                                                     if spec.input else dict(fence=fence, session_id=session_id)))
+    finally:
+        if spec.input:
+            backend.input_fence = None
     return res if isinstance(res, (str, dict)) else _maybe_follow_capture(backend, res, bool(args.get("capture_after")), fence,
                                                                          session_id=session_id)
 
@@ -1235,6 +1290,10 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
     if res.effect == "unverifiable":
         return {"decision": "verify_fresh_state", "hint": ("Input was delivered but not confirmed. Re-capture and check the "
                 "result BEFORE any retry — do not repeat the input on an escalation recommendation alone.")}
+    if res.code == "stale_element":  # refused before any input: the capture no longer describes the window
+        return {"decision": "verify_fresh_state", "hint": (
+            "No input was sent: the element changed since the capture. Capture again and act on the new index; "
+            "do not retry at the old coordinates or with another delivery mode.")}
     if res.effect == "suspected_noop" or not res.ok or res.code is not None:
         meta = res.meta if isinstance(res.meta, dict) else {}
         delivered, requested = meta.get("delivered_chars"), meta.get("requested_chars")

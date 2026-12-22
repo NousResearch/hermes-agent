@@ -54,6 +54,7 @@ def test_turn_totals_do_not_inflate_the_compressor_prompt():
     with patch.object(agent.context_compressor, "update_from_response") as update:
         usage = _record_codex_app_server_usage(agent, turn)
     assert (usage["prompt_tokens"], usage["completion_tokens"], usage["last_prompt_tokens"]) == (160, 40, 100)
+    assert (agent.session_prompt_tokens, agent.session_completion_tokens, agent.session_api_calls) == (160, 40, 1)
     assert (agent.session_input_tokens, agent.session_reasoning_tokens) == (90, 5)
     assert update.call_args.args[0]["prompt_tokens"] == 100
     assert update.call_args.args[0]["completion_tokens"] == 30

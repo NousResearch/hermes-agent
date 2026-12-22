@@ -516,6 +516,7 @@ export const arAssistant = {
         runningTool: action => `جار تشغيل ${action.toLowerCase()}`
       },
       cronRow: {
+        savedNotScheduled: 'تم الحفظ لكن لم تتم الجدولة',
         running: 'جارٍ جدولة مهمة',
         leftOut: name => `مستبعدة: "${name}"`,
         leftOutUnnamed: 'مهمة مستبعدة',

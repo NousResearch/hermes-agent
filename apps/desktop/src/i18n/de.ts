@@ -5825,6 +5825,7 @@ export const deOverrides = {
         runningTool: action => `${action} wird ausgeführt`
       },
       cronRow: {
+        savedNotScheduled: 'Gespeichert, aber nicht eingeplant',
         running: 'Aufgabe wird geplant',
         leftOut: name => `„${name}“ ausgelassen`,
         leftOutUnnamed: 'Aufgabe ausgelassen',

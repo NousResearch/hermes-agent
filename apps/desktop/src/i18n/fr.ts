@@ -5832,6 +5832,7 @@ export const frOverrides = {
         runningTool: action => `${action.toLowerCase()} en cours`
       },
       cronRow: {
+        savedNotScheduled: 'Enregistrement effectué, mais planification impossible',
         running: 'Planification d’une tâche',
         leftOut: name => `« ${name} » écartée`,
         leftOutUnnamed: 'Tâche écartée',

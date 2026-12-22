@@ -524,6 +524,7 @@ export const zhHantAssistant = {
         runningTool: action => `正在執行 ${action}`
       },
       cronRow: {
+        savedNotScheduled: '已儲存，但未排程',
         running: '正在安排工作',
         leftOut: name => `未選取「${name}」`,
         leftOutUnnamed: '未選取工作',

@@ -93,6 +93,12 @@ describe.each(['direct', 'bridged'] as const)('the cron row title (%s)', path =>
     })
   })
 
+  it('distinguishes a saved job from a failed registration', () => {
+    const result = { success: false, job_saved: true, job_id: 'water', retry_create: false, error: 'Registration failed' }
+    const part = { args: { action: 'create' }, toolCallId: 'f', type: 'tool-call', ...PATHS[path], result }
+    expect(buildToolView(part as ToolPart, '')).toMatchObject({ status: 'error', title: 'Saved but not scheduled' })
+  })
+
   it('shows a job left out on a batched card neutrally: "Left out", no error mark', () => {
     const { container } = renderRow(path, { action: 'create', name: 'Pack' }, LEFT_OUT)
     expect(screen.getByText('Left out "Pack"')).toBeTruthy()

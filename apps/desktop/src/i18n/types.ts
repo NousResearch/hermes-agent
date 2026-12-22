@@ -4661,6 +4661,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       }
       /** The cron tool's row, direct or through the tool_call bridge: one label for both. */
       cronRow: {
+        savedNotScheduled: string
         running: string
         /** A job the user unticked on a batched schedule card: neutral, never a failure. */
         leftOut: (name: string) => string

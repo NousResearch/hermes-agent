@@ -1449,6 +1449,10 @@ function cronRowTitle(part: ToolPart, args: Record<string, unknown>): ToolTitleP
 
   // The row's own status decides, so the title and the error mark never disagree.
   if (toolStatus(part, result) !== 'success') {
+    if (result.job_saved === true) {
+      return { title: translateNow('assistant.tool.cronRow.savedNotScheduled') }
+    }
+
     return { title: translateNow(CRON_ROW_FAILED[action] ?? 'cron.failedUpdate') }
   }
 

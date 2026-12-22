@@ -5098,6 +5098,7 @@ export const zhOverrides = {
         runningTool: action => `正在运行 ${action}`
       },
       cronRow: {
+        savedNotScheduled: '已保存，但未排期',
         running: '正在安排任务',
         leftOut: name => `未选择“${name}”`,
         leftOutUnnamed: '未选择任务',

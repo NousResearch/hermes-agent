@@ -5808,6 +5808,7 @@ export const esOverrides = {
         runningTool: action => `Ejecutando ${action.toLowerCase()}`
       },
       cronRow: {
+        savedNotScheduled: 'Se guardó, pero no se programó',
         running: 'Programando una tarea',
         leftOut: name => `Excluida «${name}»`,
         leftOutUnnamed: 'Tarea excluida',

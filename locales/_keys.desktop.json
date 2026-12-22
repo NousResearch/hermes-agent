@@ -557,6 +557,7 @@
     "assistant.tool.cronRow.proposed",
     "assistant.tool.cronRow.proposedUnnamed",
     "assistant.tool.cronRow.running",
+    "assistant.tool.cronRow.savedNotScheduled",
     "assistant.tool.cronRow.unnamed.create",
     "assistant.tool.cronRow.unnamed.pause",
     "assistant.tool.cronRow.unnamed.remove",

@@ -4146,6 +4146,7 @@ export const jaOverrides = {
         runningTool: action => `${action}を実行中`
       },
       cronRow: {
+        savedNotScheduled: '保存済みですが、スケジュール登録に失敗しました',
         running: 'ジョブを設定中',
         leftOut: name => `「${name}」は対象外`,
         leftOutUnnamed: 'ジョブは対象外',

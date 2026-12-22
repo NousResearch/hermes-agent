@@ -5159,6 +5159,7 @@ export const en: Translations = {
         runningTool: action => `Running ${action.toLowerCase()}`
       },
       cronRow: {
+        savedNotScheduled: 'Saved but not scheduled',
         running: 'Scheduling a job',
         leftOut: name => `Left out "${name}"`,
         leftOutUnnamed: 'Left out a job',

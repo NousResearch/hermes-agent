@@ -4293,6 +4293,7 @@ export const ruOverrides = {
         runningTool: action => `Выполняется: ${action.toLowerCase()}`
       },
       cronRow: {
+        savedNotScheduled: 'Сохранено, но не запланировано',
         running: 'Планирую задачу',
         leftOut: name => `Не выбрано: «${name}»`,
         leftOutUnnamed: 'Задача не выбрана',

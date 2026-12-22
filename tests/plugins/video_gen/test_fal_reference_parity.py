@@ -262,9 +262,20 @@ def test_seedance_26_never_turns_a_setting_into_a_different_paid_job(seedance_26
 
 
 @pytest.mark.parametrize("seedance_26", [False, True], ids=["direct", "managed"], indirect=True)
-def test_a_numeric_resolution_beside_references_is_an_error_result_not_an_exception(seedance_26):
-    _tool, sent, _managed = seedance_26
-    for model in ("seedance-2.5", "seedance-2.6"):
-        result = fal_plugin.FALVideoGenProvider().generate(
-            "go", model=model, reference_image_urls=["https://example.org/a.png"], resolution=720)
-        assert (result["success"], sent) == (False, []) and "resolution" in result["error"], model
+def test_a_non_text_resolution_is_an_error_result_before_any_upload(seedance_26, monkeypatch):
+    """Every family and visual job, whether or not its reference endpoint lists resolutions."""
+    _tool, sent, managed = seedance_26
+    uploads: list = []
+    monkeypatch.setattr("tools.fal_media_inputs.prepare_media_inputs", lambda items, **_: uploads.append(items) or items)
+    monkeypatch.setattr(references, "prepare_media_batch", lambda items, **_: uploads.append(items) or [i for i, _kind in items])
+    img, provider = "https://example.org/a.png", fal_plugin.FALVideoGenProvider()
+    for model, family in fal_plugin.FAL_FAMILIES.items():
+        jobs = [{}] * bool(family["text_endpoint"]) + [{"image_url": img}] * bool(family["image_endpoint"])
+        jobs += [{f"reference_{kind}_urls": [f"https://example.org/a.{ext}"]} for kind, ext in (("image", "png"), ("video", "mp4"))
+                 if references.limits(model, managed=managed).get(kind)]
+        for job in jobs:
+            for value in (720, 0, 720.0, False, ["720p"]):
+                result = provider.generate("go", model=model, resolution=value, **job)
+                strict_or_plain = family.get("strict") or not any(key.startswith("reference") for key in job)
+                assert result["error_type"] == ("unsupported_setting" if strict_or_plain else "invalid_reference_control"), (model, job, value)
+                assert "resolution" in result["error"] and sent == [] and uploads == [], (model, job, value)

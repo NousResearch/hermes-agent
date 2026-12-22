@@ -389,6 +389,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         environment's own; a wrapped command writes its task's (``_shell_state_paths``)."""
         return self._snapshot_path if login else self._shell_state_paths()[0]
 
+    def _unique_snapshot_temp(self, snap: str) -> str:
+        """Quoted unique temp path for the re-dump of *snap*, or "" to let the shell run ``mktemp``."""
+        return ""
+
     def _task_snapshot_path(self, task_id: str) -> str:
         """Per-task snapshot beside the environment's own (``cleanup`` globs the prefix)."""
         digest = hashlib.sha256(task_id.encode()).hexdigest()[:16]
@@ -483,6 +487,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             pipe_marker=self._pipe_marker,
             seed_snaps=seeds,
             cwd_fallback_marker=self._cwd_fallback_marker if cwd_fallback else "",
+            snap_tmp=self._unique_snapshot_temp(own),
             **self._secret_dump_args(),
             **self._snapshot_script_kwargs(cwd, own))
 

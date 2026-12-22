@@ -1595,6 +1595,11 @@ class LocalEnvironment(BaseEnvironment):
         """Use native paths for Python, but Git Bash-friendly paths for cd."""
         return BaseEnvironment._quote_cwd_for_cd(_windows_to_msys_path(cwd))
 
+    def _unique_snapshot_temp(self, snap: str) -> str:
+        """Git Bash only: naming the file here spares the two forks of ``$(mktemp)``, ~85 ms a command.
+        128 random bits are no easier to guess than mktemp's name, and the dump's umask is unchanged."""
+        return self._quote_shell_path(f"{snap}.tmp.{uuid.uuid4().hex}") if _IS_WINDOWS else ""
+
     def _quote_shell_path(self, path: str) -> str:
         """Rewrite native/mixed Windows paths before quoting for Git Bash."""
         return _quote_bash_path(path)

@@ -1,3 +1,4 @@
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { closeLine, oneOffCloseReason } from '@/lib/identity-trace'
@@ -88,6 +89,9 @@ test('a close with a reason writes one safe desktop.log line naming the reason, 
     'reason="disposeSecondary: one-off request session.resume failed: no_reply"'
   )
   expect(closeLine({ ...oneOff, reason: `disposeSecondary: ${oneOffCloseReason('session.resume')}`, sessions: ['s2'] })).toContain('sessions=s2')
+  // An error reply is an answer (an older backend's -32601), not a failed request.
+  const answered = new JsonRpcGatewayError('Method not found', { code: -32601 })
+  expect(closeLine({ ...oneOff, reason: `disposeSecondary: ${oneOffCloseReason('bot_relay.roster.sync', answered)}` })).toBeNull()
 })
 
 test('a refused handshake is not logged as a renderer close, and a throwing log bridge never blocks a close', async () => {

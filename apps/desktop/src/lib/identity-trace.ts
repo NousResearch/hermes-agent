@@ -11,6 +11,8 @@
  * reach desktop.log, hence the explicit `logLine` IPC.
  */
 
+import { JsonRpcGatewayError } from '@hermes/shared'
+
 import { redactBrowserLogText } from '@/lib/browser-client-log-redaction'
 
 const lastTraced = new Map<string, string>()
@@ -104,9 +106,12 @@ export function gatewayCloseLine({ connectionId, profile, reason, role, sessions
   return `[gateway-close win=${escapeControl(windowTraceTag())}] ${fields.join(' ')}`
 }
 
-/** Why a one-off request socket closes: `finished` after a reply, else `failed: <kind>` (timeout, abort, drop). */
+/** Why a one-off request socket closes. One rule: did the server answer? Any reply, an error reply included
+ *  (a -32601 from an older backend), is `finished`; only no reply (timeout, abort, drop) is `failed: <kind>`. */
 export const oneOffCloseReason = (method: string, failure?: unknown): string =>
-  failure === undefined ? `one-off request ${method} finished` : `one-off request ${method} failed: ${errorKind(failure)}`
+  failure === undefined || failure instanceof JsonRpcGatewayError
+    ? `one-off request ${method} finished`
+    : `one-off request ${method} failed: ${errorKind(failure)}`
 
 const ROUTINE_CLOSE = /^disposeSecondary: one-off request \S+ finished$/
 

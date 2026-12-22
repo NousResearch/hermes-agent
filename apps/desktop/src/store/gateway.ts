@@ -584,6 +584,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
     const wsUrl = await mintSecondaryWsUrl(entry, wake, wsDeps, conn)
 
     try {
+      entry.failedRequestReason = undefined
       await entry.gateway.connect(wsUrl)
     } catch (error) {
       // Log the dial target for support, but RETHROW THE ORIGINAL ERROR —
@@ -936,8 +937,10 @@ async function gatewayForProfile(
       released = true
       entry.activeRequests = Math.max(0, entry.activeRequests - 1)
 
+      const closeReason = settledReason(entry, reason)
+
       if (idleDisposable(entry)) {
-        disposeSecondary(entry, reason)
+        disposeSecondary(entry, closeReason)
 
         if (g.secondaries.get(entry.scope) === entry) {
           g.secondaries.delete(entry.scope)
@@ -1097,8 +1100,10 @@ export async function requestGatewayForAgent<T>(
   } finally {
     entry.activeRequests = Math.max(0, entry.activeRequests - 1)
 
+    const closeReason = settledReason(entry, oneOffCloseReason(method, failure))
+
     if (!drainPendingConnectionRedial(entry) && idleDisposable(entry)) {
-      disposeSecondary(entry, oneOffCloseReason(method, failure))
+      disposeSecondary(entry, closeReason)
 
       if (g.secondaries.get(entry.scope) === entry) {
         g.secondaries.delete(entry.scope)
@@ -1135,6 +1140,14 @@ function foregroundPinned(entry: Secondary): boolean {
 const relayLeased = (entry: Secondary): boolean => entry.relayRetainCount > 0
 
 /** Pinned open against idle dispose: a relay lease or a kept route (gateway-kept-routes). Edits use relayLeased. */
+/** The close reason for a settled one-off request: the dial's first unanswered request wins, so a later
+ *  success on the same shared socket cannot hide it from the close line. */
+function settledReason(entry: Secondary, reason: string): string {
+  entry.failedRequestReason ??= reason.includes(' failed: ') ? reason : undefined
+
+  return entry.failedRequestReason ?? reason
+}
+
 function pinnedOpen(entry: Secondary): boolean {
   return relayLeased(entry) || isKeptRoute(entry.connectionId, entry.profile)
 }

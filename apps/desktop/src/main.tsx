@@ -44,6 +44,7 @@ import { listenForCloudSignIn } from './lib/cloud-signin'
 import { installImeEscapeGuard } from './lib/ime'
 import { installPortalBootAttributes } from './lib/portal-boot'
 import { queryClient } from './lib/query-client'
+import { buildRecoverableErrorReport } from './lib/recoverable-error-report'
 import { installRendererAnimationPauseState } from './lib/renderer-loop-pause'
 import { installSelectionCopyColorGuard } from './lib/selection-copy-colors'
 import { isTransparentWindow } from './lib/transparent-windows'
@@ -135,7 +136,27 @@ if (winParam === 'overlay') {
   startTerminalFontPrewarm()
   scheduleTerminalWorkspacePreload()
 
-  createRoot(document.getElementById('root')!).render(
+  createRoot(document.getElementById('root')!, {
+    /* React 19 recovers from an error thrown during a concurrent render by re-rendering the
+       whole root synchronously ("Minified React error #520"). Recovery involves no boundary
+       catch and the console line is minified, so the error that actually threw survives only
+       as `error.cause` — the class is invisible in desktop.log and every occurrence is
+       unattributable. Report it through the renderer-crash channel (#79428) before React
+       discards it. Logging must never take the root down with it. */
+    onRecoverableError: (error, errorInfo) => {
+      try {
+        window.hermesDesktop?.reportRendererError?.(
+          buildRecoverableErrorReport(
+            error,
+            errorInfo,
+            new URLSearchParams(window.location.search).get('win') ?? 'main'
+          )
+        )
+      } catch {
+        // Reporting is best-effort only.
+      }
+    }
+  }).render(
     <StrictMode>
       <RootErrorBoundary>
         <QueryClientProvider client={queryClient}>

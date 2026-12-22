@@ -1885,6 +1885,8 @@ def tool_error_class(kwargs: dict[str, Any], outcome: str | None = None) -> str:
 # a code not listed here keeps ``tool_error`` unless its family is backend.
 _CONNECTOR_CODE_CLASSES = {
     **dict.fromkeys(("CONNECTION_REQUIRED", "CONNECTION_EXPIRED"), "connection_required"),
+    # Agent-side execute failures on the Portal sign-in itself (``bridge._AUTH_ENTRY_CODES``).
+    **dict.fromkeys(("SIGN_IN_EXPIRED", "NOT_SET_UP"), "connection_required"),
     "TOOL_NOT_ALLOWED": "not_allowed",
     **dict.fromkeys(("ALIAS_REQUIRED", "ALIAS_UNKNOWN"), "alias"),
     "INVALID_ARGUMENTS": "invalid_arguments",

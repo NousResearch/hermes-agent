@@ -88,6 +88,7 @@ def test_result_records_pending_until_terminal_receipt(tmp_path, monkeypatch):
     authority = _FakeAuthority()
     monkeypatch.setattr(mailbox, "authority_delivery", authority)
     monkeypatch.setattr(delivery._sched, "load_config", dict)
+    monkeypatch.setattr(mailbox, "_bot_chat_tip", lambda home: "bot")  # the bot's chat exists (made with the bot)
     monkeypatch.setattr(config, "load_gateway_config", lambda: None)
     monkeypatch.setattr(subprocess, "run", Mock(side_effect=AssertionError("CLI")))
     updates = []

@@ -24,6 +24,7 @@ from tools.mcp import models as _models
 from tools.mcp import runtime as _lifecycle
 from tools.mcp import runtime as _loop
 from tools.mcp import runtime as _runtime
+from tools.mcp import sign_in as _sign_in
 from tools.mcp import transport as _config
 from tools.mcp.models import (
     MCPRuntimeStore,
@@ -834,8 +835,9 @@ def is_mcp_tool_parallel_safe(tool_name: str) -> bool:
 
 def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runtime: bool = True) -> list[dict]:
     """Per-server status dicts for banner/TUI: name, transport, tools, connected, disabled,
-    status (connected / disabled / connecting / failed / lazy / configured) and error for failed.
-    Reads cached runtime state only; never connects.
+    status (connected / disabled / connecting / failed / lazy / configured) and error for failed,
+    or for configured when the MCP SDK could not be imported. Reads cached runtime state only;
+    never connects.
 
     ``lazy`` is a registered-but-not-spawned server (``lazy: true``, tools from the schema
     cache): its tools are callable and the process starts on first use. Reporting it as
@@ -859,6 +861,9 @@ def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runt
                       if include_runtime and _key_visible_in_scope(k, current_scope)
                       and k in _store.lazy_configs}
 
+    # A server discovery never tried to connect is "configured"; when the SDK failed to import that
+    # is the whole story, so it rides along as the error instead of reading as "not started yet".
+    sdk_missing = _conn.mcp_sdk_unavailable_reason() if include_runtime else None
     result: list[dict] = []
     for name, cfg in configured.items():
         enabled = mcp_server_enabled(cfg)
@@ -880,6 +885,8 @@ def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runt
             entry["error"] = connect_errors[name]
         elif status == "lazy":
             entry["tools"] = lazy_tools[name]
+        elif status == "configured" and sdk_missing:
+            entry["error"] = sdk_missing
         entry["needs_auth"] = bool(server is not None and not live and server._auth_park is not None)
         if server is not None and not live and server._header_auth_park is not None:
             entry["credentials_rejected"] = True
@@ -887,7 +894,27 @@ def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runt
     return result
 
 
+def sign_in_can_be_asked(server_name: str) -> bool:
+    """Whether this server is parked on a sign-in nobody was asked for and the current caller can be asked."""
+    with _store.lock:
+        server = _store.servers.get(_resolve_server_key(server_name))
+    return _sign_in.can_ask_now(server)
+
+
+def reconnect_for_sign_in(server_name: str) -> bool:
+    """Reconnect such a server for the current caller, who named it, and wait for the sign-in. General
+    discovery passes never do this: they would open a browser for a server the user did not ask for."""
+    with _store.lock:
+        server = _store.servers.get(_resolve_server_key(server_name))
+    if server is None or not _sign_in.can_ask_now(server):
+        return False
+    return _sign_in.wait_for_sign_in(server_name, server, "sign-in", lambda: _loop._signal_reconnect_and_wait(
+        server_name, server, op_description="sign-in", timeout=_sign_in.sign_in_wait(server), stop_on_failure=True))
+
+
 def _parked_tool_refusal(server_name: str, server: _conn.MCPServerTask) -> Optional[str]:
+    if _sign_in.can_ask_now(server):
+        return None
     if isinstance(getattr(server, "_auth_park", None), tuple):
         return (
             f"MCP server '{server_name}' is disconnected and requires re-authentication. "
@@ -1026,13 +1053,15 @@ def _try_revive_parked_tool(tool_name: str, *, timeout: float) -> Optional[str]:
         breaker = _check_circuit_breaker(server_name)
         if breaker is not None:
             return _unwrap_tool_error_message(breaker)
-        reconnected = _loop._wake_if_disconnected_and_wait(
-            server_name,
-            server,
-            op_description=f"on-demand revival for {tool_name}",
-            timeout=timeout,
-            stop_on_failure=True,
-        )
+        reconnected = _sign_in.wait_for_sign_in(server_name, server, f"on-demand revival for {tool_name}", lambda: (
+            _loop._wake_if_disconnected_and_wait(
+                server_name,
+                server,
+                op_description=f"on-demand revival for {tool_name}",
+                # A sign-in is asked only of a caller that waits for it to finish.
+                timeout=max(timeout, _sign_in.sign_in_wait(server)) if _sign_in.can_ask_now(server) else timeout,
+                stop_on_failure=True,
+            )))
         if not reconnected:
             refusal = _parked_tool_refusal(server_name, server)
             if refusal is not None:

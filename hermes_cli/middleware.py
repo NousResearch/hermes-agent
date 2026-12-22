@@ -187,6 +187,7 @@ def run_checked_tool_execution(
     tool_name: str, args: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], **context: Any,
 ) -> Any:
     """Execution wrappers can short-circuit but must not change an already checked request."""
+    policy_blocks: list[str] | None = context.pop("policy_blocks", None)
     from hermes_cli.plugin_sdk.delivery import SdkCallback
     from hermes_cli.plugins import _delivery_manager
     from tools.registry import tool_error
@@ -204,12 +205,19 @@ def run_checked_tool_execution(
     )
     if not has_sdk_wrapper and not has_sdk_policy:
         return run_tool_execution_middleware(tool_name, args, next_call, wrappers=wrappers, **context)
+
+    def refuse(message: str, **details: Any) -> str:
+        # Carry a refusal separately from the wrapper's result: a connector must not retry it.
+        if policy_blocks is not None:
+            policy_blocks.append(message)
+        return tool_error(message, **details)
+
     try:
         checked = deepcopy(args)
         # Python equality considers True, 1 and 1.0 equal; the tool's schema does not.
         fingerprint = json.dumps(checked, allow_nan=False, sort_keys=True)
     except (ValueError, TypeError) as exc:
-        return tool_error(
+        return refuse(
             f"Tool arguments must be JSON-serializable: {exc}",
             error_type="invalid_arguments",
         )
@@ -218,9 +226,9 @@ def run_checked_tool_execution(
         try:
             proposed_fingerprint = json.dumps(proposed, allow_nan=False, sort_keys=True)
         except (ValueError, TypeError):
-            return tool_error("Tool arguments changed after authorization; make edits in tool_request instead")
+            return refuse("Tool arguments changed after authorization; make edits in tool_request instead")
         if proposed_fingerprint != fingerprint:
-            return tool_error("Tool arguments changed after authorization; make edits in tool_request instead")
+            return refuse("Tool arguments changed after authorization; make edits in tool_request instead")
         return next_call(checked)
 
     return run_tool_execution_middleware(tool_name, args, dispatch, wrappers=wrappers, **context)

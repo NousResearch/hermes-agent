@@ -3,6 +3,8 @@ headers, redirect header stripping, exception-group unwrapping, auth/session-exp
 method-not-found detection and connect-error formatting. Split from tools/mcp/client.py."""
 
 import asyncio
+import codecs
+import collections
 import contextlib
 import contextvars
 import errno
@@ -184,6 +186,11 @@ _TOOL_CALL_STATUSES: contextvars.ContextVar[Optional[dict]] = contextvars.Contex
 # tools/call failure can name what the server actually said instead of only the SDK's opaque -32603.
 _TOOL_CALL_REJECTIONS: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
     "mcp_tool_call_rejections", default=None)
+# Same per-call scoping for what the wire showed: ``{JSON-RPC id: {"sent": bool, "answered": bool}}``. The
+# request hook opens an entry per leg; the transport marks it sent when the connection took the whole
+# request body, and answered when the response carried the JSON-RPC result or error (``_AnswerWatch``).
+# With the status above, a write is definitive only on an answer or a refusal.
+_TOOL_CALL_WIRE: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("mcp_tool_call_wire", default=None)
 
 
 _TRACKED_RPC_METHODS = frozenset({
@@ -207,10 +214,17 @@ def _tools_call_id(request):
 
 
 async def _clear_prior_rpc_status(request) -> None:
-    """An OAuth resend can run without returning headers to the response hook."""
-    statuses = _TOOL_CALL_STATUSES.get()
-    if statuses and (rid := _tools_call_id(request)) is not None:
+    """Request hook. An OAuth resend can run without returning headers to the response hook, so a leg
+    starts with no status, and with nothing yet sent or answered."""
+    statuses, wire = _TOOL_CALL_STATUSES.get(), _TOOL_CALL_WIRE.get()
+    if not statuses and wire is None:
+        return
+    if (rid := _tools_call_id(request)) is None:
+        return
+    if statuses:
         statuses.pop(rid, None)
+    if wire is not None:
+        wire[rid] = {"sent": False, "answered": False}  # the transport marks both for this leg
 
 
 def _make_http_rejection_recorder(sink: dict):
@@ -520,18 +534,211 @@ def _shown_url(url: str) -> str:
     return redact_sensitive_text(url, redact_url_credentials=True)
 
 
+def _coerce_rpc_id(rid):
+    """The SDK's correlation key (``mcp.shared.dispatcher.coerce_request_id``): a stringified int id is
+    the int, so a server echoing ``"7"`` for request 7 still answers it. A bool is never an id."""
+    if isinstance(rid, bool) or not isinstance(rid, (int, str)):
+        return None
+    if isinstance(rid, str):
+        try:
+            return int(rid)
+        except ValueError:
+            return rid
+    return rid
+
+
+class _AnswerBook:
+    """One HTTP client's outstanding tools/call marks, so an answer that does not ride its own POST still
+    finds its request: by JSON-RPC id (a legacy SSE server answers on the GET opened at connect, a JSON
+    body may carry any pending id) and by the last SSE event id seen for the request (the SDK resumes a
+    request's stream with a GET carrying ``Last-Event-ID`` and takes any answer there as that request's).
+    Bounded: an answer that never comes must not grow it forever."""
+
+    _MAX = 256
+
+    def __init__(self) -> None:
+        self._by_id: collections.OrderedDict = collections.OrderedDict()
+        self._by_event: collections.OrderedDict = collections.OrderedDict()
+
+    @staticmethod
+    def _put(table, key, mark) -> None:
+        table[key] = mark
+        table.move_to_end(key)
+        while len(table) > _AnswerBook._MAX:
+            table.popitem(last=False)
+
+    def register(self, rid, mark: dict) -> None:
+        if (key := _coerce_rpc_id(rid)) is not None:
+            mark["rpc_key"] = key
+            self._put(self._by_id, key, mark)
+
+    def waiting(self) -> bool:
+        return bool(self._by_id)
+
+    def by_id(self, rid) -> Optional[dict]:
+        key = _coerce_rpc_id(rid)
+        return self._by_id.get(key) if key is not None else None
+
+    def by_event(self, event_id: str) -> Optional[dict]:
+        return self._by_event.get(event_id) if event_id else None
+
+    def note_event(self, event_id: str, mark: dict) -> None:
+        """The SDK resumes from the LAST event id it saw on the request's stream."""
+        if previous := mark.get("event_id"):
+            if self._by_event.get(previous) is mark:
+                del self._by_event[previous]
+        mark["event_id"] = event_id
+        self._put(self._by_event, event_id, mark)
+
+    def answered(self, mark: dict) -> None:
+        mark["answered"] = True
+        if (key := mark.get("rpc_key")) is not None and self._by_id.get(key) is mark:
+            del self._by_id[key]
+        if (event_id := mark.get("event_id")) and self._by_event.get(event_id) is mark:
+            del self._by_event[event_id]
+
+
+class _AnswerWatch:
+    """Reads one response body the way the SDK does and marks the request a genuine answer belongs to.
+
+    The SDK's rules (mcp 2.x ``StreamableHTTPTransport`` / ``sse_client``):
+
+    - On a request's own SSE stream (its POST, or a GET resuming it with ``Last-Event-ID``) any JSON-RPC
+      result or error is that request's answer: ``_handle_sse_event`` rewrites its id.
+    - A 2xx JSON body is forwarded as is, and any other SSE stream (the legacy transport's GET, the
+      standalone GET) too: the session correlates by id, with ``"7"`` and ``7`` one id.
+    - A 4xx/5xx JSON body counts only as a JSON-RPC error, which the SDK binds to the request.
+
+    Only bytes the server sent are read here, so the SDK's synthesized closure (``-32000`` when a stream
+    ends without an answer) is never an answer. Heartbeats, notifications and requests are not answers.
+    This is a side channel: any failure in it (an unsupported encoding, a parse error, a missing piece)
+    disables the watch and never reaches the stream the SDK reads, and an unwatched write errs toward an
+    uncertain outcome rather than hiding a duplicate."""
+
+    def __init__(self, book: _AnswerBook, own: Optional[dict], status: int, headers, *,
+                 sse_only: bool = False) -> None:
+        self._book, self._own, self._dead = book, own, True
+        self._body = bytearray()
+        self._decoder = self._parser = self._adapter = None
+        try:
+            ctype = headers.get("content-type", "").lower()
+            self._sse = ctype.startswith("text/event-stream") and status < 300
+            # The SDK reads a GET only as an event stream (``EventSource``), and only after a 2xx.
+            self._json = ctype.startswith("application/json") and not sse_only
+            self._errors_only = status >= 400  # the SDK reads a refusal's JSON-RPC error, nothing else
+            if not (self._sse or self._json):
+                return
+            from httpx2._decoders import MultiDecoder  # health: allow PLC0415 -- optional MCP SDK extra
+            from httpx2._sse import _SSEParser  # health: allow PLC0415 -- optional MCP SDK extra
+            from mcp_types import (  # health: allow PLC0415 -- optional MCP SDK extra
+                JSONRPCError, JSONRPCResponse, jsonrpc_message_adapter)
+            codings = [c.strip().lower() for c in headers.get("content-encoding", "").split(",") if c.strip()]
+            self._decoder = MultiDecoder(codings) if codings else None
+            self._parser = _SSEParser() if self._sse else None
+            self._text = codecs.getincrementaldecoder("utf-8")("replace")
+            self._adapter, self._error_type = jsonrpc_message_adapter, JSONRPCError
+            self._answers = (JSONRPCResponse, JSONRPCError)
+            self._dead = False
+        except Exception:
+            logger.debug("MCP answer watch unavailable", exc_info=True)
+
+    def _settled(self) -> bool:
+        return self._dead or (self._own is not None and bool(self._own.get("answered")))
+
+    def feed(self, raw: bytes) -> None:
+        if self._settled():
+            return
+        try:
+            self._take(b"".join(self._decoder.decode(raw)) if self._decoder is not None else raw)
+        except Exception:
+            self._dead = True
+            logger.debug("MCP answer watch disabled", exc_info=True)
+
+    def close(self) -> None:
+        if self._settled():
+            return
+        try:
+            if self._decoder is not None:
+                self._take(b"".join(self._decoder.flush()))
+            if self._parser is not None:
+                for sse in self._parser.flush():
+                    self._event(sse)
+            elif self._json:
+                self._check(bytes(self._body), own_stream=self._errors_only)
+        except Exception:
+            logger.debug("MCP answer watch disabled", exc_info=True)
+        self._dead = True
+
+    def _take(self, data: bytes) -> None:
+        if self._parser is not None:
+            for sse in self._parser.decode(self._text.decode(data)):
+                self._event(sse)
+        elif self._json:
+            self._body += data
+
+    def _event(self, sse) -> None:
+        if self._own is not None and sse.id:
+            self._book.note_event(sse.id, self._own)  # where the SDK would resume this request
+        if sse.event == "message" and sse.data:
+            self._check(sse.data, own_stream=self._own is not None)
+
+    def _check(self, data, *, own_stream: bool) -> None:
+        if not data or not (own_stream or self._book.waiting()):
+            return
+        adapter = self._adapter
+        if adapter is None:
+            return
+        try:
+            message = adapter.validate_json(data, by_name=False)
+        except ValueError:  # pydantic's ValidationError is a ValueError: the SDK's own parse fails too
+            return
+        if not isinstance(message, self._error_type if self._errors_only else self._answers):
+            return
+        mark = self._own if own_stream else self._book.by_id(message.id)
+        if mark is not None and not mark.get("answered"):
+            self._book.answered(mark)
+
+
 def _make_mcp_body_cap_transport(httpx_mod, inner_transport, limit: int = _MCP_HTTP_MAX_BODY_BYTES):
     """Wrap ``inner_transport`` so every response body is size-capped. ``httpx_mod`` must be the SDK's
     own httpx module (``sdk_httpx()``): the transport is handed to that SDK's ``AsyncClient``."""
 
+    class _SentStream(httpx_mod.AsyncByteStream):
+        """A tools/call request body: once the connection has taken its last byte, the request is sent.
+        A connect failure, or a write that times out mid-body, leaves nothing the server could act on."""
+
+        def __init__(self, inner, mark: dict):
+            self._inner, self._mark = inner, mark
+
+        async def __aiter__(self):
+            if hasattr(self._inner, "__aiter__"):
+                async for chunk in self._inner:
+                    yield chunk
+            else:
+                for chunk in self._inner:
+                    yield chunk
+            self._mark["sent"] = True
+
+        async def aclose(self):
+            if callable(close := getattr(self._inner, "aclose", None)):
+                await close()
+
     class _CappedStream(httpx_mod.AsyncByteStream):
-        def __init__(self, inner, is_sse: bool, url: str):
-            self._inner, self._is_sse, self._url = inner, is_sse, url
+        def __init__(self, inner, is_sse: bool, url: str, watch: Optional[_AnswerWatch] = None):
+            self._inner, self._is_sse, self._url, self._watch = inner, is_sse, url, watch
 
         def _reject(self, kind: str):
             return httpx_mod.ReadError(f"MCP {kind} exceeds {limit} bytes (from {_shown_url(self._url)})")
 
         async def __aiter__(self):
+            async for chunk in self._capped():
+                if self._watch is not None:
+                    self._watch.feed(chunk)  # before the SDK sees it: an answer is noted first (never raises)
+                yield chunk
+            if self._watch is not None:
+                self._watch.close()
+
+        async def _capped(self):
             counted = 0
             tail = b""
             async for chunk in self._inner:
@@ -559,8 +766,27 @@ def _make_mcp_body_cap_transport(httpx_mod, inner_transport, limit: int = _MCP_H
     class _BodyCapTransport(httpx_mod.AsyncBaseTransport):
         def __init__(self, inner):
             self._inner = inner
+            # Per client: a legacy SSE answer, or a resumed stream, reaches the request through it.
+            # POSTs and GETs of one server share a URL scheme, so they share this transport (or mount).
+            self._book = _AnswerBook()
+
+        def _watch(self, request, response, mark: Optional[dict]) -> Optional[_AnswerWatch]:
+            if mark is None and request.method == "GET":
+                # The SDK resuming a request's own stream (``Last-Event-ID``), else a stream that may carry
+                # any pending request's answer (the legacy transport's, or the standalone GET).
+                resumed = self._book.by_event(request.headers.get("last-event-id", ""))
+                return _AnswerWatch(self._book, resumed, response.status_code, response.headers, sse_only=True)
+            if mark is None:
+                return None
+            return _AnswerWatch(self._book, mark, response.status_code, response.headers)
 
         async def handle_async_request(self, request):
+            wire = _TOOL_CALL_WIRE.get()
+            rid = _tools_call_id(request) if wire else None
+            mark = wire.get(rid) if wire and rid is not None else None
+            if mark is not None:
+                self._book.register(rid, mark)
+                request.stream = _SentStream(request.stream, mark)
             response = await self._inner.handle_async_request(request)
             declared = response.headers.get("content-length")
             with contextlib.suppress(ValueError):
@@ -569,7 +795,12 @@ def _make_mcp_body_cap_transport(httpx_mod, inner_transport, limit: int = _MCP_H
                     raise httpx_mod.ReadError(f"MCP HTTP response declares Content-Length {declared} > {limit} "
                                               f"bytes cap (from {_shown_url(str(request.url))})")
             is_sse = "text/event-stream" in response.headers.get("content-type", "").lower()
-            response.stream = _CappedStream(response.stream, is_sse, str(request.url))
+            try:
+                watch = self._watch(request, response, mark)
+            except Exception:  # a side channel: never fail the request it watches
+                logger.debug("MCP answer watch unavailable", exc_info=True)
+                watch = None
+            response.stream = _CappedStream(response.stream, is_sse, str(request.url), watch)
             return response
 
         async def aclose(self):

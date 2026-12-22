@@ -527,6 +527,7 @@ from cron.jobs import (
     clear_run_claim, get_due_jobs, heartbeat_fire_claim, heartbeat_run_claim, mark_job_run,
     save_job_output, self_removal_delivery_allowed, self_removal_delivery_scope, use_cron_store)
 from cron import job_args as _job_args, store_health
+from cron.builtin_jobs import hand_over_output
 from cron.execution_identity import enter_cron_execution, exit_cron_execution
 from cron.executions import (
     FIRER_FINISHED_STATES, _TERMINAL_STATES, HANDOFF_ADOPTION_GRACE_SECONDS, create_execution, finish_execution,
@@ -1463,28 +1464,7 @@ def _run_no_agent_job(
         logger.exception("Job '%s': script execution raised unexpectedly", job_id)
         ok, output = False, f"Script execution failed: {exc}"
 
-    now_iso = _hermes_now().strftime("%Y-%m-%d %H:%M:%S")
-    header = _job_doc_header(job_name, job_id, now_iso, "no_agent (script)")
-
-    if not ok:
-        # Deliver the error: a silently broken watchdog is the worst-case outcome.
-        alert = (
-            f"⚠ Cron watchdog '{job_name}' script failed\n\n"
-            f"{output}\n\n"
-            f"Time: {now_iso}"
-        )
-        return False, f"{header}**Status:** script failed\n\n{output}\n", alert, output
-
-    # wakeAgent=false is a silent signal, same as empty stdout.
-    if not _parse_wake_gate(output):
-        logger.info("Job '%s' (no_agent): wakeAgent=false gate — silent run", job_id)
-        return True, f"{header}**Status:** silent (wakeAgent=false)\n", SILENT_MARKER, None
-
-    if not output.strip():
-        logger.info("Job '%s' (no_agent): empty stdout — silent run", job_id)
-        return True, f"{header}**Status:** silent (empty output)\n", SILENT_MARKER, None
-
-    return True, f"{header}\n---\n\n{output}\n", output, None
+    return no_agent_result(job, job_id, job_name, ok, output)
 
 
 def _apply_monitor_gate(
@@ -2915,7 +2895,8 @@ def _save_compose_deliver(
                 "Job '%s': suppressing failure notice — automatic re-run pending", job["id"])
     # Not a substring check: bare "SILENT"/"NO_REPLY" or a report quoting "[SILENT]" must
     # not be swallowed; bracketed-prefix / trailing-line tolerance is kept.
-    if d.should_deliver and d.success and _is_cron_silence_response(deliver_content):
+    if (d.should_deliver and d.success and not job.get("_verbatim_output")
+            and _is_cron_silence_response(deliver_content)):
         # Cron silence suppression — see _is_cron_silence_response. Replaces the old `SILENT_MARKER in
         # ...upper()` substring check, which both leaked bracketless near-markers ("SILENT" / "NO_REPLY")
         # and wrongly swallowed a real report that merely quoted "[SILENT]" mid-sentence (#51438, #46917).
@@ -2951,7 +2932,7 @@ def _save_compose_deliver(
         return
     try:
         with fence.side_effect_fence() as owns_delivery:
-            if not owns_delivery:
+            if not owns_delivery or not hand_over_output(job, d.success):
                 raise _FireClaimLostDuringSideEffect
             d.delivery_attempted = True
             d.delivery_error = _deliver_result(
@@ -4186,7 +4167,7 @@ from cron.scheduler_delivery import (
     _resolve_delivery_target, _resolve_delivery_targets,
 )
 from cron.scheduler_script import (
-    _get_session_db_timeout, _run_job_script_with_claim_heartbeat, _start_heartbeat_thread,
+    _get_session_db_timeout, _run_job_script_with_claim_heartbeat, _start_heartbeat_thread, no_agent_result,
 )
 from cron.scheduler_prompt import (
     _PROMPT_FRAME, _PROMPT_HEADING, _PROMPT_SEPARATOR, _RESPONSE_FRAME, _RESPONSE_HEADING,

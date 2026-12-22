@@ -231,6 +231,24 @@ class TestOwnershipIsolation(RemoteKernelBase):
         remaining_owner = next(iter(_REMOTE_KERNELS))[0]
         self.assertEqual(remaining_owner, "owner-b")
 
+    def test_mcp_tool_changes_keep_the_kernel_and_bind_each_cells_grants(self):
+        """Connector grants follow the session's MCP tools from cell to cell; the kernel stays."""
+        from tools import code_execution_tool
+        from tools.code_execution_tool import _sandbox_tools_for
+        from tools.code_kernel_remote import _remote_write as ship
+
+        env = ScriptedEnv(_spawn_ok_handlers([_cell(execution_count=n) for n in (1, 2, 3)]))
+        _run(env, tools=_sandbox_tools_for(["read_file"]))  # no MCP tool yet
+        _run(env, tools=_sandbox_tools_for(["read_file", "mcp__inbox__list"]))
+        third = _run(env, tools=_sandbox_tools_for(["read_file", "mcp__inbox__other"]))
+        self.assertTrue(third["kernel"]["reused"], third)
+        self.assertEqual(sum(1 for c in env.commands if "nohup" in c), 1)
+        allowed = code_execution_tool._rpc_poll_loop.call_args.args[6]
+        self.assertIn("connector_call:mcp__inbox__other", allowed)
+        self.assertNotIn("connector_call:mcp__inbox__list", allowed)
+        stubs = next(call.args[2] for call in ship.call_args_list if call.args[1].endswith("/hermes_tools.py"))
+        self.assertIn("def connector_call(", stubs)
+
 
 class TestIdleReapAndCapEviction(RemoteKernelBase):
     """Unlike local session kernels, remote kernels had no idle-reap or

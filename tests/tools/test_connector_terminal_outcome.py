@@ -219,7 +219,8 @@ def test_a_sign_in_lost_after_proof_nothing_ran_keeps_the_ordinary_failure(monke
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
     out = _approved_send(monkeypatch)
     assert len(wire.executes) == (1 if first else 0) and len(wire.outcomes) == 1
-    assert out == {"error": {"code": "PROVIDER_ERROR",
+    # The missing sign-in is its own class (SIGN_IN_EXPIRED), never PROVIDER_ERROR: callers read that as an outage.
+    assert out == {"error": {"code": "SIGN_IN_EXPIRED",
                              "message": "The connector gateway request failed: no portal access token available"}}
     assert _recorded() is None  # unchanged: a sign-in failure is never proof the account is unreported
 

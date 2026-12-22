@@ -14,10 +14,13 @@ import shlex
 import socket
 import threading
 import time
+from collections.abc import Callable
 
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
 from tools.builtin.files.tracking import programmatic_file_read
+from tools.connectors.read_request import CONNECTOR_CALL, GRANT_PREFIX, rpc_grant_refusal
+from tools.connectors.reads import rpc_read
 from tools.registry import tool_error
 
 # Logger name kept as the origin module's so existing log expectations hold.
@@ -27,8 +30,13 @@ logger = logging.getLogger("tools.code_execution_tool")
 _TERMINAL_BLOCKED_PARAMS = {"background", "pty", "notify", "notify_on_complete", "watch_patterns", "heartbeat", "persist_on_release"}
 
 
-def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **identity) -> str:
-    """Run one tool call a sandbox script made, then record it like the same call made directly."""
+def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, *,
+                          cell_active: Callable[[], bool] | None = None, **identity) -> str:
+    """Run one tool call a sandbox script made, then record it like the same call made directly.
+    ``cell_active`` tells a connector read, which may wait on an approval, whether its cell is still running."""
+    if tool_name == CONNECTOR_CALL:
+        # Runs here, inside the cell's context, so the read uses the cell's profile scope.
+        return rpc_read(tool_args, task_id=task_id, cell_active=cell_active, **identity)
     # health: allow PLC0415 -- tools.calls triggers discovery of code_execution_tool, which imports this module.
     from tools import calls as tool_calls
 
@@ -38,10 +46,14 @@ def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **ident
     return result
 
 
-def _default_dispatch(task_id, session_id=None, turn_id=None, conversation_id=None):
+def _default_dispatch(task_id, session_id=None, turn_id=None, conversation_id=None,
+                      stop_event: threading.Event | None = None):
+    # The host sets the cell's stop event when the cell settles, on a timeout too.
+    cell_active = (lambda: not stop_event.is_set()) if stop_event is not None else None
+
     def dispatch(tool_name, tool_args):
         return dispatch_sandbox_call(tool_name, tool_args, task_id, session_id=session_id,
-                                     turn_id=turn_id, conversation_id=conversation_id)
+                                     turn_id=turn_id, conversation_id=conversation_id, cell_active=cell_active)
     return dispatch
 
 
@@ -112,15 +124,17 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
     call consumes budget and is logged; refusals are free."""
     tool_name = request.get("tool", "")
     tool_args = request.get("args", {})
-    if tool_name not in allowed_tools:
+    if not isinstance(tool_name, str) or tool_name not in allowed_tools or tool_name.startswith(GRANT_PREFIX):
         return tool_error(f"Tool '{tool_name}' is not available in execute_code. "
-                          f"Available: {', '.join(sorted(allowed_tools))}")
+                          f"Available: {', '.join(sorted(t for t in allowed_tools if not t.startswith(GRANT_PREFIX)))}")
     if tool_call_counter[0] >= max_tool_calls:
         message = (f"Tool call limit reached ({max_tool_calls}). "
                    "No more tool calls allowed in this execution.")
         if isinstance(tool_call_log, RpcLog) and tool_call_log.limit_error is None:
             tool_call_log.limit_error = {"tool": tool_name, "error": message}
         return tool_error(message)
+    if tool_name == CONNECTOR_CALL and (refusal := rpc_grant_refusal(tool_args, allowed_tools)):
+        return refusal
     if tool_name == "terminal" and isinstance(tool_args, dict):
         for param in _TERMINAL_BLOCKED_PARAMS:
             tool_args.pop(param, None)
@@ -165,14 +179,18 @@ def tool_errors_since(tool_call_log: list, start: int = 0) -> list:
 
 def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: list,
                      tool_call_counter: list, max_tool_calls: int, allowed_tools: frozenset,
-                     stop_event: threading.Event, rpc_token: str, dispatch=None):
+                     stop_event: threading.Event, rpc_token: str, dispatch=None,
+                     current_allowed: Callable[[], frozenset] | None = None):
     """Accept one client and serve newline-delimited JSON requests until it disconnects, idles
     300s, or the call limit is reached. ``tool_call_counter`` is a mutable ``[int]``. ``dispatch``
     overrides how an allowed, budgeted call runs: per-call sandboxes use the default (the thread
     carries the cell's context); session kernels rebind each call to the CURRENT cell's authority.
+    ``current_allowed``, when given, replaces ``allowed_tools`` and is read once per request: a
+    session kernel's allow-list is the current cell's, since connector grants change with the
+    session's MCP tools.
     """
     if dispatch is None:
-        dispatch = _default_dispatch(task_id)
+        dispatch = _default_dispatch(task_id, stop_event=stop_event)
     conn = None
     try:
         server_sock.settimeout(0.05)
@@ -206,7 +224,8 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                     resp = tool_error(f"Invalid RPC request: {exc}")
                 else:
                     resp = _handle_rpc_request(
-                        request, allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,
+                        request, allowed_tools=current_allowed() if current_allowed else allowed_tools,
+                        tool_call_counter=tool_call_counter,
                         max_tool_calls=max_tool_calls, dispatch=dispatch, tool_call_log=tool_call_log,
                         call_start=call_start, where="sandbox",
                     ) if _rpc_token_ok(request, rpc_token) else tool_error("Unauthorized RPC request")
@@ -229,7 +248,7 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
     """Poll the remote filesystem for request files and answer them. Background thread; each
     ``env.execute()`` is an independent process, so this is safe alongside the script-execution
     thread. Malformed or unauthorized requests are removed without a response."""
-    dispatch = _default_dispatch(task_id, session_id, turn_id, conversation_id)
+    dispatch = _default_dispatch(task_id, session_id, turn_id, conversation_id, stop_event)
     poll_interval = 0.1
     quoted_rpc_dir = shlex.quote(rpc_dir)
     while not stop_event.is_set():

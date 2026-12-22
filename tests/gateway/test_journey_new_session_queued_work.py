@@ -81,6 +81,18 @@ def test_new_session_never_absorbs_or_drops_earlier_queued_work(tmp_path, restar
             view = GatewayChatView(client, snapshot, quiet=True)
             a = ids['a'] = view.session_id
             assert 'result' in await rpc(other, 'session.resume', session_id=a)
+
+            async def settled(session_id):
+                # Settlement commits the terminal row before it publishes message.complete. A
+                # receipt reads as terminal only once that frame is out, as viewers see it.
+                rows = [r for r in admissions().values() if r['target_session_id'] == session_id]
+                for row in rows:
+                    receipt = await client.rpc('prompt.receipt', session_id=session_id,
+                                               admission_id=row['admission_id'])
+                    if receipt['status'] != 'terminal':
+                        return False
+                return bool(rows)
+
             await client.rpc('prompt.submit', session_id=a, input_id='A_HEAD', text='BLOCK_STARTED')
             assert await asyncio.to_thread(peer.blocked.wait, 20)
             for name in A_FOLLOWERS:
@@ -90,8 +102,7 @@ def test_new_session_never_absorbs_or_drops_earlier_queued_work(tmp_path, restar
             assert b != a
             # B is its own FIFO: it answers while A's head is still blocked in the model.
             await view.submit('B_TURN')
-            await until(lambda: any(r['target_session_id'] == b and r['status'] == 'terminal'
-                                    for r in admissions().values()))
+            await until(lambda: settled(b))
             rows = admissions()
             assert {k: (r['target_session_id'], r['status']) for k, r in rows.items() if k.startswith('A_')} == {
                 'A_HEAD': (a, 'started'), **{n: (a, 'queued') for n in A_FOLLOWERS}}, rows
@@ -107,6 +118,7 @@ def test_new_session_never_absorbs_or_drops_earlier_queued_work(tmp_path, restar
                 return
             peer.release.set()
             await until(lambda: all(r['status'] == 'terminal' for r in admissions().values()))
+            await until(lambda: settled(a))
             # The viewer that stayed on A saw A's work finish; the /new view was rebound to B only.
             events = (await rpc(other, 'session.events.since', session_id=a, replay_epoch=a_snapshot['replay_epoch'],
                                 last_sequence=a_snapshot['last_sequence']))['result']['events']

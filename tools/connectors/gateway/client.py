@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional, Protocol, Sequence
+from urllib.parse import quote
 
 import httpx
 import requests
@@ -42,6 +43,7 @@ from tools.connectors.gateway.errors import (
 from tools.connectors.gateway.merge import CallTrace, PlannedCall
 from tools.managed_gateway_auth import note_gateway_status
 from tools.managed_gateway_identity import CallRef, connector_headers, log_connector_outcome, response_request_id
+from tools.managed_tool_gateway import read_nous_access_token_outcome
 
 logger = logging.getLogger(__name__)
 
@@ -322,9 +324,23 @@ def _default_endpoint_resolver() -> Optional[str]:
 
 
 def _default_header_provider(url: str) -> dict:
+    """The managed bearer for *url*, ``{}`` when there is none to send. A bearer missing only because its
+    refresh failed for a reason that may pass (an outage) raises a retryable :class:`GatewayAuthError`,
+    as the Portal client does, so no caller reports the sign-in itself as broken."""
     from tools.managed_gateway_auth import managed_gateway_auth_headers
 
-    return managed_gateway_auth_headers(url)
+    refresh_retryable = False
+
+    def read_token() -> Optional[str]:
+        nonlocal refresh_retryable
+        token, refresh_retryable = read_nous_access_token_outcome()
+        return token
+
+    headers = managed_gateway_auth_headers(url, token_reader=read_token)
+    if refresh_retryable:
+        raise GatewayAuthError("could not refresh the Nous Portal sign-in; try again later",
+                               code="NO_TOKEN", status=401, retryable=True)
+    return headers
 
 
 class ConnectorClient:
@@ -419,6 +435,22 @@ class ConnectorClient:
                 return None
             raise
         return self._checked(wire.ConnectorAccount, reply, "connector account").model_dump(by_alias=True)
+
+    def watch_account(self, connection_id: str, *, on: bool) -> dict[str, Any]:
+        """Mirror the user's watch consent (PUT/DELETE accounts/{id}/watch) so the gateway pushes the
+        account's changes. A gateway without event push answers 404; a connector without push
+        triggers 409 ``watch_unsupported``: the caller keeps pulling either way."""
+        path = f"{wire.CONNECTOR_ACCOUNTS_PATH}/{quote(connection_id, safe='')}/watch"
+        reply = self._request("PUT" if on else "DELETE", path, {} if on else None, retries=0)
+        return self._checked(wire.ConnectorWatchResponse, reply, "connector watch").model_dump(by_alias=True)
+
+    def events(self, cursor: str, *, wait: int = 0) -> dict[str, Any]:
+        """The caller's watched-account events after ``cursor``, oldest first. ``wait`` seconds
+        long-poll an empty read; the answer's cursor equals ``cursor`` when nothing arrived."""
+        wait = max(0, min(int(wait), wire.CONNECTOR_EVENTS_MAX_WAIT_SECONDS))
+        path = f"{wire.CONNECTOR_EVENTS_PATH}?cursor={quote(cursor, safe='')}&wait={wait}"
+        reply = self._request("GET", path, None, timeout=DEFAULT_TIMEOUT_SECONDS + wait, retries=0)
+        return self._checked(wire.ConnectorEventsResponse, reply, "connector events").model_dump(by_alias=True)
 
     def stage_file(self, *, toolkit: str, tool: str, filename: str, mimetype: str, size: int) -> dict[str, Any]:
         """A presigned upload for one file input: ``{upload_url, headers, descriptor, expires_at}``.
@@ -615,7 +647,8 @@ class ConnectorClient:
     ) -> Optional[dict[str, Any]]:
         """``None`` when the gateway rejected the single-call form itself (an older gateway)."""
         body = wire.ConnectorExecuteSingleRequest(
-            call=wire.ConnectorExecuteCall(connector=plan.connector, tool=plan.tool, arguments=plan.arguments),
+            call=wire.ConnectorExecuteCall(connector=plan.connector, tool=plan.tool, arguments=plan.arguments,
+                                           account=plan.account),
             return_to=return_to, op=op,
         ).model_dump(by_alias=True, exclude_none=True)
         url = self._url(wire.CONNECTOR_EXECUTE_PATH)
@@ -659,7 +692,7 @@ class ConnectorClient:
         body = wire.ConnectorExecuteRequest(
             tools=[
                 wire.ConnectorExecuteCall(
-                    connector=plan.connector, tool=plan.tool, arguments=plan.arguments
+                    connector=plan.connector, tool=plan.tool, arguments=plan.arguments, account=plan.account
                 )
                 for plan in planned
             ],
@@ -702,7 +735,8 @@ class ConnectorClient:
 
         A 401 refuses the bearer it carried for the process, and the request goes once more only when
         the header provider now yields a different bearer: a 401 means the gateway ran nothing, so the
-        resend replays no work, and a provider with no new bearer gets the 401 back.
+        resend replays no work, and a provider with no new bearer gets the 401 back. A provider that
+        raises (a refresh that may pass later) replaces the 401, whose outcome is logged here.
 
         Each transmission's preparation (its bearer and headers) starts with
         :meth:`_Attempts.preparing`, so a failure there keeps what the transmissions before it proved."""
@@ -713,7 +747,14 @@ class ConnectorClient:
         if response is None or not note_gateway_status(headers, int(getattr(response, "status_code", 0))):
             return response
         attempts.preparing()
-        fresh = dict(self._header_provider(url))
+        try:
+            fresh = dict(self._header_provider(url))
+        except GatewayAuthError as exc:
+            refused = parse_gateway_error(401, _safe_json(response))
+            exc.request_id = refused.request_id or response_request_id(response)
+            log_connector_outcome(_route_key(url.split("/", 3)[-1]), 401, code=refused.code,
+                                  request_id=exc.request_id, call=self._call)
+            raise
         if not fresh or fresh.get("Authorization") == headers.get("Authorization"):
             return response
         logger.info("Connector gateway refused the bearer; resending once with the refreshed sign-in")

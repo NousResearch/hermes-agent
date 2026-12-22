@@ -340,19 +340,21 @@ def _displace_bot_chat(store, sid):
     return store.sessions.retitle_canonical_bot_chat(sid, name)
 
 
-async def _create_bot_chat(authority, actor, *, displace=None):
+async def _create_bot_chat(authority, actor, *, displace=None, hidden=False, intro=False):
     """No Bot Chat yet (or *displace*, an API conversation holding its title, is moved aside first): mint it the way ``hermes chat --in ~ -c "Bot Chat" --create-if-missing``
     did on the CLI lane this door replaced, so a fresh profile's first delivery has somewhere
     to land instead of being recorded as failed. Same owner step as ``session.create`` with a
     title: lookup, creation and title run under the authority's titled-create lock, with the
     commits off the owner loop (N90). Creation is the actor's own capability; a submit-only
-    principal (owner recovery) still gets ``not_found``."""
+    principal (owner recovery) still gets ``not_found``. *hidden*: born hidden, as Bot Mode's own
+    create asks (``session.create hidden``), in the same write as the title. *intro*: the caller admits the
+    bot's intro next; the row records it as owed before it is titled (``session_intro.BOT_CHAT_INTRO_PENDING``),
+    so a chat found by its title after a refusal or a restart still gets it first."""
     if 'session:create' not in actor.capabilities:
         raise AuthorityRefusal('not_found')
     from gateway.session_local import (
         commit_local_session, stage_local_session, staged_creation_follows, staged_creation_source)
     from gateway.session_local_recovery import restore_local_session
-    from gateway.session_local_title import title_new_session
     from gateway.session_runtime_workers import tracked_write
     store = authority_persistence(authority)
     lock = getattr(authority, '_titled_create_lock', None)
@@ -384,10 +386,26 @@ async def _create_bot_chat(authority, actor, *, displace=None):
             params.pop('follow_profile_config')
         ref = stage_local_session(authority, actor, params)
         if isinstance(ref, dict):
-            await tracked_write(authority, partial(commit_local_session, store, epoch=authority.epoch, receipt=ref))
+            # Born hidden: the row's first write carries the flag, so the chat is never listed.
+            await tracked_write(authority, partial(commit_local_session, store, epoch=authority.epoch, receipt=ref,
+                                                   hidden=hidden))
             ref = restore_local_session(authority, ref['session_id'])
-        await tracked_write(authority, partial(title_new_session, authority, ref, 'Bot Chat'))
+        await tracked_write(authority, partial(_title_bot_chat, authority, store, ref, hidden, intro))
         return ref
+
+
+def _title_bot_chat(authority, store, ref, hidden, intro=False):
+    """A new row is born hidden (``commit_local_session``). One an older build committed visible and left
+    untitled is resumed here: hidden before it is titled, so no visible "Bot Chat" is ever adopted as is.
+    *intro*: marked owed before the title too, so a titled chat minted for an intro always carries the mark
+    until the intro is admitted."""
+    from gateway.session_intro import BOT_CHAT_INTRO_PENDING
+    from gateway.session_local_title import title_new_session
+    if hidden:
+        store.sessions.set_hidden(ref.session_id, True)
+    if intro:
+        store.sessions.patch_model_config(ref.session_id, {BOT_CHAT_INTRO_PENDING: True})
+    title_new_session(authority, ref, 'Bot Chat')
 
 
 def _bot_chat_creation_id(authority, actor):

@@ -195,8 +195,12 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
     _clone_message_rows(holder, conn, ids, session_id=child)
     max_copied = conn.execute('SELECT MAX(id) FROM messages WHERE session_id=?', (child,)).fetchone()
     fork_after_row_id = int(max_copied[0]) if (max_copied and max_copied[0] is not None) else 0
+    # Keep what the child row was published with (the awareness mark a branch of a mail-holding chat carries).
+    published = conn.execute('SELECT model_config FROM sessions WHERE id=?', (child,)).fetchone()
+    child_config = {**json.loads((published[0] if published else None) or '{}'),
+                    '_branched_from': target, '_fork_after_row_id': fork_after_row_id}
     conn.execute('UPDATE sessions SET message_count=?,tool_call_count=?,model_config=? WHERE id=?',
-                 (len(ids), tools, _json({'_branched_from': target, '_fork_after_row_id': fork_after_row_id}), child))
+                 (len(ids), tools, _json(child_config), child))
     from ..conversation._store.titles import _set_session_title_in_transaction
     if payload.get('title'):
         _set_session_title_in_transaction(holder, conn, child, payload['title'], source=TITLE_SOURCE_USER)

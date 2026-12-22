@@ -1,5 +1,5 @@
 """Cron pre-run script execution: timeouts, Windows venv bootstrap, process-tree termination,
-and the claim-heartbeat thread that keeps a long script's run claim alive.
+the claim-heartbeat thread that keeps a long script's run claim alive, and the no_agent result policy.
 
 Split out of ``cron.scheduler``. Import names from this module directly (``cron.scheduler`` only
 imports the few it calls itself). Origin-resident helpers and sibling split modules are reached
@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from cron.builtin_jobs import builtin_runner, is_builtin_job
 from cron.env_settings import cron_env_setting
 from cron.jobs import _ensure_cron_dir
 from pathlib import Path
@@ -583,6 +584,9 @@ def _run_job_script_with_claim_heartbeat(
     Recurring/unclaimed runs have no durable claim → no thread. The owner is captured from the
     dispatched job, never re-read, so a stale runner cannot extend a replacement owner's claim."""
     def run() -> tuple[bool, str]:
+        if (builtin := builtin_runner(script_path)) is not None:
+            # Hermes's own job code (cron.builtin_jobs), run in process under the bound profile scope.
+            return builtin(job, cancel_event, _get_script_timeout())
         return _run_job_script(script_path, workdir=workdir, cancel_event=cancel_event,
                                interpreter=job.get("interpreter"))
 
@@ -616,6 +620,39 @@ def _run_job_script_with_claim_heartbeat(
         stop.set()
         # Bounded join: the heartbeat may be blocked on another process's jobs-file lock.
         heartbeat_thread.join(timeout=1.0)
+
+
+def no_agent_result(job: dict, job_id: str, job_name: str, ok: bool, output: str,
+                    ) -> tuple[bool, str, str, Optional[str]]:
+    """A no_agent run's result from its script's ``(ok, output)``: ``(success, doc, deliver, error)``.
+    stdout is delivered verbatim; empty stdout or ``wakeAgent=false`` is a silent success; a failed
+    script (non-zero exit, timeout) delivers an error alert."""
+    now_iso = _sched._hermes_now().strftime("%Y-%m-%d %H:%M:%S")
+    header = _sched._job_doc_header(job_name, job_id, now_iso, "no_agent (script)")
+
+    if not ok:
+        # Deliver the error: a silently broken watchdog is the worst-case outcome.
+        alert = (
+            f"⚠ Cron watchdog '{job_name}' script failed\n\n"
+            f"{output}\n\n"
+            f"Time: {now_iso}"
+        )
+        return False, f"{header}**Status:** script failed\n\n{output}\n", alert, output
+
+    # wakeAgent=false is a silent signal, same as empty stdout. Not for a built-in job: its output is
+    # messages (mail subjects, model replies), so only empty output is its silence (``verbatim``).
+    verbatim = is_builtin_job(job)
+    if not verbatim and not _sched._parse_wake_gate(output):
+        logger.info("Job '%s' (no_agent): wakeAgent=false gate — silent run", job_id)
+        return True, f"{header}**Status:** silent (wakeAgent=false)\n", _sched.SILENT_MARKER, None
+
+    if not output.strip():
+        logger.info("Job '%s' (no_agent): empty stdout — silent run", job_id)
+        return True, f"{header}**Status:** silent (empty output)\n", _sched.SILENT_MARKER, None
+
+    if verbatim:
+        job["_verbatim_output"] = True  # read by _save_compose_deliver: no [SILENT] reading either
+    return True, f"{header}\n---\n\n{output}\n", output, None
 
 
 # Late-bound origin namespace (see module docstring). Imported LAST so this module is fully

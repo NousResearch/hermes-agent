@@ -51,6 +51,8 @@ class MCPRuntimeStore:
     cost_policies: dict[ServerKey, CostPolicy] = field(default_factory=dict)
     parallel_safe: set[ServerKey] = field(default_factory=set)
     tool_server_names: dict[str, str] = field(default_factory=dict)
+    # One entry per script read in progress (``policy.read_only_call``): its own token -> the server's key.
+    script_reads: dict[object, ServerKey] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
     loop: Optional[asyncio.AbstractEventLoop] = None
     thread: Optional[threading.Thread] = None
@@ -473,6 +475,8 @@ def rekey_unscoped_connections(scope: str) -> None:
             bare = {k for k in keys if isinstance(k, str)}
             keys.difference_update(bare)
             keys.update((scope, k) for k in bare)
+        _store.script_reads.update(
+            {token: (scope, key) for token, key in _store.script_reads.items() if isinstance(key, str)})
         tool_names = []
         for key in [k for k, owner in _store.scope_keys.items() if owner is None and _key_scope(k) == scope]:
             _store.scope_keys[key] = scope

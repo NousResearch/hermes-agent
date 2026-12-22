@@ -220,7 +220,8 @@ def _observe(client: Any, operation: ConnectionOperation) -> None:
         try:
             row = _status_for(client, target, timeout=timeout)
         except RateLimited as exc:
-            _park(operation, time.time() + exc.retry_after)
+            delay = exc.retry_after
+            _park(operation, time.time() + (delay if delay is not None else 1.0))
             return
         except GatewayAuthError:
             for refused in [t for t in operation.targets if _live(t)]:

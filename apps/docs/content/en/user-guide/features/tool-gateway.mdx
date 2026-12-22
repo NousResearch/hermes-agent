@@ -143,6 +143,13 @@ Manage accounts in any of these places:
 - The CLI: `hermes connectors` (see [CLI Commands](../../reference/cli-commands.md#hermes-connectors)).
 - [Nous Portal](https://portal.nousresearch.com).
 
+Scripts read connected apps without the model through `hermes connectors call` (read-only tools only),
+for example a [cron watcher](cron.md#watching-a-connected-app) that wakes the agent only on new mail.
+
+To have Hermes notice changes in an account by itself, turn on [watching](watching-accounts.md) for it
+(`hermes connectors watch gmail/work on`, or answer yes after connecting). Nothing is watched by
+default.
+
 ## Choose which agents use an app
 
 Every agent (profile) signed in to your Nous account shares its connected apps. To keep an app away from some agents, turn it off for each of them; the account stays connected and other agents keep it. For example, only your work agent sees your work Gmail.

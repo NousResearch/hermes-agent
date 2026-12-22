@@ -17,7 +17,8 @@ from persistence.sqlite._schema_ddl import (
 )
 from persistence.conversation.search import SenderScope
 from persistence.sqlite.conversation._store.sql_common import (
-    sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
+    sender_scope_sql, _LISTABLE_CHILD_SQL, chat_listing_clauses, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL,
+    _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
     _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
@@ -1328,6 +1329,7 @@ def list_sessions_rich(
         archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
         local_created_sources=local_created_sources, workspace_key=workspace_key, include_hidden=include_hidden,
     )
+    where_clauses += chat_listing_clauses(source, sources)
     heads = {}
     from persistence.sqlite.conversation._store.local import exclude_superseded_segments
     if not include_children:
@@ -1440,6 +1442,7 @@ def list_sessions_rich(
             include_subagents=include_subagents, local_created_sources=local_created_sources,
             workspace_key=workspace_key, include_hidden=include_hidden or archived_only,
         )
+        pinned_clauses += chat_listing_clauses(source, sources)
         if heads:
             exclude_superseded_segments(holder, pinned_clauses, pinned_params)
         pinned_clauses.append("s.pinned = 1")
@@ -1617,6 +1620,8 @@ def session_count(
         archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
         local_created_sources=local_created_sources, include_hidden=include_hidden,
     )
+    if exclude_children:  # the listing's shape: its "N chats" counts the rows it lists
+        where_clauses += chat_listing_clauses(source, sources)
     if exclude_children:
         from persistence.sqlite.conversation._store.local import exclude_superseded_segments
         exclude_superseded_segments(holder, where_clauses, params)

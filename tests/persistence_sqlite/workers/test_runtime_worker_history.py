@@ -97,3 +97,26 @@ def test_terminal_worker_keeps_no_full_history_receipt(backend, scope_a):
         mutate_worker_execution(holder, **scope, sequence=1, operation='compression.history', payload=read)
     assert mutate_worker_execution(holder, **scope, sequence=2, operation='execution.finish',
                                    payload={}) == {'status': 'terminal'}
+
+def test_a_worker_reads_the_bot_chats_awareness_mark_through_its_own_lineage(backend, scope_a, tmp_path, monkeypatch):
+    """A managed worker serving a compressed Bot Chat finds the awareness mark on a compression ancestor
+    through its own store (the owner's receipts), so the reply keeps ``connector_read`` and the note."""
+    from agent.subagents import worker_ledger
+    from awareness.session import carries_awareness_data, chat_store, scoped_toolsets
+
+    holder = backend.open(scope_a).holder()
+    create_session(holder, 'bot-chat', 'local', model_config={'awareness_data': True})
+    end_session(holder, 'bot-chat', 'compression')
+    create_session(holder, 'bot-chat-2', 'local', parent_session_id='bot-chat')
+    create_session(holder, 'plain', 'local')
+    epoch = begin_runtime_epoch(holder, instance_id='fixture')
+    scope = dict(epoch=epoch, execution_id='worker', session_id='bot-chat-2', generation=0)
+    register_worker_execution(holder, **scope, kind='compute', adoption_secret='secret')
+    store = worker_store(holder, scope, tmp_path / 'outbox')
+    monkeypatch.setattr(worker_ledger, 'bound_worker_store', lambda: store)
+    try:
+        reader = chat_store(None, store)
+        assert carries_awareness_data(reader, 'bot-chat-2')
+        assert scoped_toolsets(reader, 'bot-chat-2', ['terminal'], None) == (['terminal', 'awareness_reads'], None, False)
+    finally:
+        store.close()

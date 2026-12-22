@@ -70,6 +70,7 @@
   "/reference/cli-commands": {
     "--keep-host-replace-an-agent-but-keep-its-hosts-setup": null,
     "hermes-connectors": null,
+    "hermes-connectors-call": null,
     "hermes-webapp-password": null
   },
   "/reference/environment-variables": {
@@ -118,6 +119,7 @@
     "security-prompt-injection-protection": "安全性prompt-注入防护"
   },
   "/user-guide/features/cron": {
+    "failure-incidents-alert-once-remind-on-a-cooldown-acknowledge": null,
     "lifecycle-actions": "生命周期操作",
     "no-agent-mode-script-only-jobs": "无-agent-模式纯脚本任务"
   },

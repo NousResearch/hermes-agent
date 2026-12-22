@@ -9,9 +9,10 @@ import importlib.util
 import json
 import logging
 import os
+import sys
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
@@ -24,11 +25,13 @@ from tools.mcp import errors as _errors
 from tools.mcp import events as _events
 from tools.mcp import handlers as _registration
 from tools.mcp import models as _models
+from tools.mcp import policy as _policy
 from tools.mcp import runtime as _lifecycle
+from tools.mcp import sign_in as _sign_in
 from tools.mcp import transport as _mcp_config
 from tools.mcp import transport as _transport
 from tools.mcp.auth import HermesTokenStorage, _oauth_interactive_enabled
-from tools.mcp.auth.flows import contextvar_set
+from tools.mcp.auth.flows import _is_interactive, contextvar_set
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
 from tools.mcp.structured_output import install_lenient_output_validation
 from tools.mcp.errors import (
@@ -123,6 +126,10 @@ class MCPServerTask:
         self.name = name
         self._generation: int = 0
         self._oauth_suppressed_for_revival: bool = False
+        self._launch_allows_sign_in: bool = _sign_in.launch_allows_sign_in()
+        self._sign_in_owners: set[int] = set()  # callers waiting who can be asked (``sign_in.owner``)
+        self._attempt_could_ask: bool = False
+        self._sign_in_asked: bool = False  # someone was asked since the last session, and it still failed
         self.session: Optional[Any] = None
         self.tool_timeout: float = _DEFAULT_TOOL_TIMEOUT
         self._task: Optional[asyncio.Task] = None
@@ -172,6 +179,11 @@ class MCPServerTask:
         # task that does not inherit HERMES_SESSION_PLATFORM, so the callback replays this.
         self._pending_call_context: Optional[contextvars.Context] = None
         self._pending_call_callbacks: tuple = ()
+        # Whether the request holding _rpc_lock, and the connect attempt under way, serve a script read;
+        # None when there is none. Read through _serves_script_read.
+        self._pending_call_script_read: Optional[bool] = None
+        self._connect_script_read: Optional[bool] = None
+        self._pending_call_attended_read = False  # an execute_code read: its chat can answer an elicitation
         self._lifecycle_started_at = self._last_tool_call_at = time.monotonic()
         self._idle_timeout_seconds = self._max_lifetime_seconds = self._recycled_reason = None
         self.initialize_result: Optional[Any] = None
@@ -180,6 +192,20 @@ class MCPServerTask:
         self._ping_unsupported: bool = False
 
 
+
+    def _serves_script_read(self) -> bool:
+        """Whether a sampling or elicitation request arriving now belongs to a script read, which calls no
+        model. The request being served decides, then the connect attempt (by what
+        was open when it started); a request arriving outside both belongs to any script read still open."""
+        for owner in (self._pending_call_script_read, self._connect_script_read):
+            if owner is not None:
+                return owner
+        return _policy.script_read_open(self)
+
+    def _refuses_user_input(self) -> bool:
+        """Whether an elicitation arriving now has no one to answer it: any script read's, except during the
+        call of an attended one. (Its connect carries no chat to ask in, so that is refused too.)"""
+        return self._serves_script_read() and not self._pending_call_attended_read
 
     def _is_http(self) -> bool:
         return "url" in self._config
@@ -619,7 +645,8 @@ class MCPServerTask:
         _ensure_mcp_sdk()
         sampling_config = config.get("sampling", {})
         self._sampling = (
-            _sampling.SamplingHandler(self.name, sampling_config)
+            _sampling.SamplingHandler(self.name, sampling_config,
+                                      script_read=self._serves_script_read)
             if sampling_config.get("enabled", True) and _MCP_SAMPLING_TYPES
             else None
         )
@@ -630,6 +657,7 @@ class MCPServerTask:
                 elicitation_config,
                 call_context=lambda: self._pending_call_context,
                 call_callbacks=lambda: self._pending_call_callbacks,
+                refuses_input=self._refuses_user_input,
             )
             if elicitation_config.get("enabled", True) and _MCP_ELICITATION_TYPES
             else None
@@ -688,10 +716,17 @@ class MCPServerTask:
         return fresh
 
     async def _run_attempt(self, config: dict, run_transport) -> str:
-        if getattr(self, "_oauth_suppressed_for_revival", False):
-            with contextvar_set(_oauth_interactive_enabled, False):
+        allowed = _sign_in.attempt_policy(self)
+        with nullcontext() if allowed is None else contextvar_set(_oauth_interactive_enabled, allowed):
+            self._attempt_could_ask = _is_interactive()
+            try:
                 return await run_transport(config)
-        return await run_transport(config)
+            except BaseException as exc:
+                # Someone was asked and the sign-in still failed: a later park must not ask again.
+                if self._attempt_could_ask and self._auth_type == "oauth" and _errors._is_auth_error(
+                        _errors._unwrap_exception_group(exc)):
+                    self._sign_in_asked = True
+                raise
 
     async def run(self, config: dict):
         from tools.mcp import manager as _manager  # health: allow PLC0415 -- avoid connection<->manager cycle
@@ -716,10 +751,12 @@ class MCPServerTask:
                 self._resolved_identity = None
                 self._reconnect_event.clear()
                 self._in_connect_attempt = True
+                self._connect_script_read = _policy.script_read_open(self)
                 try:
                     lifecycle_reason = await self._run_attempt(config, run_transport)
                 finally:
                     self._in_connect_attempt = False
+                    self._connect_script_read = None
                 if not await self._on_clean_return(lifecycle_reason, budget):
                     break
             except asyncio.CancelledError:
@@ -942,6 +979,7 @@ class MCPServerTask:
         if self._auth_type == "oauth" and _errors._is_auth_error(root):
             storage = HermesTokenStorage(self.name, hermes_home=get_hermes_home())
             self._auth_park = (storage, storage.credential_stamp())
+            self._sign_in_asked = self._sign_in_asked or self._attempt_could_ask
 
     def _arm_header_auth_park(self, root: BaseException) -> None:
         if self._auth_type != "oauth" and isinstance(root, _errors.McpCredentialsRejectedError):
@@ -1088,9 +1126,11 @@ class MCPServerTask:
             self._mark_lifecycle_started()
         await self._discover_tools()
         self._in_connect_attempt = False
+        self._connect_script_read = None
         self._reconnect_event.clear()
         self._ready.set()
         self._ever_connected = True
+        self._sign_in_asked = False
         _models._reset_server_error(self.name)
         self._session_proven = False
         events_task = _events.start_refresh_task(self)
@@ -1260,7 +1300,7 @@ class MCPServerTask:
         pids_before = _lifecycle._snapshot_child_pids()
         new_pids: set = set()
         _write_stderr_log_header(self.name)
-        stderr = _StderrTee(_get_mcp_stderr_log())
+        stderr = _StderrTee(_get_mcp_stderr_log(), server=self.name)
         try:
             async with stdio_client(server_params, errlog=stderr.sink) as (read_stream, write_stream):
                 new_pids = _lifecycle._filter_mcp_children(_lifecycle._snapshot_child_pids() - pids_before)
@@ -1489,7 +1529,13 @@ def _ensure_mcp_sdk() -> bool:
             session_mod = _import_with_deadlock_retry("mcp.client.session")
             types_mod = _import_with_deadlock_retry("mcp.types")
         except ModuleNotFoundError as exc:
-            _MCP_SDK_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
+            message = f"{type(exc).__name__}: {exc}"
+            if message != _MCP_SDK_IMPORT_ERROR:
+                # Without this line a broken SDK install leaves every configured server "configured"
+                # with nothing in the logs: discovery returns before any connect is attempted.
+                logger.warning("MCP SDK import failed (%s) in %s -- no MCP server can connect", message,
+                               sys.executable)
+            _MCP_SDK_IMPORT_ERROR = message
             if exc.name == "mcp" or (exc.name or "").startswith("mcp."):
                 _MCP_AVAILABLE = False
                 _MCP_SDK_IMPORT_ATTEMPTED = True
@@ -1520,6 +1566,15 @@ def _ensure_mcp_sdk() -> bool:
         _MCP_SDK_IMPORT_ERROR = None
         _MCP_SDK_IMPORT_ATTEMPTED = True
         return True
+
+
+def mcp_sdk_unavailable_reason() -> Optional[str]:
+    """Why no MCP server can connect in this Python, from what an import attempt already learned
+    (never imports); None when the SDK loaded or nothing has failed yet."""
+    if _MCP_AVAILABLE and _MCP_SDK_IMPORT_ERROR is None:
+        return None
+    detail = _MCP_SDK_IMPORT_ERROR or "the mcp package is not installed"
+    return f"the MCP SDK cannot be imported by {sys.executable}: {detail}"
 
 
 def sdk_httpx():

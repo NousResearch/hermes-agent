@@ -321,7 +321,7 @@ def request_elicitation_consent(message: str, description: str, *,
         return "decline"
     # A finite gateway turn (``chat -q`` / ``-z`` over the daemon) has no one to answer: parking the prompt
     # would detach the viewer mid-turn instead of failing closed like the in-process ``-q`` input() path.
-    if _ctx._is_single_query_approval_context():
+    if _ctx.is_unattended_call() or _ctx._is_single_query_approval_context():
         return "decline"
     if preapproved.refuse(session_key, kind="connector request", target=(message or title).split(". ")[0]):
         return "decline"  # a preapproved-only chat never asks; the item is listed as skipped

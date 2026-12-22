@@ -2,6 +2,7 @@
   "title": "Automation",
   "pages": [
     "../cron",
+    "../watching-accounts",
     "../../../reference/automation-blueprints-catalog",
     "../delegation",
     "../kanban",

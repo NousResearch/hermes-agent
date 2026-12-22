@@ -23,6 +23,7 @@ async def probe(peer, creator):
     from hermes_cli import web_server
     from hermes_cli.dashboard_auth import register_provider, clear_providers
     from gateway.session_authority import admission_row
+    from gateway.session_live_listing import masked_pending, shown_before_read
     from tests.fixtures.storage_read import conversation
     from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
     from tests.gateway.test_normal_runtime_boot import control
@@ -152,7 +153,13 @@ async def probe(peer, creator):
             assert await rpc(viewer, 'prompt.submit', **followup) == accepted
             peer.release.set()
             def settled():
+                # Settlement commits the terminal row before it publishes message.complete; read rows
+                # as the event stream presents them (a committed, unpublished one is still its claim).
+                if (live := authority.sessions.get(sid)) is None:
+                    return None
+                shown = shown_before_read(live)
                 rows = [admission_row(record) for record in authority.persistence.admissions.list(session_id=sid, pending_only=False)]
+                rows = masked_pending(live, rows, shown)
                 return rows if len(rows) == 2 and all(row['status'] == 'terminal' for row in rows) else None
             rows = await async_wait_until(settled, timeout=45, what='both admissions terminal')
             assert [row['principal_id'] for row in rows] == attribution

@@ -23,6 +23,7 @@ from typing import Any, Callable, Iterator, Optional
 from agent.deadline import poll_until
 from agent.redact import redact_sensitive_text
 from cron.executions import _owner_is_live, _process_start_time, touch_execution_progress
+from cron.scheduler_delivery_media import delivery_parts
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 
@@ -415,7 +416,7 @@ def enqueue_worker_delivery(execution_id: str, job: dict, content: str, *, for_f
     from cron.scheduler_script import _media_send_timeout_for
     from gateway.platforms.base import BasePlatformAdapter
 
-    media, _ = BasePlatformAdapter.extract_media(content)
+    media, _ = delivery_parts(job, content)
     if not media:
         return enqueue_and_wait(execution_id, job, content, for_failure=for_failure)
     uploads = sum(_media_send_timeout_for(path) for path, _ in BasePlatformAdapter.filter_media_delivery_paths(media))

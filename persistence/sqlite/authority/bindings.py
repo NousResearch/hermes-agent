@@ -54,12 +54,12 @@ class SQLiteSessionBindingRepository:
     # Writes
 
     def reserve(self, *, epoch: int, binding: NewSessionBinding, client_request: Mapping[str, JsonValue] | None = None,
-                owner: OwnerRule | None) -> ReservedBinding:
+                owner: OwnerRule | None, hidden: bool = False) -> ReservedBinding:
         with refused():
             receipt, created = _local.commit_local_session(
                 self._store.holder(), epoch=epoch, receipt=_new_receipt(binding),
                 client_request=None if client_request is None else dict(client_request),
-                created_source=binding.created_source, owner=owner)
+                created_source=binding.created_source, owner=owner, hidden=hidden)
             return ReservedBinding(binding=_local.binding_record(receipt), created=created)
 
     def adopt_untracked_compression(self, *, epoch: int, session_id: SessionId, expected: SessionBinding) -> None:

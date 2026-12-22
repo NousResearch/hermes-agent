@@ -35,6 +35,11 @@ def insert_session_row_in_transaction(
             and model_config.get("_reset_from") is not None
             and model_config.get("_delegate_from") is not None):
         model_config = {key: value for key, value in model_config.items() if key != "_delegate_from"}
+    if isinstance(model_config, dict):
+        # Every /branch writer (CLI, TUI, gateway, API) inserts here: a branch of a chat that holds
+        # watched mail carries the awareness mark onto its own row (the outward check reads it).
+        from persistence.sqlite.conversation._store.compression import with_branch_awareness_data
+        model_config = with_branch_awareness_data(conn, model_config)
     system_prompt_hash = holder._store_system_prompt(conn, system_prompt)
     conn.execute(
         """INSERT INTO sessions (

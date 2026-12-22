@@ -726,6 +726,8 @@ exclude-newer-package = { certifi = false }
 include = [
   "agent",
   "agent.*",
+  "awareness",
+  "awareness.*",
   "tools",
   "tools.*",
   "hermes_cli",

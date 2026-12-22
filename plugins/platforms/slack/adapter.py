@@ -46,7 +46,7 @@ from gateway.approval_actor import approval_refusal, clarify_refusal, refusal_te
 from gateway.platforms._shared import (
     apply_yaml_bridge as _apply_yaml_bridge, env_is_connected as _env_is_connected,
     extra_or_secret as _extra_or_secret, get_scoped_secret as _get_scoped_secret,
-    platform_gate_env as _scoped_gate_env, request_never_left, send_error
+    platform_gate_env as _scoped_gate_env, request_never_left, send_error, NONE as _SENT_NONE
 )
 from gateway.platforms.base_log_safety import safe_url_for_log
 from gateway.platforms.helpers import (
@@ -74,6 +74,10 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
     from .adapter_vault_code import SlackVaultCodeMixin
     from .adapter_image_batch import collect_image_uploads
+    from .adapter_standalone_wire import (
+        _WRONG_WORKSPACE_TOKEN_ERRORS, _post_client, _post_refused, _slack_json_post, _slack_response_payload,
+        _standalone_post_kwargs,
+        _standalone_post_text, _standalone_upload_file)
     from .file_urls import is_slack_file_url, is_slack_signin_redirect
     from .adapter_authorship import (
         USER_MENTION_RE, attachment_label, inert_special_labels, not_senders_file, splice_mentions, unfurl_part)
@@ -96,6 +100,10 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
     from adapter_vault_code import SlackVaultCodeMixin  # type: ignore
     from adapter_image_batch import collect_image_uploads  # type: ignore
+    from adapter_standalone_wire import (  # type: ignore
+        _WRONG_WORKSPACE_TOKEN_ERRORS, _post_client, _post_refused, _slack_json_post, _slack_response_payload,
+        _standalone_post_kwargs,
+        _standalone_post_text, _standalone_upload_file)
     from file_urls import is_slack_file_url, is_slack_signin_redirect  # type: ignore
 
 
@@ -190,16 +198,6 @@ async def _read_slack_download_body(response: Any, html_label: str, max_bytes: O
         return await read_httpx_body_with_limit(response, media_type="attachment", max_bytes=limit)
     except ValueError as exc:
         raise _SlackFileTooLarge(exc, limit) from exc
-
-
-def _slack_response_payload(response: Any) -> dict[str, Any]:
-    """Return a Slack Web API response as a plain dict (``{}`` for unknown shapes).
-    ``SlackResponse`` is mapping-like but not a ``dict``, so an ``isinstance(resp, dict)`` gate is
-    always False at runtime and silently degrades results; normalize here instead."""
-    if isinstance(response, dict):
-        return response
-    data = getattr(response, "data", None)
-    return data if isinstance(data, dict) else {}
 
 
 _SLACK_SPECIAL_MENTION_RE = re.compile(r"<!(?:everyone|channel|here)(?:\|[^>\n]*)?>", re.IGNORECASE)
@@ -2209,6 +2207,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             return blocked
         chat_id = await self._dm_target(chat_id, metadata)
         thread_ts = None
+        progress: dict[str, int] = {}
         try:
             team_id = self._metadata_team_id(metadata)
             slash_ctx = slash_reply_owner(chat_id, team_id)
@@ -2229,7 +2228,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 # stay stuck on "is thinking..." (#24117).
                 return SendResult(success=True)
             thread_ts = self._resolve_thread_ts(reply_to, metadata)
-            last_result = await self._post_chunks(chat_id, team_id, content, formatted, thread_ts)
+            last_result = await self._post_chunks(
+                chat_id, team_id, content, formatted, thread_ts, progress, scheduled="job_id" in (metadata or {}))
             # Clear Slack Assistant status as soon as the final message is posted.
             if thread_ts:
                 await self.stop_typing(chat_id, metadata=metadata)
@@ -2252,18 +2252,32 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             # (#24117).
             logger.error("[Slack] Send error: %s", e, exc_info=True)
             _retryable = self._is_retryable_upload_error(e)
+            # Never resend a landed prefix. Only an explicit first-chunk refusal proves no delivery.
+            receipt = None
+            if progress.get("delivered_chunks"):
+                receipt = {"partial_overflow": True, **progress}
+            elif progress and (_post_refused(e) or request_never_left(e)):
+                receipt = {"delivery": _SENT_NONE}
             return SendResult(
                 success=False, error=str(e), retryable=_retryable,
-                retry_after=self._retry_after_from_exc(e) if _retryable else None)
+                retry_after=self._retry_after_from_exc(e) if _retryable else None,
+                raw_response=receipt)
 
     async def _post_chunks(
-        self, chat_id: str, team_id: str, content: str, formatted: str, thread_ts: Optional[str]
+        self, chat_id: str, team_id: str, content: str, formatted: str, thread_ts: Optional[str],
+        progress: dict[str, int], *, scheduled: bool,
     ) -> Any:
-        """``chat.postMessage`` each ``MAX_MESSAGE_LENGTH`` chunk; returns the last response.
+        """Post each chunk, recording progress for the retry decision. Return the last response.
         Block Kit only for single-chunk messages (a >39k response is pathological for the 50-block /
         3000-char limits); ``text`` stays the notification/accessibility fallback. With
         ``reply_broadcast`` only the first chunk is also posted to the main channel."""
         chunks = self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH)
+        progress.update(total_chunks=len(chunks), delivered_chunks=0)
+
+        def client_fn():
+            client = self._get_client(chat_id, team_id=team_id)
+            return _post_client(client) if scheduled else client
+
         broadcast = self.config.extra.get("reply_broadcast", False)
         blocks = self._maybe_blocks(content) if len(chunks) == 1 else None
         last_result = None
@@ -2277,9 +2291,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 kwargs["thread_ts"] = thread_ts
                 if broadcast and i == 0:
                     kwargs["reply_broadcast"] = True
-            client_fn = lambda: self._get_client(chat_id, team_id=team_id)
             last_result = await self._call_with_block_fallback(
                 client_fn, "chat_postMessage", kwargs, "send")
+            progress["delivered_chunks"] += 1
         return last_result
 
     @staticmethod
@@ -6654,13 +6668,6 @@ def _trim_slack_dm_cache() -> None:
         _slack_dm_cache.pop(next(iter(_slack_dm_cache)))
 
 
-# "Wrong workspace token for this channel" errors: worth retrying with the next token.
-_WRONG_WORKSPACE_TOKEN_ERRORS = frozenset(
-    {
-        "invalid_auth", "not_authed", "token_revoked", "account_inactive", "not_in_channel",
-        "channel_not_found"})
-
-
 def _load_slack_bot_tokens(raw_token: str, *, quiet: bool) -> list[str]:
     """Comma-separated ``raw_token`` plus saved ``slack_tokens.json`` OAuth tokens (deduped, file
     order). ``quiet`` (standalone): no permission warning / per-token INFO; failures swallowed."""
@@ -6701,14 +6708,6 @@ def _standalone_proxy_kwargs() -> tuple[dict[str, Any], dict[str, Any]]:
     return proxy_kwargs_for_aiohttp(resolve_proxy_url())
 
 
-async def _slack_json_post(session, token: str, method: str, payload: dict, req_kw: dict) -> dict:
-    """POST ``payload`` to ``https://slack.com/api/<method>`` with a bearer token; JSON body."""
-    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-    async with session.post(
-        f"https://slack.com/api/{method}", headers=headers, json=payload, **req_kw) as resp:
-        return await resp.json()
-
-
 async def _resolve_slack_user_dm(token: str, user_id: str) -> Optional[str]:
     """Resolve a user ID (U.../W...) to a DM conversation ID (D...) via ``conversations.open``;
     cached per (token, user). None on failure (e.g. missing ``im:write``)."""
@@ -6739,54 +6738,6 @@ async def _resolve_slack_user_dm(token: str, user_id: str) -> Optional[str]:
         return None
 
 
-def _standalone_post_kwargs(
-    chat_id: str, text: Any, unfurl_kwargs: dict[str, Any], thread_id: Optional[str]
-) -> dict[str, Any]:
-    """``chat.postMessage`` kwargs for the standalone senders (key order is the wire order)."""
-    kwargs: dict[str, Any] = {"channel": chat_id, "text": text, "mrkdwn": True, **unfurl_kwargs}
-    if thread_id:
-        kwargs["thread_ts"] = thread_id
-    return kwargs
-
-
-async def _standalone_post_text(
-    client, chat_id: str, text: Any, unfurl_kwargs: dict[str, Any], thread_id: Optional[str]
-) -> dict[str, Any]:
-    """``chat.postMessage`` via the SDK client; returns the response as a plain dict."""
-    kwargs = _standalone_post_kwargs(chat_id, text, unfurl_kwargs, thread_id)
-    return _slack_response_payload(await client.chat_postMessage(**kwargs))
-
-
-async def _standalone_upload_file(
-    client, chat_id: str, media_path: str, *, initial_comment: str = "",
-    thread_id: Optional[str] = None) -> dict[str, Any]:
-    """Upload one local file via ``files_upload_v2`` (same API as the live adapter)."""
-    kwargs: dict[str, Any] = {
-        "channel": chat_id, "file": media_path, "filename": os.path.basename(media_path),
-        "initial_comment": initial_comment or ""}
-    if thread_id:
-        kwargs["thread_ts"] = thread_id
-    result = await client.files_upload_v2(**kwargs)
-    payload = _slack_response_payload(result)
-    if payload.get("ok") is False:
-        return send_error(f"Slack API error: {payload.get('error', 'unknown')}")
-    # files_upload_v2 responses vary by sdk version; prefer file timestamp when present.
-    message_id = None
-    if payload:
-        file_obj = payload.get("file") or {}
-        shares = file_obj.get("shares") or {}
-        for share_bucket in shares.values():
-            if isinstance(share_bucket, dict):
-                for entries in share_bucket.values():
-                    if isinstance(entries, list) and entries:
-                        message_id = entries[0].get("ts") or message_id
-                        break
-            if message_id:
-                break
-        message_id = message_id or file_obj.get("timestamp") or payload.get("ts")
-    return {"success": True, "message_id": message_id, "raw": result}
-
-
 async def _standalone_send_media(
     token: str, chat_id: str, media_files: list, thread_id: Optional[str], formatted: Optional[str],
     formatted_caption: Optional[str], unfurl_kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -6812,10 +6763,15 @@ async def _standalone_send_media(
             post_payload = await _standalone_post_text(
                 client, chat_id, text_to_send, unfurl_kwargs, thread_id)
             if not post_payload.get("ok", True):
-                return send_error(f"Slack API error: {post_payload.get('error', 'unknown')}")
+                # The first request of this send: a refusal leaves the chat untouched.
+                return send_error(
+                    f"Slack API error: {post_payload.get('error', 'unknown')}",
+                    nothing_sent=_post_refused(post_payload))
             last_message_id = post_payload.get("ts")
         except Exception as e:
-            return send_error(f"Slack send failed: {describe_proxy_error(e, proxy) or e}")
+            return send_error(
+                f"Slack send failed: {describe_proxy_error(e, proxy) or e}",
+                nothing_sent=_post_refused(e) or request_never_left(e))
     caption_pending = caption_as_upload_comment
     uploaded_any = False
     for media_path, _is_voice in media_files:
@@ -6898,10 +6854,10 @@ async def _standalone_send(
                 token = _tok
                 break
         if resolved is None:
-            return {
-                "error": (
-                    f"Slack user ID resolution failed for {chat_id} "
-                    "(conversations.open — check the bot's im:write scope)")}
+            # conversations.open never posts a message, so a failed lookup sent nothing.
+            return send_error(
+                f"Slack user ID resolution failed for {chat_id} "
+                "(conversations.open — check the bot's im:write scope)", nothing_sent=True)
         chat_id = resolved
     formatted = _standalone_format_mrkdwn(message) if message else message
     formatted_caption = _standalone_format_mrkdwn(caption) if caption else caption
@@ -6919,7 +6875,7 @@ async def _standalone_send(
         return send_error("aiohttp not installed. Run: pip install aiohttp")
     try:
         _sess_kw, _req_kw = _standalone_proxy_kwargs()
-        last_error = "unknown"
+        last_error, refused = "unknown", True
         async with aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=30), **_sess_kw) as session:
             payload = _standalone_post_kwargs(chat_id, formatted, unfurl_kwargs, thread_id)
@@ -6930,9 +6886,11 @@ async def _standalone_send(
                         "success": True, "platform": "slack", "chat_id": chat_id,
                         "message_id": data.get("ts")}
                 last_error = data.get("error", "unknown")
+                refused = refused and _post_refused(data)
                 if last_error not in _WRONG_WORKSPACE_TOKEN_ERRORS:
                     break
-        return send_error(f"Slack API error: {last_error}")
+        # Retryable only when every token tried was refused outright: then nothing was posted.
+        return send_error(f"Slack API error: {last_error}", nothing_sent=refused)
     except Exception as e:  # the text may echo the proxy URL: it reaches the model
         return send_error(f"Slack send failed: {describe_proxy_error(e, resolve_proxy_url()) or e}", nothing_sent=request_never_left(e))
 

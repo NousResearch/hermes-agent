@@ -680,7 +680,7 @@ def _no_gateway_origin(monkeypatch):
 # name -> (what refuses the call on this computer, the code the sibling reports)
 _REFUSED_HERE = {"connectors-unavailable": (_unavailable, "TOOL_NOT_FOUND"),
                  "turned-off-for-this-agent": (_turned_off_for_this_agent, "CONNECTOR_OFF_FOR_AGENT"),
-                 "no-nous-identity-yet": (_no_nous_identity_yet, "PROVIDER_ERROR"),
+                 "no-nous-identity-yet": (_no_nous_identity_yet, "NOT_SET_UP"),
                  "no-gateway-origin": (_no_gateway_origin, "NO_ORIGIN")}
 
 

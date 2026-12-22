@@ -4,9 +4,22 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from cron.builtin_jobs import is_builtin_job
+
 # Audio routing is centralized in gateway.platforms.base.should_send_media_as_audio().
 _VIDEO_EXTS = frozenset({'.mp4', '.mov', '.avi', '.mkv', '.webm', '.3gp'})
 _IMAGE_EXTS = frozenset({'.jpg', '.jpeg', '.png', '.webp', '.gif'})
+
+
+def delivery_parts(job: dict, content: str) -> tuple[list, str]:
+    """Built-in watchers report external text. It never requests a local attachment."""
+    if is_builtin_job(job):
+        # Some adapters (SimpleX) parse attachment directives again after cron. Break the
+        # token with a word joiner while keeping the displayed subject and path intact.
+        return [], content.replace("MEDIA:", "MEDIA\u2060:")
+    from gateway.platforms.base import BasePlatformAdapter
+
+    return BasePlatformAdapter.extract_media(content)
 
 
 def _send_media_via_adapter(

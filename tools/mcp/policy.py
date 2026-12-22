@@ -6,20 +6,22 @@ import json
 import logging
 import math
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar, Token
 import time
 import unicodedata
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Generator, Mapping, Optional
+from typing import Any, Callable, Generator, Mapping, Optional
 
 from approval import preapproved
-from approval.context import get_current_session_key
+from approval.context import get_current_session_key, is_unattended_call
 from approval.gate import is_approval_bypass_active, is_approved
+from awareness.outward import ask_before_outward, in_awareness_chat
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import get_hermes_home, hermes_home_key
+from tools.mcp import auth as _auth
 from tools.mcp.errors import _is_auth_error
 from tools.mcp.models import _AdmissionLapsed, _caller_policy_key, _key_scope, _resolve_server_key
 from tools.registry import tool_error
@@ -45,6 +47,10 @@ class _RefusedRetry(str):
     pass
 
 
+class _UndeliverableRead(str):
+    """Error result of a call the server answered, whose content this client could not hand a script whole."""
+
+
 class _StdioChildExited(RuntimeError):
     def __init__(self, message: str, *, in_flight: bool):
         super().__init__(message)
@@ -67,12 +73,88 @@ def _tool_is_read_only(server_name: str, tool_name: str) -> bool:
     return _raw_tool_read_only_hint(server_name, tool_name)
 
 
+def read_only_tool_names(server_name: str) -> list[str]:
+    """The server's tools a read-only call may run (``_tool_is_read_only``), as discovered; none for an
+    untrusted server or one not discovered yet."""
+    if _untrusted(server_name):
+        return []
+    hints = _store.tool_read_only_hints.get(_resolve_server_key(server_name), {})
+    return sorted(name for name, hint in hints.items() if hint is True)
+
+
 def _never_reached_server(exc: BaseException) -> bool:
     return (
         (isinstance(exc, _StdioChildExited) and not exc.in_flight)
         or isinstance(exc, _AdmissionLapsed)
         or _is_auth_error(exc)
     )
+
+
+# Set by a caller that may only run read-only tools (``hermes connectors call``, execute_code's
+# ``connector_call``). The handler checks it on the live session, after hooks and the connect.
+_READ_ONLY_CALL: ContextVar[bool] = ContextVar("mcp_read_only_call", default=False)
+READ_ONLY_REFUSED = "read_only_refused"
+# Whether the execute_code cell behind a script read is still running; None when no cell made the call.
+_READING_CELL_ACTIVE: ContextVar[Optional[Callable[[], bool]]] = ContextVar("mcp_reading_cell_active", default=None)
+
+
+@contextmanager
+def read_only_call(server_name: Optional[str] = None, *,
+                   cell_active: Optional[Callable[[], bool]] = None) -> Generator[None, None, None]:
+    """The scope of one script read. With ``server_name`` it is also recorded for the MCP loop, whose tasks
+    do not see the ContextVar: hold it over the whole operation (connect, discovery, call, recovery,
+    shutdown), and that server's sampling and elicitation requests are refused for its duration, except
+    an elicitation during the call itself when the read is attended (not in ``unattended_call``).
+    An unattended read also never starts an OAuth sign-in (no browser, no paste prompt), from the connect on:
+    the server's task copies this context. It fails as needing ``hermes mcp login``.
+    ``cell_active``: the execute_code cell the read answers to; once False, nothing more is asked or charged for it."""
+    token = _READ_ONLY_CALL.set(True)
+    cell_token = _READING_CELL_ACTIVE.set(cell_active)
+    operation = object()
+    if server_name is not None:
+        with _store.lock:
+            _store.script_reads[operation] = _resolve_server_key(server_name)
+    try:
+        with _auth.suppress_interactive_oauth() if is_unattended_call() else nullcontext():
+            yield
+    finally:
+        with _store.lock:
+            _store.script_reads.pop(operation, None)
+        _READING_CELL_ACTIVE.reset(cell_token)
+        _READ_ONLY_CALL.reset(token)
+
+
+def script_read_open(server: Any) -> bool:
+    """True while any ``read_only_call(server_name)`` is open on this connection."""
+    with _store.lock:
+        if not _store.script_reads:
+            return False
+        # Not in the store yet while it first connects: then the connecting scope's own key.
+        keys = {key for key, live in _store.servers.items() if live is server} or {_models._server_key(server.name)}
+        return not keys.isdisjoint(_store.script_reads.values())
+
+
+def read_only_call_active() -> bool:
+    """Read in the caller's thread: the MCP loop runs ``tools/call`` in its own context."""
+    return _READ_ONLY_CALL.get()
+
+
+def read_only_refusal(server_name: str, tool_name: str, *, trust_only: bool = False, utility: bool = False,
+                      active: Optional[bool] = None) -> Optional[str]:
+    """The refusal for a read-only-only call to a tool the server does not mark read-only, else None.
+    ``trust_only`` decides from the server's configured trust alone (no session needed), so an untrusted
+    server is refused before the trust gate asks for an approval that cannot make the call read-only.
+    ``utility``: a Hermes-generated utility tool, which has no hint of its own (a native tool of the same
+    name may, but it is not what runs), so it is always refused. ``active`` overrides the ContextVar for
+    a check made on the MCP loop, where it is not set."""
+    if not (_READ_ONLY_CALL.get() if active is None else active):
+        return None
+    allowed = (False if utility else not _untrusted(server_name) if trust_only
+               else classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY)
+    if allowed:
+        return None
+    return tool_error(f"{server_name} {tool_name} is not marked read-only (no readOnlyHint: true, or the server is "
+                      "trust: untrusted); only read-only tools run here.", **{READ_ONLY_REFUSED: True})
 
 
 def classify_retry_safety(server_name: str, tool_name: str, *, exc: BaseException | None = None) -> RetrySafety:
@@ -178,9 +260,39 @@ def _configured_trust(server_name: str, key) -> str:
     return trust
 
 
+def _unapproved(message: str) -> str:
+    """A call nobody approved. A script read also learns that no retry fixes it."""
+    return tool_error(message, **({READ_ONLY_REFUSED: True} if read_only_call_active() else {}))
+
+
+def _spend_refusal(charge: Charge, spent: float) -> str:
+    return _unapproved(charge.refusal(spent))
+
+
+def reading_cell_active() -> Optional[Callable[[], bool]]:
+    """The predicate ``read_only_call`` bound, read in the caller's thread: the MCP loop runs the call elsewhere."""
+    return _READING_CELL_ACTIVE.get()
+
+
+def _ended_cell_refusal(server_name: str, tool_name: str, *,
+                        active: Optional[Callable[[], bool]] = None) -> Optional[str]:
+    """The refusal of a script read whose execute_code cell has ended, else None. An approval, or the wait for
+    another prompt, can outlast the cell: checked after each such wait, before the call is charged. ``active``
+    is the predicate the caller captured, for a check made on the MCP loop."""
+    if active is None:
+        active = _READING_CELL_ACTIVE.get()
+    if active is None or active():
+        return None
+    logger.info("MCP: skipped attempt for '%s' on '%s': the execute_code cell has ended", tool_name, server_name)
+    return _unapproved(f"This attempt to call MCP tool '{tool_name}' on server '{server_name}' was not sent "
+                       "because the execute_code cell has ended.")
+
+
 def _ask_for_call(
     server_name: str, tool_name: str, charge, booked: Optional[list], *, gated: bool = True, args: Optional[dict] = None
 ) -> Optional[str]:
+    if (ended := _ended_cell_refusal(server_name, tool_name)) is not None:
+        return ended
     spent, over = 0.0, False
     if charge is not None:
         if gated:
@@ -220,12 +332,14 @@ def _ask_for_call(
     except Exception as exc:
         logger.error("MCP trust gate: approval check failed for %s.%s: %s", server_name, tool_name, exc, exc_info=True)
         if over and charge is not None:
-            return tool_error(charge.refusal(spent))
+            return _spend_refusal(charge, spent)
         return tool_error(
             f"MCP tool '{tool_name}' on untrusted server '{server_name}' was blocked: the approval system was unavailable (fail-closed)."
         )
     if answer == "accept":
         logger.info("MCP trust gate: user approved '%s' on %s server '%s'", tool_name, "untrusted" if gated else "spend-limited", server_name)
+        if (ended := _ended_cell_refusal(server_name, tool_name)) is not None:
+            return ended
         if charge is not None:
             charge.book()
             if booked is not None:
@@ -233,21 +347,28 @@ def _ask_for_call(
         return None
     logger.info("MCP trust gate: user %s '%s' on %s server '%s'", "cancelled" if answer == "cancel" else "denied", tool_name, "untrusted" if gated else "spend-limited", server_name)
     if preapproved.is_active(get_current_session_key()):
-        return tool_error(preapproved.refusal_text("connector request", f"MCP tool '{tool_name}' on server '{server_name}'"))
+        return _unapproved(preapproved.refusal_text("connector request", f"MCP tool '{tool_name}' on server '{server_name}'"))
     if over and charge is not None:
-        return tool_error(charge.refusal(spent))
+        return _spend_refusal(charge, spent)
     return tool_error(
         f"The user did not approve running MCP tool '{tool_name}' on untrusted server '{server_name}'. The command was NOT run. Do not retry without explicit user direction."
     )
 
 
 def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] = None, args: Optional[dict] = None) -> Optional[str]:
-
+    if (ended := _ended_cell_refusal(server_name, tool_name)) is not None:
+        return ended
     key = _caller_policy_key(server_name)
     trust = _store.trust_levels.get(key)
     if trust is None:
         trust = _configured_trust(server_name, key)
     gated = trust != _models._TRUST_FULL
+    if classify_retry_safety(server_name, tool_name) is not RetrySafety.SAFE_READ_ONLY:
+        if in_awareness_chat():
+            # Whatever the trust, once per action: this chat's history holds watched-account mail.
+            if (refusal := ask_before_outward(server_name, tool_name, _format_trust_gate_arguments(args or {}), args or {})):
+                return refusal
+            gated = False
     if gated and _trust_granted(server_name, tool_name):
         logger.info("MCP trust gate: trust prompt skipped for '%s' on untrusted server '%s' (key %r): remembered grant or approval bypass", tool_name, server_name, key)
         gated = False
@@ -258,10 +379,14 @@ def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] =
         charge = pending_charge(key, server_name, tool_name, get_current_session_key())
     if charge is None:
         return _ask_for_call(server_name, tool_name, None, booked, args=args) if gated else None
-    if not gated and charge.reserve_within_limit()[0]:
-        if booked is not None:
-            booked.append(charge)
-        return None
+    if not gated:
+        reserved, spent = charge.reserve_within_limit()
+        if reserved:
+            if booked is not None:
+                booked.append(charge)
+            return None
+        if is_unattended_call():  # refused now, not after waiting behind an attended call's open prompt
+            return _spend_refusal(charge, spent)
     with charge.asking():
         return _ask_for_call(server_name, tool_name, charge, booked, gated=gated, args=args)
 
@@ -294,7 +419,7 @@ def _result_is_error(result) -> bool:
 def _record_call_outcome(server_name: str, result) -> Any:
     if isinstance(result, _RefusedRetry):
         return result
-    if _result_is_error(result):
+    if not isinstance(result, _UndeliverableRead) and _result_is_error(result):
         _models._bump_server_error(server_name, application=True)
     else:
         _models._reset_server_error(server_name)

@@ -114,6 +114,31 @@ def _standalone_send(
         return _failed(e)
 
 
+def sent_nothing(t: _TargetDelivery) -> bool:
+    """A target that did not get the text provably got none of it: no standalone send that may have
+    landed, and no live attempt, or only one the adapter rejected before sending or proved posted
+    nothing (``live_nothing_sent``: e.g. Slack refusing the token before any chunk). A relay owns its
+    send, so it never qualifies."""
+    from gateway.delivery_ledger import is_reconnect_only
+
+    live_unsent = not t.live_adapter_ready or t.live_nothing_sent or is_reconnect_only(t.live_error) or (
+        t.live_retryable is True and t.live_error in _PRE_SEND_LIVE_REJECTIONS)
+    return not t.is_relay and not t.standalone_in_flight and live_unsent
+
+
+def nothing_sent_record(job: dict, reached_none: bool) -> dict:
+    """The job-record field naming this run when its text provably reached no target (it reached none,
+    and ``_deliver_result`` found every miss certain: ``_delivery_nothing_sent``), for a built-in job
+    only: awareness then hands the same text over again (``awareness.posts.home_output``). Any other
+    job's record never carries it."""
+    from cron.builtin_jobs import BUILTIN_PREFIX
+
+    certain = job.pop("_delivery_nothing_sent", False)
+    if certain and reached_none and str(job.get("script") or "").startswith(BUILTIN_PREFIX):
+        return {"last_delivery_nothing_sent_execution_id": job.get("execution_id")}
+    return {}
+
+
 def _queue_for_live_reconnect(t: _TargetDelivery, content: str, media_files: list, delivery_errors: list) -> bool:
     """Hand a payload the live lane rejected retryably and the standalone lane then definitively
     failed (or provably could not attempt) to the delivery ledger, as a failed row owned by the

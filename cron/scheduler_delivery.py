@@ -20,7 +20,8 @@ from typing import Any, List, Optional
 from gateway.inbound_reply_context import record_cron_delivery, recording_cron_delivery
 from gateway.outbound.targets import unknown_platform_error
 from gateway.session_context import mask_session_context
-from cron import inbox as _inbox
+from cron import builtin_jobs, inbox as _inbox
+from cron.bot_chat_fallback import with_existing_bot_chats
 
 
 # Log-record parity with the origin module.
@@ -444,6 +445,7 @@ def resolve_cron_destination(
     A bare token for such a platform whose home is saved in config.yaml is that saved home, so its error
     is the skipped-home one ``all``/``origin`` add to *skipped* (:func:`_note_unloaded_homes`): one per home."""
     target = _resolve_single_delivery_target(job, deliver_value, from_broadcast=from_broadcast, skipped=skipped)
+    target = builtin_jobs.pinned_home(job, deliver_value, target)
     platform_name = str(target["platform"] if target else deliver_value.split(":", 1)[0]).strip()
     if not _unloaded.moved_platform_hint(platform_name) or (target and _preflight.shared_route_serves(target)):
         return target, None
@@ -806,10 +808,9 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
     import uuid
     from hermes_constants import get_hermes_home
     from hermes_cli.profiles import get_profile_dir
-    from bots.live_delivery import (
-        deliver_to_live_owner, find_canonical_live_owner, read_delivery_result,
-    )
+    from bots.live_delivery import find_canonical_live_owner, read_delivery_result
     from cron.bot_chat_legacy import deferrable_failure, park
+    from cron.inbox_messages import deliver_routine_result
 
     job_id = job.get("id", "?")
     profile_label = profile or "(own)"
@@ -850,7 +851,7 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
             if owner is None:
                 return f"bot-chat delivery to profile '{profile_label}' unverified: no canonical Bot Chat"
             try:  # A failure notice rides as ``diagnostic`` so the target's reply stays muted.
-                receipt = deliver_to_live_owner(home, owner, message, delivery_id=key,
+                receipt = deliver_routine_result(home, owner, message, job, delivery_id=key,
                     **({"notification_category": "diagnostic"} if for_failure else {}))
             except Exception as exc:
                 if (why := deferrable_failure(exc)) is None:
@@ -945,10 +946,8 @@ def _delivery_lane_value(job: dict, *, for_failure: bool = False):
     """Raw deliver-lane value for a run outcome: the failure lane when ``for_failure`` and the job
     overrides it, else ``deliver``. Bookkeeping (outcome classification, unresolved-origin, incident
     'alerted' marking) must read the SAME lane the notice was routed through (NS-788)."""
-    if for_failure:
-        failure_deliver = job.get("failure_deliver")
-        if failure_deliver is not None and str(failure_deliver).strip():
-            return failure_deliver
+    if for_failure and (lane := job.get("failure_deliver")) is not None and str(lane).strip():
+        return lane
     return job.get("deliver", "local")
 
 
@@ -978,6 +977,8 @@ def _resolve_delivery_targets(
     ``skipped`` collects, once each, the error of every destination its platform plugin not being loaded
     left unreached: a saved home channel ``all``/``origin`` could not reach, and a destination whose platform
     left core with no route serving it (it names the install), so a run that reached the others reports it."""
+    if for_failure and "_pinned_home" in job:  # Only the original output belongs to the saved chat.
+        job = dict(job, _pinned_home=None)
     deliver = _normalize_deliver_value(_delivery_lane_value(job, for_failure=for_failure))
     if deliver == "local":
         return []
@@ -1125,15 +1126,15 @@ def _cron_delivery_notify_enabled(cfg: Optional[dict]) -> bool:
 def _record_delivery_verification(job: dict, unverified_targets: list) -> None:
     """Persist targets acked without evidence, queued Bot Chat receipts and which execution
     failed to reach any target, so a later manual run cannot inherit that result. Never raises."""
-    new_value = list(unverified_targets) or None
     queued = {target: receipt for target, receipt in
               job.get("_bot_chat_delivery_receipts", {}).items()
               if receipt["status"] in ("queued", "claimed")} or None
     reached_none = job.pop("_delivery_reached_none", None) or None
     values = {key: value for key, value in {
-        "last_delivery_unverified": new_value, "last_delivery_queued": queued,
+        "last_delivery_unverified": list(unverified_targets) or None, "last_delivery_queued": queued,
         "last_delivery_reached_none": reached_none,
         "last_delivery_reached_none_execution_id": job.get("execution_id") if reached_none else None,
+        **nothing_sent_record(job, bool(reached_none)),
     }.items() if (job.get(key) or None) != value}
     if not values:
         return
@@ -1173,11 +1174,11 @@ class _TargetDelivery:
     live_adapter_ready: bool = False
     force_document: bool = False  # [[as_document]]: images go unrecompressed
     live_error: Optional[str] = None  # the live lane's own rejection string, e.g. "send_path_degraded"
-    # The adapter's SendResult.retryable verdict for live_error (carried by DeliverySendError on the
-    # exception arm, read off the SendResult on the unconfirmed arm). The string alone is ambiguous —
-    # Telegram's "Not connected" is retryable while the bot client rebuilds, permanent when the fatal
-    # is not — so the queue gate keys on this flag, not on widening a string set.
+    # The adapter's SendResult.retryable verdict for live_error (DeliverySendError on the exception arm,
+    # the SendResult on the unconfirmed arm). The string alone is ambiguous (Telegram's "Not connected"
+    # is retryable mid-rebuild, permanent when fatal), so the queue gate keys on this flag.
     live_retryable: Optional[bool] = None
+    live_nothing_sent: bool = False  # the live adapter proved none of the text reached the chat
     standalone_in_flight: bool = False  # the standalone send may have delivered (timeout, lost answer, partial)
     run_session_id: Optional[str] = None  # the agent run's own session when this send is its answer (#165500)
     shared_routes: bool = False
@@ -1405,7 +1406,7 @@ def _live_send_text(
         # a failed SendResult's error string, so this is where send_path_degraded arrives. The
         # adapter's retryable verdict rides DeliverySendError.send_retryable (None if it didn't).
         t.live_error = str(ex)
-        t.live_retryable = getattr(ex, "send_retryable", None)
+        t.live_retryable, t.live_nothing_sent = getattr(ex, "send_retryable", None), getattr(ex, "send_nothing_sent", False)
         target_errors.append(f"live adapter send failed: {ex}")
         raise
 
@@ -1801,16 +1802,11 @@ def _unresolved_delivery_outcome(job: dict, for_failure: bool, skipped: list) ->
 
 
 def _should_wrap_cron_response(job: dict, user_cfg: Any) -> bool:
-    """Whether to wrap delivered output in the cron header/footer. A bool per-job
-    ``wrap_response`` overrides the global ``cron.wrap_response`` (read from the active
-    profile); an unreadable or malformed config falls back to the default (wrap)."""
+    """Prefer the job’s boolean wrap setting, then the profile’s; default to wrapping."""
     if isinstance(job.get("wrap_response"), bool):
         return job["wrap_response"]
     cron_cfg = user_cfg.get("cron") if isinstance(user_cfg, dict) else None
-    if not isinstance(cron_cfg, dict):
-        return True
-    # Truthiness, as the inline check this replaces used; YAML yields real bools here.
-    return bool(cron_cfg.get("wrap_response", True))
+    return not isinstance(cron_cfg, dict) or bool(cron_cfg.get("wrap_response", True))
 
 
 def _deliver_result(
@@ -1823,10 +1819,10 @@ def _deliver_result(
     job.pop("_bot_chat_delivery_receipts", None)
     job.pop("_notification_all_targets_suppressed", None)
     skipped: list = []
-    targets = _resolve_delivery_targets(job, for_failure=for_failure, skipped=skipped)
+    targets = list(with_existing_bot_chats(job, _resolve_delivery_targets(job, for_failure=for_failure, skipped=skipped), _resolve_single_delivery_target))
     if not targets:
-        job["_delivery_reached_none"] = (
-            outcome := _unresolved_delivery_outcome(job, for_failure, skipped)) is not None
+        job["_delivery_reached_none"] = (outcome := _unresolved_delivery_outcome(job, for_failure, skipped)) is not None
+        job["_delivery_nothing_sent"] = not for_failure
         _record_delivery_verification(job, [])
         return outcome
 
@@ -1881,7 +1877,7 @@ def _deliver_result(
     # at boot; standalone runs (`hermes cron run`) did not, silently dropping files. Idempotent.
     from gateway.media_policy import apply_media_policy_env
     apply_media_policy_env(user_cfg)
-    media_files, cleaned_delivery_content = BasePlatformAdapter.extract_media(delivery_content)
+    media_files, cleaned_delivery_content = delivery_parts(job, delivery_content)
     # Redact at this single chokepoint, BEFORE the live-adapter / standalone send lanes below.
     # Shell-job stdout/stderr is already redacted where it is captured, but an LLM cron job's
     # response text reaches delivery unscanned — so a job that surfaced a credential (echoed a
@@ -1905,7 +1901,7 @@ def _deliver_result(
         mirror_enabled = False
     # Independent of the mirror knob: continuable surfaces (in_channel) must seed even when
     # attach_to_session=false and cron.mirror_delivery=false, else the seed gets "" and fails.
-    _, mirror_text = BasePlatformAdapter.extract_media(content)
+    _, mirror_text = delivery_parts(job, content)
     # Derived from the raw `content`, so it does NOT inherit the redaction above. Without this,
     # enabling the mirror writes an unredacted credential into the session transcript even though
     # the chat message itself was clean — and a transcript outlives the message.
@@ -1921,7 +1917,8 @@ def _deliver_result(
     for error in skipped:
         logger.warning("Job '%s': %s", job["id"], error)
     delivery_errors = list(skipped)
-    reached = 0  # targets that received the text (bot chat / room / local count when error-free)
+    reached, unsure = 0, sum(  # Internal targets do not report definitive standalone send failures.
+        t["platform"] in (BOT_CHAT_PLATFORM, ROOM_PLATFORM, _inbox.INBOX_PLATFORM, "local") for t in targets)
     suppressed_targets = 0  # local: `job` is snapshotted into durable deferred records mid-loop
     for target in targets:
         # A failure notice for a platform that hides warning notifications is a suppressed
@@ -1973,7 +1970,9 @@ def _deliver_result(
         delivered = t.live_adapter_ready and _deliver_via_live_adapter(
             t, cleaned_delivery_content, media_files, target_errors=target_errors,
             delivery_errors=delivery_errors, unverified_targets=unverified_targets)
-        reached += bool(delivered or _deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors))
+        landed = delivered or _deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors)
+        reached += bool(landed)
+        unsure += not landed and not sent_nothing(t)
 
     # Filter-time drops apply to every target; report them once. A run whose every target was
     # suppressed sent nothing, so there is no drop to report.
@@ -1982,6 +1981,7 @@ def _deliver_result(
     else:
         delivery_errors.extend(policy_drop_errors)
     job["_delivery_reached_none"] = bool(delivery_errors) and not reached
+    job["_delivery_nothing_sent"] = not for_failure and not unsure
     _record_delivery_verification(job, unverified_targets)
     return "; ".join(delivery_errors) if delivery_errors else None
 
@@ -1992,9 +1992,9 @@ from cron import scheduler as _sched
 from cron.scheduler_delivery_room import (
     ROOM_PLATFORM, deliver_to_room, parse_room_deliver_token, resolve_room_target)
 from cron import scheduler_delivery_origin as _origin
-from cron.scheduler_delivery_media import _send_media_via_adapter
+from cron.scheduler_delivery_media import _send_media_via_adapter, delivery_parts
 from cron import scheduler_preflight as _preflight
 from cron import scheduler_script as _script
 from cron.scheduler_delivery_standalone import (
-    _queue_for_live_reconnect, _standalone_send)
+    _queue_for_live_reconnect, _standalone_send, nothing_sent_record, sent_nothing)
 from cron import scheduler_delivery_unloaded as _unloaded

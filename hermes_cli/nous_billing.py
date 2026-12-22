@@ -108,14 +108,20 @@ def classify_billing_lookup_failure(exc: BaseException) -> BillingLookupFailure:
     """Classify a lookup failure from its type and status, never its text.
 
     Walks the ``__cause__`` chain so a :class:`BillingAuthError` raised over a retryable refresh
-    ``AuthError`` (portal 5xx during token refresh) still classifies as RETRYABLE.
+    ``AuthError`` (portal 5xx during token refresh) still classifies as RETRYABLE, and so does a
+    refresh the Portal answered with no OAuth error code (a 400/404 gateway page): it kept the
+    credentials and rejected nothing.
     """
     from hermes_cli.auth_constants import AuthError
 
     link: Optional[BaseException] = exc
     while link is not None:
         if isinstance(link, AuthError):
-            return BillingLookupFailure.RETRYABLE if link.retryable else BillingLookupFailure.AUTH_REJECTED
+            # Unmarked (retryable None) with no error code and no relogin: the refresh was answered
+            # without an OAuth error (a 400/404 gateway page) and the credentials were kept, so it
+            # rejected nothing. A missing or refused credential always carries a code.
+            unanswered = link.retryable is None and link.code is None and not link.relogin_required
+            return BillingLookupFailure.RETRYABLE if link.retryable or unanswered else BillingLookupFailure.AUTH_REJECTED
         if isinstance(link, BillingAuthError):
             if isinstance(link.__cause__, AuthError):
                 link = link.__cause__

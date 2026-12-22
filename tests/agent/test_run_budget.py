@@ -285,6 +285,50 @@ def test_stream_monitor_cuts_off_at_absolute_run_deadline(monkeypatch):
     assert killed == [True]
 
 
+def test_bedrock_stream_cuts_off_at_absolute_deadline_while_events_continue(monkeypatch):
+    """Fresh Bedrock events must not keep the stream alive past the turn deadline."""
+    from types import SimpleNamespace
+    from agent import chat_completion_helpers as helpers
+    from agent.chat_completion_helpers import _BedrockStream
+
+    clock = {"now": 100.0}
+    call = object.__new__(_BedrockStream)
+    call.agent = SimpleNamespace(
+        _interrupt_requested=False,
+        run_budget_seconds=2.0,
+        _run_budget_started_at=100.0,
+    )
+    call.result = {"response": None, "error": None}
+    call.started_at = clock["now"]
+    call.last_event = clock["now"]
+    call.stale_timeout = 30.0
+    call._run_budget_expired = False
+
+    class _EmittingWorker:
+        def __init__(self, target, daemon):
+            self.target = target
+
+        def start(self):
+            pass
+
+        def join(self, timeout):
+            # Every poll sees another event, so stale-timeout logic never fires.
+            clock["now"] += 1.0
+            call.last_event = clock["now"]
+
+        def is_alive(self):
+            return True
+
+    monkeypatch.setattr(helpers.threading, "Thread", _EmittingWorker)
+    monkeypatch.setattr(helpers.time, "time", lambda: clock["now"])
+
+    with pytest.raises(TimeoutError, match="run budget"):
+        call._poll()
+
+    assert call._run_budget_expired is True
+    assert clock["now"] == 102.0
+
+
 def test_expired_run_budget_skips_iteration_summary(monkeypatch):
     from types import SimpleNamespace
     from agent import run_budget, turn_finalizer

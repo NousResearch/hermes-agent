@@ -2453,6 +2453,7 @@ class _BedrockStream:
         # so on_event stamps every event and the poll loop trips a watchdog on a long gap.
         self.started_at = time.time()
         self.last_event = self.started_at
+        self._run_budget_expired = False
         # Read (not popped): the worker's own pop inside _open_stream must
         # still resolve the same region.
         self.region = api_kwargs.get("__bedrock_region__", "us-east-1")
@@ -2497,6 +2498,7 @@ class _BedrockStream:
         try:
             from agent import relay_llm
             from agent.bedrock_adapter import stream_converse_with_callbacks
+            from agent.run_budget import run_budget_expired
             intercepted_events = []
             writer_token = {"value": None}
 
@@ -2510,6 +2512,14 @@ class _BedrockStream:
             def _stamp_event() -> None:
                 self.last_event = time.time()
                 api_timing_mark(agent, "first_chunk")
+
+            def _interrupt_or_budget_expired() -> bool:
+                if agent._interrupt_requested:
+                    return True
+                if run_budget_expired(agent):
+                    self._expire_for_run_budget()
+                    return True
+                return False
 
             try:
                 from agent.plugin_stream_hooks import has_reasoning_stream_observer_hooks
@@ -2531,16 +2541,20 @@ class _BedrockStream:
                     on_text_delta=self._after_first(agent._fire_stream_delta) if agent._has_stream_consumers() else None,
                     on_tool_start=self._after_first(agent._fire_tool_gen_started),
                     on_reasoning_delta=self._after_first(agent._fire_reasoning_delta) if wants_reasoning else None,
-                    on_interrupt_check=lambda: agent._interrupt_requested, on_event=_stamp_event)
+                    on_interrupt_check=_interrupt_or_budget_expired, on_event=_stamp_event)
             except EmptyStreamError:
                 # IAM-denied fallback: no stream events, but converse() already completed.
                 if stream.final_response is None:
                     raise
                 streamed_response = None
+            if self._run_budget_expired or run_budget_expired(agent):
+                self._expire_for_run_budget()
+                return
             self.result["response"] = stream.final_response or streamed_response
             note_refusal(agent, response=self.result["response"])  # Converse guardrail / content filter
         except Exception as e:
-            self.result["error"] = e
+            if not self._run_budget_expired:
+                self.result["error"] = e
         finally:
             if stream is not None:
                 stream.close()
@@ -2581,12 +2595,23 @@ class _BedrockStream:
             f"Bedrock stream produced no events for {int(stale_elapsed)}s (threshold {int(self.stale_timeout)}s) "
             f"— aborting stalled stream so the retry/fallback path can recover.")
 
+    def _expire_for_run_budget(self) -> None:
+        """Stop accepting Bedrock events once the absolute turn deadline passes."""
+        self._run_budget_expired = True
+        self.result["error"] = TimeoutError(
+            "Configured run budget expired during Bedrock streaming API call")
+
     def _poll(self):
+        from agent.run_budget import run_budget_expired
+
         t = threading.Thread(target=_context_thread_target(self._worker), daemon=True)
         t.start()
         while t.is_alive():
             t.join(timeout=0.3)
             self._raise_if_interrupted("Agent interrupted during Bedrock API call", worker=t)
+            if run_budget_expired(self.agent):
+                self._expire_for_run_budget()
+                break
             stale_elapsed = time.time() - self.last_event
             if stale_elapsed > self.stale_timeout:
                 self._on_stale(stale_elapsed)
@@ -2594,6 +2619,8 @@ class _BedrockStream:
         # The Bedrock callback returns a PARTIAL response on interrupt without raising
         # (on_interrupt_check), so the in-loop raise may never fire. Re-check (#59999 area).
         self._raise_if_interrupted("Agent interrupted during Bedrock API call (post-worker)")
+        if run_budget_expired(self.agent):
+            self._expire_for_run_budget()
         if self.result["error"] is not None:
             raise self.result["error"]
         # Success clears the cross-turn breaker (#58962).
